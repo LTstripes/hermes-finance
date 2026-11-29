@@ -3,11 +3,13 @@
 import csv
 import io
 import sqlite3
+from collections import defaultdict
 from datetime import date
+from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from hermes_finance.alfa_csv import COLUMNS, parse_alfa_csv
 from hermes_finance.database import create_database
@@ -875,6 +877,52 @@ def test_same_bytes_with_new_period_updates_metadata_without_replacing_identity(
     second = named_upload(session, csv_file(bank_row()))
     assert not first["coverage"]["full"] and second["coverage"]["full"]
     assert first["operations"][0]["id"] == second["operations"][0]["id"]
+
+
+def test_category_trend_history_batches_period_and_preserves_month_projection(session):
+    named_upload(session, csv_file(bank_row(), bank_row(category="Транспорт", amount="21.37")))
+    upload(
+        session,
+        md_file(
+            ("", "30", "Книги", "бумажная", "нал"), ("08.10", "-40", "Книги", "возврат", "нал")
+        ),
+        source="manual_md",
+    )
+    september = "2030-09"
+    named_upload(
+        session,
+        csv_file(bank_row(operationDate="06.09.2030", transactionDate="07.09.2030")),
+        month=september,
+        filename="unknown.csv",
+    )
+    selects = []
+
+    def record(_conn, _cursor, statement, *_):
+        if statement.lstrip().upper().startswith("SELECT"):
+            selects.append(statement)
+
+    engine = session.get_bind()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        history = diary.list_months(session, until=MONTH, count=12)["items"]
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert len(selects) <= 10
+    assert len(history) == 12
+    assert all(item["by_category"] is None for item in history[:-2])
+    assert history[-2]["partial"]
+    books = next(row for row in history[-1]["by_category"] if row["name"] == "Книги")
+    assert books["amount"]["amount"] == books["by_source"]["cash"]["amount"] == "-10.00"
+    for item in history[-2:]:
+        base = diary.read_month_base(session, item["month"])
+        expected = defaultdict(int)
+        for contribution in base["contributions"]:
+            expected[contribution["category"]] += contribution["amount_kopecks"]
+        actual = {
+            row["name"]: Decimal(row["amount"]["amount"]) * 100 for row in item["by_category"]
+        }
+        assert actual == expected
+        assert item["total_kopecks"] == base["total_kopecks"] == sum(actual.values())
 
 
 def test_cardless_savings_debit_and_obsidian_properties(session):

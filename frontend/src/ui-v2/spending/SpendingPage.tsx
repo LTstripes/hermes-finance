@@ -15,6 +15,7 @@ import {
 } from "../UiV2StateBlocks";
 import { spendingComparisonNote, spendingMonthForm } from "../uiV2Copy";
 import { coordinate, DailyChart, HistoryChart } from "./SpendingCharts";
+import { CategoryTrendChart } from "./CategoryTrendChart";
 import { ExpenseTabs } from "./ExpenseTabs";
 import { operationForms, Operations } from "./SpendingOperations";
 import {
@@ -343,6 +344,7 @@ export default function SpendingPage() {
   const invalid =
     requested !== null && (!validMonth(requested) || params.getAll("month").length !== 1);
   const [all, setAll] = useState(false);
+  const [categoryTrends, setCategoryTrends] = useState(false);
   const latest = useQuery({
     queryKey: ["spending", "latest"],
     queryFn: ({ signal }) => spendingApi.history(undefined, 12, undefined, signal),
@@ -356,14 +358,16 @@ export default function SpendingPage() {
     enabled: Boolean(month) && !invalid,
   });
   const until = last?.loaded && month && month > last.month ? last.month : month;
-  const history = useQuery({
+  const showLatestHistory = !all && last != null && until === last.month;
+  const selectedHistory = useQuery({
     queryKey: ["spending", "history", until, all],
     queryFn: async ({ signal }) => {
       if (all) return { items: await allHistory(until ?? "", signal), has_more: true };
       return spendingApi.history(until, 12, undefined, signal);
     },
-    enabled: Boolean(until && last?.loaded && !invalid),
+    enabled: Boolean(until && last?.loaded && !invalid && !showLatestHistory),
   });
+  const history = showLatestHistory ? latest : selectedHistory;
   const hasAll = all || Boolean(history.data?.has_more);
   const busy = !invalid && !latest.isError && !data.isError && (!latest.data || !data.data);
   const update: Update = (values) => {
@@ -486,20 +490,44 @@ export default function SpendingPage() {
                   title="Расходы по месяцам"
                   eyebrow="История"
                   actions={
-                    <div className={sheet.segmented}>
-                      <Button aria-pressed={!all} onClick={() => setAll(false)}>
-                        12 мес
-                      </Button>
-                      {hasAll && (
-                        <Button aria-pressed={all} onClick={() => setAll(true)}>
-                          Всё
+                    <div className={styles.actions}>
+                      <fieldset className={sheet.segmented} aria-label="Разбивка расходов">
+                        <Button
+                          aria-pressed={!categoryTrends}
+                          onClick={() => setCategoryTrends(false)}
+                        >
+                          По типам
                         </Button>
-                      )}
+                        <Button
+                          aria-pressed={categoryTrends}
+                          onClick={() => setCategoryTrends(true)}
+                        >
+                          По категориям
+                        </Button>
+                      </fieldset>
+                      <fieldset className={sheet.segmented} aria-label="Период истории">
+                        <Button aria-pressed={!all} onClick={() => setAll(false)}>
+                          12 мес
+                        </Button>
+                        {hasAll && (
+                          <Button aria-pressed={all} onClick={() => setAll(true)}>
+                            Всё
+                          </Button>
+                        )}
+                      </fieldset>
                     </div>
                   }
                 >
                   {history.isError ? (
                     <UiV2WidgetState retry={() => void history.refetch()} />
+                  ) : history.data && categoryTrends ? (
+                    <CategoryTrendChart
+                      key={category ?? "all"}
+                      items={history.data.items}
+                      selectMonth={selectMonth}
+                      initialCategory={category}
+                      source={source}
+                    />
                   ) : history.data ? (
                     <HistoryChart
                       items={history.data.items}

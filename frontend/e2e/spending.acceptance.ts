@@ -64,6 +64,15 @@ test("spending: CSV and Markdown, disappearance, manual decision, saved review a
     "page",
   );
   await expect(page.getByTestId("spending-history")).toBeVisible();
+  await page.getByRole("button", { name: "По категориям", exact: true }).click();
+  const trends = page.getByTestId("spending-category-trends");
+  await expect(trends).toBeVisible();
+  await trends.getByText("Таблица по категориям", { exact: true }).click();
+  await expect(trends.getByRole("table")).toBeVisible();
+  await expect(trends.getByRole("checkbox").first()).toBeChecked();
+  await trends.getByRole("checkbox").first().uncheck();
+  await expect(trends.getByRole("checkbox").first()).not.toBeChecked();
+  await page.getByRole("button", { name: "По типам", exact: true }).click();
   await page.getByRole("link", { name: "Загрузить расходы" }).click();
 
   const uploads = page.getByLabel("Выписка Альфа-Банка (CSV)", { exact: true });

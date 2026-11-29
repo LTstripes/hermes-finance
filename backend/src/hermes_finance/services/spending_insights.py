@@ -40,7 +40,9 @@ def delta(current: int, average: Decimal) -> str | None:
     )
 
 
-def coverage_status(session: Session, month: str, overrides: list[dict] | None = None) -> dict:
+def coverage_status(
+    session: Session, month: str, overrides: list[dict] | None = None, *, saved_uploads=None
+) -> dict:
     start, end = month_bounds(month)
     uploads = [
         dict(
@@ -51,7 +53,9 @@ def coverage_status(session: Session, month: str, overrides: list[dict] | None =
             date_from=u.date_from,
             date_to=u.date_to,
         )
-        for u in diary._objects(session, SpendingUpload)
+        for u in (
+            saved_uploads if saved_uploads is not None else diary._objects(session, SpendingUpload)
+        )
         if u.month == month
     ]
     uploads += overrides or []
@@ -474,32 +478,45 @@ def history(
 ) -> dict:
     if not 1 <= count <= 1200:
         raise ValueError("count должен быть от 1 до 1200")
+    months = diary._objects(session, diary.ReportingMonth)
+    uploads = diary._objects(session, SpendingUpload)
+    uploaded = {upload.month for upload in uploads}
+    known = uploaded | {f"{m.year:04d}-{m.month:02d}" for m in months}
+    until = until or max(uploaded, default=shift_month(date.today().strftime("%Y-%m"), -1))
+    month_bounds(until)
+    window = diary.HistoryWindow(session, shift_month(until, 1 - count), until, months, uploads)
+    names = {}
+    ids = {}
+    for saved in window.categories.values():
+        for key in {saved.name_key, normalize(saved.name)}:
+            ids.setdefault(key, saved.id)
+        names[saved.id] = saved.name
+
+    def category_id(name):
+        key = normalize(name)
+        if key not in ids:
+            ids[key] = -int(digest(key)[:13], 16)
+            names[ids[key]] = name
+        return ids[key]
+
     if (
         category is not None
-        and session.get(SpendingCategory, category) is None
-        and not any(
-            _category_id(session, entry.category) == category
-            for entry in diary._objects(session, diary.ExpenseEntry)
-        )
+        and category not in names
+        and not any(category_id(entry.category) == category for entry in window.expenses.values())
     ):
         raise LookupError("Категория не найдена")
-    known = diary.known_months(session)
-    uploaded = sorted({upload.month for upload in diary._objects(session, SpendingUpload)})
-    until = until or (uploaded[-1] if uploaded else shift_month(date.today().strftime("%Y-%m"), -1))
-    month_bounds(until)
     items = []
     for offset in range(1 - count, 1):
         month = shift_month(until, offset)
-        result = diary.read_month_base(session, month)
-        contributions = (
-            result["contributions"]
-            if category is None
-            else [
-                item
-                for item in result["contributions"]
-                if _category_id(session, item["category"]) == category
+        result = diary.read_month_base(session, month, window)
+        contributions = result["contributions"]
+        if category is not None:
+            contributions = [
+                item for item in contributions if category_id(item["category"]) == category
             ]
-        )
+        category_sources = defaultdict(lambda: defaultdict(int))
+        for item in contributions:
+            category_sources[category_id(item["category"])][_source(item)] += item["amount_kopecks"]
         entries = sum(
             item["amount_kopecks"] for item in contributions if item["source"] == "expense_entries"
         )
@@ -527,6 +544,19 @@ def history(
                 total=money(total) if result["loaded"] else None,
                 total_kopecks=total,
                 by_type=types,
+                by_category=[
+                    dict(
+                        id=key,
+                        name=names[key],
+                        amount=money(sum(amounts.values())),
+                        by_source={
+                            source: money(amount) for source, amount in sorted(amounts.items())
+                        },
+                    )
+                    for key, amounts in sorted(category_sources.items())
+                ]
+                if result["loaded"] and total is not None
+                else None,
                 refunds_total=money(
                     sum(
                         item["amount_kopecks"]

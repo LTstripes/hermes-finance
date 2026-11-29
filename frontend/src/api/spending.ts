@@ -9,6 +9,14 @@ export type SpendingHistoryItem = {
   loaded: boolean;
   total: MoneyValue | null;
   by_type: Record<ExpenseType, MoneyValue | null>;
+  by_category?:
+    | {
+        id: number;
+        name: string;
+        amount: MoneyValue;
+        by_source: Partial<Record<SpendingSource, MoneyValue>>;
+      }[]
+    | null;
   refunds_total: MoneyValue | null;
   coverage: Coverage;
   partial: boolean;
