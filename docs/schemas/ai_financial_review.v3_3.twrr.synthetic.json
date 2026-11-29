@@ -1,0 +1,60 @@
+{
+  "status": "partial",
+  "reason_codes": [
+    "not_computable_valuation_boundary_missing"
+  ],
+  "data": {
+    "calculation_window": {
+      "selection": "adjacent_closed_reporting_months",
+      "start_period": {
+        "year": 2030,
+        "month": 1
+      },
+      "end_period": {
+        "year": 2030,
+        "month": 2
+      },
+      "start_date": "2030-01-31",
+      "end_date": "2030-02-28"
+    },
+    "portfolio": {
+      "performance_currency": "RUB",
+      "value": "2.5",
+      "value_unit": "percentage_points",
+      "annualized": false,
+      "availability": "available",
+      "reason_codes": [],
+      "reason_messages": []
+    },
+    "accounts": [
+      {
+        "account_ref": "acct-example-a",
+        "twrr": {
+          "performance_currency": "RUB",
+          "value": "0",
+          "value_unit": "percentage_points",
+          "annualized": false,
+          "availability": "available",
+          "reason_codes": [],
+          "reason_messages": []
+        }
+      },
+      {
+        "account_ref": "acct-example-b",
+        "twrr": {
+          "performance_currency": "RUB",
+          "value": null,
+          "value_unit": "percentage_points",
+          "annualized": false,
+          "availability": "not_computable",
+          "reason_codes": [
+            "not_computable_valuation_boundary_missing"
+          ],
+          "reason_messages": [
+            "Нет подтверждённого наблюдения до/после операции."
+          ]
+        }
+      }
+    ]
+  }
+}

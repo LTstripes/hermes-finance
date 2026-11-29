@@ -15068,9 +15068,9 @@ It must:
 ### Financial review composition and consumer constraints
 
 **Current generation:** one read-only JSON download,
-`GET /api/export/ai-financial-review/json`, emitting only `3.2.0`.
+`GET /api/export/ai-financial-review/json`, emitting only `3.3.0`.
 The UI sends no `format_version`. That retired query parameter returns `422`
-(including an explicit `3.2.0`), with guidance that only `3.2.0` is generated and
+(including an explicit `3.3.0`), with guidance that only `3.3.0` is generated and
 the parameter must be omitted. Validation occurs before assembly. The unsuffixed
 `GET /api/export/ai-financial-review` is removed. `forecast_version` and
 `generated_at` retain their existing validation; responses retain attachment
@@ -15079,8 +15079,8 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Generated schema:** [`3.2.0`](schemas/ai_financial_review.v3_2.schema.json).
-Historical [`3.1.0`](schemas/ai_financial_review.v3_1.schema.json),
+**Generated schema:** [`3.3.0`](schemas/ai_financial_review.v3_3.schema.json).
+Historical [`3.2.0`](schemas/ai_financial_review.v3_2.schema.json), [`3.1.0`](schemas/ai_financial_review.v3_1.schema.json),
 [`v3`](schemas/ai_financial_review.v3.schema.json),
 [`v2`](schemas/ai_financial_review.v2.schema.json) and
 [`v1`](schemas/ai_financial_review.schema.json) schemas and synthetic fixtures
@@ -15130,6 +15130,7 @@ The intended source map is:
 | `clean_returns` | The same clean-return and FIFO purchase producers as current Returns, with per-account periods and file-local references. Source-only facts do not establish financial Close authority; see C7. |
 | `performance` | `unavailable`, `data=null`, with `clean_capital_return_unavailable`. Cash-based Performance v1 is not presented as a clean security return. |
 | `current_capital.linked_pairs`, `historical_dynamics[].linked_pairs` | Canonical #365 `LinkedPairReadModel` facts for the selected month and each represented month. Current rows use current debt-catalog refs; historical rows use explicitly period-scoped debt identities and do not join the current debt catalog. The adapter exposes gross asset/debt balances and the explanatory net contribution without recalculating them or changing capital totals. |
+| `capital_flow_twrr` | Exact R08-03 period TWRR for the portfolio and active accounts over the shared closed snapshot dates. |
 | `data_quality`, `warnings`, `field_states` | Existing deterministic insights, coverage states and stable warning codes. Open evidence maps, raw diagnostics and provider payloads stay out of the export. |
 
 The adapter uses an allowlist. It must not serialize ORM objects, API request
@@ -15222,6 +15223,24 @@ NULL for cross-boundary events; dates remain explanatory. This projects the
 existing economics' eligibility and does not calculate another return.
 Current generation uses `clean_returns` instead; reading historical files does
 not upload, call a provider or write financial data.
+
+#### Capital-flow TWRR in 3.3.0
+
+`sections.capital_flow_twrr` projects the existing R08-03 portfolio and active-account
+period returns. The shared `calculation_window` identifies the selected closed
+report, its preceding closed report, and both actual snapshot dates. A missing
+or invalid window produces an unavailable section with null data and a field-state
+explanation. Account rows use the account catalogue’s file-local `account_ref`.
+Rows identify RUB as the valuation currency and express the period return as an
+exact decimal string in percentage points. Each row includes `annualized=false`,
+availability and reasons. A confirmed flat period is `"0"`.
+Missing evidence for a scope yields null and reason codes with explanations.
+With a known window the section retains all scoped rows. Section status is partial
+when a rate is missing, and domain coverage is unavailable when all rates are missing.
+`performance` retains its unavailable placeholder and `clean_returns` preserves
+its source-specific meaning. The export uses the already evaluated TWRR evidence.
+
+[Synthetic section example](schemas/ai_financial_review.v3_3.twrr.synthetic.json).
 
 #### Clean-return export presentation 3.2.0
 
@@ -15469,7 +15488,7 @@ The required sections are:
 - `hermes.finance.portfolio_review_package` `1.1.0`.
 
 Saved v1/v2 performance sections record builder identities `R08-02`, `R08-03`
-and `PERF04A/1`. They remain historical source contracts. Current `3.2.0` marks
+and `PERF04A/1`. They remain historical source contracts. Version `3.2.0` and later mark
 this section unavailable and exposes the distinct clean-return producer under
 `clean_returns`; it introduces no second calculation.
 
@@ -15512,7 +15531,7 @@ arrays. The saved canonical v1.3 instance continues to validate strictly.
 Version `2.0.0` changed only the source-analysis representation. By the Owner
 decision of 2026-11-08, generation of `1.5.0`, `1.6.0`, `2.0.0`, `2.1.0` and
 `3.0.0` is removed. Generation of `3.1.0` is superseded by `3.2.0` while its
-saved-file schema stays unchanged. Only `3.2.0` is generated through the single JSON download
+saved-file schema stays unchanged. Only `3.3.0` is generated through the single JSON download
 above; there is no version negotiation or fallback. Bundle/package formats
 are unchanged. The following v2 rules remain the saved-file reading contract.
 
