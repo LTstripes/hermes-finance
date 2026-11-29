@@ -14063,9 +14063,9 @@ without semantic lying.
 
 #### Single-payment comparisons and scheduled coupon amounts
 
-A comparison uses one credited or announced amount divided by a comparable position basis on the same account, multiplied by 100 and rounded HALF_UP to two decimal places. Purchase and market bases are independently nullable. Market prices must be dated on or before their own reporting snapshot and the comparison cutoff. Keep dated quantities, purchase fees and the source treatment of accrued interest distinguishable. A payment fraction is a single-event measure.
+A comparison uses one credited or announced amount divided by a comparable position basis on the same account, multiplied by 100 and rounded HALF_UP to two decimal places. Purchase and market bases are independently nullable. Market prices must be dated on or before their own reporting snapshot and the comparison cutoff. Keep dated quantities, purchase fees and the source treatment of accrued interest distinguishable. A payment fraction is a single-event measure. For a net-only credit whose record-date quantity is unknown, label the comparison as the credited amount relative to the dated snapshot position. A known conflict in quantity makes the comparison unavailable.
 
-The forecast separates manual expected net coupons from provider-announced coupons with unknown personal tax. Both contribute once to the forecast total. Readers and exports must carry this distinction through to their breakdowns. The instrument card lists the counted cash events underpinning its credited total, including events attributed through a registered issue.
+The forecast distinguishes three coupon amounts. `expected_coupon_net` carries manual amounts with explicit tax evidence, including explicit zero tax. `expected_coupon_announced` carries provider announcements. `expected_coupon_tax_unknown` carries manual estimates with unknown withholding. Each amount contributes once to the forecast total. Readers and exports must carry this distinction through to their breakdowns. The instrument card lists the counted cash events underpinning its credited total, including events attributed through a registered issue.
 
 Finance SHALL use a separate provider-payout bounded context rather than silently inserting provider rows into the existing owner-entered `expected_cash_flows` table.
 
