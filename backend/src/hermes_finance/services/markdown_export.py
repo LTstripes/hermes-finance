@@ -419,12 +419,15 @@ def _render_flows(lines: list[str], report: MarkdownReport) -> None:
     )
     _append_table(
         lines,
-        ("Дата", "Тип", "Net", "Подтверждено", "Приблизительно"),
+        ("Дата", "Тип", "Сумма", "Ожидаемый налог", "Подтверждено", "Приблизительно"),
         (
             (
                 _format_date(item.expected_date),
                 item.flow_type,
                 _format_money(item.expected_net_amount),
+                "неизвестен"
+                if item.expected_tax_amount is None
+                else _format_money(item.expected_tax_amount),
                 "да" if item.is_confirmed else "нет",
                 "да" if item.is_approximate else "нет",
             )

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+from hermes_finance.domain.forecast_passive_income import ExpectedFlow
 from hermes_finance.domain.portfolio_source_coverage import PortfolioSourceCoverage
 
 
@@ -78,13 +79,8 @@ class FrozenGoal:
     calculation_mode: str
 
 
-@dataclass(frozen=True, slots=True)
-class FrozenExpectedFlow:
-    """Canonical forecast expected-flow row (12-month calendar window)."""
-
-    flow_type: str
-    net_amount_kopecks: int
-    is_approximate: bool
+# Forecast rows already have an immutable canonical representation.
+FrozenExpectedFlow = ExpectedFlow
 
 
 @dataclass(frozen=True, slots=True)

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from hermes_finance.database import coherent_read_operation, snapshot_read_result
 from hermes_finance.domain import ExpectedCashFlowType, RubleAmount
+from hermes_finance.domain.forecast_passive_income import ExpectedFlow
 from hermes_finance.persistence import (
     Account,
     AppliedPayoutReconciliation,
@@ -65,6 +66,15 @@ class MergedPayoutCalendarItem:
     gross_amount: RubleAmount | None = None
     expected_tax_amount: RubleAmount | None = None
     source_as_of_date: date | None = None
+
+    def forecast_flow(self) -> ExpectedFlow:
+        return ExpectedFlow(
+            flow_type=self.flow_type,
+            net_amount_kopecks=self.expected_net_amount.kopecks,
+            is_approximate=self.is_approximate,
+            provider_announced=self.source_kind == PayoutCalendarSource.PROVIDER,
+            tax_unknown=self.expected_tax_amount is None,
+        )
 
 
 @dataclass(frozen=True, slots=True)

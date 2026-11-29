@@ -36,7 +36,6 @@ from hermes_finance.domain.deposits import (
     calculate_deposit_expected_monthly_interest_kopecks,
 )
 from hermes_finance.domain.forecast_passive_income import (
-    ExpectedFlow,
     ForecastPassiveIncomeInput,
     calculate_forecast_passive_income,
 )
@@ -279,14 +278,7 @@ def _scenario_payload_from_frozen(frozen: FrozenScenarioBase) -> dict[str, Any]:
 def _forecast_inputs_from_frozen(frozen: FrozenScenarioBase) -> ForecastPassiveIncomeInput:
     """Map the frozen forecast inputs into the canonical pure-domain input."""
     return ForecastPassiveIncomeInput(
-        expected_flows=tuple(
-            ExpectedFlow(
-                flow_type=flow.flow_type,
-                net_amount_kopecks=flow.net_amount_kopecks,
-                is_approximate=flow.is_approximate,
-            )
-            for flow in frozen.forecast.expected_flows
-        ),
+        expected_flows=frozen.forecast.expected_flows,
         dividend_months=tuple(
             MonthlyPassiveIncome(
                 year=item.year, month=item.month, amount=RubleAmount(item.amount_kopecks)

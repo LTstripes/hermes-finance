@@ -290,6 +290,7 @@ class DividendComparisonOut(BaseModel):
     purchase_basis_kopecks: str | None = None
     market_basis_kopecks: str | None = None
     bond_nkd_basis: str | None = None
+    purchase_nkd_basis: str | None = None
     quantity: str | None
     quantity_date: date | None
     purchase_percent: str | None

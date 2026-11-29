@@ -46,6 +46,7 @@ class CleanPurchase(BaseModel):
     quantity: Annotated[str, Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")]
     remaining_quantity: Annotated[str | None, Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")]
     cost_kopecks: Annotated[str | None, Field(pattern=r"^[0-9]+$")]
+    cost_nkd_basis: Literal["included", "unknown"] | None = None
     sale_proceeds_kopecks: Annotated[str | None, Field(pattern=r"^[0-9]+$")]
     value_kopecks: Annotated[str | None, Field(pattern=r"^[0-9]+$")]
     price_result_kopecks: Annotated[str | None, Field(pattern=r"^-?[0-9]+$")]

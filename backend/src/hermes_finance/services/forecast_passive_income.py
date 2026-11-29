@@ -99,15 +99,7 @@ def forecast_passive_income(
             # Keep dividend rows so the calculator's ignore-branch is tested.
             if ExpectedCashFlowType(flow.flow_type) is ExpectedCashFlowType.REDEMPTION:
                 continue
-            expected_flows.append(
-                ExpectedFlow(
-                    flow_type=flow.flow_type,
-                    net_amount_kopecks=flow.expected_net_amount.kopecks,
-                    is_approximate=flow.is_approximate,
-                    provider_announced=flow.source_kind == "provider",
-                    tax_unknown=flow.expected_tax_amount is None,
-                )
-            )
+            expected_flows.append(flow.forecast_flow())
 
     # 3. Automatic deposit projection from the selected month's persisted
     # snapshot values.  This is a read-only analytical query: no snapshots or

@@ -40,10 +40,14 @@ function Comparison({
         {formatPercent(data.market_percent, { digits: 2, empty: "нет данных" })}
         {basis(data.market_basis_kopecks)}
       </small>
-      <small>
-        Одна выплата. Стоимость покупки без отдельной комиссии{bond ? ", с подтверждённым НКД" : ""}
-        .
-      </small>
+      <small>Одна выплата. Стоимость покупки без отдельной комиссии.</small>
+      {bond && data.purchase_percent != null && (
+        <small>
+          {data.purchase_nkd_basis === "included"
+            ? "НКД учтён в стоимости покупки."
+            : "Использована подтверждённая сумма сделки. Полный учёт НКД в стоимости покупки неизвестен."}
+        </small>
+      )}
       {bond && data.market_percent != null && (
         <small>
           {data.bond_nkd_basis === "included"

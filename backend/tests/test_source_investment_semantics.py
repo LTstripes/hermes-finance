@@ -59,6 +59,8 @@ SEMANTIC_MODULES = (
 )
 
 # Pin the revision alongside the digest so bumping either alone fails the guard.
+# V24 fixes projected monthly chain availability and describes FIFO payout bases.
+# Investment proof derivation and inputs are unchanged from V23.
 # V23 adds clean gold FIFO decomposition. Source operands and receipt
 # dependencies stay unchanged; V22 retains exact-dependency compatibility.
 # B9 adds an independently guarded read projection, without changing receipts.
@@ -66,8 +68,8 @@ SEMANTIC_MODULES = (
 # compatibility with older proofs
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v23",
-    "90dcf84b62df7dfe44cedb46b860a5ff756a1db0a7983877774badf85e2a5961",
+    "source_investment_semantics_v24",
+    "d0d95b6fb1b5bf78a377c7d2e35ca7e3266819827953265dcc40b293fdc1582d",
 )
 
 

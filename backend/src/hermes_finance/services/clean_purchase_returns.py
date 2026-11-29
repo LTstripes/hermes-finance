@@ -14,6 +14,21 @@ from hermes_finance.domain.clean_instrument_return import (
 )
 
 
+def _purchase_nkd_basis(event, instrument_type):
+    if instrument_type != "bond":
+        return None
+    if "source_nkd_conflict" in clean_trade_assumptions(event):
+        return "unknown"
+    if event.native_total_basis == "includes_paid_nkd":
+        return "included"
+    if event.native_total_basis == "excludes_paid_nkd":
+        accrued = event.accrued_interest_kopecks
+        return "included" if accrued is not None and accrued >= 0 else "unknown"
+    # An independently supported statement total can remain comparable even
+    # when the source does not identify the portion attributable to NKD.
+    return "unknown"
+
+
 def _allocate(amount, weights, keys):
     """Assign integer kopecks proportionally, preserving the exact total."""
     total = sum(weights, Decimal(0))
@@ -136,6 +151,7 @@ def _observed_purchase_facts(analysis, isin, *, instrument_type):
                 "quantity": format(quantity, "f"),
                 "remaining_quantity": None,
                 "cost_kopecks": str(amount),
+                "cost_nkd_basis": _purchase_nkd_basis(event, instrument_type),
                 "sale_proceeds_kopecks": None,
                 "value_kopecks": None,
                 "price_result_kopecks": None,
@@ -406,6 +422,7 @@ def _fifo_purchase_price_contributions(
                             "quantity": q,
                             "remaining": q if untouched else None,
                             "cost": amount,
+                            "cost_nkd_basis": _purchase_nkd_basis(event, instrument_type),
                             "proceeds": 0 if untouched else None,
                             "assumptions": set(clean_trade_assumptions(event)),
                         }
@@ -421,6 +438,7 @@ def _fifo_purchase_price_contributions(
                         "remaining": q,
                         "quantity_days": Decimal(0),
                         "cost": amount,
+                        "cost_nkd_basis": _purchase_nkd_basis(event, instrument_type),
                         "proceeds": 0,
                         "assumptions": set(clean_trade_assumptions(event)),
                     }
@@ -534,6 +552,7 @@ def _fifo_purchase_price_contributions(
                     "remaining_quantity": format(lot["remaining"], "f")
                     if lot["remaining"] is not None
                     else None,
+                    "cost_nkd_basis": lot["cost_nkd_basis"],
                     "cost_kopecks": str(lot["cost"]) if lot["cost"] is not None else None,
                     "sale_proceeds_kopecks": str(lot["proceeds"])
                     if lot["proceeds"] is not None

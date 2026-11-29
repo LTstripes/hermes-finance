@@ -105,10 +105,23 @@ def _bases(session, snap, day, kind, isin, scopes):
     nkd = {row.bond_nkd_basis for row in latest}
     market = next(iter(values)) if len(values) == 1 else None
     lots = _purchases(session, scopes.get(snap.account_id), isin, day)
+    cost = _remaining_cost(lots, snap.quantity)
+    purchase_nkd = None
+    if kind == "bond" and cost is not None:
+        purchase_nkd = (
+            "included"
+            if all(
+                lot.get("cost_nkd_basis") == "included"
+                for lot in lots
+                if Decimal(lot["remaining_quantity"]) > 0
+            )
+            else "unknown"
+        )
     return dict(
         quantity=format(snap.quantity, "f"),
         quantity_date=day,
-        purchase_basis_kopecks=_remaining_cost(lots, snap.quantity),
+        purchase_basis_kopecks=cost,
+        purchase_nkd_basis=purchase_nkd,
         market_basis_kopecks=market,
         market_date=day_price if market is not None else None,
         bond_nkd_basis=nkd.pop() if kind == "bond" and len(nkd) == 1 else None,
@@ -123,6 +136,7 @@ def _details(amount, bases=None):
         purchase_basis_kopecks=None,
         market_basis_kopecks=None,
         bond_nkd_basis=None,
+        purchase_nkd_basis=None,
     )
     cost, market = bases["purchase_basis_kopecks"], bases["market_basis_kopecks"]
     return {

@@ -2032,7 +2032,16 @@ def test_trade_money_keeps_statement_total_and_tolerates_unknown_nkd():
     assert trade_amount_with_nkd(trade("BUY", 102000, 2000)) == 102000
     excluded = trade("BUY", 100000, 2000, basis="excludes_paid_nkd")
     assert trade_amount_with_nkd(excluded) == 102000
-    assert trade_amount_with_nkd(replace(excluded, accrued_interest_kopecks=None)) == 100000
+    from hermes_finance.services.clean_purchase_returns import _purchase_nkd_basis
+
+    for accrued, expected, basis in (
+        (2000, 102000, "included"),
+        (0, 100000, "included"),
+        (None, 100000, "unknown"),
+    ):
+        event = replace(excluded, accrued_interest_kopecks=accrued)
+        assert trade_amount_with_nkd(event) == expected
+        assert _purchase_nkd_basis(event, "bond") == basis
     assert trade_amount_with_nkd(trade("BUY", None, 2000)) is None
 
 

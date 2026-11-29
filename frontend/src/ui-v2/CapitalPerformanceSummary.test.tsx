@@ -181,7 +181,8 @@ describe("CapitalPerformanceSummary", () => {
     expect(screen.getByTestId("capital-performance-period")).toHaveTextContent(/31\.05\.2031/);
     expect(screen.getByTestId("capital-performance-period")).toHaveTextContent(/31\.07\.2031/);
     expect(screen.getByTestId("capital-performance-period")).toHaveTextContent(/RUB/);
-    expect(screen.getByTestId("capital-performance-period")).toHaveTextContent(/п\.п\./);
+    expect(screen.getByTestId("capital-performance-xirr")).toHaveTextContent(/XIRR, годовых/);
+    expect(screen.getByTestId("capital-performance-twrr")).toHaveTextContent(/за период · TWRR/);
     expect(screen.getByTestId("capital-performance-xirr")).toHaveTextContent("+7,42%");
     expect(screen.getByTestId("capital-performance-twrr")).toHaveTextContent("+6,10%");
     expect(screen.getByText(/приведён к году по короткому периоду/i)).toBeVisible();

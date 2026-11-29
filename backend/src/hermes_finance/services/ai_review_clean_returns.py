@@ -331,9 +331,16 @@ def review_clean_returns(session, overview, overall, *, account_names, instrumen
                 else ["instrument_history_detail_unavailable"],
             }
             for purchase in item.get("purchases") or []:
+                # The versioned export carries purchase basis details in its context label.
+                basis = purchase.pop("cost_nkd_basis", None)
+                label = "Простой результат цены на сумму покупки, без выплат"
+                if basis == "included":
+                    label += ". НКД учтён в стоимости покупки."
+                elif basis == "unknown":
+                    label += ". Полный учёт НКД в стоимости покупки неизвестен."
                 purchase["return_context"] = {
                     "method": "simple_on_invested",
-                    "label": "Простой результат цены на сумму покупки, без выплат",
+                    "label": label,
                     "basis": "sale_proceeds_plus_remaining_value_minus_purchase_cost_over_purchase_cost",
                     "base_kopecks": purchase["cost_kopecks"],
                     "start_date": purchase["date"],

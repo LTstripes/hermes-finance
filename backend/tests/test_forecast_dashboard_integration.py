@@ -41,6 +41,7 @@ from hermes_finance.services.monthly_summary import monthly_summary
 from hermes_finance.services.payout_calendar import merged_payout_calendar
 from hermes_finance.services.positions import create_position_snapshot, update_position_snapshot
 from hermes_finance.services.reporting_months import close_reporting_month, create_reporting_month
+from hermes_finance.services.scenario_lab import evaluate_scenario_lab
 
 APPLIED_AT = datetime(2030, 5, 12, 12, 0, tzinfo=UTC)
 UID = "44444444-4444-4444-4444-444444444444"
@@ -601,10 +602,30 @@ def test_read_paths_have_no_provider_or_mutation_calls() -> None:
         assert marker not in source, marker
 
 
-def test_coupon_forecast_distinguishes_unspecified_tax_from_zero(tmp_path):
+def test_forecast_and_scenario_share_coupon_tax_basis(tmp_path):
     session, database = session_for(tmp_path)
     try:
-        month, account, instrument, _ = environment(session)
+        month, account, instrument, snapshot = environment(session)
+        provider_payout(
+            session,
+            month_id=month,
+            account_id=account,
+            instrument_id=instrument,
+            snapshot_id=snapshot,
+            event_kind=PayoutEventKind.COUPON,
+            identity_key="n:77",
+            payment_date=date(2030, 9, 15),
+            per_unit_amount="25.00",
+        )
+        create_deposit_snapshot(
+            session,
+            reporting_month_id=month,
+            account_id=account,
+            name="Synthetic deposit",
+            deposit_type="deposit",
+            balance="1000.00",
+            annual_rate="0.00",
+        )
         for day, tax in [(18, None), (19, "0.00")]:
             create_expected_cash_flow(
                 session,
@@ -622,7 +643,31 @@ def test_coupon_forecast_distinguishes_unspecified_tax_from_zero(tmp_path):
         result = forecast_passive_income(session, month, "v1")
         assert result.breakdown.expected_coupon_net == RubleAmount(1000)
         assert result.breakdown.expected_coupon_tax_unknown == RubleAmount(1000)
-        assert result.breakdown.expected_coupon_announced == RubleAmount(0)
+        assert result.breakdown.expected_coupon_announced == RubleAmount(5000)
+        assert result.annual_total == RubleAmount(7000)
+
+        scenario = evaluate_scenario_lab(
+            session,
+            month,
+            {
+                "deposit_rate_assumption": {
+                    "all_eligible_deposits": True,
+                    "assumed_annual_rate_pct": "0",
+                }
+            },
+        )
+        for projection in (scenario.base, scenario.stressed):
+            forecast = projection["forecast_passive_income"]
+            assert forecast["annual_total_kopecks"] == result.annual_total.kopecks
+            for field in (
+                "expected_coupon_net",
+                "expected_coupon_announced",
+                "expected_coupon_tax_unknown",
+            ):
+                assert (
+                    forecast["breakdown"][f"{field}_kopecks"]
+                    == getattr(result.breakdown, field).kopecks
+                )
     finally:
         session.close()
         database.engine.dispose()

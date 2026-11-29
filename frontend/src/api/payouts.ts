@@ -166,6 +166,7 @@ export type DividendComparison = {
   purchase_basis_kopecks?: string | null;
   market_basis_kopecks?: string | null;
   bond_nkd_basis?: string | null;
+  purchase_nkd_basis?: "included" | "unknown" | null;
   quantity: string | null;
   quantity_date: string | null;
   purchase_percent: string | null;

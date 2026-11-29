@@ -864,7 +864,10 @@ def test_stock_dividend_bases_keep_account_and_quantity_and_amount(tmp_path, mon
         database.engine.dispose()
 
 
-def test_received_coupon_compares_one_credit_to_same_report_position(tmp_path, monkeypatch):
+@pytest.mark.parametrize("purchase_nkd", ["included", "unknown"])
+def test_received_coupon_compares_one_credit_to_same_report_position(
+    tmp_path, monkeypatch, purchase_nkd
+):
     from fastapi.testclient import TestClient
 
     from hermes_finance.main import create_app
@@ -889,7 +892,14 @@ def test_received_coupon_compares_one_credit_to_same_report_position(tmp_path, m
         monkeypatch.setattr(
             dividend_comparisons,
             "_purchases",
-            lambda *args: [{"remaining_quantity": "2", "quantity": "2", "cost_kopecks": "20000"}],
+            lambda *args: [
+                {
+                    "remaining_quantity": "2",
+                    "quantity": "2",
+                    "cost_kopecks": "20000",
+                    "cost_nkd_basis": purchase_nkd,
+                }
+            ],
         )
         from hermes_finance.api.payouts import _calendar_response
 
@@ -906,6 +916,7 @@ def test_received_coupon_compares_one_credit_to_same_report_position(tmp_path, m
         planned = next(
             item for bucket in calendar for item in bucket.items if item.flow_type == "coupon"
         )
+        assert planned.payout_comparison.purchase_nkd_basis == purchase_nkd
         assert planned.payout_comparison.purchase_percent == "2.00"
         assert planned.payout_comparison.market_percent == "1.98"
         assert planned.dividend_comparison is None
@@ -914,6 +925,7 @@ def test_received_coupon_compares_one_credit_to_same_report_position(tmp_path, m
             response = client.get(path)
             assert response.status_code == 200
             result = response.json()
+            assert result["purchase_nkd_basis"] == purchase_nkd
             assert result["purchase_percent"] == "2.00"
             assert result["market_percent"] == "1.98"
             assert result["market_basis_kopecks"] == "20200"
