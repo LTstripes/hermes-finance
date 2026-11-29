@@ -4,10 +4,10 @@ import { Link, useSearchParams } from "react-router";
 
 import { getPassiveIncomeHistory } from "../api/analytics";
 import { getCashFlowLadder } from "../api/cashFlowLadder";
-import { listMonths } from "../api/months";
+import { incomeMonths, incomeOverview } from "./incomeQueries";
 import { plannedVsActual } from "../api/plannedBudget";
 import { listSavings } from "../api/savings";
-import { getIncomePlanOverview, getIncomePlanSummary } from "../api/summary";
+import { getIncomePlanSummary } from "../api/summary";
 import type {
   CashFlowLadder,
   CashFlowLadderEvent,
@@ -827,10 +827,7 @@ function PlanSection({
 
 export default function UiV2IncomePage() {
   const [params, setParams] = useSearchParams();
-  const monthsQuery = useQuery({
-    queryKey: queryKeys.months,
-    queryFn: ({ signal }) => listMonths(signal),
-  });
+  const monthsQuery = useQuery(incomeMonths);
   const months = useMemo(() => sortReportingMonths(monthsQuery.data ?? []), [monthsQuery.data]);
   const latestClosed = months.find((month) => month.status === "closed") ?? null;
   const closedMonths = useMemo(() => months.filter((month) => month.status === "closed"), [months]);
@@ -843,11 +840,7 @@ export default function UiV2IncomePage() {
   const factSelection = resolveFactSelection(params.getAll("month"), closedMonths);
   const factId = factSelection.month?.id ?? null;
 
-  const overview = useQuery({
-    enabled: planningId !== null,
-    queryKey: queryKeys.incomePlanOverview(planningId),
-    queryFn: ({ signal }) => getIncomePlanOverview(planningId as number, signal),
-  });
+  const overview = useQuery(incomeOverview(planningId));
   // Recover each panel independently when one calculation prevents the combined response.
   const summaryFallback = useQuery({
     enabled: planningId !== null && overview.isError,
