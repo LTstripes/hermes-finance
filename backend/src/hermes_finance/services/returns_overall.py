@@ -224,8 +224,10 @@ def _source_accounts(
     native_instruments=True,
     requested_isin=None,
     clean_replacements=frozenset(),
+    canonical=None,
 ):
-    canonical = returns_view._source_scopes(session)
+    if canonical is None:
+        canonical = returns_view._source_scopes(session)
     labels = {a["id"]: a["label"] for a in returns_view._accounts(session, canonical)}
     links = {a: returns_view.account_link(session, a, canonical) for a in set(canonical.values())}
     accounts, grouped = [], defaultdict(list)
@@ -725,14 +727,23 @@ def read_overall(
 ):
     with source_read_snapshot(session):
         months = returns_view._months(session)
-        accounts, instruments, canonical = _source_accounts(
+        canonical = returns_view._source_scopes(session)
+        mappings, reverse = _account_mappings(session, canonical)
+        # Conflicting mappings retain the legacy coverage reasons alongside
+        # the clean amount, even when the old interval itself is unavailable.
+        replaceable = {
+            scope
+            for scope in _clean_replacements
+            if not _identity_conflict(scope.removeprefix("source:"), mappings, reverse)
+        }
+        accounts, instruments, _ = _source_accounts(
             session,
+            canonical=canonical,
             include_instrument_details=include_instrument_details,
             native_instruments=native_instruments,
             defer_history_proof_xirr=not native_instruments,
-            clean_replacements=_clean_replacements,
+            clean_replacements=replaceable,
         )
-        mappings, reverse = _account_mappings(session, canonical)
         for instrument in instruments:
             for account in instrument["accounts"]:
                 account["canonical_account_id"] = account["account_link"]["financial_account_id"]
