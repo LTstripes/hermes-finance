@@ -6198,6 +6198,8 @@ For either `portfolio` or an explicit `account`, exact TWRR may be calculated on
 3. External-flow coverage is complete: explicit boundary amounts are valid, relevant flow membership is authoritative, transfers are resolved when applicable, and conversion is complete.
 4. There are no selected-scope external contribution/withdrawal boundaries requiring an unobserved or unordered split. At portfolio scope, a fully linked transfer between two in-scope accounts is internal and does not violate this condition.
 
+Check each position price against its own reporting snapshot before granting an exact endpoint to portfolio, account or class XIRR/TWRR. For a flow on an endpoint date, use the proven PRE/POST relation of the consumed valuation to decide whether the flow belongs inside the period. A contribution already in the opening valuation or still outside the closing valuation contributes no second flow.
+
 With no selected-scope external boundary flow, the calculator uses the single exact factor:
 
 ```text
@@ -6587,7 +6589,7 @@ ranges within the actual outer statement dates, independently of valuation avail
 Partial calendar-edge months remain incomplete without nulling known period flow totals;
 a gap inside the reported interval makes affected contributions,
 withdrawals, growth and XIRR NULL with `flow_coverage_gap` and `unknown_flow`.
-Independent covered segments remain available. Any Modified Dietz factor `1+r<0`
+Independent covered segments remain available. A missing monthly rate (including a nonpositive Dietz denominator) withholds the chained rate even when both outer endpoints exist. Any Modified Dietz factor `1+r<0`
 withholds the geometric chain with `negative_dietz_factor`, preserving the monthly
 estimate and known growth; a factor exactly zero remains allowed. Rates are Decimal fraction
 strings and money is integer kopecks in this endpoint. Results are
@@ -14058,6 +14060,12 @@ without semantic lying.
 
 <a id="c9-0011-automatic-investment-payout-calendar-18-decision-summary"></a>
 #### Decision summary
+
+#### Single-payment comparisons and scheduled coupon amounts
+
+A comparison uses one credited or announced amount divided by a comparable position basis on the same account, multiplied by 100 and rounded HALF_UP to two decimal places. Purchase and market bases are independently nullable. Market prices must be dated on or before their own reporting snapshot and the comparison cutoff. Keep dated quantities, purchase fees and the source treatment of accrued interest distinguishable. A payment fraction is a single-event measure.
+
+The forecast separates manual expected net coupons from provider-announced coupons with unknown personal tax. Both contribute once to the forecast total. Readers and exports must carry this distinction through to their breakdowns. The instrument card lists the counted cash events underpinning its credited total, including events attributed through a registered issue.
 
 Finance SHALL use a separate provider-payout bounded context rather than silently inserting provider rows into the existing owner-entered `expected_cash_flows` table.
 
