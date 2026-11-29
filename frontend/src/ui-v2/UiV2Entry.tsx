@@ -1,4 +1,7 @@
 import { Component, lazy, type ReactNode, Suspense } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { listMonths } from "../api/months";
+import { queryKeys } from "../queryClient";
 import { Navigate, useLocation, useSearchParams, useParams } from "react-router";
 import { ReturnsMonthRedirect } from "./returns/ReturnsMonthRedirect";
 import { validIsin } from "./returns/navigation";
@@ -243,6 +246,8 @@ export function UiV2CloseEntry() {
 }
 
 export function UiV2IncomeEntry() {
+  // Start the month lookup while the lazy page module is downloading.
+  useQuery({ queryKey: queryKeys.months, queryFn: ({ signal }) => listMonths(signal) });
   return (
     <SuspenseFrame>
       <UiV2IncomePage />

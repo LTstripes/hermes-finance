@@ -8,12 +8,14 @@ import { useAccountName } from "./returns/useAccountName";
 import { useReturnsInvalidated } from "./returns/useReturnsInvalidated";
 import styles from "./UiV2Home.module.css";
 import { UiV2Skeleton } from "./UiV2StateBlocks";
+import { useNearViewport } from "./useNearViewport";
 
 /** Shares the Returns reader, eligibility and session cache; never blocks Home. */
 export function UiV2HomeReturns({ mainSettled }: { mainSettled: boolean }) {
+  const { near, ref } = useNearViewport();
   const [enabled, setEnabled] = useState(false);
   useEffect(() => {
-    if (!mainSettled) return;
+    if (!mainSettled || !near) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const frame = requestAnimationFrame(() => {
       // A task after the frame lets the main widgets paint before this heavy read.
@@ -26,7 +28,7 @@ export function UiV2HomeReturns({ mainSettled }: { mainSettled: boolean }) {
       clearTimeout(timer);
       clearTimeout(fallback);
     };
-  }, [mainSettled]);
+  }, [mainSettled, near]);
   const query = useQuery({
     queryKey: ["returns", "home-summary"],
     queryFn: ({ signal }) => getHomeSummary(signal),
@@ -48,7 +50,11 @@ export function UiV2HomeReturns({ mainSettled }: { mainSettled: boolean }) {
   }, 1n);
 
   return (
-    <section className={`${styles.block} ${styles.s5}`} aria-labelledby="home-returns-title">
+    <section
+      ref={ref}
+      className={`${styles.block} ${styles.s5}`}
+      aria-labelledby="home-returns-title"
+    >
       <div className={styles.blockHead}>
         <div>
           <p className={styles.kicker}>За всю историю</p>

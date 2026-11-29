@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, type Ref, useMemo, useState } from "react";
+import { useNearViewport } from "./useNearViewport";
 import { Link, useLocation, useSearchParams } from "react-router";
 
 import { listAccounts } from "../api/accounts";
@@ -108,6 +109,7 @@ function isIncomplete(coverage: PortfolioSourceCoverage | null | undefined): boo
 }
 
 function SheetSection({
+  sectionRef,
   actions,
   children,
   eyebrow,
@@ -115,6 +117,7 @@ function SheetSection({
   id,
   title,
 }: {
+  sectionRef?: Ref<HTMLElement>;
   actions?: ReactNode;
   children: ReactNode;
   eyebrow: string;
@@ -123,7 +126,12 @@ function SheetSection({
   title: string;
 }) {
   return (
-    <section aria-labelledby={id} className={sheet.section} data-testid={`capital-panel-${id}`}>
+    <section
+      ref={sectionRef}
+      aria-labelledby={id}
+      className={sheet.section}
+      data-testid={`capital-panel-${id}`}
+    >
       <div className={sheet.sectionHead}>
         <div>
           <p className={sheet.eyebrow}>{eyebrow}</p>
@@ -806,6 +814,8 @@ function HoldingsBlock({
 }
 
 export default function UiV2CapitalPage() {
+  // The allocation section follows the explanation even before its data arrives.
+  const explanation = useNearViewport();
   const [params] = useSearchParams();
   const [filter, setFilter] = useState<HoldingFilter>(() => {
     const kind = params.get("holding_kind"),
@@ -845,6 +855,7 @@ export default function UiV2CapitalPage() {
   });
   const capitalChangeQuery = useQuery({
     enabled:
+      explanation.near &&
       closed &&
       isQueryReady(monthsQuery) &&
       isQueryReady(comparisonQuery) &&
@@ -1003,6 +1014,7 @@ export default function UiV2CapitalPage() {
           }
         />
         <SheetSection
+          sectionRef={explanation.ref}
           eyebrow="Структура · ликвидные активы"
           id="capital-allocation-title"
           title="По классам активов"
