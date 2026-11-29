@@ -1,7 +1,9 @@
 """Offline ICF-to-forecast evidence in the existing receipt/reconciliation stores."""
 
 import re
+from collections import defaultdict
 from datetime import UTC, date, datetime
+from itertools import batched
 from pathlib import Path
 
 from sqlalchemy import insert, select, update
@@ -66,16 +68,13 @@ def _physical(session):
     return stamp
 
 
+def _scope(row):
+    kind = row.event_kind if isinstance(row, AppliedProviderPayout) else row.flow_type
+    return (row.account_id, row.instrument_id, kind, row.currency)
+
+
 def _same_scope(actual, forecast):
-    kind = (
-        forecast.event_kind if isinstance(forecast, AppliedProviderPayout) else forecast.flow_type
-    )
-    return (actual.account_id, actual.instrument_id, actual.flow_type, actual.currency) == (
-        forecast.account_id,
-        forecast.instrument_id,
-        kind,
-        forecast.currency,
-    )
+    return _scope(actual) == _scope(forecast)
 
 
 def _future_pool(session, forecast, *, closed_month_id=None):
@@ -84,6 +83,10 @@ def _future_pool(session, forecast, *, closed_month_id=None):
         if forecast.reporting_month_id
         else None
     )
+    return _within_future_window(forecast, month, closed_month_id)
+
+
+def _within_future_window(forecast, month, closed_month_id):
     if month is None or (month.status != "draft" and month.id != closed_month_id):
         return False
     if month.snapshot_date is None:
@@ -106,57 +109,60 @@ def _future_bounds(month):
     return start, end
 
 
-def _forecasts(session, actual, *, selected=()):
-    result = []
-    history = list(
-        session.scalars(
-            select(AppliedPayoutReconciliation).where(
-                AppliedPayoutReconciliation.investment_cash_flow_id == actual.id
-            )
-        )
+def _forecast_query(model):
+    query = (
+        select(model, ReportingMonth)
+        .join(ReportingMonth, ReportingMonth.id == model.reporting_month_id)
+        .where(model.archived_from_period.is_(None))
+        .order_by(model.id)
+        .execution_options(populate_existing=True)
     )
-    historical_apps = {r.applied_payout_id for r in history}
-    historical_ecfs = {r.expected_cash_flow_id for r in history}
-    historical_keys = {r.provider_event_key for r in history if r.provider_event_key}
-    for kind, ident in selected:
-        if kind == "app" and (chosen := session.get(AppliedProviderPayout, ident)) is not None:
-            historical_keys.add(event_key(chosen))
+    if model is AppliedProviderPayout:
+        query = query.where(model.lifecycle == "active")
+    return query
+
+
+def _matching_forecasts(actual, rows, history, selected=(), selected_event_keys=()):
+    historical_ids = {("app", r.applied_payout_id) for r in history}
+    historical_ids.update(("ecf", r.expected_cash_flow_id) for r in history)
+    historical_ids.update(selected)
+    keys = {r.provider_event_key for r in history if r.provider_event_key}
+    keys.update(selected_event_keys)
+    result = []
+    for kind, row, month in rows:
+        start, end = _future_bounds(month)
+        day = row.payment_date if kind == "app" else row.expected_date
+        if (
+            (kind, row.id) in historical_ids
+            or (kind == "app" and keys and event_key(row) in keys)
+            or (start <= day < end and abs((day - actual.event_date).days) <= 3)
+        ):
+            result.append((kind, row))
+    return result
+
+
+def _forecasts(session, actual, *, selected=()):
+    history = session.scalars(
+        select(AppliedPayoutReconciliation).where(
+            AppliedPayoutReconciliation.investment_cash_flow_id == actual.id
+        )
+    ).all()
+    selected_keys = [
+        event_key(chosen)
+        for kind, ident in selected
+        if kind == "app" and (chosen := session.get(AppliedProviderPayout, ident)) is not None
+    ]
+    rows = []
     for model, kind in ((AppliedProviderPayout, "app"), (ExpectedCashFlow, "ecf")):
         flow_kind = model.event_kind if kind == "app" else model.flow_type
-        for row in session.scalars(
-            select(model)
-            .where(
-                model.account_id == actual.account_id,
-                model.instrument_id == actual.instrument_id,
-                model.currency == actual.currency,
-                flow_kind == actual.flow_type,
-                model.archived_from_period.is_(None),
-                model.reporting_month_id.is_not(None),
-            )
-            .order_by(model.id)
-            .execution_options(populate_existing=True)
-        ):
-            if (
-                not _same_scope(actual, row)
-                or row.archived_from_period is not None
-                or row.reporting_month_id is None
-            ):
-                continue
-            if kind == "app" and row.lifecycle != "active":
-                continue
-            month = session.get(ReportingMonth, row.reporting_month_id)
-            if month is None:
-                continue
-            start, end = _future_bounds(month)
-            day = row.payment_date if kind == "app" else row.expected_date
-            explicit = (kind, row.id) in selected or row.id in (
-                historical_apps if kind == "app" else historical_ecfs
-            )
-            if kind == "app" and event_key(row) in historical_keys:
-                explicit = True
-            if explicit or (start <= day < end and abs((day - actual.event_date).days) <= 3):
-                result.append((kind, row))
-    return result
+        query = _forecast_query(model).where(
+            model.account_id == actual.account_id,
+            model.instrument_id == actual.instrument_id,
+            model.currency == actual.currency,
+            flow_kind == actual.flow_type,
+        )
+        rows.extend((kind, row, month) for row, month in session.execute(query))
+    return _matching_forecasts(actual, rows, history, selected, selected_keys)
 
 
 def _forecast_snapshot(session, kind, row):
@@ -690,6 +696,53 @@ def _distinct_current(session, actual, kind, forecast):
         return False
 
 
+def _obligation_inputs(session, proofs, *, calendar_month_id, closed_month_id):
+    # Bind a bounded group of source facts and their histories together. Keep each
+    # actual's scope and explicit links separate even when several share a forecast.
+    for batch in batched(proofs, 400):
+        ids = {ident for ident, _, _, _ in batch}
+        actuals = {
+            row.id: row
+            for row in session.scalars(
+                select(InvestmentCashFlow).where(InvestmentCashFlow.id.in_(ids))
+            )
+        }
+        bases = {
+            row.request_id: row
+            for row in session.scalars(
+                select(BrokerMonthApply).where(
+                    BrokerMonthApply.request_id.in_(
+                        {proof["base_request_id"] for _, _, proof, _ in batch}
+                    )
+                )
+            )
+        }
+        links = defaultdict(list)
+        for link in session.scalars(
+            select(AppliedPayoutReconciliation)
+            .where(AppliedPayoutReconciliation.investment_cash_flow_id.in_(ids))
+            .order_by(AppliedPayoutReconciliation.id)
+        ):
+            links[link.investment_cash_flow_id].append(link)
+        scopes = {_scope(actual) for actual in actuals.values()}
+        accounts = {actual.account_id for actual in actuals.values()}
+        rows = defaultdict(list)
+        for model, kind in ((AppliedProviderPayout, "app"), (ExpectedCashFlow, "ecf")):
+            query = _forecast_query(model).where(model.account_id.in_(accounts))
+            if calendar_month_id is not None:
+                query = query.where(model.reporting_month_id == calendar_month_id)
+            for row, month in session.execute(query):
+                scope = _scope(row)
+                if scope in scopes and _within_future_window(row, month, closed_month_id):
+                    rows[scope].append((kind, row, month))
+        for ident, receipt, proof, target in batch:
+            actual = actuals.get(ident)
+            base = bases.get(proof["base_request_id"])
+            if actual is not None and base is not None and journal.kind(base) == journal.SOURCE:
+                forecasts = _matching_forecasts(actual, rows[_scope(actual)], links[ident])
+                yield actual, base, receipt, proof, target, links[ident], forecasts
+
+
 def obligations(
     session,
     month_id=None,
@@ -703,23 +756,17 @@ def obligations(
     """Pure current source-owned obligations, independent of UI forecast version."""
     result = []
     base_findings = {}
-    for (role, ident), (receipt, proof, target) in latest_proofs(session).items():
-        if (
-            role not in {"coupon", "dividend"}
-            or (month_id is not None and receipt.reporting_month_id != month_id)
-            or (account_id is not None and receipt.account_id != account_id)
-        ):
-            continue
-        base = session.get(BrokerMonthApply, proof["base_request_id"])
-        actual = session.get(InvestmentCashFlow, ident)
-        if base is None or journal.kind(base) != journal.SOURCE or actual is None:
-            continue
-        forecasts = [
-            (kind, forecast)
-            for kind, forecast in _forecasts(session, actual)
-            if (calendar_month_id is None or forecast.reporting_month_id == calendar_month_id)
-            and _future_pool(session, forecast, closed_month_id=closed_month_id)
-        ]
+    proofs = (
+        (ident, receipt, proof, target)
+        for (role, ident), (receipt, proof, target) in latest_proofs(session).items()
+        if role in {"coupon", "dividend"}
+        and (month_id is None or receipt.reporting_month_id == month_id)
+        and (account_id is None or receipt.account_id == account_id)
+    )
+    for actual, base, receipt, proof, target, links, forecasts in _obligation_inputs(
+        session, proofs, calendar_month_id=calendar_month_id, closed_month_id=closed_month_id
+    ):
+        ident = actual.id
         if require_candidates and not forecasts:
             continue  # No competitor means no settlement obligation or future exclusion.
         if base.request_id not in base_findings:
@@ -729,13 +776,6 @@ def obligations(
         )
         if stale_economics and not include_stale:
             continue  # Existing source/Money guards own lost economic authority.
-        links = list(
-            session.scalars(
-                select(AppliedPayoutReconciliation)
-                .where(AppliedPayoutReconciliation.investment_cash_flow_id == ident)
-                .order_by(AppliedPayoutReconciliation.id)
-            )
-        )
         states = {link.id: relation_state(session, link) for link in links}
         candidates = []
         for kind, forecast in forecasts:
