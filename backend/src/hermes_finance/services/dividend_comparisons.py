@@ -56,6 +56,8 @@ def _purchases(session, scope, isin, day):
     if start >= day or max(original.covered_to for original in originals) < day:
         return None
     result = read_clean_account(session, scope, start, day, isin=isin, include_purchases=True)
+    if result["currency"] != "RUB":
+        return None
     rows = [
         row
         for row in result["instruments"]
@@ -75,11 +77,7 @@ def dividend_comparisons(session, months, month_id):
     with source_read_snapshot(session):
         for item in items:
             instrument = session.get(Instrument, item.instrument_id)
-            if (
-                not instrument
-                or instrument.instrument_type != "stock"
-                or instrument.currency != "RUB"
-            ):
+            if not instrument or instrument.instrument_type != "stock":
                 continue
             detail = dict(
                 quantity=None,

@@ -766,7 +766,11 @@ def test_stock_dividend_bases_keep_account_and_quantity_and_amount(tmp_path, mon
     try:
         month, account, _, _ = build_environment(session)
         stock = create_instrument(
-            session, name="Dividend issuer", instrument_type="stock", isin="RU000A123456"
+            session,
+            name="Dividend issuer",
+            instrument_type="stock",
+            isin="RU000A123456",
+            currency="USD",
         )
         other = create_account(session, name="Other brokerage", account_type=AccountType.BROKERAGE)
         for owner, price in [(account, "500.00"), (other.id, "900.00")]:
