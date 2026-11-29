@@ -65,7 +65,12 @@ export class UiV2ErrorBoundary extends Component<{ children: ReactNode }, { fail
 export function UiV2LoadingFallback() {
   const { pathname } = useLocation();
   return (
-    <UiV2Shell busy header={<h1>{screenTitle(pathname)}</h1>} showRefresh={false}>
+    <UiV2Shell
+      busy
+      header={<h1>{screenTitle(pathname)}</h1>}
+      showRefresh={false}
+      loadMonthStatus={false}
+    >
       <UiV2Skeleton label="Загружаем раздел…" />
     </UiV2Shell>
   );

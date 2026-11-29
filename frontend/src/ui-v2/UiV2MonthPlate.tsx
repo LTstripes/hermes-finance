@@ -12,9 +12,10 @@ import styles from "./UiV2Page.module.css";
  * endpoint: the close workflow is too heavy to load on every page (#1067).
  * Without a loaded month it stays a plain link to the month workspace.
  */
-export function UiV2MonthPlate() {
+export function UiV2MonthPlate({ loadStatus = true }: { loadStatus?: boolean }) {
   const { pathname, search } = useLocation();
   const statusQuery = useQuery({
+    enabled: loadStatus,
     queryKey: queryKeys.monthWorkingStatus,
     queryFn: ({ signal }) => getMonthWorkingStatus(signal),
   });
