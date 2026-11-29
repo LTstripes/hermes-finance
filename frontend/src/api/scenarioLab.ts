@@ -85,7 +85,12 @@ export type ScenarioReportingMonth = {
   status: "draft" | "closed" | (string & {});
 };
 
-export type ScenarioSupportStatus = "supported" | "unknown" | "unavailable" | (string & {});
+export type ScenarioSupportStatus =
+  | "supported"
+  | "partial"
+  | "unknown"
+  | "unavailable"
+  | (string & {});
 
 export type ScenarioMetricSupport = {
   status: ScenarioSupportStatus;
@@ -120,7 +125,8 @@ export type ScenarioTopPositionRow = {
 };
 
 export type ScenarioAccountAllocationRow = {
-  account_id: number;
+  account_id: number | null;
+  unassigned?: boolean;
   amount: string;
   amount_kopecks: number;
   share_pct: string | null;

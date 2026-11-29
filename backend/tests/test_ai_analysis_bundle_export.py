@@ -1292,7 +1292,7 @@ def test_two_account_snapshot_gap_propagates_across_review_goal_and_allocation(
         assert exported["denominator"]["amount"] == subtotal
         assert source["denominator"]["amount"] == subtotal
         assert source["support"]["status"] == "supported"
-        assert snapshot_reason not in source["support"]["reason_codes"]
+        assert snapshot_reason in source["support"]["reason_codes"]
         assert _share_pairs(exported["items"], nested=True) == _share_pairs(
             source["items"], nested=False
         )
