@@ -320,6 +320,7 @@ test("ui-v2 Home Returns: ranking and charts fit desktop zoom @viewport-owned", 
   }));
   await page.goto("/v2");
   const panel = page.getByRole("region", { name: "Доходность бумаг" });
+  await panel.scrollIntoViewIfNeeded();
   await expect(panel).toContainText("в плюсе 4 · в минусе 4");
   await expect(panel.getByRole("listitem")).toHaveCount(6);
   await expect(panel.getByRole("link", { name: "Все бумаги →" })).toHaveAttribute(
