@@ -276,6 +276,8 @@ date-keyed, independent of reporting-month ownership/status. Only confirmed
 links reference `expense_entries`; diary commands never write monthly facts,
 create income, change Close/Reopen, capital or monthly cash-flow calculations.
 
+The spending month projects category amounts separately for each expense type using the same contributions and normalized category identifiers as the operation list. A filtered category’s share uses the positive category subtotals of that selection. A refund reduces its original type’s net amount and can produce a negative historical point.
+
 Persisted entities:
 
 - `spending_uploads`: source (`alfa_csv`/`manual_md`), month, local account,
@@ -1637,6 +1639,8 @@ Capital-composition history contains only `ReportingMonth.status == closed` mont
 Draft months are excluded even if they currently contain positions or balances. Reopening a previously closed month removes it from this historical result until it is closed again, matching the existing meaning of closed-month history elsewhere in the application.
 
 Returned points are ordered strictly by `(year ASC, month ASC)`.
+
+An included position priced after the snapshot date makes capital on that date unavailable. Dependent history differences, mortgage coverage, capital goals and scenario baselines must carry that limitation. Explicit zero remains available when supported by the snapshot. Account breakdowns attribute cash with an account ID to that account.
 
 
 <a id="c2-0007-capital-composition-history-20-2-missing-calendar-months-are-unknown-not-zero"></a>
