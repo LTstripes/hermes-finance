@@ -13,6 +13,15 @@ from hermes_finance.domain.clean_instrument_return import (
     trade_amount_with_nkd,
 )
 
+UNKNOWN_PURCHASE_NKD = "purchase_nkd_basis_unknown"
+
+
+def purchase_cost_nkd_basis(lot, instrument_type):
+    if instrument_type != "bond" or lot.get("cost_kopecks") is None:
+        return None
+    reasons = lot.get("reason_codes")
+    return "included" if reasons is not None and UNKNOWN_PURCHASE_NKD not in reasons else "unknown"
+
 
 def _purchase_nkd_basis(event, instrument_type):
     if instrument_type != "bond":
@@ -143,6 +152,9 @@ def _observed_purchase_facts(analysis, isin, *, instrument_type):
             or day > event.depository_settlement_date
         ):
             continue
+        reasons = ["purchase_allocation_unproven", *clean_trade_assumptions(event)]
+        if _purchase_nkd_basis(event, instrument_type) == "unknown":
+            reasons.append(UNKNOWN_PURCHASE_NKD)
         rows.append(
             {
                 "id": hashlib.sha256(event.event_key.encode("utf-8")).hexdigest()[:24],
@@ -151,13 +163,12 @@ def _observed_purchase_facts(analysis, isin, *, instrument_type):
                 "quantity": format(quantity, "f"),
                 "remaining_quantity": None,
                 "cost_kopecks": str(amount),
-                "cost_nkd_basis": _purchase_nkd_basis(event, instrument_type),
                 "sale_proceeds_kopecks": None,
                 "value_kopecks": None,
                 "price_result_kopecks": None,
                 "return_fraction": None,
                 "status": "partial",
-                "reason_codes": ["purchase_allocation_unproven", *clean_trade_assumptions(event)],
+                "reason_codes": reasons,
             }
         )
     return sorted(rows, key=lambda row: (row["date"], row["id"])) or None
@@ -543,6 +554,8 @@ def _fifo_purchase_price_contributions(
             if value is None:
                 reasons.append("closing_value_unknown")
             reasons.extend(sorted(lot["assumptions"]))
+            if lot["cost_nkd_basis"] == "unknown":
+                reasons.append(UNKNOWN_PURCHASE_NKD)
             results.append(
                 {
                     "id": hashlib.sha256(lot["key"].encode("utf-8")).hexdigest()[:24],
@@ -552,7 +565,6 @@ def _fifo_purchase_price_contributions(
                     "remaining_quantity": format(lot["remaining"], "f")
                     if lot["remaining"] is not None
                     else None,
-                    "cost_nkd_basis": lot["cost_nkd_basis"],
                     "cost_kopecks": str(lot["cost"]) if lot["cost"] is not None else None,
                     "sale_proceeds_kopecks": str(lot["proceeds"])
                     if lot["proceeds"] is not None

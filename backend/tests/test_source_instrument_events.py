@@ -3624,7 +3624,7 @@ def test_clean_bond_retains_only_independently_proved_principal(db, case):
         assert result["purchases"][0]["price_result_kopecks"] == "1000"
         assert result["purchases"][0]["status"] == "partial"
         assert "source_nkd_conflict" in result["purchases"][0]["reason_codes"]
-        assert result["purchases"][0]["cost_nkd_basis"] == "unknown"
+        assert "purchase_nkd_basis_unknown" in result["purchases"][0]["reason_codes"]
     else:
         # Linked principal and NKD money that miss the total leave it undefined.
         assert result["pnl"]["value"] is None

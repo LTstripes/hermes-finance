@@ -15,6 +15,7 @@ from hermes_finance.persistence import (
     ReportingMonth,
 )
 from hermes_finance.services.clean_instrument_return import read_clean_account
+from hermes_finance.services.clean_purchase_returns import purchase_cost_nkd_basis
 from hermes_finance.services.returns_view import _accounts
 from hermes_finance.services.source_monthly_returns import _source_read_inputs, source_read_snapshot
 
@@ -111,7 +112,7 @@ def _bases(session, snap, day, kind, isin, scopes):
         purchase_nkd = (
             "included"
             if all(
-                lot.get("cost_nkd_basis") == "included"
+                purchase_cost_nkd_basis(lot, kind) == "included"
                 for lot in lots
                 if Decimal(lot["remaining_quantity"]) > 0
             )

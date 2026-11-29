@@ -897,7 +897,9 @@ def test_received_coupon_compares_one_credit_to_same_report_position(
                     "remaining_quantity": "2",
                     "quantity": "2",
                     "cost_kopecks": "20000",
-                    "cost_nkd_basis": purchase_nkd,
+                    "reason_codes": []
+                    if purchase_nkd == "included"
+                    else ["purchase_nkd_basis_unknown"],
                 }
             ],
         )
