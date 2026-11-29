@@ -1572,6 +1572,26 @@ def test_snapshot_check_source_unchanged_and_comparison(db, tmp_path, monkeypatc
     assert "True -> False" in checker.differences(result, previous)[0]
 
 
+def test_clean_overview_replaces_only_unavailable_legacy_interval(db, monkeypatch):
+    from test_returns_read_efficiency_service import _append_stale_proof, _saved_investment
+
+    _saved_investment(db, monkeypatch)
+    _append_stale_proof(db)
+    reader = overall.read_overall
+    with monkeypatch.context() as prior:
+
+        def with_all_legacy_inputs(session, **kwargs):
+            kwargs.pop("_clean_replacements")
+            return reader(session, **kwargs)
+
+        prior.setattr(overall, "read_overall", with_all_legacy_inputs)
+        with db.session_factory() as session:
+            expected = overall.read_clean_overall(session, include_instrument_details=True)
+    assert any(row["proof_status"] == "stale" for row in expected["source_accounts"])
+    with db.session_factory() as session:
+        assert overall.read_clean_overall(session, include_instrument_details=True) == expected
+
+
 def test_home_summary_matches_full_projection_without_rates_or_position_decomposition(
     db, monkeypatch
 ):

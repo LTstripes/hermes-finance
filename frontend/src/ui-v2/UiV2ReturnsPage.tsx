@@ -101,25 +101,33 @@ export default function UiV2ReturnsPage() {
   const scope =
     params.getAll("accounts").length > 1 ? "invalid" : (params.get("accounts") ?? "all");
   const overviewKey = ["returns", "overall", "summaries"];
-  const needsHeadline = !params.size && !queryClient.getQueryData(overviewKey);
+  const headlineKey = ["returns", "home-summary"];
+  const invalidated = useReturnsInvalidated(overviewKey);
+  const savedHeadline = queryClient.getQueryState(headlineKey);
+  // A direct visit starts one overview read. Navigation from Home can reuse
+  // its securities subtotal or revalidate it if a write retired both reads.
+  const needsHeadline =
+    !params.size &&
+    (invalidated || !queryClient.getQueryData(overviewKey)) &&
+    (savedHeadline?.data !== undefined || savedHeadline?.fetchStatus === "fetching");
   const headline = useQuery({
-    queryKey: ["returns", "home-summary"],
+    queryKey: headlineKey,
     queryFn: ({ signal }) => getHomeSummary(signal),
     staleTime: 5 * 60 * 1000,
     enabled: needsHeadline,
   });
-  const headlineInvalidated = useReturnsInvalidated(["returns", "home-summary"]);
+  const headlineInvalidated = useReturnsInvalidated(headlineKey);
   const query = useQuery({
     queryKey: overviewKey,
     queryFn: ({ signal }) => getOverall(signal, true),
     staleTime: 5 * 60 * 1000,
-    enabled: !needsHeadline || headline.isFetched,
+    enabled: !needsHeadline || headline.isError || (headline.isSuccess && !headlineInvalidated),
   });
-  const invalidated = useReturnsInvalidated(overviewKey);
   const data = !invalidated && !query.isError ? query.data : undefined;
   useReturnsPrefetch("overall", Boolean(data) && !query.isFetching);
   const firstResult =
     needsHeadline && !headlineInvalidated && headline.isSuccess ? headline.data.result : undefined;
+  const loading = query.isFetching || (needsHeadline && headline.isFetching);
   const search = params.get("q") ?? "";
   const sort = params.get("sort") ?? "pnl-absolute";
   const kind = params.get("kind") ?? "all";
@@ -348,7 +356,7 @@ export default function UiV2ReturnsPage() {
       <UiV2Shell
         showRefresh={false}
         active="returns"
-        busy={query.isFetching || (needsHeadline && headline.isFetching)}
+        busy={loading}
         header={
           <div className={sheet.titleRow}>
             <h1>Доходность</h1>
@@ -359,7 +367,7 @@ export default function UiV2ReturnsPage() {
               <button
                 type="button"
                 className={layout.quiet}
-                disabled={query.isFetching}
+                disabled={loading}
                 onClick={() => void queryClient.invalidateQueries({ queryKey: ["returns"] })}
               >
                 Обновить
@@ -376,14 +384,7 @@ export default function UiV2ReturnsPage() {
             { label: "По месяцам", to: "/v2/returns/account", active: false },
           ]}
         />
-        {query.isError ? (
-          <p role="alert">
-            Не удалось загрузить доходность.{" "}
-            <button type="button" onClick={() => void query.refetch()}>
-              Повторить
-            </button>
-          </p>
-        ) : !data && firstResult && firstResult.amount.value !== null ? (
+        {!data && firstResult && firstResult.amount.value !== null ? (
           <section className={layout.total} aria-label="Результат">
             <h2 className={sheet.eyebrow}>Результат по бумагам</h2>
             <strong className={sheet.hero} title={displayMetric(firstResult.amount, true)}>
@@ -401,13 +402,25 @@ export default function UiV2ReturnsPage() {
                 }
               </p>
             )}
-            <p role="status" className={layout.note}>
-              Загружаем показатели по счетам и бумагам…
-            </p>
+            {loading && (
+              <p role="status" className={layout.note}>
+                Загружаем показатели по счетам и бумагам…
+              </p>
+            )}
           </section>
-        ) : (query.isFetching || headline.isFetching) && !data ? (
+        ) : loading && !data ? (
           <UiV2Skeleton label="Загружаем доходность…" expectedTime />
         ) : null}
+        {query.isError && (
+          <p role="alert">
+            {firstResult?.amount.value != null
+              ? "Не удалось загрузить показатели по счетам и бумагам."
+              : "Не удалось загрузить доходность."}{" "}
+            <button type="button" onClick={() => void query.refetch()}>
+              Повторить
+            </button>
+          </p>
+        )}
         {query.isFetching && data && (
           <p role="status" className={layout.note}>
             Обновляем…

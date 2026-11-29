@@ -223,6 +223,7 @@ def _source_accounts(
     defer_history_proof_xirr=False,
     native_instruments=True,
     requested_isin=None,
+    clean_replacements=frozenset(),
 ):
     canonical = returns_view._source_scopes(session)
     labels = {a["id"]: a["label"] for a in returns_view._accounts(session, canonical)}
@@ -241,6 +242,28 @@ def _source_accounts(
         from hermes_finance.services.source_account_history import latest_history
 
         proof = latest_history(reports)
+        if scope in clean_replacements and (
+            proof is None or (proof["status"] != "current" and proof["interval"] is None)
+        ):
+            # An absent/stale whole-history proof with no interval contributes
+            # no valuation, eligible income or coverage for snapshot overlap.
+            # The verified clean projection below owns this account's period,
+            # instrument count, components and known results. Don't extend
+            # the rejected historical interval just to discard that work.
+            accounts.append(
+                {
+                    "scope": scope,
+                    "label": labels[scope],
+                    "account_link": links[account],
+                    "period": None,
+                    "valuation_date": None,
+                    "result": None,
+                    "proof_status": proof["status"] if proof else "absent",
+                    "reason_codes": [],
+                    "instrument_count": 0,
+                }
+            )
+            continue
         selected, _ = _source_read_inputs(session, account)
         metadata = _identities([view for _, view, error in selected if not error and view])
         extended = proof
@@ -693,7 +716,13 @@ def _mixed_result(session, accounts, gold, months, mappings, reverse):
     }
 
 
-def read_overall(session, *, include_instrument_details=False, native_instruments=True):
+def read_overall(
+    session,
+    *,
+    include_instrument_details=False,
+    native_instruments=True,
+    _clean_replacements=frozenset(),
+):
     with source_read_snapshot(session):
         months = returns_view._months(session)
         accounts, instruments, canonical = _source_accounts(
@@ -701,6 +730,7 @@ def read_overall(session, *, include_instrument_details=False, native_instrument
             include_instrument_details=include_instrument_details,
             native_instruments=native_instruments,
             defer_history_proof_xirr=not native_instruments,
+            clean_replacements=_clean_replacements,
         )
         mappings, reverse = _account_mappings(session, canonical)
         for instrument in instruments:
@@ -772,15 +802,20 @@ def _clean_overview_projection(
     with source_read_snapshot(session):
         # Only account evidence and non-security components survive this overlay.
         # The independently guarded clean read below owns every instrument row.
-        legacy = (
-            _home_source_components(session)
-            if securities_only
-            else read_overall(session, include_instrument_details=False, native_instruments=False)
-        )
         clean = read_clean_overview(
             session,
             include_position_rates=not home_summary,
             include_position_results=not home_summary,
+        )
+        legacy = (
+            _home_source_components(session)
+            if securities_only
+            else read_overall(
+                session,
+                include_instrument_details=False,
+                native_instruments=False,
+                _clean_replacements={row["scope"] for row in clean["accounts"]},
+            )
         )
         indexed = {row["scope"]: row for row in legacy["source_accounts"]}
         instruments = {}
