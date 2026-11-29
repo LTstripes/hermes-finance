@@ -11,6 +11,7 @@ from hermes_finance.services import source_investment_proofs as proofs
 SEMANTIC_MODULES = (
     "api/read_cache.py",
     "services/returns_home.py",
+    "services/returns_overall.py",
     "services/portfolio_annual_return.py",
     "services/portfolio_annual_evidence.py",
     "domain/clean_instrument_return.py",
@@ -59,6 +60,8 @@ SEMANTIC_MODULES = (
 )
 
 # Pin the revision alongside the digest so bumping either alone fails the guard.
+# The overview uses the same V23 inputs and eligibility after batching.
+# The XIRR shortcut reaches the original bracket after certifying a unique root.
 # V23 adds clean gold FIFO decomposition. Source operands and receipt
 # dependencies stay unchanged; V22 retains exact-dependency compatibility.
 # B9 adds an independently guarded read projection, without changing receipts.
@@ -67,7 +70,7 @@ SEMANTIC_MODULES = (
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
     "source_investment_semantics_v23",
-    "90dcf84b62df7dfe44cedb46b860a5ff756a1db0a7983877774badf85e2a5961",
+    "d4feffb08e81f51961faf30c3d71074c0f50f8ab63beb9d523e0cb7555e85fc7",
 )
 
 
