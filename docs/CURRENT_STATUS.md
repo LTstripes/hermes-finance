@@ -5,7 +5,7 @@
 <a id="s1"></a>
 ## 1. Code, release, installation and UAT
 
-На Stable установлена [1.24.1](https://github.com/LTstripes/hermes-finance/releases/tag/v1.24.1). Проверка 29 ноября подтвердила версию и ответ сервиса. Установка от 22 ноября прошла с резервным копированием. База и копия совпали по 92 таблицам схемы 0073. [Результаты установки](https://github.com/LTstripes/hermes-finance/pull/1267)
+Последний опубликованный выпуск указан в [GitHub Releases](https://github.com/LTstripes/hermes-finance/releases/latest). На Stable установлена [1.24.1](https://github.com/LTstripes/hermes-finance/releases/tag/v1.24.1). Проверка 29 ноября подтвердила версию и ответ сервиса. Установка от 22 ноября прошла с резервным копированием. База и копия совпали по 92 таблицам схемы 0073. [Результаты установки](https://github.com/LTstripes/hermes-finance/pull/1267)
 
 <a id="s2"></a>
 ## 2. Integrated code and limitations
