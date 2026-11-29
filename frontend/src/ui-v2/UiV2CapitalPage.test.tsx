@@ -441,8 +441,8 @@ it("explains a partial current report once when the previous report is complete"
 it("shows overview sums in whole rubles and keeps kopecks in holdings and on hover", async () => {
   const { mount, state } = setup();
   if (!state.comparison.current) throw new Error("Missing current comparison fixture");
-  state.comparison.current.liquid_capital_net.amount = "2803900.45";
-  state.comparison.current.liquid_assets_total.amount = "3203900.50";
+  state.comparison.current.liquid_capital_net = { amount: "2803900.45", currency: "RUB" };
+  state.comparison.current.liquid_assets_total = { amount: "3203900.50", currency: "RUB" };
   state.risk.allocation_by_asset_class.items[0].amount.amount = "803900.60";
   state.cash[0].amount.amount = "803900.60";
   mount();
@@ -544,8 +544,8 @@ it("keeps a genuine zero capital and omits zero allocation rows without inventin
     item.amount.amount = "0.00";
     item.share_pct = null;
   }
-  state.risk.allocation_by_asset_class.denominator.amount = "0.00";
-  state.risk.allocation_by_asset_class.covered_amount.amount = "0.00";
+  state.risk.allocation_by_asset_class.denominator = { amount: "0.00", currency: "RUB" };
+  state.risk.allocation_by_asset_class.covered_amount = { amount: "0.00", currency: "RUB" };
   state.risk.allocation_by_asset_class.coverage_pct = null;
   mount();
 

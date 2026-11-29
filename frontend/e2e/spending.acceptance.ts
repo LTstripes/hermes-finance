@@ -54,6 +54,101 @@ month: ${month}
 | 20.10 | 80 | Продукты | Аптека | сбер |
 `);
 
+test("spending: mixed category types reconcile in the table, drill-down and signed history", async ({
+  page,
+}) => {
+  const report = await page.request.post("/api/months", {
+    data: { year: 2018, month: 10, snapshot_date: "2018-10-31" },
+  });
+  expect(report.ok()).toBeTruthy();
+  const { id } = await report.json();
+  for (const [category, expense_type, amount] of [
+    ["ПРОДУКТЫ", "mandatory", "100.00"],
+    ["продукты", "comfortable", "60.00"],
+    ["Досуг", "comfortable", "20.00"],
+  ]) {
+    const entry = await page.request.post("/api/expenses", {
+      data: { reporting_month_id: id, category, amount: { amount, currency: "RUB" }, expense_type },
+    });
+    expect(entry.ok()).toBeTruthy();
+  }
+  for (const [number, refund] of [
+    ["09", "30"],
+    ["10", "40"],
+  ]) {
+    const selectedMonth = `2018-${number}`;
+    const body = [
+      "---",
+      "finance_expenses: 1",
+      `month: ${selectedMonth}`,
+      "---",
+      "",
+      "| Дата | Сумма | Категория | Описание | Оплата |",
+      "| --- | --- | --- | --- | --- |",
+      `| 05.${number} | -${refund} | Продукты | Возврат | нал |`,
+    ].join("\n");
+    const preview = await page.request.post("/api/spending/preview", {
+      multipart: {
+        month: selectedMonth,
+        manual: { name: "manual.md", mimeType: "text/markdown", buffer: Buffer.from(body) },
+      },
+    });
+    expect(preview.ok()).toBeTruthy();
+    const { preview_id } = await preview.json();
+    expect(
+      (await page.request.post(`/api/spending/preview/${preview_id}/apply`, { data: {} })).ok(),
+    ).toBeTruthy();
+  }
+
+  await page.goto("/v2/spending?month=2018-10");
+  const panel = page
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: "Категории", exact: true }) });
+  const total = panel.getByText("Итого", { exact: true }).locator("..");
+  const category = panel.getByRole("button", { name: /^Продукты/ });
+  await expect(category).toHaveCount(1);
+  await expect(category).toContainText(/120\s*₽/);
+  await expect(total).toHaveText(/140\s*₽/);
+
+  await panel.getByRole("button", { name: "Комфорт", exact: true }).click();
+  await expect(category).toContainText(/60\s*₽/);
+  await expect(category).toContainText(/75,0\s*%/);
+  await expect(total).toHaveText(/80\s*₽/);
+  await category.click();
+  const detail = panel.getByTestId("spending-category-history");
+  await expect(detail.getByRole("button", { name: /Октябрь.*60/ })).toBeVisible();
+  await expect(panel.getByRole("row").filter({ hasText: /60\s*₽/ })).toHaveCount(1);
+  await panel.getByRole("button", { name: "Обязательные", exact: true }).click();
+  await expect(category).toContainText(/100\s*₽/);
+  await expect(total).toHaveText(/100\s*₽/);
+  await expect(detail.getByRole("button", { name: /Октябрь.*100/ })).toBeVisible();
+  await expect(panel.getByRole("row").filter({ hasText: /100\s*₽/ })).toHaveCount(1);
+  await panel.getByRole("button", { name: "Прочие", exact: true }).click();
+  await expect(total).toHaveText(/[-−]40\s*₽/);
+  await expect(panel.getByText("Возвраты", { exact: true })).toBeVisible();
+  await expect(detail.getByRole("button", { name: /Октябрь.*[-−]40/ })).toBeVisible();
+  await expect(panel.getByRole("row").filter({ hasText: /Возврат.*40/ })).toHaveCount(1);
+
+  const chart = page.getByTestId("spending-history");
+  await expect(chart.getByRole("button", { name: /Сентябрь.*[-−]30/ })).toBeVisible();
+  await expect(chart.getByRole("button", { name: /Октябрь.*140/ })).toBeVisible();
+  await expect(chart.locator("svg text").filter({ hasText: /140\s*₽/ })).toHaveCount(1);
+  const negativeBars = chart.locator('path[fill="var(--c-other)"]');
+  await expect(negativeBars).toHaveCount(2);
+  const zero = Number(await chart.locator(".recharts-reference-line-line").getAttribute("y1"));
+  const boxes = await negativeBars.evaluateAll((paths) =>
+    paths.map((path) => {
+      const { y, height } = (path as SVGGraphicsElement).getBBox();
+      return { y, height };
+    }),
+  );
+  for (const { y, height } of boxes) {
+    expect(y).toBeCloseTo(zero, 1);
+    expect(height).toBeGreaterThan(0);
+  }
+  expect(boxes[1].height / boxes[0].height).toBeCloseTo(4 / 3, 2);
+});
+
 test("spending: CSV and Markdown, disappearance, manual decision, saved review and charts", async ({
   page,
 }) => {

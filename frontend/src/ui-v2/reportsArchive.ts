@@ -1,3 +1,4 @@
+import { capitalUnavailable } from "../lib/portfolioCoverage";
 import type { CapitalCompositionPoint, ReportingMonth } from "../api/types";
 import { MONTH_STATUS_LABELS } from "../lib/labels";
 import { latestClosedMonth, newerDraftMonth, sortReportingMonths } from "./monthSelection";
@@ -250,9 +251,7 @@ export function groupMonthsWithoutCapital(
     const point = capitalFor(month);
     return (
       month.status === "closed" &&
-      (!point ||
-        point.portfolio_source_coverage?.status === "unavailable" ||
-        !point.liquid_capital_net)
+      (!point || capitalUnavailable(point.portfolio_source_coverage) || !point.liquid_capital_net)
     );
   };
   for (const month of months) {

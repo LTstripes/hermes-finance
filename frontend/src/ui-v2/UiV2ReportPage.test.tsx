@@ -141,7 +141,7 @@ describe("UI v2 historical report", () => {
     mount();
     const salary = await screen.findByRole("region", { name: "Налог на зарплату" });
     expect(salary).toHaveTextContent("До налога 100 000 ₽");
-    expect(salary).toHaveTextContent("Налог (13% + 15%) 14 000,01 ₽");
+    expect(salary).toHaveTextContent("Расчётный налог (13% + 15%) 14 000,01 ₽");
     expect(salary).toHaveTextContent("На руки 87 500 ₽");
     expect(within(salary).getAllByText(/Выплата отличается/)).toHaveLength(1);
   });
@@ -459,9 +459,9 @@ describe("UI v2 historical report", () => {
     const { mount, state } = setup();
     const may = state.composition.points.find((point) => point.reporting_month_id === historicalId);
     if (!may) throw new Error("Synthetic May point is missing");
-    may.liquid_assets_total.amount = "0.00";
+    may.liquid_assets_total = { amount: "0.00", currency: "RUB" };
     may.included_debts.amount = "0.00";
-    may.liquid_capital_net.amount = "0.00";
+    may.liquid_capital_net = { amount: "0.00", currency: "RUB" };
     may.allocation = may.allocation.map((item) => ({
       ...item,
       amount: { ...item.amount, amount: "0.00" },

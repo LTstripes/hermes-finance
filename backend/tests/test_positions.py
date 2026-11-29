@@ -143,8 +143,9 @@ def test_native_total_net_unknown_roundtrip_readers_and_write_guards(tmp_path, k
         payout = _response(flow).model_dump(mode="json")
         assert payout["net_amount"]["amount"] == "300.01"
         assert all(payout[f] is None for f in ("gross_amount", "tax_amount", "commission_amount"))
-        assert _account_results(session, month_id)[0].unrealized_result is None
-        cls = _instrument_class_results(session, month_id)[0]
+        snapshot_date = get_reporting_month(session, month_id).snapshot_date
+        assert _account_results(session, month_id, snapshot_date)[0].unrealized_result is None
+        cls = _instrument_class_results(session, month_id, snapshot_date)[0]
         assert (
             cls.market_value.kopecks == 1000601
             and cls.cost_basis is None

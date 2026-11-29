@@ -46,9 +46,9 @@ class CapitalCompositionPointOut(BaseModel):
     month: int
     snapshot_date: date
     allocation: list[AssetClassSliceOut]
-    liquid_assets_total: MoneyValue
+    liquid_assets_total: MoneyValue | None
     included_debts: MoneyValue
-    liquid_capital_net: MoneyValue
+    liquid_capital_net: MoneyValue | None
     portfolio_source_coverage: PortfolioSourceCoverage
     linked_pair_assets: MoneyValue
     linked_pair_debts: MoneyValue
@@ -71,9 +71,9 @@ class ClosedReportSnapshotOut(BaseModel):
     status: Literal["closed"]
     snapshot_date: date
     allocation: list[AssetClassSliceOut]
-    liquid_assets_total: MoneyValue
+    liquid_assets_total: MoneyValue | None
     included_debts: MoneyValue
-    liquid_capital_net: MoneyValue
+    liquid_capital_net: MoneyValue | None
     portfolio_source_coverage: PortfolioSourceCoverage
     linked_pair_assets: MoneyValue
     linked_pair_debts: MoneyValue
@@ -340,7 +340,7 @@ def _delta_pct(
     """Net-capital change against a positive previous base, one decimal, rounded once."""
     if delta is None or previous is None:
         return None
-    if coverage is not None and coverage.status == "unavailable":
+    if coverage is not None and coverage.capital_status == "unavailable":
         return None
     base = previous.liquid_capital_net.kopecks
     if base <= 0:
@@ -361,10 +361,15 @@ def _snapshot(point: CapitalCompositionPoint) -> ClosedReportSnapshotOut:
         allocation=[
             AssetClassSliceOut(asset_class=item.asset_class, amount=_money(item.amount))
             for item in point.allocation
+            if point.portfolio_source_coverage.capital_status != "unavailable"
         ],
-        liquid_assets_total=_money(point.liquid_assets_total),
+        liquid_assets_total=_money(point.liquid_assets_total)
+        if point.portfolio_source_coverage.capital_status != "unavailable"
+        else None,
         included_debts=_money(point.included_debts),
-        liquid_capital_net=_money(point.liquid_capital_net),
+        liquid_capital_net=_money(point.liquid_capital_net)
+        if point.portfolio_source_coverage.capital_status != "unavailable"
+        else None,
         portfolio_source_coverage=point.portfolio_source_coverage,
         linked_pair_assets=_money(point.linked_pair_assets),
         linked_pair_debts=_money(point.linked_pair_debts),
@@ -448,10 +453,15 @@ def get_capital_composition(
                         amount=_money(item.amount),
                     )
                     for item in point.allocation
+                    if point.portfolio_source_coverage.capital_status != "unavailable"
                 ],
-                liquid_assets_total=_money(point.liquid_assets_total),
+                liquid_assets_total=_money(point.liquid_assets_total)
+                if point.portfolio_source_coverage.capital_status != "unavailable"
+                else None,
                 included_debts=_money(point.included_debts),
-                liquid_capital_net=_money(point.liquid_capital_net),
+                liquid_capital_net=_money(point.liquid_capital_net)
+                if point.portfolio_source_coverage.capital_status != "unavailable"
+                else None,
                 portfolio_source_coverage=point.portfolio_source_coverage,
                 linked_pair_assets=_money(point.linked_pair_assets),
                 linked_pair_debts=_money(point.linked_pair_debts),
@@ -482,7 +492,12 @@ def get_closed_report_comparison(
 
     has_previous = comparison.previous is not None
     reconciles = None
-    if has_previous:
+    capital_comparable = (
+        has_previous
+        and comparison.liquid_capital_net_delta_coverage is not None
+        and comparison.liquid_capital_net_delta_coverage.capital_status != "unavailable"
+    )
+    if capital_comparable:
         assert comparison.liquid_assets_total_delta is not None
         assert comparison.included_debts_delta is not None
         assert comparison.liquid_capital_net_delta is not None
@@ -503,12 +518,12 @@ def get_closed_report_comparison(
                 AssetClassSliceOut(asset_class=item.asset_class, amount=_money(item.amount))
                 for item in comparison.asset_class_deltas
             ]
-            if comparison.asset_class_deltas is not None
+            if capital_comparable and comparison.asset_class_deltas is not None
             else None
         ),
         liquid_assets_total_delta=(
             _money(comparison.liquid_assets_total_delta)
-            if comparison.liquid_assets_total_delta is not None
+            if capital_comparable and comparison.liquid_assets_total_delta is not None
             else None
         ),
         included_debts_delta=(
@@ -518,7 +533,7 @@ def get_closed_report_comparison(
         ),
         liquid_capital_net_delta=(
             _money(comparison.liquid_capital_net_delta)
-            if comparison.liquid_capital_net_delta is not None
+            if capital_comparable and comparison.liquid_capital_net_delta is not None
             else None
         ),
         liquid_capital_net_delta_coverage=comparison.liquid_capital_net_delta_coverage,
@@ -577,7 +592,7 @@ def get_closed_report_comparison(
                 ),
                 reconciles=comparison.explanation.reconciles,
             )
-            if comparison.explanation is not None
+            if capital_comparable and comparison.explanation is not None
             else None
         ),
     )

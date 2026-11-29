@@ -600,6 +600,10 @@ def test_capital_flow_gold_revaluation_preserves_unknown(capital_flow_months, ca
             price_date=feb.snapshot_date,
         )
     flow = monthly_summary(session, feb.id).capital_change.flow_breakdown
+    if case == "future":
+        assert flow is None
+        return
+    assert flow is not None
     gold = flow.physical_gold_revaluation
     if case == "same":
         assert gold.amount.to_api() == "-20.00"
@@ -614,7 +618,6 @@ def test_capital_flow_gold_revaluation_preserves_unknown(capital_flow_months, ca
             == {
                 "changed": "70.00",
                 "missing": "180.00",
-                "future": "-20.00",
                 "partial": "50.00",
             }[case]
         )

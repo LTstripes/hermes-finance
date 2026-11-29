@@ -13,7 +13,7 @@ R02-27 clarification:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 from sqlalchemy.orm import Session
@@ -30,6 +30,7 @@ from hermes_finance.services.goals import list_goals
 from hermes_finance.services.liquid_capital import liquid_capital_for_month
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
 from hermes_finance.services.passive_income_average import passive_income_average
+from hermes_finance.services.portfolio_source_coverage import portfolio_source_coverage_for_month
 from hermes_finance.services.reporting_months import get_reporting_month
 
 PASSIVE_INCOME_MODE = "monthly_net_passive_income"
@@ -75,6 +76,7 @@ def _unsupported_forecast(
     *,
     reason_code: str,
     warning: str,
+    status: str = "unsupported",
 ) -> GoalAchievementForecastResult:
     return GoalAchievementForecastResult(
         goal_id=goal.id,
@@ -82,7 +84,7 @@ def _unsupported_forecast(
         as_of_date=as_of_date,
         method_version=GOAL_ACHIEVEMENT_METHOD_VERSION,
         source_forecast_version=None,
-        status="unsupported",
+        status=status,
         reason_code=reason_code,
         current_value=None,
         target_value=RubleAmount(goal.target_value_kopecks),
@@ -139,6 +141,9 @@ def build_goal_achievement_summary(
         liquid_capital_for_month(session, reporting_month_id) if capital_goals else None
     )
 
+    capital_coverage = (
+        portfolio_source_coverage_for_month(session, reporting_month_id) if capital_goals else None
+    )
     items: list[GoalAchievementSummaryItem] = []
     for goal in goals:
         if not goal.is_active:
@@ -194,16 +199,37 @@ def build_goal_achievement_summary(
                 months_count=passive_average.count_months,
                 months_complete=passive_average.is_complete_12m,
             )
+        elif capital_coverage and capital_coverage.capital_status == "unavailable":
+            result = _unsupported_forecast(
+                goal,
+                reporting_month_id,
+                reporting_month.snapshot_date,
+                reason_code="future_dated_valuation"
+                if "future_dated_valuation" in capital_coverage.reason_codes
+                else "portfolio_snapshot_missing",
+                warning=capital_coverage.capital_warning,
+                status="unavailable",
+            )
         else:
-            assert liquid_capital is not None
+            assert liquid_capital is not None and capital_coverage is not None
             result = calculate_goal_achievement_forecast(
                 goal_id=goal.id,
                 reporting_month_id=reporting_month_id,
                 as_of_date=reporting_month.snapshot_date,
                 current_value=liquid_capital.liquid_capital_net,
+                warnings=(capital_coverage.capital_warning,)
+                if capital_coverage.capital_warning
+                else (),
                 target_value=RubleAmount(goal.target_value_kopecks),
                 source_forecast_version=None,
             )
+            if capital_coverage.capital_status == "partial":
+                result = replace(
+                    result,
+                    status="partial",
+                    reason_code="capital_coverage_partial",
+                    estimated_achievement_date=None,
+                )
         items.append(GoalAchievementSummaryItem(goal=goal, achievement_forecast=result))
 
     return items

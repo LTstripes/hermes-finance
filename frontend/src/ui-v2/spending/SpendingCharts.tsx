@@ -1,12 +1,13 @@
 import { useId, useState } from "react";
 import {
   Bar,
-  BarChart,
+  ComposedChart,
   CartesianGrid,
   Cell,
   LabelList,
   Line,
   LineChart,
+  ReferenceLine,
   Tooltip,
   XAxis,
   YAxis,
@@ -127,11 +128,10 @@ export function HistoryChart({
   const keys = mini ? (["category"] as const) : types;
   const data = items.map((item) => {
     const amounts = { category: item.total, ...item.by_type };
-    const points = keys.map((key) => Math.max(0, coordinate(amounts[key]) ?? 0));
+    const points = keys.map((key) => coordinate(amounts[key]));
     return {
       ...item,
       points,
-      top: points.reduce((top, point, index) => (point > 0 ? index : top), -1),
       label: item.month === selected && item.loaded ? wholeMoneyText(item.total) : "",
     };
   });
@@ -156,7 +156,8 @@ export function HistoryChart({
         data-testid={mini ? "spending-category-history" : "spending-history"}
       >
         <CssResponsiveContainer height={mini ? 120 : 270}>
-          <BarChart
+          <ComposedChart
+            stackOffset="sign"
             accessibilityLayer={false}
             data={data}
             margin={{ top: 20, right: 8, bottom: 0, left: 0 }}
@@ -188,8 +189,9 @@ export function HistoryChart({
               tickCount={5}
               width={62}
               tick={{ fill: "var(--muted)", fontSize: 11 }}
-              domain={[0, "auto"]}
+              domain={([min, max]) => [Math.min(min, 0), Math.max(max, 0)]}
             />
+            <ReferenceLine y={0} stroke="var(--line-2)" />
             {keys.map((key, index) => (
               <Bar
                 key={key}
@@ -212,14 +214,21 @@ export function HistoryChart({
                   payload?: (typeof data)[number];
                   index?: number;
                 }) => {
-                  if (x == null || y == null || width == null || height == null || height <= 0)
+                  if (x == null || y == null || width == null || height == null || height === 0)
                     return <g />;
                   const row = payload ?? data[itemIndex ?? -1];
                   if (!row) return <g />;
-                  const top = row.top === index;
-                  const radius = top ? Math.min(4, width / 2, height) : 0;
-                  const bottom = y + Math.max(0, height - (index === 0 ? 0 : 2));
-                  const d = `M${x},${bottom}V${y + radius}Q${x},${y} ${x + radius},${y}H${x + width - radius}Q${x + width},${y} ${x + width},${y + radius}V${bottom}Z`;
+                  const direction = Math.sign(height);
+                  const extent = Math.abs(height);
+                  const sameSide = (point: number | null) => Math.sign(point ?? 0) === direction;
+                  const outer = !row.points.slice(index + 1).some(sameSide);
+                  const radius = outer ? Math.min(4, width / 2, extent) : 0;
+                  const gap = row.points.slice(0, index).some(sameSide)
+                    ? Math.min(2, extent / 3)
+                    : 0;
+                  const start = y + direction * (extent - gap);
+                  const turn = y + direction * radius;
+                  const d = `M${x},${start}V${turn}Q${x},${y} ${x + radius},${y}H${x + width - radius}Q${x + width},${y} ${x + width},${turn}V${start}Z`;
                   return (
                     <g opacity={row.month === selected ? 1 : 0.45}>
                       <path d={d} fill={key === "category" ? "var(--accent)" : typeColors[key]} />
@@ -231,15 +240,18 @@ export function HistoryChart({
                 {data.map((item) => (
                   <Cell key={item.month} />
                 ))}
-                <LabelList
-                  dataKey={(row: (typeof data)[number]) => (row.top === index ? row.label : "")}
-                  position="top"
-                  fill="var(--ink)"
-                  fontSize={12}
-                />
               </Bar>
             ))}
-          </BarChart>
+            <Line
+              dataKey={(row: (typeof data)[number]) => (row.loaded ? coordinate(row.total) : null)}
+              stroke="none"
+              dot={false}
+              activeDot={false}
+              isAnimationActive={false}
+            >
+              <LabelList dataKey="label" position="top" fill="var(--ink)" fontSize={12} />
+            </Line>
+          </ComposedChart>
         </CssResponsiveContainer>
         <div className={styles.monthButtons}>
           {items.map((item) => (

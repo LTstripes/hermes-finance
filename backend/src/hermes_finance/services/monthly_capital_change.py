@@ -440,10 +440,12 @@ def _monthly_capital_change(
         reasons.add("capital_month_end_snapshots_required")
     else:
         coverage = portfolio_source_coverage_for_months(session, [previous.id, current.id])
-        if any(item.status == "unavailable" for item in coverage.values()):
+        if any("future_dated_valuation" in item.reason_codes for item in coverage.values()):
+            reasons.add("future_dated_valuation")
+        elif any(item.capital_status == "unavailable" for item in coverage.values()):
             reasons.add("capital_endpoint_snapshot_unavailable")
         else:
-            if any(item.status != "complete" for item in coverage.values()):
+            if any(item.capital_status != "complete" for item in coverage.values()):
                 reasons.add("capital_endpoint_coverage_partial")
             accounts = list(session.scalars(select(Account).order_by(Account.id)))
             breakdown = explain_capital_change(

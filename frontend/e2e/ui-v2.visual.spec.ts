@@ -1941,7 +1941,7 @@ test("ui-v2 salary tax in month and closed report fits desktop and mobile @viewp
       const block = page.getByRole("region", { name: "Налог на зарплату" });
       await expect(block).toBeVisible();
       await expect(block).toContainText("До налога 100 000 ₽");
-      await expect(block).toContainText("Налог (13% + 15%) 14 000,01 ₽");
+      await expect(block).toContainText("Расчётный налог (13% + 15%) 14 000,01 ₽");
       await expect(block).toContainText("На руки 87 500 ₽");
       await expect(block.getByText(/Выплата отличается/)).toHaveCount(1);
       const bounded = await block.evaluate((element) => {

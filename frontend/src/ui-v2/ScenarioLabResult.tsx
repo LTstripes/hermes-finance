@@ -30,6 +30,7 @@ const SCENARIO_TYPE_LABELS: Record<ScenarioShockType, string> = {
 
 const SUPPORT_STATUS_LABELS: Record<string, string> = {
   supported: "Рассчитано",
+  partial: "По известной части капитала",
   unknown: "Неизвестно",
   unavailable: "Недоступно",
 };
@@ -42,6 +43,7 @@ const APPLICABILITY_LABELS: Record<string, string> = {
 
 const SUPPORT_TONE: Record<string, "ok" | "unknown" | "missing"> = {
   supported: "ok",
+  partial: "unknown",
   unknown: "unknown",
   unavailable: "missing",
 };
@@ -146,6 +148,9 @@ export function ScenarioLabResult({
         </div>
         <p className="muted tiny scenario-lab__result-asof">{humanShockInput(evaluation)}</p>
         <MainAnswer evaluation={evaluation} />
+        {typeof evaluation.coverage.capital_warning === "string" ? (
+          <p role="status">{evaluation.coverage.capital_warning}</p>
+        ) : null}
       </section>
 
       <BaseScenarioSummary evaluation={evaluation} selectedMonth={selectedMonth} />
@@ -208,11 +213,11 @@ function MainAnswer({ evaluation }: { evaluation: ScenarioLabEvaluation }) {
   let label = "Ликвидный капитал";
   let base = moneyStringOf(evaluation.base, "liquid_capital_net");
   let stressed =
-    support?.status === "supported"
+    support?.status === "supported" || support?.status === "partial"
       ? moneyStringOf(evaluation.stressed, "liquid_capital_net")
       : null;
   let delta =
-    support?.status === "supported"
+    support?.status === "supported" || support?.status === "partial"
       ? (moneyDeltaOf(evaluation.impact, "liquid_capital_net_delta") ??
         moneyDeltaOf(evaluation.impact, "liquid_capital_net"))
       : null;
@@ -265,7 +270,8 @@ function BaseScenarioSummary({
   selectedMonth: ReportingMonth;
 }) {
   const type = shockTypeOf(evaluation);
-  const available = metricSupportFor(evaluation, "liquid_assets")?.status === "supported";
+  const status = metricSupportFor(evaluation, "liquid_assets")?.status;
+  const available = status === "supported" || status === "partial";
   return (
     <div className="scenario-lab__summary-grid">
       <DataValue
@@ -296,7 +302,7 @@ function BaseScenarioSummary({
   );
 }
 
-function strongestFirst<T extends { delta?: string }>(rows: Record<string, T>): string[] {
+function strongestFirst<T extends { delta?: string | null }>(rows: Record<string, T>): string[] {
   function magnitude(key: string) {
     const raw = rows[key].delta;
     return raw && /^-?\d+(\.\d{1,2})?$/.test(raw)
@@ -612,7 +618,7 @@ function FxTranslationDetail({ evaluation }: { evaluation: FxEvaluation }) {
 
   return (
     <Panel label="Валютный шок" title="Кандидаты и доступность пересчёта">
-      {fxStatus === "supported" ? (
+      {fxStatus === "supported" || fxStatus === "partial" ? (
         <div className="scenario-lab__empty-scope" role="status" aria-label={FX_EMPTY_SCOPE_TITLE}>
           <strong>{FX_EMPTY_SCOPE_TITLE}</strong>
           <p>

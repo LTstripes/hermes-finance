@@ -276,6 +276,8 @@ date-keyed, independent of reporting-month ownership/status. Only confirmed
 links reference `expense_entries`; diary commands never write monthly facts,
 create income, change Close/Reopen, capital or monthly cash-flow calculations.
 
+The spending month projects category amounts separately for each expense type using the same contributions and normalized category identifiers as the operation list. A filtered category’s share uses the positive category subtotals of that selection. A refund reduces its recorded expense type’s net amount and can produce a negative historical point.
+
 Persisted entities:
 
 - `spending_uploads`: source (`alfa_csv`/`manual_md`), month, local account,
@@ -1638,6 +1640,8 @@ Draft months are excluded even if they currently contain positions or balances. 
 
 Returned points are ordered strictly by `(year ASC, month ASC)`.
 
+An included position priced after the snapshot date makes capital on that date unavailable. Dependent history differences, mortgage coverage, capital goals and scenario baselines must carry that limitation. Explicit zero remains available when supported by the snapshot. Account breakdowns attribute cash with an account ID to that account.
+
 
 <a id="c2-0007-capital-composition-history-20-2-missing-calendar-months-are-unknown-not-zero"></a>
 #### 2. Missing calendar months are unknown, not zero
@@ -2611,7 +2615,7 @@ compatibility as well as the source-fact refusal.
 | Position/payout GET DTOs, desktop types | Exact total/net and nullable components plus explicit mode/provenance |
 | Dashboard account/class results | One missing cost/P&L makes its whole aggregate unavailable, including mixed manual/native rows |
 | IIS result and summary | Known coupon/dividend cash stays visible; unknown unrealized result makes both total results null |
-| JSON export 1.3 / Markdown report | Nullable raw and report components; no fabricated tax or P&L zero |
+| Monthly JSON export 1.4 / Markdown report | Tax and P&L components retain their source precision. Derived capital totals, mortgage coverage and the mortgage gap are nullable when snapshot evidence is missing or uses a later quote. Readers of new JSON files must accept schema 1.4 and nullable dated values. |
 | AI bundle / financial review | Missing acquisition cost/P&L/NKD unavailable; statement provenance retained |
 | Broker reconciliation / statement preparation | Nullable local evidence preserved; old component-based linking/apply checks unchanged |
 | Quote preview/apply, position/payout manual CRUD | Native facts cannot be overwritten; quote preview excludes native totals |
@@ -7558,8 +7562,10 @@ earlier payout stays in the result but not in the rate. A comparison of 13 state
 bond values with trades within four days matched price plus NKD 12 times, so the
 statement value is treated as including NKD; no format document states this.
 A proved zero quantity is worth zero even without a printed value. A dividend naming
-a registration number of the listed issue counts in the clean result. A blank NKD on
-an identified bond trade keeps the statement total, which already holds any NKD. For
+a registration number of the listed issue counts in the clean result. The clean
+income detail lists the same credited payments as the instrument amount, preserving
+separate occurrences with the same date and amount. A blank NKD on an identified
+bond trade keeps the statement total, which already holds any NKD. For
 a proved closed REPO pair the two legs may share an instant, since settlement orders
 them, and an execution time may prove that same-day incoming shares came before an
 outgoing leg. Saved decisions and receipts are not changed.
@@ -7663,6 +7669,8 @@ issuer fallback. A coupon never uses a stock or an issuer-name text fallback;
 an ambiguous or unknown issue remains unattributed. An NKD narrative cannot
 be promoted to coupon income by this fallback. Legacy/proof readers keep their
 existing grammar and interpretation.
+
+The payment list uses the same clean dividend attribution as the instrument total. Overlapping statements preserve the established multiplicity of identical payments.
 
 The same clean-only validation can recover complete investment dividend variants
 with an explicit current registration bridge to stock, including supported
@@ -10072,6 +10080,8 @@ The actual passive-income C03 eligibility boundary and rolling average own passi
 5. рассчитать `calculated_net`;
 6. сохранить отдельно фактический net, потому что выплата работодателя может отличаться из-за вычетов и перерасчётов.
 
+The salary card labels the model output «Расчётный налог». «На руки» displays the saved salary payment for that month.
+
 Annual opening/YTD context is explicit Owner input under the current tax contract; no historical personal seed amount is a standing requirement.
 
 Перед реализацией конкретных ставок разработчик должен проверить действующие правила по официальному источнику. Приложение должно позволять редактировать пороги и ставки без изменения кода.
@@ -11795,11 +11805,14 @@ Metadata недостаточно, чтобы доказать применим�
 <a id="c8-r07-09-scenario-lab-contract-13-42-metric-level-support"></a>
 #### 4.2 Metric-level support
 
-Для aggregated metric используются существующие semantic states:
+В контракте и версии расчёта `r07-09-v2` схема входного шока остаётся `v1`. Состояния показателей включают
 
 - `supported`
+- `partial`
 - `unknown`
 - `unavailable`
+
+При `partial` денежные показатели охватывают известную часть капитала. Причины ограничения передаются в `metric_support` и `coverage`. Когда нет снимка или включённая позиция оценена позже отчётной даты, итог базового и стрессового капитала и его изменение равны `null`. Операции по доходам и прогнозам сохраняют собственные источники. Сценарии цен акций и валют включают такие позиции в общий счётчик с применимостью `unknown` и сохраняют причину в строке. Известный эффект охватывает только позиции с допустимыми ценами. Связанные денежные остатки входят в сумму своего счёта, свободные от привязки остатки входят в отдельную строку.
 
 
 <a id="c8-r07-09-scenario-lab-contract-13-supported"></a>

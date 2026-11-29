@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.database import coherent_read_snapshot
+from hermes_finance.domain import ExpenseType
 from hermes_finance.persistence import (
     SpendingCategory,
     SpendingOperation,
@@ -247,9 +248,15 @@ async def apply(
 
 @router.get("/months")
 def months(
-    session: SessionDep, until: str | None = None, count: int = Query(default=12, ge=1, le=1200)
+    session: SessionDep,
+    until: str | None = None,
+    count: int = Query(default=12, ge=1, le=1200),
+    expense_type: ExpenseType | None = None,
 ):
-    return _call(session, lambda: diary.list_months(session, until=until, count=count))
+    return _call(
+        session,
+        lambda: diary.list_months(session, until=until, count=count, expense_type=expense_type),
+    )
 
 
 @router.get("/months/{month}")
@@ -265,6 +272,7 @@ def operation_list(
     category: int | None = None,
     source: str | None = None,
     limit: int = Query(default=50, ge=1, le=100000),
+    expense_type: ExpenseType | None = None,
 ):
     return _call(
         session,
@@ -273,6 +281,7 @@ def operation_list(
             diary.read_month_base(session, month),
             category=category,
             source=source,
+            expense_type=expense_type,
             limit=limit,
         ),
     )
@@ -284,9 +293,13 @@ def category_history(
     session: SessionDep,
     until: str | None = None,
     count: int = Query(default=12, ge=1, le=1200),
+    expense_type: ExpenseType | None = None,
 ):
     return _call(
-        session, lambda: insights.history(session, until=until, count=count, category=category_id)
+        session,
+        lambda: insights.history(
+            session, until=until, count=count, category=category_id, expense_type=expense_type
+        ),
     )
 
 

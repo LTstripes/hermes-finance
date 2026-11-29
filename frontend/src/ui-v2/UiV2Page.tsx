@@ -1,3 +1,4 @@
+import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { useQuery } from "@tanstack/react-query";
 import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
 import { Link } from "react-router";
@@ -89,6 +90,7 @@ function pageGoal(goals: GoalSummary[], type: string, mode: string): GoalSummary
 
 function goalReached(goal: GoalSummary): boolean {
   const forecast = goal.achievement_forecast;
+  if (forecast.status === "partial" || forecast.status === "unavailable") return false;
   return (
     forecast.status === "achieved" ||
     (forecast.remaining_amount != null && toKopecks(forecast.remaining_amount.amount) <= 0n)
@@ -190,13 +192,15 @@ function capitalChartData(points: CapitalCompositionPoint[]): {
         value: null,
       });
     }
-    const unavailable = point.portfolio_source_coverage?.status === "unavailable";
+    const amount = capitalUnavailable(point.portfolio_source_coverage)
+      ? null
+      : (point.liquid_capital_net?.amount ?? null);
     data.push({
       key: `${point.year}-${point.month}`,
       label: shortMonthLabel(point.year, point.month, data.length === 0),
       fullLabel: formatMonth(point.year, point.month),
-      amount: unavailable ? null : point.liquid_capital_net.amount,
-      value: unavailable ? null : moneyToChartNumber(point.liquid_capital_net.amount),
+      amount,
+      value: amount === null ? null : moneyToChartNumber(amount),
     });
     previous = point;
   }
@@ -224,8 +228,8 @@ function CapitalHero({
   const visible = window === "all" ? points : points.slice(-window);
   const { data, gapCount } = capitalChartData(visible);
   const current = comparison?.current ?? null;
-  const unavailable = current?.portfolio_source_coverage?.status === "unavailable";
-  const deltaUnavailable = comparison?.liquid_capital_net_delta_coverage?.status === "unavailable";
+  const unavailable = capitalUnavailable(current?.portfolio_source_coverage);
+  const deltaUnavailable = capitalUnavailable(comparison?.liquid_capital_net_delta_coverage);
   const deltaTone = tone(comparison?.liquid_capital_net_delta);
   const goalTarget = capitalGoal ? moneyToChartNumber(capitalGoal.target_value.amount) : null;
   const goalShort = goalTarget !== null ? shortRub(goalTarget) : "";
@@ -550,8 +554,8 @@ function AllocationBlock({
         <UiV2WidgetState retry={retry} />
       ) : !current ? (
         <UiV2WidgetState title="Нет закрытого снимка" />
-      ) : current.portfolio_source_coverage?.status === "unavailable" ? (
-        <UiV2WidgetState title="Нет снимков капитала" />
+      ) : capitalUnavailable(current.portfolio_source_coverage) ? (
+        <PortfolioCoverageNote coverage={current.portfolio_source_coverage} month={current} />
       ) : rows.length === 0 ? (
         <UiV2WidgetState title="В закрытом снимке нет положительных ликвидных активов" />
       ) : (
@@ -605,7 +609,7 @@ function ChangeBlock({
       : "Изменение состояния";
   const steps: WaterfallStep[] = [];
   const rows: Array<{ key: string; label: string; amount: MoneyValue }> = [];
-  if (explanation?.reconciles && previous && current) {
+  if (explanation?.reconciles && previous?.liquid_capital_net && current?.liquid_capital_net) {
     steps.push({
       key: "start",
       label: formatMonth(previous.year, previous.month).split(/\s/)[0],
@@ -709,7 +713,7 @@ function ChangeBlock({
           <div className={styles.changeTotal}>
             <span>Изменение ликвидного капитала</span>
             <strong className="money" data-tone={tone(comparison.liquid_capital_net_delta)}>
-              {comparison.liquid_capital_net_delta_coverage?.status === "unavailable"
+              {capitalUnavailable(comparison.liquid_capital_net_delta_coverage)
                 ? "—"
                 : wholeDelta(comparison.liquid_capital_net_delta)}
             </strong>
@@ -742,7 +746,9 @@ function ringStyle(pct: string | null): CSSProperties {
 /** Rounded percent that never reads as 100 % before the goal is reached. */
 function goalPercent(goal: GoalSummary): string {
   const text = percentText(goal.achievement_forecast.progress_pct, 0);
-  return text === "100%" && !goalReached(goal) ? "99%" : text;
+  return text === "100%" && goal.achievement_forecast.status !== "partial" && !goalReached(goal)
+    ? "99%"
+    : text;
 }
 
 function GoalsBlock({
@@ -798,6 +804,9 @@ function GoalsBlock({
                       </>
                     ) : null}
                   </p>
+                  {forecast.status === "partial" || forecast.status === "unavailable" ? (
+                    <p className={styles.note}>{forecast.warnings.join(" ")}</p>
+                  ) : null}
                   <p className={styles.visuallyHidden}>Прогресс {goalPercent(goal)}</p>
                 </div>
               </li>

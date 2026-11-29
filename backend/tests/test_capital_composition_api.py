@@ -1060,3 +1060,225 @@ def test_capital_delta_pct_is_withheld_without_endpoint_or_coverage():
     assert _delta_pct(None, previous, None) is None
     assert _delta_pct(RubleAmount(100), None, None) is None
     assert _delta_pct(RubleAmount(100), previous, unavailable) is None
+
+
+@pytest.mark.parametrize(
+    "case, expected, status",
+    [
+        ("missing", None, "unavailable"),
+        ("later_price", None, "unavailable"),
+        ("incomplete", "10.00", "partial"),
+        ("zero", "0.00", "complete"),
+        ("excluded_later_price", "10.00", "complete"),
+    ],
+)
+def test_dated_capital_and_allocation_across_owner_surfaces(client, case, expected, status):
+    month = _create_month(client, year=2034, month=1, snapshot_date="2034-01-31")
+    account = client.post(
+        "/api/accounts", json={"name": "Broker", "account_type": "brokerage"}
+    ).json()["id"]
+    goal = client.post(
+        "/api/goals",
+        json={
+            "name": "Capital goal",
+            "goal_type": "capital",
+            "calculation_mode": "liquid_capital_net",
+            "target_value": _rub("100.00"),
+        },
+    ).json()["id"]
+    response = client.post(
+        "/api/properties",
+        json={
+            "reporting_month_id": month,
+            "name": "Home",
+            "estimated_value": _rub("200.00"),
+            "mortgage_balance": _rub("100.00"),
+            "monthly_payment": _rub("1.00"),
+        },
+    )
+    assert response.status_code == 201, response.text
+    if case == "zero":
+        _create_cash(client, month, "0.00", account_id=account)
+    elif case != "missing":
+        _create_cash(client, month, "4.00", account_id=account)
+        _create_cash(client, month, "1.00")
+        stock = client.post(
+            "/api/instruments", json={"name": "Stock", "instrument_type": "stock"}
+        ).json()["id"]
+        _create_position(
+            client,
+            month_id=month,
+            account_id=account,
+            instrument_id=stock,
+            amount="5.00",
+            price_date="2034-01-31",
+        )
+        if case == "incomplete":
+            client.post(
+                "/api/accounts", json={"name": "Missing", "account_type": "savings"}
+            ).raise_for_status()
+        else:
+            other = client.post(
+                "/api/accounts",
+                json={
+                    "name": "Second broker",
+                    "account_type": "brokerage",
+                    "include_in_capital": case != "excluded_later_price",
+                },
+            ).json()["id"]
+            _create_position(
+                client,
+                month_id=month,
+                account_id=other,
+                instrument_id=stock,
+                amount="37.00",
+                price_date="2034-02-01",
+            )
+    assert close_fixture_month_http(client, month).status_code == 200
+    dash = client.get(f"/api/months/{month}/dashboard").json()
+    goal_result = next(
+        entry
+        for entry in client.get(f"/api/goals/summary?reporting_month_id={month}").json()
+        if entry["id"] == goal
+    )["achievement_forecast"]
+    plan = client.get(f"/api/goals/{goal}/plan?reporting_month_id={month}").json()
+    history = client.get("/api/analytics/capital-composition").json()["points"][0]
+    risk = client.get(f"/api/analytics/risk-allocation?month_id={month}").json()
+    money = _rub(expected) if expected is not None else None
+    assert (
+        dash["kpis"]["liquid_capital_net"]
+        == history["liquid_capital_net"]
+        == goal_result["current_value"]
+        == money
+    )
+    assert history["liquid_assets_total"] == risk["liquid_assets_total"] == money
+    export = client.post(f"/api/months/{month}/export/json")
+    assert export.status_code == 200, export.text
+    exported = export.json()
+    assert exported["schema_version"] == "1.4"
+    assert exported["derived"]["dashboard"]["kpis"]["liquid_capital_net"] == money
+    assert exported["derived"]["dashboard"]["mortgage"]["gap"] == dash["mortgage"]["gap"]
+    assert plan["base_capital"] == expected
+    assert plan["coverage"] == status
+    if expected is None:
+        assert dash["mortgage"]["gap"] is None
+        assert dash["mortgage"]["coverage_pct"] is None
+        assert goal_result["status"] == "unavailable" and goal_result["progress_pct"] is None
+        assert not history["allocation"]
+        assert risk["allocation_by_asset_class"]["denominator"] is None
+        assert all(item["share_pct"] is None for item in risk["allocation_by_asset_class"]["items"])
+        md = client.post(f"/api/months/{month}/export/markdown")
+        assert md.status_code == 200, md.text
+        assert "| Ликвидный капитал (net) | — |" in md.text
+    else:
+        assert Decimal(dash["mortgage"]["coverage_pct"]) == Decimal(expected)
+        assert Decimal(goal_result["progress_pct"]) == Decimal(expected)
+        if status == "partial":
+            assert goal_result["status"] == "partial" and goal_result["warnings"]
+    if case == "later_price":
+        assert "future_dated_valuation" in history["portfolio_source_coverage"]["reason_codes"]
+        assert {
+            item["key"]: item["amount"]["amount"]
+            for item in risk["allocation_by_asset_class"]["items"]
+        } == {"cash": "5.00", "stock": "5.00"}
+    if case not in {"missing", "zero"}:
+        amounts = {
+            item["key"]: item["amount"]["amount"] for item in risk["allocation_by_account"]["items"]
+        }
+        assert amounts == {f"account:{account}": "9.00", "unassigned_cash": "1.00"}
+        assert risk["allocation_by_account"]["covered_amount"] == _rub("9.00")
+        assert risk["allocation_by_account"]["unallocated_amount"] == _rub("1.00")
+    shocks = [
+        {"equity_drawdown": {"drawdown_pct": "10"}},
+        {
+            "deposit_rate_assumption": {
+                "assumed_annual_rate_pct": "8",
+                "all_eligible_deposits": True,
+            }
+        },
+        {"inflation_real_value": {"annual_inflation_pct": "12"}},
+        {"fx_translation_shock": {"target_currency": "USD", "reporting_value_change_pct": "10"}},
+    ]
+    for shock in shocks:
+        response = client.post(f"/api/months/{month}/scenario-lab", json={"shock": shock})
+        assert response.status_code == 200, response.text
+        scenario = response.json()
+        assert scenario["base"]["liquid_capital_net"] == expected
+        assert scenario["metric_support"]["liquid_capital_net"]["status"] == (
+            "supported" if status == "complete" else status
+        )
+        if status == "unavailable":
+            assert scenario["stressed"]["liquid_capital_net"] is None
+            assert scenario["impact"]["liquid_capital_net_delta"] is None
+            assert scenario["base"]["capital_goals"][0]["progress_pct"] is None
+        elif case != "zero":
+            assert {
+                item["account_id"]: item["amount"]
+                for item in scenario["base"]["account_allocation"]
+            } == {account: "9.00", None: "1.00"}
+        if case == "missing" and ("equity_drawdown" in shock or "fx_translation_shock" in shock):
+            assert scenario["impact"]["known_scope_impact"] is None
+        if case == "later_price" and (
+            "equity_drawdown" in shock or "fx_translation_shock" in shock
+        ):
+            assert scenario["coverage"]["future_dated_positions"] == 1
+            assert scenario["coverage"]["total_positions"] == 2
+            assert scenario["coverage"]["unknown"] >= 1
+            assert {row["market_value"] for row in scenario["base"]["per_position"].values()} == {
+                "5.00",
+                None,
+            }
+            unknown = next(
+                key
+                for key, row in scenario["base"]["per_position"].items()
+                if row["market_value"] is None
+            )
+            assert scenario["row_applicability"][unknown] == "unknown"
+            assert scenario["impact"]["per_position"][unknown]["delta"] is None
+            assert scenario["impact"]["per_position"][unknown]["reason_codes"] == [
+                "future_dated_valuation"
+            ]
+            if "equity_drawdown" in shock:
+                assert scenario["impact"]["known_scope_impact"] == "-0.50"
+
+
+def test_bridge_and_history_with_a_later_price_in_the_middle_month(client):
+    account = client.post(
+        "/api/accounts", json={"name": "Broker", "account_type": "brokerage"}
+    ).json()["id"]
+    stock = client.post(
+        "/api/instruments", json={"name": "Stock", "instrument_type": "stock"}
+    ).json()["id"]
+    ids = []
+    for month, cutoff, price in [
+        (1, "2034-01-31", "2034-01-28"),
+        (2, "2034-02-28", "2034-03-01"),
+        (3, "2034-03-31", "2034-03-31"),
+    ]:
+        mid = _create_month(client, year=2034, month=month, snapshot_date=cutoff)
+        _create_position(
+            client,
+            month_id=mid,
+            account_id=account,
+            instrument_id=stock,
+            amount="8.00",
+            price_date=price,
+        )
+        assert close_fixture_month_http(client, mid).status_code == 200
+        ids.append(mid)
+    points = client.get("/api/analytics/capital-composition").json()["points"]
+    assert [p["liquid_capital_net"] for p in points] == [_rub("8.00"), None, _rub("8.00")]
+    for mid in ids[1:]:
+        out = client.get(f"/api/months/{mid}/dashboard").json()
+        assert out["kpis"]["liquid_capital_delta"] is None
+        assert (
+            "future_dated_valuation" in out["kpis"]["liquid_capital_delta_coverage"]["reason_codes"]
+        )
+        assert out["asset_allocation_delta"] == []
+        change = out["summary"]["capital_change"]
+        assert change["breakdown"] is None and change["flow_breakdown"] is None
+        assert "future_dated_valuation" in change["reason_codes"]
+    comparison = _comparison(client)
+    assert comparison["liquid_capital_net_delta"] is None
+    assert comparison["asset_class_deltas"] is None
+    assert comparison["explanation"] is None

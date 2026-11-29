@@ -1,3 +1,4 @@
+import type { PortfolioSourceCoverage } from "./types";
 import { apiRequest } from "./client";
 
 export type RiskSupportStatus = "supported" | "unavailable" | "unknown";
@@ -31,9 +32,9 @@ export type RiskAllocationSlice = {
 
 export type RiskAllocationMetric = {
   support: RiskMetricSupport;
-  denominator: RiskMoneyValue;
-  covered_amount: RiskMoneyValue;
-  unallocated_amount: RiskMoneyValue;
+  denominator: RiskMoneyValue | null;
+  covered_amount: RiskMoneyValue | null;
+  unallocated_amount: RiskMoneyValue | null;
   coverage_pct: string | null;
   items: RiskAllocationSlice[];
   excluded: RiskSupportIssue[];
@@ -57,9 +58,9 @@ export type RiskConcentrationItem = {
 
 export type RiskConcentrationMetric = {
   support: RiskMetricSupport;
-  denominator: RiskMoneyValue;
+  denominator: RiskMoneyValue | null;
   top_n: number;
-  top_amount: RiskMoneyValue;
+  top_amount: RiskMoneyValue | null;
   top_share_pct: string | null;
   items: RiskConcentrationItem[];
   excluded: RiskSupportIssue[];
@@ -70,7 +71,8 @@ export type RiskAllocationResponse = {
   reporting_month_id: number;
   as_of_date: string;
   base_currency: string;
-  liquid_assets_total: RiskMoneyValue;
+  liquid_assets_total: RiskMoneyValue | null;
+  portfolio_source_coverage?: PortfolioSourceCoverage;
   allocation_by_asset_class: RiskAllocationMetric;
   allocation_by_account: RiskAllocationMetric;
   top_positions: RiskConcentrationMetric;

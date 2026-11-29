@@ -808,6 +808,8 @@ const COPY: Record<
   target_missing: "Цель больше не существует в текущей версии данных. Перечитайте данные.",
   active_account_snapshot_missing: "По части счетов нет снимка за выбранный месяц.",
   portfolio_snapshot_missing: "За выбранный месяц нет сохранённых данных портфеля.",
+  future_dated_valuation: "Котировка датирована позже снимка. Стоимость на дату снимка неизвестна.",
+  capital_coverage_partial: "Расчёт выполнен по известной части капитала.",
 };
 
 const ACTIONS: Partial<Record<string, ReasonActionKind>> = {

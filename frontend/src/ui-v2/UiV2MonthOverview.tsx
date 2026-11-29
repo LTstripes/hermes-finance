@@ -1,3 +1,4 @@
+import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { useQuery } from "@tanstack/react-query";
 import { getMonthSecuritiesResult } from "../api/monthCloseWorkflow";
 import type { ReactNode } from "react";
@@ -307,11 +308,10 @@ export function MonthKpis({
   const incomplete = isIncompleteMonthDraft(workflow);
   const whole = variant === "overview" || workflow.month.status === "closed";
   const display = whole ? moneyWholeText : moneyText;
-  // Without capital snapshots the backend sum is 0.00 by construction, not a measured zero.
   const coverage = kpis.portfolio_source_coverage;
-  const capitalUnknown = coverage?.status === "unavailable";
+  const capitalUnknown = capitalUnavailable(coverage);
   const capital =
-    capitalUnknown || kpis.liquid_capital_delta_coverage?.status === "unavailable"
+    capitalUnknown || capitalUnavailable(kpis.liquid_capital_delta_coverage)
       ? deltaNote(null, "")
       : deltaNote(kpis.liquid_capital_delta, "за месяц", whole);
   const passive = deltaNote(kpis.passive_income_delta, "к прошлому месяцу", whole);
@@ -339,10 +339,7 @@ export function MonthKpis({
         value={capitalUnknown ? "—" : display(kpis.liquid_capital_net)}
         {...(incomplete ? { note: "неполный · без брокерских счетов" } : capital)}
         extra={
-          !incomplete &&
-          coverage &&
-          (coverage.status !== "complete" ||
-            coverage.source_account_financial_coverage?.status === "partial") ? (
+          !incomplete && coverage ? (
             <PortfolioCoverageNote
               coverage={coverage}
               month={{ year: workflow.month.year, month: workflow.month.month }}

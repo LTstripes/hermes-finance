@@ -85,6 +85,7 @@ def assemble_warnings(
     normalized_bonus_warnings: tuple[str, ...],
     iis_warnings: tuple[str, ...],
     liquid_capital_delta: RubleAmount | None,
+    has_previous_month: bool = False,
 ) -> tuple[str, ...]:
     """Assemble the unified warning list in the fixed order.
 
@@ -98,7 +99,7 @@ def assemble_warnings(
     warnings.extend(coverage_warnings)
     warnings.extend(normalized_bonus_warnings)
     warnings.extend(iis_warnings)
-    if liquid_capital_delta is None:
+    if liquid_capital_delta is None and not has_previous_month:
         warnings.append(_NO_PREVIOUS_MONTH_WARNING)
     return tuple(warnings)
 

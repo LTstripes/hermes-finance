@@ -254,6 +254,7 @@ def _scenario_payload_from_frozen(frozen: FrozenScenarioBase) -> dict[str, Any]:
                 "include_in_capital": p.include_in_capital,
             }
             for p in frozen.positions
+            if not p.future_valuation
         ],
         "debts": [
             {
@@ -445,7 +446,13 @@ def _frozen_capital_metrics(
     exposure exists without a translation basis); the equity path keeps
     using ``has_unknown``.
     """
-    cash_total = sum(c["amount_kopecks"] for c in frozen_payload["cash"] if c["include_in_capital"])
+    included_cash = [row for row in frozen_payload["cash"] if row["include_in_capital"]]
+    cash_total = sum(row["amount_kopecks"] for row in included_cash)
+    cash_by_account: dict[int, int] = {}
+    for row in included_cash:
+        account_id = row["account_id"]
+        if account_id is not None:
+            cash_by_account[account_id] = cash_by_account.get(account_id, 0) + row["amount_kopecks"]
     deposits_total = sum(
         d["balance_kopecks"] for d in frozen_payload["deposits"] if d["include_in_capital"]
     )
@@ -551,6 +558,7 @@ def _frozen_capital_metrics(
         excluded=(),
     )
     base_account_metric = build_account_allocation(
+        cash_by_account=cash_by_account,
         cash_kopecks=cash_total,
         deposits=domain_deposits,
         positions=base_domain_positions,
@@ -577,6 +585,7 @@ def _frozen_capital_metrics(
         excluded=(),
     )
     stressed_account_metric = build_account_allocation(
+        cash_by_account=cash_by_account,
         cash_kopecks=cash_total,
         deposits=domain_deposits,
         positions=stressed_domain_positions,
@@ -662,6 +671,115 @@ def _frozen_capital_metrics(
     }
 
 
+def _future_valuations(frozen: FrozenScenarioBase) -> tuple[dict, dict]:
+    rows, impacts = {}, {}
+    for position in frozen.positions:
+        if not position.include_in_capital or not position.future_valuation:
+            continue
+        key = str(position.id)
+        rows[key] = {
+            "account_id": position.account_id,
+            "instrument_id": position.instrument_id,
+            "instrument_type": position.instrument_type,
+            "include_in_capital": True,
+            "market_value_kopecks": None,
+            "market_value": None,
+        }
+        impacts[key] = {
+            "delta_kopecks": None,
+            "delta": None,
+            "applicability": RowApplicability.UNKNOWN.value,
+            "reason_codes": ["future_dated_valuation"],
+        }
+    return rows, impacts
+
+
+def _apply_capital_coverage(
+    frozen: FrozenScenarioBase,
+    base: dict,
+    stressed: dict,
+    impact: dict,
+    support: dict,
+    coverage: dict,
+) -> None:
+    """Propagate the frozen capital evidence without suppressing independent income metrics."""
+    evidence = frozen.capital_coverage
+    status = evidence.capital_status
+    if status == "complete":
+        return
+    coverage["capital_status"] = status
+    coverage["capital_warning"] = evidence.capital_warning
+    if "future_dated_valuation" in evidence.reason_codes:
+        coverage["future_dated_positions"] = sum(
+            p.include_in_capital and p.future_valuation for p in frozen.positions
+        )
+    reasons = evidence.capital_reason_codes
+    for key in (
+        "liquid_assets",
+        "liquid_capital_net",
+        "asset_allocation",
+        "account_allocation",
+        "top_positions",
+        "capital_goals",
+        "current_capital_real_value",
+    ):
+        if key in support:
+            current = support[key]
+            support[key] = {
+                "status": "unavailable"
+                if status == "unavailable"
+                else ("partial" if current["status"] == "supported" else current["status"]),
+                "reason_codes": sorted(set(current["reason_codes"]) | set(reasons)),
+            }
+    if status == "partial":
+        for values in (base, stressed):
+            for goal in values["capital_goals"]:
+                goal["status"] = "partial"
+        return
+    if "per_position" in base:
+        priced = any(
+            row["market_value_kopecks"] is not None for row in base["per_position"].values()
+        )
+        if not priced:
+            for block in (coverage, impact):
+                block["known_scope_impact"] = block["known_scope_impact_kopecks"] = None
+        if coverage.get("future_dated_positions"):
+            row_support = support["per_position"]
+            if row_support["status"] == "supported" or not priced:
+                row_support["status"] = "partial" if priced else "unavailable"
+            row_support["reason_codes"] = sorted(
+                set(row_support["reason_codes"]) | {"future_dated_valuation"}
+            )
+    for values in (base, stressed):
+        for key in (
+            "liquid_assets",
+            "liquid_assets_kopecks",
+            "liquid_capital_net",
+            "liquid_capital_net_kopecks",
+        ):
+            values[key] = None
+        values["asset_allocation"] = {}
+        values["account_allocation"] = []
+        values["top_positions"] = []
+        for goal in values["capital_goals"]:
+            for key in (
+                "current",
+                "current_kopecks",
+                "remaining",
+                "remaining_kopecks",
+                "progress_pct",
+            ):
+                goal[key] = None
+            goal["status"] = "unavailable"
+    for key in (
+        "liquid_assets_delta",
+        "liquid_assets_delta_kopecks",
+        "liquid_capital_net_delta",
+        "liquid_capital_net_delta_kopecks",
+    ):
+        impact[key] = None
+
+
 # ---- main evaluation ----
 
 
@@ -742,9 +860,7 @@ def evaluate_scenario_lab(
     instrument_names = dict(frozen.instrument_names)
     base_fp = frozen.base_fingerprint
 
-    eligible_position_ids = _sorted_ids(
-        [p["id"] for p in frozen_payload["positions"] if p["include_in_capital"]]
-    )
+    eligible_position_ids = _sorted_ids([p.id for p in frozen.positions if p.include_in_capital])
     eligible_deposit_ids = _sorted_ids(
         [d["id"] for d in frozen_payload["deposits"] if d["include_in_capital"]]
     )
@@ -755,10 +871,11 @@ def evaluate_scenario_lab(
     }
 
     # R5 + R2: row_applicability only for eligible; excluded absent
-    row_applicability: dict[str, str] = {}
-    base_per_position: dict[str, dict] = {}
-    stressed_per_position: dict[str, dict] = {}
-    impact_per_position: dict[str, dict] = {}
+    future_rows, future_impacts = _future_valuations(frozen)
+    row_applicability: dict[str, str] = dict.fromkeys(future_rows, RowApplicability.UNKNOWN.value)
+    base_per_position: dict[str, dict] = dict(future_rows)
+    stressed_per_position: dict[str, dict] = dict(future_rows)
+    impact_per_position: dict[str, dict] = dict(future_impacts)
     stressed_positions: dict[int, int] = {}
     coverage_applied = 0
     coverage_not = 0
@@ -821,7 +938,7 @@ def evaluate_scenario_lab(
         "eligible_positions": len(eligible_position_ids),
         "applied": coverage_applied,
         "not_applicable": coverage_not,
-        "unknown": coverage_unknown,
+        "unknown": coverage_unknown + len(future_rows),
         "known_scope_impact_kopecks": known_scope_delta,
         "known_scope_impact": _money_api(known_scope_delta)
         if known_scope_delta >= 0
@@ -943,9 +1060,9 @@ def evaluate_scenario_lab(
 
     affected_refs = {
         "reporting_month_id": month.reporting_month_id,
-        "position_ids": _sorted_ids([p["id"] for p in frozen_payload["positions"]]),
+        "position_ids": _sorted_ids([p.id for p in frozen.positions]),
         "account_ids": _sorted_ids(list(account_names.keys())),
-        "instrument_ids": _sorted_ids([p["instrument_id"] for p in frozen_payload["positions"]]),
+        "instrument_ids": _sorted_ids([p.instrument_id for p in frozen.positions]),
         "deposit_ids": eligible_deposit_ids,
         "cash_ids": _sorted_ids([row.id for row in frozen.cash]),
     }
@@ -962,6 +1079,9 @@ def evaluate_scenario_lab(
         "instrument_names": dict(sorted(instrument_names.items())),
     }
 
+    _apply_capital_coverage(
+        frozen, base_metrics, stressed_metrics, impact, metric_support, coverage
+    )
     fingerprint_input_base = {
         "liquid_assets_kopecks": base_metrics["liquid_assets_kopecks"],
         "liquid_capital_net_kopecks": base_metrics["liquid_capital_net_kopecks"],
@@ -1039,7 +1159,12 @@ def evaluate_scenario_lab(
         coverage=coverage,
         affected_canonical_refs=dict(sorted(affected_refs.items())),
         generated_at=gen_str,
-        warnings=frozen.payout_warnings,
+        warnings=frozen.payout_warnings
+        + (
+            (frozen.capital_coverage.capital_warning,)
+            if frozen.capital_coverage.capital_warning
+            else ()
+        ),
         presentation_metadata=presentation_metadata,
     )
 
@@ -1516,6 +1641,9 @@ def _evaluate_deposit_rate_assumption(
         "is_approximate": stressed_forecast["is_approximate"],
     }
 
+    _apply_capital_coverage(
+        frozen, base_metrics, stressed_metrics, impact, metric_support, coverage
+    )
     fingerprint_input_base = {
         "liquid_assets_kopecks": base_metrics["liquid_assets_kopecks"],
         "liquid_capital_net_kopecks": base_metrics["liquid_capital_net_kopecks"],
@@ -1594,7 +1722,12 @@ def _evaluate_deposit_rate_assumption(
         coverage=coverage,
         affected_canonical_refs=dict(sorted(affected_refs.items())),
         generated_at=gen_str,
-        warnings=frozen.payout_warnings,
+        warnings=frozen.payout_warnings
+        + (
+            (frozen.capital_coverage.capital_warning,)
+            if frozen.capital_coverage.capital_warning
+            else ()
+        ),
         presentation_metadata=presentation_metadata,
     )
 
@@ -1974,6 +2107,9 @@ def _evaluate_inflation_real_value(
         "inflation_adjusted_goal_effect": inflation_goal_effect,
     }
 
+    _apply_capital_coverage(
+        frozen, base_metrics, stressed_metrics, impact, metric_support, coverage
+    )
     fingerprint_input_base = {
         "liquid_assets_kopecks": base_metrics["liquid_assets_kopecks"],
         "liquid_capital_net_kopecks": base_metrics["liquid_capital_net_kopecks"],
@@ -2049,7 +2185,12 @@ def _evaluate_inflation_real_value(
         coverage=coverage,
         affected_canonical_refs=dict(sorted(affected_refs.items())),
         generated_at=gen_str,
-        warnings=frozen.payout_warnings,
+        warnings=frozen.payout_warnings
+        + (
+            (frozen.capital_coverage.capital_warning,)
+            if frozen.capital_coverage.capital_warning
+            else ()
+        ),
         presentation_metadata=presentation_metadata,
     )
 
@@ -2128,9 +2269,7 @@ def _evaluate_fx_translation_shock(
     reporting_currency = frozen.reporting_currency
     base_fp = frozen.base_fingerprint
 
-    eligible_position_ids = _sorted_ids(
-        [p["id"] for p in frozen_payload["positions"] if p["include_in_capital"]]
-    )
+    eligible_position_ids = _sorted_ids([p.id for p in frozen.positions if p.include_in_capital])
     eligible_deposit_ids = _sorted_ids(
         [d["id"] for d in frozen_payload["deposits"] if d["include_in_capital"]]
     )
@@ -2143,10 +2282,11 @@ def _evaluate_fx_translation_shock(
     }
 
     # R5 + R2: row_applicability only for eligible; excluded absent.
-    row_applicability: dict[str, str] = {}
-    base_per_position: dict[str, dict] = {}
-    stressed_per_position: dict[str, dict] = {}
-    impact_per_position: dict[str, dict] = {}
+    future_rows, future_impacts = _future_valuations(frozen)
+    row_applicability: dict[str, str] = dict.fromkeys(future_rows, RowApplicability.UNKNOWN.value)
+    base_per_position: dict[str, dict] = dict(future_rows)
+    stressed_per_position: dict[str, dict] = dict(future_rows)
+    impact_per_position: dict[str, dict] = dict(future_impacts)
     stressed_positions: dict[int, int] = {}
     coverage_not = 0
     coverage_unknown = 0
@@ -2208,7 +2348,7 @@ def _evaluate_fx_translation_shock(
         "eligible_positions": len(eligible_position_ids),
         "applied": 0,
         "not_applicable": coverage_not,
-        "unknown": coverage_unknown,
+        "unknown": coverage_unknown + len(future_rows),
         "candidate_target_currency": coverage_candidate,
         "known_scope_impact_kopecks": 0,
         "known_scope_impact": "0.00",
@@ -2268,9 +2408,9 @@ def _evaluate_fx_translation_shock(
 
     affected_refs = {
         "reporting_month_id": frozen.reporting_month_id,
-        "position_ids": _sorted_ids([p["id"] for p in frozen_payload["positions"]]),
+        "position_ids": _sorted_ids([p.id for p in frozen.positions]),
         "account_ids": _sorted_ids(list(account_names.keys())),
-        "instrument_ids": _sorted_ids([p["instrument_id"] for p in frozen_payload["positions"]]),
+        "instrument_ids": _sorted_ids([p.instrument_id for p in frozen.positions]),
         "deposit_ids": eligible_deposit_ids,
         "cash_ids": _sorted_ids([row.id for row in frozen.cash]),
     }
@@ -2338,6 +2478,9 @@ def _evaluate_fx_translation_shock(
         },
     }
 
+    _apply_capital_coverage(
+        frozen, base_metrics, stressed_metrics, impact, metric_support, coverage
+    )
     fingerprint_input_base = {
         "liquid_assets_kopecks": base_metrics["liquid_assets_kopecks"],
         "liquid_capital_net_kopecks": base_metrics["liquid_capital_net_kopecks"],
@@ -2414,6 +2557,11 @@ def _evaluate_fx_translation_shock(
         coverage=coverage,
         affected_canonical_refs=dict(sorted(affected_refs.items())),
         generated_at=gen_str,
-        warnings=frozen.payout_warnings,
+        warnings=frozen.payout_warnings
+        + (
+            (frozen.capital_coverage.capital_warning,)
+            if frozen.capital_coverage.capital_warning
+            else ()
+        ),
         presentation_metadata=presentation_metadata,
     )

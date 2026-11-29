@@ -442,11 +442,11 @@ export type MonthSummary = {
 export type DashboardMortgage = {
   mortgage_balance: MoneyValue;
   coverage_pct: string | null;
-  gap: MoneyValue;
+  gap: MoneyValue | null;
 };
 
 export type DashboardKpis = {
-  liquid_capital_net: MoneyValue;
+  liquid_capital_net: MoneyValue | null;
   portfolio_source_coverage?: PortfolioSourceCoverage;
   liquid_capital_delta: MoneyValue | null;
   liquid_capital_delta_coverage?: PortfolioSourceCoverage | null;
@@ -628,7 +628,7 @@ export type CapitalHistoryPoint = {
   year: number;
   month: number;
   reporting_month_id: number;
-  liquid_capital_net: MoneyValue;
+  liquid_capital_net: MoneyValue | null;
   portfolio_source_coverage?: PortfolioSourceCoverage;
   passive_income_actual: MoneyValue;
 };
@@ -658,9 +658,9 @@ export type CapitalCompositionPoint = {
   month: number;
   snapshot_date: string;
   allocation: AssetAllocationPoint[];
-  liquid_assets_total: MoneyValue;
+  liquid_assets_total: MoneyValue | null;
   included_debts: MoneyValue;
-  liquid_capital_net: MoneyValue;
+  liquid_capital_net: MoneyValue | null;
   portfolio_source_coverage?: PortfolioSourceCoverage;
   /** Returned by `/api/analytics/capital-composition` for every point (ADR 0007). */
   linked_pair_assets: MoneyValue;

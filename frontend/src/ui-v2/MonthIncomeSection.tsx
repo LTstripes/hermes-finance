@@ -387,8 +387,8 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
               <DataValue
                 label={
                   calcTaxParts.length
-                    ? `Налог (${[...new Set(calcTaxParts.map((part) => formatRateBps(part.rate_bps)))].join(" + ")})`
-                    : "Налог"
+                    ? `Расчётный налог (${[...new Set(calcTaxParts.map((part) => formatRateBps(part.rate_bps)))].join(" + ")})`
+                    : "Расчётный налог"
                 }
                 value={formatMoney(calcTax)}
               />
@@ -425,8 +425,8 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
                 <DataValue
                   label={
                     calcTaxParts.length
-                      ? `Налог (${[...new Set(calcTaxParts.map((part) => formatRateBps(part.rate_bps)))].join(" + ")})`
-                      : "Налог"
+                      ? `Расчётный налог (${[...new Set(calcTaxParts.map((part) => formatRateBps(part.rate_bps)))].join(" + ")})`
+                      : "Расчётный налог"
                   }
                   value={calcTax ? formatMoney(calcTax) : "—"}
                   muted

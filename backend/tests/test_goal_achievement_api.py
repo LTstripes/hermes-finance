@@ -174,9 +174,10 @@ def test_goals_summary_static_route_returns_backend_decimal_dto_and_filters_inac
             assert forecast["as_of_date"] == "2030-05-12"
             assert forecast["method_version"] == "goal_achievement_v1"
             assert forecast["target_value"]["amount"] == first["target_value"]["amount"]
-            assert isinstance(forecast["progress_pct"], str)
-            assert forecast["progress_pct"] == "0.00"
-            assert forecast["remaining_amount"]["amount"] == first["target_value"]["amount"]
+            assert forecast["status"] == "unavailable"
+            assert forecast["reason_code"] == "portfolio_snapshot_missing"
+            assert forecast["progress_pct"] is None
+            assert forecast["remaining_amount"] is None
 
             included = client.get(
                 f"/api/goals/summary?reporting_month_id={month_id}&include_inactive=true"

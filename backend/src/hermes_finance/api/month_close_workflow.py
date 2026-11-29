@@ -471,13 +471,17 @@ def _kpis_out(
 
     summary = review.summary
     mortgage_balance = total_mortgage_balance(session, month.id)
-    coverage_pct, _gap = mortgage_coverage(
-        session, month.id, summary.liquid_capital.liquid_capital_net
+    coverage = summary.portfolio_source_coverage
+    capital_available = coverage is not None and coverage.capital_status != "unavailable"
+    coverage_pct = (
+        mortgage_coverage(session, month.id, summary.liquid_capital.liquid_capital_net)[0]
+        if capital_available
+        else None
     )
     kpis = KpiOut(
-        liquid_capital_net=MoneyValue(
-            amount=summary.liquid_capital.liquid_capital_net.to_api(), currency="RUB"
-        ),
+        liquid_capital_net=_money(summary.liquid_capital.liquid_capital_net)
+        if capital_available
+        else None,
         portfolio_source_coverage=summary.portfolio_source_coverage,
         liquid_capital_delta=_money(summary.liquid_capital_delta),
         liquid_capital_delta_coverage=summary.liquid_capital_delta_coverage,
@@ -611,7 +615,7 @@ def _final_review_out(
         )
         for card in review.manual_review_cards
     ]
-    liquid = _liquid_out(summary.liquid_capital)
+    liquid = _liquid_out(summary.liquid_capital, summary.portfolio_source_coverage)
     return FinalMonthReviewOut(
         available=True,
         reason_code=None,
@@ -661,7 +665,9 @@ def _final_review_out(
                 for card in review.manual_review_cards
                 if card["id"] == "investments_outside_integrations"
             ),
-            market_value=_money(summary.liquid_capital.breakdown.securities),
+            market_value=_money(summary.liquid_capital.breakdown.securities)
+            if summary.portfolio_source_coverage.capital_status != "unavailable"
+            else None,
             manual_price_count=next(
                 card["summary"]["manual_price_count"]
                 for card in review.manual_review_cards
