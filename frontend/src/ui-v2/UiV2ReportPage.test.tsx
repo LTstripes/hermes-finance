@@ -141,7 +141,7 @@ describe("UI v2 historical report", () => {
     mount();
     const salary = await screen.findByRole("region", { name: "Налог на зарплату" });
     expect(salary).toHaveTextContent("До налога 100 000 ₽");
-    expect(salary).toHaveTextContent("Налог (13% + 15%) 14 000,01 ₽");
+    expect(salary).toHaveTextContent("Расчётный налог (13% + 15%) 14 000,01 ₽");
     expect(salary).toHaveTextContent("На руки 87 500 ₽");
     expect(within(salary).getAllByText(/Выплата отличается/)).toHaveLength(1);
   });
