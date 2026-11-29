@@ -303,6 +303,10 @@ async function installIncomeApi(page: Page, scene: IncomeScene = "normal") {
           : scene === "first-closed"
             ? [uiV2Months[0], uiV2Months[1]]
             : uiV2Months;
+    } else if (url.pathname === "/api/months/91/income-plan-overview") {
+      expect(url.searchParams.get("forecast_version")).toBe("v1");
+      json = { summary: state.summary, ladder: state.ladder };
+      status = state.ladderError ? 503 : 200;
     } else if (url.pathname === "/api/months/91/income-plan-summary") {
       expect(url.searchParams.get("forecast_version")).toBe("v1");
       json = state.summary;

@@ -31,7 +31,7 @@ from hermes_finance.domain.monthly_summary import (
 from hermes_finance.domain.values import RubleAmount
 from hermes_finance.persistence import IisProfile, ReportingMonth
 from hermes_finance.services.cash_balance import cash_balance_for_month
-from hermes_finance.services.coverage_goals import coverage_and_goals
+from hermes_finance.services.coverage_goals import coverage_from_forecast
 from hermes_finance.services.forecast_passive_income import (
     forecast_passive_income,
 )
@@ -127,7 +127,7 @@ def monthly_summary(
     passive_income_avg = avg_result.average
 
     forecast = forecast_passive_income(session, reporting_month_id, forecast_version)
-    coverage = coverage_and_goals(session, reporting_month_id, forecast_version)
+    coverage = coverage_from_forecast(session, reporting_month_id, forecast, passive_income_avg)
     cash_bal = cash_balance_for_month(session, reporting_month_id)
     try:
         salary_tax = calculate_salary_tax(session, reporting_month_id)

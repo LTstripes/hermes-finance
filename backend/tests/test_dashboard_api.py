@@ -533,6 +533,31 @@ def test_summary_missing_month_is_404(client: TestClient) -> None:
     assert response.json()["error"]["code"] == "not_found"
 
 
+def test_income_plan_overview_builds_one_calendar_and_matches_both_panels(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    from hermes_finance.services import forecast_passive_income, payout_calendar
+
+    month_id, _ = _seed_two_months(client)
+    url = f"/api/months/{month_id}"
+    summary = client.get(f"{url}/income-plan-summary").json()
+    ladder = client.get(f"{url}/cash-flow-ladder").json()
+    calendar_builder = Mock(wraps=payout_calendar._merged_payout_calendar)
+    forecast_builder = Mock(wraps=forecast_passive_income.calculate_forecast_passive_income)
+    monkeypatch.setattr(payout_calendar, "_merged_payout_calendar", calendar_builder)
+    monkeypatch.setattr(
+        forecast_passive_income, "calculate_forecast_passive_income", forecast_builder
+    )
+
+    response = client.get(f"{url}/income-plan-overview")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"summary": summary, "ladder": ladder}
+    calendar_builder.assert_called_once()
+    forecast_builder.assert_called_once()
+
+
 def test_income_plan_summary_closed_month_matches_summary_components(client: TestClient) -> None:
     m1_id, _m2_id = _seed_two_months(client)
 
