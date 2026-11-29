@@ -8,7 +8,7 @@ async function openForecastDetails(page: Page) {
 
 async function selectWithManual(page: Page, manualId: number, decision = "count_manual") {
   await openForecastDetails(page);
-  await page.getByRole("button", { name: "Проверить все позиции T-Invest" }).click();
+  await page.getByRole("button", { name: "Проверить в Т-Инвестициях" }).click();
   await expect(page.getByText(/Возможный ручной дубль/)).toBeVisible();
   await page.getByRole("button", { name: "Развернуть всё" }).click();
   await page.getByLabel("Решение для дубля 1").selectOption(decision);
@@ -118,7 +118,7 @@ test("linked manual revision confirms before the next group using real receipts 
   await selectWithManual(page, 3);
   await confirmBulk(page, 2);
   await expect(page.getByText(/Подтверждено: 2 из 2/)).toBeVisible();
-  await page.getByRole("button", { name: "Проверить все позиции T-Invest" }).click();
+  await page.getByRole("button", { name: "Проверить в Т-Инвестициях" }).click();
   await expect(page.getByText(/Изменена: проверь детали/).first()).toBeVisible();
   await page.getByRole("button", { name: "Выбрать доступные" }).click();
   await expect(page.getByText("Выбрано событий: 2")).toBeVisible();
@@ -213,7 +213,7 @@ for (const width of [1366]) {
     expect(posts).toEqual([]);
     await expect(page.getByLabel("PDF отчёта Alfa")).toBeHidden();
     await openForecastDetails(page);
-    await page.getByRole("button", { name: "Проверить все позиции T-Invest" }).click();
+    await page.getByRole("button", { name: "Проверить в Т-Инвестициях" }).click();
     await expect(page.getByText(/Возможный ручной дубль/)).toBeVisible();
     await expect(page.locator(`#payout-group-${positionId}`)).toBeHidden();
     await expect(page.locator(`#payout-group-${positionId + 1}`)).toBeHidden();
@@ -253,7 +253,7 @@ for (const width of [1366]) {
     await expect(page.getByRole("heading", { name: "Прогноз на 12 месяцев" })).toBeVisible();
     expect(posts.filter((url) => url.endsWith("/payout-apply"))).toHaveLength(2);
     await openForecastDetails(page);
-    await page.getByRole("button", { name: "Проверить все позиции T-Invest" }).click();
+    await page.getByRole("button", { name: "Проверить в Т-Инвестициях" }).click();
     await expect(page.getByText("Уже сохранено; повторно не отправляется.").first()).toBeVisible();
     await expect(page.getByText("Выбрано событий: 0")).toBeVisible();
     await expect(

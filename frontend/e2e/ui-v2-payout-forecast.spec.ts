@@ -407,9 +407,7 @@ for (const viewport of [{ name: "desktop", width: 1366, height: 900 }]) {
     // Keyboard opens the single-click disclosure before an explicit preview.
     await main.getByRole("button", { name: "Подробности" }).focus();
     await page.keyboard.press("Enter");
-    await expect(
-      page.getByRole("button", { name: "Проверить все позиции T-Invest" }),
-    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Проверить в Т-Инвестициях" })).toBeVisible();
     await expect(
       page.getByRole("link", { name: "Загрузка файлов месяца · PDF выплат" }),
     ).toHaveAttribute("href", "/v2/close?month=12&panel=brokers");
@@ -490,8 +488,10 @@ for (const mode of ["partial", "offline"] as const) {
     } else {
       await expect(attention).toContainText("Показан прежний прогноз");
       api.goOffline();
-      await main.getByRole("button", { name: "Обновить" }).click();
-      await expect(main.getByRole("button", { name: "Обновить", exact: true })).toBeEnabled();
+      await main.getByRole("button", { name: "Перечитать календарь" }).click();
+      await expect(
+        main.getByRole("button", { name: "Перечитать календарь", exact: true }),
+      ).toBeEnabled();
       await expect(main.getByRole("table")).toBeVisible();
       await expect(attention).toContainText("Последний прогноз: 30.08.2031");
     }

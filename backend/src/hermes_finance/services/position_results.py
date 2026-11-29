@@ -5,7 +5,10 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 from hermes_finance.domain.clean_instrument_return import _position_rates
 from hermes_finance.domain.instrument_return import Metric
-from hermes_finance.services.clean_purchase_returns import _fifo_purchase_price_contributions
+from hermes_finance.services.clean_purchase_returns import (
+    _fifo_purchase_price_contributions,
+    remaining_lot_kopecks,
+)
 
 
 def metric_dto(metric):
@@ -66,12 +69,8 @@ def position_results(analysis, clean, isin, instrument_type):
                     allocation_reasons.add("purchase_allocation_unproven")
                     continue
                 cost = int(lot["cost_kopecks"])
-                remaining = int(
-                    (
-                        Decimal(cost)
-                        * Decimal(lot["remaining_quantity"])
-                        / Decimal(lot["quantity"])
-                    ).quantize(Decimal(1))
+                remaining = remaining_lot_kopecks(
+                    cost, Decimal(lot["remaining_quantity"]), lot["quantity"]
                 )
                 remaining_cost += remaining
                 disposed_cost += cost - remaining

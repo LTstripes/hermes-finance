@@ -582,3 +582,10 @@ def _fifo_purchase_price_contributions(
                     for lot in lots
                 ) / Decimal(invested)
         return results, weighted_days
+
+
+def remaining_lot_kopecks(cost, remaining, quantity):
+    """The same per-lot minor-unit allocation used by realized/unrealized results."""
+    return int(
+        (Decimal(cost) * remaining / Decimal(quantity)).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    )

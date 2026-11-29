@@ -38,6 +38,7 @@ from hermes_finance.persistence import (
 )
 from hermes_finance.services import draft_payouts
 from hermes_finance.services.applied_payouts import PayoutCountingDecision
+from hermes_finance.services.dividend_comparisons import dividend_comparisons
 from hermes_finance.services.instrument_mappings import get_instrument_mapping
 from hermes_finance.services.payout_apply import (
     ManualDuplicateDecision,
@@ -285,7 +286,16 @@ class PayoutApplyResponse(BaseModel):
     message: str | None
 
 
+class DividendComparisonOut(BaseModel):
+    quantity: str | None
+    quantity_date: date | None
+    purchase_percent: str | None
+    market_percent: str | None
+    market_date: date | None
+
+
 class PayoutCalendarItemOut(BaseModel):
+    dividend_comparison: DividendComparisonOut | None = None
     model_config = ConfigDict(extra="forbid")
 
     source_kind: str
@@ -1072,6 +1082,11 @@ def payout_calendar_endpoint(
     from_date: date | None = Query(default=None),
     session: Session = Depends(session_for_request),
 ) -> list[PayoutCalendarMonthOut]:
+    with coherent_read_snapshot(session):
+        return _calendar_response(session, month_id, forecast_version, from_date)
+
+
+def _calendar_response(session, month_id, forecast_version, from_date):
     from hermes_finance.services.instrument_names import instrument_names
 
     names = instrument_names(session)
@@ -1081,6 +1096,7 @@ def payout_calendar_endpoint(
         forecast_version=forecast_version,
         from_date=from_date,
     )
+    comparisons = dividend_comparisons(session, months, month_id)
     return [
         PayoutCalendarMonthOut(
             year=month.year,
@@ -1095,6 +1111,7 @@ def payout_calendar_endpoint(
             actual_attribution_coverage=month.actual_attribution_coverage,
             items=[
                 PayoutCalendarItemOut(
+                    dividend_comparison=comparisons.get((item.source_kind, item.source_id)),
                     source_kind=item.source_kind.value,
                     source_id=item.source_id,
                     expected_date=item.expected_date,
