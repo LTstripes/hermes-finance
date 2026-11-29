@@ -206,7 +206,8 @@ def test_provider_payouts_feed_c04_and_dashboard_without_recalculation(tmp_path:
         session.commit()
 
         first = forecast_passive_income(session, month_id, "v1")
-        assert first.breakdown.expected_coupon_net == RubleAmount(5_000)
+        assert first.breakdown.expected_coupon_net == RubleAmount(0)
+        assert first.breakdown.expected_coupon_announced == RubleAmount(5_000)
         assert first.breakdown.expected_deposit_interest == RubleAmount(1_202_000)
         assert first.breakdown.other_expected_capital_income == RubleAmount(3_000)
         assert first.breakdown.expected_dividend_component == RubleAmount(0)
@@ -217,7 +218,7 @@ def test_provider_payouts_feed_c04_and_dashboard_without_recalculation(tmp_path:
 
         update_position_snapshot(session, snapshot_id, quantity="9.000000")
         second = forecast_passive_income(session, month_id, "v1")
-        assert second.breakdown.expected_coupon_net == RubleAmount(5_000)
+        assert second.breakdown.expected_coupon_announced == RubleAmount(5_000)
         assert second.annual_total == first.annual_total
 
         before = counts(session)
@@ -244,7 +245,7 @@ def test_provider_payouts_feed_c04_and_dashboard_without_recalculation(tmp_path:
         )
         redemption = next(item for item in provider_items if item.flow_type == "redemption")
         assert redemption.expected_net_amount == RubleAmount(200_000)
-        assert dashboard.summary.forecast.breakdown.expected_coupon_net == RubleAmount(5_000)
+        assert dashboard.summary.forecast.breakdown.expected_coupon_announced == RubleAmount(5_000)
         serialized = dashboard_to_out(dashboard).model_dump(mode="json")
         provider_api_items = {
             item["flow_type"]: item
@@ -394,7 +395,13 @@ def test_c04_inherits_reconciliation_counting_decisions(
         session.commit()
 
         result = forecast_passive_income(session, month_id, "v1")
-        assert result.breakdown.expected_coupon_net == RubleAmount(expected_coupon)
+        assert result.breakdown.expected_coupon_net.kopecks == (
+            0 if decision.value == "count_provider" else 10_000
+        )
+        assert (
+            result.breakdown.expected_coupon_net.kopecks
+            + result.breakdown.expected_coupon_announced.kopecks
+        ) == expected_coupon
         assert counts(session) == (1, 1, 1, 0, 0)
     finally:
         session.close()
@@ -515,7 +522,7 @@ def test_active_applied_payout_is_read_without_refresh_row(tmp_path: Path) -> No
 
         result = forecast_passive_income(session, month_id, "v1")
         dashboard = build_dashboard(session, month_id, forecast_version="v1")
-        assert result.breakdown.expected_coupon_net == RubleAmount(5_000)
+        assert result.breakdown.expected_coupon_announced == RubleAmount(5_000)
         assert [(item.source_kind, item.id) for item in dashboard.expected_payments] == [
             ("provider", payout.id)
         ]
@@ -592,3 +599,30 @@ def test_read_paths_have_no_provider_or_mutation_calls() -> None:
     )
     for marker in forbidden:
         assert marker not in source, marker
+
+
+def test_coupon_forecast_distinguishes_unspecified_tax_from_zero(tmp_path):
+    session, database = session_for(tmp_path)
+    try:
+        month, account, instrument, _ = environment(session)
+        for day, tax in [(18, None), (19, "0.00")]:
+            create_expected_cash_flow(
+                session,
+                reporting_month_id=month,
+                account_id=account,
+                instrument_id=instrument,
+                flow_type="coupon",
+                expected_date=date(2030, 6, day),
+                gross_amount="10.00",
+                expected_tax_amount=tax,
+                source="synthetic",
+                source_as_of_date=date(2030, 5, 12),
+                forecast_version="v1",
+            )
+        result = forecast_passive_income(session, month, "v1")
+        assert result.breakdown.expected_coupon_net == RubleAmount(1000)
+        assert result.breakdown.expected_coupon_tax_unknown == RubleAmount(1000)
+        assert result.breakdown.expected_coupon_announced == RubleAmount(0)
+    finally:
+        session.close()
+        database.engine.dispose()

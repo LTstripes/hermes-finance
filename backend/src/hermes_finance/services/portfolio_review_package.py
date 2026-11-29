@@ -21,6 +21,9 @@ from sqlalchemy.orm import Session
 from hermes_finance import __version__
 from hermes_finance.database import coherent_read_operation
 from hermes_finance.domain.goal_achievement import GOAL_ACHIEVEMENT_METHOD_VERSION
+from hermes_finance.domain.monthly_summary import (
+    CALCULATION_VERSION as MONTHLY_SUMMARY_CALCULATION_VERSION,
+)
 from hermes_finance.domain.risk_allocation import RiskSupportStatus
 from hermes_finance.domain.values import RubleAmount
 from hermes_finance.services.accounts import list_accounts
@@ -1949,7 +1952,9 @@ def assemble_portfolio_review_package(
         "source_contract_name": "hermes.finance.ai_analysis_bundle",
         "source_contract_version": BUNDLE_SCHEMA_VERSION,
         "calculation_versions": {
-            "monthly_summary": str(calculation_versions.get("monthly_summary", "v3")),
+            "monthly_summary": str(
+                calculation_versions.get("monthly_summary", MONTHLY_SUMMARY_CALCULATION_VERSION)
+            ),
             "passive_income_forecast": str(
                 calculation_versions.get("passive_income_forecast", version)
             ),

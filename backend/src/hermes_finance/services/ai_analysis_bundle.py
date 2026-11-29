@@ -1082,6 +1082,9 @@ def assemble_ai_analysis_bundle(
     if not average.is_complete_12m:
         forecast_reasons.append("incomplete_dividend_history")
     breakdown = forecast.breakdown
+    uncertain_coupons = (
+        breakdown.expected_coupon_announced.kopecks + breakdown.expected_coupon_tax_unknown.kopecks
+    )
     forecast_block = {
         "forecast_version": forecast_version,
         "as_of_date": current.snapshot_date.isoformat(),
@@ -1105,7 +1108,10 @@ def assemble_ai_analysis_bundle(
                 reason_codes=["deposit_projection_approximate"],
             ),
             "expected_coupon_component": _metric(
-                breakdown.expected_coupon_net.kopecks, source="backend_derived"
+                breakdown.expected_coupon_net.kopecks + uncertain_coupons,
+                source="backend_derived",
+                precision="approximate" if uncertain_coupons else "exact",
+                reason_codes=["personal_tax_unknown"] if uncertain_coupons else (),
             ),
             "expected_dividend_component": _metric(
                 breakdown.expected_dividend_component.kopecks,

@@ -1209,6 +1209,10 @@ def _project_forecast(
             "expected_deposit_interest": breakdown.expected_deposit_interest.to_api(),
             "expected_coupon_net_kopecks": breakdown.expected_coupon_net.kopecks,
             "expected_coupon_net": breakdown.expected_coupon_net.to_api(),
+            "expected_coupon_announced_kopecks": breakdown.expected_coupon_announced.kopecks,
+            "expected_coupon_tax_unknown_kopecks": breakdown.expected_coupon_tax_unknown.kopecks,
+            "expected_coupon_announced": breakdown.expected_coupon_announced.to_api(),
+            "expected_coupon_tax_unknown": breakdown.expected_coupon_tax_unknown.to_api(),
             "expected_dividend_component_kopecks": (breakdown.expected_dividend_component.kopecks),
             "expected_dividend_component": breakdown.expected_dividend_component.to_api(),
             "other_expected_capital_income_kopecks": (
@@ -1609,6 +1613,12 @@ def _evaluate_deposit_rate_assumption(
             "expected_deposit_interest_kopecks": base_forecast["breakdown"][
                 "expected_deposit_interest_kopecks"
             ],
+            "expected_coupon_announced_kopecks": base_forecast["breakdown"][
+                "expected_coupon_announced_kopecks"
+            ],
+            "expected_coupon_tax_unknown_kopecks": base_forecast["breakdown"][
+                "expected_coupon_tax_unknown_kopecks"
+            ],
             "expected_coupon_net_kopecks": base_forecast["breakdown"][
                 "expected_coupon_net_kopecks"
             ],
@@ -1627,6 +1637,12 @@ def _evaluate_deposit_rate_assumption(
         "breakdown": {
             "expected_deposit_interest_kopecks": stressed_forecast["breakdown"][
                 "expected_deposit_interest_kopecks"
+            ],
+            "expected_coupon_announced_kopecks": stressed_forecast["breakdown"][
+                "expected_coupon_announced_kopecks"
+            ],
+            "expected_coupon_tax_unknown_kopecks": stressed_forecast["breakdown"][
+                "expected_coupon_tax_unknown_kopecks"
             ],
             "expected_coupon_net_kopecks": stressed_forecast["breakdown"][
                 "expected_coupon_net_kopecks"
@@ -1769,6 +1785,12 @@ def _forecast_fingerprint_dict(forecast: dict) -> dict:
         "breakdown": {
             "expected_deposit_interest_kopecks": forecast["breakdown"][
                 "expected_deposit_interest_kopecks"
+            ],
+            "expected_coupon_announced_kopecks": forecast["breakdown"][
+                "expected_coupon_announced_kopecks"
+            ],
+            "expected_coupon_tax_unknown_kopecks": forecast["breakdown"][
+                "expected_coupon_tax_unknown_kopecks"
             ],
             "expected_coupon_net_kopecks": forecast["breakdown"]["expected_coupon_net_kopecks"],
             "expected_dividend_component_kopecks": forecast["breakdown"][

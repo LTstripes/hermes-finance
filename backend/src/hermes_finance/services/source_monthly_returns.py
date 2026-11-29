@@ -1009,6 +1009,10 @@ def _read_monthly_returns(
                 if interval is None
                 else tuple(interval["reason_codes"])
             )
+            if interval is not None and interval["modified_dietz"]["value"] is None:
+                reasons = tuple(
+                    dict.fromkeys((*reasons, *interval["modified_dietz"]["reason_codes"]))
+                )
             changed = replace(
                 row.result,
                 opening_kopecks=amount("opening_kopecks"),
@@ -1131,7 +1135,8 @@ def _period_totals(rows, schedule, uncertain_months):
                         chain_reasons.append("negative_dietz_factor")
                 else:
                     chain *= factor
-        chained_return = None if chain_reasons else chain - 1
+        missing_rate = any(row.result.modified_dietz_return is None for row in rows)
+        chained_return = None if chain_reasons or missing_rate else chain - 1
     period = replace(
         period,
         chained_return=chained_return,

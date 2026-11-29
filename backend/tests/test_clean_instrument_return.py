@@ -2470,6 +2470,10 @@ def test_dividend_identified_by_registration_number_counts():
     analysis.coverage["events"] = Coverage(True)
     analysis.coverage["quantity"] = Coverage(True)
     result = project_clean_analysis(analysis, "ZZ0000000011", instrument_type="bond")
+    from hermes_finance.services.clean_instrument_return import credited_payout_legs
+
+    credits = list(credited_payout_legs(analysis, "ZZ0000000011"))
+    assert [leg.account_cash_kopecks for _, _, leg in credits] == [700]
     assert result.dividends.value == 700
     assert result.pnl.value == -2300
     assert "account_money_unattributed" not in result.pnl.assumptions

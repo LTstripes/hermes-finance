@@ -485,3 +485,17 @@ def test_api_rejects_invalid_interval_and_missing_date(history):
                 params=dict(asset_class="stock", start_date=str(START), end_date=str(end)),
             )
             assert response.status_code == 422
+
+
+def test_future_quote_withholds_exact_class_returns(history):
+    from datetime import timedelta
+
+    env = history()
+    attest(env)
+    position = positions(env)[-1]
+    position.price_date = END + timedelta(days=1)
+    env[0].commit()
+    close(env)
+    result = read(env)
+    assert "future_dated_valuation" in result["evidence_reason_codes"]
+    assert result["twrr"]["value"] is None and result["xirr"]["value"] is None

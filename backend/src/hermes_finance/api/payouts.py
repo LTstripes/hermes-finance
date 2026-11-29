@@ -38,7 +38,7 @@ from hermes_finance.persistence import (
 )
 from hermes_finance.services import draft_payouts
 from hermes_finance.services.applied_payouts import PayoutCountingDecision
-from hermes_finance.services.dividend_comparisons import dividend_comparisons
+from hermes_finance.services.dividend_comparisons import actual_comparison, dividend_comparisons
 from hermes_finance.services.instrument_mappings import get_instrument_mapping
 from hermes_finance.services.payout_apply import (
     ManualDuplicateDecision,
@@ -287,6 +287,9 @@ class PayoutApplyResponse(BaseModel):
 
 
 class DividendComparisonOut(BaseModel):
+    purchase_basis_kopecks: str | None = None
+    market_basis_kopecks: str | None = None
+    bond_nkd_basis: str | None = None
     quantity: str | None
     quantity_date: date | None
     purchase_percent: str | None
@@ -294,7 +297,21 @@ class DividendComparisonOut(BaseModel):
     market_date: date | None
 
 
+@router.get(
+    "/api/months/{month_id}/investment-cash-flows/{flow_id}/comparison",
+    response_model=DividendComparisonOut,
+)
+def booked_payout_comparison(
+    month_id: int, flow_id: int, session: Session = Depends(session_for_request)
+):
+    try:
+        return actual_comparison(session, month_id, flow_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Зачисление не найдено") from exc
+
+
 class PayoutCalendarItemOut(BaseModel):
+    payout_comparison: DividendComparisonOut | None = None
     dividend_comparison: DividendComparisonOut | None = None
     model_config = ConfigDict(extra="forbid")
 
@@ -1111,7 +1128,12 @@ def _calendar_response(session, month_id, forecast_version, from_date):
             actual_attribution_coverage=month.actual_attribution_coverage,
             items=[
                 PayoutCalendarItemOut(
-                    dividend_comparison=comparisons.get((item.source_kind, item.source_id)),
+                    dividend_comparison=comparisons.get((item.source_kind, item.source_id))
+                    if item.flow_type == "dividend"
+                    else None,
+                    payout_comparison=comparisons.get((item.source_kind, item.source_id))
+                    if item.flow_type == "coupon"
+                    else None,
                     source_kind=item.source_kind.value,
                     source_id=item.source_id,
                     expected_date=item.expected_date,

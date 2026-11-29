@@ -104,6 +104,8 @@ def forecast_passive_income(
                     flow_type=flow.flow_type,
                     net_amount_kopecks=flow.expected_net_amount.kopecks,
                     is_approximate=flow.is_approximate,
+                    provider_announced=flow.source_kind == "provider",
+                    tax_unknown=flow.expected_tax_amount is None,
                 )
             )
 

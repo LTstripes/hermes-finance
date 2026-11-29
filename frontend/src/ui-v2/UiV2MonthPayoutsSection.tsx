@@ -1,6 +1,5 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
-
 import { listAccounts } from "../api/accounts";
 import { formatApiError } from "../api/client";
 import { createExpectedFlow, deleteExpectedFlow, listExpectedFlows } from "../api/expectedFlows";
@@ -38,6 +37,7 @@ import { formatDate, formatMoney } from "../lib/format";
 import { FLOW_TYPE_LABELS, labelOf } from "../lib/labels";
 import { moneyAmount, normalizeMoneyInput, rub, sumMoneyAmounts } from "../lib/money";
 import { MonthPanelTotal } from "./MonthPanelTotal";
+import { BookedComparison } from "./PayoutComparison";
 import { validIsin } from "./returns/navigation";
 import type { MonthEditorContext } from "./UiV2MonthEditorPage";
 import styles from "./UiV2MonthPayoutsSection.module.css";
@@ -908,7 +908,18 @@ export function UiV2MonthPayoutsSection({ context }: { context: MonthEditorConte
                             value={editActual.net}
                           />
                         ) : (
-                          formatMoney(moneyAmount(row.net_amount), { currency: "" }).trim()
+                          <>
+                            {" "}
+                            {formatMoney(moneyAmount(row.net_amount), { currency: "" }).trim()}
+                            {(row.flow_type === "coupon" || row.flow_type === "dividend") && (
+                              <BookedComparison
+                                key={`${monthId}:${row.id}:${row.net_amount.amount}:${row.account_id}:${row.instrument_id}:${row.event_date}`}
+                                month={monthId}
+                                flow={row.id}
+                                kind={row.flow_type}
+                              />
+                            )}
+                          </>
                         )}
                       </Td>
                       {showActions ? (

@@ -30,7 +30,7 @@ from hermes_finance.domain.portfolio_source_coverage import PortfolioSourceCover
 from hermes_finance.domain.salary_tax import SalaryTaxResult
 from hermes_finance.domain.values import RubleAmount
 
-CALCULATION_VERSION = "v3"
+CALCULATION_VERSION = "v4"
 
 _NO_PREVIOUS_MONTH_WARNING = "Нет предыдущего месяца для расчёта дельты"
 

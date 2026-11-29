@@ -822,6 +822,19 @@ def test_stock_dividend_bases_keep_account_and_quantity_and_amount(tmp_path, mon
             calendar = _calendar_response(session, month, "v1", date(2030, 5, 12))
             return {row.account_id: row for bucket in calendar for row in bucket.items}
 
+        previous = create_reporting_month(
+            session, year=2030, month=4, snapshot_date=date(2030, 4, 30)
+        )
+        create_position_snapshot(
+            session,
+            reporting_month_id=previous.id,
+            account_id=account,
+            instrument_id=stock.id,
+            quantity="10",
+            average_cost_per_unit="123",
+            market_price_per_unit="890",
+            price_date=date(2030, 5, 11),
+        )
         inputs = rows()
         assert inputs[account].expected_net_amount.amount == "400.00"
         assert inputs[account].dividend_comparison.purchase_percent == "10.00"
@@ -837,13 +850,75 @@ def test_stock_dividend_bases_keep_account_and_quantity_and_amount(tmp_path, mon
 
         position = session.scalar(
             select(PositionSnapshot).where(
-                PositionSnapshot.account_id == account, PositionSnapshot.instrument_id == stock.id
+                PositionSnapshot.account_id == account,
+                PositionSnapshot.instrument_id == stock.id,
+                PositionSnapshot.reporting_month_id == month,
             )
         )
         position.price_date = date(2030, 6, 1)
         session.commit()
         assert rows()[account].dividend_comparison.market_percent is None
         assert rows()[account].dividend_comparison.purchase_percent == "10.00"
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
+def test_received_coupon_compares_one_credit_to_same_report_position(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from hermes_finance.main import create_app
+    from hermes_finance.services import dividend_comparisons
+    from hermes_finance.services.investment_cash_flows import create_investment_cash_flow
+
+    session, database = session_for(tmp_path)
+    try:
+        month, account, bond, snapshot = build_environment(session)
+        payment = create_investment_cash_flow(
+            session,
+            reporting_month_id=month,
+            account_id=account,
+            instrument_id=bond,
+            flow_type="coupon",
+            event_date=date(2030, 5, 11),
+            gross_amount="5.00",
+            tax_amount="1.00",
+            net_amount="4.00",
+            source="manual",
+        )
+        monkeypatch.setattr(
+            dividend_comparisons,
+            "_purchases",
+            lambda *args: [{"remaining_quantity": "2", "quantity": "2", "cost_kopecks": "20000"}],
+        )
+        from hermes_finance.api.payouts import _calendar_response
+
+        provider_payout(
+            session,
+            month_id=month,
+            account_id=account,
+            instrument_id=bond,
+            snapshot_id=snapshot,
+            event_kind=PayoutEventKind.COUPON,
+            per_unit_amount="2",
+        )
+        calendar = _calendar_response(session, month, "v1", date(2030, 5, 12))
+        planned = next(
+            item for bucket in calendar for item in bucket.items if item.flow_type == "coupon"
+        )
+        assert planned.payout_comparison.purchase_percent == "2.00"
+        assert planned.payout_comparison.market_percent == "1.98"
+        assert planned.dividend_comparison is None
+        path = f"/api/months/{month}/investment-cash-flows/{payment.id}/comparison"
+        with TestClient(create_app(database)) as client:
+            response = client.get(path)
+            assert response.status_code == 200
+            result = response.json()
+            assert result["purchase_percent"] == "2.00"
+            assert result["market_percent"] == "1.98"
+            assert result["market_basis_kopecks"] == "20200"
+            assert result["quantity_date"] == "2030-05-12"
+            assert client.get(path.replace(f"/months/{month}/", "/months/999/")).status_code == 404
     finally:
         session.close()
         database.engine.dispose()

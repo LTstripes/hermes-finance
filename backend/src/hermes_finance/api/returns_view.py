@@ -187,7 +187,15 @@ class Event(DTO):
     assumptions: list[str]
 
 
+class CreditedPayout(BaseModel):
+    event_key: str
+    kind: Literal["COUPON", "DIVIDEND"]
+    event_date: date
+    net_payout_kopecks: str
+
+
 class Detail(Instrument):
+    credited_payouts: list[CreditedPayout] | None = None
     contract_version: Literal["returns_source_detail_v2"] | None = None
     clean: CleanInstrument | None = None
     scope: str

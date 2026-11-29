@@ -1569,8 +1569,7 @@ def performance_availability_for_interval(
 
     xirr = _metric("xirr", xirr_reasons)
     twrr_reasons = set(xirr_reasons)
-    twrr_reasons.update(opening.reason_codes)
-    twrr_reasons.update(closing.reason_codes)
+    # Endpoint inclusion was resolved above. TWRR still requires both observed sides.
     external_flow_boundaries, boundary_reasons = _twrr_boundary_reasons(
         session,
         scope=normalized_scope,

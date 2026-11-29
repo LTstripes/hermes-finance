@@ -3803,3 +3803,32 @@ def test_ambiguous_overlap_limits_only_its_income_component(db, case):
     assert row.result.modified_dietz_return == baseline.result.modified_dietz_return
     assert ("overlap_income_ambiguous" in row.flags) == ambiguous
     assert snapshot(db) == before
+
+
+def test_zero_dietz_denominator_in_proof_blocks_chained_rate(db, monkeypatch):
+    from hermes_finance.services import source_investment_proofs
+    from hermes_finance.services.source_report_preview import _rates
+
+    save_month(db, candidate_count=0)
+    start, end = date(2030, 3, 31), date(2030, 4, 30)
+    rates = _rates(start, end, 0, 0, [])
+    interval = dict(
+        **rates,
+        opening_kopecks="0",
+        closing_kopecks="0",
+        contributions_kopecks="0",
+        withdrawals_kopecks="0",
+        coupons_kopecks="0",
+        dividends_kopecks="0",
+        reason_codes=[],
+        external_flows=[],
+        account_only=[],
+    )
+    report = dict(
+        status="current", covered_from="2030-04-01", covered_to="2030-04-30", interval=interval
+    )
+    monkeypatch.setattr(source_investment_proofs, "read_reports", lambda *a, **k: [report])
+    result = read(db)
+    assert result.months[0].result.modified_dietz_return is None
+    assert "non_positive_dietz_denominator" in result.months[0].result.reason_codes
+    assert result.period.chained_return is None

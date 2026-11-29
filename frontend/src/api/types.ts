@@ -473,6 +473,8 @@ export type DashboardForecast = {
   breakdown: {
     expected_deposit_interest: MoneyValue;
     expected_coupon_net: MoneyValue;
+    expected_coupon_announced?: MoneyValue;
+    expected_coupon_tax_unknown?: MoneyValue;
     expected_dividend_component: MoneyValue;
     other_expected_capital_income: MoneyValue;
   };
@@ -486,6 +488,8 @@ export type IncomePlanForecast = {
   breakdown: {
     expected_deposit_interest: MoneyValue;
     expected_coupon_net: MoneyValue;
+    expected_coupon_announced?: MoneyValue;
+    expected_coupon_tax_unknown?: MoneyValue;
     expected_dividend_component: MoneyValue;
     other_expected_capital_income: MoneyValue;
   };

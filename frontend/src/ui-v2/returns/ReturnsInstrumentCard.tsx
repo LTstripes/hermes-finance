@@ -188,8 +188,9 @@ export function ReturnsInstrumentCard({
   const payouts =
     data?.accounts
       .flatMap((account) =>
-        (account.detail?.analysis.events ?? [])
-          .filter(
+        (
+          account.detail?.credited_payouts ??
+          (account.detail?.analysis.events ?? []).filter(
             (event) =>
               event.current &&
               event.counted &&
@@ -197,7 +198,7 @@ export function ReturnsInstrumentCard({
               event.event_date !== null &&
               event.net_payout_kopecks !== null,
           )
-          .map((event) => ({ account: account.label, scope: account.scope, event })),
+        ).map((event) => ({ account: account.label, scope: account.scope, event })),
       )
       .sort((a, b) => (b.event.event_date ?? "").localeCompare(a.event.event_date ?? "")) ?? [];
   // Caveats of the shown total are explained once beside it; rows below do not repeat them.

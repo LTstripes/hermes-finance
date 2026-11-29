@@ -163,6 +163,9 @@ export type PayoutApplyResult = {
 };
 
 export type DividendComparison = {
+  purchase_basis_kopecks?: string | null;
+  market_basis_kopecks?: string | null;
+  bond_nkd_basis?: string | null;
   quantity: string | null;
   quantity_date: string | null;
   purchase_percent: string | null;
@@ -170,8 +173,16 @@ export type DividendComparison = {
   market_date: string | null;
 };
 
+export function bookedPayoutComparison(month: number, flow: number, signal: AbortSignal) {
+  return apiRequest<DividendComparison>(
+    `/api/months/${month}/investment-cash-flows/${flow}/comparison`,
+    { signal },
+  );
+}
+
 export type PayoutCalendarItem = {
   dividend_comparison?: DividendComparison | null;
+  payout_comparison?: DividendComparison | null;
   short_name?: string | null;
   source_kind: "manual" | "provider" | string;
   source_id: number;

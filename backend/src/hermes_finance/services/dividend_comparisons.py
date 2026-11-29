@@ -7,7 +7,10 @@ from sqlalchemy import select
 
 from hermes_finance.persistence import (
     AppliedProviderPayout,
+    AppliedStatementEvent,
+    AppliedStatementEventRevision,
     Instrument,
+    InvestmentCashFlow,
     PositionSnapshot,
     ReportingMonth,
 )
@@ -62,34 +65,92 @@ def _purchases(session, scope, isin, day):
     rows = [
         row
         for row in result["instruments"]
-        if row["isin"] == isin and row["closing_date"] == day and row["instrument_type"] == "stock"
+        if row["isin"] == isin
+        and row["closing_date"] == day
+        and row["instrument_type"] in {"stock", "bond"}
     ]
     return rows[0].get("purchases") if len(rows) == 1 else None
 
 
+def _scopes(session):
+    return {
+        row["account_link"]["financial_account_id"]: row["account_link"]["source_account_id"]
+        for row in _accounts(session)
+        if row.get("account_link", {}).get("status") == "linked"
+    }
+
+
+def _bases(session, snap, day, kind, isin, scopes):
+    prices = session.execute(
+        select(
+            PositionSnapshot.price_date,
+            PositionSnapshot.market_value_kopecks,
+            PositionSnapshot.bond_nkd_basis,
+        )
+        .join(ReportingMonth, ReportingMonth.id == PositionSnapshot.reporting_month_id)
+        .where(
+            PositionSnapshot.instrument_id == snap.instrument_id,
+            PositionSnapshot.account_id == snap.account_id,
+            PositionSnapshot.quantity == snap.quantity,
+            PositionSnapshot.price_date <= ReportingMonth.snapshot_date,
+            ReportingMonth.snapshot_date <= day,
+            PositionSnapshot.historical_instrument_type.is_(None)
+            | (PositionSnapshot.historical_instrument_type == kind),
+        )
+        .order_by(PositionSnapshot.price_date.desc())
+    ).all()
+    day_price = prices[0].price_date if prices else None
+    latest = [row for row in prices if row.price_date == day_price]
+    values = {row.market_value_kopecks for row in latest}
+    nkd = {row.bond_nkd_basis for row in latest}
+    market = next(iter(values)) if len(values) == 1 else None
+    lots = _purchases(session, scopes.get(snap.account_id), isin, day)
+    return dict(
+        quantity=format(snap.quantity, "f"),
+        quantity_date=day,
+        purchase_basis_kopecks=_remaining_cost(lots, snap.quantity),
+        market_basis_kopecks=market,
+        market_date=day_price if market is not None else None,
+        bond_nkd_basis=nkd.pop() if kind == "bond" and len(nkd) == 1 else None,
+    )
+
+
+def _details(amount, bases=None):
+    bases = bases or dict(
+        quantity=None,
+        quantity_date=None,
+        market_date=None,
+        purchase_basis_kopecks=None,
+        market_basis_kopecks=None,
+        bond_nkd_basis=None,
+    )
+    cost, market = bases["purchase_basis_kopecks"], bases["market_basis_kopecks"]
+    return {
+        **bases,
+        "purchase_basis_kopecks": str(cost) if cost is not None else None,
+        "market_basis_kopecks": str(market) if market is not None else None,
+        "purchase_percent": _percent(amount, cost),
+        "market_percent": _percent(amount, market),
+    }
+
+
 def dividend_comparisons(session, months, month_id):
-    items = [item for month in months for item in month.items if item.flow_type == "dividend"]
+    kinds = {"dividend": "stock", "coupon": "bond"}
+    items = [item for month in months for item in month.items if item.flow_type in kinds]
     if not items:
         return {}
-    result = {}
     day = session.get(ReportingMonth, month_id).snapshot_date
-    scopes = None
-    purchases = {}
+    result, cached = {}, {}
     with source_read_snapshot(session):
+        scopes = _scopes(session)
         for item in items:
-            instrument = session.get(Instrument, item.instrument_id)
-            if not instrument or instrument.instrument_type != "stock":
+            kind = kinds[item.flow_type]
+            inst = session.get(Instrument, item.instrument_id)
+            if not inst or inst.instrument_type != kind:
                 continue
-            detail = dict(
-                quantity=None,
-                quantity_date=None,
-                purchase_percent=None,
-                market_percent=None,
-                market_date=None,
-            )
-            result[item.source_kind, item.source_id] = detail
+            key = item.source_kind, item.source_id
+            result[key] = _details(0)
             if item.source_kind != "provider":
-                # A manual forecast stores gross and net, but has no frozen share count.
                 continue
             payout = session.get(AppliedProviderPayout, item.source_id)
             if (
@@ -101,54 +162,76 @@ def dividend_comparisons(session, months, month_id):
             snap = session.get(PositionSnapshot, payout.source_position_snapshot_id)
             if (
                 not snap
+                or snap.historical_instrument_type not in (None, kind)
                 or (snap.account_id, snap.instrument_id, snap.reporting_month_id, snap.quantity)
                 != (item.account_id, item.instrument_id, month_id, payout.quantity)
                 or payout.quantity <= 0
-                or snap.historical_instrument_type not in (None, "stock")
             ):
                 continue
-            detail.update(quantity=format(payout.quantity, "f"), quantity_date=day)
-            # Use the freshest comparable dated snapshot available at the report cutoff.
-            prices = session.execute(
-                select(PositionSnapshot.price_date, PositionSnapshot.market_value_kopecks)
-                .join(ReportingMonth, ReportingMonth.id == PositionSnapshot.reporting_month_id)
-                .where(
-                    PositionSnapshot.instrument_id == item.instrument_id,
-                    PositionSnapshot.account_id == item.account_id,
-                    PositionSnapshot.quantity == payout.quantity,
-                    PositionSnapshot.price_date <= day,
-                    ReportingMonth.snapshot_date <= day,
-                    (
-                        PositionSnapshot.historical_instrument_type.is_(None)
-                        | (PositionSnapshot.historical_instrument_type == "stock")
-                    ),
-                )
-                .order_by(PositionSnapshot.price_date.desc())
-            ).all()
-            if prices:
-                latest = prices[0].price_date
-                values = {
-                    price.market_value_kopecks for price in prices if price.price_date == latest
-                }
-                if len(values) == 1:
-                    detail.update(
-                        market_date=latest,
-                        market_percent=_percent(payout.total_amount_kopecks, values.pop()),
-                    )
-            if scopes is None:
-                scopes = {
-                    row["account_link"]["financial_account_id"]: row["account_link"][
-                        "source_account_id"
-                    ]
-                    for row in _accounts(session)
-                    if row.get("account_link", {}).get("status") == "linked"
-                }
-            key = item.account_id, instrument.isin
-            if key not in purchases:
-                purchases[key] = _purchases(
-                    session, scopes.get(item.account_id), instrument.isin, day
-                )
-            detail["purchase_percent"] = _percent(
-                payout.total_amount_kopecks, _remaining_cost(purchases[key], payout.quantity)
-            )
+            if snap.id not in cached:
+                cached[snap.id] = _bases(session, snap, day, kind, inst.isin, scopes)
+            result[key] = _details(payout.total_amount_kopecks, cached[snap.id])
     return result
+
+
+def actual_comparison(session, month_id, flow_id):
+    """Compare one net credit to the position owned at the selected report cutoff."""
+    with source_read_snapshot(session):
+        flow = session.get(InvestmentCashFlow, flow_id)
+        if not flow or flow.reporting_month_id != month_id:
+            raise LookupError("cash_flow_not_found")
+        kind = {"dividend": "stock", "coupon": "bond"}.get(flow.flow_type)
+        inst = session.get(Instrument, flow.instrument_id) if flow.instrument_id else None
+        month = session.get(ReportingMonth, month_id)
+        if (
+            not kind
+            or flow.currency != "RUB"
+            or not inst
+            or inst.instrument_type != kind
+            or flow.event_date > month.snapshot_date
+        ):
+            return _details(0)
+        snaps = session.scalars(
+            select(PositionSnapshot).where(
+                PositionSnapshot.reporting_month_id == month_id,
+                PositionSnapshot.account_id == flow.account_id,
+                PositionSnapshot.instrument_id == flow.instrument_id,
+            )
+        ).all()
+        if (
+            len(snaps) != 1
+            or snaps[0].quantity <= 0
+            or snaps[0].historical_instrument_type not in (None, kind)
+        ):
+            return _details(0)
+        receipt = session.scalar(
+            select(AppliedStatementEvent).where(
+                AppliedStatementEvent.investment_cash_flow_id == flow_id,
+                AppliedStatementEvent.status == "active",
+            )
+        )
+        if receipt:
+            revision = session.scalar(
+                select(AppliedStatementEventRevision)
+                .where(
+                    AppliedStatementEventRevision.applied_statement_event_id == receipt.id,
+                    AppliedStatementEventRevision.material_fingerprint
+                    == receipt.material_fingerprint,
+                    AppliedStatementEventRevision.document_sha256 == receipt.document_sha256,
+                )
+                .order_by(AppliedStatementEventRevision.id.desc())
+            )
+            if (
+                not revision
+                or revision.account_id != flow.account_id
+                or revision.instrument_id != flow.instrument_id
+                or revision.event_date != flow.event_date
+                or revision.net_amount_kopecks != flow.net_amount_kopecks
+                or revision.event_kind != flow.flow_type
+                or Decimal(revision.quantity) != snaps[0].quantity
+            ):
+                return _details(0)
+        return _details(
+            flow.net_amount_kopecks,
+            _bases(session, snaps[0], month.snapshot_date, kind, inst.isin, _scopes(session)),
+        )

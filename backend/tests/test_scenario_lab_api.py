@@ -610,8 +610,8 @@ def test_response_exposes_full_envelope(session, client):
 
     payload = _post_scenario(client, month_id, EQUITY_10).json()
     assert ENVELOPE_KEYS <= payload.keys()
-    assert payload["contract_version"] == "r07-09-v2"
-    assert payload["calculation_version"] == "r07-09-v2"
+    assert payload["contract_version"] == "r07-09-v3"
+    assert payload["calculation_version"] == "r07-09-v3"
     assert payload["base_fingerprint"]
     assert payload["semantic_fingerprint"]
     assert payload["coverage"]

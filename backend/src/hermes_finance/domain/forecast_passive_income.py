@@ -65,6 +65,8 @@ class ExpectedFlow:
     flow_type: str
     net_amount_kopecks: int
     is_approximate: bool
+    provider_announced: bool = False
+    tax_unknown: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +99,8 @@ class ForecastPassiveIncomeBreakdown:
     expected_coupon_net: RubleAmount
     expected_dividend_component: RubleAmount
     other_expected_capital_income: RubleAmount
+    expected_coupon_announced: RubleAmount = RubleAmount(0)
+    expected_coupon_tax_unknown: RubleAmount = RubleAmount(0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +142,8 @@ def calculate_forecast_passive_income(
     # estimate and is annualised without re-deriving balance/rate semantics.
     deposit_interest_kop = 0
     coupon_net_kop = 0
+    coupon_announced_kop = 0
+    coupon_tax_unknown_kop = 0
     other_kop = 0
     is_approximate = False
 
@@ -151,7 +157,12 @@ def calculate_forecast_passive_income(
         if ft is ExpectedCashFlowType.INTEREST:
             deposit_interest_kop += flow.net_amount_kopecks
         elif ft is ExpectedCashFlowType.COUPON:
-            coupon_net_kop += flow.net_amount_kopecks
+            if flow.provider_announced:
+                coupon_announced_kop += flow.net_amount_kopecks
+            elif flow.tax_unknown:
+                coupon_tax_unknown_kop += flow.net_amount_kopecks
+            else:
+                coupon_net_kop += flow.net_amount_kopecks
         elif ft is ExpectedCashFlowType.OTHER:
             other_kop += flow.net_amount_kopecks
         # DIVIDEND: ignored — dividend component comes from actuals only.
@@ -176,7 +187,14 @@ def calculate_forecast_passive_income(
     dividend_component_kop = dividend_average.kopecks * 12
 
     # --- Annual total (integer kopecks, no division) ---
-    annual_total_kop = deposit_interest_kop + coupon_net_kop + dividend_component_kop + other_kop
+    annual_total_kop = (
+        deposit_interest_kop
+        + coupon_net_kop
+        + coupon_announced_kop
+        + coupon_tax_unknown_kop
+        + dividend_component_kop
+        + other_kop
+    )
 
     # --- Monthly total: annual / 12 with ROUND_HALF_UP ---
     monthly_total_kop = (Decimal(annual_total_kop) / Decimal(12)).to_integral_value(
@@ -186,6 +204,10 @@ def calculate_forecast_passive_income(
     # --- Warnings (Russian, UI-ready) ---
     warnings: list[str] = []
 
+    if coupon_tax_unknown_kop:
+        warnings.append("В ручном плане есть купоны без оценки личного налога.")
+    if coupon_announced_kop:
+        warnings.append("Прогноз включает объявленные купоны. Личный налог по ним неизвестен.")
     dividend_count = len(dividend_months_used)
     if dividend_count == 0:
         warnings.append("Нет закрытых месяцев для оценки дивидендного компонента")
@@ -206,6 +228,8 @@ def calculate_forecast_passive_income(
         breakdown=ForecastPassiveIncomeBreakdown(
             expected_deposit_interest=RubleAmount(deposit_interest_kop),
             expected_coupon_net=RubleAmount(coupon_net_kop),
+            expected_coupon_announced=RubleAmount(coupon_announced_kop),
+            expected_coupon_tax_unknown=RubleAmount(coupon_tax_unknown_kop),
             expected_dividend_component=RubleAmount(dividend_component_kop),
             other_expected_capital_income=RubleAmount(other_kop),
         ),

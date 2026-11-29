@@ -371,7 +371,18 @@ def _render_passive_income(lines: list[str], dashboard: DashboardResult) -> None
                 "Ожидаемые проценты депозитов",
                 _format_money(breakdown.expected_deposit_interest),
             ),
-            ("Ожидаемые купоны net", _format_money(breakdown.expected_coupon_net)),
+            (
+                "Ручной план купонов (личный налог неизвестен)",
+                _format_money(breakdown.expected_coupon_tax_unknown),
+            ),
+            (
+                "Купоны по ручному плану после ожидаемого налога",
+                _format_money(breakdown.expected_coupon_net),
+            ),
+            (
+                "Объявленные купоны (личный налог неизвестен)",
+                _format_money(breakdown.expected_coupon_announced),
+            ),
             (
                 "Прочий ожидаемый капитал",
                 _format_money(breakdown.other_expected_capital_income),
