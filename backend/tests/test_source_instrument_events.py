@@ -5292,3 +5292,30 @@ def test_clean_dividend_fallback_rejects_nkd_and_coupon_identity(db, case):
         if case in {"nkd", "coupon"}
         else ("unattributed_income",)
     )
+
+
+def test_dividend_purchase_basis_uses_saved_source_fifo_after_partial_sale(db):
+    from hermes_finance.services.dividend_comparisons import _purchases, _remaining_cost
+
+    def order_trades(root):
+        for hour, row in enumerate(root.findall(".//m:Details[@trade_no]", NS), start=9):
+            stamp = f"10.04.2030 {hour:02}:00:00"
+            row.set("db_time", f"{stamp}\n{stamp}")
+            row.set("save_settlement_date", "10.04.2030")
+            row.set("save_depo_settlement_date", "10.04.2030")
+
+    save(
+        db,
+        stock=("0", "10", "0", "5000"),
+        bond=None,
+        trades=(
+            (ISIN, "10", "3750", "0", "0"),
+            (ISIN, "2", "1000", "0", "0"),
+            (ISIN, "-2", "1000", "0", "0"),
+        ),
+        mutate=order_trades,
+    )
+    with db.session_factory() as session:
+        rows = _purchases(session, ACCOUNT, ISIN, date(2030, 4, 30))
+        assert _remaining_cost(rows, Decimal("10")) == 400000
+        assert _remaining_cost(rows, Decimal("9")) is None

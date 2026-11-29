@@ -7,6 +7,7 @@ export const queryKeys = {
   backups: ["backups"] as const,
   accounts: ["accounts"] as const,
   instruments: ["instruments"] as const,
+  activeInstruments: ["instruments", "active"] as const,
   dashboard: (monthId: number | null) => ["dashboard", monthId] as const,
   dashboardBasic: (monthId: number | null) =>
     ["dashboard", monthId, "without-explanation"] as const,

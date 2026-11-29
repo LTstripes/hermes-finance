@@ -162,7 +162,16 @@ export type PayoutApplyResult = {
   message: string | null;
 };
 
+export type DividendComparison = {
+  quantity: string | null;
+  quantity_date: string | null;
+  purchase_percent: string | null;
+  market_percent: string | null;
+  market_date: string | null;
+};
+
 export type PayoutCalendarItem = {
+  dividend_comparison?: DividendComparison | null;
   short_name?: string | null;
   source_kind: "manual" | "provider" | string;
   source_id: number;

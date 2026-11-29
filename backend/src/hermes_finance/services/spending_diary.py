@@ -168,14 +168,20 @@ def _preview_rules(session: Session, rows: list[dict], choices: list[dict]) -> d
 
 
 def _effective(
-    session: Session, rows: list[dict], rule_overrides: dict | None = None
+    session: Session, rows: list[dict], rule_overrides: dict | None = None, *, window=None
 ) -> list[dict]:
-    categories = _categories(session)
+    categories = window.categories if window else _categories(session)
     by_name = {key: c for c in categories.values() for key in {c.name_key, normalize(c.name)}}
-    rules = {(r.scope, r.key): r for r in _objects(session, SpendingRule)}
+    rules = (
+        dict(window.rules)
+        if window
+        else {(r.scope, r.key): r for r in _objects(session, SpendingRule)}
+    )
     rules.update(rule_overrides or {})
     bank_candidates = (
-        _effective(session, [r for r in rows if r["source"] == "alfa_csv"], rule_overrides)
+        _effective(
+            session, [r for r in rows if r["source"] == "alfa_csv"], rule_overrides, window=window
+        )
         if any(r["source"] == "manual_md" for r in rows)
         else []
     )
@@ -350,13 +356,50 @@ def _expense_rows(session: Session, month: str) -> list[ExpenseEntry]:
     )
 
 
-def _link_views(session: Session, month: str, rows: list[dict]) -> list[dict]:
+class HistoryWindow:
+    """Inputs shared by all authoritative month projections in one history read."""
+
+    def __init__(self, session: Session, first: str, last: str, months, uploads):
+        self.categories = _categories(session)
+        self.rules = {(r.scope, r.key): r for r in _objects(session, SpendingRule)}
+        self.expenses = {e.id: e for e in _objects(session, ExpenseEntry)}
+        self.month_keys = {m.id: (m.year, m.month) for m in months}
+        self.links = _objects(session, SpendingExpenseLink)
+        self.members = _objects(session, SpendingLinkOperation)
+        self.expenses_by_month = defaultdict(list)
+        self.uploads = defaultdict(list)
+        self.reviews = defaultdict(list)
+        self.operations = defaultdict(list)
+        for expense in self.expenses.values():
+            year, month = self.month_keys[expense.reporting_month_id]
+            self.expenses_by_month[f"{year:04d}-{month:02d}"].append(expense)
+        for upload in uploads:
+            self.uploads[upload.month].append(upload)
+        for review in session.scalars(
+            select(SpendingReview)
+            .where(SpendingReview.month.between(first, last), SpendingReview.resolved.is_(False))
+            .order_by(SpendingReview.id)
+        ):
+            self.reviews[review.month].append(review)
+        for operation in session.scalars(
+            select(SpendingOperation)
+            .where(SpendingOperation.month.between(first, last))
+            .order_by(SpendingOperation.id)
+        ):
+            self.operations[operation.month].append(_row(operation))
+
+
+def _link_views(session: Session, month: str, rows: list[dict], window=None) -> list[dict]:
     """Remembered links are deterministic read rules; GET never materialises writes."""
-    expenses = _expense_rows(session, month)
-    all_expenses = {e.id: e for e in _objects(session, ExpenseEntry)}
-    month_keys = {m.id: (m.year, m.month) for m in _objects(session, ReportingMonth)}
-    links = sorted(_objects(session, SpendingExpenseLink), key=lambda link: link.id)
-    members = _objects(session, SpendingLinkOperation)
+    expenses = window.expenses_by_month[month] if window else _expense_rows(session, month)
+    all_expenses = window.expenses if window else {e.id: e for e in _objects(session, ExpenseEntry)}
+    month_keys = (
+        window.month_keys
+        if window
+        else {m.id: (m.year, m.month) for m in _objects(session, ReportingMonth)}
+    )
+    links = window.links if window else _objects(session, SpendingExpenseLink)
+    members = window.members if window else _objects(session, SpendingLinkOperation)
     operations = {r["id"]: r for r in rows if r.get("id") is not None}
     target_expenses = {expense.id for expense in expenses}
     reserved = {
@@ -439,11 +482,12 @@ def _read(
     rows: list[dict],
     *,
     loaded: bool,
+    window: HistoryWindow | None = None,
     link_choices: list[dict] | None = None,
     rule_overrides: dict | None = None,
 ) -> dict:
-    effective = _effective(session, rows, rule_overrides)
-    links = _link_views(session, month, effective)
+    effective = _effective(session, rows, rule_overrides, window=window)
+    links = _link_views(session, month, effective, window)
     for choice in link_choices or []:
         link = next(
             (link for link in links if link["expense_entry_id"] == choice["expense_entry_id"]), None
@@ -499,7 +543,7 @@ def _read(
         for r in effective
         if r["included"]
     ]
-    expenses = _expense_rows(session, month)
+    expenses = window.expenses_by_month[month] if window else _expense_rows(session, month)
     contributions += [
         dict(
             id=e.id,
@@ -555,10 +599,14 @@ def _read(
     }
     reviews = [
         dict(id=r.id, reason=r.reason, previous=json.loads(r.previous_json))
-        for r in session.scalars(
-            select(SpendingReview)
-            .where(SpendingReview.month == month, SpendingReview.resolved.is_(False))
-            .order_by(SpendingReview.id)
+        for r in (
+            window.reviews[month]
+            if window
+            else session.scalars(
+                select(SpendingReview)
+                .where(SpendingReview.month == month, SpendingReview.resolved.is_(False))
+                .order_by(SpendingReview.id)
+            )
         )
     ]
     exceptions = [_public(r) for r in effective if r["effective_reason"]]
@@ -630,19 +678,24 @@ def read_month(session: Session, month: str) -> dict:
     return enrich_month(session, read_month_base(session, month))
 
 
-def read_month_base(session: Session, month: str) -> dict:
+def read_month_base(session: Session, month: str, window: HistoryWindow | None = None) -> dict:
     month_bounds(month)
     result = _read(
         session,
         month,
-        _month_rows(session, month),
-        loaded=bool(
+        window.operations[month] if window else _month_rows(session, month),
+        window=window,
+        loaded=bool(window.uploads[month])
+        if window
+        else bool(
             session.scalar(select(SpendingUpload.id).where(SpendingUpload.month == month).limit(1))
         ),
     )
     from hermes_finance.services.spending_insights import coverage_status
 
-    result.update(coverage_status(session, month))
+    result.update(
+        coverage_status(session, month, saved_uploads=window.uploads[month] if window else None)
+    )
     return result
 
 

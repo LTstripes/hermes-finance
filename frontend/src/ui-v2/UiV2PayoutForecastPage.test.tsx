@@ -472,7 +472,7 @@ it("rejects a batch response with the wrong forecast version", async () => {
   } as never);
   show("?month=7");
   await openDetails();
-  await user.click(screen.getByRole("button", { name: "Проверить все позиции T-Invest" }));
+  await user.click(screen.getByRole("button", { name: "Проверить в Т-Инвестициях" }));
   expect(await screen.findByText(/не соответствует выбранной позиции/)).toBeInTheDocument();
   expect(applyPayouts).not.toHaveBeenCalled();
 });
@@ -505,7 +505,7 @@ it("rejects a batch response with a foreign embedded item identity", async () =>
   } as never);
   show("?month=7");
   await openDetails();
-  await user.click(screen.getByRole("button", { name: "Проверить все позиции T-Invest" }));
+  await user.click(screen.getByRole("button", { name: "Проверить в Т-Инвестициях" }));
   expect(await screen.findByText(/не соответствует выбранной позиции/)).toBeInTheDocument();
   expect(applyPayouts).not.toHaveBeenCalled();
 });
@@ -514,7 +514,7 @@ it("a refreshed batch item cannot replace another position", async () => {
   const user = userEvent.setup();
   show("?month=7");
   await openDetails();
-  await user.click(screen.getByRole("button", { name: "Проверить все позиции T-Invest" }));
+  await user.click(screen.getByRole("button", { name: "Проверить в Т-Инвестициях" }));
   expect(await screen.findByText("Проверка завершена")).toBeInTheDocument();
   // A foreign refresh response for the same requested position is rejected
   // and the original batch item keeps its own preview.
@@ -1092,7 +1092,7 @@ it("bulk starts collapsed, disclosure preserves selection and top confirmation f
   show("?month=7");
   await openDetails();
   expect(screen.getByLabelText("PDF отчёта Alfa")).not.toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Проверить все позиции T-Invest" }));
+  await user.click(screen.getByRole("button", { name: "Проверить в Т-Инвестициях" }));
   await screen.findByText("Выбрано событий: 2");
   expect(document.getElementById("payout-group-11")).toHaveAttribute("hidden");
   expect(document.getElementById("payout-group-12")).toHaveAttribute("hidden");
@@ -1130,7 +1130,7 @@ it("bulk mixed success and ambiguous failure retains CONFIRMED, UNKNOWN and NOT_
     }))
     .mockRejectedValueOnce(new Error("lost response"));
   await openDetails();
-  await user.click(screen.getByRole("button", { name: "Проверить все позиции T-Invest" }));
+  await user.click(screen.getByRole("button", { name: "Проверить в Т-Инвестициях" }));
   await screen.findByText("Выбрано событий: 3");
   await user.click(screen.getByRole("button", { name: "Применить выбранные" }));
   await user.click(screen.getByRole("button", { name: "Подтвердить выбор (3 групп)" }));
@@ -1144,7 +1144,7 @@ it("bulk mixed success and ambiguous failure retains CONFIRMED, UNKNOWN and NOT_
   expect(applyPayouts).toHaveBeenCalledTimes(2);
   expect(previewPayoutsBatch).toHaveBeenCalledTimes(1);
   // Reload performs only local reads. A later write needs fresh explicit preview + confirmation.
-  await user.click(screen.getByRole("button", { name: "Проверить все позиции T-Invest" }));
+  await user.click(screen.getByRole("button", { name: "Проверить в Т-Инвестициях" }));
   await screen.findByText("Выбрано событий: 3");
   expect(applyPayouts).toHaveBeenCalledTimes(2);
   await user.click(screen.getByRole("button", { name: "Применить выбранные" }));
@@ -1202,7 +1202,7 @@ it("blocks bulk Apply while an explicit batch preview remains pending", async ()
   mockBulk();
   show("?month=7");
   await openDetails();
-  const refresh = screen.getByRole("button", { name: "Проверить все позиции T-Invest" });
+  const refresh = screen.getByRole("button", { name: "Проверить в Т-Инвестициях" });
   await user.click(refresh);
   await screen.findByText("Выбрано событий: 3");
   let reply!: (value: PayoutBatchPreview) => void;
@@ -1232,7 +1232,7 @@ it("bulk blocks duplicate clicks and individual Apply until authoritative readba
       }),
   );
   await openDetails();
-  await user.click(screen.getByRole("button", { name: "Проверить все позиции T-Invest" }));
+  await user.click(screen.getByRole("button", { name: "Проверить в Т-Инвестициях" }));
   await screen.findByText("Выбрано событий: 2");
   await user.click(screen.getByRole("button", { name: "Развернуть всё" }));
   await user.click(screen.getByRole("button", { name: "Применить выбранные" }));
@@ -1260,7 +1260,7 @@ it("bulk rejects changed local quantity before POST and leaves later groups NOT_
   const items = mockBulk(2);
   show("?month=7");
   await openDetails();
-  await user.click(screen.getByRole("button", { name: "Проверить все позиции T-Invest" }));
+  await user.click(screen.getByRole("button", { name: "Проверить в Т-Инвестициях" }));
   await screen.findByText("Выбрано событий: 2");
   vi.mocked(listPositions).mockResolvedValue(
     items.map((item) => ({
@@ -1307,7 +1307,7 @@ it("collapsed warnings remain visible and manual duplicates require explicit row
   } as never);
   show("?month=7");
   await openDetails();
-  await user.click(screen.getByRole("button", { name: "Проверить все позиции T-Invest" }));
+  await user.click(screen.getByRole("button", { name: "Проверить в Т-Инвестициях" }));
   await screen.findByText(/Возможный ручной дубль/);
   expect(screen.getByText(/Уже сохранено; повторно не отправляется/)).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Выбрать доступные" }));
@@ -1337,7 +1337,7 @@ it("keeps the ordinary desktop view to two actions and separates 12-month income
     within(main)
       .getAllByRole("button")
       .map((button) => button.textContent),
-  ).toEqual(["Обновить", "Подробности"]);
+  ).toEqual(["Перечитать календарь", "Подробности"]);
   expect(main).toHaveTextContent("Прогноз дохода · купоны и дивиденды≈ 300");
   expect(main).toHaveTextContent("Возврат номинала · не доход1 000");
   expect(within(main).getAllByRole("definition")[0]).not.toHaveTextContent("1 300");
@@ -1345,7 +1345,7 @@ it("keeps the ordinary desktop view to two actions and separates 12-month income
   expect(within(main).getByRole("table", { name: /Выплаты Сентябрь\s2026/ })).toBeVisible();
   expect(within(main).queryByRole("status", { name: "Требует внимания" })).toBeNull();
   expect(main).not.toHaveTextContent(/t_invest|UID-1|K-1|active|completed|v1/);
-  expect(screen.queryByRole("button", { name: "Проверить все позиции T-Invest" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Проверить в Т-Инвестициях" })).toBeNull();
   expect(screen.getByLabelText("PDF отчёта Alfa")).not.toBeVisible();
   expect(applyPayouts).not.toHaveBeenCalled();
 });
@@ -1404,7 +1404,7 @@ it("opens advanced operations and technical diagnostics in one click", async () 
   const user = userEvent.setup();
   show("?month=7");
   await user.click(await screen.findByRole("button", { name: "Подробности" }));
-  expect(screen.getByRole("button", { name: "Проверить все позиции T-Invest" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Проверить в Т-Инвестициях" })).toBeVisible();
   expect(screen.getByRole("button", { name: "Проверить выплаты T-Invest" })).toBeVisible();
   expect(screen.getByText(/Автообновление: completed/)).toBeVisible();
   expect(screen.getByRole("link", { name: "Загрузка файлов месяца · PDF выплат" })).toHaveAttribute(
@@ -1460,7 +1460,7 @@ it("keeps the previous calendar and its backend date after an offline reload wit
   const main = await screen.findByRole("region", { name: "Основной прогноз" });
   vi.mocked(listPayoutCalendar).mockRejectedValueOnce(new Error("synthetic offline"));
   vi.mocked(getPayoutRefreshStatus).mockRejectedValueOnce(new Error("synthetic offline"));
-  await user.click(within(main).getByRole("button", { name: "Обновить" }));
+  await user.click(within(main).getByRole("button", { name: "Перечитать календарь" }));
   expect(await within(main).findByText(/Обновление недоступно/)).toHaveTextContent(
     "Показан прежний прогноз. Последний прогноз: 31.08.2026",
   );
@@ -1470,7 +1470,7 @@ it("keeps the previous calendar and its backend date after an offline reload wit
   expect(previewPayoutsBatch).not.toHaveBeenCalled();
   expect(previewPayouts).not.toHaveBeenCalled();
   expect(applyPayouts).not.toHaveBeenCalled();
-  await user.click(within(main).getByRole("button", { name: "Обновить" }));
+  await user.click(within(main).getByRole("button", { name: "Перечитать календарь" }));
   await waitFor(() => expect(within(main).queryByText(/Обновление недоступно/)).toBeNull());
 });
 
@@ -1628,4 +1628,31 @@ it("shows saved forecast before optional mapping and readiness reads complete", 
   expect(within(main).getByRole("table", { name: /Выплаты Сентябрь\s2026/ })).toBeVisible();
   expect(main).not.toHaveTextContent("Не удалось проверить согласованность выплат");
   expect(applyPayouts).not.toHaveBeenCalled();
+});
+
+it("shows dated dividend comparison bases when the payment detail is opened", async () => {
+  const user = userEvent.setup();
+  vi.mocked(listPayoutCalendar).mockResolvedValue([
+    {
+      ...calendarFixture[0],
+      items: [
+        {
+          ...calendarFixture[0].items[1],
+          flow_type: "dividend",
+          expected_net_amount: money("400.00"),
+          dividend_comparison: {
+            quantity: "10",
+            quantity_date: "2026-08-31",
+            market_date: "2026-08-30",
+            purchase_percent: "10.00",
+            market_percent: "8.00",
+          },
+        },
+      ],
+    },
+  ]);
+  show("?month=7");
+  await user.click(await screen.findByText("Доли дивиденда"));
+  expect(screen.getByText(/К стоимости покупки/)).toHaveTextContent("10,00%");
+  expect(screen.getByText(/К рыночной оценке на/)).toHaveTextContent("30.08.2026 · 8,00%");
 });

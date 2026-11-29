@@ -27,7 +27,6 @@ import type {
   ExpectedFlow,
   Instrument,
   InstrumentMarketMapping,
-  MoneyValue,
   PositionSnapshot,
   ReportingMonth,
 } from "../api/types";
@@ -55,7 +54,7 @@ import {
   Panel,
   Select,
 } from "../components/ui";
-import { formatDate, formatMoney, formatMonth, formatQuantity } from "../lib/format";
+import { formatDate, formatMonth, formatQuantity } from "../lib/format";
 import { INSTRUMENT_TYPE_LABELS, labelOf, MONTH_STATUS_LABELS } from "../lib/labels";
 import { reasonCopy } from "../lib/reasonCopy";
 import { queryKeys } from "../queryClient";
@@ -70,7 +69,7 @@ import { DataMonthContext, UiV2DataFrame } from "./UiV2DataShell";
 import styles from "./UiV2PayoutForecast.module.css";
 import { isQueryReady, UiV2Loading, UiV2Notice } from "./UiV2StateBlocks";
 import { UiV2StatementImportSection } from "./UiV2StatementImportSection";
-import { wholeMoneyText } from "./wholeMoney";
+import { calendarTotal, PayoutCalendar } from "./PayoutCalendar";
 
 const PAYOUT_OUTCOME_LABELS: Record<PayoutExecutionResult["outcome"], string> = {
   CONFIRMED: "Сохранение подтверждено",
@@ -252,37 +251,6 @@ function payoutSubtotal(rows: PayoutPreview["rows"], principal: boolean): string
       ([currency, minor]) => `${minor / 100n}.${String(minor % 100n).padStart(2, "0")} ${currency}`,
     )
     .join("; ");
-}
-
-// Aggregate authoritative calendar buckets exactly, keeping currencies separate.
-function calendarTotal(values: MoneyValue[]): string {
-  const totals = new Map<string, bigint>();
-  for (const value of values) {
-    if (!/^-?\d+\.\d{2}$/.test(value.amount)) return "Не определён";
-    totals.set(
-      value.currency,
-      (totals.get(value.currency) ?? 0n) + BigInt(value.amount.replace(".", "")),
-    );
-  }
-  if (!totals.size) return formatMoney("0.00");
-  return [...totals]
-    .map(([currency, minor]) => {
-      const absolute = minor < 0n ? -minor : minor;
-      const amount = `${minor < 0n ? "-" : ""}${absolute / 100n}.${String(absolute % 100n).padStart(2, "0")}`;
-      return formatMoney(amount, { currency: currency === "RUB" ? "₽" : currency });
-    })
-    .join(" · ");
-}
-
-function payoutKindLabel(kind: string): string {
-  const labels: Record<string, string> = {
-    coupon: "Купон",
-    dividend: "Дивиденд",
-    redemption: "Возврат номинала",
-    interest: "Проценты",
-    other: "Другая выплата",
-  };
-  return labels[kind] ?? "Другая выплата";
 }
 
 const PAYOUT_ATTENTION: Record<string, string> = {
@@ -1005,7 +973,6 @@ function PayoutForecastTool({
   }
 
   // Geometry only. Labels retain the authoritative calendar money.
-  const chartMax = Math.max(0, ...calendar.map((entry) => Number(entry.total_net.amount) || 0));
   const automatic = refreshStatus?.automatic_refresh;
   const forecastDate = refreshStatus?.forecast_as_of;
   const dateLabel = forecastDate
@@ -1096,7 +1063,7 @@ function PayoutForecastTool({
         <p>Не удалось загрузить сохранённые выплаты. Дата последнего прогноза неизвестна.</p>
         <div className="toolbar">
           <Button type="button" disabled={loadingContext} onClick={reloadCalendar}>
-            Обновить
+            Перечитать календарь
           </Button>
           <Button
             type="button"
@@ -1136,7 +1103,7 @@ function PayoutForecastTool({
               type="button"
               title="Перечитать сохранённый прогноз"
             >
-              {loadingContext ? "Обновляем…" : "Обновить"}
+              {loadingContext ? "Обновляем…" : "Перечитать календарь"}
             </Button>
             <Button
               type="button"
@@ -1189,113 +1156,7 @@ function PayoutForecastTool({
           </section>
         ) : null}
         {calendarLoaded && calendar.length > 0 ? (
-          <>
-            <figure className={styles.chart} aria-label="Прогноз выплат по месяцам">
-              <figcaption className="muted tiny">
-                Весь денежный поток · включая возврат номинала
-              </figcaption>
-              <div className={styles.bars}>
-                {calendar.map((entry) => {
-                  const value = Number(entry.total_net.amount);
-                  const height =
-                    chartMax > 0 && Number.isFinite(value)
-                      ? (Math.max(0, value) / chartMax) * 100
-                      : 0;
-                  return (
-                    <div className={styles.barColumn} key={`${entry.year}-${entry.month}`}>
-                      <span
-                        className={styles.barTrack}
-                        title={`${formatMonth(entry.year, entry.month)}: ${wholeMoneyText(entry.total_net)}`}
-                      >
-                        <span style={{ height: `${height}%` }} />
-                      </span>
-                      <span>{String(entry.month).padStart(2, "0")}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </figure>
-            <div className={styles.months}>
-              {calendar.map((entry, index) => (
-                <details
-                  className={styles.month}
-                  key={`${entry.year}-${entry.month}`}
-                  open={index === 0}
-                >
-                  <summary>
-                    <span>{formatMonth(entry.year, entry.month)}</span>
-                    <span className="muted tiny">{entry.items.length} выплат</span>
-                    {entry.actual_attribution_coverage === "unknown" ? (
-                      <span className="muted tiny">Полнота неизвестна; известная часть</span>
-                    ) : null}
-                    <strong title={calendarTotal([entry.total_net])}>
-                      ≈ {wholeMoneyText(entry.total_net)}
-                    </strong>
-                  </summary>
-                  {entry.items.length ? (
-                    <table
-                      className={styles.payments}
-                      aria-label={`Выплаты ${formatMonth(entry.year, entry.month)}`}
-                    >
-                      <thead>
-                        <tr>
-                          <th scope="col">Дата</th>
-                          <th scope="col">Бумага / счёт</th>
-                          <th scope="col">Вид</th>
-                          <th scope="col">Сумма</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {[...entry.items]
-                          .sort((a, b) => a.expected_date.localeCompare(b.expected_date))
-                          .map((item) => {
-                            const instrument = instrumentById.get(item.instrument_id);
-                            const name = instrument
-                              ? instrument.short_name === undefined
-                                ? instrument.name
-                                : (instrument.short_name ?? "Без названия")
-                              : (item.short_name ?? "Без названия");
-                            return (
-                              <tr key={`${item.source_kind}-${item.source_id}`}>
-                                <td>{formatDate(item.expected_date)}</td>
-                                <td>
-                                  {instrument?.isin ? (
-                                    <Link
-                                      to={`/v2/returns/instrument/${encodeURIComponent(instrument.isin)}`}
-                                      title={instrument.name}
-                                    >
-                                      {name}
-                                    </Link>
-                                  ) : (
-                                    <strong>{name}</strong>
-                                  )}
-                                  <small>{item.account_name}</small>
-                                </td>
-                                <td>
-                                  {payoutKindLabel(item.flow_type)}
-                                  {item.flow_type === "redemption" ? (
-                                    <small>возврат капитала, не доход</small>
-                                  ) : null}
-                                </td>
-                                <td
-                                  className={styles.paymentAmount}
-                                  title={calendarTotal([item.expected_net_amount])}
-                                >
-                                  {item.is_approximate ? "≈ " : ""}
-                                  {wholeMoneyText(item.expected_net_amount)}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                      </tbody>
-                    </table>
-                  ) : (
-                    <p className="muted tiny">Нет сохранённых выплат.</p>
-                  )}
-                </details>
-              ))}
-            </div>
-          </>
+          <PayoutCalendar calendar={calendar} instrumentById={instrumentById} />
         ) : (
           <p>
             {calendarLoaded
@@ -1307,8 +1168,8 @@ function PayoutForecastTool({
       <div id="payout-forecast-details" hidden={!detailsOpen} className={styles.diagnostics}>
         <h2>Подробности прогноза</h2>
         <p>
-          «Обновить» перечитывает сохранённый календарь. Проверка T-Invest ниже получает
-          предпросмотр; применение выбранных событий требует подтверждения.
+          Проверка в Т-Инвестициях получает предпросмотр; применение выбранных событий требует
+          подтверждения.
         </p>
         <p>
           <Link to={`/v2/close?month=${monthId}&panel=brokers`}>
@@ -1341,7 +1202,7 @@ function PayoutForecastTool({
               variant="primary"
               type="button"
             >
-              {batchLoading ? "Запрашиваем…" : "Проверить все позиции T-Invest"}
+              {batchLoading ? "Запрашиваем…" : "Проверить в Т-Инвестициях"}
             </Button>
             <Button
               disabled={

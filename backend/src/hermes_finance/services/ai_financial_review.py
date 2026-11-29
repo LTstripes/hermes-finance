@@ -84,8 +84,8 @@ from hermes_finance.services.risk_allocation import DEFAULT_TOP_N
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-SCHEMA_VERSION = "3.2.0"
-SCHEMA_URI = "https://hermes-finance.local/schema/ai-financial-review/3.2.0/schema.json"
+SCHEMA_VERSION = "3.3.0"
+SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
 RESULT_RULE = "without_tax_benefit_plus_received_tax_benefits_only"
@@ -152,7 +152,9 @@ class AiFinancialReviewValidationError(RuntimeError):
 
 def _schema_path(version: str = SCHEMA_VERSION) -> Path:
     filename = (
-        "ai_financial_review.v3_2.schema.json"
+        "ai_financial_review.v3_3.schema.json"
+        if version == SCHEMA_VERSION
+        else "ai_financial_review.v3_2.schema.json"
         if version == "3.2.0"
         else "ai_financial_review.v3_1.schema.json"
         if version == "3.1.0"
@@ -673,6 +675,105 @@ def _performance_data(
         },
     }
     return data, reasons
+
+
+_TWRR_REASONS = {
+    "boundary_observation_conflict": "Оценки на границе операции расходятся.",
+    "not_computable_snapshot_date_missing": "Отсутствует дата снимка.",
+    "not_computable_reporting_month_not_closed": "Отчёт за месяц ещё открыт.",
+    "not_computable_opening_valuation_missing": "Нет подтверждённой оценки на начальную дату.",
+    "not_computable_closing_valuation_missing": "Нет подтверждённой оценки на конечную дату.",
+    "not_computable_external_flows_incomplete": "Полнота внешних пополнений и снятий не подтверждена.",
+    "not_computable_scope_coverage_incomplete": "Компоненты выбранного охвата неполны.",
+    "not_computable_scope_cash_unclassified": "Не подтверждена принадлежность денег.",
+    "not_computable_scope_membership_history_missing": "История состава счетов не подтверждена.",
+    "not_computable_scope_membership_changed": "Состав счетов менялся за интервал.",
+    "not_computable_currency_conversion_incomplete": "Нет принятого перевода в валюту расчёта.",
+    "not_computable_transfer_identity_unresolved": "Перевод не связан.",
+    "not_computable_transfer_in_transit_unvalued": "Нет принятой оценки денег в пути.",
+    "not_computable_transfer_reconciliation_incomplete": "Перевод не сверен.",
+    "not_computable_valuation_boundary_missing": "Нет подтверждённого наблюдения до/после операции.",
+    "not_computable_valuation_boundary_order_unknown": "Порядок наблюдения не подтверждён.",
+    "not_computable_in_kind_boundary_coverage_unknown": "Не проверена история неденежных перемещений.",
+    "not_computable_in_kind_movement_unvalued": "Неденежное перемещение без подтверждённой стоимости.",
+    "not_computable_unsupported_position_valuation": "Оценка позиции не подтверждена.",
+    "not_computable_twrr_zero_or_negative_denominator": "TWRR не определён при нулевом или отрицательном начальном капитале.",
+    "performance_window_missing_adjacent_closed_snapshot": "Для периода нужны два закрытых отчёта с датами оценки.",
+    "performance_window_reporting_month_not_closed": "Выбранный отчёт ещё не закрыт.",
+    "performance_window_snapshot_order_invalid": "Дата конечной оценки должна быть позже начальной.",
+}
+
+
+def _twrr_reason_message(code: str) -> str:
+    return _TWRR_REASONS.get(code, code.removeprefix("not_computable_").replace("_", " "))
+
+
+def _twrr_section(
+    session: Session,
+    performance: dict | None,
+    window_reasons: list[str],
+    account_ref_by_id: Mapping[int, str],
+) -> dict:
+    """Publish only independently verified period returns from the existing R08-03 adapter."""
+    if performance is None:
+        return _section(status="unavailable", reasons=window_reasons, data=None)
+
+    def metric(row: dict) -> dict:
+        result = {
+            key: row[key]
+            for key in (
+                "performance_currency",
+                "value",
+                "value_unit",
+                "annualized",
+                "availability",
+                "reason_codes",
+            )
+        }
+        result["reason_messages"] = [_twrr_reason_message(code) for code in row["reason_codes"]]
+        return result
+
+    portfolio = metric(performance["portfolio"]["twrr"])
+    window = performance["calculation_window"]
+    start_date = date.fromisoformat(window["start_date"])
+    end_date = date.fromisoformat(window["end_date"])
+    active_rates = {account["account_ref"]: account["twrr"] for account in performance["accounts"]}
+    accounts = []
+    for account_id, ref in sorted(account_ref_by_id.items(), key=lambda item: item[1]):
+        rate = active_rates.get(ref)
+        if rate is None:
+            # R08-03 evaluates a past interval independently of today's account status.
+            result = twrr_for_interval(
+                session,
+                start_date=start_date,
+                end_date=end_date,
+                scope=PerformanceScope.ACCOUNT,
+                account_id=account_id,
+            )
+            rate = _performance_rate_metric(
+                result,
+                metric="twrr",
+                method_version=PERFORMANCE_TWRR_METHOD_VERSION,
+                contract=PERFORMANCE_TWRR_CONTRACT,
+                annualized=False,
+            )
+        accounts.append({"account_ref": ref, "twrr": metric(rate)})
+    reasons = sorted(
+        {
+            code
+            for row in [portfolio, *(a["twrr"] for a in accounts)]
+            for code in row["reason_codes"]
+        }
+    )
+    return _section(
+        status="partial" if reasons else "included",
+        reasons=reasons,
+        data={
+            "calculation_window": window,
+            "portfolio": portfolio,
+            "accounts": accounts,
+        },
+    )
 
 
 def _capital_data(
@@ -2156,7 +2257,23 @@ def assemble_ai_financial_review(
     report["sections"]["performance"] = _section(
         status="unavailable", reasons=("clean_capital_return_unavailable",), data=None
     )
+    twrr = _twrr_section(session, performance_data, performance_reasons, account_ref_by_id)
+    report["sections"]["capital_flow_twrr"] = twrr
     domains = report["coverage"]["domains"]
+    domains["capital_flow_twrr"] = _coverage_from_section(twrr)
+    if twrr["data"] is None:
+        report["field_states"].append(
+            {
+                "path": "sections.capital_flow_twrr",
+                "status": "unavailable",
+                "reason_codes": twrr["reason_codes"],
+                "message": " ".join(_twrr_reason_message(code) for code in twrr["reason_codes"]),
+            }
+        )
+    elif twrr["data"]["portfolio"]["value"] is None and all(
+        account["twrr"]["value"] is None for account in twrr["data"]["accounts"]
+    ):
+        domains["capital_flow_twrr"]["status"] = "unavailable"
     domains.pop("source_returns", None)
     domains.pop("returns_overall", None)
     domains["clean_returns"] = {

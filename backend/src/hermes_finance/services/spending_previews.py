@@ -44,6 +44,7 @@ class PreviewStore:
             skipped=[],
             created=monotonic(),
             state=diary._state_token(session),
+            epoch=session.info.get("source_intake_epoch"),
         )
         result = self.build(session, item)
         item["last"] = result
@@ -249,6 +250,28 @@ class PreviewStore:
             removed=len(removed),
         )
         return result
+
+    def record_commit(self, preview_id: str, result: dict) -> None:
+        # Keep the receipt within the lifetime and size bounds of its preview.
+        item = self.items.get(preview_id)
+        if item is not None:
+            item["receipt"] = (
+                digest(result["month"]),
+                {key: result[key] for key in ("added", "changed", "removed")},
+            )
+
+    def read_commit(self, session: Session, preview_id: str) -> dict:
+        item = self.get(preview_id)
+        receipt = item.get("receipt")
+        if receipt is None:
+            raise LookupError("Подтверждение сохранения пока недоступно")
+        if item["epoch"] != session.info.get("source_intake_epoch"):
+            raise diary.PreviewChanged("База данных изменилась после загрузки. Откройте месяц.")
+        expected, counts = receipt
+        month = diary.read_month(session, item["month"])
+        if digest(month) != expected:
+            raise diary.PreviewChanged("Расходы изменились после загрузки. Откройте месяц.")
+        return {**counts, "month": month}
 
     def apply(
         self,

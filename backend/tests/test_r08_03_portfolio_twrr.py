@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from hermes_finance.database import create_database
 from hermes_finance.domain import (
+    AccountStatus,
     AccountType,
     PerformanceScope,
     TwrrAvailabilityStatus,
@@ -24,7 +25,7 @@ from hermes_finance.domain import (
 )
 from hermes_finance.main import create_app
 from hermes_finance.persistence import AccountPerformanceScopeMembership, Base
-from hermes_finance.services.accounts import create_account
+from hermes_finance.services.accounts import create_account, update_account
 from hermes_finance.services.cash import create_cash_balance
 from hermes_finance.services.cash_boundary_coverage import (
     attest_cash_boundary_history,
@@ -1080,4 +1081,134 @@ def test_account_twrr_api_rejects_invalid_scope_identity(tmp_path: Path) -> None
         assert missing_account.status_code == 422
         assert unexpected_account.status_code == 422
     finally:
+        database.engine.dispose()
+
+
+def test_downloaded_capital_flow_twrr_includes_account_frozen_after_interval(tmp_path: Path):
+    session, database, january, february, accounts = _account_history(tmp_path)
+    try:
+        _close_interval(session, january, february)
+        update_account(session, accounts[0], status=AccountStatus.FROZEN)
+        result = twrr_for_interval(
+            session, start_date=START, end_date=END, scope="account", account_id=accounts[0]
+        )
+        assert result.is_available and result.value == Decimal("10")
+        session.rollback()
+        with TestClient(create_app(database)) as client:
+            response = client.get("/api/export/ai-financial-review/json")
+        assert response.status_code == 200, response.text
+        sections = response.json()["sections"]
+        catalogue = sections["current_portfolio"]["data"]["accounts"]
+        account = next(row for row in catalogue if row["name"] == "Synthetic account TWRR 1")
+        assert account["status"] == "frozen"
+        (exported,) = sections["capital_flow_twrr"]["data"]["accounts"]
+        assert set(exported) == {"account_ref", "twrr"}
+        assert exported["account_ref"] == account["ref"]
+        assert exported["twrr"]["availability"] == "available"
+        assert Decimal(exported["twrr"]["value"]) == result.value
+        assert sections["performance"]["data"] is None
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
+@pytest.mark.parametrize("missing", [None, "account", "portfolio"])
+def test_downloaded_capital_flow_twrr_respects_each_scope(tmp_path: Path, missing: str | None):
+    session, database, jan, feb, accounts = _account_history(
+        tmp_path, opening_values=("1000.00", "1000.00"), closing_values=("1320.00", "1000.00")
+    )
+    try:
+        flow = _flow(
+            session,
+            feb,
+            accounts[0],
+            event_date=FIRST_FLOW_DATE,
+            amount="100",
+            direction="contribution",
+            kind="external_contribution",
+        )
+        if missing != "account":
+            _account_boundary(
+                session,
+                month_id=feb,
+                account_id=accounts[0],
+                flow_id=flow.id,
+                pre_value="1100",
+                post_value="1200",
+            )
+        if missing != "portfolio":
+            for relation, value in [("pre_external_flow", "2100"), ("post_external_flow", "2200")]:
+                create_observed_valuation_point(
+                    session,
+                    reporting_month_id=feb,
+                    scope="portfolio",
+                    observed_date=FIRST_FLOW_DATE,
+                    total_value=value,
+                    performance_currency="RUB",
+                    provenance_kind="synthetic",
+                    relation=relation,
+                    external_flow_id=flow.id,
+                )
+        _reconfirm_cash(session, accounts)
+        _close_interval(session, jan, feb)
+        expected = [
+            twrr_for_interval(
+                session,
+                start_date=START,
+                end_date=END,
+                scope="portfolio" if account is None else "account",
+                account_id=account,
+            )
+            for account in [None, *accounts]
+        ]
+        assert [metric.is_available for metric in expected] == [
+            missing != "portfolio",
+            missing != "account",
+            True,
+        ]
+        session.rollback()
+        with TestClient(create_app(database)) as client:
+            response = client.get("/api/export/ai-financial-review/json")
+        assert response.status_code == 200, response.text
+        assert "attachment" in response.headers["content-disposition"]
+        report = response.json()
+        sections = report["sections"]
+        assert sections["clean_returns"]["data"] is not None
+        assert sections["performance"]["data"] is None
+        twrr = sections["capital_flow_twrr"]
+        assert twrr["status"] == ("included" if missing is None else "partial")
+        data = twrr["data"]
+        assert data["calculation_window"]["start_date"] == START.isoformat()
+        assert data["calculation_window"]["end_date"] == END.isoformat()
+        refs = {a["name"]: a["ref"] for a in sections["current_portfolio"]["data"]["accounts"]}
+        by_ref = {a["account_ref"]: a["twrr"] for a in data["accounts"]}
+        assert all(set(a) == {"account_ref", "twrr"} for a in data["accounts"])
+        metrics = [
+            data["portfolio"],
+            *(by_ref[refs[f"Synthetic account TWRR {i}"]] for i in (1, 2)),
+        ]
+        for row, result in zip(metrics, expected, strict=True):
+            assert set(row) == {
+                "availability",
+                "value",
+                "value_unit",
+                "annualized",
+                "performance_currency",
+                "reason_codes",
+                "reason_messages",
+            }
+            assert row["annualized"] is False and row["value_unit"] == "percentage_points"
+            assert row["performance_currency"] == "RUB"
+            if result.is_available:
+                assert Decimal(row["value"]) == result.value
+                assert row["reason_codes"] == row["reason_messages"] == []
+            else:
+                assert row["value"] is None
+                assert row["reason_codes"] == list(result.reason_codes)
+                assert all(row["reason_messages"]) and len(row["reason_messages"]) == len(
+                    result.reason_codes
+                )
+        assert metrics[-1]["value"] == "0"
+    finally:
+        session.close()
         database.engine.dispose()

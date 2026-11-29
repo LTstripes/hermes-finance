@@ -64,6 +64,15 @@ test("spending: CSV and Markdown, disappearance, manual decision, saved review a
     "page",
   );
   await expect(page.getByTestId("spending-history")).toBeVisible();
+  await page.getByRole("button", { name: "По категориям", exact: true }).click();
+  const trends = page.getByTestId("spending-category-trends");
+  await expect(trends).toBeVisible();
+  await trends.getByText("Таблица по категориям", { exact: true }).click();
+  await expect(trends.getByRole("table")).toBeVisible();
+  await expect(trends.getByRole("checkbox").first()).toBeChecked();
+  await trends.getByRole("checkbox").first().uncheck();
+  await expect(trends.getByRole("checkbox").first()).not.toBeChecked();
+  await page.getByRole("button", { name: "По типам", exact: true }).click();
   await page.getByRole("link", { name: "Загрузить расходы" }).click();
 
   const uploads = page.getByLabel("Выписка Альфа-Банка (CSV)", { exact: true });
@@ -290,4 +299,44 @@ test("report expenses open in the same month before its first upload", async ({
   );
   await page.goBack();
   await expect(page.getByRole("link", { name: "Открыть ленту расходов" })).toBeVisible();
+});
+
+test("recovers a committed import after the apply response is lost using only GET", async ({
+  page,
+}) => {
+  const period = "2023-01";
+  const source = `---
+finance_expenses: 1
+month: ${period}
+---
+
+| Дата | Сумма | Категория | Описание | Оплата |
+| --- | --- | --- | --- | --- |
+| 10.01 | 120 | Продукты | Магазин | нал |
+`;
+  await page.goto(`/v2/spending/import?month=${period}`);
+  await page.getByLabel("Ручной файл (.md)", { exact: true }).setInputFiles({
+    name: "expenses.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from(source),
+  });
+  await page.getByRole("button", { name: "Проверить", exact: true }).click();
+  let applications = 0;
+  await page.route("**/api/spending/preview/*/apply", async (route) => {
+    applications++;
+    const committed = await route.fetch();
+    expect(committed.ok()).toBe(true);
+    await route.abort();
+  });
+  await page.getByRole("button", { name: "Применить", exact: true }).click();
+  const read = page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      /\/api\/spending\/preview\/[^/]+\/result$/.test(response.url()),
+  );
+  await page.getByRole("button", { name: "Проверить сохранение ещё раз" }).click();
+  expect((await read).ok()).toBe(true);
+  await expect(page).toHaveURL(/\/v2\/spending\?month=2023-01$/);
+  await expect(page.getByRole("status").filter({ hasText: /обновлён/ })).toBeVisible();
+  expect(applications).toBe(1);
 });

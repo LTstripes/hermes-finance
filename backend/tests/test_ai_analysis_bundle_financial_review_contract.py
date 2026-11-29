@@ -46,6 +46,22 @@ def _at(document: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any]:
     return value
 
 
+def test_capital_flow_twrr_example_rejects_unknown_as_zero_and_extra_identifiers():
+    schema = _load(SCHEMAS / "ai_financial_review.v3_3.schema.json")
+    example = _load(SCHEMAS / "ai_financial_review.v3_3.twrr.synthetic.json")
+    validator = Draft202012Validator(
+        {"$defs": schema["$defs"], "$ref": "#/$defs/capital_flow_twrr_section"},
+        format_checker=FormatChecker(),
+    )
+    validator.validate(example)
+    missing = example["data"]["accounts"][1]["twrr"]
+    for key, value in (("value", "0"), ("annualized", True), ("account_id", 42)):
+        modified = deepcopy(example)
+        modified["data"]["accounts"][1]["twrr"][key] = value
+        assert not validator.is_valid(modified)
+    assert missing["value"] is None
+
+
 def test_synthetic_fixture_validates_and_explicit_zero_is_available() -> None:
     fixture = _load(FIXTURE_PATH)
     _validate(fixture)

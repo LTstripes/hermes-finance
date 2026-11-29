@@ -9,6 +9,14 @@ export type SpendingHistoryItem = {
   loaded: boolean;
   total: MoneyValue | null;
   by_type: Record<ExpenseType, MoneyValue | null>;
+  by_category?:
+    | {
+        id: number;
+        name: string;
+        amount: MoneyValue;
+        by_source: Partial<Record<SpendingSource, MoneyValue>>;
+      }[]
+    | null;
   refunds_total: MoneyValue | null;
   coverage: Coverage;
   partial: boolean;
@@ -244,6 +252,8 @@ export const spendingApi = {
   },
   decide: (id: string, body: PreviewDecision) =>
     apiRequest<SpendingPreview>(`${root}/preview/${id}/decisions`, { method: "POST", body }),
+  appliedResult: (id: string) =>
+    apiRequest<ApplyResult>(`${root}/preview/${id}/result`, { method: "GET", cache: "no-store" }),
   apply: (id: string, confirm_removal: boolean, skip_unreadable_manual: boolean) =>
     apiRequest<ApplyResult>(`${root}/preview/${id}/apply`, {
       method: "POST",

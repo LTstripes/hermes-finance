@@ -174,10 +174,15 @@ describe("UiV2TaxIisPage", () => {
       "/v2/data/catalogs?month=2&account=7",
     );
     expect(
-      within(account).getByText(/Открыт 01\.01\.2031 · Закрытие доступно с 01\.01\.2036/),
+      within(account).getByText(
+        /Открыт 01\.01\.2031 · Указанная вами контрольная дата · 01\.01\.2036/,
+      ),
     ).toBeVisible();
     expect(
       within(account).getByRole("row", { name: /2031.*400\s000.*Цель достигнута/ }),
+    ).toBeVisible();
+    expect(
+      within(account).getByRole("heading", { name: "Льготы по статусам за все годы" }),
     ).toBeVisible();
     for (const label of ["Запланировано", "Подано", "Получено", "Отклонено"]) {
       expect(within(account).getByText(label, { exact: true })).toBeVisible();

@@ -143,13 +143,15 @@ def _private_response(session: Session, result):
     return scrub(jsonable_encoder(result))
 
 
-def _call(session: Session, build, *, write: bool = False):
+def _call(session: Session, build, *, write: bool = False, after_commit=None):
     try:
         if write:
             # Serialize validation + replacement under the same SQLite write reservation.
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             result = build()
             session.commit()
+            if after_commit is not None:
+                after_commit(result)
         else:
             with coherent_read_snapshot(session):
                 result = build()
@@ -367,9 +369,18 @@ def preview_decisions(
 
 @router.post("/preview/{preview_id}/apply")
 def apply_preview(preview_id: str, body: ApplyPreview, request: Request, session: SessionDep):
+    store = _store(request)
     return _call(
-        session, lambda: _store(request).apply(session, preview_id, **body.model_dump()), write=True
+        session,
+        lambda: store.apply(session, preview_id, **body.model_dump()),
+        write=True,
+        after_commit=lambda result: store.record_commit(preview_id, result),
     )
+
+
+@router.get("/preview/{preview_id}/result")
+def read_apply_result(preview_id: str, request: Request, session: SessionDep):
+    return _call(session, lambda: _store(request).read_commit(session, preview_id))
 
 
 @router.put("/operations/{operation_id}/decision")

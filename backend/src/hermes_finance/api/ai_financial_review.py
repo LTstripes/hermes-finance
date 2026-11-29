@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from hermes_finance.api.market_data import moscow_today
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.services.ai_financial_review import (
+    SCHEMA_VERSION,
     ai_financial_review_filename,
     assemble_ai_financial_review,
     canonical_json,
@@ -35,7 +36,9 @@ def download_ai_financial_review_json(
 ) -> Response:
     try:
         if "format_version" in request.query_params:
-            raise HTTPException(422, "AI financial review exports only 3.2.0; omit format_version.")
+            raise HTTPException(
+                422, f"AI financial review exports only {SCHEMA_VERSION}; omit format_version."
+            )
         report = assemble_ai_financial_review(
             session,
             forecast_version=forecast_version,

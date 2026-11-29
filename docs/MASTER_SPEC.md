@@ -18,9 +18,18 @@ Reporting month and snapshot date are separate identities. A month may contain a
 
 ### Подушка в разделе расходов (#1235)
 
-Владелец выбирает доступные рублёвые остатки последнего закрытого отчёта, целиком или частично, и задаёт период цели. Вкладка показывает дату остатков, сумму резерва, нормальный обязательный бюджет, месяцы покрытия и календарную потребность. Целевые деньги на продление входят в выбранный остаток один раз. Загрузка расходов и настройка подушки независимы от закрытия.
+Кнопка «Настроить подушку» раскрывает форму. В ней владелец выбирает доступные
+рублёвые остатки последнего закрытого отчёта, целиком или частично, и задаёт
+период цели. В отчёте видны дата остатков, сумма резерва, нормальный
+обязательный бюджет, месяцы покрытия и календарная потребность. Для цели с
+положительной суммой и известным резервом видна шкала прогресса. Когда разница
+известна, рядом показано, сколько осталось накопить или какой запас получился.
+Целевые деньги на продление входят в выбранный остаток один раз. Загрузка
+расходов и настройка подушки независимы от закрытия.
 
 ### Расходы и единая лента операций (#1227, #1233)
+
+График категорий сравнивает выбранные категории по месяцам в рублях и учитывает фильтр источника. Таблица под графиком показывает точные суммы, пропуски и частичные периоды. Если после применения файла пропал ответ, кнопка «Проверить сохранение ещё раз» повторяет чтение результата загрузки.
 
 В карточке покупки из выписки, Markdown или записи отчёта доступны заметка, индивидуальная обязательность для бюджета и параметры будущего повтора. Первоначальная обязательность берётся из категории или записи отчёта; личный выбор имеет приоритет в планировании. Годовой платёж отражается в фактических расходах один раз. Средний месячный ориентир для продления равен ожидаемой сумме, делённой на интервал в месяцах. Отключение повтора сохраняет факт и заметку. Последующую покупку можно вручную отметить как оплату по существующему графику или самостоятельную трату относительно него. Решение можно отменить. Обе покупки остаются в фактическом отчёте, а подтверждённая оплата графика исключается из среднего по категории. При неоднозначном импорте пометка видна в «Пометки без покупки» и может быть явно привязана к покупке того же месяца.
 
@@ -109,7 +118,9 @@ recovery before another explicit click. Coupons/dividends and principal repaymen
 are separate, labelled announced/forecast with personal tax/net unknown. Source
 previews and actual payout reconciliation retain their existing authority.
 
-The payout forecast page leads with a 12-month saved-calendar summary: coupon/dividend income and principal repayment are separate. An amber forecast chart uses the existing calendar month totals, followed by one list of month disclosures with dated payments; the nearest month is expanded. The approximate mark stays on amounts and one shared caveat states the forecast date and unknown personal tax. Without an explicit month, the page selects the latest CLOSED report; invalid explicit month parameters never fall back silently. **Требует внимания** lists missing mappings, conflicts, incomplete or unavailable forecasts; the last forecast date comes from backend evidence and stays explicitly unknown when absent. Failed reloads retain the previously loaded calendar and its date in the same month/version. The primary actions are **Обновить** (local reread) and **Подробности**; provider preview, explicit selected-row Apply, diagnostics and manual editing live in the one-click disclosure. Payout PDF upload is available in the Month workspace's **Брокерские выписки** file intake. The forecast page also retains the original statement importer in a collapsed **Импорт выписок (старый)** block with `id="statement-import"`; legacy `#statement-import` links expand it automatically. The importer preserves explicit month scope, selected-row Apply and CLOSED protection.
+В деталях ожидаемого дивиденда объявленная сумма сравнивается со стоимостью покупки оставшихся акций по FIFO и с последней сопоставимой рыночной оценкой на дату снимка. Для каждой базы нужны тот же счёт и количество. Проценты относятся к одной выплате. Дата оценки и дата количества показаны отдельно. Для свежих данных выберите «Проверить в Т-Инвестициях».
+
+The payout forecast page leads with a 12-month saved-calendar summary: coupon/dividend income and principal repayment are separate. An amber forecast chart uses the existing calendar month totals, followed by one list of month disclosures with dated payments; the nearest month is expanded. The approximate mark stays on amounts and one shared caveat states the forecast date and unknown personal tax. Without an explicit month, the page selects the latest CLOSED report; invalid explicit month parameters never fall back silently. **Требует внимания** lists missing mappings, conflicts, incomplete or unavailable forecasts; the last forecast date comes from backend evidence and stays explicitly unknown when absent. Failed reloads retain the previously loaded calendar and its date in the same month/version. The primary actions are **Перечитать календарь** (local reread) and **Подробности**; provider preview, explicit selected-row Apply, diagnostics and manual editing live in the one-click disclosure. Payout PDF upload is available in the Month workspace's **Брокерские выписки** file intake. The forecast page also retains the original statement importer in a collapsed **Импорт выписок (старый)** block with `id="statement-import"`; legacy `#statement-import` links expand it automatically. The importer preserves explicit month scope, selected-row Apply and CLOSED protection.
 
 Start with the selected reporting month and its snapshot date. Manual facts, full source documents and provider observations have different authority. The supported source flow is: unchanged original → zero-write Preview → explicit identity/mapping review or durable non-economic journal → strict financial DRAFT Apply → ACK → independent GET → readiness review → explicit Close. A journal Save preserves observations and decisions; it creates no financial positions, cash, income, flows or accepted financial receipt.
 
@@ -1122,8 +1133,7 @@ Goals, tax/IIS and scenarios use the Income and plans heading and its shared
 month-preserving tabs. Goals show whole rubles and one decimal place for progress;
 unsupported goals do not promise an achievement-date forecast. Tax/IIS leads with
 income YTD, the current rate, distance to the next bracket and each account's IIS
-contribution for the selected tax year. Zero benefit statuses and absent eligible
-closing dates are omitted; tax-scale and history details remain in a disclosure.
+contribution for the selected tax year. Benefit totals by status cover all stored tax years. The account card labels the owner-entered control date explicitly. Empty dates and zero benefit statuses are omitted.
 Scenario parameters use four radio cards, preset values and a custom input.
 Calculation remains explicit; invalid inputs receive an inline error. The result
 leads with a server-owned base/scenario pair and any supplied change, followed by
@@ -1135,11 +1145,16 @@ initially and omits supported-status badges while retaining material limitations
 
 Scenario Lab freezes its base and supports only the accepted single-shock families and explicit applicability evidence. Currency tags alone do not authorize FX translation; issuer exposure cannot be guessed from names. Account WHAT-IF uses finite named assumptions under C7. Instrument WHAT-IF is the supported fixed-holding stock scenario; editing prose does not enable bonds or changing-quantity total return.
 
-The recommended AI JSON is one full-history financial review in format `3.2.0`,
+The recommended AI JSON is one full-history financial review in format `3.3.0`,
 served only by `GET /api/export/ai-financial-review/json`. It includes the same
 source-scoped clean returns and FIFO purchase details as the current Returns UI,
 with each account's own dates, units, coverage and limitations. It has no version
 or concise/full selector and introduces no second financial calculation.
+The separate `capital_flow_twrr` section provides the existing exact period return for the
+portfolio and each catalogue account between the selected and previous closed snapshots.
+Accounts frozen or closed later retain their historical period result.
+Each value includes its availability, dates via the shared window, currency and
+percentage-point unit. Missing evidence has its own explanation for each scope.
 Security names and account types (ИИС / Брокерский) accompany file-local refs;
 unmapped accounts are labelled explicitly without exposing account numbers.
 Closed positions, dated actual coupons/dividends/redemptions and gold histories

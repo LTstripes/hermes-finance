@@ -1,8 +1,26 @@
 import { QueryObserver, focusManager, onlineManager } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import { createQueryClient } from "./queryClient";
+import { createQueryClient, queryKeys } from "./queryClient";
 
 describe("saved read policy", () => {
+  it.each([true, false])(
+    "isolates instrument filters when active-first is %s",
+    async (activeFirst) => {
+      const client = createQueryClient();
+      for (const active of [activeFirst, !activeFirst]) {
+        const expected = active ? ["active"] : ["active", "archived"];
+        const key = active ? queryKeys.activeInstruments : queryKeys.instruments;
+        const rows = await client.fetchQuery({ queryKey: key, queryFn: async () => expected });
+        expect(rows).toEqual(expected);
+      }
+      await client.invalidateQueries({ queryKey: queryKeys.instruments, refetchType: "none" });
+      for (const key of [queryKeys.instruments, queryKeys.activeInstruments]) {
+        expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+      }
+      client.clear();
+    },
+  );
+
   it("does not retry a failed read merely on remount", async () => {
     const client = createQueryClient();
     const queryFn = vi.fn().mockRejectedValue(new Error("Synthetic read failure"));

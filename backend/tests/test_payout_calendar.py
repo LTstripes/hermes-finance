@@ -756,3 +756,94 @@ def test_calendar_reused_only_within_same_read_snapshot(tmp_path, monkeypatch):
     finally:
         session.close()
         database.engine.dispose()
+
+
+def test_stock_dividend_bases_keep_account_and_quantity_and_amount(tmp_path, monkeypatch):
+    from hermes_finance.api.payouts import _calendar_response
+    from hermes_finance.services import dividend_comparisons as comparison
+
+    session, database = session_for(tmp_path)
+    try:
+        month, account, _, _ = build_environment(session)
+        stock = create_instrument(
+            session,
+            name="Dividend issuer",
+            instrument_type="stock",
+            isin="RU000A123456",
+            currency="USD",
+        )
+        other = create_account(session, name="Other brokerage", account_type=AccountType.BROKERAGE)
+        for owner, price in [(account, "500.00"), (other.id, "900.00")]:
+            snapshot = create_position_snapshot(
+                session,
+                reporting_month_id=month,
+                account_id=owner,
+                instrument_id=stock.id,
+                quantity="10",
+                average_cost_per_unit="123",
+                market_price_per_unit=price,
+                price_date=date(2030, 5, 11),
+            )
+            provider_payout(
+                session,
+                month_id=month,
+                account_id=owner,
+                instrument_id=stock.id,
+                snapshot_id=snapshot.id,
+                event_kind=PayoutEventKind.DIVIDEND,
+                per_unit_amount="40",
+            )
+
+        # Two lots including a partial sale: 8 of the original 10 plus 2 later shares.
+        lots = [
+            dict(cost_kopecks="375000", quantity="10", remaining_quantity="8"),
+            dict(cost_kopecks="100000", quantity="2", remaining_quantity="2"),
+        ]
+        monkeypatch.setattr(
+            comparison,
+            "_accounts",
+            lambda session: [
+                {
+                    "account_link": {
+                        "status": "linked",
+                        "financial_account_id": account,
+                        "source_account_id": "scope-a",
+                    }
+                }
+            ],
+        )
+        monkeypatch.setattr(
+            comparison,
+            "_purchases",
+            lambda s, scope, isin, day: lots if scope == "scope-a" else None,
+        )
+
+        def rows():
+            calendar = _calendar_response(session, month, "v1", date(2030, 5, 12))
+            return {row.account_id: row for bucket in calendar for row in bucket.items}
+
+        inputs = rows()
+        assert inputs[account].expected_net_amount.amount == "400.00"
+        assert inputs[account].dividend_comparison.purchase_percent == "10.00"
+        assert inputs[account].dividend_comparison.market_percent == "8.00"
+        assert inputs[account].dividend_comparison.market_date == date(2030, 5, 11)
+        assert inputs[other.id].dividend_comparison.purchase_percent is None
+        assert inputs[other.id].dividend_comparison.market_percent == "4.44"
+        lots[0]["remaining_quantity"] = "7"
+        assert rows()[account].dividend_comparison.purchase_percent is None
+        assert rows()[account].dividend_comparison.market_percent == "8.00"
+        lots[0]["remaining_quantity"] = "8"
+        from hermes_finance.persistence import PositionSnapshot
+
+        position = session.scalar(
+            select(PositionSnapshot).where(
+                PositionSnapshot.account_id == account, PositionSnapshot.instrument_id == stock.id
+            )
+        )
+        position.price_date = date(2030, 6, 1)
+        session.commit()
+        assert rows()[account].dividend_comparison.market_percent is None
+        assert rows()[account].dividend_comparison.purchase_percent == "10.00"
+    finally:
+        session.close()
+        database.engine.dispose()
