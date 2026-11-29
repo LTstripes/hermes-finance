@@ -1247,12 +1247,19 @@ def test_screen_preview_file_error_codes_manual_skip_and_removed_confirmation(db
             client.post(f"/api/spending/preview/{preview['preview_id']}/apply", json={}).status_code
             == 422
         )
+        receipt_url = f"/api/spending/preview/{preview['preview_id']}/result"
+        assert client.get(receipt_url).status_code == 404
         applied = client.post(
             f"/api/spending/preview/{preview['preview_id']}/apply",
             json=dict(skip_unreadable_manual=True),
         )
         assert applied.status_code == 200, applied.text
         assert applied.json()["month"]["total"]["amount"] == "20.00"
+        for _ in range(2):
+            recovered = client.get(receipt_url)
+            assert recovered.status_code == 200, recovered.text
+            assert recovered.json() == applied.json()
+
         empty = client.post(
             "/api/spending/preview",
             data=dict(month=MONTH),
@@ -1274,6 +1281,7 @@ def test_screen_preview_file_error_codes_manual_skip_and_removed_confirmation(db
             ).status_code
             == 200
         )
+        assert client.get(receipt_url).status_code == 409
 
 
 def test_merge_rename_type_and_saved_api_decisions_and_template(db):

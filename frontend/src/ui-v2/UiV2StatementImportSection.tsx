@@ -142,7 +142,7 @@ export function UiV2StatementImportSection({
     queryFn: ({ signal }) => listAccounts(signal),
   });
   const instrumentsQuery = useQuery({
-    queryKey: queryKeys.instruments,
+    queryKey: queryKeys.activeInstruments,
     queryFn: ({ signal }) => listInstruments({ active: true }, signal),
   });
 
@@ -170,7 +170,7 @@ export function UiV2StatementImportSection({
           await client.invalidateQueries({ refetchType: "none" });
         }}
         onApplyingChange={onApplyingChange}
-        onInstrumentsChange={(next) => client.setQueryData(queryKeys.instruments, next)}
+        onInstrumentsChange={(next) => client.setQueryData(queryKeys.activeInstruments, next)}
         onOutcome={onOutcome}
         targetPeriod={targetPeriod}
         verifyApplied={(verification) => confirmStatementApply(month.id, verification)}

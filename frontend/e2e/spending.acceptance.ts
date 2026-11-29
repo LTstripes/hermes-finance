@@ -300,3 +300,43 @@ test("report expenses open in the same month before its first upload", async ({
   await page.goBack();
   await expect(page.getByRole("link", { name: "Открыть ленту расходов" })).toBeVisible();
 });
+
+test("recovers a committed import after the apply response is lost using only GET", async ({
+  page,
+}) => {
+  const period = "2023-01";
+  const source = `---
+finance_expenses: 1
+month: ${period}
+---
+
+| Дата | Сумма | Категория | Описание | Оплата |
+| --- | --- | --- | --- | --- |
+| 10.01 | 120 | Продукты | Магазин | нал |
+`;
+  await page.goto(`/v2/spending/import?month=${period}`);
+  await page.getByLabel("Ручной файл (.md)", { exact: true }).setInputFiles({
+    name: "expenses.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from(source),
+  });
+  await page.getByRole("button", { name: "Проверить", exact: true }).click();
+  let applications = 0;
+  await page.route("**/api/spending/preview/*/apply", async (route) => {
+    applications++;
+    const committed = await route.fetch();
+    expect(committed.ok()).toBe(true);
+    await route.abort();
+  });
+  await page.getByRole("button", { name: "Применить", exact: true }).click();
+  const read = page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      /\/api\/spending\/preview\/[^/]+\/result$/.test(response.url()),
+  );
+  await page.getByRole("button", { name: "Проверить сохранение ещё раз" }).click();
+  expect((await read).ok()).toBe(true);
+  await expect(page).toHaveURL(/\/v2\/spending\?month=2023-01$/);
+  await expect(page.getByRole("status").filter({ hasText: /обновлён/ })).toBeVisible();
+  expect(applications).toBe(1);
+});

@@ -39,7 +39,7 @@ import { previewHeading } from "./previewCopy";
 import styles from "./Spending.module.css";
 
 type Files = Partial<Record<FileKind, File>>;
-type Request = "preview" | "decide" | "apply";
+type Request = "preview" | "decide" | "apply" | "verify";
 type Failure = "preview" | "decide" | "stale" | "readback";
 const excelWarning =
   "Это файл Excel. В Альфа-Банке выгрузите выписку в формате CSV и выберите её здесь.";
@@ -248,6 +248,7 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
   const [busy, setBusy] = useState<Request | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [leaving, setLeaving] = useState(false);
+  const [receiptNote, setReceiptNote] = useState("");
   const request = useRef<Request | null>(null);
   const categories = useQuery({
     queryKey: ["spending", "categories"],
@@ -267,6 +268,7 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
     if (request.current) return false;
     request.current = next;
     setBusy(next);
+    setReceiptNote("");
     setFailure(null);
     return true;
   }
@@ -344,19 +346,37 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
       end();
     }
   }
+  function finishApply(
+    saved: SpendingMonth,
+    counts: { added: number; changed: number; removed: number },
+  ) {
+    cache.setQueryData(["spending", "month", month], saved);
+    void cache.invalidateQueries({ queryKey: ["spending"], refetchType: "none" });
+    setLeaving(true);
+    navigate(monthPath(month), { replace: true, state: { spending: { month, ...counts } } });
+  }
+  async function verifySave() {
+    if (!preview || !begin("verify")) return;
+    try {
+      const { month: saved, ...counts } = await spendingApi.appliedResult(preview.preview_id);
+      if (!saved.loaded || saved.month !== month) throw new Error();
+      finishApply(saved, counts);
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 409) {
+        setReceiptNote(error.message);
+      } else if (error instanceof ApiClientError && error.status === 404) {
+        setReceiptNote("Квитанция загрузки пока недоступна или срок проверки истёк.");
+      }
+      setFailure("readback");
+    } finally {
+      end();
+    }
+  }
   async function apply() {
     if (!preview || !begin("apply")) return;
-    let saved: SpendingMonth;
-    let counts: { added: number; changed: number; removed: number };
+    let result: Awaited<ReturnType<typeof spendingApi.apply>>;
     try {
-      const { month: applied, ...changes } = await spendingApi.apply(
-        preview.preview_id,
-        confirmed,
-        skipped,
-      );
-      saved = await spendingApi.month(month);
-      if (!readbackMatches(applied, saved)) throw new Error();
-      counts = changes;
+      result = await spendingApi.apply(preview.preview_id, confirmed, skipped);
     } catch (error) {
       setFailure(
         error instanceof ApiClientError && [404, 409].includes(error.status) ? "stale" : "readback",
@@ -364,10 +384,16 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
       end();
       return;
     }
-    cache.setQueryData(["spending", "month", month], saved);
-    void cache.invalidateQueries({ queryKey: ["spending"], refetchType: "none" });
-    setLeaving(true);
-    navigate(monthPath(month), { replace: true, state: { spending: { month, ...counts } } });
+    try {
+      const { month: applied, ...counts } = result;
+      const saved = await spendingApi.month(month);
+      if (!readbackMatches(applied, saved)) throw new Error();
+      finishApply(saved, counts);
+    } catch {
+      setFailure("readback");
+    } finally {
+      end();
+    }
   }
   const manualRows =
     preview?.file_errors.filter((error) => error.file === "manual" && error.line !== undefined) ??
@@ -401,7 +427,7 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
       {!leaving && (
         <MonthNavigationGuard
           dirty={hasPreview && failure !== "readback"}
-          pending={busy === "apply"}
+          pending={busy === "apply" || busy === "verify"}
           discardTitle={backTitle}
           discardDescription={backCopy}
           discardLabel="Выйти"
@@ -436,13 +462,21 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
           </Button>
         </>
       )}
-      {failure === "readback" && (
+      {(failure === "readback" || busy === "verify") && (
         <UiV2Notice title="Не удалось подтвердить сохранение" alert>
-          Проверьте траты {spendingMonthForm(month, "genitive")}. Если данных нет, загрузите файлы
-          ещё раз — повторная загрузка ничего не задвоит.
+          <p>
+            {receiptNote ||
+              "Можно проверить результат загрузки или открыть сохранённые расходы за месяц."}
+          </p>
+          <div className={styles.actions}>
+            <Button disabled={busy !== null} onClick={() => void verifySave()}>
+              {busy === "verify" ? "Проверяем сохранение…" : "Проверить сохранение ещё раз"}
+            </Button>
+            <Link to={monthPath(month)}>Открыть расходы месяца</Link>
+          </div>
         </UiV2Notice>
       )}
-      {preview && (
+      {preview && failure !== "readback" && busy !== "verify" && (
         <>
           <FormatErrors preview={preview} />
           {preview.sets.length > 0 && (

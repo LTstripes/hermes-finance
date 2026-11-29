@@ -252,6 +252,8 @@ export const spendingApi = {
   },
   decide: (id: string, body: PreviewDecision) =>
     apiRequest<SpendingPreview>(`${root}/preview/${id}/decisions`, { method: "POST", body }),
+  appliedResult: (id: string) =>
+    apiRequest<ApplyResult>(`${root}/preview/${id}/result`, { method: "GET", cache: "no-store" }),
   apply: (id: string, confirm_removal: boolean, skip_unreadable_manual: boolean) =>
     apiRequest<ApplyResult>(`${root}/preview/${id}/apply`, {
       method: "POST",
