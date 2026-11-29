@@ -352,7 +352,7 @@ function IisAccountCard({
       <p className={styles.accountMeta}>
         Открыт {formatDate(account.opened_at)}
         {account.eligible_close_at ? (
-          <> · Закрытие доступно с {formatDate(account.eligible_close_at)}</>
+          <> · Указанная вами контрольная дата · {formatDate(account.eligible_close_at)}</>
         ) : null}
       </p>
       <Link
@@ -407,7 +407,7 @@ function IisAccountCard({
           aria-labelledby={`iis-benefits-${account.account_id}`}
           className={styles.accountSection}
         >
-          <h4 id={`iis-benefits-${account.account_id}`}>Льготы по статусам</h4>
+          <h4 id={`iis-benefits-${account.account_id}`}>Льготы по статусам за все годы</h4>
           <dl className={styles.benefitsGrid}>
             {visibleBenefits.map(([status, amount]) => (
               <div className={styles.benefit} key={status}>

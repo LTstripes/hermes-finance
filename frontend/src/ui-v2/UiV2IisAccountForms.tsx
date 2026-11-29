@@ -602,7 +602,7 @@ export function UiV2IisAccountForms({ account, plannerPath }: Props) {
             </form>
             {snapshot.profile ? (
               <p className={styles.hint}>
-                Дата доступного закрытия: {snapshot.profile.eligible_close_at ?? "не указана"}
+                Указанная вами контрольная дата: {snapshot.profile.eligible_close_at ?? "не указана"}
               </p>
             ) : null}
           </section>
