@@ -15834,6 +15834,10 @@ state are reread on every request. Writers retain their own validation.
 positive/negative/zero/unknown counts and at most three leaders on each side.
 Home requests this summary once the primary widgets settle and the returns
 section approaches the viewport.
+Direct and filtered visits to Returns request the detailed overview. When
+arriving from Home without a current overview, the unfiltered route can reuse
+the Home summary already available or in flight. Invalidated figures require a
+fresh read. Both views retain the partial-coverage marker.
 It uses the same clean amounts, account conflict and equal-period rules, but
 does not request position percentages, FIFO decomposition or purchase details.
 Unequal periods suppress ranking; partial and unknown results do not become
