@@ -12,7 +12,6 @@ from hermes_finance.persistence import (
     ReportingMonth,
 )
 from hermes_finance.services.clean_instrument_return import read_clean_account
-from hermes_finance.services.clean_purchase_returns import remaining_lot_kopecks
 from hermes_finance.services.returns_view import _accounts
 from hermes_finance.services.source_monthly_returns import _source_read_inputs, source_read_snapshot
 
@@ -31,7 +30,9 @@ def _remaining_cost(lots, quantity):
                 continue
             if lot["cost_kopecks"] is None or Decimal(lot["quantity"]) <= 0:
                 return None
-            cost += remaining_lot_kopecks(lot["cost_kopecks"], remaining, lot["quantity"])
+            # Use the proven FIFO lot and round its remaining share to a kopeck.
+            share = Decimal(lot["cost_kopecks"]) * remaining / Decimal(lot["quantity"])
+            cost += int(share.quantize(Decimal(1), rounding=ROUND_HALF_UP))
         return cost
 
 
