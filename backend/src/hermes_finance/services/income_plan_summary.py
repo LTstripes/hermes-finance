@@ -18,9 +18,10 @@ from hermes_finance.domain.coverage_goals import CoverageGoalsResult
 from hermes_finance.domain.forecast_passive_income import ForecastPassiveIncomeResult
 from hermes_finance.persistence import ReportingMonth
 from hermes_finance.services.cash_balance import cash_balance_for_month
-from hermes_finance.services.coverage_goals import coverage_and_goals
+from hermes_finance.services.coverage_goals import coverage_from_forecast
 from hermes_finance.services.forecast_passive_income import forecast_passive_income
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
+from hermes_finance.services.passive_income_average import passive_income_average
 from hermes_finance.services.reporting_months import get_reporting_month
 
 
@@ -46,7 +47,9 @@ def income_plan_summary(
     """Assemble the independent, read-only S10 planning summary."""
     reporting_month = get_reporting_month(session, reporting_month_id)
     forecast = forecast_passive_income(session, reporting_month_id, forecast_version)
-    coverage = coverage_and_goals(session, reporting_month_id, forecast_version)
+    coverage = coverage_from_forecast(
+        session, reporting_month_id, forecast, passive_income_average(session).average
+    )
     cash_balance = cash_balance_for_month(session, reporting_month_id)
 
     # Coverage is the canonical planning warning aggregate: it carries the

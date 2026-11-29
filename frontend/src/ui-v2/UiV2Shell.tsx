@@ -85,6 +85,7 @@ export function UiV2Shell({
   children,
   header,
   showRefresh = true,
+  loadMonthStatus = true,
   sidebarExtra,
 }: {
   /** Explicit section for contextual routes outside a native section. */
@@ -94,6 +95,7 @@ export function UiV2Shell({
   header: ReactNode;
   /** Pages with a native refresh action keep that single control. */
   showRefresh?: boolean;
+  loadMonthStatus?: boolean;
   sidebarExtra?: ReactNode;
 }) {
   const { pathname, search, hash } = useLocation();
@@ -182,7 +184,7 @@ export function UiV2Shell({
           ))}
         </nav>
         {sidebarExtra}
-        <UiV2MonthPlate />
+        <UiV2MonthPlate loadStatus={loadMonthStatus} />
       </aside>
       <div className={styles.workspace}>
         <main

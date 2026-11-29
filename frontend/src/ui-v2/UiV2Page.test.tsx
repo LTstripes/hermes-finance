@@ -126,6 +126,38 @@ beforeEach(() => {
   });
 });
 
+it("leaves the heavy returns summary unread until its section approaches the viewport", async () => {
+  let notify: (near: boolean) => void = () => {};
+  const observe = vi.fn();
+  const disconnect = vi.fn();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+        notify = (near) => callback([{ isIntersecting: near }]);
+      }
+      observe = observe;
+      disconnect = disconnect;
+    },
+  );
+  const { mount, reads, state } = setup();
+  let finishMain = () => {};
+  state.comparisonWait = new Promise<void>((resolve) => {
+    finishMain = resolve;
+  });
+  mount();
+  await screen.findByTestId("v2-passive-actual");
+  // The short placeholder layout must not latch an early intersection.
+  expect(observe).not.toHaveBeenCalled();
+  await act(async () => finishMain());
+  await waitFor(() => expect(observe).toHaveBeenCalled());
+  await act(async () => notify(false));
+  expect(reads.some((read) => read.includes("/returns/home-summary"))).toBe(false);
+  await act(async () => notify(true));
+  expect(await screen.findByTestId("v2-home-returns-total")).toBeVisible();
+  expect(disconnect).toHaveBeenCalled();
+});
+
 it("defers Returns until main widgets settle and keeps capital visible during the slow read", async () => {
   const { mount, reads, state } = setup();
   let finishMain = () => {};

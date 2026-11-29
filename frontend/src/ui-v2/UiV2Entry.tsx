@@ -1,8 +1,12 @@
 import { Component, lazy, type ReactNode, Suspense } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { incomeMonths, incomeOverview, incomeTotal } from "./incomeQueries";
+import { latestClosedMonth } from "./monthSelection";
 import { Navigate, useLocation, useSearchParams, useParams } from "react-router";
 import { ReturnsMonthRedirect } from "./returns/ReturnsMonthRedirect";
 import { validIsin } from "./returns/navigation";
 import { readDisplayNames } from "./returns/dashboard";
+import { hasHomeHeadline, overviewQuery } from "./returns/overall";
 
 import { UiV2Shell } from "./UiV2Shell";
 import { UiV2Skeleton } from "./UiV2StateBlocks";
@@ -62,7 +66,12 @@ export class UiV2ErrorBoundary extends Component<{ children: ReactNode }, { fail
 export function UiV2LoadingFallback() {
   const { pathname } = useLocation();
   return (
-    <UiV2Shell busy header={<h1>{screenTitle(pathname)}</h1>} showRefresh={false}>
+    <UiV2Shell
+      busy
+      header={<h1>{screenTitle(pathname)}</h1>}
+      showRefresh={false}
+      loadMonthStatus={false}
+    >
       <UiV2Skeleton label="Загружаем раздел…" />
     </UiV2Shell>
   );
@@ -134,6 +143,17 @@ export function UiV2ReturnsEntry() {
       next.set("back", params.has("capital_account") ? "/v2/capital" : "/v2/returns");
     return <Navigate replace to={`/v2/returns/instrument/${isin}?${next}`} />;
   }
+  return <ReturnsOverviewEntry filtered={params.size > 0} />;
+}
+
+function ReturnsOverviewEntry({ filtered }: { filtered: boolean }) {
+  const client = useQueryClient();
+  // Start the direct read alongside the page chunk. A cached/ongoing Home
+  // headline is handled by the page so it can revalidate it before details.
+  useQuery({
+    ...overviewQuery,
+    enabled: !client.getQueryData(overviewQuery.queryKey) && (filtered || !hasHomeHeadline(client)),
+  });
   return (
     <SuspenseFrame>
       <UiV2ReturnsPage />
@@ -243,6 +263,11 @@ export function UiV2CloseEntry() {
 }
 
 export function UiV2IncomeEntry() {
+  // Fetch the first figures while the page module and its chart code are loading.
+  const months = useQuery(incomeMonths);
+  const monthId = latestClosedMonth(months.data ?? [])?.id ?? null;
+  useQuery(incomeTotal(monthId));
+  useQuery(incomeOverview(monthId));
   return (
     <SuspenseFrame>
       <UiV2IncomePage />

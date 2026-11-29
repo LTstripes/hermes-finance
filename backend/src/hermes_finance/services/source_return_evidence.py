@@ -402,6 +402,24 @@ def overlapping_payout_index(views):
     return raw, choices
 
 
+class PayoutReadInputs:
+    """Share the attribution inputs of the event and income readers in one calculation."""
+
+    def __init__(self, session, views):
+        from hermes_finance.services.money_instrument_links import MoneyInstrumentResolver
+        from hermes_finance.services.source_money_classifications import source_reference
+
+        self.resolver = MoneyInstrumentResolver(session)
+        self.groups = canonical_payout_groups(session, views, self.resolver)
+        self.overlap = overlapping_payout_index(views)
+        self.raw = {
+            id(view): {
+                source_reference(view["id"], row): row for row in view["document"].get("money", [])
+            }
+            for view in views
+        }
+
+
 def effective_overlapping_payout(
     session, views, view, row, saved, resolver, *, canonical_matches=None, overlap_index=None
 ):

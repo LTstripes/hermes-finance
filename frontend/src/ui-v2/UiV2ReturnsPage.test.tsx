@@ -4,8 +4,9 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { notifyApiWrite } from "../api/client";
 import type { Overall } from "./returns/overall";
-import { incomeFixture, overallFixture } from "./returns/overallFixtures";
+import { homeSummaryFixture, incomeFixture, overallFixture } from "./returns/overallFixtures";
 import UiV2ReturnsPage from "./UiV2ReturnsPage";
+import { UiV2ReturnsEntry } from "./UiV2Entry";
 
 const response = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -21,6 +22,8 @@ function install(
       calls.push(url.pathname + url.search);
       const custom = override?.(url, init);
       if (custom) return custom;
+      if (url.pathname.endsWith("/home-summary"))
+        return Promise.resolve(response(homeSummaryFixture(value)));
       if (url.pathname.endsWith("income")) {
         const kind = url.searchParams.get("kind") === "dividend" ? "dividend" : "coupon";
         const income = incomeFixture(kind);
@@ -48,13 +51,14 @@ function Location() {
 function setup(
   path = "/v2/returns",
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  page = <UiV2ReturnsPage />,
 ) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
         <Location />
         <Routes>
-          <Route path="/v2/returns" element={<UiV2ReturnsPage />} />
+          <Route path="/v2/returns" element={page} />
           <Route path="/v2/returns/instrument/:isin" element={<h1>Отдельная карточка</h1>} />
         </Routes>
       </MemoryRouter>
@@ -321,6 +325,25 @@ test("sorts and displays a native instrument period despite stale account proof"
   expect(within(rows[2]).getAllByRole("cell")[0]).toHaveTextContent("—");
 });
 
+test("a direct route starts one overview read before the page chunk finishes mounting", async () => {
+  const data = overallFixture();
+  let finish!: (r: Response) => void;
+  const calls = install(data, (url) =>
+    url.pathname.endsWith("/overall")
+      ? new Promise((resolve) => {
+          finish = resolve;
+        })
+      : undefined,
+  );
+  setup("/v2/returns", undefined, <UiV2ReturnsEntry />);
+  expect(calls.filter((url) => url.includes("/api/returns/"))).toEqual([
+    "/api/returns/overall?include_instrument_summaries=true",
+  ]);
+  await act(async () => finish(response(data)));
+  await screen.findByRole("table");
+  expect(calls.filter((url) => url.includes("/api/returns/"))).toHaveLength(1);
+});
+
 test("different account periods stay separate and preserve the instrument list", async () => {
   const calls = install();
   setup();
@@ -451,7 +474,7 @@ test("exact native account eligibility excludes conflicts, keeps source provisio
   const total = await screen.findByRole("region", { name: "Результат" });
   expect(total).toHaveTextContent("0 ₽");
   expect(screen.queryByText(/Показаны известные составляющие/)).toBeNull();
-  const table = screen.getByRole("table");
+  const table = await screen.findByRole("table");
   expect(table).toHaveTextContent("+12 ₽");
   expect(table).not.toHaveTextContent("−4 ₽");
 });
@@ -744,24 +767,41 @@ test("a position shows the simple return on invested and annual XIRR instead of 
   );
 });
 
-test("first load keeps tabs visible and announces a skeleton without financial values", async () => {
-  let finish: (response: Response) => void = () => {};
+test("revalidates a retired Home subtotal before displaying it on return to a retired overview", async () => {
+  const value = overallFixture();
+  value.mixed_result.components[1].period = value.mixed_result.components[0].period;
+  const summary = homeSummaryFixture(value);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["returns", "overall", "summaries"], value);
+  client.setQueryData(["returns", "home-summary"], summary);
+  await client.invalidateQueries({ queryKey: ["returns"], refetchType: "none" });
+  let finishHeadline!: (response: Response) => void;
+  let finishTable!: (response: Response) => void;
   install(
-    overallFixture(),
-    () =>
+    value,
+    (url) =>
       new Promise((resolve) => {
-        finish = resolve;
+        if (url.pathname.endsWith("/home-summary")) finishHeadline = resolve;
+        else finishTable = resolve;
       }),
   );
-  setup();
+  setup("/v2/returns", client);
   expect(screen.getByRole("navigation", { name: "Разделы доходности" })).toBeVisible();
   expect(screen.getByRole("status", { name: "Загружаем доходность…" })).toHaveAttribute(
     "aria-busy",
     "true",
   );
   expect(screen.queryByRole("table")).toBeNull();
-  await act(async () => finish(response(overallFixture())));
+  expect(screen.queryByRole("region", { name: "Результат" })).toBeNull();
+  await act(async () => finishHeadline(response(summary)));
+  const early = await screen.findByRole("region", { name: "Результат" });
+  const amount = early.querySelector("strong")!.textContent;
+  expect(screen.queryByRole("table")).toBeNull();
+  await act(async () => finishTable(response(value)));
   await screen.findByRole("table");
+  expect(
+    screen.getByRole("region", { name: "Результат" }).querySelector("strong")?.textContent,
+  ).toBe(amount);
 });
 
 test("uninvalidated cached overview stays visible during a read and disappears on refresh failure", async () => {
@@ -785,6 +825,24 @@ test("uninvalidated cached overview stays visible during a read and disappears o
   await act(async () => finish(response({}, 503)));
   await screen.findByRole("alert");
   expect(screen.queryByRole("table")).toBeNull();
+});
+
+test("retains a current Home subtotal when only the detailed read fails", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const value = overallFixture();
+  value.mixed_result.components[1].period = value.mixed_result.components[0].period;
+  client.setQueryData(["returns", "home-summary"], homeSummaryFixture(value));
+  let fail = true;
+  const calls = install(value, (url) =>
+    fail && url.pathname.endsWith("/overall") ? Promise.resolve(response({}, 503)) : undefined,
+  );
+  setup("/v2/returns", client);
+  expect(await screen.findByRole("alert")).toHaveTextContent("показатели по счетам и бумагам");
+  expect(screen.getByRole("region", { name: "Результат" })).toBeVisible();
+  expect(calls).toEqual(["/api/returns/overall?include_instrument_summaries=true"]);
+  fail = false;
+  fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+  await screen.findByRole("table");
 });
 
 test("a notified saved write retires the cached overview before another navigation", async () => {

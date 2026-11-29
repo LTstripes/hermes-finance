@@ -43,6 +43,7 @@ from hermes_finance.domain.coverage_goals import (
     CoverageGoalsResult,
     calculate_coverage_goals,
 )
+from hermes_finance.domain.forecast_passive_income import ForecastPassiveIncomeResult
 from hermes_finance.domain.values import RubleAmount
 from hermes_finance.persistence import (
     APP_SETTINGS_ID,
@@ -72,7 +73,18 @@ def coverage_and_goals(
        truth, seeded from app settings).
     """
     forecast = forecast_passive_income(session, reporting_month_id, forecast_version)
-    actual_average = passive_income_average(session).average
+    return coverage_from_forecast(
+        session, reporting_month_id, forecast, passive_income_average(session).average
+    )
+
+
+def coverage_from_forecast(
+    session: Session,
+    reporting_month_id: int,
+    forecast: ForecastPassiveIncomeResult,
+    actual_average: RubleAmount,
+) -> CoverageGoalsResult:
+    """Complete coverage within the caller's snapshot using its canonical forecast."""
     mandatory = total_mandatory_expenses(session, reporting_month_id)
     # Coverage is a dashboard read path. Resolve the persisted main goal (or
     # one unambiguous active passive-income goal) without seeding rows. A
