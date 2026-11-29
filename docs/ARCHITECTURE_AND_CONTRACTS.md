@@ -7558,8 +7558,10 @@ earlier payout stays in the result but not in the rate. A comparison of 13 state
 bond values with trades within four days matched price plus NKD 12 times, so the
 statement value is treated as including NKD; no format document states this.
 A proved zero quantity is worth zero even without a printed value. A dividend naming
-a registration number of the listed issue counts in the clean result. A blank NKD on
-an identified bond trade keeps the statement total, which already holds any NKD. For
+a registration number of the listed issue counts in the clean result. The clean
+income detail lists the same credited payments as the instrument amount, preserving
+separate occurrences with the same date and amount. A blank NKD on an identified
+bond trade keeps the statement total, which already holds any NKD. For
 a proved closed REPO pair the two legs may share an instant, since settlement orders
 them, and an execution time may prove that same-day incoming shares came before an
 outgoing leg. Saved decisions and receipts are not changed.

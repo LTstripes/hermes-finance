@@ -623,30 +623,48 @@ def test_clean_api_uses_saved_original_without_account_confirmation(db, fee):
     assert snapshot(db) == before
 
 
-def test_clean_income_disclosure_matches_overview_and_keeps_repeated_receipts(db):
+@pytest.mark.parametrize(
+    "isin,operation,narrative",
+    [
+        (ISIN, "Дивиденды", ISIN),
+        (
+            "RU0007775219",
+            "Перевод",
+            'Дивиденды за 2029 г. по акциям ПАО "МТС" (1-01-04715-A). (Удержан налог 13 руб.).',
+        ),
+    ],
+    ids=["isin", "listed-registration"],
+)
+def test_clean_income_disclosure_matches_overview_and_keeps_repeated_receipts(
+    db, isin, operation, narrative
+):
     from fastapi.testclient import TestClient
 
     from hermes_finance.main import create_app
 
-    save(db, bond=None, trades=(), extra=(("Дивиденды", ISIN, "25"), ("Дивиденды", ISIN, "25")))
-    save(
-        db,
-        bond=None,
-        trades=(),
-        extra=(("Дивиденды", ISIN, "25"), ("Дивиденды", ISIN, "25")),
-        marker="overlap",
-    )
+    def listed_security(root):
+        root.find(".//m:Details[@ISIN1]", NS).set("ISIN1", isin)
+
+    for marker in (None, "overlap"):
+        save(
+            db,
+            bond=None,
+            trades=(),
+            extra=((operation, narrative, "25"),) * 2,
+            mutate=listed_security,
+            marker=marker,
+        )
     before = snapshot(db)
     client = TestClient(create_app(database=db))
     overview = client.get("/api/returns/overall?include_instrument_summaries=true").json()
     response = client.get("/api/returns/income", params={"kind": "dividend"})
     assert response.status_code == 200, response.text
     income = response.json()
-    row = next(item for item in overview["instruments"] if item["isin"] == ISIN)
+    row = next(item for item in overview["instruments"] if item["isin"] == isin)
     assert income["contract_version"] == "returns_income_v2"
     assert row["accounts"][0]["dividends"]["value"] == "5000"
     assert income["instruments"][0]["accounts"][0]["amount"]["value"] == "5000"
-    assert [event["amount"]["value"] for event in income["events"]] == ["2500", "2500"]
+    assert [(e["isin"], e["amount"]["value"]) for e in income["events"]] == [(isin, "2500")] * 2
     assert snapshot(db) == before
 
 

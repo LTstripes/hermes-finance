@@ -10,6 +10,7 @@ from hermes_finance.domain.clean_instrument_return import (
     cost_only_trade,
     trade_amount_with_nkd,
 )
+from hermes_finance.domain.instrument_return import InstrumentEvent
 
 # Account-level gaps that statement quantities and an instrument's own trades
 # outweigh. Anything else, such as an unknown structure or a PDF conflict, stays.
@@ -121,6 +122,13 @@ def _dividend_identified_by_registration(event):
         and bool(event.cash_legs)
         and set(event.reason_codes) <= {"payout_link_missing", "payout_link_unresolved_no_match"}
     )
+
+
+def clean_payout_event(event: InstrumentEvent) -> InstrumentEvent:
+    """Use the listed issue's dividend registration in clean monetary views."""
+    if _dividend_identified_by_registration(event):
+        return replace(event, counted=True, current=True, reason_codes=())
+    return event
 
 
 def instrument_scoped_reasons(analysis, isin, reasons, *, instrument_type=None):
@@ -241,8 +249,7 @@ def project_clean_analysis(
     for event in analysis.events:
         if event.isin != isin:
             continue
-        if _dividend_identified_by_registration(event):
-            event = replace(event, counted=True, current=True, reason_codes=())
+        event = clean_payout_event(event)
         # The investment-report adapter records the native amount only for a
         # unique, fully identified ordinary trade. Stocks have no NKD; do not
         # extend this inference to bonds, anonymous Money or REPO.

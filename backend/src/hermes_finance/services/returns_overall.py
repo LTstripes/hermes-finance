@@ -1318,7 +1318,10 @@ def _account_result_notes(accounts):
 
 def read_clean_income(session, *, kind):
     """Expose actual paid income from the same scoped source observations as clean returns."""
-    from hermes_finance.services.clean_instrument_return import read_clean_overview
+    from hermes_finance.services.clean_instrument_return import (
+        clean_payout_event,
+        read_clean_overview,
+    )
     from hermes_finance.services.source_instrument_returns import read_instrument_returns
 
     if kind not in {"coupon", "dividend"}:
@@ -1367,13 +1370,11 @@ def read_clean_income(session, *, kind):
                 clean_projection=True,
             )
             for row in source.instruments:
-                for event in row.analysis.events:
-                    if (
-                        event.isin != row.isin
-                        or event.kind != kind.upper()
-                        or not event.current
-                        or not event.counted
-                    ):
+                for observed in row.analysis.events:
+                    if observed.isin != row.isin or observed.kind != kind.upper():
+                        continue
+                    event = clean_payout_event(observed)
+                    if not (event.current and event.counted):
                         continue
                     for leg in event.cash_legs:
                         if period["start"] < leg.date <= period["end"]:
