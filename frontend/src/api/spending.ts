@@ -30,6 +30,7 @@ export type CategoryAmount = {
   id: number;
   name: string;
   type: ExpenseType;
+  mixed_types?: boolean;
   amount: MoneyValue;
   share_percent: string | null;
   average_3m: MoneyValue | null;
@@ -70,6 +71,7 @@ export type SpendingMonth = SpendingHistoryItem & {
   processing_total: MoneyValue;
   by_source: Record<SpendingSource, MoneyValue>;
   categories: CategoryAmount[];
+  categories_by_type: Record<ExpenseType, CategoryAmount[]>;
   positive_categories: CategoryAmount[];
   comparison: {
     average_total: MoneyValue;
@@ -223,9 +225,15 @@ function query(params: Record<string, string | number | undefined>) {
 }
 
 export const spendingApi = {
-  history: (until?: string, count = 12, category?: number, signal?: AbortSignal) =>
+  history: (
+    until?: string,
+    count = 12,
+    category?: number,
+    signal?: AbortSignal,
+    expenseType?: ExpenseType,
+  ) =>
     apiRequest<History>(
-      `${root}${category === undefined ? "/months" : `/categories/${category}/history`}${query({ until, count })}`,
+      `${root}${category === undefined ? "/months" : `/categories/${category}/history`}${query({ until, count, expense_type: expenseType })}`,
       { signal },
     ),
   month: (month: string, signal?: AbortSignal) =>
@@ -236,10 +244,14 @@ export const spendingApi = {
     source?: SpendingSource,
     limit?: number,
     signal?: AbortSignal,
+    expenseType?: ExpenseType,
   ) =>
-    apiRequest<OperationList>(`${root}/operations${query({ month, category, source, limit })}`, {
-      signal,
-    }),
+    apiRequest<OperationList>(
+      `${root}/operations${query({ month, category, source, limit, expense_type: expenseType })}`,
+      {
+        signal,
+      },
+    ),
   template: (month: string) => apiDownload(`${root}/manual-template${query({ month })}`),
   preview: (month: string, files: Partial<Record<FileKind, File>>) => {
     const form = new FormData();

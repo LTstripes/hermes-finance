@@ -6,7 +6,6 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
-from decimal import ROUND_HALF_UP, Decimal
 from types import SimpleNamespace
 
 from sqlalchemy import select
@@ -356,11 +355,70 @@ def _expense_rows(session: Session, month: str) -> list[ExpenseEntry]:
     )
 
 
+class CategoryIndex:
+    """Use the same stable identity for a month, its history and its drill-down."""
+
+    def __init__(self, categories):
+        self.ids = {}
+        self.names = {}
+        for category in categories:
+            for alias in (category.name_key, normalize(category.name)):
+                self.ids.setdefault(alias, category.id)
+            self.names[category.id] = category.name
+
+    def resolve(self, name):
+        alias = normalize(name)
+        if alias not in self.ids:
+            category_id = -int(digest(alias)[:13], 16)
+            self.ids[alias] = category_id
+            self.names[category_id] = name
+        return self.ids[alias]
+
+
+def category_rows(contributions):
+    rows = {}
+    for item in contributions:
+        category_id = item["category_id"]
+        row = rows.setdefault(
+            category_id,
+            dict(
+                id=category_id,
+                category=item["category_name"],
+                type=item["expense_type"],
+                mixed_types=False,
+                amount_kopecks=0,
+                refund_kopecks=0,
+                sources=defaultdict(int),
+            ),
+        )
+        amount = item["amount_kopecks"]
+        row["amount_kopecks"] += amount
+        row["sources"][item["source"]] += amount
+        row["refund_kopecks"] += min(amount, 0)
+        row["mixed_types"] |= row["type"] != item["expense_type"]
+
+    # Largest remainder, in hundredths of a percentage point, within this selection.
+    positive = [row for row in rows.values() if row["amount_kopecks"] > 0]
+    total = sum(row["amount_kopecks"] for row in positive)
+    units = {row["id"]: row["amount_kopecks"] * 10000 // total for row in positive}
+    order = sorted(
+        positive, key=lambda row: (-(row["amount_kopecks"] * 10000 % total), row["category"])
+    )
+    for row in order[: 10000 - sum(units.values())]:
+        units[row["id"]] += 1
+    for row in rows.values():
+        share = units.get(row["id"])
+        row["share_percent"] = f"{share // 100}.{share % 100:02}" if share is not None else None
+        row["sources"] = dict(sorted(row["sources"].items()))
+    return sorted(rows.values(), key=lambda row: row["category"])
+
+
 class HistoryWindow:
     """Inputs shared by all authoritative month projections in one history read."""
 
     def __init__(self, session: Session, first: str, last: str, months, uploads):
         self.categories = _categories(session)
+        self.category_index = CategoryIndex(self.categories.values())
         self.rules = {(r.scope, r.key): r for r in _objects(session, SpendingRule)}
         self.expenses = {e.id: e for e in _objects(session, ExpenseEntry)}
         self.month_keys = {m.id: (m.year, m.month) for m in months}
@@ -558,15 +616,18 @@ def _read(
         for e in expenses
         if e.id not in excluded
     ]
-    category_sums, days, sources = defaultdict(int), defaultdict(int), defaultdict(int)
-    category_sources = defaultdict(lambda: defaultdict(int))
+    category_index = (
+        window.category_index if window else CategoryIndex(_categories(session).values())
+    )
+    days, sources = defaultdict(int), defaultdict(int)
     day_sources = defaultdict(lambda: defaultdict(int))
     origins = defaultdict(int)
     detail_sources = {key: defaultdict(int) for key in ("undated", "returns", "pending")}
     pending = returns = undated = 0
     for item in contributions:
         amount = item["amount_kopecks"]
-        category_sums[item["category"]] += amount
+        item["category_id"] = category_index.resolve(item["category"])
+        item["category_name"] = category_index.names[item["category_id"]]
         sources[item["source"]] += amount
         origin = (
             "manual_" + (item["payment"] or "unknown")
@@ -574,7 +635,6 @@ def _read(
             else item["source"]
         )
         origins[origin] += amount
-        category_sources[item["category"]][item["source"]] += amount
         if item["date"]:
             days[item["date"].isoformat()] += amount
             day_sources[item["date"].isoformat()][item["source"]] += amount
@@ -587,16 +647,6 @@ def _read(
             detail_sources["returns"][item["source"]] += amount
         pending += amount if item["pending"] else 0
         returns += amount if amount < 0 else 0
-    positive = sum(value for value in category_sums.values() if value > 0)
-    names = sorted(name for name, amount in category_sums.items() if amount > 0)
-    units = {name: category_sums[name] * 10000 // positive for name in names}
-    order = sorted(names, key=lambda name: (-(category_sums[name] * 10000 % positive), name))
-    for name in order[: 10000 - sum(units.values())]:
-        units[name] += 1
-    shares = {
-        name: (Decimal(value) / 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        for name, value in units.items()
-    }
     reviews = [
         dict(id=r.id, reason=r.reason, previous=json.loads(r.previous_json))
         for r in (
@@ -644,15 +694,7 @@ def _read(
         unresolved=bool(
             exceptions or reviews or double_count or any(link["needs_review"] for link in links)
         ),
-        categories=[
-            dict(
-                category=name,
-                amount_kopecks=category_sums[name],
-                share_percent=str(shares[name]) if name in shares else None,
-                sources=dict(sorted(category_sources[name].items())),
-            )
-            for name in sorted(category_sums)
-        ],
+        categories=category_rows(contributions),
         days=[
             dict(date=day, amount_kopecks=amount, sources=dict(sorted(day_sources[day].items())))
             for day, amount in sorted(days.items())
@@ -699,10 +741,12 @@ def read_month_base(session: Session, month: str, window: HistoryWindow | None =
     return result
 
 
-def list_months(session: Session, until: str | None = None, count: int = 12) -> dict:
+def list_months(
+    session: Session, until: str | None = None, count: int = 12, *, expense_type: str | None = None
+) -> dict:
     from hermes_finance.services.spending_insights import history
 
-    return history(session, until=until, count=count)
+    return history(session, until=until, count=count, expense_type=expense_type)
 
 
 def known_months(session: Session) -> list[str]:

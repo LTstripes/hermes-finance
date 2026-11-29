@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from hermes_finance.persistence import SpendingCategory, SpendingUpload
 from hermes_finance.services import spending_diary as diary
-from hermes_finance.spending_files import UNCATEGORIZED, digest, month_bounds, normalize
+from hermes_finance.spending_files import UNCATEGORIZED, month_bounds, normalize
 
 
 def money(kopecks: int | Decimal | None, currency: str = "RUB") -> dict | None:
@@ -119,27 +119,26 @@ def _source(item: dict) -> str:
 
 
 def _category_id(session: Session, name: str, *, virtual: bool = True) -> int | None:
-    obj = next(
-        (
-            c
-            for c in diary._objects(session, SpendingCategory)
-            if normalize(name) in {c.name_key, normalize(c.name)}
-        ),
-        None,
-    )
-    return obj.id if obj else -int(digest(normalize(name))[:13], 16) if virtual else None
+    index = diary.CategoryIndex(diary._objects(session, SpendingCategory))
+    return index.resolve(name) if virtual else index.ids.get(normalize(name))
 
 
-def _category_key(session: Session, item: dict) -> tuple:
-    category_id = _category_id(session, item["category"])
-    return ("id", category_id) if category_id else ("name", normalize(item["category"]))
-
-
-def _sums_by_category(session: Session, result: dict) -> dict:
-    sums = defaultdict(int)
-    for item in result["contributions"]:
-        sums[_category_key(session, item)] += item["amount_kopecks"]
-    return sums
+def _category_comparison(rows, previous_sums, expense_type=None):
+    for row in rows:
+        key = (row["id"], expense_type)
+        average = (
+            Decimal(sum(month.get(key, 0) for month in previous_sums)) / len(previous_sums)
+            if previous_sums
+            else None
+        )
+        row.update(
+            name=row["category"],
+            amount=money(row["amount_kopecks"]),
+            average_3m=money(average),
+            delta_percent=delta(row["amount_kopecks"], average) if average is not None else None,
+            is_new=bool(previous_sums) and all(key not in month for month in previous_sums),
+        )
+    return sorted(rows, key=lambda row: (-row["amount_kopecks"], row["name"]))
 
 
 def _entry_links(
@@ -170,6 +169,7 @@ def operations(
     *,
     category: int | None = None,
     source: str | None = None,
+    expense_type: str | None = None,
     limit: int | None = 50,
 ) -> dict:
     if source not in {None, "alfa", "cash", "sber", "manual_other", "month_entries"}:
@@ -183,7 +183,9 @@ def operations(
     items = []
     for item in result["contributions"]:
         month_entry = item["source"] == "expense_entries"
-        category_id = _category_id(session, item["category"])
+        if expense_type is not None and item["expense_type"] != expense_type:
+            continue
+        category_id = item["category_id"]
         item_source = _source(item)
         if category is not None and category_id != category or source and item_source != source:
             continue
@@ -194,7 +196,7 @@ def operations(
                 date=item["date"],
                 description=item["category"] if month_entry else descriptions.get(item["id"], ""),
                 category_id=category_id,
-                category_name=item["category"],
+                category_name=item["category_name"],
                 source=item_source,
                 amount=money(item["amount_kopecks"]),
                 kind="refund" if item["amount_kopecks"] < 0 else "purchase",
@@ -355,7 +357,9 @@ def enrich_month(session: Session, result: dict) -> dict:
     result["known_subtotal"] = money(result["known_subtotal_kopecks"])
     sources = dict.fromkeys(("alfa", "cash", "sber", "manual_other", "month_entries"), 0)
     types = dict.fromkeys(("mandatory", "comfortable", "other"), 0)
+    contributions_by_type = defaultdict(list)
     for item in result["contributions"]:
+        contributions_by_type[item["expense_type"]].append(item)
         sources[_source(item)] += item["amount_kopecks"]
         types[item["expense_type"]] += item["amount_kopecks"]
     result["by_source"] = {key: money(value) for key, value in sources.items()}
@@ -426,43 +430,27 @@ def enrich_month(session: Session, result: dict) -> dict:
             if result["has_manual"] and any(not past["has_manual"] for past in comparison_months)
             else None,
         )
-    past_sums = [_sums_by_category(session, past) for past in comparison_months]
-    refund_categories = []
-    for category in result["categories"]:
-        name = category["category"]
-        key = _category_key(session, category)
-        average = (
-            sum((Decimal(sums.get(key, 0)) for sums in past_sums), Decimal(0)) / len(past_sums)
-            if past_sums
-            else None
+    previous_sums = []
+    for past in comparison_months:
+        sums = defaultdict(int)
+        for item in past["contributions"]:
+            sums[item["category_id"], None] += item["amount_kopecks"]
+            sums[item["category_id"], item["expense_type"]] += item["amount_kopecks"]
+        previous_sums.append(sums)
+    result["categories"] = _category_comparison(result["categories"], previous_sums)
+    result["categories_by_type"] = {
+        kind: _category_comparison(
+            diary.category_rows(contributions_by_type[kind]), previous_sums, kind
         )
-        category.update(
-            id=_category_id(session, name),
-            name=name,
-            type=next(
-                (c["expense_type"] for c in result["contributions"] if c["category"] == name),
-                "other",
-            ),
-            amount=money(category["amount_kopecks"]),
-            average_3m=money(average),
-            delta_percent=delta(category["amount_kopecks"], average)
-            if average is not None
-            else None,
-            is_new=bool(past_sums) and all(key not in sums for sums in past_sums),
-        )
-        refunded = sum(
-            c["amount_kopecks"]
-            for c in result["contributions"]
-            if c["category"] == name and c["amount_kopecks"] < 0
-        )
-        if refunded:
-            refund_categories.append(dict(id=category["id"], name=name, amount=money(refunded)))
-    # Retain legacy negative category rows with null shares; the screen reads positive_categories.
-    result["categories"].sort(
-        key=lambda category: (-category["amount_kopecks"], category["category"])
-    )
+        for kind in types
+    }
     result["positive_categories"] = [
-        category for category in result["categories"] if category["amount_kopecks"] > 0
+        row for row in result["categories"] if row["amount_kopecks"] > 0
+    ]
+    refund_categories = [
+        dict(id=row["id"], name=row["name"], amount=money(row["refund_kopecks"]))
+        for row in result["categories"]
+        if row["refund_kopecks"] < 0
     ]
     result["refunds"] = (
         dict(amount=money(result["returns_kopecks"]), categories=refund_categories)
@@ -474,7 +462,12 @@ def enrich_month(session: Session, result: dict) -> dict:
 
 
 def history(
-    session: Session, *, until: str | None = None, count: int = 12, category: int | None = None
+    session: Session,
+    *,
+    until: str | None = None,
+    count: int = 12,
+    category: int | None = None,
+    expense_type: str | None = None,
 ) -> dict:
     if not 1 <= count <= 1200:
         raise ValueError("count должен быть от 1 до 1200")
@@ -485,24 +478,11 @@ def history(
     until = until or max(uploaded, default=shift_month(date.today().strftime("%Y-%m"), -1))
     month_bounds(until)
     window = diary.HistoryWindow(session, shift_month(until, 1 - count), until, months, uploads)
-    names = {}
-    ids = {}
-    for saved in window.categories.values():
-        for key in {saved.name_key, normalize(saved.name)}:
-            ids.setdefault(key, saved.id)
-        names[saved.id] = saved.name
-
-    def category_id(name):
-        key = normalize(name)
-        if key not in ids:
-            ids[key] = -int(digest(key)[:13], 16)
-            names[ids[key]] = name
-        return ids[key]
-
+    index = window.category_index
     if (
         category is not None
-        and category not in names
-        and not any(category_id(entry.category) == category for entry in window.expenses.values())
+        and category not in index.names
+        and not any(index.resolve(entry.category) == category for entry in window.expenses.values())
     ):
         raise LookupError("Категория не найдена")
     items = []
@@ -510,19 +490,22 @@ def history(
         month = shift_month(until, offset)
         result = diary.read_month_base(session, month, window)
         contributions = result["contributions"]
-        if category is not None:
+        if category is not None or expense_type is not None:
             contributions = [
-                item for item in contributions if category_id(item["category"]) == category
+                item
+                for item in contributions
+                if (category is None or item["category_id"] == category)
+                and (expense_type is None or item["expense_type"] == expense_type)
             ]
         category_sources = defaultdict(lambda: defaultdict(int))
         for item in contributions:
-            category_sources[category_id(item["category"])][_source(item)] += item["amount_kopecks"]
+            category_sources[item["category_id"]][_source(item)] += item["amount_kopecks"]
         entries = sum(
             item["amount_kopecks"] for item in contributions if item["source"] == "expense_entries"
         )
         total = (
             result["total_kopecks"]
-            if category is None
+            if category is None and expense_type is None
             else sum(item["amount_kopecks"] for item in contributions)
             if result["total_kopecks"] is not None
             else None
@@ -547,7 +530,7 @@ def history(
                 by_category=[
                     dict(
                         id=key,
-                        name=names[key],
+                        name=index.names[key],
                         amount=money(sum(amounts.values())),
                         by_source={
                             source: money(amount) for source, amount in sorted(amounts.items())

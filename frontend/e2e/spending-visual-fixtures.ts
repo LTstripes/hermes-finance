@@ -106,6 +106,7 @@ const monthData: SpendingMonth = {
       is_new: true,
     },
   ],
+  categories_by_type: { mandatory: [], comfortable: [], other: [] },
   positive_categories: [],
   comparison: {
     average_total: money("43000"),
@@ -148,6 +149,9 @@ const monthData: SpendingMonth = {
   },
 };
 monthData.positive_categories = monthData.categories;
+for (const category of monthData.categories) {
+  monthData.categories_by_type[category.type].push({ ...category, share_percent: "100.00" });
+}
 
 const removed = {
   id: 12,

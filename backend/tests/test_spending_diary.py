@@ -1657,12 +1657,21 @@ def test_month_entry_only_category_has_readonly_id_and_history_without_writes(se
         session,
         reporting_month_id=month.id,
         category="Только в отчёте",
-        amount="80",
+        amount="64.50",
         expense_type="mandatory",
+    )
+    create_expense_entry(
+        session,
+        reporting_month_id=month.id,
+        category="ТОЛЬКО В ОТЧЁТЕ",
+        amount="15.50",
+        expense_type="comfortable",
     )
     upload(session, md_file(), source="manual_md")
     result = diary.read_month(session, MONTH)
-    category_id = result["categories"][0]["id"]
+    (category,) = result["categories"]
+    assert category["name"] == "Только в отчёте" and category["mixed_types"]
+    category_id = category["id"]
     assert -(2**53) < category_id < 0
     assert (
         insights.history(session, until=MONTH, count=1, category=category_id)["items"][0]["total"][
@@ -1850,6 +1859,99 @@ def test_category_history_month_entries_are_filtered(session):
     )
     item = insights.history(session, until=MONTH, count=1, category=category_id)["items"][0]
     assert item["total"]["amount"] == item["month_entries_total"]["amount"] == "70.00"
+
+
+def test_type_filters_share_one_category_identity_across_totals_operations_and_history(db):
+    with db.session_factory() as session:
+        for number, end, mandatory, comfortable, bank in (
+            (9, 30, "80", "30", "10"),
+            (10, 31, "100", "60", "20"),
+        ):
+            month = f"2030-{number:02d}"
+            report = create_reporting_month(
+                session, year=2030, month=number, snapshot_date=date(2030, number, end)
+            )
+            for category, kind, amount in (
+                ("МЕДИЦИНА", "mandatory", mandatory),
+                ("медицина", "comfortable", comfortable),
+            ):
+                create_expense_entry(
+                    session,
+                    reporting_month_id=report.id,
+                    category=category,
+                    amount=amount,
+                    expense_type=kind,
+                )
+            if number == 10:
+                create_expense_entry(
+                    session,
+                    reporting_month_id=report.id,
+                    category="Отдых",
+                    amount="40",
+                    expense_type="comfortable",
+                )
+            day = f"03.{number:02d}.2030"
+            named_upload(
+                session,
+                csv_file(
+                    bank_row(
+                        operationDate=day, transactionDate=day, category="Медицина", amount=bank
+                    )
+                ),
+                month=month,
+                filename=f"Statement 01.{number:02d}.2030 - {end}.{number:02d}.2030.csv",
+            )
+        upload(session, md_file(("07.10", "-70", "МЕДИЦИНА", "Возврат", "нал")), source="manual_md")
+        session.commit()
+
+    with TestClient(create_app(db)) as client:
+        month = client.get(f"/api/spending/months/{MONTH}").json()
+        assert month["total"]["amount"] == "150.00"
+        assert [row["name"] for row in month["categories"]] == ["Медицина", "Отдых"]
+        medicines = month["categories"][0]
+        assert medicines["amount"]["amount"] == "110.00" and medicines["mixed_types"]
+        assert month["refunds"]["categories"] == [
+            dict(id=medicines["id"], name="Медицина", amount=month["refunds"]["amount"])
+        ]
+        assert month["refunds"]["amount"]["amount"] == "-70.00"
+        for kind, current, previous, share, count in (
+            ("mandatory", "100.00", "80.00", "100.00", 1),
+            ("comfortable", "60.00", "30.00", "60.00", 1),
+            ("other", "-50.00", "10.00", None, 2),
+        ):
+            rows = month["categories_by_type"][kind]
+            row = next(row for row in rows if row["id"] == medicines["id"])
+            assert not row["mixed_types"] and row["type"] == kind
+            assert (row["amount"]["amount"], row["average_3m"]["amount"], row["share_percent"]) == (
+                current,
+                previous,
+                share,
+            )
+            assert sum(Decimal(r["amount"]["amount"]) for r in rows) == Decimal(
+                month["by_type"][kind]["amount"]
+            )
+            detail = client.get(
+                "/api/spending/operations",
+                params=dict(month=MONTH, category=row["id"], expense_type=kind),
+            ).json()
+            assert len(detail["items"]) == detail["total_count"] == count
+            assert {item["category_name"] for item in detail["items"]} == {"Медицина"}
+            assert detail["filtered_total"] == row["amount"]
+            history = client.get(
+                f"/api/spending/categories/{row['id']}/history",
+                params=dict(until=MONTH, count=2, expense_type=kind),
+            ).json()["items"]
+            assert [item["total"]["amount"] for item in history] == [previous, current]
+            totals = client.get(
+                "/api/spending/months", params=dict(until=MONTH, count=1, expense_type=kind)
+            ).json()["items"]
+            assert totals[0]["total"] == month["by_type"][kind]
+        unfiltered = client.get(
+            "/api/spending/operations", params=dict(month=MONTH, category=medicines["id"])
+        ).json()
+        assert (
+            unfiltered["total_count"] == 4 and unfiltered["filtered_total"] == medicines["amount"]
+        )
 
 
 def test_preview_skip_is_preserved_when_next_decision_omits_skip_field(db):
