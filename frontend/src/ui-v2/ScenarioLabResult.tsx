@@ -302,7 +302,7 @@ function BaseScenarioSummary({
   );
 }
 
-function strongestFirst<T extends { delta?: string }>(rows: Record<string, T>): string[] {
+function strongestFirst<T extends { delta?: string | null }>(rows: Record<string, T>): string[] {
   function magnitude(key: string) {
     const raw = rows[key].delta;
     return raw && /^-?\d+(\.\d{1,2})?$/.test(raw)

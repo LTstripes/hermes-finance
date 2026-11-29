@@ -1216,11 +1216,30 @@ def test_dated_capital_and_allocation_across_owner_surfaces(client, case, expect
                 item["account_id"]: item["amount"]
                 for item in scenario["base"]["account_allocation"]
             } == {account: "9.00", None: "1.00"}
-        if case == "later_price" and "equity_drawdown" in shock:
+        if case == "missing" and ("equity_drawdown" in shock or "fx_translation_shock" in shock):
+            assert scenario["impact"]["known_scope_impact"] is None
+        if case == "later_price" and (
+            "equity_drawdown" in shock or "fx_translation_shock" in shock
+        ):
             assert scenario["coverage"]["future_dated_positions"] == 1
+            assert scenario["coverage"]["total_positions"] == 2
+            assert scenario["coverage"]["unknown"] >= 1
             assert {row["market_value"] for row in scenario["base"]["per_position"].values()} == {
-                "5.00"
+                "5.00",
+                None,
             }
+            unknown = next(
+                key
+                for key, row in scenario["base"]["per_position"].items()
+                if row["market_value"] is None
+            )
+            assert scenario["row_applicability"][unknown] == "unknown"
+            assert scenario["impact"]["per_position"][unknown]["delta"] is None
+            assert scenario["impact"]["per_position"][unknown]["reason_codes"] == [
+                "future_dated_valuation"
+            ]
+            if "equity_drawdown" in shock:
+                assert scenario["impact"]["known_scope_impact"] == "-0.50"
 
 
 def test_bridge_and_history_with_a_later_price_in_the_middle_month(client):

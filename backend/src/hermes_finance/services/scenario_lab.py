@@ -671,6 +671,29 @@ def _frozen_capital_metrics(
     }
 
 
+def _future_valuations(frozen: FrozenScenarioBase) -> tuple[dict, dict]:
+    rows, impacts = {}, {}
+    for position in frozen.positions:
+        if not position.include_in_capital or not position.future_valuation:
+            continue
+        key = str(position.id)
+        rows[key] = {
+            "account_id": position.account_id,
+            "instrument_id": position.instrument_id,
+            "instrument_type": position.instrument_type,
+            "include_in_capital": True,
+            "market_value_kopecks": None,
+            "market_value": None,
+        }
+        impacts[key] = {
+            "delta_kopecks": None,
+            "delta": None,
+            "applicability": RowApplicability.UNKNOWN.value,
+            "reason_codes": ["future_dated_valuation"],
+        }
+    return rows, impacts
+
+
 def _apply_capital_coverage(
     frozen: FrozenScenarioBase,
     base: dict,
@@ -713,6 +736,20 @@ def _apply_capital_coverage(
             for goal in values["capital_goals"]:
                 goal["status"] = "partial"
         return
+    if "per_position" in base:
+        priced = any(
+            row["market_value_kopecks"] is not None for row in base["per_position"].values()
+        )
+        if not priced:
+            for block in (coverage, impact):
+                block["known_scope_impact"] = block["known_scope_impact_kopecks"] = None
+        if coverage.get("future_dated_positions"):
+            row_support = support["per_position"]
+            if row_support["status"] == "supported" or not priced:
+                row_support["status"] = "partial" if priced else "unavailable"
+            row_support["reason_codes"] = sorted(
+                set(row_support["reason_codes"]) | {"future_dated_valuation"}
+            )
     for values in (base, stressed):
         for key in (
             "liquid_assets",
@@ -823,9 +860,7 @@ def evaluate_scenario_lab(
     instrument_names = dict(frozen.instrument_names)
     base_fp = frozen.base_fingerprint
 
-    eligible_position_ids = _sorted_ids(
-        [p["id"] for p in frozen_payload["positions"] if p["include_in_capital"]]
-    )
+    eligible_position_ids = _sorted_ids([p.id for p in frozen.positions if p.include_in_capital])
     eligible_deposit_ids = _sorted_ids(
         [d["id"] for d in frozen_payload["deposits"] if d["include_in_capital"]]
     )
@@ -836,10 +871,11 @@ def evaluate_scenario_lab(
     }
 
     # R5 + R2: row_applicability only for eligible; excluded absent
-    row_applicability: dict[str, str] = {}
-    base_per_position: dict[str, dict] = {}
-    stressed_per_position: dict[str, dict] = {}
-    impact_per_position: dict[str, dict] = {}
+    future_rows, future_impacts = _future_valuations(frozen)
+    row_applicability: dict[str, str] = dict.fromkeys(future_rows, RowApplicability.UNKNOWN.value)
+    base_per_position: dict[str, dict] = dict(future_rows)
+    stressed_per_position: dict[str, dict] = dict(future_rows)
+    impact_per_position: dict[str, dict] = dict(future_impacts)
     stressed_positions: dict[int, int] = {}
     coverage_applied = 0
     coverage_not = 0
@@ -902,7 +938,7 @@ def evaluate_scenario_lab(
         "eligible_positions": len(eligible_position_ids),
         "applied": coverage_applied,
         "not_applicable": coverage_not,
-        "unknown": coverage_unknown,
+        "unknown": coverage_unknown + len(future_rows),
         "known_scope_impact_kopecks": known_scope_delta,
         "known_scope_impact": _money_api(known_scope_delta)
         if known_scope_delta >= 0
@@ -1024,9 +1060,9 @@ def evaluate_scenario_lab(
 
     affected_refs = {
         "reporting_month_id": month.reporting_month_id,
-        "position_ids": _sorted_ids([p["id"] for p in frozen_payload["positions"]]),
+        "position_ids": _sorted_ids([p.id for p in frozen.positions]),
         "account_ids": _sorted_ids(list(account_names.keys())),
-        "instrument_ids": _sorted_ids([p["instrument_id"] for p in frozen_payload["positions"]]),
+        "instrument_ids": _sorted_ids([p.instrument_id for p in frozen.positions]),
         "deposit_ids": eligible_deposit_ids,
         "cash_ids": _sorted_ids([row.id for row in frozen.cash]),
     }
@@ -2233,9 +2269,7 @@ def _evaluate_fx_translation_shock(
     reporting_currency = frozen.reporting_currency
     base_fp = frozen.base_fingerprint
 
-    eligible_position_ids = _sorted_ids(
-        [p["id"] for p in frozen_payload["positions"] if p["include_in_capital"]]
-    )
+    eligible_position_ids = _sorted_ids([p.id for p in frozen.positions if p.include_in_capital])
     eligible_deposit_ids = _sorted_ids(
         [d["id"] for d in frozen_payload["deposits"] if d["include_in_capital"]]
     )
@@ -2248,10 +2282,11 @@ def _evaluate_fx_translation_shock(
     }
 
     # R5 + R2: row_applicability only for eligible; excluded absent.
-    row_applicability: dict[str, str] = {}
-    base_per_position: dict[str, dict] = {}
-    stressed_per_position: dict[str, dict] = {}
-    impact_per_position: dict[str, dict] = {}
+    future_rows, future_impacts = _future_valuations(frozen)
+    row_applicability: dict[str, str] = dict.fromkeys(future_rows, RowApplicability.UNKNOWN.value)
+    base_per_position: dict[str, dict] = dict(future_rows)
+    stressed_per_position: dict[str, dict] = dict(future_rows)
+    impact_per_position: dict[str, dict] = dict(future_impacts)
     stressed_positions: dict[int, int] = {}
     coverage_not = 0
     coverage_unknown = 0
@@ -2313,7 +2348,7 @@ def _evaluate_fx_translation_shock(
         "eligible_positions": len(eligible_position_ids),
         "applied": 0,
         "not_applicable": coverage_not,
-        "unknown": coverage_unknown,
+        "unknown": coverage_unknown + len(future_rows),
         "candidate_target_currency": coverage_candidate,
         "known_scope_impact_kopecks": 0,
         "known_scope_impact": "0.00",
@@ -2373,9 +2408,9 @@ def _evaluate_fx_translation_shock(
 
     affected_refs = {
         "reporting_month_id": frozen.reporting_month_id,
-        "position_ids": _sorted_ids([p["id"] for p in frozen_payload["positions"]]),
+        "position_ids": _sorted_ids([p.id for p in frozen.positions]),
         "account_ids": _sorted_ids(list(account_names.keys())),
-        "instrument_ids": _sorted_ids([p["instrument_id"] for p in frozen_payload["positions"]]),
+        "instrument_ids": _sorted_ids([p.instrument_id for p in frozen.positions]),
         "deposit_ids": eligible_deposit_ids,
         "cash_ids": _sorted_ids([row.id for row in frozen.cash]),
     }

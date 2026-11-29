@@ -66,7 +66,7 @@ export type ScenarioLabEvaluationEnvelope = {
   impact: Record<string, unknown>;
   row_applicability: Record<string, string>;
   metric_support: Record<string, ScenarioMetricSupport>;
-  coverage: Record<string, string | number>;
+  coverage: Record<string, string | number | null>;
   affected_canonical_refs: Record<string, unknown>;
   warnings: string[];
   generated_at: string | null;
@@ -110,8 +110,8 @@ export type ScenarioPerPositionRow = {
   account_id: number;
   instrument_id: number;
   instrument_type: string;
-  market_value: string;
-  market_value_kopecks: number;
+  market_value: string | null;
+  market_value_kopecks: number | null;
 };
 
 export type ScenarioTopPositionRow = {
@@ -134,8 +134,8 @@ export type ScenarioAccountAllocationRow = {
 
 export type ScenarioPerPositionImpact = {
   applicability: string;
-  delta: string;
-  delta_kopecks: number;
+  delta: string | null;
+  delta_kopecks: number | null;
   reason_codes?: string[];
 };
 
@@ -157,8 +157,8 @@ export type EquityEvaluation = ScenarioLabEvaluationEnvelope & {
   base: EquityPositionStateBlock;
   stressed: EquityPositionStateBlock;
   impact: ScenarioLiquidSummary & {
-    known_scope_impact: string;
-    known_scope_impact_kopecks: number;
+    known_scope_impact: string | null;
+    known_scope_impact_kopecks: number | null;
     per_position: Record<string, ScenarioPerPositionImpact>;
   };
   coverage: {
@@ -167,8 +167,8 @@ export type EquityEvaluation = ScenarioLabEvaluationEnvelope & {
     unknown: number;
     total_positions: number;
     eligible_positions: number;
-    known_scope_impact: string;
-    known_scope_impact_kopecks: number;
+    known_scope_impact: string | null;
+    known_scope_impact_kopecks: number | null;
   };
 };
 
@@ -311,8 +311,8 @@ export type FxEvaluation = ScenarioLabEvaluationEnvelope & {
   base: EquityPositionStateBlock;
   stressed: EquityPositionStateBlock;
   impact: ScenarioLiquidSummary & {
-    known_scope_impact: string;
-    known_scope_impact_kopecks: number;
+    known_scope_impact: string | null;
+    known_scope_impact_kopecks: number | null;
     per_position: Record<string, ScenarioPerPositionImpact>;
   };
   coverage: {
@@ -322,8 +322,8 @@ export type FxEvaluation = ScenarioLabEvaluationEnvelope & {
     total_positions: number;
     eligible_positions: number;
     candidate_target_currency: number;
-    known_scope_impact: string;
-    known_scope_impact_kopecks: number;
+    known_scope_impact: string | null;
+    known_scope_impact_kopecks: number | null;
   };
 };
 
