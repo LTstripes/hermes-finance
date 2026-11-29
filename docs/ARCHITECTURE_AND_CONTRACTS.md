@@ -393,8 +393,9 @@ API v1 (all under `/api/spending`, local only):
   `DELETE /links/{id}`; `POST /month-expenses/{id}/separate`.
 - `POST /reviews/{id}/acknowledge`: acknowledge the old unmatched decision;
   resolving any new row remains separate and explicit.
+- `GET /preview/{preview_id}/result` returns the committed import counts and saved month after verifying the current projection. A receipt is available for the lifetime of its process-local preview (up to 30 minutes). A missing receipt or changed projection cannot confirm success. This GET never repeats Apply.
 - `GET /months?until=YYYY-MM&count=12`: `{items, has_more}` in calendar order,
-  including unloaded gaps. Default until is the last uploaded month, otherwise
+  including unloaded gaps. Each history item includes `by_category` with category ID, display name, signed amount and amounts by source. Coverage and unknown totals travel with the month. Default until is the last uploaded month, otherwise
   the previous calendar month; count is 1–1200. The month reader also has alias
   `GET /month/{YYYY-MM}`. `coverage_kind` retains the former coverage enum
   (`statement_only`, `statement_and_manual`, `manual_only`, `not_loaded`).
