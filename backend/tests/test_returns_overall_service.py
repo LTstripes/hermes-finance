@@ -1591,6 +1591,7 @@ def test_home_summary_matches_full_projection_without_rates_or_position_decompos
 
     monkeypatch.setattr(position_results, "position_results", unnecessary)
     monkeypatch.setattr(position_results, "aggregate_positions", unnecessary)
+    monkeypatch.setattr(overall, "read_overall", unnecessary)
     with db.session_factory() as session:
         assert read_home_summary(session) == expected
 

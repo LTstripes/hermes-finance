@@ -729,15 +729,54 @@ def read_overall(session, *, include_instrument_details=False, native_instrument
         }
 
 
+def _home_source_components(session):
+    """Inputs to the clean securities subtotal and ranking, keyed by current mappings."""
+    canonical = returns_view._source_scopes(session)
+    mappings, reverse = _account_mappings(session, canonical)
+    sources, components = [], []
+    for account in returns_view._accounts(session, canonical):
+        if "account_link" not in account:
+            continue
+        scope, link = account["id"], account["account_link"]
+        conflict = _identity_conflict(scope.removeprefix("source:"), mappings, reverse)
+        sources.append({"scope": scope, "account_link": link})
+        components.append(
+            {
+                "id": scope,
+                "category": link["account_type"] or "brokerage_iis",
+                "coverage": {"status": "conflict" if conflict else "unavailable"},
+                "exclusion_reason": "source_account_identity_mapping_conflict"
+                if conflict
+                else None,
+            }
+        )
+    return {"source_accounts": sources, "mixed_result": {"components": components}}
+
+
 def read_clean_overall(session, *, include_instrument_details=False, home_summary=False):
     """Use clean source results in the existing overview without changing legacy readers."""
+    return _clean_overview_projection(session, include_instrument_details, home_summary)
+
+
+def read_home_securities(session):
+    """Read only the instruments and source components used by the Home summary."""
+    return _clean_overview_projection(session, True, True, securities_only=True)
+
+
+def _clean_overview_projection(
+    session, include_instrument_details, home_summary, *, securities_only=False
+):
     from hermes_finance.services.clean_instrument_return import read_clean_overview
     from hermes_finance.services.position_results import aggregate_positions
 
     with source_read_snapshot(session):
         # Only account evidence and non-security components survive this overlay.
         # The independently guarded clean read below owns every instrument row.
-        legacy = read_overall(session, include_instrument_details=False, native_instruments=False)
+        legacy = (
+            _home_source_components(session)
+            if securities_only
+            else read_overall(session, include_instrument_details=False, native_instruments=False)
+        )
         clean = read_clean_overview(
             session,
             include_position_rates=not home_summary,
@@ -884,6 +923,11 @@ def read_clean_overall(session, *, include_instrument_details=False, home_summar
                         else {"status": "partial", "reason_codes": ["clean_partial_result"]},
                         exclusion_reason=conflicts[scope][1] if conflict else None,
                     )
+        if securities_only:
+            for row in instruments.values():
+                row.pop("_positions")
+            legacy["instruments"] = [instruments[key] for key in sorted(instruments)]
+            return legacy
         # Existing mixed totals are account-cash based and cannot be reused as
         # a clean security subtotal. Accounts remain separate, with no rate sum.
         legacy["mixed_result"]["known_result"] = _unknown("clean_account_totals_not_aggregated")

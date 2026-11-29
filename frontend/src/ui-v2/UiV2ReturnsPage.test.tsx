@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { notifyApiWrite } from "../api/client";
 import type { Overall } from "./returns/overall";
-import { incomeFixture, overallFixture } from "./returns/overallFixtures";
+import { homeSummaryFixture, incomeFixture, overallFixture } from "./returns/overallFixtures";
 import UiV2ReturnsPage from "./UiV2ReturnsPage";
 
 const response = (body: unknown, status = 200) =>
@@ -21,6 +21,8 @@ function install(
       calls.push(url.pathname + url.search);
       const custom = override?.(url, init);
       if (custom) return custom;
+      if (url.pathname.endsWith("/home-summary"))
+        return Promise.resolve(response(homeSummaryFixture(value)));
       if (url.pathname.endsWith("income")) {
         const kind = url.searchParams.get("kind") === "dividend" ? "dividend" : "coupon";
         const income = incomeFixture(kind);
@@ -334,7 +336,10 @@ test("different account periods stay separate and preserve the instrument list",
   expect(screen.queryByRole("region", { name: "Депозиты" })).toBeNull();
   expect(screen.queryByText("Счета и периоды")).toBeNull();
   expect(screen.queryByText("Фактически полученные выплаты")).toBeNull();
-  expect(calls).toEqual(["/api/returns/overall?include_instrument_summaries=true"]);
+  expect(calls).toEqual([
+    "/api/returns/home-summary",
+    "/api/returns/overall?include_instrument_summaries=true",
+  ]);
   expect(screen.queryByRole("region", { name: "Доходность периода" })).toBeNull();
 });
 
@@ -436,7 +441,7 @@ test("one account selection keeps its own period without inventing an aggregate 
   );
   expect(screen.getByRole("region", { name: "Результат" })).toHaveTextContent("−4 ₽");
   expect(screen.queryByRole("region", { name: "Доходность периода" })).toBeNull();
-  expect(calls).toHaveLength(1);
+  expect(calls).toHaveLength(2);
 });
 test("exact native account eligibility excludes conflicts, keeps source provisional numbers and known zero", async () => {
   const data = overallFixture();
@@ -451,7 +456,7 @@ test("exact native account eligibility excludes conflicts, keeps source provisio
   const total = await screen.findByRole("region", { name: "Результат" });
   expect(total).toHaveTextContent("0 ₽");
   expect(screen.queryByText(/Показаны известные составляющие/)).toBeNull();
-  const table = screen.getByRole("table");
+  const table = await screen.findByRole("table");
   expect(table).toHaveTextContent("+12 ₽");
   expect(table).not.toHaveTextContent("−4 ₽");
 });
@@ -531,7 +536,7 @@ test("paid income loads on disclosure, filters selected accounts and retains rep
   setup();
   const coupon = await screen.findByRole("region", { name: "Полученные купоны" });
   expect(coupon).toHaveTextContent("35 ₽");
-  expect(calls).toHaveLength(1);
+  expect(calls).toHaveLength(2);
   fireEvent.click(within(coupon).getByText("По инструментам", { exact: true }));
   await waitFor(() =>
     expect(calls.filter((c) => c.includes("income?kind=coupon"))).toHaveLength(1),
@@ -644,7 +649,10 @@ test("instrument results retain each account's money, rate and own dates, includ
   expect(a).toHaveTextContent("—");
   expect(b).toHaveTextContent("−4 ₽");
   expect(table.querySelector("details")).toBeNull();
-  expect(calls).toEqual(["/api/returns/overall?include_instrument_summaries=true"]);
+  expect(calls).toEqual([
+    "/api/returns/home-summary",
+    "/api/returns/overall?include_instrument_summaries=true",
+  ]);
 });
 
 test("partial account and income subtotals are marked once, also for screen readers", async () => {
@@ -744,13 +752,18 @@ test("a position shows the simple return on invested and annual XIRR instead of 
   );
 });
 
-test("first load keeps tabs visible and announces a skeleton without financial values", async () => {
-  let finish: (response: Response) => void = () => {};
+test("first load shows the verified securities subtotal before the detailed table", async () => {
+  const value = overallFixture();
+  value.mixed_result.components[1].period = value.mixed_result.components[0].period;
+  const summary = homeSummaryFixture(value);
+  let finishHeadline!: (response: Response) => void;
+  let finishTable!: (response: Response) => void;
   install(
-    overallFixture(),
-    () =>
+    value,
+    (url) =>
       new Promise((resolve) => {
-        finish = resolve;
+        if (url.pathname.endsWith("/home-summary")) finishHeadline = resolve;
+        else finishTable = resolve;
       }),
   );
   setup();
@@ -760,8 +773,15 @@ test("first load keeps tabs visible and announces a skeleton without financial v
     "true",
   );
   expect(screen.queryByRole("table")).toBeNull();
-  await act(async () => finish(response(overallFixture())));
+  await act(async () => finishHeadline(response(summary)));
+  const early = await screen.findByRole("region", { name: "Результат" });
+  const amount = early.querySelector("strong")!.textContent;
+  expect(screen.queryByRole("table")).toBeNull();
+  await act(async () => finishTable(response(value)));
   await screen.findByRole("table");
+  expect(
+    screen.getByRole("region", { name: "Результат" }).querySelector("strong")?.textContent,
+  ).toBe(amount);
 });
 
 test("uninvalidated cached overview stays visible during a read and disappears on refresh failure", async () => {
