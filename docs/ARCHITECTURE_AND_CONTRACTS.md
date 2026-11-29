@@ -15130,7 +15130,7 @@ The intended source map is:
 | `clean_returns` | The same clean-return and FIFO purchase producers as current Returns, with per-account periods and file-local references. Source-only facts do not establish financial Close authority; see C7. |
 | `performance` | `unavailable`, `data=null`, with `clean_capital_return_unavailable`. Cash-based Performance v1 is not presented as a clean security return. |
 | `current_capital.linked_pairs`, `historical_dynamics[].linked_pairs` | Canonical #365 `LinkedPairReadModel` facts for the selected month and each represented month. Current rows use current debt-catalog refs; historical rows use explicitly period-scoped debt identities and do not join the current debt catalog. The adapter exposes gross asset/debt balances and the explanatory net contribution without recalculating them or changing capital totals. |
-| `capital_flow_twrr` | Exact R08-03 period TWRR for the portfolio and active accounts over the shared closed snapshot dates. |
+| `capital_flow_twrr` | Exact R08-03 period TWRR for the portfolio and catalogue accounts over the shared closed snapshot dates. |
 | `data_quality`, `warnings`, `field_states` | Existing deterministic insights, coverage states and stable warning codes. Open evidence maps, raw diagnostics and provider payloads stay out of the export. |
 
 The adapter uses an allowlist. It must not serialize ORM objects, API request
@@ -15226,11 +15226,12 @@ not upload, call a provider or write financial data.
 
 #### Capital-flow TWRR in 3.3.0
 
-`sections.capital_flow_twrr` projects the existing R08-03 portfolio and active-account
+`sections.capital_flow_twrr` projects the existing R08-03 portfolio and account
 period returns. The shared `calculation_window` identifies the selected closed
 report, its preceding closed report, and both actual snapshot dates. A missing
 or invalid window produces an unavailable section with null data and a field-state
-explanation. Account rows use the account catalogue’s file-local `account_ref`.
+explanation. All catalogue accounts use their file-local `account_ref`. A later
+status change, such as freezing the account, preserves its historical period result.
 Rows identify RUB as the valuation currency and express the period return as an
 exact decimal string in percentage points. Each row includes `annualized=false`,
 availability and reasons. A confirmed flat period is `"0"`.
@@ -15238,7 +15239,7 @@ Missing evidence for a scope yields null and reason codes with explanations.
 With a known window the section retains all scoped rows. Section status is partial
 when a rate is missing, and domain coverage is unavailable when all rates are missing.
 `performance` retains its unavailable placeholder and `clean_returns` preserves
-its source-specific meaning. The export uses the already evaluated TWRR evidence.
+its source-specific meaning. R08-03 supplies the evidence for each scope.
 
 [Synthetic section example](schemas/ai_financial_review.v3_3.twrr.synthetic.json).
 

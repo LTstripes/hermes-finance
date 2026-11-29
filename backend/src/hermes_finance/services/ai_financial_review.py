@@ -708,7 +708,12 @@ def _twrr_reason_message(code: str) -> str:
     return _TWRR_REASONS.get(code, code.removeprefix("not_computable_").replace("_", " "))
 
 
-def _twrr_section(performance: dict | None, window_reasons: list[str]) -> dict:
+def _twrr_section(
+    session: Session,
+    performance: dict | None,
+    window_reasons: list[str],
+    account_ref_by_id: Mapping[int, str],
+) -> dict:
     """Publish only independently verified period returns from the existing R08-03 adapter."""
     if performance is None:
         return _section(status="unavailable", reasons=window_reasons, data=None)
@@ -729,10 +734,30 @@ def _twrr_section(performance: dict | None, window_reasons: list[str]) -> dict:
         return result
 
     portfolio = metric(performance["portfolio"]["twrr"])
-    accounts = [
-        {"account_ref": account["account_ref"], "twrr": metric(account["twrr"])}
-        for account in performance["accounts"]
-    ]
+    window = performance["calculation_window"]
+    start_date = date.fromisoformat(window["start_date"])
+    end_date = date.fromisoformat(window["end_date"])
+    active_rates = {account["account_ref"]: account["twrr"] for account in performance["accounts"]}
+    accounts = []
+    for account_id, ref in sorted(account_ref_by_id.items(), key=lambda item: item[1]):
+        rate = active_rates.get(ref)
+        if rate is None:
+            # R08-03 evaluates a past interval independently of today's account status.
+            result = twrr_for_interval(
+                session,
+                start_date=start_date,
+                end_date=end_date,
+                scope=PerformanceScope.ACCOUNT,
+                account_id=account_id,
+            )
+            rate = _performance_rate_metric(
+                result,
+                metric="twrr",
+                method_version=PERFORMANCE_TWRR_METHOD_VERSION,
+                contract=PERFORMANCE_TWRR_CONTRACT,
+                annualized=False,
+            )
+        accounts.append({"account_ref": ref, "twrr": metric(rate)})
     reasons = sorted(
         {
             code
@@ -744,7 +769,7 @@ def _twrr_section(performance: dict | None, window_reasons: list[str]) -> dict:
         status="partial" if reasons else "included",
         reasons=reasons,
         data={
-            "calculation_window": performance["calculation_window"],
+            "calculation_window": window,
             "portfolio": portfolio,
             "accounts": accounts,
         },
@@ -2232,7 +2257,7 @@ def assemble_ai_financial_review(
     report["sections"]["performance"] = _section(
         status="unavailable", reasons=("clean_capital_return_unavailable",), data=None
     )
-    twrr = _twrr_section(performance_data, performance_reasons)
+    twrr = _twrr_section(session, performance_data, performance_reasons, account_ref_by_id)
     report["sections"]["capital_flow_twrr"] = twrr
     domains = report["coverage"]["domains"]
     domains["capital_flow_twrr"] = _coverage_from_section(twrr)

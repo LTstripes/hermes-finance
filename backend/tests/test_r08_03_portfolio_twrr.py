@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from hermes_finance.database import create_database
 from hermes_finance.domain import (
+    AccountStatus,
     AccountType,
     PerformanceScope,
     TwrrAvailabilityStatus,
@@ -24,7 +25,7 @@ from hermes_finance.domain import (
 )
 from hermes_finance.main import create_app
 from hermes_finance.persistence import AccountPerformanceScopeMembership, Base
-from hermes_finance.services.accounts import create_account
+from hermes_finance.services.accounts import create_account, update_account
 from hermes_finance.services.cash import create_cash_balance
 from hermes_finance.services.cash_boundary_coverage import (
     attest_cash_boundary_history,
@@ -1080,6 +1081,34 @@ def test_account_twrr_api_rejects_invalid_scope_identity(tmp_path: Path) -> None
         assert missing_account.status_code == 422
         assert unexpected_account.status_code == 422
     finally:
+        database.engine.dispose()
+
+
+def test_downloaded_capital_flow_twrr_includes_account_frozen_after_interval(tmp_path: Path):
+    session, database, january, february, accounts = _account_history(tmp_path)
+    try:
+        _close_interval(session, january, february)
+        update_account(session, accounts[0], status=AccountStatus.FROZEN)
+        result = twrr_for_interval(
+            session, start_date=START, end_date=END, scope="account", account_id=accounts[0]
+        )
+        assert result.is_available and result.value == Decimal("10")
+        session.rollback()
+        with TestClient(create_app(database)) as client:
+            response = client.get("/api/export/ai-financial-review/json")
+        assert response.status_code == 200, response.text
+        sections = response.json()["sections"]
+        catalogue = sections["current_portfolio"]["data"]["accounts"]
+        account = next(row for row in catalogue if row["name"] == "Synthetic account TWRR 1")
+        assert account["status"] == "frozen"
+        (exported,) = sections["capital_flow_twrr"]["data"]["accounts"]
+        assert set(exported) == {"account_ref", "twrr"}
+        assert exported["account_ref"] == account["ref"]
+        assert exported["twrr"]["availability"] == "available"
+        assert Decimal(exported["twrr"]["value"]) == result.value
+        assert sections["performance"]["data"] is None
+    finally:
+        session.close()
         database.engine.dispose()
 
 

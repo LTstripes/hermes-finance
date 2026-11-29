@@ -1151,7 +1151,8 @@ source-scoped clean returns and FIFO purchase details as the current Returns UI,
 with each account's own dates, units, coverage and limitations. It has no version
 or concise/full selector and introduces no second financial calculation.
 The separate `capital_flow_twrr` section provides the existing exact period return for the
-portfolio and each active account between the selected and previous closed snapshots.
+portfolio and each catalogue account between the selected and previous closed snapshots.
+Accounts frozen or closed later retain their historical period result.
 Each value includes its availability, dates via the shared window, currency and
 percentage-point unit. Missing evidence has its own explanation for each scope.
 Security names and account types (ИИС / Брокерский) accompany file-local refs;
