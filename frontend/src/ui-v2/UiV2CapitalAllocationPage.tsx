@@ -1,3 +1,4 @@
+import { PortfolioCoverageNote } from "../components/PortfolioCoverageNote";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -411,6 +412,7 @@ export default function UiV2CapitalAllocationPage() {
           </div>
         </section>
         {portfolioEmpty ? <UiV2WidgetState title="Портфель пуст" /> : null}
+        <PortfolioCoverageNote coverage={data.portfolio_source_coverage} />
         <h2 className={styles.groupTitle}>Распределение</h2>
         <div className={styles.grid}>
           <Allocation metric={data.allocation_by_asset_class} title="По классам активов" />

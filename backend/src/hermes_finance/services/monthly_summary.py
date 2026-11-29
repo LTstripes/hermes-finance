@@ -116,9 +116,10 @@ def monthly_summary(
         prev_liquid = liquid_capital_for_month(session, prev.id)
         prev_passive = passive_income_for_month(session, prev.id)
 
-        liquid_capital_delta = RubleAmount(
-            liquid_capital.liquid_capital_net.kopecks - prev_liquid.liquid_capital_net.kopecks
-        )
+        if delta_coverage.capital_status != "unavailable":
+            liquid_capital_delta = RubleAmount(
+                liquid_capital.liquid_capital_net.kopecks - prev_liquid.liquid_capital_net.kopecks
+            )
         passive_income_delta = RubleAmount(
             passive_income_actual.kopecks - prev_passive.total_net_passive_income.kopecks
         )
@@ -159,6 +160,7 @@ def monthly_summary(
         coverage_warnings=coverage.warnings,
         normalized_bonus_warnings=norm_bonus.warnings,
         iis_warnings=(),  # IisResult carries no warnings
+        has_previous_month=prev is not None,
         liquid_capital_delta=liquid_capital_delta,
     )
     if salary_tax is None:

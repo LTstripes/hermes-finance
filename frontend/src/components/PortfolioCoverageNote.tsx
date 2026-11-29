@@ -20,7 +20,12 @@ export function PortfolioCoverageNote({
 }: CoverageNoteProps) {
   if (!coverage) return null;
   const pending = coverage.source_account_financial_coverage?.status === "partial";
-  if (coverage.status === "complete" && !pending) return null;
+  if (
+    coverage.status === "complete" &&
+    !pending &&
+    !coverage.reason_codes.includes("future_dated_valuation")
+  )
+    return null;
 
   const missing = coverage.reason_codes.includes("active_account_snapshot_missing");
   // Comparisons can omit IDs from their combined coverage, while both endpoints retain them.
@@ -114,8 +119,11 @@ function CoverageNote({
   const missing = coverage.reason_codes.includes("active_account_snapshot_missing");
   const suffix = names ? `: ${names}` : "";
   const missingLabel = plural ? "нет снимков счетов" : "нет снимка счёта";
-  const label =
-    coverage.status === "unavailable"
+  const futureValuation = coverage.reason_codes.includes("future_dated_valuation");
+  const label = futureValuation
+    ? "Часть позиций оценена после даты снимка. Капитал на эту дату неизвестен." +
+      (missing ? " Также " + missingLabel + suffix + "." : "")
+    : coverage.status === "unavailable"
       ? `Нет снимков капитала${names ? `; ${missingLabel}${suffix}` : ""}`
       : pending
         ? `Частичный известный итог: разбор источника не завершён${missing ? `; ${missingLabel}${suffix}` : ""}`
@@ -125,7 +133,7 @@ function CoverageNote({
   return (
     <span className={styles.note} data-testid="portfolio-coverage-note">
       {label}
-      {coverage.status !== "unavailable" && (
+      {(!futureValuation || missing || pending) && coverage.status !== "unavailable" && (
         <span>
           {" "}
           <button

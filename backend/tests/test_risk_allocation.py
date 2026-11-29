@@ -130,7 +130,9 @@ def test_empty_month_is_explicit_and_api_serializable(client: TestClient) -> Non
     assert body["reporting_month_id"] == month_id
     assert body["as_of_date"] == "2030-05-12"
     assert body["base_currency"] == "RUB"
-    assert body["liquid_assets_total"] == {"amount": "0.00", "currency": "RUB"}
+    assert body["liquid_assets_total"] is None
+    assert body["portfolio_source_coverage"]["status"] == "unavailable"
+    assert body["allocation_by_account"]["denominator"] is None
     assert body["allocation_by_asset_class"]["items"] == []
     assert body["allocation_by_asset_class"]["coverage_pct"] is None
     assert body["allocation_by_account"]["items"] == []

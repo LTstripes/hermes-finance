@@ -214,6 +214,8 @@ def _render_kpis(lines: list[str], dashboard: DashboardResult) -> None:
     summary = dashboard.summary
     lines.extend(("## 2. Итоговые KPI",))
     coverage = summary.portfolio_source_coverage
+    if coverage and coverage.capital_warning:
+        lines.append(coverage.capital_warning)
     if (
         coverage
         and coverage.source_account_financial_coverage
@@ -226,7 +228,14 @@ def _render_kpis(lines: list[str], dashboard: DashboardResult) -> None:
         lines,
         ("Показатель", "Значение"),
         (
-            ("Ликвидный капитал (net)", _format_money(summary.liquid_capital.liquid_capital_net)),
+            (
+                "Ликвидный капитал (net)",
+                _format_money(
+                    summary.liquid_capital.liquid_capital_net
+                    if coverage is None or coverage.capital_status != "unavailable"
+                    else None
+                ),
+            ),
             ("Фактический пассивный доход", _format_money(summary.passive_income_actual)),
             ("Средний пассивный доход", _format_money(summary.passive_income_average)),
             (
@@ -279,8 +288,11 @@ def _render_assets(lines: list[str], dashboard: DashboardResult) -> None:
         ((item.asset_class, _format_money(item.amount)) for item in allocation),
     )
     lines.extend(("", "### По счетам — ликвидные активы"))
+    coverage = dashboard.summary.portfolio_source_coverage
     accounts = _ordered(
-        dashboard.summary.liquid_capital.accounts,
+        dashboard.summary.liquid_capital.accounts
+        if coverage is None or coverage.capital_status != "unavailable"
+        else (),
         key=lambda item: (
             account_names.get(item.account_id, f"Счёт {item.account_id}"),
             item.account_id,

@@ -691,6 +691,19 @@ def test_existing_numeric_return_and_presence_claim_get_scoped_pending_defect(da
     bundle = client.post("/api/export/ai-analysis-bundle?generated_at=2030-02-01T00:00:00Z")
     assert bundle.status_code == 200, bundle.text
     assert source_intake.PENDING in bundle.json()["current_portfolio"]["coverage"]["reason_codes"]
+    capital = bundle.json()["reporting_history"][-1]["kpis"]["liquid_capital_net"]
+    assert capital["value"] is not None and source_intake.PENDING in capital["reason_codes"]
+    review_export = client.get(
+        "/api/export/portfolio-review-package",
+        params={"profile": "full", "generated_at": "2030-02-01T00:00:00Z"},
+    )
+    assert review_export.status_code == 200, review_export.text
+    sections = review_export.json()["sections"]
+    assert source_intake.PENDING in sections["capital"]["reason_codes"]
+    assert sections["allocation"]["status"] == "partial"
+    assert source_intake.PENDING in sections["allocation"]["reason_codes"]
+    support = sections["allocation"]["data"]["allocation_by_account"]["support"]
+    assert support["status"] == "partial" and source_intake.PENDING in support["reason_codes"]
     linked = review(
         client, view, xml, intent(view, finance_request_id="synthetic-batch"), link=True
     )

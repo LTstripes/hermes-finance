@@ -1,3 +1,4 @@
+import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
@@ -81,10 +82,9 @@ function ReportValues({ point }: { point: CapitalCompositionPoint }) {
   const values: Record<string, string> = {
     "report-assets": money(point.liquid_assets_total),
     "report-debts": `−${money(point.included_debts)}`,
-    "report-net":
-      point.portfolio_source_coverage?.status === "unavailable"
-        ? "—"
-        : money(point.liquid_capital_net),
+    "report-net": capitalUnavailable(point.portfolio_source_coverage)
+      ? "—"
+      : money(point.liquid_capital_net),
   };
   return (
     <>
@@ -178,7 +178,7 @@ function CompositionBlock({
             <div>
               <dt>Ликвидный капитал</dt>
               <dd>
-                {point.portfolio_source_coverage?.status === "unavailable"
+                {capitalUnavailable(point.portfolio_source_coverage)
                   ? "—"
                   : money(point.liquid_capital_net)}
               </dd>

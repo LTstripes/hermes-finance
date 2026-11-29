@@ -1,3 +1,4 @@
+import { capitalUnavailable } from "./portfolioCoverage";
 import type { CapitalCompositionPoint } from "../api/types";
 import { formatMonth } from "./format";
 import { moneySharePercent, moneyToChartNumber, toKopecks } from "./money";
@@ -84,9 +85,9 @@ export function buildCapitalCompositionSeries(
     const allocation = new Map(
       point.allocation.map((item) => [item.asset_class, item.amount.amount]),
     );
-    const unavailable = point.portfolio_source_coverage?.status === "unavailable";
-    const totalAmount = unavailable ? null : point.liquid_assets_total.amount;
-    const netAmount = unavailable ? null : point.liquid_capital_net.amount;
+    const unavailable = capitalUnavailable(point.portfolio_source_coverage);
+    const totalAmount = unavailable ? null : (point.liquid_assets_total?.amount ?? null);
+    const netAmount = unavailable ? null : (point.liquid_capital_net?.amount ?? null);
     const hasPositiveTotal = totalAmount !== null && toKopecks(totalAmount) > 0n;
     const amounts = Object.fromEntries(
       assetClasses.map((assetClass) => [

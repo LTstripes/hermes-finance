@@ -2615,7 +2615,7 @@ compatibility as well as the source-fact refusal.
 | Position/payout GET DTOs, desktop types | Exact total/net and nullable components plus explicit mode/provenance |
 | Dashboard account/class results | One missing cost/P&L makes its whole aggregate unavailable, including mixed manual/native rows |
 | IIS result and summary | Known coupon/dividend cash stays visible; unknown unrealized result makes both total results null |
-| JSON export 1.3 / Markdown report | Nullable raw and report components; no fabricated tax or P&L zero |
+| Monthly JSON export 1.4 / Markdown report | Tax and P&L components retain their source precision. Derived capital totals, mortgage coverage and the mortgage gap are nullable when snapshot evidence is missing or uses a later quote. Readers of new JSON files must accept schema 1.4 and nullable dated values. |
 | AI bundle / financial review | Missing acquisition cost/P&L/NKD unavailable; statement provenance retained |
 | Broker reconciliation / statement preparation | Nullable local evidence preserved; old component-based linking/apply checks unchanged |
 | Quote preview/apply, position/payout manual CRUD | Native facts cannot be overwritten; quote preview excludes native totals |
@@ -11805,11 +11805,14 @@ Metadata недостаточно, чтобы доказать применим�
 <a id="c8-r07-09-scenario-lab-contract-13-42-metric-level-support"></a>
 #### 4.2 Metric-level support
 
-Для aggregated metric используются существующие semantic states:
+В контракте и версии расчёта `r07-09-v2` схема входного шока остаётся `v1`. Состояния показателей включают
 
 - `supported`
+- `partial`
 - `unknown`
 - `unavailable`
+
+При `partial` денежные показатели охватывают известную часть капитала. Причины ограничения передаются в `metric_support` и `coverage`. Когда нет снимка или включённая позиция оценена позже отчётной даты, итог базового и стрессового капитала и его изменение равны `null`. Операции по доходам и прогнозам сохраняют собственные источники. Связанные денежные остатки входят в сумму своего счёта, свободные от привязки остатки входят в отдельную строку.
 
 
 <a id="c8-r07-09-scenario-lab-contract-13-supported"></a>

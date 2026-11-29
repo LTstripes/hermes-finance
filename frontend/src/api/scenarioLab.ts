@@ -93,10 +93,10 @@ export type ScenarioMetricSupport = {
 };
 
 export type ScenarioLiquidSummary = {
-  liquid_assets: string;
-  liquid_assets_kopecks: number;
-  liquid_capital_net: string;
-  liquid_capital_net_kopecks: number;
+  liquid_assets: string | null;
+  liquid_assets_kopecks: number | null;
+  liquid_capital_net: string | null;
+  liquid_capital_net_kopecks: number | null;
   debts_included: string;
   debts_included_kopecks: number;
 };
@@ -205,10 +205,10 @@ export type DepositEvaluation = ScenarioLabEvaluationEnvelope & {
   };
   stressed: DepositEvaluation["base"];
   impact: {
-    liquid_assets_delta: string;
-    liquid_assets_delta_kopecks: number;
-    liquid_capital_net_delta: string;
-    liquid_capital_net_delta_kopecks: number;
+    liquid_assets_delta: string | null;
+    liquid_assets_delta_kopecks: number | null;
+    liquid_capital_net_delta: string | null;
+    liquid_capital_net_delta_kopecks: number | null;
     monthly_interest_delta: string;
     monthly_interest_delta_kopecks: number;
     annual_deposit_interest_delta: string;
@@ -269,10 +269,10 @@ export type InflationEvaluation = ScenarioLabEvaluationEnvelope & {
   };
   stressed: InflationEvaluation["base"];
   impact: {
-    liquid_assets_delta: string;
-    liquid_assets_delta_kopecks: number;
-    liquid_capital_net_delta: string;
-    liquid_capital_net_delta_kopecks: number;
+    liquid_assets_delta: string | null;
+    liquid_assets_delta_kopecks: number | null;
+    liquid_capital_net_delta: string | null;
+    liquid_capital_net_delta_kopecks: number | null;
     future_income_real_value_delta: string;
     future_income_real_value_delta_kopecks: number;
     future_redemption_real_value_delta: string;

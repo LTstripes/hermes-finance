@@ -9,7 +9,7 @@ issuer/currency/maturity metadata.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -47,6 +47,7 @@ from hermes_finance.services.cash_flow_ladder import (
 )
 from hermes_finance.services.liquid_capital import liquid_capital_for_month
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
+from hermes_finance.services.portfolio_source_coverage import portfolio_source_coverage_for_month
 from hermes_finance.services.reporting_months import ReportingMonthNotFoundError
 
 FUTURE_DATED_VALUATION = "future_dated_valuation"
@@ -299,8 +300,9 @@ def risk_allocation_for_month(
             raise ReportingMonthNotFoundError(f"reporting month {reporting_month_id} was not found")
 
         cash_rows = list(
-            session.scalars(
-                select(CashBalance)
+            session.execute(
+                select(CashBalance, Account.name)
+                .outerjoin(Account, CashBalance.account_id == Account.id)
                 .where(
                     CashBalance.reporting_month_id == reporting_month_id,
                     CashBalance.include_in_capital.is_(True),
@@ -338,16 +340,21 @@ def risk_allocation_for_month(
             )
         ).all()
         authoritative_liquid_capital = liquid_capital_for_month(session, reporting_month_id)
+        capital_coverage = portfolio_source_coverage_for_month(session, reporting_month_id)
+        valuation_eligible = (
+            valuation_eligible and "future_dated_valuation" not in capital_coverage.reason_codes
+        )
 
     valuation_issues: list[SupportIssue] = []
     asset_class_issues: list[SupportIssue] = []
     currency_issues: list[SupportIssue] = []
     safe_positions: list[_SafePosition] = []
     valid_cash_kopecks = 0
+    cash_by_account: dict[int, int] = {}
     account_names: dict[int, str] = {}
     instrument_names: dict[int, str] = {}
 
-    for cash in cash_rows:
+    for cash, account_name in cash_rows:
         currency_state = _currency_support(cash.currency)
         if currency_state.status is not RiskSupportStatus.SUPPORTED:
             row_issue = _issue(
@@ -368,6 +375,11 @@ def risk_allocation_for_month(
             )
             continue
         valid_cash_kopecks += cash.amount_kopecks
+        if cash.account_id is not None:
+            cash_by_account[cash.account_id] = (
+                cash_by_account.get(cash.account_id, 0) + cash.amount_kopecks
+            )
+            account_names[cash.account_id] = account_name
 
     for deposit, account_name in deposit_rows:
         if not _amount_is_valid(deposit.balance_kopecks):
@@ -436,13 +448,23 @@ def risk_allocation_for_month(
         account_names[snapshot.account_id] = account_name
         instrument_names[snapshot.instrument_id] = instrument_name
 
-    denominator_kopecks = authoritative_liquid_capital.total_assets.kopecks
+    denominator_kopecks = (
+        authoritative_liquid_capital.total_assets.kopecks
+        if capital_coverage.capital_status != "unavailable"
+        else valid_cash_kopecks
+        + sum(
+            dep.balance_kopecks for dep, _ in deposit_rows if _amount_is_valid(dep.balance_kopecks)
+        )
+        + sum(position.amount_kopecks for position in safe_positions)
+    )
     valuation_issue_tuple = tuple(valuation_issues)
     asset_class_issue_tuple = tuple(asset_class_issues)
     allocation_support = support_from_issues(valuation_issue_tuple + asset_class_issue_tuple)
     account_support = support_from_issues(
         valuation_issue_tuple,
-        extra_reason_codes=("cash_not_account_linked",) if cash_rows else (),
+        extra_reason_codes=("cash_not_account_linked",)
+        if valid_cash_kopecks != sum(cash_by_account.values())
+        else (),
     )
 
     # Build pure inputs for canonical builder (R1)
@@ -472,6 +494,7 @@ def risk_allocation_for_month(
         excluded=valuation_issue_tuple + asset_class_issue_tuple,
     )
     account_metric = build_account_allocation(
+        cash_by_account=cash_by_account,
         cash_kopecks=valid_cash_kopecks,
         deposits=domain_deposits,
         positions=domain_positions,
@@ -538,6 +561,23 @@ def risk_allocation_for_month(
     currency_issues.extend(payout_currency_issues)
     currency_issues.extend(redemption_currency_issues)
     currency_support = support_from_issues(tuple(currency_issues))
+    if capital_coverage.capital_status != "complete":
+
+        def scoped_support(known: MetricSupport) -> MetricSupport:
+            return MetricSupport(
+                status=RiskSupportStatus.UNAVAILABLE
+                if capital_coverage.capital_status == "unavailable"
+                else known.status,
+                reason_codes=tuple(
+                    sorted(set(known.reason_codes) | set(capital_coverage.capital_reason_codes))
+                ),
+            )
+
+        allocation_support = scoped_support(allocation_support)
+        account_support = scoped_support(account_support)
+        asset_metric = replace(asset_metric, support=allocation_support)
+        account_metric = replace(account_metric, support=account_support)
+        top_positions = replace(top_positions, support=scoped_support(top_positions.support))
     support = {
         "asset_class": allocation_support,
         "account": account_support,
@@ -554,7 +594,10 @@ def risk_allocation_for_month(
         reporting_month_id=reporting_month_id,
         as_of_date=month.snapshot_date,
         base_currency=BASE_CURRENCY,
-        liquid_assets_total=RubleAmount(denominator_kopecks),
+        liquid_assets_total=RubleAmount(denominator_kopecks)
+        if capital_coverage.capital_status != "unavailable"
+        else None,
+        portfolio_source_coverage=capital_coverage,
         allocation_by_asset_class=asset_metric,
         allocation_by_account=account_metric,
         top_positions=top_positions,

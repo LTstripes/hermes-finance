@@ -823,6 +823,18 @@ def test_excluded_debt_does_not_make_missing_portfolio_snapshot_available(
             },
         )
     )
+    _ok(
+        client.post(
+            "/api/properties",
+            json={
+                "reporting_month_id": month_id,
+                "name": "Home",
+                "estimated_value": _money("2000.00"),
+                "mortgage_balance": _money("1000.00"),
+                "monthly_payment": _money("10.00"),
+            },
+        )
+    )
     _close(client, month_id)
 
     owner_history_response = client.get("/api/analytics/capital-composition")
@@ -840,6 +852,9 @@ def test_excluded_debt_does_not_make_missing_portfolio_snapshot_available(
     assert bundle_response.status_code == 200, bundle_response.text
     bundle = bundle_response.json()
     _validator().validate(bundle)
+    mortgage = bundle["debts_and_real_estate"]["mortgage_coverage"]
+    assert mortgage["availability"] == "unavailable" and mortgage["value_pct"] is None
+    assert mortgage["reason_codes"] == ["portfolio_snapshot_missing"]
     point = bundle["reporting_history"][-1]
     assert "portfolio_snapshot_missing" in point["coverage"]["reason_codes"]
     assert "active_account_snapshot_missing" not in point["coverage"]["reason_codes"]
@@ -1211,8 +1226,8 @@ def test_two_account_snapshot_gap_propagates_across_review_goal_and_allocation(
     assert point["coverage"]["reason_codes"] == [snapshot_reason]
     bundle_goal = next(item for item in bundle["goals"] if item["goal_type"] == "capital")
     assert bundle_goal["current_value"]["value"]["amount"] == subtotal
-    assert snapshot_reason not in bundle_goal["current_value"]["reason_codes"]
-    assert snapshot_reason not in bundle_goal["progress"]["reason_codes"]
+    assert snapshot_reason in bundle_goal["current_value"]["reason_codes"]
+    assert snapshot_reason in bundle_goal["progress"]["reason_codes"]
     missing_ref = next(
         item["ref"]
         for item in bundle["current_portfolio"]["accounts"]

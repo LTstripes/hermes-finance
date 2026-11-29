@@ -8,7 +8,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from hermes_finance.domain.portfolio_source_coverage import PortfolioSourceCoverage
-from hermes_finance.persistence import Account, CashBalance, Debt, DepositSnapshot, PositionSnapshot
+from hermes_finance.persistence import (
+    Account,
+    CashBalance,
+    Debt,
+    DepositSnapshot,
+    PositionSnapshot,
+    ReportingMonth,
+)
 
 
 def portfolio_source_coverage_for_months(
@@ -27,7 +34,23 @@ def portfolio_source_coverage_for_months(
     )
     represented: dict[int, set[int]] = {month_id: set() for month_id in month_ids}
     evidence: set[int] = set()
-    for model in (PositionSnapshot, DepositSnapshot, CashBalance):
+    future_valuations: set[int] = set()
+    for month_id, account_id, future in session.execute(
+        select(
+            PositionSnapshot.reporting_month_id,
+            PositionSnapshot.account_id,
+            Account.include_in_capital
+            & (PositionSnapshot.price_date > ReportingMonth.snapshot_date),
+        )
+        .join(Account, Account.id == PositionSnapshot.account_id)
+        .join(ReportingMonth, ReportingMonth.id == PositionSnapshot.reporting_month_id)
+        .where(PositionSnapshot.reporting_month_id.in_(month_ids))
+    ):
+        evidence.add(month_id)
+        represented[month_id].add(account_id)
+        if future:
+            future_valuations.add(month_id)
+    for model in (DepositSnapshot, CashBalance):
         for month_id, account_id in session.execute(
             select(model.reporting_month_id, model.account_id).where(
                 model.reporting_month_id.in_(month_ids)
@@ -44,29 +67,46 @@ def portfolio_source_coverage_for_months(
         )
     )
 
-    result = {}
-    for month_id in month_ids:
-        missing = tuple(sorted(required - represented[month_id]))
-        if month_id not in evidence:
-            result[month_id] = PortfolioSourceCoverage(
-                "unavailable", ("portfolio_snapshot_missing",), missing
-            )
-        elif missing:
-            result[month_id] = PortfolioSourceCoverage(
-                "partial", ("active_account_snapshot_missing",), missing
-            )
-        else:
-            result[month_id] = PortfolioSourceCoverage("complete")
     from hermes_finance.services.source_intake import scoped_status_for_months
 
-    source_coverage_by_month = scoped_status_for_months(session, month_ids)
-    for month_id in month_ids:
-        source_coverage = source_coverage_by_month[month_id]
-        if source_coverage["intake_count"]:
-            result[month_id] = replace(
-                result[month_id], source_account_financial_coverage=source_coverage
-            )
-    return result
+    sources = scoped_status_for_months(session, month_ids)
+    return {
+        month_id: coverage_from_capital_facts(
+            required,
+            represented[month_id],
+            has_evidence=month_id in evidence,
+            future_valuation=month_id in future_valuations,
+            source=sources[month_id],
+        )
+        for month_id in month_ids
+    }
+
+
+def coverage_from_capital_facts(
+    required: set[int],
+    represented: set[int],
+    *,
+    has_evidence: bool,
+    future_valuation: bool,
+    source: dict,
+) -> PortfolioSourceCoverage:
+    missing = tuple(sorted(required - represented))
+    if not has_evidence:
+        coverage = PortfolioSourceCoverage("unavailable", ("portfolio_snapshot_missing",), missing)
+    elif missing:
+        coverage = PortfolioSourceCoverage("partial", ("active_account_snapshot_missing",), missing)
+    else:
+        coverage = PortfolioSourceCoverage("complete")
+    reasons = (
+        (*coverage.reason_codes, "future_dated_valuation")
+        if future_valuation
+        else coverage.reason_codes
+    )
+    return replace(
+        coverage,
+        reason_codes=reasons,
+        source_account_financial_coverage=source if source["intake_count"] else None,
+    )
 
 
 def portfolio_source_coverage_for_month(session: Session, month_id: int) -> PortfolioSourceCoverage:

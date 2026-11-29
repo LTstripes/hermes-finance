@@ -1,3 +1,4 @@
+import { PortfolioCoverageNote } from "../components/PortfolioCoverageNote";
 import { useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
@@ -16,6 +17,7 @@ import { createProperty, deleteProperty, listProperties, updateProperty } from "
 import { getMonthSummary } from "../api/summary";
 import type {
   Account,
+  PortfolioSourceCoverage,
   DashboardMortgage,
   DebtEntry,
   MoneyValue,
@@ -450,6 +452,9 @@ export function UiV2MonthLiabilities({ context }: { context: MonthEditorContext 
           busy={busy}
           commit={commit}
           coveragePct={coveragePct}
+          capitalCoverage={
+            dashboardForeign ? undefined : dashboard?.kpis?.portfolio_source_coverage
+          }
           incompleteDraft={!readOnly && context.incompleteDraft === true}
           key={`properties-${monthId}`}
           monthId={monthId}
@@ -1201,6 +1206,7 @@ function PropertyBlock({
   busy,
   commit,
   coveragePct,
+  capitalCoverage,
   incompleteDraft,
   monthId,
   mortgage,
@@ -1211,6 +1217,7 @@ function PropertyBlock({
   unavailable,
 }: BlockProps & {
   coveragePct: string | null;
+  capitalCoverage?: PortfolioSourceCoverage;
   incompleteDraft: boolean;
   mortgage: DashboardMortgage | null;
   properties: PropertySnapshot[];
@@ -1586,10 +1593,13 @@ function PropertyBlock({
             <span>
               Покрытие ипотеки (ориентир):{" "}
               <strong>{formatPercent(mortgage?.coverage_pct, { digits: 1 })}</strong>
+              <PortfolioCoverageNote coverage={capitalCoverage} />
             </span>
             <span>
               Недостаток покрытия:{" "}
-              <strong>{mortgage ? <MoneyAmount amount={moneyAmount(mortgage.gap)} /> : "—"}</strong>
+              <strong>
+                {mortgage?.gap ? <MoneyAmount amount={moneyAmount(mortgage.gap)} /> : "—"}
+              </strong>
             </span>
             <span>
               Покрытие обязательных расходов:{" "}

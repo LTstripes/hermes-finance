@@ -173,3 +173,20 @@ it("uses the current missing IDs when an account request finishes after coverage
   await waitFor(() => expect(note).toHaveTextContent("Синтетический счёт Б"));
   expect(note).not.toHaveTextContent("Синтетический счёт А");
 });
+
+it("explains a later valuation even when every account is represented", () => {
+  render(
+    <PortfolioCoverageNote
+      coverage={{
+        status: "complete",
+        reason_codes: ["future_dated_valuation"],
+        missing_account_ids: [],
+      }}
+    />,
+    { wrapper: Wrapper },
+  );
+  expect(screen.getByTestId("portfolio-coverage-note")).toHaveTextContent(
+    "Капитал на эту дату неизвестен",
+  );
+  expect(listAccounts).not.toHaveBeenCalled();
+});

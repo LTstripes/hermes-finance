@@ -459,9 +459,9 @@ describe("UI v2 historical report", () => {
     const { mount, state } = setup();
     const may = state.composition.points.find((point) => point.reporting_month_id === historicalId);
     if (!may) throw new Error("Synthetic May point is missing");
-    may.liquid_assets_total.amount = "0.00";
+    may.liquid_assets_total = { amount: "0.00", currency: "RUB" };
     may.included_debts.amount = "0.00";
-    may.liquid_capital_net.amount = "0.00";
+    may.liquid_capital_net = { amount: "0.00", currency: "RUB" };
     may.allocation = may.allocation.map((item) => ({
       ...item,
       amount: { ...item.amount, amount: "0.00" },

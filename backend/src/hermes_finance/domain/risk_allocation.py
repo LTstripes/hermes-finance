@@ -20,6 +20,7 @@ from datetime import date
 from decimal import Decimal
 from enum import StrEnum
 
+from hermes_finance.domain.portfolio_source_coverage import PortfolioSourceCoverage
 from hermes_finance.domain.values import FINANCIAL_ROUNDING, RubleAmount
 
 _PERCENT_SCALE = Decimal("0.01")
@@ -103,7 +104,8 @@ class RiskAllocationResult:
     reporting_month_id: int
     as_of_date: date
     base_currency: str
-    liquid_assets_total: RubleAmount
+    liquid_assets_total: RubleAmount | None
+    portfolio_source_coverage: PortfolioSourceCoverage
     allocation_by_asset_class: AllocationMetric
     allocation_by_account: AllocationMetric
     top_positions: ConcentrationMetric
@@ -302,17 +304,20 @@ def build_account_allocation(
     support: MetricSupport,
     excluded: tuple[SupportIssue, ...],
     account_names: dict[int, str] | None = None,
+    cash_by_account: dict[int, int] | None = None,
 ) -> AllocationMetric:
-    """Pure builder for account allocation. Uses unassigned_cash for cash."""
-    account_amounts: dict[int, int] = defaultdict(int)
+    """Group linked cash, deposits and positions by account."""
+    linked_cash = cash_by_account or {}
+    unassigned = cash_kopecks - sum(linked_cash.values())
+    account_amounts: dict[int, int] = defaultdict(int, linked_cash)
     for dep in deposits:
         account_amounts[dep.account_id] += dep.amount_kopecks
     for pos in positions:
         account_amounts[pos.account_id] += pos.amount_kopecks
     covered = sum(account_amounts.values())
     amounts: dict[str, int] = {f"account:{aid}": amt for aid, amt in account_amounts.items()}
-    if cash_kopecks:
-        amounts["unassigned_cash"] = cash_kopecks
+    if unassigned:
+        amounts["unassigned_cash"] = unassigned
     labels: dict[str, str] = {}
     account_ids: dict[str, int] = {}
     for aid, name in (account_names or {}).items():
@@ -332,7 +337,7 @@ def build_account_allocation(
         amounts,
         denominator_kopecks=liquid_assets_kopecks,
         covered_kopecks=covered,
-        unallocated_kopecks=cash_kopecks,
+        unallocated_kopecks=unassigned,
         support=support,
         excluded=excluded,
         account_ids=account_ids,

@@ -35,7 +35,13 @@ export type GoalUpdatePayload = {
   notes?: string | null;
 };
 
-export type GoalAchievementStatus = "achieved" | "not_projectable" | "inactive" | "unsupported";
+export type GoalAchievementStatus =
+  | "achieved"
+  | "not_projectable"
+  | "inactive"
+  | "unsupported"
+  | "partial"
+  | "unavailable";
 
 export type GoalAchievementForecast = {
   goal_id: number;
@@ -119,7 +125,8 @@ export type GoalPlanWithBase = {
   as_of_date: string;
   base_capital: string | null;
   coverage: string;
-  components: { liquid_assets: string; included_debts: string };
+  components: { liquid_assets: string | null; included_debts: string };
+  warning?: string;
   first_contribution_date?: string;
   achievement_date?: string | null;
   deadline_status?: string;

@@ -40,7 +40,7 @@ from hermes_finance.persistence import (
 from hermes_finance.services.markdown_export import MarkdownReport
 from hermes_finance.services.tax_brackets import official_default_tax_bracket_rules
 
-JSON_SCHEMA_VERSION: Literal["1.3"] = "1.3"
+JSON_SCHEMA_VERSION: Literal["1.4"] = "1.4"
 
 
 class ExportModel(BaseModel):
@@ -366,7 +366,7 @@ class DerivedData(ExportModel):
 
 
 class JsonExport(ExportModel):
-    schema_version: Literal["1.3"]
+    schema_version: Literal["1.4"]
     calculation_version: str
     raw: RawSourceData
     derived: DerivedData

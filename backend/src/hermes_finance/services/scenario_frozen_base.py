@@ -59,8 +59,10 @@ from hermes_finance.services.payout_calendar import (
     INCOMPLETE_PAYOUT_WARNING,
     merged_payout_calendar,
 )
+from hermes_finance.services.portfolio_source_coverage import coverage_from_capital_facts
 from hermes_finance.services.reporting_months import ReportingMonthNotFoundError
 from hermes_finance.services.settings import parse_passive_income_history_start_month
+from hermes_finance.services.source_intake import scoped_status_for_months
 
 
 def _capture_stage_merged_payout_calendar(session, *, reporting_month_id, forecast_version):
@@ -195,11 +197,32 @@ def materialize_frozen_base(
         account_names: dict[int, str] = {}
         instrument_names: dict[int, str] = {}
         account_include_flags: dict[int, bool] = {}
+        required_accounts: set[int] = set()
         for account in session.scalars(select(Account).order_by(Account.id)).all():
+            if account.status == "active" and account.include_in_capital:
+                required_accounts.add(account.id)
             account_names[account.id] = account.name
             account_include_flags[account.id] = bool(account.include_in_capital)
         for instrument in session.scalars(select(Instrument).order_by(Instrument.id)).all():
             instrument_names[instrument.id] = instrument.name
+
+        capital_coverage = coverage_from_capital_facts(
+            required_accounts,
+            {row.account_id for row in cash_rows if row.account_id is not None}
+            | {row.account_id for row, *_ in deposit_rows}
+            | {row.account_id for row, *_ in pos_rows},
+            has_evidence=bool(
+                cash_rows
+                or deposit_rows
+                or pos_rows
+                or any(d.include_in_liquid_capital for d in debt_rows)
+            ),
+            future_valuation=any(
+                account_include_flags[row.account_id] and row.price_date > month.snapshot_date
+                for row, *_ in pos_rows
+            ),
+            source=scoped_status_for_months(session, [reporting_month_id])[reporting_month_id],
+        )
 
         # --- canonical forecast inputs (merged calendar window + actual dividends) ---
         merged_months = _capture_stage_merged_payout_calendar(
@@ -317,6 +340,7 @@ def materialize_frozen_base(
             instrument_id=snapshot.instrument_id,
             instrument_type=instrument_type,
             market_value_kopecks=snapshot.market_value_kopecks,
+            future_valuation=snapshot.price_date > month.snapshot_date,
             include_in_capital=bool(account_include_flags.get(snapshot.account_id, True)),
             currency=currency,
         )
@@ -387,6 +411,7 @@ def materialize_frozen_base(
             "instrument_type": instrument_type,
             "currency": currency,
             "market_value_kopecks": snapshot.market_value_kopecks,
+            **({"future_valuation": True} if snapshot.price_date > month.snapshot_date else {}),
             "include_in_capital": bool(account_include_flags.get(snapshot.account_id, True)),
         }
         for snapshot, _instrument_name, instrument_type, currency in sorted(
@@ -461,6 +486,14 @@ def materialize_frozen_base(
         goals=goal_dicts,
         forecast=forecast_dict,
         ladder_months=ladder_dicts,
+        capital_coverage={
+            "status": capital_coverage.capital_status,
+            "reason_codes": capital_coverage.reason_codes,
+            "missing_account_ids": capital_coverage.missing_account_ids,
+            "source": capital_coverage.source_account_financial_coverage,
+        }
+        if capital_coverage.capital_status != "complete"
+        else None,
     )
 
     return FrozenScenarioBase(
@@ -480,5 +513,6 @@ def materialize_frozen_base(
         forecast=forecast_inputs,
         ladder=frozen_ladder,
         base_fingerprint=base_fingerprint,
+        capital_coverage=capital_coverage,
         payout_warnings=payout_warnings,
     )

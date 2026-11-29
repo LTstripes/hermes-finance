@@ -495,9 +495,9 @@ it("keeps liabilities and negative net visible when every asset slice is zero", 
   const { mount, state } = setup();
   if (!state.comparison.current) throw new Error("Synthetic comparison has no current report");
   for (const item of state.comparison.current.allocation) item.amount.amount = "0.00";
-  state.comparison.current.liquid_assets_total.amount = "0.00";
+  state.comparison.current.liquid_assets_total = { amount: "0.00", currency: "RUB" };
   state.comparison.current.included_debts.amount = "400000.00";
-  state.comparison.current.liquid_capital_net.amount = "-400000.00";
+  state.comparison.current.liquid_capital_net = { amount: "-400000.00", currency: "RUB" };
   mount();
   const title = await screen.findByRole("heading", { name: "Где лежат деньги" });
   const panel = title.closest("section");
@@ -764,9 +764,9 @@ it("shows unknown capital totals as a dash, not zero, when the closed month has 
     reason_codes: [],
     missing_account_ids: [],
   };
-  state.comparison.current.liquid_assets_total.amount = "0.00";
+  state.comparison.current.liquid_assets_total = { amount: "0.00", currency: "RUB" };
   state.comparison.current.included_debts.amount = "0.00";
-  state.comparison.current.liquid_capital_net.amount = "0.00";
+  state.comparison.current.liquid_capital_net = { amount: "0.00", currency: "RUB" };
   for (const item of state.comparison.current.allocation) item.amount.amount = "0.00";
   mount();
   expect(await screen.findByTestId("v2-capital")).toHaveTextContent("—");
@@ -804,7 +804,7 @@ it.each(["0.01", "40.00", "99.99"])(
     const { mount, state } = setup();
     const current = state.comparison.current;
     if (!current) throw new Error("Missing synthetic snapshot");
-    current.liquid_assets_total.amount = "100000.00";
+    current.liquid_assets_total = { amount: "100000.00", currency: "RUB" };
     current.allocation = [{ asset_class: "cash", amount: { amount, currency: "RUB" } }];
     mount();
     const panel = (await screen.findByRole("heading", { name: "Где лежат деньги" })).closest(

@@ -1090,7 +1090,6 @@ def _risk_allocation_data(
     instrument_ref_by_id: Mapping[int, str],
     reporting_period: Mapping[str, int],
     valuation_eligible: bool = True,
-    portfolio_source_partial: bool = False,
 ) -> dict[str, object]:
     # The source DTO carries numeric IDs while the package carries only the
     # export-local refs.  Name-based maps are used only as a display fallback;
@@ -1238,10 +1237,15 @@ def _risk_allocation_data(
             "is_approximate": metric.is_approximate,
         }
 
-    if not valuation_eligible:
+    if not valuation_eligible or result.portfolio_source_coverage.capital_status == "unavailable":
+        reasons = (
+            [FUTURE_DATED_VALUATION]
+            if not valuation_eligible
+            else list(result.portfolio_source_coverage.reason_codes)
+        )
         unavailable_support = {
             "status": "unavailable",
-            "reason_codes": [FUTURE_DATED_VALUATION],
+            "reason_codes": reasons,
         }
         unavailable_money = None
         unavailable_ratio = {
@@ -1249,7 +1253,7 @@ def _risk_allocation_data(
             "availability": "unavailable",
             "precision": "unknown",
             "source": "backend_derived",
-            "reason_codes": [FUTURE_DATED_VALUATION],
+            "reason_codes": reasons,
         }
 
         def unavailable_allocation_metric() -> dict[str, object]:
@@ -1260,7 +1264,7 @@ def _risk_allocation_data(
                 "unallocated_amount": unavailable_money,
                 "coverage_pct": unavailable_ratio,
                 "items": [],
-                "excluded_reason_codes": [FUTURE_DATED_VALUATION],
+                "excluded_reason_codes": reasons,
             }
 
         def unavailable_concentration_metric() -> dict[str, object]:
@@ -1271,7 +1275,7 @@ def _risk_allocation_data(
                 "top_amount": unavailable_money,
                 "top_share_pct": unavailable_ratio,
                 "items": [],
-                "excluded_reason_codes": [FUTURE_DATED_VALUATION],
+                "excluded_reason_codes": reasons,
                 "is_approximate": False,
             }
 
@@ -1282,11 +1286,11 @@ def _risk_allocation_data(
         allocation_by_asset_class = allocation_metric(result.allocation_by_asset_class)
         allocation_by_account = allocation_metric(result.allocation_by_account)
         top_positions = concentration_metric(result.top_positions)
-        if portfolio_source_partial:
+        coverage = result.portfolio_source_coverage
+        if coverage.capital_status == "partial":
             for metric in (allocation_by_asset_class, allocation_by_account, top_positions):
-                metric["support"] = _mark_partial_support(
-                    metric["support"], ACTIVE_ACCOUNT_SNAPSHOT_MISSING
-                )
+                for reason in coverage.capital_reason_codes:
+                    metric["support"] = _mark_partial_support(metric["support"], reason)
 
     return {
         "reporting_period": dict(reporting_period),
@@ -1721,10 +1725,7 @@ def assemble_portfolio_review_package(
         metric = current_point.get(metric_name)
         if isinstance(metric, Mapping):
             current_capital_reasons.update(_reason_codes(metric.get("reason_codes")))
-    if FUTURE_DATED_VALUATION in current_capital_reasons:
-        capital_reasons.append(FUTURE_DATED_VALUATION)
-    if snapshot_missing:
-        capital_reasons.append(ACTIVE_ACCOUNT_SNAPSHOT_MISSING)
+    capital_reasons = sorted(set(capital_reasons) | current_capital_reasons)
     sections["capital"] = _section(
         status="partial",
         reasons=capital_reasons,
@@ -1849,9 +1850,11 @@ def assemble_portfolio_review_package(
             )
             section_reasons["allocation"] = allocation_reasons
         else:
-            allocation_reasons = [FUTURE_DATED_VALUATION] if future_dated_valuation else []
-            if snapshot_missing and not future_dated_valuation:
-                allocation_reasons.append(ACTIVE_ACCOUNT_SNAPSHOT_MISSING)
+            allocation_reasons = (
+                [FUTURE_DATED_VALUATION]
+                if future_dated_valuation
+                else list(risk_result.portfolio_source_coverage.capital_reason_codes)
+            )
             sections["allocation"] = _section(
                 status="partial" if allocation_reasons else "included",
                 reasons=allocation_reasons,
@@ -1862,7 +1865,6 @@ def assemble_portfolio_review_package(
                     instrument_ref_by_id=instrument_ref_by_id,
                     reporting_period=current_period,
                     valuation_eligible=not future_dated_valuation,
-                    portfolio_source_partial=snapshot_missing and not future_dated_valuation,
                 ),
             )
             section_reasons["allocation"] = allocation_reasons
