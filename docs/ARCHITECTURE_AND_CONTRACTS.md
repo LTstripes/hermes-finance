@@ -276,7 +276,7 @@ date-keyed, independent of reporting-month ownership/status. Only confirmed
 links reference `expense_entries`; diary commands never write monthly facts,
 create income, change Close/Reopen, capital or monthly cash-flow calculations.
 
-The spending month projects category amounts separately for each expense type using the same contributions and normalized category identifiers as the operation list. A filtered category’s share uses the positive category subtotals of that selection. A refund reduces its original type’s net amount and can produce a negative historical point.
+The spending month projects category amounts separately for each expense type using the same contributions and normalized category identifiers as the operation list. A filtered category’s share uses the positive category subtotals of that selection. A refund reduces its recorded expense type’s net amount and can produce a negative historical point.
 
 Persisted entities:
 
