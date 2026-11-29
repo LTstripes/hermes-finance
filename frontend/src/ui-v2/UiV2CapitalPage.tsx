@@ -814,8 +814,6 @@ function HoldingsBlock({
 }
 
 export default function UiV2CapitalPage() {
-  // The allocation section follows the explanation even before its data arrives.
-  const explanation = useNearViewport();
   const [params] = useSearchParams();
   const [filter, setFilter] = useState<HoldingFilter>(() => {
     const kind = params.get("holding_kind"),
@@ -852,18 +850,6 @@ export default function UiV2CapitalPage() {
     enabled: closed,
     queryKey: queryKeys.closedReportComparisonBasic,
     queryFn: ({ signal }) => getClosedReportComparison(signal, false),
-  });
-  const capitalChangeQuery = useQuery({
-    enabled:
-      explanation.near &&
-      closed &&
-      isQueryReady(monthsQuery) &&
-      isQueryReady(comparisonQuery) &&
-      comparisonQuery.data?.comparison_basis === "latest_closed_to_previous_closed" &&
-      comparisonQuery.data.current?.reporting_month_id === closedId &&
-      (comparisonQuery.data.previous?.reporting_month_id ?? null) === previousClosedId,
-    queryKey: queryKeys.closedReportComparison,
-    queryFn: ({ signal }) => getClosedReportComparison(signal),
   });
   const compositionQuery = useQuery({
     enabled: closed,
@@ -926,6 +912,15 @@ export default function UiV2CapitalPage() {
     isQueryReady(dashboardQuery) && dashboardQuery.data?.month?.id === closedId;
   const accountsReady = isQueryReady(accountsQuery);
   const instrumentsReady = isQueryReady(instrumentsQuery);
+  // The allocation section follows the explanation even before its data arrives.
+  const explanation = useNearViewport(
+    comparisonReady && !compositionQuery.isPending && !accountsQuery.isPending,
+  );
+  const capitalChangeQuery = useQuery({
+    enabled: explanation.near && closed && monthsReady && comparisonReady,
+    queryKey: queryKeys.closedReportComparison,
+    queryFn: ({ signal }) => getClosedReportComparison(signal),
+  });
   const cashReady =
     accountsReady && isQueryReady(cashQuery) && rowsMatchMonth(cashQuery.data, closedId);
   const depositsReady =

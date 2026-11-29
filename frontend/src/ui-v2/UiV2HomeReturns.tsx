@@ -12,7 +12,7 @@ import { useNearViewport } from "./useNearViewport";
 
 /** Shares the Returns reader, eligibility and session cache; never blocks Home. */
 export function UiV2HomeReturns({ mainSettled }: { mainSettled: boolean }) {
-  const { near, ref } = useNearViewport();
+  const { near, ref } = useNearViewport(mainSettled);
   const [enabled, setEnabled] = useState(false);
   useEffect(() => {
     if (!mainSettled || !near) return;
