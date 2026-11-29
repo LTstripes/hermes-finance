@@ -7666,6 +7666,8 @@ an ambiguous or unknown issue remains unattributed. An NKD narrative cannot
 be promoted to coupon income by this fallback. Legacy/proof readers keep their
 existing grammar and interpretation.
 
+The payment list uses the same clean dividend attribution as the instrument total. Overlapping statements preserve the established multiplicity of identical payments.
+
 The same clean-only validation can recover complete investment dividend variants
 with an explicit current registration bridge to stock, including supported
 legal forms and quarterly periods. Dividends never use the coupon issuer
@@ -10073,6 +10075,8 @@ The actual passive-income C03 eligibility boundary and rolling average own passi
 4. суммировать налог;
 5. рассчитать `calculated_net`;
 6. сохранить отдельно фактический net, потому что выплата работодателя может отличаться из-за вычетов и перерасчётов.
+
+The salary card labels the model output «Расчётный налог». «На руки» displays the saved salary payment for that month.
 
 Annual opening/YTD context is explicit Owner input under the current tax contract; no historical personal seed amount is a standing requirement.
 

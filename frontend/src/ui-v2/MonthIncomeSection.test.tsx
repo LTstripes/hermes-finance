@@ -334,7 +334,7 @@ describe("native month editor income leaf", () => {
     });
     expect(within(section).getByText(moneyText(formatMoney("13000.00")))).toBeInTheDocument();
     expect(within(section).getByText(moneyText(formatMoney("87000.00")))).toBeInTheDocument();
-    expect(within(section).getByText("Налог (13%)")).toBeInTheDocument();
+    expect(within(section).getByText("Расчётный налог (13%)")).toBeInTheDocument();
     expect(
       within(section).queryByRole("button", { name: "О расчётном налоге" }),
     ).not.toBeInTheDocument();

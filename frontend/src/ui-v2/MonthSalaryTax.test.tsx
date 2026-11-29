@@ -72,7 +72,7 @@ describe("read-only month salary tax", () => {
       mount();
       const block = await screen.findByRole("region", { name: "Налог на зарплату" });
       expect(block).toHaveTextContent("До налога 100 000 ₽");
-      expect(block).toHaveTextContent("Налог (13% + 15%) 14 000,01 ₽");
+      expect(block).toHaveTextContent("Расчётный налог (13% + 15%) 14 000,01 ₽");
       expect(block).toHaveTextContent("На руки 85 999,99 ₽");
       expect(block).not.toHaveTextContent("Выплата отличается");
       expect(block).not.toHaveTextContent("Эффективная");
@@ -128,7 +128,7 @@ describe("read-only month salary tax", () => {
     state.summary.salary_actual_net = money("100000.00");
     mount();
     const block = await screen.findByRole("region", { name: "Налог на зарплату" });
-    expect(block).toHaveTextContent("Налог 0 ₽");
+    expect(block).toHaveTextContent("Расчётный налог 0 ₽");
     expect(block).not.toHaveTextContent("Выплата отличается");
   });
 
@@ -165,7 +165,7 @@ describe("read-only month salary tax", () => {
     mount();
     const block = await screen.findByRole("region", { name: "Налог на зарплату" });
     expect(block).not.toHaveTextContent("До налога");
-    expect(block).toHaveTextContent("Налог (13% + 15%) 14 000,01 ₽");
+    expect(block).toHaveTextContent("Расчётный налог (13% + 15%) 14 000,01 ₽");
   });
 
   it("hides stale values after a failed summary refetch", async () => {

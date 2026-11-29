@@ -74,7 +74,7 @@ export function MonthSalaryTax({ monthId, report = false }: { monthId: number; r
           </>
         ) : null}
         <span>
-          Налог{rates.length ? <span className="num"> ({rates.join(" + ")})</span> : null}{" "}
+          Расчётный налог{rates.length ? <span className="num"> ({rates.join(" + ")})</span> : null}{" "}
           <strong>{moneyText(tax.tax)}</strong>
         </span>
         {known(actual) ? (
