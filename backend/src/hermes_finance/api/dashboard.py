@@ -105,6 +105,8 @@ class ForecastBreakdownOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     expected_deposit_interest: MoneyValue
+    expected_coupon_tax_unknown: MoneyValue
+    expected_coupon_announced: MoneyValue
     expected_coupon_net: MoneyValue
     expected_dividend_component: MoneyValue
     other_expected_capital_income: MoneyValue
@@ -448,6 +450,8 @@ def _summary_out(month: object, summary: MonthlySummaryResult) -> MonthlySummary
             breakdown=ForecastBreakdownOut(
                 expected_deposit_interest=_money(forecast.breakdown.expected_deposit_interest),
                 expected_coupon_net=_money(forecast.breakdown.expected_coupon_net),
+                expected_coupon_announced=_money(forecast.breakdown.expected_coupon_announced),
+                expected_coupon_tax_unknown=_money(forecast.breakdown.expected_coupon_tax_unknown),
                 expected_dividend_component=_money(forecast.breakdown.expected_dividend_component),
                 other_expected_capital_income=_money(
                     forecast.breakdown.other_expected_capital_income
@@ -578,6 +582,8 @@ def _income_plan_summary_out(result: IncomePlanSummaryResult) -> IncomePlanSumma
             breakdown=ForecastBreakdownOut(
                 expected_deposit_interest=_money(forecast.breakdown.expected_deposit_interest),
                 expected_coupon_net=_money(forecast.breakdown.expected_coupon_net),
+                expected_coupon_announced=_money(forecast.breakdown.expected_coupon_announced),
+                expected_coupon_tax_unknown=_money(forecast.breakdown.expected_coupon_tax_unknown),
                 expected_dividend_component=_money(forecast.breakdown.expected_dividend_component),
                 other_expected_capital_income=_money(
                     forecast.breakdown.other_expected_capital_income

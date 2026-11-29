@@ -1527,3 +1527,91 @@ def test_noncurrent_or_inexact_conflict_cannot_override_current_boundary(tmp_pat
     finally:
         session.close()
         database.engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "boundary,endpoint_relation",
+    [
+        ("start", "pre_external_flow"),
+        ("start", "post_external_flow"),
+        ("end", "pre_external_flow"),
+        ("end", "post_external_flow"),
+    ],
+)
+def test_twrr_uses_verified_endpoint_flow_order(tmp_path, boundary, endpoint_relation):
+    from _valuation_capture import create_observed_valuation_point
+
+    from hermes_finance.services.portfolio_twrr import twrr_for_interval
+
+    included = (boundary, endpoint_relation) in {
+        ("start", "pre_external_flow"),
+        ("end", "post_external_flow"),
+    }
+    final = 120 if included else 100
+    session, database, opening, closing, account = _history(
+        tmp_path, opening="100", closing=str(final), close_months=False
+    )
+    try:
+        month, day, value = (opening, START, 100) if boundary == "start" else (closing, END, final)
+        flow = create_external_flow(
+            session,
+            reporting_month_id=month,
+            account_id=account,
+            event_date=day,
+            boundary_amount="20",
+            direction="contribution",
+            kind="external_contribution",
+            scope_membership="stable_in_scope",
+        )
+        attest_cash_boundary_history(
+            session, account_id=account, covered_from=START, covered_to=END
+        )
+        pre = value if endpoint_relation == "pre_external_flow" else value - 20
+        for side, amount in [("pre_external_flow", pre), ("post_external_flow", pre + 20)]:
+            create_observed_valuation_point(
+                session,
+                reporting_month_id=month,
+                scope="account",
+                account_id=account,
+                observed_date=day,
+                total_value=str(amount),
+                performance_currency="RUB",
+                provenance_kind="synthetic_capture",
+                relation=side,
+                external_flow_id=flow.id,
+            )
+        close_fixture_month(session, opening)
+        close_fixture_month(session, closing)
+        result = twrr_for_interval(
+            session, start_date=START, end_date=END, scope="account", account_id=account
+        )
+        assert result.return_rate == 0, result.reason_codes
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
+def test_later_price_blocks_performance_for_account_and_portfolio(tmp_path):
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    from hermes_finance.persistence import PositionSnapshot
+    from hermes_finance.services.portfolio_twrr import twrr_for_interval
+
+    session, database, opening, closing, account = _history(tmp_path, close_months=False)
+    try:
+        pos = session.scalar(
+            select(PositionSnapshot).where(PositionSnapshot.reporting_month_id == closing)
+        )
+        pos.price_date = END + timedelta(days=1)
+        session.commit()
+        close_fixture_month(session, opening)
+        close_fixture_month(session, closing)
+        for scope, aid in [("account", account), ("portfolio", None)]:
+            args = dict(start_date=START, end_date=END, scope=scope, account_id=aid)
+            assert xirr_for_interval(session, **args).annualized_rate is None
+            assert twrr_for_interval(session, **args).return_rate is None
+    finally:
+        session.close()
+        database.engine.dispose()

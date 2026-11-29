@@ -7,6 +7,7 @@ from fastapi.encoders import jsonable_encoder
 
 from hermes_finance.services import returns_view
 from hermes_finance.services.clean_instrument_return import clean_export_data
+from hermes_finance.services.clean_purchase_returns import purchase_cost_nkd_basis
 from hermes_finance.services.returns_overall import (
     _account_result_notes,
     _accounts_have_full_result,
@@ -331,9 +332,16 @@ def review_clean_returns(session, overview, overall, *, account_names, instrumen
                 else ["instrument_history_detail_unavailable"],
             }
             for purchase in item.get("purchases") or []:
+                # The versioned export carries purchase basis details in its context label.
+                basis = purchase_cost_nkd_basis(purchase, item.get("instrument_type"))
+                label = "Простой результат цены на сумму покупки, без выплат"
+                if basis == "included":
+                    label += ". НКД учтён в стоимости покупки."
+                elif basis == "unknown":
+                    label += ". Полный учёт НКД в стоимости покупки неизвестен."
                 purchase["return_context"] = {
                     "method": "simple_on_invested",
-                    "label": "Простой результат цены на сумму покупки, без выплат",
+                    "label": label,
                     "basis": "sale_proceeds_plus_remaining_value_minus_purchase_cost_over_purchase_cost",
                     "base_kopecks": purchase["cost_kopecks"],
                     "start_date": purchase["date"],

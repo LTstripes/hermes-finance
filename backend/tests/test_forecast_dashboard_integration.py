@@ -41,6 +41,7 @@ from hermes_finance.services.monthly_summary import monthly_summary
 from hermes_finance.services.payout_calendar import merged_payout_calendar
 from hermes_finance.services.positions import create_position_snapshot, update_position_snapshot
 from hermes_finance.services.reporting_months import close_reporting_month, create_reporting_month
+from hermes_finance.services.scenario_lab import evaluate_scenario_lab
 
 APPLIED_AT = datetime(2030, 5, 12, 12, 0, tzinfo=UTC)
 UID = "44444444-4444-4444-4444-444444444444"
@@ -206,7 +207,8 @@ def test_provider_payouts_feed_c04_and_dashboard_without_recalculation(tmp_path:
         session.commit()
 
         first = forecast_passive_income(session, month_id, "v1")
-        assert first.breakdown.expected_coupon_net == RubleAmount(5_000)
+        assert first.breakdown.expected_coupon_net == RubleAmount(0)
+        assert first.breakdown.expected_coupon_announced == RubleAmount(5_000)
         assert first.breakdown.expected_deposit_interest == RubleAmount(1_202_000)
         assert first.breakdown.other_expected_capital_income == RubleAmount(3_000)
         assert first.breakdown.expected_dividend_component == RubleAmount(0)
@@ -217,7 +219,7 @@ def test_provider_payouts_feed_c04_and_dashboard_without_recalculation(tmp_path:
 
         update_position_snapshot(session, snapshot_id, quantity="9.000000")
         second = forecast_passive_income(session, month_id, "v1")
-        assert second.breakdown.expected_coupon_net == RubleAmount(5_000)
+        assert second.breakdown.expected_coupon_announced == RubleAmount(5_000)
         assert second.annual_total == first.annual_total
 
         before = counts(session)
@@ -244,7 +246,7 @@ def test_provider_payouts_feed_c04_and_dashboard_without_recalculation(tmp_path:
         )
         redemption = next(item for item in provider_items if item.flow_type == "redemption")
         assert redemption.expected_net_amount == RubleAmount(200_000)
-        assert dashboard.summary.forecast.breakdown.expected_coupon_net == RubleAmount(5_000)
+        assert dashboard.summary.forecast.breakdown.expected_coupon_announced == RubleAmount(5_000)
         serialized = dashboard_to_out(dashboard).model_dump(mode="json")
         provider_api_items = {
             item["flow_type"]: item
@@ -394,7 +396,13 @@ def test_c04_inherits_reconciliation_counting_decisions(
         session.commit()
 
         result = forecast_passive_income(session, month_id, "v1")
-        assert result.breakdown.expected_coupon_net == RubleAmount(expected_coupon)
+        assert result.breakdown.expected_coupon_net.kopecks == (
+            0 if decision.value == "count_provider" else 10_000
+        )
+        assert (
+            result.breakdown.expected_coupon_net.kopecks
+            + result.breakdown.expected_coupon_announced.kopecks
+        ) == expected_coupon
         assert counts(session) == (1, 1, 1, 0, 0)
     finally:
         session.close()
@@ -515,7 +523,7 @@ def test_active_applied_payout_is_read_without_refresh_row(tmp_path: Path) -> No
 
         result = forecast_passive_income(session, month_id, "v1")
         dashboard = build_dashboard(session, month_id, forecast_version="v1")
-        assert result.breakdown.expected_coupon_net == RubleAmount(5_000)
+        assert result.breakdown.expected_coupon_announced == RubleAmount(5_000)
         assert [(item.source_kind, item.id) for item in dashboard.expected_payments] == [
             ("provider", payout.id)
         ]
@@ -592,3 +600,74 @@ def test_read_paths_have_no_provider_or_mutation_calls() -> None:
     )
     for marker in forbidden:
         assert marker not in source, marker
+
+
+def test_forecast_and_scenario_share_coupon_tax_basis(tmp_path):
+    session, database = session_for(tmp_path)
+    try:
+        month, account, instrument, snapshot = environment(session)
+        provider_payout(
+            session,
+            month_id=month,
+            account_id=account,
+            instrument_id=instrument,
+            snapshot_id=snapshot,
+            event_kind=PayoutEventKind.COUPON,
+            identity_key="n:77",
+            payment_date=date(2030, 9, 15),
+            per_unit_amount="25.00",
+        )
+        create_deposit_snapshot(
+            session,
+            reporting_month_id=month,
+            account_id=account,
+            name="Synthetic deposit",
+            deposit_type="deposit",
+            balance="1000.00",
+            annual_rate="0.00",
+        )
+        for day, tax in [(18, None), (19, "0.00")]:
+            create_expected_cash_flow(
+                session,
+                reporting_month_id=month,
+                account_id=account,
+                instrument_id=instrument,
+                flow_type="coupon",
+                expected_date=date(2030, 6, day),
+                gross_amount="10.00",
+                expected_tax_amount=tax,
+                source="synthetic",
+                source_as_of_date=date(2030, 5, 12),
+                forecast_version="v1",
+            )
+        result = forecast_passive_income(session, month, "v1")
+        assert result.breakdown.expected_coupon_net == RubleAmount(1000)
+        assert result.breakdown.expected_coupon_tax_unknown == RubleAmount(1000)
+        assert result.breakdown.expected_coupon_announced == RubleAmount(5000)
+        assert result.annual_total == RubleAmount(7000)
+
+        scenario = evaluate_scenario_lab(
+            session,
+            month,
+            {
+                "deposit_rate_assumption": {
+                    "all_eligible_deposits": True,
+                    "assumed_annual_rate_pct": "0",
+                }
+            },
+        )
+        for projection in (scenario.base, scenario.stressed):
+            forecast = projection["forecast_passive_income"]
+            assert forecast["annual_total_kopecks"] == result.annual_total.kopecks
+            for field in (
+                "expected_coupon_net",
+                "expected_coupon_announced",
+                "expected_coupon_tax_unknown",
+            ):
+                assert (
+                    forecast["breakdown"][f"{field}_kopecks"]
+                    == getattr(result.breakdown, field).kopecks
+                )
+    finally:
+        session.close()
+        database.engine.dispose()

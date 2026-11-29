@@ -266,7 +266,7 @@ export function CapitalPerformanceSummary({
       <p className={styles.periodLine} data-testid="capital-performance-period">
         {period}
         {currency ? ` · ${currency}` : ""}
-        {days !== null ? ` · ${days} дн.` : ""} · единицы: п.п.
+        {days !== null ? ` · ${days} дн.` : ""}
       </p>
       <div className={styles.metricGrid}>
         <CompactMetric

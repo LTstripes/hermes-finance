@@ -2032,7 +2032,16 @@ def test_trade_money_keeps_statement_total_and_tolerates_unknown_nkd():
     assert trade_amount_with_nkd(trade("BUY", 102000, 2000)) == 102000
     excluded = trade("BUY", 100000, 2000, basis="excludes_paid_nkd")
     assert trade_amount_with_nkd(excluded) == 102000
-    assert trade_amount_with_nkd(replace(excluded, accrued_interest_kopecks=None)) == 100000
+    from hermes_finance.services.clean_purchase_returns import _purchase_nkd_basis
+
+    for accrued, expected, basis in (
+        (2000, 102000, "included"),
+        (0, 100000, "included"),
+        (None, 100000, "unknown"),
+    ):
+        event = replace(excluded, accrued_interest_kopecks=accrued)
+        assert trade_amount_with_nkd(event) == expected
+        assert _purchase_nkd_basis(event, "bond") == basis
     assert trade_amount_with_nkd(trade("BUY", None, 2000)) is None
 
 
@@ -2470,6 +2479,10 @@ def test_dividend_identified_by_registration_number_counts():
     analysis.coverage["events"] = Coverage(True)
     analysis.coverage["quantity"] = Coverage(True)
     result = project_clean_analysis(analysis, "ZZ0000000011", instrument_type="bond")
+    from hermes_finance.services.clean_instrument_return import credited_payout_legs
+
+    credits = list(credited_payout_legs(analysis, "ZZ0000000011"))
+    assert [leg.account_cash_kopecks for _, _, leg in credits] == [700]
     assert result.dividends.value == 700
     assert result.pnl.value == -2300
     assert "account_money_unattributed" not in result.pnl.assumptions

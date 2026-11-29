@@ -31,8 +31,8 @@ from enum import StrEnum
 
 from hermes_finance.domain.values import PercentageRate
 
-CONTRACT_VERSION = "r07-09-v2"
-CALCULATION_VERSION = "r07-09-v2"
+CONTRACT_VERSION = "r07-09-v3"
+CALCULATION_VERSION = "r07-09-v3"
 SHOCK_SCHEMA_VERSION = "v1"
 
 SUPPORTED_INSTRUMENT_TYPES = frozenset({"stock", "bond", "fund", "currency", "gold", "other"})

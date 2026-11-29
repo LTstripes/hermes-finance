@@ -97,6 +97,9 @@ export type AvailableMonths = {
   total_months: number;
 };
 export type Detail = Instrument & {
+  credited_payouts?:
+    | { event_key: string; kind: string; event_date: string; net_payout_kopecks: string }[]
+    | null;
   contract_version?: "returns_source_detail_v2";
   clean?: CleanInstrument | null;
   analysis: InstrumentAnalysis<string>;

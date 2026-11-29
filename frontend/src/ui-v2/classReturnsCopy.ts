@@ -1,5 +1,5 @@
-import { reasonCopy } from "../lib/reasonCopy";
 import type { ClassReturnMetric, ClassReturns } from "../api/types";
+import { reasonCopy } from "../lib/reasonCopy";
 
 type State = "unsupported" | "incomplete" | "corrected" | "solver" | "undefined";
 
@@ -64,6 +64,7 @@ const REASONS: Record<string, { state: State }> = {
   position_quantity_changed: {
     state: "corrected",
   },
+  future_dated_valuation: { state: "incomplete" },
   class_endpoint_empty: {
     state: "undefined",
   },

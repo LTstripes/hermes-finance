@@ -576,6 +576,37 @@ test("selected scope shows producer-owned price, payouts and result with redempt
   expect(screen.getByText("В отчёте AI: source-account-2")).toBeVisible();
 });
 
+test("a credited registration dividend is shown once even when the raw event is uncounted", async () => {
+  const card = instrumentCardFixture();
+  const detail = card.accounts[0].detail;
+  if (!detail) throw new Error("missing detail");
+  const event = {
+    ...detail.analysis.events[0],
+    kind: "DIVIDEND" as const,
+    counted: false,
+    event_key: "synthetic-registration",
+    event_date: "2030-05-24",
+    net_payout_kopecks: "12345",
+  };
+  detail.analysis.events = [event];
+  detail.credited_payouts = [
+    {
+      event_key: event.event_key,
+      kind: event.kind,
+      event_date: event.event_date,
+      net_payout_kopecks: event.net_payout_kopecks,
+    },
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  setup("/v2/returns/instrument/RU000A000002");
+  fireEvent.click(await screen.findByText(/^Выплаты ·/));
+  const table = within(screen.getByRole("table", { name: "Выплаты инструмента" }));
+  expect(table.getAllByRole("row", { name: /24.05.2030.*Дивиденд.*123,45/ })).toHaveLength(1);
+});
+
 test("unknown and genuine zero payout are not confused", async () => {
   const card = instrumentCardFixture();
   const clean = card.accounts[0].clean;

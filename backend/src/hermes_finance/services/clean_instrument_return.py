@@ -123,6 +123,17 @@ def _dividend_identified_by_registration(event):
     )
 
 
+def credited_payout_legs(analysis, isin):
+    """Yield cash credits admitted by clean returns, within this evidence period."""
+    for event in analysis.events:
+        if event.isin != isin or event.kind not in {"DIVIDEND", "COUPON"}:
+            continue
+        if (event.current and event.counted) or _dividend_identified_by_registration(event):
+            for index, leg in enumerate(event.cash_legs):
+                if analysis.opening_date < leg.date <= analysis.closing_date:
+                    yield event, index, leg
+
+
 def instrument_scoped_reasons(analysis, isin, reasons, *, instrument_type=None):
     """Keep only reasons that can still concern this reconciled instrument."""
     own = set()

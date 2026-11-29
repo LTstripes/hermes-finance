@@ -238,13 +238,7 @@ def materialize_frozen_base(
                 # calculator's ignore-branch and is_approximate stay intact.
                 if ExpectedCashFlowType(str(flow.flow_type)) is ExpectedCashFlowType.REDEMPTION:
                     continue
-                expected_flows.append(
-                    FrozenExpectedFlow(
-                        flow_type=str(flow.flow_type),
-                        net_amount_kopecks=int(flow.expected_net_amount.kopecks),
-                        is_approximate=bool(flow.is_approximate),
-                    )
-                )
+                expected_flows.append(flow.forecast_flow())
 
         # Deposit monthly-interest sum derives from the deposit rows already
         # captured in this same materialization phase (no second DB read of
@@ -442,6 +436,8 @@ def materialize_frozen_base(
                 "flow_type": flow.flow_type,
                 "net_amount_kopecks": flow.net_amount_kopecks,
                 "is_approximate": flow.is_approximate,
+                "provider_announced": flow.provider_announced,
+                "tax_unknown": flow.tax_unknown,
             }
             for flow in forecast_inputs.expected_flows
         ],

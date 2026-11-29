@@ -132,7 +132,7 @@ function MetricPanel({
             <p className={styles.metricValue}>{text}</p>
             <p className={styles.metricNote}>
               {sub} · {formatDate(metric.period.start_date)} — {formatDate(metric.period.end_date)}{" "}
-              · {metric.performance_currency} · единицы: п.п.
+              · {metric.performance_currency}
             </p>
           </>
         ) : (
@@ -701,7 +701,7 @@ export default function ReturnsPerformanceDiagnostics() {
         </div>
         {context ? (
           <p className={styles.periodLine} data-testid="performance-detail-period">
-            {formatDate(context.start)} — {formatDate(context.end)} · {scopeLabel} · единицы: п.п.
+            {formatDate(context.start)} — {formatDate(context.end)} · {scopeLabel}
           </p>
         ) : null}
       </section>

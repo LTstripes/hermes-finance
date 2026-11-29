@@ -577,6 +577,8 @@ def test_v31_blank_nkd_keeps_the_statement_total_of_a_later_bond_purchase(databa
     ]
     assert rows[0]["price_result_kopecks"] == "8000" and rows[0]["return_fraction"] == "0.8"
     assert rows[1]["cost_kopecks"] == "20000" and rows[1]["price_result_kopecks"] == "-5000"
+    assert "purchase_nkd_basis_unknown" in rows[1]["reason_codes"]
+    assert "Полный учёт НКД в стоимости покупки неизвестен" in rows[1]["return_context"]["label"]
     assert snapshot(database) == before
 
 
