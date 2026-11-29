@@ -6,6 +6,7 @@ import { notifyApiWrite } from "../api/client";
 import type { Overall } from "./returns/overall";
 import { homeSummaryFixture, incomeFixture, overallFixture } from "./returns/overallFixtures";
 import UiV2ReturnsPage from "./UiV2ReturnsPage";
+import { UiV2ReturnsEntry } from "./UiV2Entry";
 
 const response = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -50,13 +51,14 @@ function Location() {
 function setup(
   path = "/v2/returns",
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  page = <UiV2ReturnsPage />,
 ) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
         <Location />
         <Routes>
-          <Route path="/v2/returns" element={<UiV2ReturnsPage />} />
+          <Route path="/v2/returns" element={page} />
           <Route path="/v2/returns/instrument/:isin" element={<h1>Отдельная карточка</h1>} />
         </Routes>
       </MemoryRouter>
@@ -321,6 +323,25 @@ test("sorts and displays a native instrument period despite stale account proof"
     expect.stringContaining("/v2/returns/instrument/NATIVE5?back="),
   );
   expect(within(rows[2]).getAllByRole("cell")[0]).toHaveTextContent("—");
+});
+
+test("a direct route starts one overview read before the page chunk finishes mounting", async () => {
+  const data = overallFixture();
+  let finish!: (r: Response) => void;
+  const calls = install(data, (url) =>
+    url.pathname.endsWith("/overall")
+      ? new Promise((resolve) => {
+          finish = resolve;
+        })
+      : undefined,
+  );
+  setup("/v2/returns", undefined, <UiV2ReturnsEntry />);
+  expect(calls.filter((url) => url.includes("/api/returns/"))).toEqual([
+    "/api/returns/overall?include_instrument_summaries=true",
+  ]);
+  await act(async () => finish(response(data)));
+  await screen.findByRole("table");
+  expect(calls.filter((url) => url.includes("/api/returns/"))).toHaveLength(1);
 });
 
 test("different account periods stay separate and preserve the instrument list", async () => {

@@ -27,7 +27,13 @@ import {
   unavailable,
 } from "./returns/model";
 import { capitalGoldTarget, goldTargets } from "./returns/navigation";
-import { accountHref, type GoldTarget, getOverall } from "./returns/overall";
+import {
+  accountHref,
+  type GoldTarget,
+  hasHomeHeadline,
+  headlineKey,
+  overviewQuery,
+} from "./returns/overall";
 import styles from "./returns/Returns.module.css";
 import { ReturnsCouponIncome } from "./returns/ReturnsCouponIncome";
 import { ReturnsAnnualRate } from "./returns/ReturnsAnnualRate";
@@ -100,16 +106,13 @@ export default function UiV2ReturnsPage() {
   const [nextHref, setNextHref] = useState<string | null>(null);
   const scope =
     params.getAll("accounts").length > 1 ? "invalid" : (params.get("accounts") ?? "all");
-  const overviewKey = ["returns", "overall", "summaries"];
-  const headlineKey = ["returns", "home-summary"];
-  const invalidated = useReturnsInvalidated(overviewKey);
-  const savedHeadline = queryClient.getQueryState(headlineKey);
+  const invalidated = useReturnsInvalidated(overviewQuery.queryKey);
   // A direct visit starts one overview read. Navigation from Home can reuse
   // its securities subtotal or revalidate it if a write retired both reads.
   const needsHeadline =
     !params.size &&
-    (invalidated || !queryClient.getQueryData(overviewKey)) &&
-    (savedHeadline?.data !== undefined || savedHeadline?.fetchStatus === "fetching");
+    (invalidated || !queryClient.getQueryData(overviewQuery.queryKey)) &&
+    hasHomeHeadline(queryClient);
   const headline = useQuery({
     queryKey: headlineKey,
     queryFn: ({ signal }) => getHomeSummary(signal),
@@ -118,9 +121,7 @@ export default function UiV2ReturnsPage() {
   });
   const headlineInvalidated = useReturnsInvalidated(headlineKey);
   const query = useQuery({
-    queryKey: overviewKey,
-    queryFn: ({ signal }) => getOverall(signal, true),
-    staleTime: 5 * 60 * 1000,
+    ...overviewQuery,
     enabled: !needsHeadline || headline.isError || (headline.isSuccess && !headlineInvalidated),
   });
   const data = !invalidated && !query.isError ? query.data : undefined;
