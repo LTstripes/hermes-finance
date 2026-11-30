@@ -17,7 +17,7 @@
   gap: 8px;
   border: 0;
   padding: 0;
-  margin: 22px 0 12px;
+  margin: 4px 0 0;
 }
 .filters legend,
 .meta,
@@ -75,11 +75,11 @@
 .total {
   display: grid;
   gap: 5px;
-  margin: 26px 0 12px;
+  margin: 8px 0 0;
 }
 .groups {
   border-top: 1px solid var(--line);
-  margin-top: 20px;
+  margin-top: 4px;
 }
 .groups details {
   border-bottom: 1px solid var(--line);
@@ -161,14 +161,14 @@
   min-width: 7ch;
   text-align: right;
 }
-.bar + strong {
+.groups summary .bar + strong {
   margin-left: 0;
 }
 @media (max-width: 600px) {
   .bar {
     display: none;
   }
-  .bar + strong {
+  .groups summary .bar + strong {
     margin-left: auto;
   }
 }
