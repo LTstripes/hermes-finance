@@ -1,5 +1,6 @@
 import { Component, lazy, type ReactNode, Suspense } from "react";
 import { Navigate, useLocation, useSearchParams, useParams } from "react-router";
+import { savedPortfolioSelection } from "./returns/portfolioSelection";
 import { ReturnsMonthRedirect } from "./returns/ReturnsMonthRedirect";
 import { validIsin } from "./returns/navigation";
 import { readDisplayNames } from "./returns/dashboard";
@@ -124,6 +125,10 @@ const AssetResult = lazy(() => import("./returns/AssetResult"));
 export function UiV2ReturnsEntry() {
   const location = useLocation();
   const [params] = useSearchParams();
+  if (!location.search && !location.hash) {
+    const saved = savedPortfolioSelection();
+    if (saved) return <Navigate replace to={"/v2/returns?" + saved} />;
+  }
   if (params.get("view") === "portfolio")
     return (
       <SuspenseFrame>

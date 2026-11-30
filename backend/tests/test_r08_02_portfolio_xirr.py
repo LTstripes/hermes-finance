@@ -763,6 +763,18 @@ def test_linked_transfer_is_withdrawal_for_source_and_contribution_for_target(
         _assert_rate(target, "0.10")
         # portfolio: -2000 + 2420/1.21 == 0 -> both legs stay internal.
         _assert_rate(portfolio, "0.10")
+        from hermes_finance.services.asset_result import read_asset_result
+
+        for owner, expected_pnl in ((None, "42000"), (source_id, "20000"), (target_id, "22000")):
+            sheet = read_asset_result(
+                session,
+                asset_classes=None,
+                selected_scopes=[f"account:{owner}"] if owner else None,
+                start=START,
+                end=END,
+            )["performance"]
+            assert abs(Decimal(sheet["xirr"]["value"]) - Decimal("0.10")) < Decimal("1e-24")
+            assert sheet["pnl_kopecks"] == expected_pnl
 
         source_flows = performance_availability_for_interval(
             session,

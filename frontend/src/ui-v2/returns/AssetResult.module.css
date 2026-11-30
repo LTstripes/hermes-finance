@@ -77,6 +77,21 @@
   gap: 5px;
   margin: 8px 0 0;
 }
+.rates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 32px;
+}
+.rates > div {
+  display: grid;
+  gap: 3px;
+  max-width: 32ch;
+}
+.rates strong {
+  font-family: var(--f-num);
+  font-size: var(--t-lg);
+  font-variant-numeric: tabular-nums;
+}
 .groups {
   border-top: 1px solid var(--line);
   margin-top: 4px;

@@ -143,6 +143,142 @@ def test_multi_account_bound_preview_exact_posting_date_and_idempotent_apply(env
     ] == ["105000.40", "94000.00", "101000.01"]
 
 
+@pytest.mark.parametrize("has_top_up", [True, False])
+def test_confirmed_month_supplies_only_dated_principal_to_returns(env, has_top_up):
+    from decimal import Decimal
+
+    client, db, month, before, accounts = env
+    rows = [movement(amount="1000.00", category="Накопления", merchant=INTEREST)]
+    if has_top_up:
+        rows.append(movement(amount="10000.00", transactionDate="15.05.2030"))
+    data = {"month_id": month, "csv": statement(*rows), "full_month": True}
+    data["bindings"] = {preview(client, data)[0]["source_key"]: accounts[0]}
+    assert apply(client, data, preview(client, data)[0]).status_code == 200
+    with db.session_factory() as session:
+        current = session.scalars(
+            select(DepositSnapshot).where(
+                DepositSnapshot.account_id == accounts[0],
+                DepositSnapshot.reporting_month_id == month,
+            )
+        ).one()
+        update_deposit_snapshot(session, current.id, notes="Synthetic note")
+        for mid in (before, month):
+            session.get(ReportingMonth, mid).status = "closed"
+        session.commit()
+    params = {
+        "asset_class": "deposit",
+        "scope": f"account:{accounts[0]}",
+        "start": "2030-04-30",
+        "end": "2030-05-31",
+    }
+    response = client.get("/api/returns/asset-result", params=params)
+    assert response.status_code == 200, response.text
+    result = response.json()["performance"]
+    assert result["pnl_kopecks"] == "100000"
+    assert Decimal(result["xirr"]["value"]) > 0
+    if has_top_up:
+        assert result["twrr"] == {"value": None, "reason": "flow_valuations"}
+    else:
+        assert Decimal(result["twrr"]["value"]) == Decimal("0.01")
+    assert (
+        client.get(
+            "/api/returns/asset-result", params={k: v for k, v in params.items() if k != "scope"}
+        ).json()["performance"]["xirr"]["value"]
+        is None
+    )
+
+
+def test_mixed_gold_and_savings_capitalized_interest_and_partial_sale(env):
+    from decimal import Decimal
+
+    from test_owner_manual_gold_history_service import confirm
+
+    from hermes_finance.services.instruments import create_instrument
+    from hermes_finance.services.positions import create_position_snapshot
+
+    client, db, month, before, accounts = env
+    data = {
+        "month_id": month,
+        "csv": statement(movement(amount="1000", category="Накопления", merchant=INTEREST)),
+        "full_month": True,
+    }
+    data["bindings"] = {preview(client, data)[0]["source_key"]: accounts[0]}
+    assert apply(client, data, preview(client, data)[0]).status_code == 200
+    with db.session_factory() as session:
+        gold = create_instrument(session, name="Synthetic bullion", instrument_type="gold")
+        for mid, quantity, price in ((before, "2", "100.00"), (month, "1", "110.00")):
+            m = session.get(ReportingMonth, mid)
+            create_position_snapshot(
+                session,
+                reporting_month_id=mid,
+                account_id=accounts[0],
+                instrument_id=gold.id,
+                quantity=quantity,
+                average_cost_per_unit="100.00",
+                market_price_per_unit=price,
+                price_date=m.snapshot_date,
+            )
+            m.status = "closed"
+            session.commit()
+        confirm(
+            session,
+            dict(
+                account_id=accounts[0],
+                instrument_id=gold.id,
+                expected_revision=0,
+                covered_from="2030-04-01",
+                covered_to="2030-05-31",
+                complete=True,
+                zero_start=True,
+                current_quantity="1",
+                current_quantity_date="2030-05-31",
+                provenance_reference="synthetic",
+                events=[
+                    dict(
+                        event_id="buy",
+                        event_date="2030-04-10",
+                        side="BUY",
+                        grams="2",
+                        amount_basis="actual",
+                        amount_rub="200",
+                        fee_state="known_zero",
+                    ),
+                    dict(
+                        event_id="sell",
+                        event_date="2030-05-15",
+                        side="SELL",
+                        grams="1",
+                        amount_basis="actual",
+                        amount_rub="110",
+                        fee_state="known",
+                        fee_rub="1",
+                    ),
+                ],
+            ),
+        )
+    args = [
+        ("asset_class", "deposit"),
+        ("asset_class", "gold"),
+        ("scope", f"account:{accounts[0]}"),
+        ("start", "2030-04-30"),
+        ("end", "2030-05-31"),
+    ]
+    result = client.get("/api/returns/asset-result", params=args).json()["performance"]
+    assert result["pnl_kopecks"] == "101900"
+    r = Decimal(result["xirr"]["value"])
+    from decimal import localcontext
+
+    with localcontext() as ctx:
+        ctx.prec = 55
+        residual = (
+            -Decimal(100200)
+            + Decimal(109) / (1 + r) ** (Decimal(15) / 365)
+            + Decimal(101110) / (1 + r) ** (Decimal(31) / 365)
+        )
+        assert abs(residual) < Decimal("1e-16")
+    assert result["twrr"] == {"value": None, "reason": "flow_valuations"}
+
+
 @pytest.mark.parametrize("change", ["closed", "manual", "opening", "file", "scope", "full_month"])
 def test_changed_dependencies_never_apply_a_stale_preview(env, change):
     client, db, month, before, accounts = env

@@ -915,6 +915,49 @@ test("portfolio composition preserves scope, period and return link while reveal
   );
   expect(calls.some((s) => s.includes("asset_class=deposit&scope=source%3Aexample"))).toBe(true);
 });
+test("composition remembers the mode and scope, and keeps independent zero and unavailable rates", async () => {
+  const path =
+    "/v2/returns?view=portfolio&mode=custom&asset_class=deposit&start=2030-01-31&end=2031-01-31";
+  const period = { start: "2030-01-31", end: "2031-01-31" };
+  const calls = install(overallFixture(), (url) =>
+    url.pathname.endsWith("/asset-result")
+      ? Promise.resolve(
+          response({
+            amount_kopecks: "0",
+            partial: true,
+            period,
+            rate: null,
+            scopes: [],
+            classes: [],
+            performance: {
+              period,
+              pnl_kopecks: "0",
+              xirr: { value: "0", reason: null },
+              twrr: { value: null, reason: "flow_valuations" },
+              estimate: false,
+            },
+          }),
+        )
+      : undefined,
+  );
+  const first = setup(path);
+  const panel = await screen.findByRole("region", { name: "Доходность выбранного состава" });
+  expect(panel).toHaveTextContent(/XIRR годовых0/);
+  expect(panel).toHaveTextContent(/TWRR за период—/);
+  expect(panel).toHaveTextContent("в момент ввода или вывода");
+  fireEvent.click(screen.getByRole("button", { name: "Брокерские счета" }));
+  await waitFor(() => expect(calls.some((s) => s.includes("mode=broker"))).toBe(true));
+  fireEvent.click(screen.getByRole("button", { name: "Весь портфель" }));
+  expect(screen.getByTestId("location")).toHaveTextContent("mode=all");
+  fireEvent.click(screen.getByRole("button", { name: "Свой состав" }));
+  expect(screen.getByLabelText("Вклады")).toBeChecked();
+  expect(screen.getByLabelText("Золото")).not.toBeChecked();
+  first.unmount();
+  setup();
+  expect(await screen.findByLabelText("Вклады")).toBeChecked();
+  expect(screen.getByTestId("location")).toHaveTextContent("asset_class=deposit");
+});
+
 test("does not fetch portfolio history for a malformed requested interval", async () => {
   const calls = install();
   setup("/v2/returns?view=portfolio&start=2026-02-31&end=2026-04-01");

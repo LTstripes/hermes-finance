@@ -433,6 +433,11 @@ export default function UiV2ReturnsPage() {
               <>
                 <div className={layout.lead}>
                   <div className={layout.leadMain}>
+                    <nav className={sheet.segmented} aria-label="Состав портфеля">
+                      <Link to="/v2/returns?view=portfolio&mode=broker">Брокерские счета</Link>
+                      <Link to="/v2/returns?view=portfolio&mode=all">Весь портфель</Link>
+                      <Link to="/v2/returns?view=portfolio&mode=custom">Свой состав</Link>
+                    </nav>
                     {result && result.amount.value !== null && (
                       <section className={layout.total} aria-label="Результат">
                         <h2 className={sheet.eyebrow}>Результат по бумагам</h2>

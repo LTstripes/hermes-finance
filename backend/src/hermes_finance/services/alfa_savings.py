@@ -17,7 +17,13 @@ from hermes_finance.alfa_csv import AlfaRow, parse_alfa_csv
 from hermes_finance.database import coherent_read_snapshot
 from hermes_finance.domain import PercentageRate, RubleAmount
 from hermes_finance.domain.deposits import calculate_deposit_expected_monthly_interest_kopecks
-from hermes_finance.persistence import Account, AlfaSavingsLink, DepositSnapshot, ReportingMonth
+from hermes_finance.persistence import (
+    Account,
+    AlfaSavingsLink,
+    DepositReturnEvidence,
+    DepositSnapshot,
+    ReportingMonth,
+)
 from hermes_finance.services._guard import require_editable_reporting_month
 from hermes_finance.services.deposits import create_deposit_snapshot, update_deposit_snapshot
 from hermes_finance.services.reporting_months import get_reporting_month
@@ -110,6 +116,56 @@ def _snapshots(session: Session, month_id: int | None) -> dict[int, list[Deposit
         ):
             result[row.account_id].append(row)
     return result
+
+
+def _confirmed_schedule(booked, previous, month, row):
+    """Retain only dated principal legs of an explicitly complete, matched statement."""
+    if previous is None or row["proposed"]["balance"] is None:
+        return None
+    legs = []
+    earned = 0
+    for movement in booked:
+        category = movement.fields["category"].strip().casefold()
+        if category == "между своими счетами":
+            leg_interest, _ = _interest([movement], month.period_start)
+            if leg_interest or any(
+                "процент" in movement.fields[k].casefold() for k in ("merchant", "comment")
+            ):
+                return None
+            legs.append(
+                [
+                    movement.transaction_date.isoformat(),
+                    -movement.amount_kopecks
+                    if movement.direction == "Пополнение"
+                    else movement.amount_kopecks,
+                ]
+            )
+        else:
+            interest, _ = _interest([movement], month.period_start)
+            if interest is None:
+                return None
+            earned += interest
+    actual = row["proposed"]["actual_interest_received"]
+    if actual is None:
+        actual = row["current"]["actual_interest_received"]
+    if actual is None or RubleAmount.from_api(actual).kopecks != earned:
+        return None
+    closing = RubleAmount.from_api(row["proposed"]["balance"]).kopecks
+    if previous.balance_kopecks - sum(v for _, v in legs) + earned != closing:
+        return None
+    return json.dumps(
+        dict(
+            source_key=row["source_key"],
+            prior=previous.id,
+            start=(month.period_start - timedelta(days=1)).isoformat(),
+            end=month.period_end.isoformat(),
+            opening=previous.balance_kopecks,
+            closing=closing,
+            interest=earned,
+            flows=sorted(legs),
+        ),
+        sort_keys=True,
+    )
 
 
 def _proposal(source_rows, start, end, source_key, account_id, mapped):
@@ -275,8 +331,12 @@ def _build(session, month, statement, full_month, bindings):
             row, booked, items, current, previous, month, full_month, conflict, unidentified
         ):
             continue
+        schedule = _confirmed_schedule(booked, previous, month, row)
+        existing = session.get(DepositReturnEvidence, current.id) if current else None
+        row["_schedule"] = schedule
         if (
-            row["mapped"]
+            (existing.schedule_json if existing else None) == schedule
+            and row["mapped"]
             and current
             and all(v is None or row["current"][k] == v for k, v in row["proposed"].items())
         ):
@@ -292,6 +352,8 @@ def _build(session, month, statement, full_month, bindings):
             links.get(key),
             row["current"],
             row["proposed"],
+            schedule,
+            existing.schedule_json if existing else None,
             [
                 (
                     s.id,
@@ -319,9 +381,12 @@ def _build(session, month, statement, full_month, bindings):
 def preview(session: Session, *, month_id: int, csv: str, full_month: bool, bindings: dict) -> dict:
     statement = _parse_statement(csv)
     with coherent_read_snapshot(session):
-        return _build(
+        result = _build(
             session, get_reporting_month(session, month_id), statement, full_month, bindings
         )
+        for row in result["rows"]:
+            row.pop("_schedule", None)
+        return result
 
 
 def apply(
@@ -346,11 +411,19 @@ def apply(
     values = {k: v for k, v in row["proposed"].items() if v is not None}
     if row["snapshot_id"] is not None:
         snapshot = session.get(DepositSnapshot, row["snapshot_id"])
-        if all(row["current"][k] == v for k, v in values.items()):
+        evidence = session.get(DepositReturnEvidence, snapshot.id)
+        if (evidence.schedule_json if evidence else None) == row.get("_schedule") and all(
+            row["current"][k] == v for k, v in values.items()
+        ):
             session.commit()
             return snapshot
         return update_deposit_snapshot(
-            session, snapshot.id, expected_updated_at=snapshot.updated_at, **values
+            session,
+            snapshot.id,
+            expected_updated_at=snapshot.updated_at,
+            _invalidate_schedule=True,
+            _confirmed_schedule=row.get("_schedule"),
+            **values,
         )
     last_day = month.period_start.replace(day=1) - timedelta(days=1)
     prior = session.scalars(
@@ -368,5 +441,6 @@ def apply(
         account_id=prior.account_id,
         name=prior.name,
         deposit_type=prior.deposit_type,
+        _confirmed_schedule=row.get("_schedule"),
         **values,
     )
