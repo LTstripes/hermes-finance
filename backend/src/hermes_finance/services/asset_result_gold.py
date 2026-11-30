@@ -8,9 +8,7 @@ from hermes_finance.services.clean_instrument_return import clean_gold_metric
 from hermes_finance.services.owner_manual_gold_history import _result, _valuation
 
 
-def _as_of(declaration, positions, day):
-    if day < date.fromisoformat(declaration["covered_from"]):
-        return 0, 0, 0, False
+def gold_boundary_result(declaration, positions, day):
     iso = day.isoformat()
     events = [event for event in declaration["events"] if event["event_date"] <= iso]
     with localcontext() as ctx:
@@ -34,9 +32,15 @@ def _as_of(declaration, positions, day):
         and p.historical_instrument_type == "gold"
     ]
     valuation = _valuation(prefix, matching) if len(matching) == 1 else None
-    result = _result(prefix, valuation)
+    return _result(prefix, valuation)
+
+
+def _as_of(declaration, positions, day):
+    if day < date.fromisoformat(declaration["covered_from"]):
+        return 0, 0, 0, False
+    result = gold_boundary_result(declaration, positions, day)
     metric = clean_gold_metric(result)
-    parts = clean_gold_decomposition(prefix, result)
+    parts = clean_gold_decomposition(declaration, result)
 
     def value(m):
         return int(m["value"]) if m["value"] is not None else None

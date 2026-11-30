@@ -16,6 +16,7 @@ from hermes_finance.persistence import (
 from hermes_finance.services import returns_view
 from hermes_finance.services.clean_instrument_return import read_clean_account
 from hermes_finance.services.returns_overall import _account_mappings, _identity_conflict
+from hermes_finance.services.selected_rates import selected_rates
 from hermes_finance.services.source_monthly_returns import _source_read_inputs, source_read_snapshot
 
 CLASSES = ("stock", "bond", "deposit", "gold", "other")
@@ -222,7 +223,9 @@ def _gold_items(session, selected, accounts, start, end, securities, mappings):
     return items
 
 
-def read_asset_result(session, *, asset_classes, selected_scopes, start=None, end=None):
+def read_asset_result(
+    session, *, asset_classes, selected_scopes, start=None, end=None, broker=False
+):
     with source_read_snapshot(session):
         canonical = returns_view._source_scopes(session)
         mappings, reverse = _account_mappings(session, canonical)
@@ -246,7 +249,24 @@ def read_asset_result(session, *, asset_classes, selected_scopes, start=None, en
         selected = set(selected_scopes) if selected_scopes else set(applicable)
         if selected - set(applicable):
             raise ValueError("unknown account selection")
-        classes = set(asset_classes or CLASSES)
+        if broker:
+            from hermes_finance.persistence import Account
+
+            brokers = set(
+                session.scalars(
+                    select(Account.id).where(
+                        Account.account_type.in_(("brokerage", "iis")),
+                        Account.include_in_returns.is_(True),
+                    )
+                )
+            )
+            selected = {
+                row["id"]
+                for row in catalog
+                if row.get("account_link", {}).get("status") == "linked"
+                and row["account_link"]["financial_account_id"] in brokers
+            }
+        classes = SECURITIES if broker else set(asset_classes or CLASSES)
         requested = returns_view.bounds(start, end) if start is not None else None
         rows, incomplete, rates = (
             _securities(session, applicable, selected, classes, start, end, mappings, reverse)
@@ -289,7 +309,9 @@ def read_asset_result(session, *, asset_classes, selected_scopes, start=None, en
                 account_id=(
                     int(row["id"].removeprefix("account:"))
                     if row["id"].startswith("account:")
-                    else row.get("account_link", {}).get("financial_account_id")
+                    else row["account_link"]["financial_account_id"]
+                    if row.get("account_link", {}).get("status") == "linked"
+                    else None
                 ),
             )
             for row in catalog
@@ -297,6 +319,19 @@ def read_asset_result(session, *, asset_classes, selected_scopes, start=None, en
         ]
         return dict(
             period=requested,
+            performance=selected_rates(
+                session,
+                classes=classes,
+                all_classes=set(CLASSES),
+                selected=selected,
+                options=scope_options,
+                explicit_scope=bool(selected_scopes),
+                groups=result,
+                start=start,
+                end=end,
+                broker=broker,
+                catalog=catalog,
+            ),
             scopes=scope_options,
             classes=result,
             amount_kopecks=_sum(i["amount_kopecks"] for i in all_items),

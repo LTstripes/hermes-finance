@@ -1913,6 +1913,14 @@ class DepositSnapshot(Base):
     )
 
 
+class DepositReturnEvidence(Base):
+    __tablename__ = "deposit_return_evidence"
+    snapshot_id: Mapped[int] = mapped_column(
+        ForeignKey("deposit_snapshots.id", ondelete="CASCADE"), primary_key=True
+    )
+    schedule_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class CashBalance(Base):
     __tablename__ = "cash_balances"
     __table_args__ = (

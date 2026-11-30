@@ -1,5 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { PortfolioRates, type SelectedRates } from "./PortfolioRates";
+import {
+  portfolioMode,
+  portfolioModes,
+  savePortfolioSelection,
+  savedPortfolioSelection,
+  type PortfolioMode,
+} from "./portfolioSelection";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { apiRequest } from "../../api/client";
 import { rememberInstrumentScroll } from "../instrumentScroll";
@@ -41,6 +49,7 @@ type Position = {
   components: { kind: keyof typeof componentNames; amount_kopecks: string | null }[];
 };
 type Result = {
+  performance?: SelectedRates;
   amount_kopecks: string | null;
   partial: boolean;
   period: Period | null;
@@ -164,6 +173,8 @@ function Item({ item, back }: { item: Position; back: string }) {
 export default function AssetResult() {
   const location = useLocation();
   const [params, setParams] = useSearchParams();
+  const mode = portfolioMode(params);
+  useEffect(() => savePortfolioSelection(params), [params]);
   const raw = params.getAll("asset_class");
   const chosen = classes.filter((c) => !raw.length || raw.includes(c));
   const scopes = params.getAll("scope").sort();
@@ -172,6 +183,7 @@ export default function AssetResult() {
     end = params.get("end") ?? "";
   const validPeriod = (!start && !end) || (validDate(start) && validDate(end) && start < end);
   const filters = new URLSearchParams();
+  if (mode === "broker") filters.set("mode", "broker");
   if (raw.length) for (const c of chosen) filters.append("asset_class", c);
   for (const member of scopes) filters.append("scope", member);
   if (start) filters.set("start", start);
@@ -198,6 +210,20 @@ export default function AssetResult() {
     }
     setParams(next);
   }
+  function switchMode(nextMode: PortfolioMode) {
+    const next = new URLSearchParams(params);
+    if (nextMode === "custom" && mode !== "custom") {
+      const saved = new URLSearchParams(savedPortfolioSelection(true));
+      for (const key of ["asset_class", "scope"])
+        for (const value of saved.getAll(key)) next.append(key, value);
+    }
+    next.set("mode", nextMode);
+    if (nextMode !== "custom") {
+      next.delete("asset_class");
+      next.delete("scope");
+    }
+    setParams(next);
+  }
   function toggle(c: AssetClass) {
     const next = classes.filter((k) => (k === c ? !chosen.includes(k) : chosen.includes(k)));
     change({ asset_class: next.length === classes.length ? [] : next.length ? next : ["none"] });
@@ -208,8 +234,8 @@ export default function AssetResult() {
         <UiV2Tabs
           label="Разделы доходности"
           tabs={[
-            { label: "Обзор", to: "/v2/returns", active: false },
-            { label: "Портфель", to: "/v2/returns?view=portfolio", active: true },
+            { label: "Обзор", to: "/v2/returns?view=overview", active: false },
+            { label: "Портфель", to: location.pathname + location.search, active: true },
             { label: "По месяцам", to: "/v2/returns/account", active: false },
           ]}
         />
@@ -223,36 +249,57 @@ export default function AssetResult() {
               apply={(a, b) => change({ start: a ? [a] : [], end: b ? [b] : [] })}
             />
           </div>
-          <fieldset className={styles.filters}>
-            <legend>Включить в расчёт</legend>
-            {classes.map((c) => (
-              <label key={c}>
-                <input type="checkbox" checked={chosen.includes(c)} onChange={() => toggle(c)} />
-                {classNames[c]}
-              </label>
+          <fieldset className={sheet.segmented} aria-label="Состав портфеля">
+            {Object.entries(portfolioModes).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={mode === key}
+                onClick={() => switchMode(key as PortfolioMode)}
+              >
+                {label}
+              </button>
             ))}
           </fieldset>
-          <label className={styles.account}>
-            Счёт{" "}
-            <select
-              value={scope}
-              onChange={(e) =>
-                change({
-                  scope: choices.find((option) => option.value === e.target.value)?.members ?? [],
-                })
-              }
-            >
-              <option value="">Все счета</option>
-              {scope && !choices.some((s) => s.value === scope) && (
-                <option value={scope}>Выбранный счёт</option>
-              )}
-              {choices.map((s) => (
-                <option key={s.value} value={s.value}>
-                  {s.label}
-                </option>
-              ))}
-            </select>
-          </label>
+          {mode === "custom" && (
+            <>
+              <fieldset className={styles.filters}>
+                <legend>Включить в расчёт</legend>
+                {classes.map((c) => (
+                  <label key={c}>
+                    <input
+                      type="checkbox"
+                      checked={chosen.includes(c)}
+                      onChange={() => toggle(c)}
+                    />
+                    {classNames[c]}
+                  </label>
+                ))}
+              </fieldset>
+              <label className={styles.account}>
+                Счёт{" "}
+                <select
+                  value={scope}
+                  onChange={(e) =>
+                    change({
+                      scope:
+                        choices.find((option) => option.value === e.target.value)?.members ?? [],
+                    })
+                  }
+                >
+                  <option value="">Все счета</option>
+                  {scope && !choices.some((s) => s.value === scope) && (
+                    <option value={scope}>Выбранный счёт</option>
+                  )}
+                  {choices.map((s) => (
+                    <option key={s.value} value={s.value}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
           {!chosen.length ? (
             <p>Выберите хотя бы один класс активов.</p>
           ) : !validPeriod ? (
@@ -265,9 +312,15 @@ export default function AssetResult() {
             <>
               <div className={styles.total}>
                 <span className={sheet.figureLabel}>
-                  {data.partial ? "Известная часть результата" : "Результат выбранных активов"}
+                  {data.performance?.pnl_kopecks != null
+                    ? "Результат за расчётный период"
+                    : data.partial
+                      ? "Известная часть результата"
+                      : "Результат выбранных активов"}
                 </span>
-                <strong className={sheet.hero}>{money(data.amount_kopecks)}</strong>
+                <strong className={sheet.hero}>
+                  {money(data.performance?.pnl_kopecks ?? data.amount_kopecks)}
+                </strong>
                 {data.rate !== null &&
                   data.rate_method === "modified_dietz" &&
                   data.rate_period && (
@@ -283,7 +336,15 @@ export default function AssetResult() {
                     </span>
                   )}
               </div>
-              {data.partial && (
+              {data.performance && <PortfolioRates data={data.performance} />}
+              {data.performance?.pnl_kopecks != null &&
+                data.amount_kopecks != null &&
+                (data.partial || data.performance.pnl_kopecks !== data.amount_kopecks) && (
+                  <p className={styles.meta}>
+                    По раскрытым позициям · {money(data.amount_kopecks)}. Даты указаны в деталях.
+                  </p>
+                )}
+              {data.partial && data.performance?.pnl_kopecks == null && (
                 <p className={sheet.gapNote}>
                   {data.amount_kopecks === null
                     ? "Для выбранного состава пока нет подтверждённого результата."

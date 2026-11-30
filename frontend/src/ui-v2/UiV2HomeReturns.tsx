@@ -54,7 +54,7 @@ export function UiV2HomeReturns({ mainSettled }: { mainSettled: boolean }) {
           <p className={styles.kicker}>За всю историю</p>
           <h2 id="home-returns-title">Доходность бумаг</h2>
         </div>
-        <Link className={styles.link} to="/v2/returns">
+        <Link className={styles.link} to="/v2/returns?view=overview">
           Все бумаги →
         </Link>
       </div>

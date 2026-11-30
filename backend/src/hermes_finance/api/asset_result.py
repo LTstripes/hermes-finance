@@ -46,7 +46,21 @@ class Group(DTO):
     items: list[Item]
 
 
+class SelectedMetric(DTO):
+    value: str | None
+    reason: str | None
+
+
+class SelectedRates(DTO):
+    estimate: bool = False
+    period: Period | None
+    pnl_kopecks: str | None
+    xirr: SelectedMetric
+    twrr: SelectedMetric
+
+
 class AssetResult(DTO):
+    performance: SelectedRates
     period: Period | None
     scopes: list[AccountScope]
     amount_kopecks: str | None
@@ -64,6 +78,7 @@ def asset_result(
     response: Response,
     asset_class: Annotated[list[AssetClass] | None, Query()] = None,
     scope: Annotated[list[str] | None, Query()] = None,
+    mode: Literal["broker", "selection"] = "selection",
     start: date | None = None,
     end: date | None = None,
     session: Session = Depends(session_for_request),
@@ -72,13 +87,19 @@ def asset_result(
     if (
         (start is None) != (end is None)
         or (start and end and start >= end)
-        or any(len(request.query_params.getlist(key)) > 1 for key in ("start", "end"))
-        or set(request.query_params) - {"asset_class", "scope", "start", "end"}
+        or any(len(request.query_params.getlist(key)) > 1 for key in ("start", "end", "mode"))
+        or (mode == "broker" and (scope or asset_class))
+        or set(request.query_params) - {"asset_class", "scope", "start", "end", "mode"}
     ):
         raise HTTPException(422, "returns_selection_invalid", headers={"Cache-Control": "no-store"})
     try:
         return read_asset_result(
-            session, asset_classes=asset_class, selected_scopes=scope, start=start, end=end
+            session,
+            asset_classes=asset_class,
+            selected_scopes=scope,
+            start=start,
+            end=end,
+            broker=mode == "broker",
         )
     except ValueError as exc:
         if str(exc) != "unknown account selection":
