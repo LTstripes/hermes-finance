@@ -5,7 +5,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { notifyApiWrite } from "../api/client";
 import type { Overall } from "./returns/overall";
 import { incomeFixture, overallFixture } from "./returns/overallFixtures";
-import UiV2ReturnsPage from "./UiV2ReturnsPage";
+import { UiV2ReturnsEntry } from "./UiV2Entry";
 
 const response = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -54,7 +54,7 @@ function setup(
       <MemoryRouter initialEntries={[path]}>
         <Location />
         <Routes>
-          <Route path="/v2/returns" element={<UiV2ReturnsPage />} />
+          <Route path="/v2/returns" element={<UiV2ReturnsEntry />} />
           <Route path="/v2/returns/instrument/:isin" element={<h1>Отдельная карточка</h1>} />
         </Routes>
       </MemoryRouter>

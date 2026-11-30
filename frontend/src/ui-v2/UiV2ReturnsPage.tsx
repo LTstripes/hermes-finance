@@ -87,20 +87,7 @@ function InstrumentIncome({
   );
 }
 
-const AssetResult = lazy(() => import("./returns/AssetResult"));
-
 export default function UiV2ReturnsPage() {
-  const [params] = useSearchParams();
-  return params.get("view") === "portfolio" ? (
-    <Suspense fallback={<UiV2Skeleton label="Загружаем портфель…" />}>
-      <AssetResult />
-    </Suspense>
-  ) : (
-    <BrokerOverview />
-  );
-}
-
-function BrokerOverview() {
   const queryClient = useQueryClient();
   const location = useLocation();
   const navigate = useNavigate();

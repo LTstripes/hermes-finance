@@ -119,9 +119,17 @@ export function UiV2ReturnsAccountEntry() {
   );
 }
 
+const AssetResult = lazy(() => import("./returns/AssetResult"));
+
 export function UiV2ReturnsEntry() {
   const location = useLocation();
   const [params] = useSearchParams();
+  if (params.get("view") === "portfolio")
+    return (
+      <SuspenseFrame>
+        <AssetResult />
+      </SuspenseFrame>
+    );
   if (params.has("month") && !params.has("start") && !params.has("end"))
     return <ReturnsMonthRedirect />;
   if (["scope", "start", "end", "period", "month", "categories"].some((key) => params.has(key)))
