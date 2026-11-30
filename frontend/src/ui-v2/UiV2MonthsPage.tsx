@@ -287,11 +287,17 @@ export default function UiV2MonthsPage() {
         <th scope="row">{monthName(month)}</th>
         <td>{month.status === "closed" ? "Закрыт" : "Черновик"}</td>
         <td className={styles.money} title={moneyText(capital, "—")}>
-          {moneyWholeText(capital, "—")}
+          <span className={styles.mobileLabel} aria-hidden="true">
+            Ликвидный капитал
+          </span>
+          <span className={styles.amount}>{moneyWholeText(capital, "—")}</span>
           {partial && capital ? <small className={styles.hint}>неполный</small> : null}
         </td>
         <td className={styles.money} title={moneyText(income, "—")}>
-          {moneyWholeText(income, "—")}
+          <span className={styles.mobileLabel} aria-hidden="true">
+            Пассивный доход
+          </span>
+          <span className={styles.amount}>{moneyWholeText(income, "—")}</span>
         </td>
         <td>{monthActions(month)}</td>
       </tr>

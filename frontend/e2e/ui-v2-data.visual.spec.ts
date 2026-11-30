@@ -487,3 +487,27 @@ test("@viewport-owned Export and copies fit desktop zoom and 720px content", asy
     expect(evidence.errors).toEqual([]);
   }
 });
+
+test("ui-v2 mobile header shows a long title beside the month @viewport-owned", async ({
+  page,
+}) => {
+  await installDataApi(page);
+  await page.goto("/v2/data/catalogs");
+  const title = page.getByRole("heading", { level: 1 });
+  const month = page.getByRole("link", { name: /Рабочий месяц:/ });
+  for (const width of [360, 390]) {
+    await page.setViewportSize({ width, height: 812 });
+    await expect(title).toBeVisible();
+    const text = await title.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getBoundingClientRect().toJSON();
+    });
+    const monthBox = await month.boundingBox();
+    const bar = await page.locator("aside").first().boundingBox();
+    if (!monthBox || !bar) throw new Error("Mobile header is missing");
+    expect(text.right).toBeLessThanOrEqual(monthBox.x);
+    expect(text.bottom).toBeLessThanOrEqual(bar.y + bar.height);
+    expect(text.top).toBeGreaterThanOrEqual(bar.y);
+  }
+});

@@ -1965,3 +1965,39 @@ test("ui-v2 salary tax in month and closed report fits desktop and mobile @viewp
     }
   }
 });
+
+test("ui-v2 mobile month rows keep amounts and actions together @viewport-owned", async ({
+  page,
+}) => {
+  await installReportsApi(page);
+  await page.goto("/v2/data/months");
+  const row = page.getByTestId("reports-row-91");
+  const amount = row.getByText("2 803 900 ₽", { exact: true });
+  const actions = row.getByRole("button", { name: /Действия месяца/ });
+  for (const width of [360, 390]) {
+    await page.setViewportSize({ width, height: 812 });
+    await expect(amount).toBeVisible();
+    await expect(row.getByText("Ликвидный капитал", { exact: true })).toBeVisible();
+    const name = row.getByRole("rowheader").locator("span").first();
+    for (const value of [name, amount]) {
+      expect(
+        await value.evaluate((el) => {
+          const text = document.createRange();
+          text.selectNodeContents(el);
+          return text.getClientRects().length;
+        }),
+      ).toBe(1);
+    }
+    const open = await row.getByRole("link", { name: "Открыть" }).boundingBox();
+    const menu = await actions.boundingBox();
+    if (!open || !menu) throw new Error("Month actions are missing");
+    expect(menu.x).toBeGreaterThanOrEqual(open.x + open.width);
+    expect(menu.x + menu.width).toBeLessThanOrEqual(width);
+    await actions.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("menuitem", { name: "Редактор" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(actions).toBeFocused();
+    await assertBounded(page);
+  }
+});

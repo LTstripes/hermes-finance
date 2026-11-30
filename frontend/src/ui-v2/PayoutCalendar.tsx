@@ -132,8 +132,10 @@ export function PayoutCalendar({
                             className={styles.paymentAmount}
                             title={calendarTotal([item.expected_net_amount])}
                           >
-                            {item.is_approximate ? "≈ " : ""}
-                            {wholeMoneyText(item.expected_net_amount)}
+                            <span className={styles.amount}>
+                              {item.is_approximate ? "≈ " : ""}
+                              {wholeMoneyText(item.expected_net_amount)}
+                            </span>
                             {item.payout_comparison && (
                               <ComparisonDetails data={item.payout_comparison} kind="coupon" />
                             )}
