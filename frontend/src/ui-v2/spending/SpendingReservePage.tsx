@@ -314,7 +314,13 @@ export default function SpendingReservePage() {
   const [candidate, setCandidate] = useState<(Purchase & { ruleId: number }) | null>(null);
   const query = useQuery({ queryKey, queryFn: ({ signal }) => getReserve(signal) });
   const data = query.data;
-  const settingsOpen = settingsChoice ?? !data?.plan.sources.length;
+  const hasPlan =
+    !!data &&
+    (data.plan.sources.length > 0 ||
+      data.plan.categories.length > 0 ||
+      data.rules.length > 0 ||
+      data.payment_candidates.length > 0);
+  const settingsOpen = settingsChoice ?? (hasPlan && !data?.plan.sources.length);
   const targetAmount = Number(data?.target?.amount);
   const calendarPeak = Math.max(
     0,
@@ -347,6 +353,9 @@ export default function SpendingReservePage() {
           <UiV2Loading label="Загружаем подушку" />
         ) : (
           <>
+            {!hasPlan && !settingsOpen && (
+              <p>Выберите счета для резерва и укажите обязательные расходы в настройках подушки.</p>
+            )}
             <div
               id="reserve-settings"
               hidden={!settingsOpen}
@@ -354,6 +363,10 @@ export default function SpendingReservePage() {
             >
               <ReserveSettings data={data} />
             </div>
+          </>
+        )}
+        {data && !query.isError && hasPlan && (
+          <>
             <section className={sheet.section}>
               <div className={sheet.figures}>
                 <div className={sheet.figure}>
