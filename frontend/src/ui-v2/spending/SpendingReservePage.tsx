@@ -596,47 +596,51 @@ export default function SpendingReservePage() {
                 )}
               </Section>
             )}
-            <Section title="Календарь обязательных расходов">
-              <p>
-                В неполном месяце переменная часть пропорциональна числу дней. Продления приходятся
-                на даты оплаты.
-              </p>
-              <Table>
-                <thead>
-                  <tr>
-                    <Th>Месяц</Th>
-                    <Th numeric>Переменные</Th>
-                    <Th>Платежи</Th>
-                    <Th numeric>Всего</Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.calendar.map((m) => (
-                    <tr key={m.month}>
-                      <Td>{formatMonthKey(m.month)}</Td>
-                      <Td numeric>
-                        <Money value={m.variable} />
-                      </Td>
-                      <Td>
-                        {m.payments.map((p) => (
-                          <div className={styles.payment} key={`${p.date}-${p.rule_id}`}>
-                            <span className="num">{shortDate(p.date)}</span>
-                            <span>{p.title}</span>
-                            <strong className="num">
-                              <Money value={p.amount} empty="сумма неизвестна" />
-                            </strong>
-                          </div>
-                        ))}
-                      </Td>
-                      <Td numeric>
-                        <Money value={m.total} />
-                        <ShareBar value={m.total} max={calendarPeak} />
-                      </Td>
+            {data.calendar.some(
+              (m) => m.total !== null || m.variable !== null || m.payments.length > 0,
+            ) && (
+              <Section title="Календарь обязательных расходов">
+                <p>
+                  В неполном месяце переменная часть пропорциональна числу дней. Продления
+                  приходятся на даты оплаты.
+                </p>
+                <Table>
+                  <thead>
+                    <tr>
+                      <Th>Месяц</Th>
+                      <Th numeric>Переменные</Th>
+                      <Th>Платежи</Th>
+                      <Th numeric>Всего</Th>
                     </tr>
-                  ))}
-                </tbody>
-              </Table>
-            </Section>
+                  </thead>
+                  <tbody>
+                    {data.calendar.map((m) => (
+                      <tr key={m.month}>
+                        <Td>{formatMonthKey(m.month)}</Td>
+                        <Td numeric>
+                          <Money value={m.variable} />
+                        </Td>
+                        <Td>
+                          {m.payments.map((p) => (
+                            <div className={styles.payment} key={`${p.date}-${p.rule_id}`}>
+                              <span className="num">{shortDate(p.date)}</span>
+                              <span>{p.title}</span>
+                              <strong className="num">
+                                <Money value={p.amount} empty="сумма неизвестна" />
+                              </strong>
+                            </div>
+                          ))}
+                        </Td>
+                        <Td numeric>
+                          <Money value={m.total} />
+                          <ShareBar value={m.total} max={calendarPeak} />
+                        </Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </Table>
+              </Section>
+            )}
           </>
         )}
       </div>
