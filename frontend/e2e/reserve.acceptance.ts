@@ -7,8 +7,12 @@ test("reserve saves a category budget, reads the calendar, and returns to the se
   await page.getByRole("link", { name: "Подушка", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Подушка безопасности" })).toBeVisible();
   const setup = page.getByRole("button", { name: /^(Настроить подушку|Свернуть настройки)$/ });
-  await expect(setup).toBeVisible();
-  if ((await setup.getAttribute("aria-expanded")) === "false") await setup.click();
+  async function openSettings() {
+    await expect(setup).toBeVisible();
+    if ((await setup.getAttribute("aria-expanded")) === "false") await setup.click();
+    await expect(setup).toHaveAttribute("aria-expanded", "true");
+  }
+  await openSettings();
   await page.getByLabel("С", { exact: true }).fill("2027-01-01");
   await page.getByLabel("До", { exact: true }).fill("2027-06-30");
   await page.getByRole("checkbox", { name: "Продукты", exact: true }).check();
@@ -21,7 +25,7 @@ test("reserve saves a category budget, reads the calendar, and returns to the se
   await expect(goal).toContainText(/228\s000/);
   await page.reload();
   await expect(goal).toBeVisible();
-  if (await setup.isVisible()) await setup.click();
+  await openSettings();
   await expect(page.getByRole("textbox", { name: "Оценка · Продукты" })).toHaveValue("38 000");
   await expect(goal).toContainText(/228\s000/);
   await page.getByRole("link", { name: "Обзор", exact: true }).click();
