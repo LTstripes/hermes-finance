@@ -6,8 +6,9 @@ test("reserve saves a category budget, reads the calendar, and returns to the se
   await page.goto("/v2/spending?month=2026-10");
   await page.getByRole("link", { name: "Подушка", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Подушка безопасности" })).toBeVisible();
-  const setup = page.getByRole("button", { name: "Настроить подушку", exact: true });
-  if (await setup.isVisible()) await setup.click();
+  const setup = page.getByRole("button", { name: /^(Настроить подушку|Свернуть настройки)$/ });
+  await expect(setup).toBeVisible();
+  if ((await setup.getAttribute("aria-expanded")) === "false") await setup.click();
   await page.getByLabel("С", { exact: true }).fill("2027-01-01");
   await page.getByLabel("До", { exact: true }).fill("2027-06-30");
   await page.getByRole("checkbox", { name: "Продукты", exact: true }).check();
