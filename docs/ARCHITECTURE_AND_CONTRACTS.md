@@ -7301,6 +7301,8 @@ is unchanged.
 <a id="c7-returns-selected-basket"></a>
 ### Selected investment basket: bounded first read model
 
+The separate read-only `GET /api/returns/asset-result` view (#1271) combines disjoint instrument-level RUB amounts. Repeated `asset_class` and `scope` narrow the selection. Start and end are paired valuation boundaries, with movements after start through end. The default is available history. The response identifies each component and its evidenced interval. Source securities, actual received interest in closed deposit snapshots and attested physical gold each retain their own evidence requirements. Monthly placements remain distinct even when their names match. Principal and transfers do not enter the sum. An unavailable component stays null; a partial aggregate carries its coverage flag. A supported percentage has its own method and period. The original basket and brokerage-only XIRR keep their existing semantics.
+
 `GET /api/returns/basket?start=...&end=...&categories=brokerage,iis,deposits,gold`
 implements the bounded first panel from [#963 D](https://github.com/LTstripes/hermes-finance/issues/963#issuecomment-6448489993).
 The four checkboxes default ON. The URL retains the exact period and category

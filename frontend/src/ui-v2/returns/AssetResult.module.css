@@ -1,0 +1,142 @@
+.toolbar,
+.line,
+.groups summary,
+.components div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.toolbar h2 {
+  margin: 0;
+}
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  border: 0;
+  padding: 0;
+  margin: 22px 0 12px;
+}
+.filters legend,
+.meta,
+.account,
+.components dt {
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+.filters legend {
+  margin-bottom: 8px;
+}
+.filters label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.filters label:has(:checked) {
+  background: var(--line-2);
+  color: var(--ink);
+}
+.filters input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+.account select,
+.period input,
+.period button {
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 5px 9px;
+}
+.period summary,
+.groups summary {
+  cursor: pointer;
+}
+.period form {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+}
+.period label {
+  display: grid;
+  gap: 4px;
+  font-size: var(--t-sm);
+}
+.total {
+  display: grid;
+  gap: 5px;
+  margin: 26px 0 12px;
+}
+.groups {
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+}
+.groups details {
+  border-bottom: 1px solid var(--line);
+  padding: 0 0 2px;
+}
+.groups summary {
+  justify-content: flex-start;
+  padding: 13px 0;
+  font-weight: var(--w-semibold);
+}
+.groups summary::before {
+  content: "▸";
+  color: var(--muted);
+}
+.groups details[open] > summary::before {
+  content: "▾";
+}
+.groups summary strong {
+  margin-left: auto;
+}
+.item {
+  border-top: 1px solid var(--line);
+  padding: 14px 0 14px 20px;
+}
+.item a,
+.components,
+.meta {
+  font-size: var(--t-sm);
+}
+.components {
+  margin: 8px 0;
+}
+.components div {
+  justify-content: flex-start;
+}
+.components dd {
+  margin: 0;
+}
+.line span,
+.components dd,
+.groups strong {
+  font-family: var(--f-num);
+  font-variant-numeric: tabular-nums;
+}
+.period summary:focus-visible,
+.groups summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+@media (max-width: 600px) {
+  .toolbar {
+    align-items: start;
+  }
+  .item {
+    padding-left: 8px;
+  }
+  .total strong {
+    font-size: clamp(26px, 8vw, 36px);
+  }
+}

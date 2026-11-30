@@ -646,6 +646,8 @@ Exact historical performance uses historical membership, dated cash/in-kind cove
 <a id="returns-workspace"></a>
 ### Returns workspace
 
+**Портфель** на экране «Доходность» показывает известный результат выбранных классов в рублях. Можно оставить все счета или выбрать один счёт, всю историю либо две даты оценок. Вклад каждого класса раскрывается до конкретной бумаги, записи вклада или позиции в физическом золоте. При переходе в карточку бумаги ссылка назад восстанавливает состав, счёт и период. Пустой выбор предлагает включить класс активов. Брокерский обзор и история по месяцам сохраняют собственный охват.
+
 An instrument may show a supported later-start period when its earliest history
 has no reliable opening valuation. Overview, standalone card and AI keep the
 same actual account/issue dates; other unavailable instruments remain visible.

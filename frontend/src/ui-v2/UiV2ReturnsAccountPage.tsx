@@ -264,6 +264,7 @@ export default function UiV2ReturnsAccountPage() {
           label="Разделы доходности"
           tabs={[
             { label: "Обзор", to: "/v2/returns", active: false },
+            { label: "Портфель", to: "/v2/returns?view=portfolio", active: false },
             { label: "По месяцам", to: `/v2/returns/account?${params}`, active: true },
           ]}
         />

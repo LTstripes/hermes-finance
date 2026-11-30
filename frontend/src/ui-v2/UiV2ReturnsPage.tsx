@@ -87,7 +87,20 @@ function InstrumentIncome({
   );
 }
 
+const AssetResult = lazy(() => import("./returns/AssetResult"));
+
 export default function UiV2ReturnsPage() {
+  const [params] = useSearchParams();
+  return params.get("view") === "portfolio" ? (
+    <Suspense fallback={<UiV2Skeleton label="Загружаем портфель…" />}>
+      <AssetResult />
+    </Suspense>
+  ) : (
+    <BrokerOverview />
+  );
+}
+
+function BrokerOverview() {
   const queryClient = useQueryClient();
   const location = useLocation();
   const navigate = useNavigate();
@@ -360,6 +373,7 @@ export default function UiV2ReturnsPage() {
           onNavigate={guardLink}
           tabs={[
             { label: "Обзор", to: "/v2/returns", active: true },
+            { label: "Портфель", to: "/v2/returns?view=portfolio", active: false },
             { label: "По месяцам", to: "/v2/returns/account", active: false },
           ]}
         />
