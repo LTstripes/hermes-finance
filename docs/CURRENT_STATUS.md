@@ -12,7 +12,7 @@
 <a id="s2"></a>
 ## 2. Integrated code and limitations
 
-Изменения версии 1.26.1 описаны в [заметках выпуска](release-notes-1.26.1.md). Предыдущие версии перечислены в [журнале изменений](../CHANGELOG.md). Подробные [результаты проверок и установок по 22 ноября](https://github.com/LTstripes/hermes-finance/blob/b0e41cb0b629205e5df681301dac71f86af88f7d/docs/CURRENT_STATUS.md) доступны по каждой версии.
+Изменения версии 1.27.0 описаны в [заметках выпуска](release-notes-1.27.0.md). Предыдущие версии перечислены в [журнале изменений](../CHANGELOG.md). Подробные [результаты проверок и установок по 22 ноября](https://github.com/LTstripes/hermes-finance/blob/b0e41cb0b629205e5df681301dac71f86af88f7d/docs/CURRENT_STATUS.md) доступны по каждой версии.
 
 <a id="s3"></a>
 ## 3. Next actions

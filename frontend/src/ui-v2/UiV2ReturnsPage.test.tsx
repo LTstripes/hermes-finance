@@ -5,7 +5,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { notifyApiWrite } from "../api/client";
 import type { Overall } from "./returns/overall";
 import { incomeFixture, overallFixture } from "./returns/overallFixtures";
-import UiV2ReturnsPage from "./UiV2ReturnsPage";
+import { UiV2ReturnsEntry } from "./UiV2Entry";
 
 const response = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -54,7 +54,7 @@ function setup(
       <MemoryRouter initialEntries={[path]}>
         <Location />
         <Routes>
-          <Route path="/v2/returns" element={<UiV2ReturnsPage />} />
+          <Route path="/v2/returns" element={<UiV2ReturnsEntry />} />
           <Route path="/v2/returns/instrument/:isin" element={<h1>Отдельная карточка</h1>} />
         </Routes>
       </MemoryRouter>
@@ -843,4 +843,81 @@ test("income cells preserve a known zero and separate payment kinds without a co
   const income = within(table).getAllByRole("row")[1].querySelector("td:last-child");
   expect(income).toHaveTextContent(/^0$/);
   expect(income).not.toHaveTextContent("див.");
+});
+
+test("portfolio composition preserves scope, period and return link while revealing a security", async () => {
+  const path =
+    "/v2/returns?view=portfolio&asset_class=stock&scope=source%3Aexample&start=2026-01-31&end=2026-02-28";
+  const period = { start: "2026-01-31", end: "2026-02-28" };
+  const calls = install(overallFixture(), (url) =>
+    url.pathname.endsWith("/asset-result")
+      ? Promise.resolve(
+          response({
+            amount_kopecks: "12345",
+            partial: true,
+            rate: null,
+            period,
+            scopes: [{ id: "source:example", label: "Учебный счёт" }],
+            classes: [
+              {
+                id: "stock",
+                partial: true,
+                amount_kopecks: "12345",
+                items: [
+                  {
+                    id: "example",
+                    scope: "source:example",
+                    account_label: "Учебный счёт",
+                    isin: "RU0007775219",
+                    label: "Учебная акция",
+                    period,
+                    partial: true,
+                    amount_kopecks: "12345",
+                    components: [{ kind: "dividend", amount_kopecks: "12345" }],
+                  },
+                ],
+              },
+            ],
+          }),
+        )
+      : undefined,
+  );
+  setup(path);
+  expect(await screen.findByText("Известная часть результата")).toBeVisible();
+  expect(screen.getByLabelText("Акции")).toBeChecked();
+  expect(screen.getByLabelText("Золото")).not.toBeChecked();
+  expect(screen.getByLabelText("Счёт")).toHaveValue(JSON.stringify(["source:example"]));
+  const details = screen.getByText("Акции", { selector: "summary span" }).closest("details")!;
+  fireEvent.click(details.querySelector("summary")!);
+  const href = new URL(
+    within(details)
+      .getByRole("link", { name: /Карточка бумаги/ })
+      .getAttribute("href")!,
+    "http://localhost",
+  );
+  expect(href.searchParams.get("back")).toEqual(path);
+  expect(href.searchParams.get("detail_scope")).toEqual("source:example");
+  expect(href.searchParams.get("detail_start")).toEqual(period.start);
+  expect(
+    calls.some((s) =>
+      s.startsWith("/api/returns/asset-result?asset_class=stock&scope=source%3Aexample&start="),
+    ),
+  ).toBe(true);
+  fireEvent.click(screen.getByLabelText("Акции"));
+  expect(await screen.findByText("Выберите хотя бы один класс активов.")).toBeVisible();
+  expect(screen.queryByText("Известная часть результата")).not.toBeInTheDocument();
+  const n = calls.filter((s) => s.startsWith("/api/returns/asset-result")).length;
+  fireEvent.click(screen.getByLabelText("Вклады"));
+  await waitFor(() =>
+    expect(calls.filter((s) => s.startsWith("/api/returns/asset-result")).length).toBeGreaterThan(
+      n,
+    ),
+  );
+  expect(calls.some((s) => s.includes("asset_class=deposit&scope=source%3Aexample"))).toBe(true);
+});
+test("does not fetch portfolio history for a malformed requested interval", async () => {
+  const calls = install();
+  setup("/v2/returns?view=portfolio&start=2026-02-31&end=2026-04-01");
+  expect(await screen.findByText(/Проверьте границы периода/)).toBeVisible();
+  expect(calls.some((s) => s.startsWith("/api/returns/asset-result"))).toBe(false);
 });
