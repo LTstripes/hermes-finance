@@ -364,7 +364,7 @@ it("currency override is only a reviewed journal proposal and context ABA retire
 
 it("mounts the provisional estimate for the selected saved intake", async () => {
   setup();
-  expect(await screen.findByText("Предварительная доходность по source-intake")).toBeVisible();
+  expect(await screen.findByText("Предварительная доходность по выписке")).toBeVisible();
 });
 
 it("explicit Month source selection retires another original and leaves the saved source selected without bytes", async () => {

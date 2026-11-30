@@ -347,7 +347,7 @@ test("ui-v2 Catalogs desktop: accounts, instruments and mappings stay bounded", 
 }, testInfo) => {
   const evidence = await installDataApi(page);
   await page.goto("/v2/data/catalogs");
-  await expect(page.getByRole("heading", { name: "Справочники и сопоставления" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Счета и инструменты" })).toBeVisible();
   await expect(page.getByTestId("catalog-accounts")).toBeVisible();
   await expect(page.getByText("Синтетический брокерский счёт", { exact: true })).toBeVisible();
   await page.getByRole("tab", { name: /Инструменты/ }).click();
@@ -454,7 +454,9 @@ test("@viewport-owned Export and copies fit desktop zoom and 720px content", asy
       await expect(page.getByTestId("files-no-backups")).toBeVisible();
       await expect(page.getByTestId("files-backups")).not.toContainText(/восстановлен|необратимо/i);
     } else {
-      await expect(page.getByRole("table", { name: "Резервные копии" })).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: `Действия с копией ${evidence.backup.name}` }),
+      ).toBeVisible();
       await expect(page.getByLabel("Месяц отчёта")).toHaveValue("91");
     }
     for (const width of [1024, 1280, 1440, 1920]) {

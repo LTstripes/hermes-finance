@@ -99,9 +99,7 @@ export default function UiV2DataSourcesPage() {
     const month = resolution.month;
     content = (
       <>
-        <DataMonthContext automatic={resolution.automatic} month={month}>
-          <Link to={`/v2/data?month=${month.id}`}>Проверка данных →</Link>
-        </DataMonthContext>
+        <DataMonthContext automatic={resolution.automatic} month={month} />
         <MonthToolbar months={months} onSelect={selectMonth} selected={month} />
         {!freshnessReady ? (
           freshnessQuery.isError ? (

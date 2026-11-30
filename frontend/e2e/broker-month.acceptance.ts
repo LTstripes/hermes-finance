@@ -1342,7 +1342,7 @@ test("lost source POST response reads old key first, exact replay is duplicate, 
   await expect(page.getByRole("heading", { name: "Настройки", exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Счета и инструменты", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "Справочники и сопоставления", exact: true }),
+    page.getByRole("heading", { name: "Счета и инструменты", exact: true }),
   ).toBeVisible();
   await page.goBack();
   await expect(page.getByRole("heading", { name: "Настройки", exact: true })).toBeVisible();

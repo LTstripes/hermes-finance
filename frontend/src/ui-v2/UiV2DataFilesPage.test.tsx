@@ -217,6 +217,21 @@ describe("UI v2 Data files", () => {
     expect(screen.getByTestId("files-backups")).not.toHaveTextContent(/восстановлен|необратимо/i);
   });
 
+  it("keeps the newest backup visible and reveals older copies with their restore actions", async () => {
+    const user = userEvent.setup();
+    const { mount, calls } = setup({ listedBackups: [backups[0], preRestoreBackup] });
+    mount();
+    expect(await screen.findByText("8,2 КБ")).toBeVisible();
+    expect(screen.getByText(preRestoreBackup.name)).toBeVisible();
+    const history = screen.getByText("Предыдущие копии (1)");
+    expect(history.closest("details")).not.toHaveAttribute("open");
+    await user.click(history);
+    expect(screen.getByText("4,1 КБ")).toBeVisible();
+    await openRestore(user, backups[0].name);
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(backups[0].name);
+    expect(calls.some(({ method }) => method === "POST")).toBe(false);
+  });
+
   it("requires an explicit month when only drafts exist", async () => {
     const user = userEvent.setup();
     const { calls, mount } = setup({
@@ -556,6 +571,7 @@ describe("UI v2 Data files", () => {
       preRestoreBackup.name,
     );
 
+    await user.click(screen.getByText(/Предыдущие копии/));
     await openRestore(user, secondTarget.name);
     await user.click(
       within(await screen.findByRole("alertdialog")).getByRole("button", {
