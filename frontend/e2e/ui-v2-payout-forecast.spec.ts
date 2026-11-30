@@ -537,3 +537,48 @@ test("legacy statement import stays collapsed and expands on hash navigation and
   expect(api.posts).toEqual([]);
   expect(api.errors).toEqual([]);
 });
+
+test("ui-v2 mobile payout totals and amounts fit the forecast @viewport-owned", async ({
+  page,
+}) => {
+  await installPayoutApi(page);
+  const large = money("4567890.12");
+  await page.route("**/api/payouts/calendar?**", (route) =>
+    route.fulfill({
+      json: [
+        {
+          ...payoutCalendar[0],
+          coupon: large,
+          dividend: money("0.00"),
+          redemption: money("0.00"),
+          passive_net: large,
+          total_net: large,
+          items: [{ ...payoutCalendar[0].items[0], expected_net_amount: large }],
+        },
+      ],
+    }),
+  );
+  await page.goto("/v2/data/payouts?month=12");
+  const forecast = page.getByRole("region", { name: "Основной прогноз" });
+  for (const width of [360, 390]) {
+    await page.setViewportSize({ width, height: 812 });
+    await expect(forecast.locator("dd").first()).toContainText("4 567 890,12");
+    for (const amount of [
+      forecast.locator("dd").first(),
+      forecast.locator("td:last-child > span").first(),
+    ]) {
+      const measured = await amount.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const lines = [...range.getClientRects()].filter((rect) => rect.width);
+        return {
+          lines: new Set(lines.map((line) => line.top)).size,
+          right: range.getBoundingClientRect().right,
+        };
+      });
+      expect(measured.lines).toBe(1);
+      expect(measured.right).toBeLessThanOrEqual(width);
+    }
+    await assertNoPageOverflow(page);
+  }
+});

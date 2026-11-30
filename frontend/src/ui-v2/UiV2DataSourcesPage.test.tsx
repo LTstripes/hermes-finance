@@ -335,10 +335,7 @@ describe("UI v2 Data sources", () => {
       "href",
       "/v2/data/app?month=12",
     );
-    expect(screen.getByRole("link", { name: "Проверка данных →" })).toHaveAttribute(
-      "href",
-      "/v2/data?month=12",
-    );
+    expect(screen.queryByRole("link", { name: "Проверка данных →" })).toBeNull();
   });
 
   it("keeps the exact Close month and step from monthly-close-v2 on native return", async () => {

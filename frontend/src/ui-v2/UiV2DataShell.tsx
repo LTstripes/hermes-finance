@@ -73,7 +73,7 @@ export function UiV2DataFrame({
   busy?: boolean;
   children: ReactNode;
   monthId?: number;
-  subtitle: string;
+  subtitle?: string;
   title: string;
 }) {
   return (
@@ -85,7 +85,7 @@ export function UiV2DataFrame({
         <>
           <p className={styles.eyebrow}>{active === "payouts" ? "Доход и планы" : "Настройки"}</p>
           <h1>{title}</h1>
-          <p className={styles.subtitle}>{subtitle}</p>
+          {subtitle ? <p className={styles.subtitle}>{subtitle}</p> : null}
         </>
       }
     >

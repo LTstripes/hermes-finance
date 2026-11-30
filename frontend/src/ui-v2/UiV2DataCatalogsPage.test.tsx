@@ -175,9 +175,7 @@ describe("UiV2DataCatalogsPage", () => {
     renderPage();
 
     expect(await screen.findByTestId("catalog-accounts")).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { name: "Справочники и сопоставления" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Счета и инструменты" })).toBeInTheDocument();
     expect(screen.getAllByRole("columnheader", { name: "Учёт" })).toHaveLength(2);
     expect(screen.queryByRole("columnheader", { name: "В капитале" })).toBeNull();
     expect(screen.queryByRole("columnheader", { name: "В доходности" })).toBeNull();

@@ -98,12 +98,31 @@ export function Info({ label, children }: { label: string; children: ReactNode }
   const ref = useRef<HTMLDetailsElement>(null);
   const [open, setOpen] = useState(false);
   useLayoutEffect(() => {
-    if (!open) return;
+    const details = ref.current;
+    const trigger = details?.querySelector("summary");
+    const panel = details?.querySelector("div");
+    if (!open || !details || !trigger || !panel) return;
+    const dismissOutside = (event: MouseEvent) => {
+      if (event.target instanceof Node && !details.contains(event.target)) details.open = false;
+    };
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || !details.open) return;
+      const returnFocus = details.contains(document.activeElement);
+      details.open = false;
+      if (returnFocus) trigger.focus({ preventScroll: true });
+      event.preventDefault();
+    };
     const place = () => {
-      const details = ref.current;
-      const panel = details?.querySelector("div");
-      if (!details || !panel) return;
-      const anchor = details.getBoundingClientRect();
+      const anchor = trigger.getBoundingClientRect();
+      if (
+        anchor.bottom < 0 ||
+        anchor.top > window.innerHeight ||
+        anchor.right < 0 ||
+        anchor.left > window.innerWidth
+      ) {
+        details.open = false;
+        return;
+      }
       const left = Math.max(16, (details.closest("main")?.getBoundingClientRect().left ?? 0) + 16);
       const width = Math.min(310, window.innerWidth - left - 16);
       panel.style.width = `${width}px`;
@@ -111,15 +130,24 @@ export function Info({ label, children }: { label: string; children: ReactNode }
       panel.style.top = `${Math.max(16, Math.min(anchor.bottom + 8, window.innerHeight - panel.offsetHeight - 16))}px`;
     };
     place();
+    document.addEventListener("click", dismissOutside, true);
+    document.addEventListener("keydown", dismissOnEscape);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
+      document.removeEventListener("click", dismissOutside, true);
+      document.removeEventListener("keydown", dismissOnEscape);
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
   }, [open]);
   return (
-    <details ref={ref} className={styles.info} onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details
+      ref={ref}
+      name="returns-metric-info"
+      className={styles.info}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
       <summary aria-label={`Подробнее: ${label}`}>ⓘ</summary>
       <div>{children}</div>
     </details>

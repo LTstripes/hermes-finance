@@ -219,3 +219,77 @@
 .monthTable td:last-child {
   padding-left: var(--t-xs);
 }
+
+.mobileLabel {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  .monthTable,
+  .monthTable tbody {
+    display: block;
+  }
+  .monthTable thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .monthTable tbody > tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 6px 10px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .monthTable tbody th[scope="row"],
+  .monthTable tbody td {
+    width: auto;
+    padding: 0;
+    border: 0;
+  }
+  .monthTable td:nth-child(2) {
+    color: var(--muted);
+  }
+  .monthTable td.money {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-column: 1 / -1;
+    align-items: baseline;
+    gap: 0 8px;
+  }
+  .monthTable .mobileLabel {
+    display: inline;
+    text-align: left;
+    color: var(--muted);
+  }
+  .monthTable .amount {
+    white-space: nowrap;
+  }
+  .money small {
+    grid-column: 2;
+  }
+  .monthTable td:last-child {
+    grid-column: 1 / -1;
+    padding: 0;
+  }
+  .monthTable .actions {
+    justify-content: flex-end;
+    margin-top: 4px;
+  }
+  .monthTable .actions button[aria-haspopup="menu"] {
+    min-width: var(--returns-row-height);
+    min-height: var(--returns-row-height);
+  }
+  .missingGroup .row {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+  .missingGroup .row .actions > a {
+    width: auto;
+    min-width: 0;
+  }
+}

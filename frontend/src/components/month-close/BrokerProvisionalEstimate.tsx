@@ -126,7 +126,7 @@ export function BrokerProvisionalEstimate({
         );
         if (generation.current !== epoch) return;
         if (!contextMatches(fresh, intake))
-          throw new Error("Контекст не соответствует выбранному source-intake или оригиналу.");
+          throw new Error("Данные расчёта относятся к другому разбору или файлу выписки.");
         setContext(fresh);
       } else if (context) {
         const fresh = await provisionalRequest<ProvisionalResult>(
@@ -171,24 +171,21 @@ export function BrokerProvisionalEstimate({
 
   const blocked = disabled || busy;
   return (
-    <section className={styles.panel} aria-label="Предварительная доходность по source-intake">
-      <h3>Предварительная доходность по source-intake</h3>
+    <section className={styles.panel} aria-label="Предварительная доходность по выписке">
+      <h3>Предварительная доходность по выписке</h3>
       <p className={styles.qualification}>
-        Read-only оценка по нативным EOD-итогам журнала и явно выбранным допущениям. Это не S3, не
-        Close, не финансовый Apply и не годовая доходность. Неизвестные движения не считаются нулём:
-        каждое допущение выбирается отдельно.
+        Оценка за период выписки учитывает остатки на начало и конец периода, а также выбранные
+        допущения по движениям денег. Результат сценария не меняет данные месяца.
       </p>
       {intake.state.account_id === null && (
         <p role="status">
-          Разбор не привязан к счёту в приложении. Расчёт идёт в source-native гипотетической
-          области одного выбранного оригинала: без финансового Apply, принятия счёта или утверждения
-          полноты портфеля. Сопоставление со счётом в приложении не выполняется.
+          Расчёт охватывает только счёт из этой выписки. Связь со счётом в приложении не
+          установлена.
         </p>
       )}
       {!file && (
         <p role="status">
-          Оригинал XML не выбран. Выбери тот же неизменённый файл; после перезагрузки журнал хранит
-          наблюдения, но не сами байты.
+          Оригинал XML не выбран. Для расчёта приложи тот же файл, по которому сохранён разбор.
         </p>
       )}
       <button type="button" disabled={blocked || !file} onClick={() => void run("context")}>
@@ -202,13 +199,13 @@ export function BrokerProvisionalEstimate({
           <div className={styles.facts}>
             <p>
               {formatDate(context.t0)} · бумаги:{" "}
-              {statementMoney(context.observed.positions_value_opening_kopecks)} · RUB cash:{" "}
+              {statementMoney(context.observed.positions_value_opening_kopecks)} · деньги в рублях:{" "}
               {statementMoney(context.observed.cash_opening_kopecks)} · итого:{" "}
               {statementMoney(context.observed.total_opening_kopecks)}
             </p>
             <p>
               {formatDate(context.t1)} · бумаги:{" "}
-              {statementMoney(context.observed.positions_value_closing_kopecks)} · RUB cash:{" "}
+              {statementMoney(context.observed.positions_value_closing_kopecks)} · деньги в рублях:{" "}
               {statementMoney(context.observed.cash_closing_kopecks)} · итого:{" "}
               {statementMoney(context.observed.total_closing_kopecks)}
             </p>
@@ -221,14 +218,14 @@ export function BrokerProvisionalEstimate({
             </p>
             {context.observed.cash && (
               <p className={styles.note}>
-                RUB cash source: {context.observed.cash.beginning_amount ?? "—"} →{" "}
+                Остаток денег по выписке: {context.observed.cash.beginning_amount ?? "—"} →{" "}
                 {context.observed.cash.ending_amount ?? "—"} RUB
               </p>
             )}
             <p className={styles.note}>
-              Область сценария:{" "}
+              Счёт для расчёта:{" "}
               {context.scope === "native_source"
-                ? `нативный счёт строк ${context.native_source_account ?? "—"}; счёт в приложении не задан`
+                ? `${context.native_source_account ?? "—"} по выписке`
                 : `Счёт в приложении #${context.account_id ?? "—"}`}
             </p>
           </div>
@@ -247,8 +244,8 @@ export function BrokerProvisionalEstimate({
                 <thead>
                   <tr>
                     <th>ISIN</th>
-                    <th>Начало, source</th>
-                    <th>Конец, source</th>
+                    <th>Начало периода</th>
+                    <th>Конец периода</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -262,8 +259,7 @@ export function BrokerProvisionalEstimate({
                 </tbody>
               </table>
               <p className={styles.note}>
-                Source-значения показаны как в отчёте; итоги выше пересчитаны в копейки без
-                округления.
+                В таблице приведены стоимости из выписки. Итоги рассчитаны в копейках.
               </p>
             </details>
           )}
@@ -283,13 +279,15 @@ export function BrokerProvisionalEstimate({
           )}
           <h4>Внешние движения</h4>
           {context.candidates.length === 0 ? (
-            <p>Распознанных входящих кандидатов нет. Это не доказательство отсутствия движений.</p>
+            <p>
+              В выписке не найдены возможные пополнения. Полнота внешних движений не подтверждена.
+            </p>
           ) : (
             <ul>
               {context.candidates.map((candidate) => (
                 <li key={candidate.source_reference}>
                   {formatDate(candidate.event_date)} · +{candidate.source_amount} RUB · дата
-                  проводки, внешность для портфеля не доказана
+                  проводки. Внешнее пополнение портфеля не подтверждено
                 </li>
               ))}
             </ul>

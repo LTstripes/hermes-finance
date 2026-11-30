@@ -121,7 +121,8 @@
 .primaryButton:focus-visible,
 .secondaryButton:focus-visible,
 .monthSelect:focus-visible,
-.technicalDisclosure summary:focus-visible {
+.technicalDisclosure summary:focus-visible,
+.backupHistory summary:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 3px;
 }
@@ -171,6 +172,9 @@
   background: var(--surface-2);
 }
 .backupHeaderAction {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-shrink: 0;
 }
 .backupName {
@@ -235,6 +239,14 @@
   color: var(--ink);
   font: var(--w-semibold) var(--t-xl) / 1.25 var(--f-num);
   font-variant-numeric: tabular-nums;
+}
+.backupHistory summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: var(--w-semibold);
+}
+.backupHistory[open] summary {
+  margin-bottom: 8px;
 }
 .backupTable {
   width: 100%;

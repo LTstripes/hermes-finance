@@ -1243,12 +1243,12 @@
     width: 44%;
     height: var(--mobile-header-height);
     margin: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    align-content: center;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
     color: var(--surface);
     font-size: var(--t-md);
-    line-height: var(--mobile-header-height);
+    line-height: 1.15;
   }
   .main {
     padding: var(--mobile-page-space) var(--mobile-page-space)
