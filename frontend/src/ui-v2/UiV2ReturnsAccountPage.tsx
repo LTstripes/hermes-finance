@@ -9,6 +9,7 @@ import layout from "./returns/Dashboard.module.css";
 import { reasonCopy } from "../lib/reasonCopy";
 import { breakdownRows } from "./returns/breakdown";
 import { UiV2Skeleton } from "./UiV2StateBlocks";
+import { portfolioLink } from "./returns/portfolioSelection";
 import { UiV2Tabs } from "./UiV2Tabs";
 import { ReturnsMonthInstruments as Instruments } from "./returns/ReturnsMonthInstruments";
 import {
@@ -264,7 +265,7 @@ export default function UiV2ReturnsAccountPage() {
           label="Разделы доходности"
           tabs={[
             { label: "Обзор", to: "/v2/returns", active: false },
-            { label: "Портфель", to: "/v2/returns?view=portfolio", active: false },
+            { label: "Портфель", to: portfolioLink(), active: false },
             { label: "По месяцам", to: `/v2/returns/account?${params}`, active: true },
           ]}
         />

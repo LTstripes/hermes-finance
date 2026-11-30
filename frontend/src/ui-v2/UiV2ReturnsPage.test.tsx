@@ -956,6 +956,12 @@ test("composition remembers the mode and scope, and keeps independent zero and u
   setup();
   expect(await screen.findByLabelText("Вклады")).toBeChecked();
   expect(screen.getByTestId("location")).toHaveTextContent("asset_class=deposit");
+  fireEvent.click(screen.getByRole("link", { name: "Обзор" }));
+  const custom = await screen.findByRole("link", { name: "Свой состав" });
+  expect(custom.getAttribute("href")).toContain("asset_class=deposit");
+  fireEvent.click(custom);
+  expect(await screen.findByLabelText("Вклады")).toBeChecked();
+  expect(screen.getByLabelText("Золото")).not.toBeChecked();
 });
 
 test("does not fetch portfolio history for a malformed requested interval", async () => {

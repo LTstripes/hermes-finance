@@ -10,6 +10,11 @@ export function portfolioMode(params: URLSearchParams): PortfolioMode {
   const mode = params.get("mode");
   return mode === "custom" || mode === "broker" ? mode : "all";
 }
+export function portfolioLink(custom = false) {
+  const query =
+    savedPortfolioSelection(custom) || (custom ? "view=portfolio&mode=custom" : "view=portfolio");
+  return `/v2/returns?${query}`;
+}
 export function savePortfolioSelection(params: URLSearchParams) {
   try {
     localStorage.setItem(key, params.toString());

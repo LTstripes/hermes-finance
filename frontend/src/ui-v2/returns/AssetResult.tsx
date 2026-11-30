@@ -235,7 +235,7 @@ export default function AssetResult() {
           label="Разделы доходности"
           tabs={[
             { label: "Обзор", to: "/v2/returns?view=overview", active: false },
-            { label: "Портфель", to: "/v2/returns?view=portfolio", active: true },
+            { label: "Портфель", to: location.pathname + location.search, active: true },
             { label: "По месяцам", to: "/v2/returns/account", active: false },
           ]}
         />

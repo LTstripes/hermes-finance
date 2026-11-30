@@ -224,6 +224,26 @@ def deposit_values(session, account_ids, start, end):
     return streams
 
 
+def has_unlinked_savings_transfers(session, account_ids, start, end):
+    # The bank proves the posting on its own account. Its CSV does not
+    # identify the corresponding full-account leg or a linked transfer.
+    schedules = session.scalars(
+        select(DepositReturnEvidence.schedule_json)
+        .join(DepositSnapshot, DepositSnapshot.id == DepositReturnEvidence.snapshot_id)
+        .join(ReportingMonth, ReportingMonth.id == DepositSnapshot.reporting_month_id)
+        .where(
+            DepositSnapshot.account_id.in_(account_ids),
+            ReportingMonth.period_start <= end,
+            ReportingMonth.period_end >= start,
+        )
+    )
+    return any(
+        start.isoformat() <= day <= end.isoformat() and amount
+        for raw in schedules
+        for day, amount in json.loads(raw)["flows"]
+    )
+
+
 def stale_gold_boundary(session, account_ids, start, end):
     return (
         session.scalar(

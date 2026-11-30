@@ -26,6 +26,7 @@ from hermes_finance.services.selected_asset_evidence import (
     deposit_values,
     gold_overlaps_securities,
     gold_values,
+    has_unlinked_savings_transfers,
     security_values,
     stale_gold_boundary,
 )
@@ -79,6 +80,8 @@ def _full_account_rates(session, expected, explicit_account, start, end, *, exac
         return _missing("membership")
 
     selected_ids = expected if explicit_account else members
+    if has_unlinked_savings_transfers(session, selected_ids, start, end):
+        return _missing("savings_transfer")
     if stale_gold_boundary(session, selected_ids, start, end):
         return _missing("gold_valuation")
     if session.scalar(

@@ -115,14 +115,17 @@ def test_deposit_evidence_downgrade_requires_empty_schedules(tmp_path):
     with sqlite3.connect(path) as c:
         c.execute("INSERT INTO accounts(id,name,account_type) VALUES(1,'Synthetic','savings')")
         c.execute(
-            "INSERT INTO reporting_months(id,year,month,period_start,period_end,status) VALUES(1,2030,1,'2030-01-01','2030-01-31','draft')"
+            "INSERT INTO reporting_months(id,year,month,period_start,period_end,snapshot_date,status) VALUES(1,2030,1,'2030-01-01','2030-01-31','2030-01-31','draft')"
         )
         c.execute(
             "INSERT INTO deposit_snapshots(id,reporting_month_id,account_id,name,deposit_type,balance_kopecks,annual_rate_basis_points,expected_monthly_interest_kopecks) VALUES(1,1,1,'Synthetic','savings',0,0,0)"
         )
         c.execute("INSERT INTO deposit_return_evidence VALUES(1,'{}')")
     failed = run_alembic(path, "downgrade", previous)
-    assert failed.returncode and "require forward recovery" in failed.stderr
+    assert (
+        failed.returncode
+        and "Saved deposit return evidence requires forward recovery" in failed.stderr
+    )
     assert revision_rows(path) == [current]
     with sqlite3.connect(path) as c:
         assert c.execute("SELECT schedule_json FROM deposit_return_evidence").fetchone() == ("{}",)

@@ -15,6 +15,45 @@ from hermes_finance.services.instruments import create_instrument
 from hermes_finance.services.positions import create_position_snapshot
 
 
+def test_full_account_with_bank_transfer_outside_attested_flow_history(tmp_path):
+    import json
+    from datetime import date
+
+    from hermes_finance.persistence import DepositReturnEvidence
+
+    session, db, first, last, account = _history(
+        tmp_path, opening="0", closing="0", closing_date=date(2030, 2, 28), close_months=False
+    )
+    try:
+        for mid, value in ((first, "100"), (last, "101")):
+            row = session.scalars(
+                select(DepositSnapshot).where(DepositSnapshot.reporting_month_id == mid)
+            ).one()
+            update_deposit_snapshot(session, row.id, balance=value)
+            if mid == last:
+                session.add(
+                    DepositReturnEvidence(
+                        snapshot_id=row.id,
+                        schedule_json=json.dumps({"flows": [["2030-02-14", -100]]}),
+                    )
+                )
+                session.commit()
+            close_fixture_month(session, mid)
+        with TestClient(create_app(db)) as client:
+            for scope in ([], [("scope", f"account:{account}")]):
+                rates = client.get(
+                    "/api/returns/asset-result",
+                    params=[("start", str(START)), ("end", "2030-02-28"), *scope],
+                ).json()["performance"]
+                assert (
+                    rates["xirr"] == rates["twrr"] == {"value": None, "reason": "savings_transfer"}
+                )
+                assert rates["pnl_kopecks"] is None
+    finally:
+        session.close()
+        db.engine.dispose()
+
+
 @pytest.mark.parametrize("closing,rate,pnl", [("110.00", "0.1", "1000"), ("100.00", "0", "0")])
 def test_full_sheet_uses_actual_boundary_values(tmp_path, closing, rate, pnl):
     session, db, first, last, account = _history(
