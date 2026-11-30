@@ -11,6 +11,7 @@ from hermes_finance.api.accounts import router as accounts_router
 from hermes_finance.api.ai_analysis_bundle import router as ai_analysis_bundle_router
 from hermes_finance.api.ai_financial_review import router as ai_financial_review_router
 from hermes_finance.api.analytics import router as analytics_router
+from hermes_finance.api.asset_result import router as asset_result_router
 from hermes_finance.api.backups import router as backups_router
 from hermes_finance.api.broker_identity_mappings import (
     router as broker_identity_mappings_router,
@@ -215,6 +216,7 @@ def create_app(
     application.include_router(source_monthly_returns_router)
     application.include_router(returns_view_router)
     application.include_router(returns_overall_router)
+    application.include_router(asset_result_router)
     application.include_router(source_money_classifications_router)
     application.include_router(broker_statement_return_router)
     application.include_router(broker_statement_what_if_router)

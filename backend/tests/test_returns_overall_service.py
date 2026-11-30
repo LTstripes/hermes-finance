@@ -1646,3 +1646,195 @@ def test_home_summary_counts_unknown_zero_and_ranks_only_common_periods():
     data["instruments"][0]["accounts"][0]["period"] = {"start": END, "end": date(2030, 5, 31)}
     result = summarize_home(data)
     assert result["mixed_periods"] and result["ranked"] == []
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_asset_result_preserves_distinct_monthly_receipts_and_closed_gold_economics(db, duplicate):
+    from sqlalchemy import select
+    from test_owner_manual_gold_history_service import confirm
+    from test_source_instrument_returns_service import BOND, save
+    from test_source_instrument_returns_service import ISIN as STOCK
+
+    from hermes_finance.api.asset_result import AssetResult
+    from hermes_finance.services import asset_result as assets
+
+    save(
+        db,
+        stock=("10", "10", "1000", "997.70"),
+        bond=("2", "2", "2000", "2003.30"),
+        trades=(),
+        extra=(("Дивиденды", STOCK, "0.40"), ("Купон", BOND, "0.60")),
+    )
+    component_rows(db, interest=400)
+    with db.session_factory() as session:
+        gold = session.scalar(select(PositionSnapshot).order_by(PositionSnapshot.id))
+        native = next(iter(assets.returns_view._source_scopes(session).values()))
+        gold.historical_instrument_type = "gold"
+        if duplicate:
+            session.get(Instrument, gold.instrument_id).isin = STOCK
+            session.get(Account, gold.account_id).account_type = "brokerage"
+            session.add(
+                BrokerIdentityMapping(
+                    provider=PROVIDER,
+                    subject_kind="account",
+                    provider_identity=native,
+                    hermes_account_id=gold.account_id,
+                    status="effective",
+                    confirmed_at=datetime(2030, 5, 1, tzinfo=UTC),
+                )
+            )
+        first = session.scalar(select(DepositSnapshot).order_by(DepositSnapshot.id))
+        session.add(
+            DepositSnapshot(
+                reporting_month_id=first.reporting_month_id,
+                account_id=first.account_id,
+                name=first.name,
+                deposit_type=first.deposit_type,
+                balance_kopecks=500000,
+                annual_rate_basis_points=1000,
+                expected_monthly_interest_kopecks=120,
+                actual_interest_received_kopecks=200,
+            )
+        )
+        session.commit()
+        confirm(
+            session,
+            dict(
+                account_id=gold.account_id,
+                instrument_id=gold.instrument_id,
+                expected_revision=0,
+                covered_from="2030-04-01",
+                covered_to="2030-04-30",
+                complete=True,
+                zero_start=True,
+                current_quantity="10",
+                current_quantity_date="2030-04-30",
+                provenance_reference="synthetic",
+                events=[
+                    dict(
+                        event_id="b",
+                        event_date="2030-04-03",
+                        side="BUY",
+                        grams="12",
+                        amount_basis="actual",
+                        amount_rub="120.00",
+                        fee_state="unknown",
+                    ),
+                    dict(
+                        event_id="s",
+                        event_date="2030-04-17",
+                        side="SELL",
+                        grams="2",
+                        amount_basis="actual",
+                        amount_rub="25.00",
+                        fee_state="unknown",
+                    ),
+                ],
+            ),
+        )
+
+        def result(classes=None, scopes=None, start=START, end=END):
+            return AssetResult.model_validate(
+                assets.read_asset_result(
+                    session, asset_classes=classes, selected_scopes=scopes, start=start, end=end
+                )
+            )
+
+        before = snapshot(db)
+        basket = result()
+        by_class = {g.id: g for g in basket.classes}
+        if duplicate:
+            assert basket.amount_kopecks == "800" and basket.partial
+            assert by_class["gold"].amount_kopecks is None
+            assert result(["gold"]).amount_kopecks == "3000"
+            linked = [s for s in basket.scopes if s.account_id == gold.account_id]
+            assert len(linked) == 2
+            assert result(["stock", "gold"], [s.id for s in linked]).amount_kopecks == "-190"
+            assert snapshot(db) == before
+            return
+        assert [by_class[k].amount_kopecks for k in ("stock", "bond", "deposit", "gold")] == [
+            "-190",
+            "390",
+            "600",
+            "3000",
+        ]
+        assert basket.amount_kopecks == "3800" and basket.rate is None and basket.partial
+        assert len({r.id for r in by_class["deposit"].items}) == 2
+        assert {c.kind: c.amount_kopecks for c in by_class["gold"].items[0].components} == {
+            "realized": "500",
+            "unrealized": "2500",
+        }
+        broker = by_class["stock"].items[0].scope
+        assert result(["stock"], [broker]).amount_kopecks == "-190"
+        assert result(["deposit"], start=date(2030, 4, 4)).amount_kopecks is None
+        # One closing quote cannot furnish the opening mark after a purchase.
+        after_buy = result(["gold"], start=date(2030, 4, 5))
+        assert after_buy.amount_kopecks == "500" and after_buy.partial
+        assert result(["gold"], end=date(2030, 4, 10)).amount_kopecks is None
+        assert result(["deposit"], start=None, end=None).amount_kopecks == "600"
+        assert result(["stock", "deposit"], [broker]).rate is None
+        assert snapshot(db) == before
+
+
+def test_asset_result_api_validates_requested_period_and_scope_and_keeps_absence_null(db):
+    from hermes_finance.api.asset_result import router as asset_router
+
+    app = FastAPI()
+    app.include_router(asset_router)
+
+    def session():
+        with db.session_factory() as s:
+            yield s
+
+    app.dependency_overrides[session_for_request] = session
+    with TestClient(app) as client:
+        route = "/api/returns/asset-result"
+        reply = client.get(route)
+        assert reply.status_code == 200 and reply.headers["cache-control"] == "no-store"
+        assert reply.json()["amount_kopecks"] is None and reply.json()["partial"]
+        for invalid in (
+            "?start=2030-04-01",
+            "?start=2030-05-01&end=2030-04-01",
+            "?scope=account:404",
+            "?asset_class=unlisted",
+            "?end=2030-04-01&start=2030-03-01&start=2030-03-02",
+        ):
+            assert client.get(route + invalid).status_code == 422
+
+
+def test_asset_result_reads_actual_statement_selection_without_adding_trade_principal(db):
+    from test_source_instrument_returns_service import save
+
+    from hermes_finance.main import create_app
+
+    isin = "RU000A000000"
+    save(
+        db,
+        stock=("0", "1", "0", "1100"),
+        bond=None,
+        trades=((isin, "1", "1000", "0", "5"),),
+        extra=(("Комиссия", "Synthetic charge", "-7"), ("Налог", "Synthetic tax", "-11")),
+    )
+    before = snapshot(db)
+    with TestClient(create_app(database=db)) as client:
+        route = "/api/returns/asset-result"
+        stock = client.get(route + "?asset_class=stock")
+        assert stock.status_code == 200, stock.text
+        payload = stock.json()
+        assert payload["amount_kopecks"] == "10000", payload
+        item = payload["classes"][0]["items"][0]
+        assert item["isin"] == isin and item["amount_kopecks"] == "10000"
+        filtered = client.get(
+            route,
+            params={
+                "scope": item["scope"],
+                "asset_class": "stock",
+                "start": "2030-03-31",
+                "end": "2030-04-30",
+            },
+        )
+        assert filtered.status_code == 200 and filtered.json()["amount_kopecks"] == "10000"
+        assert (
+            client.get(route + "?start=2030-05-01&end=2030-05-31").json()["amount_kopecks"] is None
+        )
+    assert snapshot(db) == before
