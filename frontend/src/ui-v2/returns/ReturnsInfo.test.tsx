@@ -1,8 +1,8 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { Metric } from "./model";
-import { Explanation, Value } from "./ReturnsInfo";
+import { Explanation, Info, Value } from "./ReturnsInfo";
 
 test("known reason renders a phrase, with its raw code only in closed details", () => {
   render(<Explanation codes={["missing_endpoint"]} />);
@@ -73,4 +73,58 @@ test("copy never hides a zero value or promotes unavailable data", () => {
   view.rerender(<Value metric={{ ...metric, value: null }} label="Учебный результат" />);
   expect(screen.getByText("—")).toBeVisible();
   expect(metric.value).toBe("0");
+});
+
+test("metric details close on Escape, outside activation and switching metrics", async () => {
+  render(
+    <>
+      <Info label="А">
+        <button type="button">Внутри</button>
+      </Info>
+      <Info label="Б">Вторая подсказка</Info>
+      <button type="button">Снаружи</button>
+    </>,
+  );
+  const first = screen.getByLabelText("Подробнее: А");
+  const second = screen.getByLabelText("Подробнее: Б");
+  const inside = screen.getByRole("button", { name: "Внутри", hidden: true });
+  const outside = screen.getByRole("button", { name: "Снаружи" });
+  const openFirst = async () => {
+    fireEvent.click(first);
+    await waitFor(() => expect(inside.parentElement?.style.top).toBeTruthy());
+    // The toggle event attaches listeners asynchronously on each opening.
+    await waitFor(() => expect(first.closest("details")).toHaveAttribute("open"));
+  };
+  await openFirst();
+  fireEvent.click(inside);
+  expect(inside).toBeVisible();
+  inside.focus();
+  fireEvent.keyDown(inside, { key: "Escape" });
+  expect(inside).not.toBeVisible();
+  expect(first).toHaveFocus();
+  await openFirst();
+  outside.focus();
+  fireEvent.click(outside);
+  expect(inside).not.toBeVisible();
+  expect(outside).toHaveFocus();
+  await openFirst();
+  fireEvent.click(second);
+  expect(inside).not.toBeVisible();
+  expect(screen.getByText("Вторая подсказка")).toBeVisible();
+});
+
+test("moving an anchor inside the viewport repositions its panel, leaving closes it", async () => {
+  render(<Info label="В">Пояснение</Info>);
+  const trigger = screen.getByLabelText("Подробнее: В");
+  const panel = screen.getByText("Пояснение");
+  const bounds = vi.spyOn(trigger, "getBoundingClientRect");
+  bounds.mockReturnValue(new DOMRect(300, 100, 16, 16));
+  fireEvent.click(trigger);
+  await waitFor(() => expect(panel.style.top).toBe("124px"));
+  bounds.mockReturnValue(new DOMRect(300, 70, 16, 16));
+  fireEvent.scroll(window);
+  expect(panel.style.top).toBe("94px");
+  bounds.mockReturnValue(new DOMRect(300, -60, 16, 16));
+  fireEvent.scroll(window);
+  expect(panel).not.toBeVisible();
 });
