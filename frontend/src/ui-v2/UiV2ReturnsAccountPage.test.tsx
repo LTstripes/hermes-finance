@@ -810,7 +810,7 @@ test("true absence has one empty state; a pending read has a skeleton instead", 
   expect(empty).toHaveTextContent("Не хватает стоимости на границе периода.");
   expect(within(empty).getByRole("link", { name: "Открыть итог за всю историю" })).toHaveAttribute(
     "href",
-    "/v2/returns",
+    "/v2/returns?view=overview",
   );
   expect(screen.queryByRole("region", { name: "Результат по месяцам" })).toBeNull();
   expect(screen.queryByRole("region", { name: "Лидеры и отстающие" })).toBeNull();

@@ -206,7 +206,7 @@ it("ranks three results on each side by instrument, preserves zero/unknown/parti
   expect(chart).not.toHaveTextContent("SYNTHETIC-PRIVATE-ID");
   expect(within(panel).getByRole("link", { name: "Все бумаги →" })).toHaveAttribute(
     "href",
-    "/v2/returns",
+    "/v2/returns?view=overview",
   );
   expect(reads.some((read) => read.includes("/returns/home-summary"))).toBe(false);
 });

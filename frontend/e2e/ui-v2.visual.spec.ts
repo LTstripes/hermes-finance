@@ -324,7 +324,7 @@ test("ui-v2 Home Returns: ranking and charts fit desktop zoom @viewport-owned", 
   await expect(panel.getByRole("listitem")).toHaveCount(6);
   await expect(panel.getByRole("link", { name: "Все бумаги →" })).toHaveAttribute(
     "href",
-    "/v2/returns",
+    "/v2/returns?view=overview",
   );
   for (const width of [1024, 1280, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 });

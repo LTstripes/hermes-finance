@@ -360,7 +360,7 @@ export default function UiV2ReturnsPage() {
           label="Разделы доходности"
           onNavigate={guardLink}
           tabs={[
-            { label: "Обзор", to: "/v2/returns", active: true },
+            { label: "Обзор", to: "/v2/returns?view=overview", active: true },
             { label: "Портфель", to: portfolioLink(), active: false },
             { label: "По месяцам", to: "/v2/returns/account", active: false },
           ]}
