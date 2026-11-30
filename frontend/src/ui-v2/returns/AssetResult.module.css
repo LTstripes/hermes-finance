@@ -140,3 +140,35 @@
     font-size: clamp(26px, 8vw, 36px);
   }
 }
+
+.bar {
+  width: clamp(3rem, 12vw, 10rem);
+  align-self: center;
+  margin-left: auto;
+  display: flex;
+  justify-content: flex-end;
+}
+.bar i {
+  display: block;
+  height: 4px;
+  background: var(--pos);
+  border-radius: 2px;
+}
+.bar i[data-loss="true"] {
+  background: var(--neg);
+}
+.groups summary strong {
+  min-width: 7ch;
+  text-align: right;
+}
+.bar + strong {
+  margin-left: 0;
+}
+@media (max-width: 600px) {
+  .bar {
+    display: none;
+  }
+  .bar + strong {
+    margin-left: auto;
+  }
+}

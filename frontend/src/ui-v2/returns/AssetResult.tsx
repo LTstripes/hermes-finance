@@ -184,6 +184,11 @@ export default function AssetResult() {
   });
   const invalidated = useReturnsInvalidated(key);
   const data = !invalidated && !query.isError ? query.data : undefined;
+  // Relative lengths are presentation only; every displayed sum comes from the API.
+  const largest = Math.max(
+    0,
+    ...(data?.classes.map((group) => Math.abs(Number(group.amount_kopecks))) ?? []),
+  );
   const choices = accountChoices(data?.scopes ?? []);
   function change(values: Record<string, string[]>) {
     const next = new URLSearchParams(params);
@@ -292,6 +297,16 @@ export default function AssetResult() {
                       <span>{classNames[group.id]}</span>
                       {group.partial && group.amount_kopecks !== null && (
                         <small className={styles.meta}>Частично</small>
+                      )}
+                      {group.amount_kopecks !== null && largest > 0 && (
+                        <span aria-hidden="true" className={styles.bar}>
+                          <i
+                            data-loss={group.amount_kopecks.startsWith("-")}
+                            style={{
+                              width: `${(Math.abs(Number(group.amount_kopecks)) / largest) * 100}%`,
+                            }}
+                          />
+                        </span>
                       )}
                       <strong>{money(group.amount_kopecks)}</strong>
                     </summary>
