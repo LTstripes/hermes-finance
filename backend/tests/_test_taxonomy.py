@@ -426,6 +426,7 @@ CI_INTEGRATIONS_A_SHARD_WEIGHTS = {
     "test_statement_import_mybroker_endpoints.py::test_broker_month_conflicting_later_source_blocks_close_without_rewriting_rows": 0.59,
     "test_statement_import_mybroker_endpoints.py::test_broker_month_currency_manual_and_optional_evidence_fail_closed": 0.49,
     "test_statement_import_mybroker_endpoints.py::test_broker_month_draft_retained_attributes_block_preview_apply_without_writes": 5.47,
+    "test_statement_import_mybroker_endpoints.py::test_broker_month_accepts_pending_trade_display_fields_without_settling": 2.20,
     "test_statement_import_mybroker_endpoints.py::test_broker_month_draft_structural_exceptions_preserve_s1_get_replay_close": 10.67,
     "test_statement_import_mybroker_endpoints.py::test_broker_month_draft_structural_stale_and_late_failure_rollback": 2.20,
     "test_statement_import_mybroker_endpoints.py::test_broker_month_fractional_stock_is_a_preview_conflict": 0.45,

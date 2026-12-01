@@ -4685,11 +4685,52 @@ def test_draft_structural_guard_retains_semantic_and_unvisited_source_conflicts(
         pending = ET.fromstring(fixture(pending=True)).find(
             "{MyBroker}Trades/{MyBroker}Report/{MyBroker}Tablix3/{MyBroker}Details2_Collection"
         )
-        for attr in ("Textbox16", "p_name2", "place_name2"):
-            pending[0].set(attr, "Synthetic presentation")
+        pending[0].set("unrecognized_field", "Synthetic value")
         trades.find("{MyBroker}Tablix3").append(pending)
     result = parse_identity(ET.tostring(root), FILENAME, incomplete_draft=True)
     assert result["conflicts"]
+
+
+def test_broker_month_accepts_pending_trade_display_fields_without_settling(database):
+    intent = _broker_month_setup(database)
+    client = TestClient(create_app(database=database))
+    root = ET.fromstring(draft_structure_xml())
+    root.find(".//{MyBroker}Details[@ISIN1]").set("forward_rest", "11")
+    pending = ET.fromstring(
+        fixture(pending=True, primary="10000000002", secondary="-2000000002", qty="1")
+    ).find(".//{MyBroker}Details2_Collection")
+    pending[0].attrib.update(
+        {
+            "p_name2": "Synthetic stock",
+            "Textbox16": "RUB",
+            "place_name2": "Synthetic venue",
+            "db_time2": "31.01.2030 15:00:00",
+            "save_settlement_date3": "01.02.2030",
+            "save_depo_settlement_date3": "01.02.2030",
+            "settlement_time2": "01.02.2030 10:00:00",
+        }
+    )
+    root.find(".//{MyBroker}Trades/{MyBroker}Report/{MyBroker}Tablix3").append(pending)
+    original = ET.tostring(root, encoding="utf-8")
+
+    reviewed = _broker_month_preview(client, intent, original)
+    assert reviewed["can_apply"], reviewed["conflicts"]
+    assert not reviewed["bookkeeping_ready"]
+    assert reviewed["cash_control_difference_kopecks"] == 0
+    assert len(reviewed["positions"]) == 1
+    assert Decimal(reviewed["positions"][0]["quantity"]) == 10
+
+    applied = _broker_month_apply(client, intent, reviewed, original)
+    assert applied.status_code == 200, applied.text
+    accepted = client.get("/api/broker-months/synthetic-batch").json()["accepted"]
+    document = accepted["document"]
+    pending_trade = next(trade for trade in document["trades"] if trade["section"] == "pending")
+    assert pending_trade["state"] == "pending"
+    assert pending_trade["settlement_date"] == "2030-02-01"
+    assert not pending_trade.get("cash_legs")
+    with database.session_factory() as session:
+        assert session.scalar(select(CashBalance)).amount_kopecks == 40000
+        assert session.scalar(select(PositionSnapshot)).quantity == 10
 
 
 @pytest.mark.parametrize("summary_variant", [0, 1, 2, 3])
