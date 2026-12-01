@@ -601,6 +601,10 @@ def test_remapped_reference_is_withheld_until_new_identity_succeeds_and_ai_uses_
             today=date(2024, 1, 1),
         )
         assert original["data"]["nominal_initial"]["amount"] == "1000"
+        saved = session.get(InstrumentReferenceData, instrument.id)
+        assert saved is not None
+        saved.source_as_of = "2024-01-01"
+        session.commit()
 
         clear_accepted_mapping(session, instrument.id)
         confirm_reference_mapping(
@@ -645,6 +649,8 @@ def test_remapped_reference_is_withheld_until_new_identity_succeeds_and_ai_uses_
         assert replacement["events"] == []
         saved = session.get(InstrumentReferenceData, instrument.id)
         assert saved is not None and saved.provider_uid == second_client.uid
+        assert saved.source_as_of is None
+        assert replacement["source_as_of"] is None
         ai_replacement = _instrument_reference_section(
             session,
             instrument_ids={instrument.id},

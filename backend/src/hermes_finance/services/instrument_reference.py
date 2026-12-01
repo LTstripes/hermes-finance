@@ -1401,7 +1401,10 @@ def refresh_instrument_reference(
         fetch.coverage if identity_changed else _merge(old_coverage, fetch.coverage)
     )
     current.reason_codes_json = _json(list(fetch.reasons))
-    if isinstance(fetch.data.get("source_as_of"), str):
+    if identity_changed:
+        source_as_of = fetch.data.get("source_as_of")
+        current.source_as_of = source_as_of if isinstance(source_as_of, str) else None
+    elif isinstance(fetch.data.get("source_as_of"), str):
         current.source_as_of = str(fetch.data["source_as_of"])
     if any(
         state in {"current", "coverage_unverified", "partial"} for state in fetch.groups.values()
