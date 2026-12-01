@@ -102,6 +102,7 @@ def _diagnostic_date(value):
 _INSTRUMENTS = "InstrumentsService"
 _MARKET_DATA = "MarketDataService"
 _GET_INSTRUMENT_BY = "GetInstrumentBy"
+_GET_ASSET_BY = "GetAssetBy"
 _FIND_INSTRUMENT = "FindInstrument"
 _BOND_BY = "BondBy"
 _GET_LAST_PRICES = "GetLastPrices"
@@ -115,6 +116,16 @@ PAYOUT_PROBE_METHODS: Final = frozenset(
         _GET_BOND_COUPONS,
         _GET_BOND_EVENTS,
         _GET_DIVIDENDS,
+    }
+)
+REFERENCE_METHODS: Final = frozenset(
+    {
+        _GET_INSTRUMENT_BY,
+        _GET_ASSET_BY,
+        _FIND_INSTRUMENT,
+        _BOND_BY,
+        _GET_BOND_COUPONS,
+        _GET_BOND_EVENTS,
     }
 )
 
@@ -815,6 +826,45 @@ class TInvestClient:
             raise ValueError(f"payout probe does not allow InstrumentsService/{method}")
         return self._post(_INSTRUMENTS, method, body)
 
+    def request_reference_method(self, method: str, body: dict[str, object]) -> dict[str, object]:
+        """Read provider reference facts without using quote or payout caches."""
+
+        if method not in REFERENCE_METHODS:
+            raise ValueError(f"reference reader does not allow InstrumentsService/{method}")
+        return self._post(_INSTRUMENTS, method, body)
+
+    def reference_find_instruments(
+        self, query: str, *, instrument_kind: InstrumentType | None = None
+    ) -> list[dict[str, object]]:
+        """Find candidates for an explicit reference mapping confirmation."""
+
+        return self._find_instruments(query, instrument_kind=instrument_kind)
+
+    def reference_instrument_by_uid(self, raw_uid: str) -> dict[str, object]:
+        uid = normalize_t_invest_uid(raw_uid)
+        payload = self.request_reference_method(
+            _GET_INSTRUMENT_BY,
+            {"idType": _ID_TYPE_UID, "id": uid},
+        )
+        body = _require_object(_field(payload, "instrument"), name="GetInstrumentBy instrument")
+        resolved = _text(body, "uid")
+        if resolved and normalize_t_invest_uid(resolved) != uid:
+            raise _Malformed("GetInstrumentBy returned a different instrument_uid")
+        return body
+
+    def reference_bond_by_uid(self, raw_uid: str) -> dict[str, object]:
+        uid = normalize_t_invest_uid(raw_uid)
+        payload = self.request_reference_method(
+            _BOND_BY,
+            {"idType": _ID_TYPE_UID, "id": uid},
+        )
+        return _require_object(_field(payload, "instrument"), name="BondBy instrument")
+
+    def reference_asset_by_uid(self, raw_uid: str) -> dict[str, object]:
+        uid = normalize_t_invest_uid(raw_uid)
+        payload = self.request_reference_method(_GET_ASSET_BY, {"id": uid})
+        return _require_object(_field(payload, "asset"), name="GetAssetBy asset")
+
     def _find_instruments(
         self, query: str, *, instrument_kind: InstrumentType | None = None
     ) -> list[dict[str, object]]:
@@ -853,6 +903,7 @@ class TInvestClient:
             if method
             in {
                 _GET_INSTRUMENT_BY,
+                _GET_ASSET_BY,
                 _FIND_INSTRUMENT,
                 _BOND_BY,
                 _GET_LAST_PRICES,

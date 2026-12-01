@@ -84,7 +84,7 @@ from hermes_finance.services.risk_allocation import DEFAULT_TOP_N
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-SCHEMA_VERSION = "3.3.0"
+SCHEMA_VERSION = "3.5.0"
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -152,8 +152,12 @@ class AiFinancialReviewValidationError(RuntimeError):
 
 def _schema_path(version: str = SCHEMA_VERSION) -> Path:
     filename = (
-        "ai_financial_review.v3_3.schema.json"
+        "ai_financial_review.v3_5.schema.json"
         if version == SCHEMA_VERSION
+        else "ai_financial_review.v3_4.schema.json"
+        if version == "3.4.0"
+        else "ai_financial_review.v3_3.schema.json"
+        if version == "3.3.0"
         else "ai_financial_review.v3_2.schema.json"
         if version == "3.2.0"
         else "ai_financial_review.v3_1.schema.json"
@@ -402,6 +406,143 @@ def _section(*, status: str, reasons: object, data: object) -> dict[str, object]
     if status == "unavailable" and data is not None:
         raise AiFinancialReviewValidationError("unavailable review section has data")
     return {"status": status, "reason_codes": normalized_reasons, "data": data}
+
+
+def _instrument_reference_section(
+    session: Session,
+    *,
+    instrument_ids: set[int],
+    instrument_ref_by_id: Mapping[int, str],
+    financial_period_end: object,
+) -> dict[str, object]:
+    from hermes_finance.services.instrument_reference import read_instrument_reference
+
+    records: list[dict[str, object]] = []
+    section_reasons: set[str] = set()
+    is_partial = False
+    for instrument_id in sorted(
+        instrument_ids,
+        key=lambda value: instrument_ref_by_id.get(value, ""),
+    ):
+        instrument_ref = instrument_ref_by_id.get(instrument_id)
+        if instrument_ref is None:
+            continue
+        saved = read_instrument_reference(session, instrument_id)
+        data = saved.get("data")
+        has_saved_facts = isinstance(data, dict) and bool(data)
+        record_status = str(saved.get("status") or "unavailable")
+        reasons = _reason_codes(saved.get("reason_codes"))
+        if not has_saved_facts:
+            record_status = "unavailable"
+            if not reasons:
+                reasons = ["no_saved_reference_data"]
+        if record_status != "current" or reasons:
+            is_partial = True
+        section_reasons.update(reasons)
+        private_keys = {
+            "mapping",
+            "figi",
+            "uid",
+            "asset_uid",
+            "provider_uid",
+            "provider_event_id",
+            "conversion_target_provider_id",
+        }
+        safe_facts = None
+        if has_saved_facts and isinstance(data, dict):
+            safe_facts = {key: value for key, value in data.items() if key not in private_keys}
+            field_sources = safe_facts.get("field_sources")
+            if isinstance(field_sources, dict):
+                safe_facts["field_sources"] = {
+                    key: value for key, value in field_sources.items() if key not in private_keys
+                }
+            source_conflicts = safe_facts.get("source_conflicts")
+            if isinstance(source_conflicts, list):
+                safe_facts["source_conflicts"] = [
+                    item
+                    for item in source_conflicts
+                    if isinstance(item, dict) and item.get("field") not in private_keys
+                ]
+        safe_events: list[dict[str, object]] = []
+        event_counts: dict[str, int] = {}
+        for event in saved.get("events", []):
+            if (
+                not isinstance(event, dict)
+                or not isinstance(event.get("data"), dict)
+                or event.get("kind") not in {"CPN", "CALL", "MTY", "CONV"}
+            ):
+                continue
+            kind = str(event["kind"])
+            event_counts[kind] = event_counts.get(kind, 0) + 1
+            event_data = {
+                key: value for key, value in event["data"].items() if key not in private_keys
+            }
+            event_field_freshness = event.get("field_freshness")
+            safe_field_freshness = (
+                {
+                    key: value
+                    for key, value in event_field_freshness.items()
+                    if key in event_data and isinstance(value, str)
+                }
+                if isinstance(event_field_freshness, dict)
+                else {}
+            )
+            preserved_omitted_fields = event.get("preserved_omitted_fields")
+            safe_events.append(
+                {
+                    "event_ref": f"{instrument_ref}-{kind.lower()}-{event_counts[kind]:04d}",
+                    "kind": kind,
+                    "data": event_data,
+                    "field_freshness": safe_field_freshness,
+                    "preserved_omitted_fields": [
+                        key
+                        for key in preserved_omitted_fields
+                        if key in event_data and key not in private_keys
+                    ]
+                    if isinstance(preserved_omitted_fields, list)
+                    else [],
+                    "previous_changed_content": {
+                        key: value
+                        for key, value in event.get("previous_changed_content", {}).items()
+                        if key not in private_keys
+                    }
+                    if isinstance(event.get("previous_changed_content"), dict)
+                    else {},
+                    "last_seen_at": event.get("last_seen_at"),
+                    "last_confirmed_at": event.get("last_confirmed_at"),
+                    "observed_in_latest_attempt": bool(
+                        event.get("observed_in_latest_attempt", False)
+                    ),
+                }
+            )
+        records.append(
+            {
+                "instrument_ref": instrument_ref,
+                "status": record_status,
+                "reason_codes": reasons,
+                "financial_period_end": financial_period_end,
+                "reference_as_of": {
+                    "source_as_of": saved.get("source_as_of"),
+                    "last_saved_at": saved.get("last_success_at"),
+                },
+                "coverage": saved.get("coverage") if has_saved_facts else {},
+                "groups": saved.get("groups") if has_saved_facts else {},
+                "field_freshness": (saved.get("field_freshness") if has_saved_facts else {}),
+                "reference_data": safe_facts,
+                "events": safe_events,
+            }
+        )
+    if not records or not any(item["reference_data"] is not None for item in records):
+        return _section(
+            status="unavailable",
+            reasons=sorted(section_reasons or {"no_saved_reference_data"}),
+            data=None,
+        )
+    return _section(
+        status="partial" if is_partial else "included",
+        reasons=sorted(section_reasons),
+        data={"instruments": records},
+    )
 
 
 def _coverage_from_section(section: Mapping[str, object]) -> dict[str, object]:
@@ -2055,6 +2196,19 @@ def assemble_ai_financial_review(
             status="unavailable", reasons=("superseded_by_clean_returns",), data=None
         )
 
+    report_month_ids = set(history_month_ids.values())
+    referenced_instrument_ids = {
+        snapshot.instrument_id
+        for snapshot in list_position_snapshots(session)
+        if snapshot.reporting_month_id in report_month_ids
+    }
+    sections["instrument_reference_data"] = _instrument_reference_section(
+        session,
+        instrument_ids=referenced_instrument_ids,
+        instrument_ref_by_id=instrument_ref_by_id,
+        financial_period_end=package_metadata.get("as_of_date"),
+    )
+
     coverage = {
         "domains": {
             "capital": _coverage_from_section(sections["current_capital"]),
@@ -2068,6 +2222,9 @@ def assemble_ai_financial_review(
             "user_context": _coverage_from_section(sections["user_context"]),
             "budget_and_saving": _coverage_from_section(sections["budget_and_saving"]),
             "performance": _coverage_from_section(sections["performance"]),
+            "instrument_reference_data": _coverage_from_section(
+                sections["instrument_reference_data"]
+            ),
             "source_returns": _coverage_from_section(sections["source_returns"]),
             "returns_overall": _coverage_from_section(sections["returns_overall"]),
         }

@@ -1,0 +1,165 @@
+{
+  "status": "partial",
+  "reason_codes": [
+    "event_range_partial"
+  ],
+  "data": {
+    "instruments": [
+      {
+        "instrument_ref": "inst_synthetic_long_bond",
+        "status": "partial",
+        "reason_codes": [
+          "event_range_partial"
+        ],
+        "financial_period_end": "2026-04-30",
+        "reference_as_of": {
+          "source_as_of": "2026-05-01",
+          "last_saved_at": "2026-05-02T12:00:00+00:00"
+        },
+        "coverage": {
+          "events": {
+            "status": "partial",
+            "requested_from": "2024-01-01",
+            "requested_to": "2032-12-31",
+            "types": {}
+          }
+        },
+        "groups": {
+          "identity": {
+            "status": "current",
+            "last_attempt_at": "2026-05-02T12:00:00+00:00",
+            "last_success_at": "2026-05-02T12:00:00+00:00",
+            "last_complete_success_at": "2026-05-02T12:00:00+00:00",
+            "last_changed_at": "2026-05-02T12:00:00+00:00",
+            "preserved_omitted_fields": []
+          },
+          "bond_terms": {
+            "status": "current",
+            "last_attempt_at": "2026-05-02T12:00:00+00:00",
+            "last_success_at": "2026-05-02T12:00:00+00:00",
+            "last_complete_success_at": "2026-05-02T12:00:00+00:00",
+            "last_changed_at": "2026-05-02T12:00:00+00:00",
+            "preserved_omitted_fields": []
+          },
+          "asset_details": {
+            "status": "current",
+            "last_attempt_at": "2026-05-02T12:00:00+00:00",
+            "last_success_at": "2026-05-02T12:00:00+00:00",
+            "last_complete_success_at": "2026-05-02T12:00:00+00:00",
+            "last_changed_at": "2026-05-02T12:00:00+00:00",
+            "preserved_omitted_fields": []
+          },
+          "events": {
+            "status": "partial",
+            "last_attempt_at": "2026-05-02T12:00:00+00:00",
+            "last_success_at": "2026-05-02T12:00:00+00:00",
+            "last_complete_success_at": null,
+            "last_changed_at": "2026-05-02T12:00:00+00:00",
+            "preserved_omitted_fields": []
+          }
+        },
+        "field_freshness": {
+          "nominal_current": "2026-05-02T12:00:00+00:00",
+          "maturity_date": "2026-05-02T12:00:00+00:00"
+        },
+        "reference_data": {
+          "catalog": {
+            "name": "Synthetic Long Bond",
+            "type": "bond"
+          },
+          "isin": "RU000A10TEST1",
+          "ticker": "SYNTH",
+          "currency": "RUB",
+          "issue_date": "2024-01-01",
+          "maturity_date": "2032-12-31",
+          "nominal_current": {
+            "amount": "950",
+            "currency": "RUB"
+          },
+          "nominal_initial": {
+            "amount": "1000",
+            "currency": "RUB"
+          },
+          "coupon_quantity_per_year": 4,
+          "floating_coupon": true,
+          "issuer_name": "Synthetic Issuer",
+          "ratings": [
+            {
+              "agency": "SYN",
+              "rating": "A",
+              "date": "2026-04-01",
+              "outlook": "stable",
+              "outlook_date": null
+            }
+          ],
+          "source": "T-Invest",
+          "source_as_of": "2026-05-01",
+          "field_sources": {
+            "catalog": "local_catalog",
+            "nominal_current": "GetAssetBy",
+            "maturity_date": "BondBy"
+          },
+          "source_conflicts": []
+        },
+        "events": [
+          {
+            "kind": "CPN",
+            "data": {
+              "kind": "CPN",
+              "event_date": "2026-06-15",
+              "fix_date": "2026-06-01",
+              "event_number": 1,
+              "coupon_type": "COUPON_TYPE_FLOATING",
+              "coupon_interest_rate": "0.08",
+              "coupon_period_days": "90",
+              "provider_event_type": "EVENT_TYPE_CPN"
+            },
+            "last_confirmed_at": "2026-05-02T12:00:00+00:00",
+            "event_ref": "inst_synthetic_long_bond-cpn-0001",
+            "field_freshness": {
+              "kind": "2026-05-02T12:00:00+00:00",
+              "event_date": "2026-05-02T12:00:00+00:00",
+              "fix_date": "2026-05-02T12:00:00+00:00",
+              "event_number": "2026-05-02T12:00:00+00:00",
+              "coupon_type": "2026-05-02T12:00:00+00:00",
+              "coupon_interest_rate": "2026-05-02T12:00:00+00:00",
+              "coupon_period_days": "2026-05-02T12:00:00+00:00",
+              "provider_event_type": "2026-05-02T12:00:00+00:00"
+            },
+            "preserved_omitted_fields": [],
+            "previous_changed_content": {},
+            "last_seen_at": "2026-05-02T12:00:00+00:00"
+          },
+          {
+            "kind": "CALL",
+            "data": {
+              "kind": "CALL",
+              "event_date": "2027-03-01",
+              "event_number": 7,
+              "status": "ANNOUNCED",
+              "executed": false,
+              "provider_event_type": "EVENT_TYPE_CALL",
+              "source_status": "ANNOUNCED",
+              "event_note": "Synthetic source condition note."
+            },
+            "last_confirmed_at": "2026-05-02T12:00:00+00:00",
+            "event_ref": "inst_synthetic_long_bond-call-0002",
+            "field_freshness": {
+              "kind": "2026-05-02T12:00:00+00:00",
+              "event_date": "2026-05-02T12:00:00+00:00",
+              "event_number": "2026-05-02T12:00:00+00:00",
+              "status": "2026-05-02T12:00:00+00:00",
+              "executed": "2026-05-02T12:00:00+00:00",
+              "provider_event_type": "2026-05-02T12:00:00+00:00",
+              "source_status": "2026-05-02T12:00:00+00:00",
+              "event_note": "2026-05-02T12:00:00+00:00"
+            },
+            "preserved_omitted_fields": [],
+            "previous_changed_content": {},
+            "last_seen_at": "2026-05-02T12:00:00+00:00"
+          }
+        ]
+      }
+    ]
+  }
+}

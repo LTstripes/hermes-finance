@@ -39,6 +39,7 @@ import {
 } from "./ReturnsInfo";
 import { ReturnsInstrumentResult } from "./ReturnsInstrumentResult";
 import { ReturnsResultMeta } from "./ReturnsResultMeta";
+import { InstrumentReferencePanel } from "./InstrumentReferencePanel";
 import { useAccountName } from "./useAccountName";
 import { useReturnsInvalidated } from "./useReturnsInvalidated";
 
@@ -982,6 +983,7 @@ export function ReturnsInstrumentCard({
               ))}
             </details>
           )}
+          <InstrumentReferencePanel isin={isin} />
         </>
       )}
     </section>

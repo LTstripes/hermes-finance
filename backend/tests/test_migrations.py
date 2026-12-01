@@ -13,6 +13,93 @@ from _migration_helpers import (
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_instrument_reference_migration_is_additive_and_refuses_saved_data_loss(tmp_path):
+    path = tmp_path / "synthetic-instrument-reference.db"
+    previous = "0074_deposit_return_evidence"
+    assert run_alembic(path, "upgrade", previous).returncode == 0
+    before_revision = revision_rows(path)
+    assert before_revision == [previous]
+
+    upgraded = run_alembic(path, "upgrade", "head")
+    assert upgraded.returncode == 0, upgraded.stderr
+    assert revision_rows(path) == [REVISION]
+    with sqlite3.connect(path) as connection:
+        tables = {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert {"instrument_reference_data", "instrument_reference_events"} <= tables
+        data_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(instrument_reference_data)")
+        }
+        event_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(instrument_reference_events)")
+        }
+        assert {
+            "instrument_id",
+            "provider_uid",
+            "data_json",
+            "field_freshness_json",
+        } <= data_columns
+        assert {
+            "instrument_id",
+            "event_kind",
+            "event_key",
+            "last_confirmed_at",
+            "field_freshness_json",
+        } <= event_columns
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    for _ in range(2):
+        repeated = run_alembic(path, "upgrade", "head")
+        assert repeated.returncode == 0, repeated.stderr
+        assert revision_rows(path) == [REVISION]
+
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "INSERT INTO instrument_reference_data(instrument_id,provider,provider_uid) "
+            "VALUES (1,'t_invest','synthetic-uid')"
+        )
+        connection.execute(
+            "INSERT INTO instrument_reference_events "
+            "(instrument_id,provider,event_kind,event_key,data_json,first_seen_at,last_seen_at,last_confirmed_at) "
+            "VALUES (1,'t_invest','CALL','number:7','{}','2030-01-01','2030-01-01','2030-01-01')"
+        )
+        connection.commit()
+
+    refused_data = run_alembic(path, "downgrade", previous)
+    assert refused_data.returncode != 0
+    assert "Saved instrument reference data requires forward recovery" in refused_data.stderr
+    assert revision_rows(path) == [REVISION]
+
+    with sqlite3.connect(path) as connection:
+        connection.execute("DELETE FROM instrument_reference_data")
+        connection.commit()
+    refused_events = run_alembic(path, "downgrade", previous)
+    assert refused_events.returncode != 0
+    assert "Saved instrument reference events require forward recovery" in refused_events.stderr
+    assert revision_rows(path) == [REVISION]
+
+    with sqlite3.connect(path) as connection:
+        connection.execute("DELETE FROM instrument_reference_events")
+        connection.commit()
+    downgraded = run_alembic(path, "downgrade", previous)
+    assert downgraded.returncode == 0, downgraded.stderr
+    assert revision_rows(path) == [previous]
+    with sqlite3.connect(path) as connection:
+        tables = {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert "instrument_reference_data" not in tables
+        assert "instrument_reference_events" not in tables
+        assert "instruments" in tables
+
+    restored = run_alembic(path, "upgrade", "head")
+    assert restored.returncode == 0, restored.stderr
+    assert revision_rows(path) == [REVISION]
+
+
 def test_source_return_proof_upgrade_is_empty_preserves_0064_and_refuses_history_loss(tmp_path):
     from test_source_monthly_returns_service import save_service_month
 

@@ -33,6 +33,7 @@ TRANSITION = (
     "0072_spending_reserve",
     "0073_alfa_savings_links",
     "0074_deposit_return_evidence",
+    "0075_instrument_reference_data",
 )
 
 
@@ -110,7 +111,7 @@ def test_published_0058_upgrade_preserves_every_existing_row_and_recovery_pair(t
 
 def test_deposit_evidence_downgrade_requires_empty_schedules(tmp_path):
     path = tmp_path / "synthetic-deposit.db"
-    previous, current = TRANSITION[-2:]
+    previous, current = "0073_alfa_savings_links", "0074_deposit_return_evidence"
     _upgrade(path, current)
     with sqlite3.connect(path) as c:
         c.execute("INSERT INTO accounts(id,name,account_type) VALUES(1,'Synthetic','savings')")

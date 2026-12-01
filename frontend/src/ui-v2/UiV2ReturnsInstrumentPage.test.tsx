@@ -2,11 +2,29 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
+import type { InstrumentReferenceCard } from "../api/instrumentReference";
 import { instrumentCardFixture } from "./returns/overallFixtures";
 import UiV2ReturnsInstrumentPage from "./UiV2ReturnsInstrumentPage";
 
 const response = (value: unknown) =>
   new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
+const referenceCardFixture: InstrumentReferenceCard = {
+  instrument: { isin: "RU000A000002", name: "Синтетическая облигация", instrument_type: "bond" },
+  identity_status: "unavailable",
+  mapping: { state: "unmapped", provider: "t_invest", provider_instrument_id: null },
+  status: "unavailable",
+  last_checked_at: null,
+  last_success_at: null,
+  last_changed_at: null,
+  source_as_of: null,
+  data: {},
+  previous_changed_content: {},
+  groups: {},
+  field_freshness: {},
+  coverage: {},
+  reason_codes: [],
+  events: [],
+};
 function Location() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -26,6 +44,18 @@ function setup(
   path: string | { pathname: string; state: { instrumentName: string } },
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 ) {
+  const fetchImplementation = globalThis.fetch;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://localhost");
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "GET" && url.pathname.startsWith("/api/instruments/reference/by-isin/")) {
+        return Promise.resolve(response(referenceCardFixture));
+      }
+      return fetchImplementation(input, init);
+    }),
+  );
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
