@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from datetime import UTC, date, datetime
 from pathlib import Path
 from secrets import token_urlsafe
@@ -24,7 +25,8 @@ from hermes_finance.statement_import import mybroker
 from hermes_finance.statement_import import mybroker_return_structure as structure
 
 VERSION = "source_return_custody_v1"
-STRUCTURE_SEMANTICS = "source_custody_structure_v2"
+LEGACY_STRUCTURE_SEMANTICS = "source_custody_structure_v2"
+STRUCTURE_SEMANTICS = "source_custody_structure_v3"
 
 
 class ProofError(ValueError):
@@ -103,13 +105,34 @@ def _sources(selected, native_scope):
     return sources
 
 
-def _dependency(session, sources):
-    """Source structure only; financial readers validate their own operands.
+def _legacy_trade_ids_only(document):
+    """Match trade-ID shapes accepted before signed second IDs were introduced."""
+    trades = document.get("trades") if isinstance(document, dict) else None
+    if not isinstance(trades, list):
+        return False
+    for trade in trades:
+        if not isinstance(trade, dict):
+            return False
+        ids = trade.get("ids")
+        if not isinstance(ids, list) or len(ids) > 2:
+            return False
+        if all(isinstance(value, str) and re.fullmatch(r"[0-9]{1,128}", value) for value in ids):
+            continue
+        # Preserve the pre-existing completed REPO B-ID exception. The source
+        # parser already validates its distinct B partner and leg marker.
+        if (
+            len(ids) == 1
+            and isinstance(ids[0], str)
+            and re.fullmatch(r"B[0-9]{1,127}", ids[0])
+            and trade.get("section") == "completed"
+            and trade.get("repo_observed") is True
+        ):
+            continue
+        return False
+    return True
 
-    An ordinary release, catalogue update, new month or unrelated original is
-    not a change to these immutable custody observations. Semantic changes must
-    explicitly advance STRUCTURE_SEMANTICS and pass the semantic review guard.
-    """
+
+def _dependency_for_semantics(session, sources, semantics):
     connection = session.connection()
     path = connection.engine.url.database
     physical = file_incarnation(Path(path)) if path else None
@@ -118,11 +141,21 @@ def _dependency(session, sources):
     return mybroker.digest(
         {
             "version": VERSION,
-            "code": STRUCTURE_SEMANTICS,
+            "code": semantics,
             "physical_database": physical,
             "sources": sources,
         }
     )
+
+
+def _dependency(session, sources):
+    """Source structure only; financial readers validate their own operands.
+
+    An ordinary release, catalogue update, new month or unrelated original is
+    not a change to these immutable custody observations. Semantic changes must
+    explicitly advance STRUCTURE_SEMANTICS and pass the semantic review guard.
+    """
+    return _dependency_for_semantics(session, sources, STRUCTURE_SEMANTICS)
 
 
 def _legacy_dependency(session, sources):
@@ -155,8 +188,34 @@ def _legacy_dependency(session, sources):
     )
 
 
+def _source_only_code_candidates(common_hashes, current_hash, *, legacy_id_grammar):
+    from hermes_finance.services.source_custody_compat import (
+        LEGACY_CUSTODY_CODE_SHA256,
+        PREVIOUS_CUSTODY_CODE_SHA256,
+        V1280_CUSTODY_RECOVERY_CODE_TUPLES,
+    )
+
+    codes = [
+        mybroker.digest([*common_hashes, own_hash])
+        for own_hash in (current_hash, PREVIOUS_CUSTODY_CODE_SHA256, LEGACY_CUSTODY_CODE_SHA256)
+    ]
+    if legacy_id_grammar:
+        codes.extend(
+            mybroker.digest(list(code_tuple)) for code_tuple in V1280_CUSTODY_RECOVERY_CODE_TUPLES
+        )
+    return codes
+
+
 def _compatible_source_only_dependency(
-    session, sources, expected, confirmed_at, anchors=None, *, recover=False, progress=None
+    session,
+    sources,
+    expected,
+    confirmed_at,
+    anchors=None,
+    *,
+    recover=False,
+    progress=None,
+    legacy_id_grammar=False,
 ):
     """Explicit maintenance only: reproduce the old digest, never called by GET.
 
@@ -164,11 +223,7 @@ def _compatible_source_only_dependency(
     Every original, manifest, identity, parser, physical database and other
     intervening dependency still has to match exactly.
     """
-    from hermes_finance.services.source_custody_compat import (
-        CURRENT_CUSTODY_CODE_SHA256,
-        LEGACY_CUSTODY_CODE_SHA256,
-        PREVIOUS_CUSTODY_CODE_SHA256,
-    )
+    from hermes_finance.services.source_custody_compat import CURRENT_CUSTODY_CODE_SHA256
 
     current_hash = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     if current_hash != CURRENT_CUSTODY_CODE_SHA256:
@@ -285,10 +340,9 @@ def _compatible_source_only_dependency(
         "sources": sources,
         "correction_identity_revision": mybroker_identity._revision(session),
     }
-    codes = [
-        mybroker.digest([*common_hashes, own_hash])
-        for own_hash in (current_hash, PREVIOUS_CUSTODY_CODE_SHA256, LEGACY_CUSTODY_CODE_SHA256)
-    ]
+    codes = _source_only_code_candidates(
+        common_hashes, current_hash, legacy_id_grammar=legacy_id_grammar
+    )
     # The canonical JSON suffix (mostly immutable sources) is identical for
     # every pair. Encode it once, never serialize the whole source inventory
     # D*T times. This remains exactly mybroker.digest, not a weaker checksum.
@@ -375,20 +429,31 @@ def resolve_proof(session, source_account, selected, native_scope):
         bound_ids = {item["intake_id"] for item in evidence["sources"]}
         sources = _sources([item for item in selected if item[0].id in bound_ids], native_scope)
         currentness = _dependency(session, sources)
-        if (
-            row.proof_version != VERSION
-            or evidence.get("dependency_kind") not in {None, STRUCTURE_SEMANTICS}
-            or evidence["sources"] != sources
-        ):
+        dependency_kind = evidence.get("dependency_kind")
+        if row.proof_version != VERSION or evidence["sources"] != sources:
             raise ProofError("source_return_proof_dependencies_changed")
-        if evidence.get("dependency_kind") is None and row.dependency_digest != currentness:
+        if dependency_kind == LEGACY_STRUCTURE_SEMANTICS:
+            bound_selected = [item for item in selected if item[0].id in bound_ids]
+            if (
+                len(bound_selected) != len(sources)
+                or any(
+                    error or not _legacy_trade_ids_only(view["document"])
+                    for _, view, error in bound_selected
+                )
+                or row.dependency_digest
+                != _dependency_for_semantics(session, sources, LEGACY_STRUCTURE_SEMANTICS)
+            ):
+                raise ProofError("source_return_proof_dependencies_changed")
+        elif dependency_kind not in {None, STRUCTURE_SEMANTICS}:
+            raise ProofError("source_return_proof_dependencies_changed")
+        elif dependency_kind is None and row.dependency_digest != currentness:
             return {}, _status(
                 row,
                 "compatibility_unchecked",
                 ("source_return_proof_compatibility_unchecked",),
                 currentness,
             )
-        if row.dependency_digest != currentness:
+        elif row.dependency_digest != currentness:
             raise ProofError("source_return_proof_dependencies_changed")
         if "compatibility_recovery" in evidence:
             _verify_recovery(session, row, evidence)
@@ -470,9 +535,15 @@ def _recovery_plan(session, source_account, *, operands=None, progress=None):
     if evidence.get("dependency_kind") is not None or parent.proof_version != VERSION:
         raise ProofError("source_return_proof_recovery_not_needed")
     ids = {item["intake_id"] for item in evidence["sources"]}
-    sources = _sources([item for item in selected if item[0].id in ids], native)
+    bound = [item for item in selected if item[0].id in ids]
+    if len(bound) != len(ids) or {item[0].id for item in bound} != ids:
+        raise ProofError("source_return_proof_dependencies_changed")
+    sources = _sources(bound, native)
     if evidence["sources"] != sources:
         raise ProofError("source_return_proof_dependencies_changed")
+    legacy_id_grammar = bool(bound) and all(
+        not error and _legacy_trade_ids_only(view["document"]) for _, view, error in bound
+    )
     recovered = _compatible_source_only_dependency(
         session,
         sources,
@@ -481,6 +552,7 @@ def _recovery_plan(session, source_account, *, operands=None, progress=None):
         operands,
         recover=operands is None,
         progress=progress,
+        legacy_id_grammar=legacy_id_grammar,
     )
     if not recovered:
         raise ProofError("source_return_proof_recovery_unproven")

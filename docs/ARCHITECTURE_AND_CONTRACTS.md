@@ -2103,9 +2103,20 @@ this empty table; downgrade refuses to discard populated lineage. No economic
 facts or historical months are created, overwritten or backfilled.
 
 Economic identity is provider + source `acc_code` + both native trade IDs;
-document/section/ordinal identifies an occurrence. Identical settled material
-adds occurrences without another trade. Pending advances to settled only with
-unchanged economic core and a later source endpoint, independent of upload order.
+document/section/ordinal identifies an occurrence.
+
+For numeric two-part trade IDs, the first component accepts 1–128 ASCII digits.
+The second accepts 1–128 ASCII digits or an ASCII minus followed by 1–127 ASCII
+digits; the sign remains part of the identity and is allowed only in this second
+position. This handles the confirmed #1288 pending trade_no1 shape and the
+corresponding completed trade_no pair needed for pending-to-settled identity
+continuity. Lone negatives, negative first components, plus signs, nondigit
+suffixes and overlong IDs remain blockers. Previously accepted numeric-ID
+documents keep their exact normalized facts and identity under mybroker-s1-v2.
+
+Identical settled material adds occurrences without another trade. Pending
+advances to settled only with unchanged economic core and a later source
+endpoint, independent of upload order.
 Equal endpoints with different lifecycle states conflict even when range starts
 differ. Pending absence is checked against every account-scoped confirmed report
 covering the trade timestamp, in both chronology and upload directions.
@@ -2836,12 +2847,22 @@ Preview, separate Owner GO and fresh validated backup/readback.
 Every originally confirmed source must remain present and unchanged. A new
 original does not inherit another original's custody evidence. Filename/native
 aliases share a proof only through one exact native account. New confirmations
-use `source_custody_structure_v2` in the existing evidence JSON and dependency
+use `source_custody_structure_v3` in the existing evidence JSON and dependency
 digest: physical database incarnation, exact bound hashes/parsers/manifest heads
 and reviewed structure semantics. Catalogue, Money, reporting-month and unrelated
 source changes are not inputs to this source-only statement about custody dates.
 A separate semantic tripwire covers its parser, grammar and proof implementation;
 meaning changes require a reviewed revision. Ordinary releases preserve proofs.
+
+A saved `source_custody_structure_v2` confirmation remains current on GET only
+when its exact bound source list and physical database are unchanged, its saved
+digest exactly reproduces under v2, and every normalized trade ID remains in the
+prior parser grammar: ASCII numeric IDs or the previously accepted completed
+REPO B-ID form. The response reports current v3 currentness, but does not rewrite
+the old evidence, confirmation time or request receipt. Signed-ID facts cannot
+use this edge; they remain stale under v2. Fresh previews and confirmations use
+v3, and a pending v2 preview cannot be confirmed after the revision advances.
+Unchanged exact sources do not need reupload or renewed attestation.
 
 Legacy compatibility is recovered explicitly outside GET. Until prepared,
 `compatibility_unchecked` means the original decision is preserved but its
@@ -3035,6 +3056,19 @@ the unchanged live proof dependencies; proof derivation, operands, receipts and
 saved classifications remain unchanged. Earlier compatibility boundaries remain
 in force. Independent financial review is required before release.
 
+The v25 revision accepts a bounded ASCII-minus second native trade ID while
+preserving the sign in trade identity. A saved v24 investment proof remains
+current on read only when every in-range stored source still has only trade-ID
+facts accepted by the prior parser (ASCII numeric IDs or its completed REPO B-ID
+form) and the complete live v24 operands reproduce the exact saved dependency:
+physical database, bound source hashes/manifests/generations, document facts,
+money classifications, monotonic clocks, gifts and native account. The parser
+change does not alter those older numeric facts or their confirmations. This
+read-only edge never rewrites evidence or request receipts; new previews and
+confirmations use v25, and pending v24 forms cannot be confirmed under v25. A
+signed-ID source cannot pass the v24 edge. Older compatibility boundaries remain
+in force, including the narrower scope checks for revisions before v24.
+
 The read-only compatibility edge admits exactly the released 1.9.4 producing
 implementation (`a381dbf1`, package digest
 `0ed93cadf12fe53bbc1a51bf7d29b7ba583b25962539412efa1802db254d7a81`)
@@ -3050,7 +3084,7 @@ changes, classification ABA, a copied/replaced database and a stale latest proof
 remain unavailable; an older proof is never selected as fallback. No saved proof
 is rewritten, re-attested or automatically replaced. New Preview/confirmation
 uses the current semantic identity; pending old forms are never transferable.
-There is no compatibility chain or configurable override.
+That v2 package edge is one exact identity and has no configurable override.
 
 Actual XML Money is counted once. PDF payout rows corroborate ISIN via whole
 account/kind/payment-day/currency/registration groups and exact net sums, with a
