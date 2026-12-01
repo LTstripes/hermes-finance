@@ -10,6 +10,7 @@ const response = (value: unknown) =>
   new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
 const referenceCardFixture: InstrumentReferenceCard = {
   instrument: { isin: "RU000A000002", name: "Синтетическая облигация", instrument_type: "bond" },
+  identity_status: "unavailable",
   mapping: { state: "unmapped", provider: "t_invest", provider_instrument_id: null },
   status: "unavailable",
   last_checked_at: null,
