@@ -3585,6 +3585,48 @@ def test_scoped_custody_rejects_changed_bound_source_identity(db, field):
     assert snapshot(db) == before
 
 
+def _v1280_legacy_custody_fixture(db, monkeypatch):
+    from pathlib import Path
+
+    from sqlalchemy import func, select
+
+    from hermes_finance.persistence import SourceIntakeRevision, SourceReturnProofDependency
+    from hermes_finance.services import source_custody_compat
+    from hermes_finance.services import source_return_proofs as proofs
+    from hermes_finance.statement_import import mybroker
+
+    code = mybroker.digest(list(source_custody_compat.V1280_CUSTODY_RECOVERY_CODE_TUPLES[0]))
+
+    def legacy_dependency(session, sources):
+        connection = session.connection()
+        path = connection.engine.url.database
+        physical = proofs.file_incarnation(Path(path)) if path else None
+        if not physical or connection.info.get("source_proof_incarnation") != physical:
+            raise proofs.ProofError("source_return_proof_database_incarnation_unavailable")
+        last = session.scalar(
+            select(SourceReturnProofDependency)
+            .order_by(SourceReturnProofDependency.seq.desc())
+            .limit(1)
+        )
+        return mybroker.digest(
+            {
+                "version": proofs.VERSION,
+                "code": code,
+                "physical_database": physical,
+                "sources": sources,
+                "dependency": [last.seq, last.token] if last else None,
+                "intake_tail": session.scalar(select(func.max(SourceIntakeRevision.seq))),
+                "correction_identity_revision": proofs.mybroker_identity._revision(session),
+            }
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(proofs, "_dependency", legacy_dependency)
+        patch.setattr(proofs, "STRUCTURE_SEMANTICS", None)
+        _, _, preview = proof_preview(db)
+        return proof_confirm(db, preview), code
+
+
 def _legacy_custody_fixture(db, monkeypatch):
     from hermes_finance.services import source_return_proofs as proofs
 
@@ -3595,7 +3637,7 @@ def _legacy_custody_fixture(db, monkeypatch):
         return proof_confirm(db, preview)
 
 
-def test_explicit_legacy_recovery_preserves_decision_and_cold_get_never_searches(db, monkeypatch):
+def test_v1280_legacy_recovery_preserves_decision_and_cold_get_never_searches(db, monkeypatch):
     import json
     from datetime import UTC, datetime
 
@@ -3608,7 +3650,7 @@ def test_explicit_legacy_recovery_preserves_decision_and_cold_get_never_searches
     )
     from hermes_finance.services import source_return_proofs as proofs
 
-    ack = _legacy_custody_fixture(db, monkeypatch)
+    ack, v1280_code = _v1280_legacy_custody_fixture(db, monkeypatch)
     with db.session_factory() as session:
         parent = session.get(SourceReturnProof, ack["proof"]["proof_id"])
         original = proofs._parent_fingerprint(parent)
@@ -3642,6 +3684,7 @@ def test_explicit_legacy_recovery_preserves_decision_and_cold_get_never_searches
         plan = proofs.prepare_legacy_recovery(
             session, source_account=ACCOUNT, progress=lambda n, total: progress.append((n, total))
         )
+    assert plan["plan"]["compatibility_recovery"]["operands"]["code"] == v1280_code
     assert progress
     assert snapshot(db) == before
     with db.session_factory() as session:
@@ -3848,6 +3891,51 @@ def test_recovered_persisted_evidence_and_database_are_rechecked_by_get(
     finally:
         if tested is not db:
             tested.engine.dispose()
+
+
+def test_v1280_custody_candidates_use_only_exact_tuples_and_legacy_grammar():
+    from hermes_finance.services import source_custody_compat
+    from hermes_finance.services import source_return_proofs as proofs
+    from hermes_finance.statement_import.mybroker import digest
+
+    expected_tuples = (
+        (
+            "ed3d954db520b0465e8300fa0fde5d716b050b8c1a8068b65ac2e23783065db3",
+            "9db2e897034150eeca66d051632e2ba9f4dd5c755925815bcd42294ce8174f41",
+            "575d1632e63fb8678060cf93fd8c9f2ac462706c19e775229923d12e16ebeba3",
+        ),
+        (
+            "ed3d954db520b0465e8300fa0fde5d716b050b8c1a8068b65ac2e23783065db3",
+            "9db2e897034150eeca66d051632e2ba9f4dd5c755925815bcd42294ce8174f41",
+            "1ceda4bbf9930dc0a679407446bfb241154bb9f2fca7ef9340876c873c258c00",
+        ),
+        (
+            "ed3d954db520b0465e8300fa0fde5d716b050b8c1a8068b65ac2e23783065db3",
+            "9db2e897034150eeca66d051632e2ba9f4dd5c755925815bcd42294ce8174f41",
+            "4c865275d56ef409d92268ac659b35382d73ec69e40680c3c165cc856e10b16f",
+        ),
+    )
+    expected_digests = (
+        "20cf6eda74a30cf1e709984ae1b4bc99424bb036e7b9eed351948a49f13f1cd3",
+        "b27328c9975ccbcdbee4bb4a221b6c0a76c54441975d00b0883169e415845cfc",
+        "565af953e37aa73162d2bcb8072d434637716844b8d8538e44d36fdaa59baac2",
+    )
+    assert source_custody_compat.V1280_CUSTODY_RECOVERY_CODE_TUPLES == expected_tuples
+    assert tuple(digest(list(code_tuple)) for code_tuple in expected_tuples) == expected_digests
+
+    common_hashes = ["a" * 64, "b" * 64]
+    current_hash = "c" * 64
+    current = proofs._source_only_code_candidates(
+        common_hashes, current_hash, legacy_id_grammar=False
+    )
+    compatible = proofs._source_only_code_candidates(
+        common_hashes, current_hash, legacy_id_grammar=True
+    )
+    assert not set(expected_digests) & set(current)
+    assert compatible[-3:] == list(expected_digests)
+    assert len(set(compatible[-3:])) == 3
+    mixed = digest([expected_tuples[0][0], "f" * 64, expected_tuples[0][2]])
+    assert mixed not in compatible
 
 
 @pytest.mark.parametrize(

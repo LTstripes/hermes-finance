@@ -188,8 +188,34 @@ def _legacy_dependency(session, sources):
     )
 
 
+def _source_only_code_candidates(common_hashes, current_hash, *, legacy_id_grammar):
+    from hermes_finance.services.source_custody_compat import (
+        LEGACY_CUSTODY_CODE_SHA256,
+        PREVIOUS_CUSTODY_CODE_SHA256,
+        V1280_CUSTODY_RECOVERY_CODE_TUPLES,
+    )
+
+    codes = [
+        mybroker.digest([*common_hashes, own_hash])
+        for own_hash in (current_hash, PREVIOUS_CUSTODY_CODE_SHA256, LEGACY_CUSTODY_CODE_SHA256)
+    ]
+    if legacy_id_grammar:
+        codes.extend(
+            mybroker.digest(list(code_tuple)) for code_tuple in V1280_CUSTODY_RECOVERY_CODE_TUPLES
+        )
+    return codes
+
+
 def _compatible_source_only_dependency(
-    session, sources, expected, confirmed_at, anchors=None, *, recover=False, progress=None
+    session,
+    sources,
+    expected,
+    confirmed_at,
+    anchors=None,
+    *,
+    recover=False,
+    progress=None,
+    legacy_id_grammar=False,
 ):
     """Explicit maintenance only: reproduce the old digest, never called by GET.
 
@@ -197,11 +223,7 @@ def _compatible_source_only_dependency(
     Every original, manifest, identity, parser, physical database and other
     intervening dependency still has to match exactly.
     """
-    from hermes_finance.services.source_custody_compat import (
-        CURRENT_CUSTODY_CODE_SHA256,
-        LEGACY_CUSTODY_CODE_SHA256,
-        PREVIOUS_CUSTODY_CODE_SHA256,
-    )
+    from hermes_finance.services.source_custody_compat import CURRENT_CUSTODY_CODE_SHA256
 
     current_hash = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     if current_hash != CURRENT_CUSTODY_CODE_SHA256:
@@ -318,10 +340,9 @@ def _compatible_source_only_dependency(
         "sources": sources,
         "correction_identity_revision": mybroker_identity._revision(session),
     }
-    codes = [
-        mybroker.digest([*common_hashes, own_hash])
-        for own_hash in (current_hash, PREVIOUS_CUSTODY_CODE_SHA256, LEGACY_CUSTODY_CODE_SHA256)
-    ]
+    codes = _source_only_code_candidates(
+        common_hashes, current_hash, legacy_id_grammar=legacy_id_grammar
+    )
     # The canonical JSON suffix (mostly immutable sources) is identical for
     # every pair. Encode it once, never serialize the whole source inventory
     # D*T times. This remains exactly mybroker.digest, not a weaker checksum.
@@ -514,9 +535,15 @@ def _recovery_plan(session, source_account, *, operands=None, progress=None):
     if evidence.get("dependency_kind") is not None or parent.proof_version != VERSION:
         raise ProofError("source_return_proof_recovery_not_needed")
     ids = {item["intake_id"] for item in evidence["sources"]}
-    sources = _sources([item for item in selected if item[0].id in ids], native)
+    bound = [item for item in selected if item[0].id in ids]
+    if len(bound) != len(ids) or {item[0].id for item in bound} != ids:
+        raise ProofError("source_return_proof_dependencies_changed")
+    sources = _sources(bound, native)
     if evidence["sources"] != sources:
         raise ProofError("source_return_proof_dependencies_changed")
+    legacy_id_grammar = bool(bound) and all(
+        not error and _legacy_trade_ids_only(view["document"]) for _, view, error in bound
+    )
     recovered = _compatible_source_only_dependency(
         session,
         sources,
@@ -525,6 +552,7 @@ def _recovery_plan(session, source_account, *, operands=None, progress=None):
         operands,
         recover=operands is None,
         progress=progress,
+        legacy_id_grammar=legacy_id_grammar,
     )
     if not recovered:
         raise ProofError("source_return_proof_recovery_unproven")

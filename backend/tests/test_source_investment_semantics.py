@@ -69,7 +69,7 @@ SEMANTIC_MODULES = (
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
     "source_investment_semantics_v25",
-    "2dea078f9ec61b403fb010debaeea365b3522c7a88ee34490edd98d7f7498512",
+    "22b904b707dcbc0355d13e59509a8751224ad66faaf475491f2d73eaac722de7",
 )
 
 
@@ -105,7 +105,7 @@ CUSTODY_MODULES = (
 )
 CUSTODY_PIN = (
     "source_custody_structure_v3",
-    "179aad91a0012f4b1df9dc168a0be971cf7b567c9a20b0ab51cdc8411bf29508",
+    "73d317d28b38b22fe21a4924961db89e8b88daf5eb9fecf482b3f7b983ce1dd4",
 )
 
 
