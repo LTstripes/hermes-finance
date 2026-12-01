@@ -88,6 +88,11 @@
   background: var(--surface-primary, #fff);
 }
 
+.upcoming small {
+  display: block;
+  color: var(--text-secondary, #59636f);
+}
+
 .events li {
   display: grid;
   grid-template-columns: minmax(140px, 1fr) minmax(100px, 0.7fr) minmax(140px, 1fr);

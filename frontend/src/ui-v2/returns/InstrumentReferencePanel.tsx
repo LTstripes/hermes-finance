@@ -189,6 +189,16 @@ function eventAmount(event: InstrumentReferenceEvent): string {
   return "Сумма источником не указана";
 }
 
+function eventValueFreshnessNote(event: InstrumentReferenceEvent): string | null {
+  const field =
+    event.data.amount !== undefined ? "amount" : event.data.rate !== undefined ? "rate" : null;
+  if (!field || !event.preserved_omitted_fields.includes(field)) return null;
+  return (
+    "Сохранено раньше, в последнем ответе не подтверждено · " +
+    dateText(event.field_freshness[field])
+  );
+}
+
 function facts(card: InstrumentReferenceCard) {
   return Object.entries(labels)
     .filter(([key]) => key in card.data && card.data[key] !== null && card.data[key] !== "")
@@ -374,8 +384,11 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
             <p className={styles.upcoming}>
               Ближайшее опубликованное событие: {eventLabels[upcomingEvent.kind]} ·{" "}
               {dateText(upcomingEvent.data.payment_date ?? upcomingEvent.data.event_date)} ·{" "}
-              {eventAmount(upcomingEvent)}. Это сведения источника, а не подтверждение личного
-              зачисления.
+              {eventAmount(upcomingEvent)}.
+              {eventValueFreshnessNote(upcomingEvent) && (
+                <small>{eventValueFreshnessNote(upcomingEvent)}.</small>
+              )}{" "}
+              Это сведения источника, а не подтверждение личного зачисления.
             </p>
           )}
           {card.events.length > 0 && (

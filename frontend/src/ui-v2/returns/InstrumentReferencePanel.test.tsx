@@ -88,7 +88,12 @@ test("reads the saved card on open and refreshes only after an explicit click", 
 
   expect(await screen.findByText("Сведения об инструменте")).toBeVisible();
   expect(await screen.findByText("0 RUB")).toBeVisible();
-  expect(await screen.findByText(/Ближайшее опубликованное событие: Погашение/)).toBeVisible();
+  const upcoming = await screen.findByText(/Ближайшее опубликованное событие: Погашение/);
+  expect(upcoming).toBeVisible();
+  const upcomingFreshness = upcoming.querySelector("small");
+  expect(upcomingFreshness).toHaveTextContent(
+    /Сохранено раньше, в последнем ответе не подтверждено/,
+  );
   expect(api.get).toHaveBeenCalledWith("RU000A000000", expect.anything());
   expect(api.discover).not.toHaveBeenCalled();
   expect(api.confirm).not.toHaveBeenCalled();
@@ -98,8 +103,9 @@ test("reads the saved card on open and refreshes only after an explicit click", 
   await waitFor(() => expect(api.refresh).toHaveBeenCalledOnce());
   await user.click(screen.getByText(/Полный график событий выпуска/));
   expect(await screen.findByText("Synthetic condition note.")).toBeVisible();
-  expect(screen.getByText(/Сохранено раньше, в последнем ответе не подтверждено/)).toBeVisible();
-  expect(screen.getByText(/2025-12-28/)).toBeVisible();
+  expect(screen.getAllByText(/Сохранено раньше, в последнем ответе не подтверждено/)).toHaveLength(
+    2,
+  );
   expect(screen.getByText("объявлено")).toBeVisible();
 });
 
