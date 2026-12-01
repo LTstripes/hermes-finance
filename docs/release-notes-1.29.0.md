@@ -11,5 +11,5 @@
 
 - Изменение принято в main через [PR #1290](https://github.com/LTstripes/hermes-finance/pull/1290), реализующий #1132.
 - CI PR #1290 на точном коммите `5c36ac41614c278b29c526acb8aa3fc64e54e492`: 34 jobs успешны, один `Documentation fast path` штатно пропущен; UI evidence — 2/2 успешны.
-- Проверка фактического покрытия live API Т‑Инвест не проводилась; верификация реализации использовала синтетические ответы провайдера.
+- Пользовательская UAT-проверка этой версии и проверка фактического покрытия live API Т‑Инвест не проводились; реализация #1132 верифицировалась на синтетических ответах провайдера.
 - Release identity suite `tests/test_prepare_release_version.py`: 25 passed, 1 skipped (symlinks unavailable on Windows).
