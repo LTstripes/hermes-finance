@@ -77,6 +77,38 @@ def test_client_payout_method_rejects_non_payout_surface() -> None:
     assert PAYOUT_PROBE_METHODS == {"GetBondCoupons", "GetBondEvents", "GetDividends"}
 
 
+def test_reference_probe_allows_asset_reads_and_sends_explicit_event_type() -> None:
+    requests: list[httpx2.Request] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200, json={"asset": {}, "events": []})
+
+    http = httpx2.Client(
+        transport=httpx2.MockTransport(respond),
+        base_url="https://invest-public-api.tbank.ru/rest",
+    )
+    client = TInvestClient(token="synthetic-read-only-token", client=http)
+    try:
+        client.request_reference_method("GetAssetBy", {"id": "synthetic-asset-uid"})
+        client.request_reference_method(
+            "GetBondEvents", {"instrumentId": "synthetic-uid", "type": "EVENT_TYPE_MTY"}
+        )
+        with pytest.raises(ValueError, match="does not allow"):
+            client.request_reference_method("GetDividends", {"instrumentId": "synthetic-uid"})
+    finally:
+        client.close()
+
+    assert [request.url.path.rsplit("/", 1)[-1] for request in requests] == [
+        "GetAssetBy",
+        "GetBondEvents",
+    ]
+    assert requests[1].read().decode("utf-8") == (
+        '{"instrumentId":"synthetic-uid","type":"EVENT_TYPE_MTY"}'
+    )
+    assert "InstrumentsService/GetAssetBy" in ALLOWED_METHODS
+
+
 def test_sanitizer_strips_secrets_and_live_identifiers() -> None:
     raw = {
         "authorization": "Bearer t.secret",

@@ -31,6 +31,7 @@ import { accountHref, type GoldTarget, getOverall } from "./returns/overall";
 import styles from "./returns/Returns.module.css";
 import { ReturnsCouponIncome } from "./returns/ReturnsCouponIncome";
 import { ReturnsAnnualRate } from "./returns/ReturnsAnnualRate";
+import { InstrumentReferenceBatchAction } from "./returns/InstrumentReferenceBatchAction";
 import { useAccountName } from "./returns/useAccountName";
 import { useReturnsInvalidated } from "./returns/useReturnsInvalidated";
 import { useReturnsPrefetch } from "./returns/useReturnsPrefetch";
@@ -246,6 +247,9 @@ export default function UiV2ReturnsPage() {
       ) * (sort.endsWith("-asc") ? 1 : -1) || a.name.localeCompare(b.name, "ru")
     );
   });
+  const referenceIsins = (showAllInstruments ? tableRows : tableRows.slice(0, 10)).map(
+    (row) => row.isin,
+  );
   const annualReasons = new Map<string, number>();
   for (const row of tableRows.flatMap((row) => row.accountRows)) {
     if (row.annual.value !== null) continue;
@@ -427,6 +431,7 @@ export default function UiV2ReturnsPage() {
                   </select>
                 </label>
               )}
+              <InstrumentReferenceBatchAction isins={referenceIsins} />
             </div>
             {accounts.length === 0 ? (
               <p role="alert">Выбранный счёт недоступен. Выберите другой счёт.</p>

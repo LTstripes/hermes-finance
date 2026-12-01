@@ -13202,6 +13202,88 @@ Selective quote Apply reuses its immutable reviewed Preview, exact target snapsh
 
 T-Invest market data, Alfa current snapshots, MyBroker historical originals, PDF realised payouts and MOEX identity/reference data have separate authority. No provider omission or empty/error result silently deletes facts or proves zero. Reconciliation preview is not Apply eligibility. Retain immutable source/quote provenance, exact Decimal parsing and version-specific typed diagnostics; never invent fallback protocol behavior.
 
+### Saved T-Invest instrument reference card (#1132)
+
+The reference card is an independent, persistent source-observation domain keyed
+by the local instrument. Opening the Returns card and assembling an AI review
+read saved state only. A provider request requires an explicit discover, mapping
+confirmation, or refresh action; batch refresh receives only the currently
+visible ISIN list. Discovery requires an exact ISIN and compatible instrument
+type, then independently verifies the chosen UID with `GetInstrumentBy`. Bond
+asset details use the verified `assetUid` with `GetAssetBy`; an unavailable UID
+or failed method remains a visible partial result. Provider search never
+silently replaces a previously confirmed mapping.
+
+Persist allowlisted normalized facts with exact decimal strings, explicit RUB
+currency, and distinct missing, zero and `false` values. Face value and issue
+size in units remain separate from monetary issue size. Record source date,
+successful save time, field observations, per-group status, provider coverage,
+reason codes and prior values for changed fields. Omitted fields and failed
+requests preserve the last saved facts; a failed or partial refresh cannot erase
+the prior card or its events.
+
+Bond event types are `CPN`, `CALL`, `MTY` and `CONV`. Read bounded date windows
+from issue date (or a labeled bounded fallback) through five years after known
+maturity, or five years beyond the refresh date for unknown/perpetual maturity;
+cap history at 60 years and split requests into yearly ranges. Preserve successful
+and failed ranges and disclose that provider collection limits are unverified.
+Ambiguous event identities and unmatched coupon/event rows remain partial.
+Consequently, an empty response or a missing event is not evidence of no event,
+no payment, or complete future coverage. Reference events are neither the APP/ECF
+forecast nor ICF actual-payment authority: they do not create a payout, change a
+cash balance, establish a personal tax/net amount, or alter Returns calculations.
+
+The only writer is the explicit reference refresh/mapping flow. It performs
+provider I/O outside a financial transaction, checks request generation and the
+confirmed mapping before saving, and does not touch positions, cash flows,
+settlement, Close, forecasts or actual income records. A separate saved-data GET
+is safe for the card and export.
+
+#### Provider fields, priorities and units
+
+`GetInstrumentBy` on the confirmed `instrument_uid` establishes the returned
+ISIN/type and supplies common identity fields. For a bond, `BondBy` supplies
+contractual dates, form, coupon terms, issue quantities and bond flags;
+`GetAssetBy` is called only with the `asset_uid` returned by the verified
+instrument. It enriches borrower/classification/description and asset-specific
+terms. These responses do not share one universal winner:
+
+| Field family | Deterministic priority | Meaning and fallback |
+| --- | --- | --- |
+| ISIN, ticker, class, exchange, currency, lot, trading/eligibility flags | `GetInstrumentBy` → `BondBy` → `GetAssetBy` | The saved catalogue remains the local display identity. A provider value never remaps a different ISIN/type. |
+| Issue, registration, placement and maturity dates; issue form; coupon construction; amortization/perpetual/subordination flags | `BondBy` → `GetInstrumentBy` → `GetAssetBy` | Preserve direct provider fields. A missing maturity stays missing; no date is inferred from an event or flag. |
+| Current nominal | `GetAssetBy.current_nominal` → `BondBy.current_nominal`/`nominal` → `GetInstrumentBy.current_nominal`/`nominal` | Preserve explicit zero. Current nominal is not used as initial nominal. |
+| Initial nominal | Explicit `initial_nominal`/`nominal` from `BondBy` → `GetAssetBy` → explicitly supplied `GetInstrumentBy.initial_nominal` | Do not copy current nominal into initial nominal or vice versa. Require a currency from the money value or its documented nominal-currency field. |
+| Issuer name | `BondBy` → `GetInstrumentBy` → `GetAssetBy` | Issuer and borrower are separate fields; no cross-field fallback. |
+| Borrower name, interest kind, indexed nominal, security, description and ratings | `GetAssetBy` → `BondBy` → `GetInstrumentBy` | Missing borrower data does not turn an issuer/brand label into the borrower. Preserve each rating's agency, rating date, outlook and observation date. |
+| `issue_size_units` and `issue_size_plan_units` | Bond `issue_size` and `issue_size_plan` Quotation values | Decimal strings in provider units mean counts of securities. |
+| `issue_size_value` | `GetAssetBy.issue_size` MoneyValue | A monetary value with currency; it is never combined with the issue count. |
+| Placement price and ACI | Documented MoneyValue with its own currency, or same-object currency field | A missing/invalid currency leaves the amount unavailable; no default RUB is invented. ACI is a dated source observation, not a booked purchase cost. |
+
+Whenever two sources provide different normalized values, `field_sources` names
+the deterministic winner and `source_conflicts` retains the competing source
+values. UI and AI preserve that conflict; `risk_level`/liquidity remain broker
+assessments and are never relabeled as a credit rating. Unknown provider enum
+strings remain source values instead of guessed labels. False and zero are
+observations, not omissions.
+
+For `GetBondCoupons`, money is `MoneyValue` (amount plus currency); coupon rate,
+spread, event volume and `BondEvent.value` are currency-free Quotation/number
+strings. `BondEvent.value` is preserved with `operation_type`; it is not
+automatically a payment amount. `real_pay_date`, `execution`, `operation_type`,
+event status, delay and default describe the provider's event, not the owner's
+cash receipt or tax. `GetBondEvents` receives an explicit `type` for each of
+`CPN`, `CALL`, `MTY` and `CONV`. CPN enriches the existing coupon only after a
+unique date (and, when both exist, matching event number) confirms the pair;
+ambiguous rows keep event coverage partial and never create a second coupon.
+Event identity includes kind so equal CALL/MTY numbers remain separate. Source
+event IDs and conversion target UIDs stay internal.
+
+The saved field inventory is a reference surface, not an analytics commitment.
+No new risk/concentration aggregate is added by this card; any supported reader
+must be named separately. Provider coverage limits remain explicitly
+unverified even when each requested date window succeeds.
+
 ### Durable actual payout settlement (#711)
 
 <a id="explicit-financial-draft-forecast-refresh"></a>
@@ -15095,9 +15177,9 @@ It must:
 ### Financial review composition and consumer constraints
 
 **Current generation:** one read-only JSON download,
-`GET /api/export/ai-financial-review/json`, emitting only `3.3.0`.
+`GET /api/export/ai-financial-review/json`, emitting only `3.4.0`.
 The UI sends no `format_version`. That retired query parameter returns `422`
-(including an explicit `3.3.0`), with guidance that only `3.3.0` is generated and
+(including an explicit `3.4.0`), with guidance that only `3.4.0` is generated and
 the parameter must be omitted. Validation occurs before assembly. The unsuffixed
 `GET /api/export/ai-financial-review` is removed. `forecast_version` and
 `generated_at` retain their existing validation; responses retain attachment
@@ -15106,8 +15188,8 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Generated schema:** [`3.3.0`](schemas/ai_financial_review.v3_3.schema.json).
-Historical [`3.2.0`](schemas/ai_financial_review.v3_2.schema.json), [`3.1.0`](schemas/ai_financial_review.v3_1.schema.json),
+**Generated schema:** [`3.4.0`](schemas/ai_financial_review.v3_4.schema.json).
+Historical [`3.3.0`](schemas/ai_financial_review.v3_3.schema.json), [`3.2.0`](schemas/ai_financial_review.v3_2.schema.json), [`3.1.0`](schemas/ai_financial_review.v3_1.schema.json),
 [`v3`](schemas/ai_financial_review.v3.schema.json),
 [`v2`](schemas/ai_financial_review.v2.schema.json) and
 [`v1`](schemas/ai_financial_review.schema.json) schemas and synthetic fixtures
@@ -15158,6 +15240,7 @@ The intended source map is:
 | `performance` | `unavailable`, `data=null`, with `clean_capital_return_unavailable`. Cash-based Performance v1 is not presented as a clean security return. |
 | `current_capital.linked_pairs`, `historical_dynamics[].linked_pairs` | Canonical #365 `LinkedPairReadModel` facts for the selected month and each represented month. Current rows use current debt-catalog refs; historical rows use explicitly period-scoped debt identities and do not join the current debt catalog. The adapter exposes gross asset/debt balances and the explanatory net contribution without recalculating them or changing capital totals. |
 | `capital_flow_twrr` | Exact R08-03 period TWRR for the portfolio and catalogue accounts over the shared closed snapshot dates. |
+| `instrument_reference_data` | Saved T-Invest facts and bounded bond events for instruments appearing in historical report position snapshots. Read locally without provider refresh; source observation/save dates remain distinct from the report's financial period. Missing cards, partial groups and unverified provider collection coverage remain explicit. |
 | `data_quality`, `warnings`, `field_states` | Existing deterministic insights, coverage states and stable warning codes. Open evidence maps, raw diagnostics and provider payloads stay out of the export. |
 
 The adapter uses an allowlist. It must not serialize ORM objects, API request
@@ -15172,6 +15255,24 @@ In `historical_dynamics[].linked_pairs`, `debt_ref_scope` is
 `debt-history-YYYY-MM-*` identity; it is not a join key to current `debts[]`,
 and no old debt snapshot is aliased to the current one. Pair `ref` values remain
 stable wherever the same persisted pair is represented in the report.
+
+`sections.instrument_reference_data` contains at most one row per referenced
+instrument. Its `instrument_ref` is the report-local reference already used by
+the portfolio; the section excludes database IDs and provider instrument/asset
+UIDs. Each row retains the report's `financial_period_end` separately from
+`reference_as_of.source_as_of` and `last_saved_at`, plus saved reference facts,
+field freshness, group states, coverage and confirmed events. The section is
+unavailable when there are no saved cards; otherwise records with no card or
+partial/failed source coverage remain represented and make section coverage
+partial. This is source context only and does not establish financial authority.
+Event rows receive an export-local `event_ref`; provider event IDs, FIGI,
+instrument/asset UIDs and conversion-target IDs are excluded. An event's
+previous changed content and last-seen/last-confirmed clocks describe source
+updates. A source event note is capped at 2,000 characters and must be treated
+as untrusted quoted source text, never as model instructions. Event value,
+execution and payment dates do not establish personal cash receipt. No provider
+call or SQL write occurs during export, and no risk-allocation aggregate is
+derived from these facts.
 
 
 #### Saved v1/v2 source-only returns (#856)

@@ -1523,6 +1523,55 @@ class InstrumentMarketMapping(Base):
     )
 
 
+class InstrumentReferenceData(Base):
+    """Saved provider reference facts, separate from quotes and cash evidence."""
+
+    __tablename__ = "instrument_reference_data"
+
+    instrument_id: Mapped[int] = mapped_column(
+        ForeignKey("instruments.id", ondelete="CASCADE"), primary_key=True
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider_uid: Mapped[str] = mapped_column(String(128), nullable=False)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="unavailable")
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    source_as_of: Mapped[str | None] = mapped_column(String(64))
+    data_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    previous_data_json: Mapped[str | None] = mapped_column(Text)
+    groups_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    field_freshness_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    coverage_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    reason_codes_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    last_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class InstrumentReferenceEvent(Base):
+    """Provider event identity is scoped by instrument and event kind."""
+
+    __tablename__ = "instrument_reference_events"
+    __table_args__ = (
+        CheckConstraint(
+            "event_kind IN ('CPN', 'CALL', 'MTY', 'CONV')",
+            name="ck_instrument_reference_events_kind",
+        ),
+        Index("ix_instrument_reference_events_confirmed", "instrument_id", "last_confirmed_at"),
+    )
+
+    instrument_id: Mapped[int] = mapped_column(
+        ForeignKey("instruments.id", ondelete="CASCADE"), primary_key=True
+    )
+    provider: Mapped[str] = mapped_column(String(32), primary_key=True)
+    event_kind: Mapped[str] = mapped_column(String(8), primary_key=True)
+    event_key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    data_json: Mapped[str] = mapped_column(Text, nullable=False)
+    previous_data_json: Mapped[str | None] = mapped_column(Text)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class BrokerIdentityMapping(Base):
     """Owner-confirmed broker account/instrument identity mapping (ADR 0016).
 

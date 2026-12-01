@@ -62,6 +62,7 @@ from hermes_finance.api.instrument_eod_observations import (
     router as instrument_eod_observations_router,
 )
 from hermes_finance.api.instrument_mappings import router as instrument_mappings_router
+from hermes_finance.api.instrument_reference import router as instrument_reference_router
 from hermes_finance.api.instrument_trades import router as instrument_trades_router
 from hermes_finance.api.instrument_what_if import router as instrument_what_if_router
 from hermes_finance.api.instruments import router as instruments_router
@@ -237,6 +238,7 @@ def create_app(
     application.include_router(instrument_what_if_router)
     application.include_router(instrument_eod_observations_router)
     application.include_router(instrument_mappings_router)
+    application.include_router(instrument_reference_router)
     application.include_router(iis_router)
     application.include_router(positions_router)
     application.include_router(deposits_router)

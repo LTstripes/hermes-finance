@@ -113,6 +113,30 @@ def test_get_without_mapping_is_unmapped(client: TestClient) -> None:
     assert body["legacy_moex_secid"] == "SBER"
 
 
+def test_reference_card_reads_saved_state_only_and_batch_deduplicates_unmapped_isin(
+    client: TestClient,
+) -> None:
+    created = _create_instrument(client)
+    card = client.get(f"/api/instruments/reference/by-isin/{created['isin']}")
+    assert card.status_code == 200, card.text
+    assert card.json()["mapping"]["state"] == "unmapped"
+    assert card.json()["data"] == {}
+    assert card.json()["events"] == []
+
+    batch = client.post(
+        "/api/instruments/reference/batch",
+        json={"isins": [created["isin"], created["isin"]]},
+    )
+    assert batch.status_code == 200, batch.text
+    assert batch.json()["results"] == [
+        {
+            "isin": created["isin"],
+            "status": "failed",
+            "reason_code": "mapping_required",
+        }
+    ]
+
+
 def test_put_complete_identity_maps_instrument(client: TestClient) -> None:
     created = _create_instrument(client)
     response = client.put(f"/api/instruments/{created['id']}/market-mapping", json=STOCK_PAYLOAD)
