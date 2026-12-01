@@ -236,11 +236,19 @@ def _ids(value: str | None) -> list[str]:
     if len(values) < 2:
         if all(re.fullmatch(r"[0-9]{1,128}", item) for item in values):
             return values
+
+    def valid_complete_pair(pair: list[str]) -> bool:
+        return re.fullmatch(r"[0-9]{1,128}", pair[0]) is not None and (
+            re.fullmatch(r"[0-9]{1,128}", pair[1]) is not None
+            or re.fullmatch(r"-[0-9]{1,127}", pair[1]) is not None
+        )
+
     # Duplicate complete two-part values may occur, but roles are not deduplicated.
+    # Keep the minus sign in the second native ID so identities cannot collide.
     if len(values) >= 2 and len(values) % 2 == 0:
         pair = values[:2]
         if all(values[i : i + 2] == pair for i in range(0, len(values), 2)):
-            if all(re.fullmatch(r"[0-9]{1,128}", item) for item in pair):
+            if valid_complete_pair(pair):
                 return pair
     raise MyBrokerError("trade_ids_ambiguous")
 

@@ -2103,9 +2103,20 @@ this empty table; downgrade refuses to discard populated lineage. No economic
 facts or historical months are created, overwritten or backfilled.
 
 Economic identity is provider + source `acc_code` + both native trade IDs;
-document/section/ordinal identifies an occurrence. Identical settled material
-adds occurrences without another trade. Pending advances to settled only with
-unchanged economic core and a later source endpoint, independent of upload order.
+document/section/ordinal identifies an occurrence.
+
+For numeric two-part trade IDs, the first component accepts 1–128 ASCII digits.
+The second accepts 1–128 ASCII digits or an ASCII minus followed by 1–127 ASCII
+digits; the sign remains part of the identity and is allowed only in this second
+position. This handles the confirmed #1288 pending trade_no1 shape and the
+corresponding completed trade_no pair needed for pending-to-settled identity
+continuity. Lone negatives, negative first components, plus signs, nondigit
+suffixes and overlong IDs remain blockers. Previously accepted numeric-ID
+documents keep their exact normalized facts and identity under mybroker-s1-v2.
+
+Identical settled material adds occurrences without another trade. Pending
+advances to settled only with unchanged economic core and a later source
+endpoint, independent of upload order.
 Equal endpoints with different lifecycle states conflict even when range starts
 differ. Pending absence is checked against every account-scoped confirmed report
 covering the trade timestamp, in both chronology and upload directions.
