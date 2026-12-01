@@ -1601,3 +1601,140 @@ def test_empty_money_group_does_not_extend_period_of_real_activity():
     result = parse_mybroker(ET.tostring(root), "renamed.xml")
     assert (result["covered_from"], result["covered_to"]) == ("2030-01-01", "2030-01-31")
     assert len(result["money"]) == 1
+
+
+def test_issue_1288_signed_second_trade_id_is_preserved_and_roles_remain_distinct():
+    signed_ids = ["10000000001", "-2000000001"]
+    pending = parse_mybroker(fixture(pending=True, secondary=signed_ids[1], money=False), FILENAME)[
+        "trades"
+    ][0]
+    completed = parse_mybroker(fixture(secondary=signed_ids[1], money=False), FILENAME)["trades"][0]
+
+    assert pending["ids"] == completed["ids"] == signed_ids
+    expected_identity = digest([PROVIDER, ACCOUNT, signed_ids])
+    assert pending["identity"] == completed["identity"] == expected_identity
+
+    positive = parse_mybroker(fixture(secondary="2000000001", money=False), FILENAME)["trades"][0]
+    assert positive["identity"] != expected_identity
+
+
+@pytest.mark.parametrize("pending", [False, True])
+@pytest.mark.parametrize(
+    "trade_ids",
+    [
+        "-10000000001\r\n2000000001",
+        "-2000000001",
+        "10000000001\r\n+2000000001",
+        "10000000001\r\n--2000000001",
+        "10000000001\r\n-" + "2" * 128,
+    ],
+    ids=["negative-first", "negative-single", "positive-sign", "double-minus", "overlong-second"],
+)
+def test_issue_1288_signed_id_is_only_valid_as_a_bounded_second_pair_part(pending, trade_ids):
+    root = ET.fromstring(fixture(pending=pending, money=False))
+    row = root.find(".//{MyBroker}Details2" if pending else ".//{MyBroker}Details[@trade_no]")
+    assert row is not None
+    row.set("trade_no1" if pending else "trade_no", trade_ids)
+
+    with pytest.raises(MyBrokerError, match="^trade_ids_ambiguous$"):
+        parse_mybroker(ET.tostring(root), FILENAME)
+
+
+@pytest.mark.parametrize("settled_first", [False, True])
+def test_issue_1288_signed_pending_identity_settles_without_sign_collisions_or_duplicates(
+    database, settled_first
+):
+    from copy import deepcopy
+
+    primary = "10000000001"
+    negative = "-2000000001"
+    positive = "2000000001"
+    pending_filename = "Брокерский 1234567 (01.01.30-16.01.30).xml"
+    pending = fixture(pending=True, secondary=negative, money=False)
+
+    completed_root = ET.fromstring(fixture(secondary=negative, money=False))
+    collection = completed_root.find(".//{MyBroker}Tablix2/{MyBroker}Details_Collection")
+    signed_row = collection.find("{MyBroker}Details")
+    assert signed_row is not None
+    collection.append(deepcopy(signed_row))
+    positive_lookalike = deepcopy(signed_row)
+    positive_lookalike.set("trade_no", f"{primary}\r\n{positive}")
+    collection.append(positive_lookalike)
+    completed = ET.tostring(completed_root, encoding="utf-8")
+
+    observations = [(pending, pending_filename), (completed, FILENAME)]
+    if settled_first:
+        observations.reverse()
+    with database.session_factory() as session:
+        for document, filename in observations:
+            reviewed = preview(session, document, filename)
+            assert reviewed["conflicts"] == []
+            assert reviewed["can_apply"]
+            apply(session, document, reviewed, filename)
+
+        lineage = read_mybroker_lineage(session)
+        assert lineage["conflicts"] == []
+        trades = lineage["trades"]
+        assert len(trades) == 2
+        by_ids = {tuple(trade["ids"]): trade for trade in trades}
+        assert set(by_ids) == {(primary, negative), (primary, positive)}
+        assert by_ids[(primary, negative)]["state"] == "settled"
+        assert by_ids[(primary, positive)]["state"] == "settled"
+        assert session.scalar(select(func.count()).select_from(MyBrokerImport)) == 2
+
+
+def test_issue_1288_signed_pending_id_survives_normal_upload_repeat_and_saved_source_readback(
+    database,
+):
+    client = TestClient(create_app(database=database))
+    document = fixture(pending=True, secondary="-2000000001", money=False)
+    files = {"file": (FILENAME, document, "application/xml")}
+
+    preview_response = client.post("/api/mybroker-import/preview", files=files)
+    assert preview_response.status_code == 200, preview_response.text
+    reviewed = preview_response.json()
+    trade = reviewed["document"]["trades"][0]
+    assert trade["ids"] == ["10000000001", "-2000000001"]
+    assert trade["state"] == "pending"
+    confirmation = {
+        "confirmation_digest": reviewed["confirmation_digest"],
+        "covered_from": reviewed["document"]["covered_from"],
+        "covered_to": reviewed["document"]["covered_to"],
+        "mappings": reviewed["mappings"],
+    }
+
+    applied = client.post(
+        "/api/mybroker-import/apply",
+        files=files,
+        data={"confirmation": json.dumps(confirmation)},
+    )
+    assert applied.status_code == 200, applied.text
+    saved = applied.json()
+    readback = client.get(f"/api/mybroker-import/{saved['import_id']}")
+    assert readback.status_code == 200, readback.text
+    assert readback.json()["document"] == saved["document"] == reviewed["document"]
+
+    repeated_preview = client.post("/api/mybroker-import/preview", files=files)
+    assert repeated_preview.status_code == 200, repeated_preview.text
+    repeated_reviewed = repeated_preview.json()
+    assert repeated_reviewed["can_apply"]
+    repeated_confirmation = {
+        "confirmation_digest": repeated_reviewed["confirmation_digest"],
+        "covered_from": repeated_reviewed["document"]["covered_from"],
+        "covered_to": repeated_reviewed["document"]["covered_to"],
+        "mappings": repeated_reviewed["mappings"],
+    }
+    repeated = client.post(
+        "/api/mybroker-import/apply",
+        files=files,
+        data={"confirmation": json.dumps(repeated_confirmation)},
+    )
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["duplicate"] is True
+    assert repeated.json()["import_id"] == saved["import_id"]
+    assert (
+        client.get(f"/api/mybroker-import/{saved['import_id']}").json()["document"]
+        == saved["document"]
+    )
+    with database.session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(MyBrokerImport)) == 1
