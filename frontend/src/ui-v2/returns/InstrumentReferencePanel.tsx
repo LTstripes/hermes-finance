@@ -290,13 +290,12 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
       ) : card ? (
         <>
           <p className={styles.meta}>
-            Привязка: {
-              card.mapping.state === "mapped"
-                ? "подтверждена"
-                : card.mapping.state === "excluded"
-                  ? "исключена"
-                  : "не подтверждена"
-            }
+            Привязка:{" "}
+            {card.mapping.state === "mapped"
+              ? "подтверждена"
+              : card.mapping.state === "excluded"
+                ? "исключена"
+                : "не подтверждена"}
             {card.last_success_at && " · последнее обновление " + dateText(card.last_success_at)}
             {card.source_as_of && " · данные источника на " + card.source_as_of}
             {" · состояние: " + (cardStatus[card.status] ?? card.status)}
