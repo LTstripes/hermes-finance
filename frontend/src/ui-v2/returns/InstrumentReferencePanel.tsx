@@ -175,8 +175,8 @@ function ratingText(value: unknown): string {
   return parts.join(" · ");
 }
 
-function sortedEvents(events: InstrumentReferenceEvent[]) {
-  return [...events].sort((left, right) => {
+function sortedEvents(events?: InstrumentReferenceEvent[] | null) {
+  return [...(Array.isArray(events) ? events : [])].sort((left, right) => {
     const leftDate = String(left.data.event_date ?? left.data.payment_date ?? "9999-12-31");
     const rightDate = String(right.data.event_date ?? right.data.payment_date ?? "9999-12-31");
     return leftDate.localeCompare(rightDate) || left.kind.localeCompare(right.kind);
@@ -391,10 +391,10 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
               Это сведения источника, а не подтверждение личного зачисления.
             </p>
           )}
-          {card.events.length > 0 && (
+          {orderedEvents.length > 0 && (
             <div className={styles.events}>
               <details>
-                <summary>Полный график событий выпуска · {card.events.length}</summary>
+                <summary>Полный график событий выпуска · {orderedEvents.length}</summary>
                 <ul>
                   {orderedEvents.map((event) => (
                     <li key={event.kind + "/" + event.key}>
