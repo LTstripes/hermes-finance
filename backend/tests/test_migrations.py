@@ -41,7 +41,13 @@ def test_instrument_reference_migration_is_additive_and_refuses_saved_data_loss(
             "data_json",
             "field_freshness_json",
         } <= data_columns
-        assert {"instrument_id", "event_kind", "event_key", "last_confirmed_at"} <= event_columns
+        assert {
+            "instrument_id",
+            "event_kind",
+            "event_key",
+            "last_confirmed_at",
+            "field_freshness_json",
+        } <= event_columns
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
     for _ in range(2):

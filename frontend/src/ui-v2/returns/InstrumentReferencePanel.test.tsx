@@ -51,6 +51,14 @@ const savedCard: InstrumentReferenceCard = {
         status: "ANNOUNCED",
         event_note: "Synthetic condition note.",
       },
+      field_freshness: {
+        event_date: "2026-01-02T00:00:00Z",
+        payment_date: "2026-01-02T00:00:00Z",
+        amount: "2025-12-28T00:00:00Z",
+        status: "2026-01-02T00:00:00Z",
+        event_note: "2026-01-02T00:00:00Z",
+      },
+      preserved_omitted_fields: ["amount"],
       previous_changed_content: {},
       last_seen_at: "2026-01-02T00:00:00Z",
       last_confirmed_at: "2026-01-02T00:00:00Z",
@@ -90,6 +98,8 @@ test("reads the saved card on open and refreshes only after an explicit click", 
   await waitFor(() => expect(api.refresh).toHaveBeenCalledOnce());
   await user.click(screen.getByText(/Полный график событий выпуска/));
   expect(await screen.findByText("Synthetic condition note.")).toBeVisible();
+  expect(screen.getByText(/Сохранено раньше, в последнем ответе не подтверждено/)).toBeVisible();
+  expect(screen.getByText(/2025-12-28/)).toBeVisible();
   expect(screen.getByText("объявлено")).toBeVisible();
 });
 

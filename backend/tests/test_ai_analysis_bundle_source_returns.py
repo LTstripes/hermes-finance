@@ -1762,6 +1762,9 @@ def test_v32_preserves_saved_v3_validation(database, monkeypatch, version):
             )
         legacy.pop("annual_return", None)
         legacy["reading_guide"].pop("annual_return", None)
+    # Recreate the historic payload shape: v3.0-v3.2 predate this v3.4 section.
+    report["sections"].pop("instrument_reference_data")
+    report["coverage"]["domains"].pop("instrument_reference_data")
     report["sections"].pop("capital_flow_twrr")
     report["coverage"]["domains"].pop("capital_flow_twrr")
     report["field_states"] = [
@@ -1780,6 +1783,9 @@ def test_v32_preserves_saved_v3_validation(database, monkeypatch, version):
         row.pop("short_name")
     for row in portfolio["positions"]:
         row.pop("short_name", None)
+    # The historical schemas reject fields introduced by the current generator.
+    assert "instrument_reference_data" not in report["sections"]
+    assert "instrument_reference_data" not in report["coverage"]["domains"]
     validate_ai_financial_review(report)
 
 

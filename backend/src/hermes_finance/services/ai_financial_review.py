@@ -474,11 +474,30 @@ def _instrument_reference_section(
             event_data = {
                 key: value for key, value in event["data"].items() if key not in private_keys
             }
+            event_field_freshness = event.get("field_freshness")
+            safe_field_freshness = (
+                {
+                    key: value
+                    for key, value in event_field_freshness.items()
+                    if key in event_data and isinstance(value, str)
+                }
+                if isinstance(event_field_freshness, dict)
+                else {}
+            )
+            preserved_omitted_fields = event.get("preserved_omitted_fields")
             safe_events.append(
                 {
                     "event_ref": f"{instrument_ref}-{kind.lower()}-{event_counts[kind]:04d}",
                     "kind": kind,
                     "data": event_data,
+                    "field_freshness": safe_field_freshness,
+                    "preserved_omitted_fields": [
+                        key
+                        for key in preserved_omitted_fields
+                        if key in event_data and key not in private_keys
+                    ]
+                    if isinstance(preserved_omitted_fields, list)
+                    else [],
                     "previous_changed_content": {
                         key: value
                         for key, value in event.get("previous_changed_content", {}).items()

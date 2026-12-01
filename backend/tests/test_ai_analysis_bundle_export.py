@@ -1804,6 +1804,16 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
                         "executed": True,
                     }
                 ),
+                field_freshness_json=json.dumps(
+                    {
+                        "kind": stamped.isoformat(),
+                        "event_date": stamped.isoformat(),
+                        "event_number": stamped.isoformat(),
+                        "amount": datetime(2026, 5, 1, 12, 0, tzinfo=UTC).isoformat(),
+                        "status": stamped.isoformat(),
+                        "executed": stamped.isoformat(),
+                    }
+                ),
                 previous_data_json=None,
                 first_seen_at=stamped,
                 last_seen_at=stamped,
@@ -1887,6 +1897,8 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
     source_coupon = next(event for event in reference_record["events"] if event["kind"] == "CPN")
     assert source_coupon["data"]["event_date"] == "2024-06-01"
     assert source_coupon["data"]["amount"] == {"amount": "1500", "currency": "RUB"}
+    assert source_coupon["preserved_omitted_fields"] == ["amount"]
+    assert source_coupon["field_freshness"]["amount"] == "2026-05-01T12:00:00+00:00"
     assert source_coupon["event_ref"].endswith("-cpn-0001")
     assert not any(
         item.get("expected_date") == "2024-06-01"

@@ -404,7 +404,7 @@ def _collect_terms(
                 "BondBy": ("initialNominal", "initial_nominal", "nominal"),
                 "GetInstrumentBy": ("initialNominal", "initial_nominal"),
             },
-            bond_first,
+            ("BondBy", "GetAssetBy", "GetInstrumentBy"),
             None,
             ("nominalCurrency", "nominal_currency"),
         ),
@@ -910,14 +910,24 @@ def _timestamp(value: datetime | None) -> str | None:
 
 
 def _event_response(row: InstrumentReferenceEvent) -> dict[str, object]:
+    data = _load(row.data_json, {})
+    field_freshness = _load(row.field_freshness_json, {})
+    last_seen_at = _timestamp(row.last_seen_at)
+    preserved_omitted_fields = (
+        sorted(key for key in data if field_freshness.get(key) != last_seen_at)
+        if isinstance(data, dict) and isinstance(field_freshness, dict)
+        else []
+    )
     return {
         "kind": row.event_kind,
         "key": row.event_key,
-        "data": _load(row.data_json, {}),
+        "data": data,
+        "field_freshness": field_freshness,
+        "preserved_omitted_fields": preserved_omitted_fields,
         "previous_changed_content": _load(row.previous_data_json, {})
         if row.previous_data_json
         else {},
-        "last_seen_at": _timestamp(row.last_seen_at),
+        "last_seen_at": last_seen_at,
         "last_confirmed_at": _timestamp(row.last_confirmed_at),
     }
 
@@ -1258,6 +1268,7 @@ def refresh_instrument_reference(
                 event_kind=kind,
                 event_key=key,
                 data_json=_json(event_data),
+                field_freshness_json=_json({field: event_now.isoformat() for field in event_data}),
                 first_seen_at=event_now,
                 last_seen_at=event_now,
                 last_confirmed_at=event_now,
@@ -1271,6 +1282,12 @@ def refresh_instrument_reference(
                 event.previous_data_json = _json(_changed_before(previous_event, merged_event))
                 event_changed = True
             event.data_json = _json(merged_event)
+            field_freshness = _load(event.field_freshness_json, {})
+            if not isinstance(field_freshness, dict):
+                field_freshness = {}
+            for field in event_data:
+                field_freshness[field] = event_now.isoformat()
+            event.field_freshness_json = _json(field_freshness)
             event.last_seen_at = event_now
             event.last_confirmed_at = event_now
     if event_changed and "events" in groups:

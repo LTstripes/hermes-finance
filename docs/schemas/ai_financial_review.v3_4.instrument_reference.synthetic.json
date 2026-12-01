@@ -116,6 +116,17 @@
             },
             "last_confirmed_at": "2026-05-02T12:00:00+00:00",
             "event_ref": "inst_synthetic_long_bond-cpn-0001",
+            "field_freshness": {
+              "kind": "2026-05-02T12:00:00+00:00",
+              "event_date": "2026-05-02T12:00:00+00:00",
+              "fix_date": "2026-05-02T12:00:00+00:00",
+              "event_number": "2026-05-02T12:00:00+00:00",
+              "coupon_type": "2026-05-02T12:00:00+00:00",
+              "coupon_interest_rate": "2026-05-02T12:00:00+00:00",
+              "coupon_period_days": "2026-05-02T12:00:00+00:00",
+              "provider_event_type": "2026-05-02T12:00:00+00:00"
+            },
+            "preserved_omitted_fields": [],
             "previous_changed_content": {},
             "last_seen_at": "2026-05-02T12:00:00+00:00"
           },
@@ -133,6 +144,17 @@
             },
             "last_confirmed_at": "2026-05-02T12:00:00+00:00",
             "event_ref": "inst_synthetic_long_bond-call-0002",
+            "field_freshness": {
+              "kind": "2026-05-02T12:00:00+00:00",
+              "event_date": "2026-05-02T12:00:00+00:00",
+              "event_number": "2026-05-02T12:00:00+00:00",
+              "status": "2026-05-02T12:00:00+00:00",
+              "executed": "2026-05-02T12:00:00+00:00",
+              "provider_event_type": "2026-05-02T12:00:00+00:00",
+              "source_status": "2026-05-02T12:00:00+00:00",
+              "event_note": "2026-05-02T12:00:00+00:00"
+            },
+            "preserved_omitted_fields": [],
             "previous_changed_content": {},
             "last_seen_at": "2026-05-02T12:00:00+00:00"
           }

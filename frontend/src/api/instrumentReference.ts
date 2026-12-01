@@ -4,6 +4,8 @@ export type InstrumentReferenceEvent = {
   kind: "CPN" | "CALL" | "MTY" | "CONV";
   key: string;
   data: Record<string, unknown>;
+  field_freshness: Record<string, string>;
+  preserved_omitted_fields: string[];
   previous_changed_content: Record<string, unknown>;
   last_seen_at: string | null;
   last_confirmed_at: string;

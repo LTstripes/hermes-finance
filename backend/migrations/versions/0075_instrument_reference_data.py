@@ -45,6 +45,7 @@ def upgrade():
         sa.Column("event_kind", sa.String(8), primary_key=True),
         sa.Column("event_key", sa.String(160), primary_key=True),
         sa.Column("data_json", sa.Text(), nullable=False),
+        sa.Column("field_freshness_json", sa.Text(), nullable=False, server_default="{}"),
         sa.Column("previous_data_json", sa.Text()),
         sa.Column("first_seen_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("last_seen_at", sa.DateTime(timezone=True), nullable=False),

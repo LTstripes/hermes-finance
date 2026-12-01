@@ -13279,6 +13279,12 @@ ambiguous rows keep event coverage partial and never create a second coupon.
 Event identity includes kind so equal CALL/MTY numbers remain separate. Source
 event IDs and conversion target UIDs stay internal.
 
+Event field freshness is recorded independently from the event's last-seen and
+last-confirmed clocks. When a matching event arrives without a field that was
+saved earlier, keep the old value and timestamp it at its prior observation;
+list that field in `preserved_omitted_fields` so the card and AI export do not
+present it as reconfirmed by the latest response.
+
 The saved field inventory is a reference surface, not an analytics commitment.
 No new risk/concentration aggregate is added by this card; any supported reader
 must be named separately. Provider coverage limits remain explicitly

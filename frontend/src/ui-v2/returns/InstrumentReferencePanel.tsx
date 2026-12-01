@@ -409,7 +409,15 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
                           .map(([key, label]) => (
                             <div key={key}>
                               <dt>{label}</dt>
-                              <dd>{valueText(key, event.data[key])}</dd>
+                              <dd>
+                                {valueText(key, event.data[key])}
+                                {event.preserved_omitted_fields.includes(key) && (
+                                  <small className={styles.note}>
+                                    Сохранено раньше, в последнем ответе не подтверждено ·{" "}
+                                    {dateText(event.field_freshness[key])}
+                                  </small>
+                                )}
+                              </dd>
                             </div>
                           ))}
                       </dl>

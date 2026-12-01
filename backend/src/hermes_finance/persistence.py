@@ -1566,6 +1566,7 @@ class InstrumentReferenceEvent(Base):
     event_kind: Mapped[str] = mapped_column(String(8), primary_key=True)
     event_key: Mapped[str] = mapped_column(String(160), primary_key=True)
     data_json: Mapped[str] = mapped_column(Text, nullable=False)
+    field_freshness_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     previous_data_json: Mapped[str | None] = mapped_column(Text)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

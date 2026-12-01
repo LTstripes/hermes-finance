@@ -118,6 +118,7 @@ class SyntheticReferenceClient:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, object]]] = []
         self.fail_event_types: set[str] = set()
+        self.omit_coupon_amount = False
         self.bad_isin = False
         self.fail_bond = False
 
@@ -135,6 +136,7 @@ class SyntheticReferenceClient:
             "apiTradeAvailableFlag": False,
             "forIisFlag": True,
             "aciValue": {"units": "0", "nano": 0, "currency": "RUB"},
+            "initialNominal": {"units": "800", "nano": 0, "currency": "RUB"},
             "ratings": [{"agency": "DETAIL", "rating": "BBB", "date": "2023-12-01"}],
         }
 
@@ -164,7 +166,7 @@ class SyntheticReferenceClient:
             "borrowName": "Synthetic Borrower",
             "issueKind": "BOOK_ENTRY",
             "currentNominal": {"units": "0", "nano": 0},
-            "nominal": {"units": "1000", "nano": 0},
+            "nominal": {"units": "900", "nano": 0},
             "nominalCurrency": "RUB",
             "issueSize": {"units": "4000000", "nano": 0, "currency": "RUB"},
             "interestKind": "INTEREST_KIND_FIXED",
@@ -195,7 +197,11 @@ class SyntheticReferenceClient:
                     "couponNumber": 1,
                     "couponDate": "2024-02-10T00:00:00Z",
                     "fixDate": "2024-02-01T00:00:00Z",
-                    "payOneBond": {"units": "0", "nano": 0, "currency": "RUB"},
+                    **(
+                        {}
+                        if self.omit_coupon_amount
+                        else {"payOneBond": {"units": "0", "nano": 0, "currency": "RUB"}}
+                    ),
                     "couponType": "COUPON_TYPE_FIXED",
                 }
             ],
@@ -290,16 +296,30 @@ def test_reference_card_is_saved_idempotently_and_never_writes_cashflows(tmp_pat
         assert first["data"]["tax_free"] is False
         assert first["data"]["pawnshop_listed"] is True
         assert first["data"]["field_sources"]["borrower_name"] == "GetAssetBy"
-        assert first["data"]["source_conflicts"] == [
-            {
-                "field": "issue_form",
-                "chosen_source": "BondBy",
-                "candidates": [
-                    {"source": "BondBy", "value": "PAPER"},
-                    {"source": "GetAssetBy", "value": "BOOK_ENTRY"},
-                ],
-            }
-        ]
+        assert first["data"]["source_conflicts"][0] == {
+            "field": "issue_form",
+            "chosen_source": "BondBy",
+            "candidates": [
+                {"source": "BondBy", "value": "PAPER"},
+                {"source": "GetAssetBy", "value": "BOOK_ENTRY"},
+            ],
+        }
+        initial_nominal_conflict = next(
+            item for item in first["data"]["source_conflicts"] if item["field"] == "nominal_initial"
+        )
+        assert initial_nominal_conflict == {
+            "field": "nominal_initial",
+            "chosen_source": "BondBy",
+            "candidates": [
+                {"source": "BondBy", "value": {"amount": "1000", "currency": "RUB"}},
+                {"source": "GetAssetBy", "value": {"amount": "900", "currency": "RUB"}},
+                {
+                    "source": "GetInstrumentBy",
+                    "value": {"amount": "800", "currency": "RUB"},
+                },
+            ],
+        }
+        assert first["data"]["field_sources"]["nominal_initial"] == "BondBy"
         assert first["data"]["ratings"] == [
             {
                 "agency": "SYN",
@@ -376,6 +396,37 @@ def test_reference_partial_refresh_keeps_last_good_event_and_mapping_is_exact(
         assert current_mty["data"] == previous_mty["data"]
         assert current_mty["last_confirmed_at"] == previous_mty["last_confirmed_at"]
         assert len(partial["events"]) == 3
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
+def test_reference_event_field_freshness_marks_preserved_coupon_amount(tmp_path: Path) -> None:
+    session, database = session_for(tmp_path)
+    client = SyntheticReferenceClient()
+    try:
+        instrument = _reference_bond(session)
+        confirm_reference_mapping(
+            session, instrument_id=instrument.id, uid=client.uid, client=client
+        )
+        first = refresh_instrument_reference(
+            session, instrument_id=instrument.id, client=client, today=date(2024, 1, 1)
+        )
+        first_coupon = next(item for item in first["events"] if item["kind"] == "CPN")
+        amount_seen_at = first_coupon["field_freshness"]["amount"]
+
+        client.omit_coupon_amount = True
+        second = refresh_instrument_reference(
+            session, instrument_id=instrument.id, client=client, today=date(2024, 1, 1)
+        )
+        second_coupon = next(item for item in second["events"] if item["kind"] == "CPN")
+
+        assert second_coupon["data"]["amount"] == {"amount": "0", "currency": "RUB"}
+        assert second_coupon["field_freshness"]["amount"] == amount_seen_at
+        assert "amount" in second_coupon["preserved_omitted_fields"]
+        assert datetime.fromisoformat(amount_seen_at) < datetime.fromisoformat(
+            second_coupon["last_seen_at"]
+        )
     finally:
         session.close()
         database.engine.dispose()

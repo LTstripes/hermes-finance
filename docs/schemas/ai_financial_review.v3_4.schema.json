@@ -9628,6 +9628,8 @@
         "event_ref",
         "kind",
         "data",
+        "field_freshness",
+        "preserved_omitted_fields",
         "previous_changed_content",
         "last_seen_at",
         "last_confirmed_at"
@@ -9647,6 +9649,21 @@
         },
         "data": {
           "$ref": "#/$defs/instrument_reference_event_data"
+        },
+        "field_freshness": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "preserved_omitted_fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
         },
         "previous_changed_content": {
           "$ref": "#/$defs/instrument_reference_event_previous"
