@@ -36,8 +36,8 @@ VERSION = "source_return_investment_v1"
 # parsing, mybroker_return_structure, source_report_preview._money classification or
 # payout linking / _interval, XIRR / Decimal / money helpers, or proof evidence format.
 # The semantic-module list and SHA256 guard live in test_source_investment_semantics.py.
-SEMANTICS_REVISION = "source_investment_semantics_v24"
-_GIFT_COMPAT_REVISION = "source_investment_semantics_v24"
+SEMANTICS_REVISION = "source_investment_semantics_v25"
+_GIFT_COMPAT_REVISION = "source_investment_semantics_v25"
 _V3_COMPAT_CODE = "source_investment_semantics_v3"
 _GIFT_COMPAT_CODES = (
     "source_investment_semantics_v2",
@@ -214,6 +214,33 @@ def _old_cost_meaning_unchanged(view):
     return True
 
 
+def _legacy_trade_ids_only(document):
+    """Match trade-ID shapes accepted before signed second IDs were introduced."""
+    trades = document.get("trades") if isinstance(document, dict) else None
+    if not isinstance(trades, list):
+        return False
+    for trade in trades:
+        if not isinstance(trade, dict):
+            return False
+        ids = trade.get("ids")
+        if not isinstance(ids, list) or len(ids) > 2:
+            return False
+        if all(isinstance(value, str) and re.fullmatch(r"[0-9]{1,128}", value) for value in ids):
+            continue
+        # Preserve the pre-existing completed REPO B-ID exception. The source
+        # parser already validates its distinct B partner and leg marker.
+        if (
+            len(ids) == 1
+            and isinstance(ids[0], str)
+            and re.fullmatch(r"B[0-9]{1,127}", ids[0])
+            and trade.get("section") == "completed"
+            and trade.get("repo_observed") is True
+        ):
+            continue
+        return False
+    return True
+
+
 def _snapshot(session, account, start, end, *, reserved=False, read_dependency=None):
     from hermes_finance.services.source_monthly_returns import _source_read_inputs
 
@@ -346,7 +373,11 @@ def _snapshot(session, account, start, end, *, reserved=False, read_dependency=N
         # V22 adds position decomposition and instrument aggregation only.
         # V24 corrects the monthly chain after proof derivation and describes payout bases.
         # Neither change alters the investment proof operands or reserved write path.
+        # V25 accepts a signed second native ID. It preserves every v24 numeric
+        # fact exactly; only read-only historical checks may use that edge, and
+        # only when all in-scope IDs still match the prior parser grammar.
         codes = (
+            "source_investment_semantics_v24",
             "source_investment_semantics_v23",
             "source_investment_semantics_v22",
             "source_investment_semantics_v21",
@@ -371,13 +402,18 @@ def _snapshot(session, account, start, end, *, reserved=False, read_dependency=N
             "source_investment_semantics_v4",
             _V3_COMPAT_CODE,
         ) + (() if gift_dependencies else _GIFT_COMPAT_CODES)
-        if unchanged_scope:
-            codes += older_codes
-        for code in codes:
-            previous = mybroker.digest({**operands, "code": code})
-            if read_dependency == previous:
-                current = previous
-                break
+        legacy_id_scope = all(
+            not error and view is not None and _legacy_trade_ids_only(view.get("document"))
+            for original, view, error in selected
+            if original.covered_to >= start and original.covered_from <= end
+        )
+        if legacy_id_scope:
+            compatible_codes = codes + (older_codes if unchanged_scope else ())
+            for code in compatible_codes:
+                previous = mybroker.digest({**operands, "code": code})
+                if read_dependency == previous:
+                    current = previous
+                    break
     return current, selected, next(iter(native))
 
 

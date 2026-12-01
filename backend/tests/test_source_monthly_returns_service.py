@@ -236,6 +236,80 @@ def proof_confirm(db, preview, request_id="proof-confirmed"):
         )
 
 
+def test_v2_custody_confirmation_stays_readonly_current_only_for_old_id_grammar(db, monkeypatch):
+    import json
+    from copy import deepcopy
+
+    from hermes_finance.persistence import SourceReturnProof
+    from hermes_finance.services import source_return_proofs as proofs
+    from hermes_finance.services.source_monthly_returns import _selected_sources
+
+    with monkeypatch.context() as previous:
+        previous.setattr(proofs, "STRUCTURE_SEMANTICS", proofs.LEGACY_STRUCTURE_SEMANTICS)
+        _, _, preview = proof_preview(db)
+        ack = proof_confirm(db, preview, request_id="custody-v2-compat")
+    assert ack["proof"]["status"] == "current"
+    after_confirmation = snapshot(db)
+    after_confirmation_bytes = db.database_path.read_bytes()
+    with db.session_factory() as session:
+        row = session.get(SourceReturnProof, ack["proof"]["proof_id"])
+        evidence = json.loads(row.evidence_json)
+        assert evidence["dependency_kind"] == proofs.LEGACY_STRUCTURE_SEMANTICS
+        selected, native = _selected_sources(session, ACCOUNT)
+        assert all(
+            proofs._legacy_trade_ids_only(view["document"])
+            for _, view, error in selected
+            if not error
+        )
+        dates, status = proofs.resolve_proof(session, ACCOUNT, selected, native)
+        assert dates and status["status"] == "current"
+
+        signed = deepcopy(selected)
+        signed[0][1]["document"].setdefault("trades", []).append(
+            {
+                "ids": ["10000000001", "-2000000001"],
+                "section": "completed",
+                "repo_observed": False,
+            }
+        )
+        dates, status = proofs.resolve_proof(session, ACCOUNT, signed, native)
+        assert not dates and status["status"] == "stale"
+        assert status["reason_codes"] == ["source_return_proof_dependencies_changed"]
+    assert snapshot(db) == after_confirmation
+    assert db.database_path.read_bytes() == after_confirmation_bytes
+
+
+def test_v2_custody_pending_preview_cannot_cross_semantics_revision(db, monkeypatch):
+    from hermes_finance.services import source_return_proofs as proofs
+
+    with monkeypatch.context() as previous:
+        previous.setattr(proofs, "STRUCTURE_SEMANTICS", proofs.LEGACY_STRUCTURE_SEMANTICS)
+        _, _, preview = proof_preview(db)
+    before = snapshot(db)
+    with (
+        db.session_factory() as session,
+        pytest.raises(proofs.ProofError, match="source_return_proof_dependencies_changed"),
+    ):
+        proofs.confirm_proof(
+            session,
+            source_account=ACCOUNT,
+            form_token=preview["form_token"],
+            preview_digest=preview["preview_digest"],
+            request_id="v2-pending-after-v3",
+        )
+    assert snapshot(db) == before
+
+
+def test_custody_id_guard_preserves_previous_numeric_and_repo_forms():
+    from hermes_finance.services.source_return_proofs import _legacy_trade_ids_only
+
+    assert _legacy_trade_ids_only({"trades": [{"ids": ["10000000001", "2000000001"]}]})
+    assert _legacy_trade_ids_only(
+        {"trades": [{"ids": ["B123"], "section": "completed", "repo_observed": True}]}
+    )
+    assert not _legacy_trade_ids_only({"trades": [{"ids": ["10000000001", "-2000000001"]}]})
+
+
 def test_durable_proof_existing_catalogue_aba_uses_v1_tail_without_duplicate_clock(db, monkeypatch):
     from sqlalchemy import func, select, text
 
@@ -742,7 +816,7 @@ def test_durable_proof_preview_save_get_and_restart_no_xml_no_financial_writes(d
         row = session.get(SourceReturnProof, ack["proof"]["proof_id"])
         evidence = json.loads(row.evidence_json)
         assert set(evidence) == {"sources", "cancellations", "dependency_kind"}
-        assert evidence["dependency_kind"] == "source_custody_structure_v2"
+        assert evidence["dependency_kind"] == "source_custody_structure_v3"
         assert len(evidence["sources"]) == len(originals)
         assert all(set(item) == {"intake_id", "months"} for item in evidence["cancellations"])
         assert "<" not in row.evidence_json and "growth_kopecks" not in row.evidence_json

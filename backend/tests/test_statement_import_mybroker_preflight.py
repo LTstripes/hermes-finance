@@ -1386,10 +1386,11 @@ def test_pdf_typed_ruble_cash_position_is_not_an_unidentified_security(amount, v
     assert not report.instrument_issues
 
 
-def saved_investment_preview(database, monkeypatch):
+def saved_investment_preview(database, monkeypatch, raw=None):
     from hermes_finance.services import source_intake
 
-    service, _, raw, report, _ = investment_case()
+    service, _, default_raw, report, _ = investment_case()
+    raw = default_raw if raw is None else raw
     monkeypatch.setattr(service, "extract_pdf_text_layer", lambda _: None)
     monkeypatch.setattr(service, "parse_investment_report", lambda *_: report)
     with database.session_factory() as session:
@@ -1808,19 +1809,81 @@ def test_legacy_ai_overall_native_detail_does_not_use_clean_coupon_mapping(
     assert snapshot(database) == before
 
 
-def save_semantics_proof(database, monkeypatch, revision, request_id):
+def save_semantics_proof(database, monkeypatch, revision, request_id, *, raw=None):
     """Issue synthetic evidence under a chosen semantics revision."""
     from hermes_finance.services import source_investment_proofs as proofs
 
     with monkeypatch.context() as patch:
         patch.setattr(proofs, "SEMANTICS_REVISION", revision)
-        preview = saved_investment_preview(database, patch)
+        preview = saved_investment_preview(database, patch, raw=raw)
         intent = {k: preview["persistence"][k] for k in ("form_token", "preview_digest")}
         with database.session_factory() as session:
             ack = proofs.confirm(session, **intent, request_id=request_id, replace_existing=True)
             assert ack["current"]
             reports = proofs.read_reports(session)
     return reports
+
+
+def signed_id_investment_original():
+    root = ET.fromstring(investment_original())
+    trade = root.find(".//{MyBroker}Details[@trade_no]")
+    assert trade is not None
+    trade.set("trade_no", "10000000001\r\n-2000000001")
+    return ET.tostring(root, encoding="utf-8")
+
+
+def test_v24_numeric_investment_receipt_remains_current_without_rewrite(database, monkeypatch):
+    from hermes_finance.services import source_investment_proofs as proofs
+
+    _, document, raw, _, _ = investment_case()
+    assert document["trades"]
+    assert all(
+        value.isascii() and value.isdigit()
+        for trade in document["trades"]
+        for value in trade["ids"]
+    )
+    original = save_semantics_proof(
+        database, monkeypatch, "source_investment_semantics_v24", "v24-numeric", raw=raw
+    )
+    before = snapshot(database)
+    before_bytes = database.database_path.read_bytes()
+    with database.session_factory() as session:
+        assert proofs.read_reports(session) == original
+        assert proofs.request_status(session, "v24-numeric")["current"]
+    assert snapshot(database) == before
+    assert database.database_path.read_bytes() == before_bytes
+
+
+def test_v24_investment_compatibility_does_not_admit_signed_ids(database, monkeypatch):
+    from hermes_finance.services import source_investment_proofs as proofs
+
+    original = save_semantics_proof(
+        database,
+        monkeypatch,
+        "source_investment_semantics_v24",
+        "v24-signed-id",
+        raw=signed_id_investment_original(),
+    )
+    assert original[0]["status"] == "current"
+    before = snapshot(database)
+    before_bytes = database.database_path.read_bytes()
+    with database.session_factory() as session:
+        current = proofs.read_reports(session)
+        assert current[0]["status"] == "stale"
+        assert current[0]["interval"] is None
+        assert not proofs.request_status(session, "v24-signed-id")["current"]
+    assert snapshot(database) == before
+    assert database.database_path.read_bytes() == before_bytes
+
+
+def test_legacy_investment_id_guard_preserves_previous_numeric_and_repo_forms():
+    from hermes_finance.services.source_investment_proofs import _legacy_trade_ids_only
+
+    assert _legacy_trade_ids_only({"trades": [{"ids": ["10000000001", "2000000001"]}]})
+    assert _legacy_trade_ids_only(
+        {"trades": [{"ids": ["B123"], "section": "completed", "repo_observed": True}]}
+    )
+    assert not _legacy_trade_ids_only({"trades": [{"ids": ["10000000001", "-2000000001"]}]})
 
 
 @pytest.mark.parametrize(
@@ -3489,7 +3552,10 @@ def test_reviewed_legacy_proof_read_transition_preserves_economics_and_evidence(
             assert proofs.read_reports(session)[0]["status"] == "stale"
 
 
-@pytest.mark.parametrize("revision", ["source_investment_semantics_v6", None])
+@pytest.mark.parametrize(
+    "revision",
+    ["source_investment_semantics_v24", "source_investment_semantics_v6", None],
+)
 def test_reviewed_legacy_transition_never_admits_pending_writer(database, monkeypatch, revision):
     from hermes_finance.services import source_investment_proofs as proofs
     from hermes_finance.services.source_return_proofs import ProofError
