@@ -15,6 +15,25 @@ import {
 import { instrumentCardFixture, overallFixture } from "../src/ui-v2/returns/overallFixtures";
 import { fulfillMonthPlate } from "./visual-fixtures";
 
+function instrumentReferenceFixture(isin: string) {
+  return {
+    instrument: { isin, name: "Синтетическая облигация", instrument_type: "bond" },
+    mapping: { state: "unmapped", provider: "t_invest", provider_instrument_id: null },
+    status: "unavailable",
+    last_checked_at: null,
+    last_success_at: null,
+    last_changed_at: null,
+    source_as_of: null,
+    data: {},
+    previous_changed_content: {},
+    groups: {},
+    field_freshness: {},
+    coverage: {},
+    reason_codes: [],
+    events: [],
+  };
+}
+
 async function fulfillReturnsNeighbour(route: Route) {
   const url = new URL(route.request().url());
   if (url.pathname === "/api/returns/context") {
@@ -175,8 +194,14 @@ test("paper aggregate, open filter and result split fit 720px at desktop zoom @v
     async (route) => {
       if (await fulfillMonthPlate(route)) return;
       expect(route.request().method()).toBe("GET");
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname.startsWith("/api/instruments/reference/by-isin/")) {
+        const isin = decodeURIComponent(pathname.split("/").at(-1) ?? "");
+        await route.fulfill({ json: instrumentReferenceFixture(isin) });
+        return;
+      }
       await route.fulfill({
-        json: new URL(route.request().url()).pathname.endsWith("instrument-card") ? card : body,
+        json: pathname.endsWith("instrument-card") ? card : body,
       });
     },
   );
@@ -1023,7 +1048,13 @@ test("ui-v2 instrument tables fit 720px and keep long purchase histories collaps
     async (route) => {
       if (await fulfillMonthPlate(route)) return;
       expect(route.request().method()).toBe("GET");
-      expect(new URL(route.request().url()).pathname).toBe("/api/returns/instrument-card");
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname.startsWith("/api/instruments/reference/by-isin/")) {
+        const isin = decodeURIComponent(pathname.split("/").at(-1) ?? "");
+        await route.fulfill({ json: instrumentReferenceFixture(isin) });
+        return;
+      }
+      expect(pathname).toBe("/api/returns/instrument-card");
       await route.fulfill({ json: card });
     },
   );
