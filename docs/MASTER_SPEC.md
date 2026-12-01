@@ -1155,7 +1155,7 @@ initially and omits supported-status badges while retaining material limitations
 
 Scenario Lab freezes its base and supports only the accepted single-shock families and explicit applicability evidence. Currency tags alone do not authorize FX translation; issuer exposure cannot be guessed from names. Account WHAT-IF uses finite named assumptions under C7. Instrument WHAT-IF is the supported fixed-holding stock scenario; editing prose does not enable bonds or changing-quantity total return.
 
-The recommended AI JSON is one full-history financial review in format `3.4.0`,
+The recommended AI JSON is one full-history financial review in format `3.5.0`,
 served only by `GET /api/export/ai-financial-review/json`. It includes the same
 source-scoped clean returns and FIFO purchase details as the current Returns UI,
 with each account's own dates, units, coverage and limitations. It has no version
@@ -1163,8 +1163,9 @@ or concise/full selector and introduces no second financial calculation.
 Its optional `instrument_reference_data` section reuses saved reference cards
 for instruments found in the report's historical position snapshots, including
 sold instruments. It carries provider observation and save dates separately
-from the financial period, preserves per-group and per-field freshness, event
-coverage and limitations, and omits provider UIDs. It never refreshes T‑Invest.
+from the financial period, preserves per-group, per-field and whole-event
+freshness, event coverage and limitations, and omits provider UIDs. It never
+refreshes T‑Invest. Previous v3.4.0 files remain valid under their unchanged schema.
 The separate `capital_flow_twrr` section provides the existing exact period return for the
 portfolio and each catalogue account between the selected and previous closed snapshots.
 Accounts frozen or closed later retain their historical period result.

@@ -518,6 +518,40 @@ def _event_kind(row: dict[str, object], expected: str) -> str | None:
     return text.removeprefix("BOND_EVENT_TYPE_").removeprefix("EVENT_TYPE_") if text else expected
 
 
+def _verify_optional_identity(
+    row: dict[str, object],
+    *,
+    uid: str,
+    isin: str | None,
+    instrument_type: str,
+    uid_fields: tuple[str, ...],
+) -> None:
+    returned_uid = _field(row, *uid_fields)
+    if returned_uid is not _MISSING and returned_uid is not None:
+        if not isinstance(returned_uid, str) or returned_uid.strip() != uid:
+            raise InstrumentReferenceError(
+                "provider_identity_mismatch", "T-Invest returned a different reference identity"
+            )
+    returned_isin = _field(row, "isin")
+    if returned_isin is not _MISSING and returned_isin is not None:
+        if (
+            not isinstance(returned_isin, str)
+            or not isin
+            or returned_isin.strip().upper() != isin.strip().upper()
+        ):
+            raise InstrumentReferenceError(
+                "provider_identity_mismatch", "T-Invest returned a different reference ISIN"
+            )
+    returned_type = _field(
+        row, "instrumentType", "instrument_type", "instrumentKind", "instrument_kind"
+    )
+    if returned_type is not _MISSING and returned_type is not None:
+        if _provider_instrument_type(returned_type) != instrument_type:
+            raise InstrumentReferenceError(
+                "provider_identity_mismatch", "T-Invest returned a different reference type"
+            )
+
+
 def _event_date(row: dict[str, object], *names: str) -> str | None:
     return _date_value(_field(row, *names))
 
@@ -537,6 +571,40 @@ def _event_key(kind: str, row: dict[str, object], *, counts: Counter[str]) -> st
     if event_date is None or counts[event_date] != 1:
         return None
     return f"date:{event_date}"
+
+
+def _prepare_event_rows(
+    kind: str, rows: list[dict[str, object]]
+) -> tuple[list[tuple[str, dict[str, object]]], int]:
+    unique_rows: list[dict[str, object]] = []
+    exact_rows: set[str] = set()
+    for row in rows:
+        signature = _json(_canonical_event(kind, row))
+        if signature not in exact_rows:
+            exact_rows.add(signature)
+            unique_rows.append(row)
+    date_counts = Counter(
+        event_date
+        for row in unique_rows
+        if (event_date := _event_date(row, "eventDate", "event_date", "couponDate", "coupon_date"))
+    )
+    prepared: dict[str, dict[str, object]] = {}
+    conflicts: set[str] = set()
+    for row in unique_rows:
+        if _event_kind(row, kind) != kind:
+            continue
+        key = _event_key(kind, row, counts=date_counts)
+        if key is None:
+            conflicts.add(f"unkeyed:{len(conflicts)}")
+            continue
+        normalized = _canonical_event(kind, row)
+        if key in prepared and prepared[key] != normalized:
+            conflicts.add(key)
+            prepared.pop(key, None)
+            continue
+        if key not in conflicts:
+            prepared[key] = normalized
+    return sorted(prepared.items()), len(conflicts)
 
 
 def _canonical_event(kind: str, row: dict[str, object]) -> dict[str, object]:
@@ -662,6 +730,13 @@ def fetch_reference(
     today: date,
 ) -> ReferenceFetch:
     detail = client.reference_instrument_by_uid(uid)
+    _verify_optional_identity(
+        detail,
+        uid=uid,
+        isin=instrument.isin,
+        instrument_type=instrument.instrument_type,
+        uid_fields=("uid", "instrumentUid", "instrument_uid"),
+    )
     returned_isin = (
         str(_field(detail, "isin") if _field(detail, "isin") is not _MISSING else "")
         .strip()
@@ -679,14 +754,25 @@ def fetch_reference(
 
     groups = {"identity": "current", "bond_terms": "not_applicable", "asset_details": "failed"}
     bond: dict[str, object] | None = None
+    reference_reasons: list[str] = []
     if instrument.instrument_type == InstrumentType.BOND.value:
         try:
             bond = client.reference_bond_by_uid(uid)
+            _verify_optional_identity(
+                bond,
+                uid=uid,
+                isin=instrument.isin,
+                instrument_type=instrument.instrument_type,
+                uid_fields=("uid", "instrumentUid", "instrument_uid"),
+            )
             groups["bond_terms"] = "current"
+        except InstrumentReferenceError as error:
+            bond = None
+            groups["bond_terms"] = "failed"
+            reference_reasons.append(error.code)
         except Exception:
             groups["bond_terms"] = "failed"
     asset: dict[str, object] | None = None
-    reference_reasons: list[str] = []
     if instrument.instrument_type == InstrumentType.BOND.value and bond is None:
         reference_reasons.append("bond_terms_unavailable")
     raw_asset_uid = _field(detail, "assetUid", "asset_uid")
@@ -696,8 +782,19 @@ def fetch_reference(
     if asset_uid:
         try:
             asset = client.reference_asset_by_uid(asset_uid)
+            _verify_optional_identity(
+                asset,
+                uid=asset_uid,
+                isin=instrument.isin,
+                instrument_type=instrument.instrument_type,
+                uid_fields=("uid", "assetUid", "asset_uid"),
+            )
             groups["asset_details"] = "current"
+        except InstrumentReferenceError as error:
+            asset = None
+            reference_reasons.append(error.code)
         except Exception:
+            asset = None
             reference_reasons.append("asset_details_unavailable")
     else:
         reference_reasons.append("asset_uid_unavailable")
@@ -733,6 +830,8 @@ def fetch_reference(
     for kind in _EVENT_KINDS:
         successful: list[dict[str, str]] = []
         failed: list[dict[str, str]] = []
+        enrichment_successful: list[dict[str, str]] = []
+        enrichment_failed: list[dict[str, str]] = []
         rows_for_kind: list[dict[str, object]] = []
         cpn_event_rows: list[dict[str, object]] = []
         for window_start, window_end in windows:
@@ -741,13 +840,21 @@ def fetch_reference(
                 "from": f"{window_start.isoformat()}T00:00:00Z",
                 "to": f"{window_end.isoformat()}T23:59:59Z",
             }
-            try:
-                if kind == "CPN":
+            if kind == "CPN":
+                try:
                     response = client.request_reference_method("GetBondCoupons", query)
                     collection = response.get("events")
                     if not isinstance(collection, list):
                         raise ValueError("coupon collection is missing")
                     coupon_rows = [row for row in collection if isinstance(row, dict)]
+                    rows_for_kind.extend(coupon_rows)
+                    successful.append(
+                        {"from": window_start.isoformat(), "to": window_end.isoformat()}
+                    )
+                except Exception:
+                    all_ok = False
+                    failed.append({"from": window_start.isoformat(), "to": window_end.isoformat()})
+                try:
                     cpn_response = client.request_reference_method(
                         "GetBondEvents",
                         {**query, "type": "EVENT_TYPE_CPN"},
@@ -756,8 +863,16 @@ def fetch_reference(
                     if not isinstance(cpn_collection, list):
                         raise ValueError("CPN event collection is missing")
                     cpn_event_rows.extend(row for row in cpn_collection if isinstance(row, dict))
-                    rows_for_kind.extend(coupon_rows)
-                else:
+                    enrichment_successful.append(
+                        {"from": window_start.isoformat(), "to": window_end.isoformat()}
+                    )
+                except Exception:
+                    all_ok = False
+                    enrichment_failed.append(
+                        {"from": window_start.isoformat(), "to": window_end.isoformat()}
+                    )
+            else:
+                try:
                     response = client.request_reference_method(
                         "GetBondEvents", {**query, "type": f"EVENT_TYPE_{kind}"}
                     )
@@ -765,29 +880,17 @@ def fetch_reference(
                     if not isinstance(collection, list):
                         raise ValueError("event collection is missing")
                     rows_for_kind.extend(row for row in collection if isinstance(row, dict))
-                successful.append({"from": window_start.isoformat(), "to": window_end.isoformat()})
-            except Exception:
-                all_ok = False
-                failed.append({"from": window_start.isoformat(), "to": window_end.isoformat()})
-        date_counts = Counter(
-            event_date
-            for row in rows_for_kind
-            if (
-                event_date := _event_date(
-                    row, "eventDate", "event_date", "couponDate", "coupon_date"
-                )
-            )
-        )
-        prepared: list[tuple[str, dict[str, object]]] = []
-        for row in rows_for_kind:
-            actual_kind = _event_kind(row, kind)
-            if actual_kind != kind:
-                continue
-            key = _event_key(kind, row, counts=date_counts)
-            if key is None:
-                ambiguous_rows += 1
-                continue
-            prepared.append((key, _canonical_event(kind, row)))
+                    successful.append(
+                        {"from": window_start.isoformat(), "to": window_end.isoformat()}
+                    )
+                except Exception:
+                    all_ok = False
+                    failed.append({"from": window_start.isoformat(), "to": window_end.isoformat()})
+        prepared, row_conflicts = _prepare_event_rows(kind, rows_for_kind)
+        ambiguous_rows += row_conflicts
+        prepared_cpn, cpn_conflicts = _prepare_event_rows("CPN", cpn_event_rows)
+        ambiguous_rows += cpn_conflicts
+        cpn_event_rows = [data for _, data in prepared_cpn]
         if kind == "CPN":
             coupon_dates = Counter(
                 event.get("event_date") for _, event in prepared if event.get("event_date")
@@ -814,7 +917,7 @@ def fetch_reference(
                     unmatched_cpn = True
                     continue
                 index = coupons_by_date[cpn_date]
-                cpn_data = _canonical_event("CPN", row)
+                cpn_data = row
                 coupon_data = prepared[index][1]
                 if (
                     cpn_data.get("event_number") is not None
@@ -839,6 +942,9 @@ def fetch_reference(
             "failed_windows": failed,
             "response_completeness": "unverified_provider_collection_limits",
         }
+        if kind == "CPN":
+            type_coverage[kind]["enrichment_successful_windows"] = enrichment_successful
+            type_coverage[kind]["enrichment_failed_windows"] = enrichment_failed
     if ambiguous_rows:
         reasons.append("ambiguous_event_identity")
     if not all_ok:
@@ -909,7 +1015,15 @@ def _timestamp(value: datetime | None) -> str | None:
     return normalized.isoformat()
 
 
-def _event_response(row: InstrumentReferenceEvent) -> dict[str, object]:
+def _utc_datetime(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _event_response(
+    row: InstrumentReferenceEvent, latest_attempt_at: datetime | None
+) -> dict[str, object]:
     data = _load(row.data_json, {})
     field_freshness = _load(row.field_freshness_json, {})
     last_seen_at = _timestamp(row.last_seen_at)
@@ -929,6 +1043,11 @@ def _event_response(row: InstrumentReferenceEvent) -> dict[str, object]:
         else {},
         "last_seen_at": last_seen_at,
         "last_confirmed_at": _timestamp(row.last_confirmed_at),
+        "observed_in_latest_attempt": bool(
+            _utc_datetime(row.last_seen_at) is not None
+            and _utc_datetime(latest_attempt_at) is not None
+            and _utc_datetime(row.last_seen_at) >= _utc_datetime(latest_attempt_at)
+        ),
     }
 
 
@@ -943,6 +1062,60 @@ def read_instrument_reference(session: Session, instrument_id: int) -> dict[str,
         .where(InstrumentReferenceEvent.instrument_id == instrument_id)
         .order_by(InstrumentReferenceEvent.event_kind, InstrumentReferenceEvent.event_key)
     ).all()
+    saved_data = _load(saved.data_json, {}) if saved else {}
+    has_saved_reference = bool(saved_data) or bool(events)
+    mapping_current = bool(
+        mapping
+        and not mapping.excluded
+        and mapping.provider == _REFERENCE_PROVIDER
+        and mapping.provider_instrument_id
+    )
+    saved_identity_matches = bool(
+        saved
+        and mapping_current
+        and saved.provider == _REFERENCE_PROVIDER
+        and saved.provider_uid == mapping.provider_instrument_id
+        and isinstance(saved_data, dict)
+        and isinstance(saved_data.get("isin"), str)
+        and instrument.isin
+        and saved_data["isin"].strip().upper() == instrument.isin.strip().upper()
+        and _provider_instrument_type(saved_data.get("provider_instrument_type"))
+        == instrument.instrument_type
+    )
+    identity_mismatch = has_saved_reference and not saved_identity_matches
+    mapping_state = (
+        "excluded"
+        if mapping is not None and mapping.excluded
+        else "mapped"
+        if mapping_current
+        else "unmapped"
+    )
+    if identity_mismatch:
+        return {
+            "instrument": {
+                "isin": instrument.isin,
+                "name": instrument.name,
+                "instrument_type": instrument.instrument_type,
+            },
+            "mapping": {
+                "state": mapping_state,
+                "provider": mapping.provider if mapping else None,
+                "provider_instrument_id": mapping.provider_instrument_id if mapping else None,
+            },
+            "identity_status": "mismatch",
+            "status": "unavailable",
+            "last_checked_at": None,
+            "last_success_at": None,
+            "last_changed_at": None,
+            "source_as_of": None,
+            "data": {},
+            "previous_changed_content": {},
+            "groups": {},
+            "field_freshness": {},
+            "coverage": {},
+            "reason_codes": ["saved_reference_identity_mismatch"],
+            "events": [],
+        }
     return {
         "instrument": {
             "isin": instrument.isin,
@@ -950,14 +1123,11 @@ def read_instrument_reference(session: Session, instrument_id: int) -> dict[str,
             "instrument_type": instrument.instrument_type,
         },
         "mapping": {
-            "state": "mapped"
-            if mapping
-            and mapping.provider == _REFERENCE_PROVIDER
-            and mapping.provider_instrument_id
-            else "unmapped",
+            "state": mapping_state,
             "provider": mapping.provider if mapping else None,
             "provider_instrument_id": mapping.provider_instrument_id if mapping else None,
         },
+        "identity_status": "current" if saved_identity_matches else "unavailable",
         "status": saved.status if saved else "unavailable",
         "last_checked_at": _timestamp(saved.last_checked_at) if saved else None,
         "last_success_at": _timestamp(saved.last_success_at) if saved else None,
@@ -969,7 +1139,9 @@ def read_instrument_reference(session: Session, instrument_id: int) -> dict[str,
         "field_freshness": _load(saved.field_freshness_json if saved else None, {}),
         "coverage": _load(saved.coverage_json if saved else None, {}),
         "reason_codes": _load(saved.reason_codes_json if saved else None, []),
-        "events": [_event_response(row) for row in events],
+        "events": [
+            _event_response(row, saved.last_checked_at if saved else None) for row in events
+        ],
     }
 
 
@@ -1158,7 +1330,6 @@ def refresh_instrument_reference(
         session.add(saved)
     saved.generation += 1
     generation = saved.generation
-    saved.provider_uid = uid
     saved.status = "refreshing"
     saved.last_checked_at = now
     session.commit()
@@ -1170,16 +1341,27 @@ def refresh_instrument_reference(
         session.rollback()
         current = session.get(InstrumentReferenceData, instrument_id)
         live_mapping = session.get(InstrumentMarketMapping, instrument_id)
+        live_instrument = session.get(Instrument, instrument_id)
         if (
             current is not None
             and current.generation == generation
             and live_mapping is not None
+            and not live_mapping.excluded
             and live_mapping.provider == _REFERENCE_PROVIDER
             and live_mapping.provider_instrument_id == uid
+            and live_instrument is not None
+            and live_instrument.isin == instrument_snapshot.isin
+            and live_instrument.instrument_type == instrument_snapshot.instrument_type
         ):
             current.status = "failed"
             current.reason_codes_json = _json(["provider_refresh_failed"])
             session.commit()
+        elif current is not None and current.generation == generation:
+            session.rollback()
+            raise InstrumentReferenceError(
+                "stale_refresh_discarded",
+                "A mapping or instrument identity change superseded this response",
+            ) from error
         raise InstrumentReferenceError(
             "provider_refresh_failed", "T-Invest reference update failed"
         ) from error
@@ -1187,26 +1369,37 @@ def refresh_instrument_reference(
     session.rollback()
     current = session.get(InstrumentReferenceData, instrument_id)
     live_mapping = session.get(InstrumentMarketMapping, instrument_id)
+    live_instrument = session.get(Instrument, instrument_id)
     if (
         current is None
         or current.generation != generation
         or live_mapping is None
+        or live_mapping.excluded
         or live_mapping.provider != _REFERENCE_PROVIDER
         or live_mapping.provider_instrument_id != uid
+        or live_instrument is None
+        or live_instrument.isin != instrument_snapshot.isin
+        or live_instrument.instrument_type != instrument_snapshot.instrument_type
     ):
         session.rollback()
         raise InstrumentReferenceError(
             "stale_refresh_discarded", "A newer update or mapping change superseded this response"
         )
 
+    identity_changed = current.provider != _REFERENCE_PROVIDER or current.provider_uid != uid
     old_data = _load(current.data_json, {})
-    new_data = _merge(old_data, fetch.data)
+    if not isinstance(old_data, dict):
+        old_data = {}
+    new_data = deepcopy(fetch.data) if identity_changed else _merge(old_data, fetch.data)
     previous = _changed_before(old_data, new_data)
-    data_changed = bool(previous)
+    data_changed = bool(previous) or identity_changed
     update_at = datetime.now(UTC)
     update_text = update_at.isoformat()
     current.data_json = _json(new_data)
-    current.coverage_json = _json(_merge(_load(current.coverage_json, {}), fetch.coverage))
+    old_coverage = _load(current.coverage_json, {})
+    current.coverage_json = _json(
+        fetch.coverage if identity_changed else _merge(old_coverage, fetch.coverage)
+    )
     current.reason_codes_json = _json(list(fetch.reasons))
     if isinstance(fetch.data.get("source_as_of"), str):
         current.source_as_of = str(fetch.data["source_as_of"])
@@ -1225,13 +1418,13 @@ def refresh_instrument_reference(
     if data_changed:
         current.previous_data_json = _json(previous)
         current.last_changed_at = update_at
-    old_freshness = _load(current.field_freshness_json, {})
+    old_freshness = {} if identity_changed else _load(current.field_freshness_json, {})
     field_freshness = dict(old_freshness) if isinstance(old_freshness, dict) else {}
     for key in fetch.data:
         if key != "mapping":
             field_freshness[key] = update_text
     current.field_freshness_json = _json(field_freshness)
-    old_groups = _load(current.groups_json, {})
+    old_groups = {} if identity_changed else _load(current.groups_json, {})
     groups = dict(old_groups) if isinstance(old_groups, dict) else {}
     changed_keys = set(previous) if isinstance(previous, dict) else set()
     for group_name, state in fetch.groups.items():
@@ -1251,15 +1444,85 @@ def refresh_instrument_reference(
                 (set(old_data).intersection(group_fields)) - set(fetch.data)
             )
         groups[group_name] = group
+    current.provider_uid = uid
+    if identity_changed:
+        current.previous_data_json = None
+        for old_event in session.scalars(
+            select(InstrumentReferenceEvent).where(
+                InstrumentReferenceEvent.instrument_id == instrument_id,
+                InstrumentReferenceEvent.provider == _REFERENCE_PROVIDER,
+            )
+        ).all():
+            session.delete(old_event)
     session.flush()
     event_now = datetime.now(UTC)
     event_changed = False
+    unresolved_event_identity = False
+    events_group = groups.get("events")
+    events_group = dict(events_group) if isinstance(events_group, dict) else {}
+    existing_events = session.scalars(
+        select(InstrumentReferenceEvent).where(
+            InstrumentReferenceEvent.instrument_id == instrument_id,
+            InstrumentReferenceEvent.provider == _REFERENCE_PROVIDER,
+        )
+    ).all()
+    used_event_ids: set[tuple[str, str]] = set()
     for item in fetch.events:
         kind = str(item["kind"])
         key = str(item["key"])
         event = session.get(
             InstrumentReferenceEvent, (instrument_id, _REFERENCE_PROVIDER, kind, key)
         )
+        event_data = item["data"]
+        if event is None:
+            stable_field = "provider_event_id" if key.startswith("provider:") else "event_number"
+            stable_value = event_data.get(stable_field) if isinstance(event_data, dict) else None
+            matching_stable = []
+            if stable_value is not None:
+                for candidate in existing_events:
+                    if (
+                        candidate.event_kind != kind
+                        or (kind, candidate.event_key) in used_event_ids
+                    ):
+                        continue
+                    candidate_data = _load(candidate.data_json, {})
+                    if isinstance(candidate_data, dict) and str(
+                        candidate_data.get(stable_field)
+                    ) == str(stable_value):
+                        matching_stable.append(candidate)
+            matching_date = []
+            event_date = event_data.get("event_date") if isinstance(event_data, dict) else None
+            if not matching_stable and event_date is not None:
+                for candidate in existing_events:
+                    if (
+                        candidate.event_kind != kind
+                        or (kind, candidate.event_key) in used_event_ids
+                    ):
+                        continue
+                    candidate_data = _load(candidate.data_json, {})
+                    if (
+                        candidate.event_key.startswith("date:")
+                        and isinstance(candidate_data, dict)
+                        and candidate_data.get("event_date") == event_date
+                    ):
+                        matching_date.append(candidate)
+            candidates = matching_stable or matching_date
+            if len(candidates) == 1:
+                event = candidates[0]
+            elif len(candidates) > 1:
+                unresolved_event_identity = True
+                continue
+            else:
+                stale_fallbacks = [
+                    candidate
+                    for candidate in existing_events
+                    if candidate.event_kind == kind
+                    and candidate.event_key.startswith("date:")
+                    and (kind, candidate.event_key) not in used_event_ids
+                ]
+                if stale_fallbacks:
+                    unresolved_event_identity = True
+                    continue
         event_data = item["data"]
         if event is None:
             event = InstrumentReferenceEvent(
@@ -1276,6 +1539,7 @@ def refresh_instrument_reference(
             session.add(event)
             event_changed = True
         else:
+            used_event_ids.add((kind, event.event_key))
             previous_event = _load(event.data_json, {})
             merged_event = _merge(previous_event, event_data)
             if merged_event != previous_event:
@@ -1293,6 +1557,19 @@ def refresh_instrument_reference(
     if event_changed and "events" in groups:
         groups["events"]["last_changed_at"] = update_text
         current.last_changed_at = event_now
+    if unresolved_event_identity:
+        reason_codes = _load(current.reason_codes_json, [])
+        if not isinstance(reason_codes, list):
+            reason_codes = []
+        current.reason_codes_json = _json(sorted(set(reason_codes) | {"ambiguous_event_identity"}))
+        current.status = "partial"
+        events_group["status"] = "partial"
+        coverage = _load(current.coverage_json, {})
+        if isinstance(coverage, dict) and isinstance(coverage.get("events"), dict):
+            coverage["events"]["status"] = "partial"
+            current.coverage_json = _json(coverage)
+    if events_group:
+        groups["events"] = events_group
     current.groups_json = _json(groups)
     session.commit()
     return read_instrument_reference(session, instrument_id)

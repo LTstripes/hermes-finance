@@ -46,7 +46,7 @@ from hermes_finance.services.total_income import total_income
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = REPO_ROOT / "docs" / "schemas" / "ai_analysis_bundle.schema.json"
 FINANCIAL_REVIEW_SCHEMA_PATH = (
-    REPO_ROOT / "docs" / "schemas" / "ai_financial_review.v3_4.schema.json"
+    REPO_ROOT / "docs" / "schemas" / "ai_financial_review.v3_5.schema.json"
 )
 PORTFOLIO_REVIEW_SCHEMA_PATH = (
     REPO_ROOT / "docs" / "schemas" / "portfolio_review_package.schema.json"
@@ -575,6 +575,7 @@ def test_bundle_export_is_schema_valid_full_history_and_read_only(
                     {
                         "catalog": {"name": "Synthetic Bond", "type": "bond"},
                         "isin": "RU000A0JXNU8",
+                        "provider_instrument_type": "bond",
                         "ticker": "SYNTH",
                         "currency": "RUB",
                         "maturity_date": "2027-12-31",
@@ -642,6 +643,7 @@ def test_bundle_export_is_schema_valid_full_history_and_read_only(
                 first_seen_at=stamped,
                 last_seen_at=stamped,
                 last_confirmed_at=stamped,
+                # Returned by the latest attempt.
             )
         )
         session.commit()
@@ -1712,6 +1714,15 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
         assert instrument is not None
         stamped = datetime(2026, 5, 2, 12, 0, tzinfo=UTC)
         session.add(
+            InstrumentMarketMapping(
+                instrument_id=instrument.id,
+                provider="t_invest",
+                provider_instrument_id="00000000-0000-4000-8000-000000000113",
+                provider_venue_id=None,
+                excluded=False,
+            )
+        )
+        session.add(
             InstrumentReferenceData(
                 instrument_id=instrument.id,
                 provider="t_invest",
@@ -1729,6 +1740,7 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
                         "figi": "SYNTH-FIGI-PRIVATE",
                         "asset_uid": "SYNTH-ASSET-PRIVATE",
                         "currency": "RUB",
+                        "provider_instrument_type": "bond",
                         "maturity_date": "2027-12-31",
                         "nominal_current": {"amount": "950", "currency": "RUB"},
                         "issuer_name": "Synthetic Issuer",
@@ -1840,7 +1852,7 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
                 ),
                 previous_data_json=json.dumps({"provider_event_id": "SYNTH-OLD-EVENT-PRIVATE"}),
                 first_seen_at=stamped,
-                last_seen_at=stamped,
+                last_seen_at=datetime(2026, 4, 30, tzinfo=UTC),
                 last_confirmed_at=stamped,
             )
         )
@@ -1866,7 +1878,7 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
     payload = json.loads(response.content.decode("utf-8"))
     _financial_review_validator().validate(payload)
     assert payload["schema_name"] == "hermes.finance.ai_financial_review"
-    assert payload["schema_version"] == "3.4.0"
+    assert payload["schema_version"] == "3.5.0"
     assert response.headers["content-type"] == "application/json; charset=utf-8"
     assert payload["metadata"]["generation_mode"] == "read_only"
     assert payload["metadata"]["source_contracts"] == [
@@ -1898,6 +1910,8 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
     assert source_coupon["data"]["event_date"] == "2024-06-01"
     assert source_coupon["data"]["amount"] == {"amount": "1500", "currency": "RUB"}
     assert source_coupon["preserved_omitted_fields"] == ["amount"]
+    assert source_coupon["observed_in_latest_attempt"] is True
+    assert source_coupon["observed_in_latest_attempt"] is True
     assert source_coupon["field_freshness"]["amount"] == "2026-05-01T12:00:00+00:00"
     assert source_coupon["event_ref"].endswith("-cpn-0001")
     assert not any(
@@ -1905,6 +1919,9 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
         for item in payload["sections"]["future_cash_flows"]["data"]["items"]
     )
     assert any(event["kind"] == "CALL" for event in reference_record["events"])
+    source_call = next(event for event in reference_record["events"] if event["kind"] == "CALL")
+    assert source_call["observed_in_latest_attempt"] is False
+    assert source_call["observed_in_latest_attempt"] is False
     serialized_reference = json.dumps(reference, ensure_ascii=False)
     for private_value in (
         "00000000-0000-4000-8000-000000000113",
@@ -3005,7 +3022,7 @@ def test_financial_review_rejects_retired_version_selector_before_assembly(
             "/api/export/ai-financial-review/json", params={"format_version": version}
         )
     assert response.status_code == 422, response.text
-    assert "only 3.4.0; omit format_version" in response.json()["error"]["message"]
+    assert "only 3.5.0; omit format_version" in response.json()["error"]["message"]
     assert "content-disposition" not in response.headers
     assert _table_counts(database) == before
 

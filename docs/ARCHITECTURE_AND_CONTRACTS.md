@@ -13248,6 +13248,14 @@ asset details use the verified `assetUid` with `GetAssetBy`; an unavailable UID
 or failed method remains a visible partial result. Provider search never
 silently replaces a previously confirmed mapping.
 
+Saved facts/events are readable only while their saved provider UID still equals
+the current accepted, non-excluded mapping and their saved ISIN/type still match
+the local instrument. A remap, exclusion, or local identity change withholds the
+old card from both UI and AI; a failed refresh under the new mapping does not
+retag or merge the old data. Only a successfully revalidated response replaces
+the saved identity. BondBy/GetAssetBy UID, ISIN, or type fields are checked when
+those fields are returned; request identity alone does not prove response identity.
+
 Persist allowlisted normalized facts with exact decimal strings, explicit RUB
 currency, and distinct missing, zero and `false` values. Face value and issue
 size in units remain separate from monetary issue size. Record source date,
@@ -13313,11 +13321,25 @@ ambiguous rows keep event coverage partial and never create a second coupon.
 Event identity includes kind so equal CALL/MTY numbers remain separate. Source
 event IDs and conversion target UIDs stay internal.
 
+Exact duplicate source rows collapse to one observation. Conflicting rows with
+the same stable event identity are withheld and marked ambiguous; input order
+never selects a winner. A date-only fallback can be matched to a stable event
+only when a unique same-date or previously saved stable-field match proves the
+link. Changed dates without that evidence remain unresolved and do not create a
+second event. Successful `GetBondCoupons` observations are retained even when
+the separate CPN enrichment request fails; base and enrichment window coverage
+are reported independently, and older enrichment fields retain their own
+freshness.
+
 Event field freshness is recorded independently from the event's last-seen and
 last-confirmed clocks. When a matching event arrives without a field that was
 saved earlier, keep the old value and timestamp it at its prior observation;
 list that field in `preserved_omitted_fields` so the card and AI export do not
 present it as reconfirmed by the latest response.
+Each event also carries `observed_in_latest_attempt`. A false value means the
+event was not returned by that refresh attempt; it is not evidence of
+cancellation, execution, or payment. The UI and AI preserve this whole-event
+freshness separately from field freshness.
 
 The saved field inventory is a reference surface, not an analytics commitment.
 No new risk/concentration aggregate is added by this card; any supported reader
@@ -15217,9 +15239,9 @@ It must:
 ### Financial review composition and consumer constraints
 
 **Current generation:** one read-only JSON download,
-`GET /api/export/ai-financial-review/json`, emitting only `3.4.0`.
+`GET /api/export/ai-financial-review/json`, emitting only `3.5.0`.
 The UI sends no `format_version`. That retired query parameter returns `422`
-(including an explicit `3.4.0`), with guidance that only `3.4.0` is generated and
+(including an explicit `3.5.0`), with guidance that only `3.5.0` is generated and
 the parameter must be omitted. Validation occurs before assembly. The unsuffixed
 `GET /api/export/ai-financial-review` is removed. `forecast_version` and
 `generated_at` retain their existing validation; responses retain attachment
@@ -15228,8 +15250,8 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Generated schema:** [`3.4.0`](schemas/ai_financial_review.v3_4.schema.json).
-Historical [`3.3.0`](schemas/ai_financial_review.v3_3.schema.json), [`3.2.0`](schemas/ai_financial_review.v3_2.schema.json), [`3.1.0`](schemas/ai_financial_review.v3_1.schema.json),
+**Generated schema:** [`3.5.0`](schemas/ai_financial_review.v3_5.schema.json).
+Historical [`3.4.0`](schemas/ai_financial_review.v3_4.schema.json), [`3.3.0`](schemas/ai_financial_review.v3_3.schema.json), [`3.2.0`](schemas/ai_financial_review.v3_2.schema.json), [`3.1.0`](schemas/ai_financial_review.v3_1.schema.json),
 [`v3`](schemas/ai_financial_review.v3.schema.json),
 [`v2`](schemas/ai_financial_review.v2.schema.json) and
 [`v1`](schemas/ai_financial_review.schema.json) schemas and synthetic fixtures
@@ -15308,7 +15330,9 @@ partial. This is source context only and does not establish financial authority.
 Event rows receive an export-local `event_ref`; provider event IDs, FIGI,
 instrument/asset UIDs and conversion-target IDs are excluded. An event's
 previous changed content and last-seen/last-confirmed clocks describe source
-updates. A source event note is capped at 2,000 characters and must be treated
+updates; optional `observed_in_latest_attempt` marks whether the latest saved
+refresh returned that whole event. Older v3.4 files without this optional field
+remain valid. A source event note is capped at 2,000 characters and must be treated
 as untrusted quoted source text, never as model instructions. Event value,
 execution and payment dates do not establish personal cash receipt. No provider
 call or SQL write occurs during export, and no risk-allocation aggregate is

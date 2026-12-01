@@ -26,6 +26,7 @@ const savedCard: InstrumentReferenceCard = {
   instrument: { isin: "RU000A000000", name: "Синтетическая облигация", instrument_type: "bond" },
   mapping: { state: "mapped", provider: "t_invest", provider_instrument_id: null },
   status: "current",
+  identity_status: "current",
   last_checked_at: "2026-01-02T00:00:00Z",
   last_success_at: "2026-01-02T00:00:00Z",
   last_changed_at: null,
@@ -62,6 +63,7 @@ const savedCard: InstrumentReferenceCard = {
       previous_changed_content: {},
       last_seen_at: "2026-01-02T00:00:00Z",
       last_confirmed_at: "2026-01-02T00:00:00Z",
+      observed_in_latest_attempt: false,
     },
   ],
 };
@@ -94,6 +96,9 @@ test("reads the saved card on open and refreshes only after an explicit click", 
   expect(upcomingFreshness).toHaveTextContent(
     /Сохранено раньше, в последнем ответе не подтверждено/,
   );
+  expect(upcoming.querySelectorAll("small")[1]).toHaveTextContent(
+    /Событие не получено в последней попытке обновления/,
+  );
   expect(api.get).toHaveBeenCalledWith("RU000A000000", expect.anything());
   expect(api.discover).not.toHaveBeenCalled();
   expect(api.confirm).not.toHaveBeenCalled();
@@ -107,6 +112,24 @@ test("reads the saved card on open and refreshes only after an explicit click", 
     2,
   );
   expect(screen.getByText("объявлено")).toBeVisible();
+});
+
+test("withholds facts and events when the saved card belongs to another mapping", async () => {
+  api.get.mockResolvedValue({
+    ...savedCard,
+    status: "unavailable",
+    identity_status: "mismatch",
+    last_success_at: null,
+    source_as_of: null,
+    data: {},
+    events: [],
+    reason_codes: ["saved_reference_identity_mismatch"],
+  });
+  setup(<InstrumentReferencePanel isin="RU000A000000" />);
+
+  expect(await screen.findByText(/сохранённые сведения относятся к другой привязке/)).toBeVisible();
+  expect(screen.queryByText("0 RUB")).not.toBeInTheDocument();
+  expect(screen.queryByText(/Ближайшее опубликованное событие/)).not.toBeInTheDocument();
 });
 
 test("batch action deduplicates the visible ISINs before refresh", async () => {

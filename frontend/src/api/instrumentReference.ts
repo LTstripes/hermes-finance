@@ -9,16 +9,18 @@ export type InstrumentReferenceEvent = {
   previous_changed_content: Record<string, unknown>;
   last_seen_at: string | null;
   last_confirmed_at: string;
+  observed_in_latest_attempt: boolean;
 };
 
 export type InstrumentReferenceCard = {
   instrument: { isin: string | null; name: string; instrument_type: string };
   mapping: {
-    state: "mapped" | "unmapped";
+    state: "mapped" | "unmapped" | "excluded";
     provider: string | null;
     provider_instrument_id: string | null;
   };
   status: "current" | "partial" | "failed" | "refreshing" | "unavailable";
+  identity_status: "current" | "mismatch" | "unavailable";
   last_checked_at: string | null;
   last_success_at: string | null;
   last_changed_at: string | null;

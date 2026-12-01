@@ -90,7 +90,7 @@ def test_current_clean_returns_match_ordinary_overview_and_card(database, monkey
         overview["annual_return"] = read_annual_return(session, overview["source_accounts"])
         isin = clean["accounts"][0]["instruments"][0]["isin"]
         card = returns_overall.read_clean_instrument_card(session, isin)
-    assert report["schema_version"] == "3.4.0"
+    assert report["schema_version"] == "3.5.0"
     assert report["sections"]["capital_flow_twrr"] == {
         "status": "unavailable",
         "reason_codes": ["performance_window_reporting_month_not_closed"],
@@ -465,7 +465,7 @@ def test_current_fifo_export_matches_card(database):
         response = client.get("/api/export/ai-financial-review/json")
     assert response.status_code == 200, response.text
     report = response.json()
-    assert report["schema_version"] == "3.4.0"
+    assert report["schema_version"] == "3.5.0"
     data = report["sections"]["clean_returns"]["data"]
     assert data["purchase_method"] == "fifo_clean_price_and_sales_without_payouts_v1"
     account = data["accounts"][0]

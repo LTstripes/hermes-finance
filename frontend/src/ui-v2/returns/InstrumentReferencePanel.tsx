@@ -90,6 +90,7 @@ const cardStatus: Record<string, string> = {
   unavailable: "сведения ещё не получены",
 };
 const reasonLabels: Record<string, string> = {
+  ambiguous_event_identity: "неоднозначные события сохранены без автоматического объединения",
   asset_details_unavailable: "дополнительные сведения актива недоступны",
   asset_uid_unavailable: "источник не передал идентификатор актива",
   bond_terms_unavailable: "условия выпуска временно недоступны",
@@ -99,6 +100,9 @@ const reasonLabels: Record<string, string> = {
   future_range_bounded: "для выпуска без даты погашения использован конечный диапазон",
   history_range_truncated: "начало истории ограничено максимальным диапазоном запроса",
   issue_date_unknown_range_bounded: "дата выпуска неизвестна; использован конечный диапазон",
+  provider_identity_mismatch: "ответ справочного метода не совпал с подтверждённой бумагой",
+  saved_reference_identity_mismatch:
+    "сохранённые сведения относятся к другой привязке или идентичности бумаги; они скрыты до успешного обновления",
 };
 const eventFields: Record<string, string> = {
   event_date: "Дата события",
@@ -199,6 +203,12 @@ function eventValueFreshnessNote(event: InstrumentReferenceEvent): string | null
   );
 }
 
+function eventObservationNote(event: InstrumentReferenceEvent): string | null {
+  return event.observed_in_latest_attempt
+    ? null
+    : "Событие не получено в последней попытке обновления; сохранённая запись не подтверждена";
+}
+
 function facts(card: InstrumentReferenceCard) {
   return Object.entries(labels)
     .filter(([key]) => key in card.data && card.data[key] !== null && card.data[key] !== "")
@@ -280,7 +290,13 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
       ) : card ? (
         <>
           <p className={styles.meta}>
-            Привязка: {card.mapping.state === "mapped" ? "подтверждена" : "не подтверждена"}
+            Привязка: {
+              card.mapping.state === "mapped"
+                ? "подтверждена"
+                : card.mapping.state === "excluded"
+                  ? "исключена"
+                  : "не подтверждена"
+            }
             {card.last_success_at && " · последнее обновление " + dateText(card.last_success_at)}
             {card.source_as_of && " · данные источника на " + card.source_as_of}
             {" · состояние: " + (cardStatus[card.status] ?? card.status)}
@@ -388,6 +404,9 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
               {eventValueFreshnessNote(upcomingEvent) && (
                 <small>{eventValueFreshnessNote(upcomingEvent)}.</small>
               )}{" "}
+              {eventObservationNote(upcomingEvent) && (
+                <small>{eventObservationNote(upcomingEvent)}.</small>
+              )}{" "}
               Это сведения источника, а не подтверждение личного зачисления.
             </p>
           )}
@@ -415,6 +434,7 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
                         {event.last_seen_at && " · замечено " + dateText(event.last_seen_at)}
                         {event.last_confirmed_at &&
                           " · подтверждено источником " + dateText(event.last_confirmed_at)}
+                        {eventObservationNote(event) && " · " + eventObservationNote(event)}
                       </small>
                       <dl>
                         {Object.entries(eventFields)

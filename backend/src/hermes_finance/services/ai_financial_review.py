@@ -84,7 +84,7 @@ from hermes_finance.services.risk_allocation import DEFAULT_TOP_N
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-SCHEMA_VERSION = "3.4.0"
+SCHEMA_VERSION = "3.5.0"
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -152,8 +152,10 @@ class AiFinancialReviewValidationError(RuntimeError):
 
 def _schema_path(version: str = SCHEMA_VERSION) -> Path:
     filename = (
-        "ai_financial_review.v3_4.schema.json"
+        "ai_financial_review.v3_5.schema.json"
         if version == SCHEMA_VERSION
+        else "ai_financial_review.v3_4.schema.json"
+        if version == "3.4.0"
         else "ai_financial_review.v3_3.schema.json"
         if version == "3.3.0"
         else "ai_financial_review.v3_2.schema.json"
@@ -432,7 +434,8 @@ def _instrument_reference_section(
         reasons = _reason_codes(saved.get("reason_codes"))
         if not has_saved_facts:
             record_status = "unavailable"
-            reasons = ["no_saved_reference_data"]
+            if not reasons:
+                reasons = ["no_saved_reference_data"]
         if record_status != "current" or reasons:
             is_partial = True
         section_reasons.update(reasons)
@@ -507,6 +510,9 @@ def _instrument_reference_section(
                     else {},
                     "last_seen_at": event.get("last_seen_at"),
                     "last_confirmed_at": event.get("last_confirmed_at"),
+                    "observed_in_latest_attempt": bool(
+                        event.get("observed_in_latest_attempt", False)
+                    ),
                 }
             )
         records.append(
