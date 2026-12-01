@@ -214,7 +214,8 @@ _ATTRS = {
             "trade_no acc_code isin_reg db_time qty Price summ_trade summ_nkd curr_calc bank_tax save_settlement_date save_depo_settlement_date settlement_time repo_no comment p_name Textbox14 place_name".split()
         ),
         "Report/Tablix3/Details2_Collection/Details2": set(
-            "trade_no1 acc_code2 isin_reg1 db_time2 qty2 Price2 summ_trade2 summ_nkd2 curr_calc2 bank_tax2 save_settlement_date3 save_depo_settlement_date3 settlement_time2 repo_no1".split()
+            "trade_no1 acc_code2 isin_reg1 db_time2 qty2 Price2 summ_trade2 summ_nkd2 curr_calc2 bank_tax2 save_settlement_date3 save_depo_settlement_date3 settlement_time2 repo_no1 "
+            "p_name2 Textbox16 place_name2".split()
         ),
     },
     "Trades2": {"Report": {"Name"}},

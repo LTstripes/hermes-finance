@@ -265,16 +265,7 @@ def _recognized(root, source, references, *, cancellation_tree=None):
             if path.endswith(("/Details", "/Details2")):
                 keys.update({"face_value", "nominal", "nominal_value"})
                 if path.endswith("/Details2"):
-                    keys.update(
-                        {
-                            "face_value2",
-                            "nominal2",
-                            "nominal_value2",
-                            "p_name2",
-                            "Textbox16",
-                            "place_name2",
-                        }
-                    )
+                    keys.update({"face_value2", "nominal2", "nominal_value2"})
         if not _visited(report, "Report", allowed, attrs):
             return False
     for outer, tag, expected_count in (
