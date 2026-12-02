@@ -279,6 +279,41 @@ it("discloses every new alias and sends the exact batch decision only after expl
   expect(vi.mocked(applyBrokerMonth).mock.calls[0][4]).toEqual(decisions);
 });
 
+it("shows both cash amounts and requires a fresh confirmation before saving", async () => {
+  const cash_reconciliation = {
+    balance_id: 13,
+    recorded_amount: "0.00",
+    statement_amount: "400.00",
+  };
+  const result = (requestId: string) => {
+    const saved = persisted(requestId);
+    return { ...saved, accepted: { ...saved.accepted, cash_reconciliation } };
+  };
+  vi.mocked(previewBrokerMonth).mockResolvedValue({ ...preview, cash_reconciliation });
+  vi.mocked(applyBrokerMonth).mockImplementation(async (_file, _intent, _digest, id) => result(id));
+  vi.mocked(readBrokerMonth).mockImplementation(async (id) => {
+    const saved = result(id);
+    vi.mocked(listBrokerMonths).mockResolvedValue([saved]);
+    return saved;
+  });
+  const user = show();
+  await inspect(user);
+  const confirmation = { name: /Заменить денежный остаток 0\s*₽ на 400\s*₽ по выписке/ };
+  const save = () => screen.getByRole("button", { name: "Сохранить данные месяца" });
+  expect(save()).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", confirmation));
+  expect(save()).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "Проверить изменения" }));
+  const fresh = await screen.findByRole("checkbox", confirmation);
+  expect(fresh).not.toBeChecked();
+  expect(save()).toBeDisabled();
+  expect(applyBrokerMonth).not.toHaveBeenCalled();
+  await user.click(fresh);
+  await user.click(save());
+  await screen.findByText(/Сохранённый результат подтверждён независимым чтением/);
+  expect(vi.mocked(applyBrokerMonth).mock.calls[0][5]).toBe(13);
+});
+
 it("reinspection invalidates alias confirmation and stale Apply cannot claim success", async () => {
   vi.mocked(previewBrokerMonth).mockResolvedValue({
     ...preview,

@@ -2329,6 +2329,16 @@ Owner-default RUB does not clear it. Unsupported instruments cannot be skipped t
 Position quantity and native total, beginning and ending values, separate RUB cash
 and the full Money inventory remain distinct. Source cash is not incremented again
 by settlement or payouts. Missing tax, cost and bond NKD stay null.
+
+The first source-backed DRAFT Save for an account can reconcile one existing,
+included RUB cash row with a recorded zero to the positive statement ending
+balance if the statement cash control reconciles. Preview shows both amounts and
+the row identity. Only explicit confirmation of that ID bound to the Preview
+permits Apply. The reserved writer revalidates the exact state, updates the
+existing row with the server-derived amount and records both amounts in the same
+receipt as the positions and trades. Other existing cash conflicts retain their
+guards. Replay and independent GET use the existing receipt contract.
+
 Affirmative zero holdings remain in source inventory without fabricated position
 rows. Missing security inventory is unproven, not observed zero; fractional stock
 quantities are explicit Preview conflicts. Balanced endpoints cannot clear an

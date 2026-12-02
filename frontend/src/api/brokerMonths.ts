@@ -36,6 +36,11 @@ export function lookupPublicIdentities(isins: string[], signal?: AbortSignal) {
   });
 }
 export type AccountBindingDecision = { identity: string; hermes_id: number };
+type CashReconciliation = {
+  balance_id: number;
+  recorded_amount: string;
+  statement_amount: string;
+};
 export type BrokerMonthPreview = BrokerMonthIntent & {
   instrument_labels?: InstrumentLabel[];
   contract_version: "broker_month_v1";
@@ -79,6 +84,7 @@ export type BrokerMonthPreview = BrokerMonthIntent & {
   can_apply: boolean;
   bookkeeping_ready: boolean;
   cash_control_difference_kopecks: number | null;
+  cash_reconciliation?: CashReconciliation;
   opening_date: string;
   ending_date: string;
 };
@@ -97,6 +103,7 @@ export type BrokerMonthReadback = BrokerMonthIntent & {
     document: MyBrokerDocument | null;
     position_ids: number[];
     cash_id: number;
+    cash_reconciliation?: CashReconciliation;
     trade_ids: number[];
     source_digest: string;
     projection_digest: string;
@@ -116,6 +123,7 @@ export function applyBrokerMonth(
   digest: string,
   requestId: string,
   reviewedAccountBindings: AccountBindingDecision[],
+  reviewedCashBalanceId?: number,
 ) {
   const form = new FormData();
   form.append("file", file);
@@ -126,6 +134,7 @@ export function applyBrokerMonth(
       confirmation_digest: digest,
       request_id: requestId,
       reviewed_account_bindings: reviewedAccountBindings,
+      reviewed_cash_balance_id: reviewedCashBalanceId,
     }),
   );
   return apiMultipart<BrokerMonthReadback>("/api/broker-months/apply", form);

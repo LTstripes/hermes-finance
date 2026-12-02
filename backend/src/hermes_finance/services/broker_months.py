@@ -432,28 +432,45 @@ def _prepare(
     )
     if cash_amount is None:
         conflicts.add("ending_cash_unavailable")
+    account_receipts = [
+        row
+        for row in _rows(session, BrokerMonthApply)
+        if row.reporting_month_id == month.id and row.account_id == account_id
+    ]
     owned_cash = {
-        json.loads(r.projection_json)["cash_id"]
-        for r in _rows(session, BrokerMonthApply)
-        if r.reporting_month_id == month.id
-        and r.account_id == account_id
-        and journal.kind(r) == journal.SOURCE
+        journal.payload(row)["cash_id"]
+        for row in account_receipts
+        if journal.kind(row) == journal.SOURCE
     }
-    cash_id = cash_rows[0].id if len(cash_rows) == 1 else None
-    if cash_rows and (
-        cash_id not in owned_cash
-        or len(cash_rows) != 1
-        or cash_rows[0].amount_kopecks != cash_amount
-        or cash_rows[0].currency != "RUB"
-        or not cash_rows[0].include_in_capital
-    ):
-        conflicts.add("existing_cash_reconciliation_required")
+    cash_row = cash_rows[0] if len(cash_rows) == 1 else None
+    cash_id = cash_row.id if cash_row is not None else None
     accepted_source = session.scalar(
         select(MyBrokerImport).where(MyBrokerImport.document_sha256 == parsed["document_sha256"])
     )
     blockers, cash_delta, quantity_controls = _controls(
         parsed, session, source=accepted_source, account_id=account_id, month_id=month.id
     )
+    cash_reconciliation = None
+    if cash_rows:
+        if cash_row is None or cash_row.currency != "RUB" or not cash_row.include_in_capital:
+            conflicts.add("existing_cash_reconciliation_required")
+        elif cash_id in owned_cash:
+            if cash_row.amount_kopecks != cash_amount:
+                conflicts.add("existing_cash_reconciliation_required")
+        elif (
+            not account_receipts
+            and cash_row.amount_kopecks == 0
+            and cash_amount is not None
+            and cash_amount > 0
+            and cash_delta == 0
+        ):
+            cash_reconciliation = {
+                "balance_id": cash_id,
+                "recorded_amount": RubleAmount(cash_row.amount_kopecks).to_api(),
+                "statement_amount": RubleAmount(cash_amount).to_api(),
+            }
+        else:
+            conflicts.add("existing_cash_reconciliation_required")
     if "draft_structure" in evidence:
         conflicts.update(set(blockers) & {"quantity_control_mismatch", "cash_control_mismatch"})
     blockers.extend(canonical_blockers)
@@ -510,6 +527,7 @@ def _prepare(
         "positions": position_plan,
         "cash_kopecks": cash_amount,
         "cash_id": cash_id,
+        **({"cash_reconciliation": cash_reconciliation} if cash_reconciliation else {}),
         "optional_hashes": optional_hashes,
         "exceptions": blockers,
         "conflicts": sorted(conflicts),
@@ -1016,10 +1034,20 @@ def read_broker_month(session, request_id):
 
 
 def apply_broker_month(
-    session, *, confirmation_digest, request_id, reviewed_account_bindings=None, **kwargs
+    session,
+    *,
+    confirmation_digest,
+    request_id,
+    reviewed_account_bindings=None,
+    reviewed_cash_balance_id=None,
+    **kwargs,
 ):
     if session.new or session.dirty or session.deleted:
         raise MyBrokerError("session_has_pending_changes")
+    if reviewed_cash_balance_id is not None and (
+        type(reviewed_cash_balance_id) is not int or reviewed_cash_balance_id <= 0
+    ):
+        raise MyBrokerError("broker_month_cash_reconciliation_unconfirmed")
     reviewed = sorted(reviewed_account_bindings or [], key=lambda b: b["identity"])
     fingerprint_material = [
         hashlib.sha256(kwargs["document"]).hexdigest(),
@@ -1036,6 +1064,8 @@ def apply_broker_month(
         fingerprint_material.append(kwargs["instrument_decisions"])
     if kwargs.get("reconcile_position_ids"):
         fingerprint_material.append(sorted(kwargs["reconcile_position_ids"]))
+    if reviewed_cash_balance_id is not None:
+        fingerprint_material.append({"reviewed_cash_balance_id": reviewed_cash_balance_id})
     fingerprint = digest(fingerprint_material)
     session.rollback()
     try:
@@ -1059,6 +1089,12 @@ def apply_broker_month(
                 raise MyBrokerError("broker_month_reconciliation_required")
             if reviewed != sorted(plan["account_bindings"], key=lambda b: b["identity"]):
                 raise MyBrokerError("broker_month_account_bindings_unconfirmed")
+            cash_reconciliation = plan.get("cash_reconciliation")
+            expected_cash_balance_id = (
+                cash_reconciliation["balance_id"] if cash_reconciliation else None
+            )
+            if reviewed_cash_balance_id != expected_cash_balance_id:
+                raise MyBrokerError("broker_month_cash_reconciliation_unconfirmed")
             staged_identity = mybroker_identity.stage_identity(
                 session,
                 document=kwargs["document"],
@@ -1139,6 +1175,8 @@ def apply_broker_month(
                     include_in_capital=True,
                 )
             )
+            if cash_reconciliation:
+                cash.amount_kopecks = plan["cash_kopecks"]
             session.add(cash)
             session.flush()
             receipt = BrokerMonthApply(
@@ -1166,6 +1204,7 @@ def apply_broker_month(
                 else [],
                 "position_ids": position_ids,
                 "cash_id": cash.id,
+                **({"cash_reconciliation": cash_reconciliation} if cash_reconciliation else {}),
                 "trade_ids": trade_ids,
                 "trade_identities": identities,
                 "source_digest": digest(
