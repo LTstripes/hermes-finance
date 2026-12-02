@@ -189,6 +189,10 @@ _PATHS = {
 }
 
 
+PENDING_TRADE_CAPTIONS = frozenset({"p_name2", "Textbox16", "place_name2"})
+_PENDING_TRADE_PATH = "Report/Tablix3/Details2_Collection/Details2"
+
+
 # Consumed row keys and separately observed caption keys are path-specific.
 # A valid side branch must never make an unseen identity attribute elsewhere
 # eligible. Group wrappers have no attrs; no wildcard Textbox/native-ID keys.
@@ -213,9 +217,8 @@ _ATTRS = {
         "Report/Tablix2/Details_Collection/Details": set(
             "trade_no acc_code isin_reg db_time qty Price summ_trade summ_nkd curr_calc bank_tax save_settlement_date save_depo_settlement_date settlement_time repo_no comment p_name Textbox14 place_name".split()
         ),
-        "Report/Tablix3/Details2_Collection/Details2": set(
-            "trade_no1 acc_code2 isin_reg1 db_time2 qty2 Price2 summ_trade2 summ_nkd2 curr_calc2 bank_tax2 save_settlement_date3 save_depo_settlement_date3 settlement_time2 repo_no1 "
-            "p_name2 Textbox16 place_name2".split()
+        _PENDING_TRADE_PATH: set(
+            "trade_no1 acc_code2 isin_reg1 db_time2 qty2 Price2 summ_trade2 summ_nkd2 curr_calc2 bank_tax2 save_settlement_date3 save_depo_settlement_date3 settlement_time2 repo_no1".split()
         ),
     },
     "Trades2": {"Report": {"Name"}},
@@ -293,7 +296,11 @@ def _visited(node, prefix, allowed, attrs, *, exact_attrs=False):
 
 
 def draft_structure_exceptions(
-    document: bytes, source: dict, *, repeated_occurrences: bool = False
+    document: bytes,
+    source: dict,
+    *,
+    repeated_occurrences: bool = False,
+    allow_pending_trade_captions: bool = False,
 ) -> list[str] | None:
     """Return classifications only if ALL unparsed content is bounded here.
 
@@ -467,7 +474,13 @@ def draft_structure_exceptions(
         for path in _PATHS[outer]:
             parts = ("Report/" + path).split("/")
             allowed.update("/".join(parts[:i]) for i in range(1, len(parts) + 1))
-        if not _visited(report, "Report", allowed, _ATTRS[outer], exact_attrs=outer == "Trades2"):
+        attrs = _ATTRS[outer]
+        if outer == "Trades" and allow_pending_trade_captions:
+            attrs = {
+                **attrs,
+                _PENDING_TRADE_PATH: attrs[_PENDING_TRADE_PATH] | PENDING_TRADE_CAPTIONS,
+            }
+        if not _visited(report, "Report", allowed, attrs, exact_attrs=outer == "Trades2"):
             return None
     positions = root.findall(
         "m:Positions/m:Report/m:Tablix1/m:active_type_Collection/m:active_type/m:Details_Collection/m:Details",

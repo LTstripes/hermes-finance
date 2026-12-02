@@ -4760,6 +4760,8 @@ def test_draft_structural_guard_retains_semantic_and_unvisited_source_conflicts(
 
 
 def test_broker_month_accepts_pending_trade_display_fields_without_settling(database):
+    from hermes_finance.persistence import SourceIntakeRevision
+
     intent = _broker_month_setup(database)
     client = TestClient(create_app(database=database))
     root = ET.fromstring(draft_structure_xml())
@@ -4780,6 +4782,32 @@ def test_broker_month_accepts_pending_trade_display_fields_without_settling(data
     )
     root.find(".//{MyBroker}Trades/{MyBroker}Report/{MyBroker}Tablix3").append(pending)
     original = ET.tostring(root, encoding="utf-8")
+    files = {"file": (FILENAME, original, "application/xml")}
+    intake_base = "/api/broker-months/intakes"
+    saved = client.post(
+        intake_base, files=files, data={"intent": json.dumps({"request_id": "old-grammar"})}
+    )
+    assert saved.status_code == 200, saved.text
+    intake_id = saved.json()["intake_id"]
+    view = client.get(f"{intake_base}/{intake_id}").json()
+    with database.session_factory() as session:
+        stored = session.scalar(
+            select(SourceIntakeRevision).where(
+                SourceIntakeRevision.original_id == intake_id,
+                SourceIntakeRevision.operation == "manifest",
+            )
+        )
+        manifest = json.loads(stored.payload_json)["manifest"]
+    identity = manifest["identity_evidence"]
+    assert "unparsed_source_rows" in identity["conflicts"]
+    assert "draft_structure" not in identity
+    review = client.post(
+        f"{intake_base}/{intake_id}/review-preview",
+        files=files,
+        data={"intent": json.dumps({"expected_head_seq": view["head_seq"]})},
+    )
+    assert review.status_code == 200, review.text
+    assert review.json()["manifest_digest"] == view["manifest_digest"]
 
     reviewed = _broker_month_preview(client, intent, original)
     assert reviewed["can_apply"], reviewed["conflicts"]

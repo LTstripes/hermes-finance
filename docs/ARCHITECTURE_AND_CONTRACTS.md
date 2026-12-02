@@ -3311,8 +3311,10 @@ attributes are restricted by exact path to consumed row keys or enumerated
 caption keys; grouping wrappers accept no attributes. Pending trade rows may
 carry the display name, currency and venue in the exact attributes `p_name2`,
 `Textbox16` and `place_name2`. These display attributes do not change settlement
-state, dates, quantities or cash. Fixed path cardinalities, consumed S1 row counts,
-original hash and source inventory remain binding. Root
+state, dates, quantities or cash. The month Preview, its preflight and Apply
+opt in to these fields. The source-intake manifest and Money/section proof
+checks retain their earlier grammar. Fixed path cardinalities, consumed S1 row
+counts, original hash and source inventory remain binding. Root
 attributes match the exact family including Textbox6; sections remain ordered.
 Only one observed row-account/RUB context is eligible; aliases still require
 separate explicit mappings. Source cash/quantity mismatches remain conflicts.

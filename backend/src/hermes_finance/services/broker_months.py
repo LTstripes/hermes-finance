@@ -268,7 +268,13 @@ def _prepare(
     reconcile_position_ids=None,
 ):
     parsed = mybroker_import.parse_import_original(session, document, filename)
-    evidence = parse_identity(document, filename, incomplete_draft=True, repeated_occurrences=True)
+    evidence = parse_identity(
+        document,
+        filename,
+        incomplete_draft=True,
+        repeated_occurrences=True,
+        allow_pending_trade_captions=True,
+    )
     # Effective aliases are authority already; only unbound aliases are proposed.
     # These proposals are zero-write until Apply receives the exact reviewed set.
     existing = mybroker_identity._prepare(session, evidence, [])
@@ -1103,6 +1109,7 @@ def apply_broker_month(
                 confirmation_digest=plan["identity"]["confirmation_digest"],
                 incomplete_draft=True,
                 repeated_occurrences=True,
+                allow_pending_trade_captions=True,
                 instrument_decisions=kwargs.get("instrument_decisions"),
             )
             # New public-proof proposals receive IDs only inside this transaction.

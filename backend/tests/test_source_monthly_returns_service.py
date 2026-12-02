@@ -279,11 +279,37 @@ def test_v2_custody_confirmation_stays_readonly_current_only_for_old_id_grammar(
     assert db.database_path.read_bytes() == after_confirmation_bytes
 
 
-def test_v2_custody_pending_preview_cannot_cross_semantics_revision(db, monkeypatch):
+def test_v3_custody_confirmation_retains_exact_read_only_dependencies(db, monkeypatch):
+    from copy import deepcopy
+
+    from hermes_finance.services import source_return_proofs as proofs
+    from hermes_finance.services.source_monthly_returns import _selected_sources
+
+    with monkeypatch.context() as previous:
+        previous.setattr(proofs, "STRUCTURE_SEMANTICS", proofs.PREVIOUS_STRUCTURE_SEMANTICS)
+        _, _, preview = proof_preview(db)
+        ack = proof_confirm(db, preview, request_id="custody-v3-compat")
+    before = snapshot(db)
+    before_bytes = db.database_path.read_bytes()
+    with db.session_factory() as session:
+        selected, native = _selected_sources(session, ACCOUNT)
+        dates, status = proofs.resolve_proof(session, ACCOUNT, selected, native)
+        assert dates and status["status"] == "current"
+        assert status["proof_id"] == ack["proof"]["proof_id"]
+        changed = deepcopy(selected)
+        changed[0][1]["head_seq"] += 1
+        dates, status = proofs.resolve_proof(session, ACCOUNT, changed, native)
+        assert not dates and status["status"] == "stale"
+    assert snapshot(db) == before
+    assert db.database_path.read_bytes() == before_bytes
+
+
+@pytest.mark.parametrize("prior", ["source_custody_structure_v2", "source_custody_structure_v3"])
+def test_prior_custody_pending_preview_cannot_cross_semantics_revision(db, monkeypatch, prior):
     from hermes_finance.services import source_return_proofs as proofs
 
     with monkeypatch.context() as previous:
-        previous.setattr(proofs, "STRUCTURE_SEMANTICS", proofs.LEGACY_STRUCTURE_SEMANTICS)
+        previous.setattr(proofs, "STRUCTURE_SEMANTICS", prior)
         _, _, preview = proof_preview(db)
     before = snapshot(db)
     with (
@@ -816,7 +842,7 @@ def test_durable_proof_preview_save_get_and_restart_no_xml_no_financial_writes(d
         row = session.get(SourceReturnProof, ack["proof"]["proof_id"])
         evidence = json.loads(row.evidence_json)
         assert set(evidence) == {"sources", "cancellations", "dependency_kind"}
-        assert evidence["dependency_kind"] == "source_custody_structure_v3"
+        assert evidence["dependency_kind"] == "source_custody_structure_v4"
         assert len(evidence["sources"]) == len(originals)
         assert all(set(item) == {"intake_id", "months"} for item in evidence["cancellations"])
         assert "<" not in row.evidence_json and "growth_kopecks" not in row.evidence_json
@@ -3931,6 +3957,23 @@ def test_v1280_custody_candidates_use_only_exact_tuples_and_legacy_grammar():
     compatible = proofs._source_only_code_candidates(
         common_hashes, current_hash, legacy_id_grammar=True
     )
+    v1281 = tuple(
+        (version[0], "4d773803cc20381639c5b74cd397f4d06d81105de7a60cab4a88b8cf815c8b46", own_hash)
+        for version, own_hash in zip(
+            expected_tuples,
+            (
+                "4c23aa29db8a542cff0b81e58d65d67264666c13d434ab97c6fa77c3bd969be4",
+                expected_tuples[1][2],
+                expected_tuples[2][2],
+            ),
+            strict=True,
+        )
+    )
+    assert source_custody_compat.V1281_CUSTODY_RECOVERY_CODE_TUPLES == v1281
+    assert current == [
+        digest([*common_hashes, current_hash]),
+        *(digest(list(code_tuple)) for code_tuple in v1281),
+    ]
     assert not set(expected_digests) & set(current)
     assert compatible[-3:] == list(expected_digests)
     assert len(set(compatible[-3:])) == 3

@@ -1876,6 +1876,26 @@ def test_v24_investment_compatibility_does_not_admit_signed_ids(database, monkey
     assert database.database_path.read_bytes() == before_bytes
 
 
+def test_v25_signed_investment_receipt_remains_current_without_rewrite(database, monkeypatch):
+    from hermes_finance.services import source_investment_proofs as proofs
+
+    original = save_semantics_proof(
+        database,
+        monkeypatch,
+        "source_investment_semantics_v25",
+        "v25-signed-id",
+        raw=signed_id_investment_original(),
+    )
+    assert original[0]["status"] == "current"
+    before = snapshot(database)
+    before_bytes = database.database_path.read_bytes()
+    with database.session_factory() as session:
+        assert proofs.read_reports(session) == original
+        assert proofs.request_status(session, "v25-signed-id")["current"]
+    assert snapshot(database) == before
+    assert database.database_path.read_bytes() == before_bytes
+
+
 def test_legacy_investment_id_guard_preserves_previous_numeric_and_repo_forms():
     from hermes_finance.services.source_investment_proofs import _legacy_trade_ids_only
 
@@ -3554,7 +3574,12 @@ def test_reviewed_legacy_proof_read_transition_preserves_economics_and_evidence(
 
 @pytest.mark.parametrize(
     "revision",
-    ["source_investment_semantics_v24", "source_investment_semantics_v6", None],
+    [
+        "source_investment_semantics_v25",
+        "source_investment_semantics_v24",
+        "source_investment_semantics_v6",
+        None,
+    ],
 )
 def test_reviewed_legacy_transition_never_admits_pending_writer(database, monkeypatch, revision):
     from hermes_finance.services import source_investment_proofs as proofs

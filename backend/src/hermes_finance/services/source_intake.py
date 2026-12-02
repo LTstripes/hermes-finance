@@ -191,6 +191,8 @@ def _manifest(session, document, filename, *, stored_source=None):
     source = mybroker_import.parse_import_original(session, document, filename)
     if stored_source is not None:
         source = frozen_source_shape(source, stored_source)
+    # Persist the frozen identity grammar for source_intake_v1. The month
+    # Preview may accept more display fields without changing this manifest.
     evidence = parse_identity(document, filename, incomplete_draft=True)
     # Match the warning shape selected for this immutable source, including v2
     # manifests saved before advisory period warnings were introduced.

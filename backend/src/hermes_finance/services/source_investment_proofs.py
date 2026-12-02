@@ -36,8 +36,9 @@ VERSION = "source_return_investment_v1"
 # parsing, mybroker_return_structure, source_report_preview._money classification or
 # payout linking / _interval, XIRR / Decimal / money helpers, or proof evidence format.
 # The semantic-module list and SHA256 guard live in test_source_investment_semantics.py.
-SEMANTICS_REVISION = "source_investment_semantics_v25"
-_GIFT_COMPAT_REVISION = "source_investment_semantics_v25"
+SEMANTICS_REVISION = "source_investment_semantics_v26"
+_GIFT_COMPAT_REVISION = "source_investment_semantics_v26"
+_SIGNED_ID_COMPAT_CODE = "source_investment_semantics_v25"
 _V3_COMPAT_CODE = "source_investment_semantics_v3"
 _GIFT_COMPAT_CODES = (
     "source_investment_semantics_v2",
@@ -407,13 +408,16 @@ def _snapshot(session, account, start, end, *, reserved=False, read_dependency=N
             for original, view, error in selected
             if original.covered_to >= start and original.covered_from <= end
         )
+        # V26 accepts existing pending-trade display fields in the month DRAFT.
+        # V25 already handles signed IDs and the investment-proof operands are unchanged.
+        compatible_codes = (_SIGNED_ID_COMPAT_CODE,)
         if legacy_id_scope:
-            compatible_codes = codes + (older_codes if unchanged_scope else ())
-            for code in compatible_codes:
-                previous = mybroker.digest({**operands, "code": code})
-                if read_dependency == previous:
-                    current = previous
-                    break
+            compatible_codes += codes + (older_codes if unchanged_scope else ())
+        for code in compatible_codes:
+            previous = mybroker.digest({**operands, "code": code})
+            if read_dependency == previous:
+                current = previous
+                break
     return current, selected, next(iter(native))
 
 

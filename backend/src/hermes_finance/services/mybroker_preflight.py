@@ -340,7 +340,9 @@ def _preview(session, originals, account_bindings, requested_from, requested_to)
     # Validate at batch grain; an alias belonging to another uploaded original
     # must not become a false per-document account_alias_unobserved conflict.
     evidence_by_original = {
-        (filename, raw): parse_identity(raw, filename, incomplete_draft=True)
+        (filename, raw): parse_identity(
+            raw, filename, incomplete_draft=True, allow_pending_trade_captions=True
+        )
         for filename, raw in originals
     }
     batch_aliases = {
