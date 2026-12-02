@@ -709,7 +709,8 @@ jobs:
       needs.docs-only-classify.result != 'success' ||
       needs.docs-only-classify.outputs.release != 'false')))
     runs-on: windows-latest
-    timeout-minutes: 10
+    # Native custody regressions complete on NTFS but exceed ten minutes on hosted runners.
+    timeout-minutes: 20
 
     steps:
       - name: Check out repository
@@ -726,16 +727,27 @@ jobs:
       - name: Run release runtime and recovery regressions
         working-directory: backend
         shell: pwsh
-        run: >-
-          uv run --locked python -I -m pytest -q
-          tests/test_recovery_rehearsal.py
-          tests/test_recovery_process.py
-          tests/test_forward_recovery.py
-          tests/test_settings.py
-          tests/test_startup.py
-          tests/test_scratch_preflight_runtime.py
-          tests/test_instrument_uat_runtime.py
-          --basetemp "$env:RUNNER_TEMP/hermes-recovery-pytest"
+        run: |
+          # The hosted runner workspace and RUNNER_TEMP can be on ReFS.
+          # Run native custody fixtures on the same filesystem required in production.
+          $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+          $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($localAppData))
+          if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.DriveFormat -ne 'NTFS') {
+            throw 'Release recovery tests require a fixed local NTFS volume.'
+          }
+          $testRoot = Join-Path $localAppData ('hermes-recovery-pytest-' + [guid]::NewGuid().ToString('N'))
+          Write-Host "Recovery fixture volume: $($drive.Name) ($($drive.DriveFormat))"
+          $testFiles = @(
+            'tests/test_recovery_rehearsal.py'
+            'tests/test_recovery_process.py'
+            'tests/test_forward_recovery.py'
+            'tests/test_settings.py'
+            'tests/test_startup.py'
+            'tests/test_scratch_preflight_runtime.py'
+            'tests/test_instrument_uat_runtime.py'
+          )
+          uv run --locked python -I -m pytest -q @testFiles --basetemp $testRoot
+          exit $LASTEXITCODE
 
   windows-production-smoke:
     name: Windows production smoke

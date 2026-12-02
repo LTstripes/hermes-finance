@@ -2329,6 +2329,16 @@ Owner-default RUB does not clear it. Unsupported instruments cannot be skipped t
 Position quantity and native total, beginning and ending values, separate RUB cash
 and the full Money inventory remain distinct. Source cash is not incremented again
 by settlement or payouts. Missing tax, cost and bond NKD stay null.
+
+The first source-backed DRAFT Save for an account can reconcile one existing,
+included RUB cash row with a recorded zero to the positive statement ending
+balance if the statement cash control reconciles. Preview shows both amounts and
+the row identity. Only explicit confirmation of that ID bound to the Preview
+permits Apply. The reserved writer revalidates the exact state, updates the
+existing row with the server-derived amount and records both amounts in the same
+receipt as the positions and trades. Other existing cash conflicts retain their
+guards. Replay and independent GET use the existing receipt contract.
+
 Affirmative zero holdings remain in source inventory without fabricated position
 rows. Missing security inventory is unproven, not observed zero; fractional stock
 quantities are explicit Preview conflicts. Balanced endpoints cannot clear an
@@ -3298,8 +3308,13 @@ Money table order and net/operation child order match the accepted
 After projecting these branches out of a temporary tree, every remaining node
 must lie on an actually consumed S1 Positions/Trades/Money path. Retained-node
 attributes are restricted by exact path to consumed row keys or enumerated
-caption keys; grouping wrappers accept no attributes. Fixed path cardinalities,
-consumed S1 row counts, original hash and source inventory remain binding. Root
+caption keys; grouping wrappers accept no attributes. Pending trade rows may
+carry the display name, currency and venue in the exact attributes `p_name2`,
+`Textbox16` and `place_name2`. These display attributes do not change settlement
+state, dates, quantities or cash. The month Preview, its preflight and Apply
+opt in to these fields. The source-intake manifest and Money/section proof
+checks retain their earlier grammar. Fixed path cardinalities, consumed S1 row
+counts, original hash and source inventory remain binding. Root
 attributes match the exact family including Textbox6; sections remain ordered.
 Only one observed row-account/RUB context is eligible; aliases still require
 separate explicit mappings. Source cash/quantity mismatches remain conflicts.

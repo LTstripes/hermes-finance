@@ -30,6 +30,7 @@ function sameEvidence(left: unknown, right: unknown) {
 type Pending = {
   id: string;
   preview: BrokerMonthPreview;
+  reviewedCashBalanceId?: number;
   committed: BrokerMonthReadback | null;
   replayAllowed: boolean;
 };
@@ -221,21 +222,24 @@ export class BrokerOriginalSession {
       value.confirmation_digest === plan.confirmation_digest &&
       Array.isArray(value.exceptions) &&
       value.accepted?.document != null &&
-      sameEvidence(value.accepted.document, plan.document)
+      sameEvidence(value.accepted.document, plan.document) &&
+      sameEvidence(value.accepted.cash_reconciliation, plan.cash_reconciliation) &&
+      (!plan.cash_reconciliation || value.accepted.cash_id === plan.cash_reconciliation.balance_id)
     );
   }
-  start(preview: BrokerMonthPreview, id: string) {
+  start(preview: BrokerMonthPreview, id: string, reviewedCashBalanceId?: number) {
     if (
       this.state.busy ||
       this.state.pending ||
       !this.state.file ||
       !preview.can_apply ||
+      reviewedCashBalanceId !== preview.cash_reconciliation?.balance_id ||
       preview.reporting_month_id !== this.state.monthId ||
       String(preview.account_id) !== this.state.accountId
     )
       return;
     this.update({
-      pending: { id, preview, committed: null, replayAllowed: false },
+      pending: { id, preview, reviewedCashBalanceId, committed: null, replayAllowed: false },
       confirmed: null,
       error: null,
     });
@@ -332,6 +336,7 @@ export class BrokerOriginalSession {
           plan.confirmation_digest,
           pending.id,
           plan.account_bindings,
+          pending.reviewedCashBalanceId,
         );
         if (this.state.epoch !== epoch) return;
         if (!this.valid(committed, pending))
@@ -343,7 +348,7 @@ export class BrokerOriginalSession {
         if (
           (e instanceof ApiClientError && e.status >= 400 && e.status < 500) ||
           (e instanceof Error &&
-            /^broker_month_(preview_stale|reconciliation_required|account_bindings_unconfirmed)$/.test(
+            /^broker_month_(preview_stale|reconciliation_required|account_bindings_unconfirmed|cash_reconciliation_unconfirmed)$/.test(
               e.message,
             ))
         ) {

@@ -59,6 +59,7 @@ SEMANTIC_MODULES = (
 )
 
 # Pin the revision alongside the digest so bumping either alone fails the guard.
+# V26 opts into existing pending-trade captions for month DRAFT only.
 # V25 accepts signed second trade IDs with a numeric-only v24 receipt compatibility edge.
 # Investment proof derivation and inputs are unchanged from V23.
 # V23 adds clean gold FIFO decomposition. Source operands and receipt
@@ -68,8 +69,8 @@ SEMANTIC_MODULES = (
 # compatibility with older proofs
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v25",
-    "22b904b707dcbc0355d13e59509a8751224ad66faaf475491f2d73eaac722de7",
+    "source_investment_semantics_v26",
+    "6b3194234381a32235914a94b20b7455e13cade5aab8707ed68c12ff843deae1",
 )
 
 
@@ -104,8 +105,8 @@ CUSTODY_MODULES = (
     "statement_import/mybroker_metadata.py",
 )
 CUSTODY_PIN = (
-    "source_custody_structure_v3",
-    "73d317d28b38b22fe21a4924961db89e8b88daf5eb9fecf482b3f7b983ce1dd4",
+    "source_custody_structure_v4",
+    "dcaeeaf845640ca814d3eaf07e8b66621fd5865081b4366e5d5826951418f6a2",
 )
 
 

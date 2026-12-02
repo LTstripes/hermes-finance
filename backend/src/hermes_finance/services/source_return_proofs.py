@@ -26,7 +26,8 @@ from hermes_finance.statement_import import mybroker_return_structure as structu
 
 VERSION = "source_return_custody_v1"
 LEGACY_STRUCTURE_SEMANTICS = "source_custody_structure_v2"
-STRUCTURE_SEMANTICS = "source_custody_structure_v3"
+PREVIOUS_STRUCTURE_SEMANTICS = "source_custody_structure_v3"
+STRUCTURE_SEMANTICS = "source_custody_structure_v4"
 
 
 class ProofError(ValueError):
@@ -190,15 +191,14 @@ def _legacy_dependency(session, sources):
 
 def _source_only_code_candidates(common_hashes, current_hash, *, legacy_id_grammar):
     from hermes_finance.services.source_custody_compat import (
-        LEGACY_CUSTODY_CODE_SHA256,
-        PREVIOUS_CUSTODY_CODE_SHA256,
         V1280_CUSTODY_RECOVERY_CODE_TUPLES,
+        V1281_CUSTODY_RECOVERY_CODE_TUPLES,
     )
 
-    codes = [
-        mybroker.digest([*common_hashes, own_hash])
-        for own_hash in (current_hash, PREVIOUS_CUSTODY_CODE_SHA256, LEGACY_CUSTODY_CODE_SHA256)
-    ]
+    codes = [mybroker.digest([*common_hashes, current_hash])]
+    codes.extend(
+        mybroker.digest(list(code_tuple)) for code_tuple in V1281_CUSTODY_RECOVERY_CODE_TUPLES
+    )
     if legacy_id_grammar:
         codes.extend(
             mybroker.digest(list(code_tuple)) for code_tuple in V1280_CUSTODY_RECOVERY_CODE_TUPLES
@@ -442,6 +442,12 @@ def resolve_proof(session, source_account, selected, native_scope):
                 )
                 or row.dependency_digest
                 != _dependency_for_semantics(session, sources, LEGACY_STRUCTURE_SEMANTICS)
+            ):
+                raise ProofError("source_return_proof_dependencies_changed")
+        elif dependency_kind == PREVIOUS_STRUCTURE_SEMANTICS:
+            # V3 already recognises these caption fields and signed IDs.
+            if row.dependency_digest != _dependency_for_semantics(
+                session, sources, dependency_kind
             ):
                 raise ProofError("source_return_proof_dependencies_changed")
         elif dependency_kind not in {None, STRUCTURE_SEMANTICS}:

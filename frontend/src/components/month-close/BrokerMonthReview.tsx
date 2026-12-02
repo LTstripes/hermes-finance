@@ -255,6 +255,8 @@ export function BrokerMonthReview({
   const readback = original.confirmed;
   const confirmedRequestId = readback?.request_id;
   const [bindingsReviewed, setBindingsReviewed] = useState(false);
+  const [cashReviewed, setCashReviewed] = useState(false);
+  const cashReconciliation = preview?.cash_reconciliation;
   const [checking, setBusy] = useState(false);
   const busy = checking || original.busy;
   const { command: journalCommand } = useSourceIntakeRecovery();
@@ -271,6 +273,7 @@ export function BrokerMonthReview({
     setBusy(false);
     setPreview(null);
     setBindingsReviewed(false);
+    setCashReviewed(false);
     setError(null);
     setNotice(null);
     request.current = null;
@@ -289,6 +292,7 @@ export function BrokerMonthReview({
       "accounts",
       "instruments",
       "broker-identity-mappings",
+      "cash-balances",
       "months",
       "month-close-workflow",
     ];
@@ -427,10 +431,15 @@ export function BrokerMonthReview({
       previewEpoch !== session.snapshot().epoch
     )
       return;
-    if (preview.account_bindings.length && !bindingsReviewed) return;
+    if (
+      (preview.account_bindings.length && !bindingsReviewed) ||
+      (cashReconciliation && !cashReviewed)
+    )
+      return;
     setBindingsReviewed(false);
+    setCashReviewed(false);
     setPreview(null);
-    await session.start(preview, request.current);
+    await session.start(preview, request.current, cashReconciliation?.balance_id);
   }
   const currentBatches = batches.data ?? [];
   const saved = Array.from(
@@ -591,6 +600,18 @@ export function BrokerMonthReview({
                 </label>
               </>
             ) : null}
+            {cashReconciliation && (
+              <label className={styles.review}>
+                <input
+                  type="checkbox"
+                  checked={cashReviewed}
+                  disabled={busy || !preview.can_apply}
+                  onChange={(e) => setCashReviewed(e.target.checked)}
+                />{" "}
+                Заменить денежный остаток {formatMoney(cashReconciliation.recorded_amount)} на{" "}
+                {formatMoney(cashReconciliation.statement_amount)} по выписке.
+              </label>
+            )}
             <p>
               Кнопка сохраняет только показанные факты источника в DRAFT. Она не подтверждает Money,
               комиссии, НКД, Close или точную доходность.
@@ -601,7 +622,8 @@ export function BrokerMonthReview({
               disabled={
                 busy ||
                 !preview.can_apply ||
-                (preview.account_bindings.length > 0 && !bindingsReviewed)
+                (preview.account_bindings.length > 0 && !bindingsReviewed) ||
+                (cashReconciliation !== undefined && !cashReviewed)
               }
             >
               Сохранить данные месяца
