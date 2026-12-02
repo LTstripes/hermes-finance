@@ -709,7 +709,8 @@ jobs:
       needs.docs-only-classify.result != 'success' ||
       needs.docs-only-classify.outputs.release != 'false')))
     runs-on: windows-latest
-    timeout-minutes: 10
+    # Native custody regressions complete on NTFS but exceed ten minutes on hosted runners.
+    timeout-minutes: 20
 
     steps:
       - name: Check out repository
