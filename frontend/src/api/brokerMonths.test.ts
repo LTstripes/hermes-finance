@@ -23,3 +23,17 @@ it("sends original plus reviewed alias decisions bound to the shared Preview dig
     reviewed_account_bindings: decisions,
   });
 });
+
+it("sends the reviewed cash row ID without accepting any amount from the browser", async () => {
+  const file = new File(["<synthetic/>"], "source.xml");
+  const intent = { reporting_month_id: 1, account_id: 7 };
+  await applyBrokerMonth(file, intent, "b".repeat(64), "cash-review", [], 18);
+  const form = vi.mocked(apiMultipart).mock.calls[0][1];
+  expect(JSON.parse(String(form.get("confirmation")))).toEqual({
+    ...intent,
+    confirmation_digest: "b".repeat(64),
+    request_id: "cash-review",
+    reviewed_account_bindings: [],
+    reviewed_cash_balance_id: 18,
+  });
+});

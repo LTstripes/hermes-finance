@@ -136,6 +136,7 @@ def _broker_month_apply(
     filename=FILENAME,
     supporting=None,
     decisions=None,
+    reviewed_cash_balance_id=None,
 ):
     return client.post(
         "/api/broker-months/apply",
@@ -148,6 +149,11 @@ def _broker_month_apply(
                     "request_id": request_id,
                     "reviewed_account_bindings": (
                         reviewed["account_bindings"] if decisions is None else decisions
+                    ),
+                    **(
+                        {"reviewed_cash_balance_id": reviewed_cash_balance_id}
+                        if reviewed_cash_balance_id is not None
+                        else {}
                     ),
                 }
             )
@@ -445,6 +451,68 @@ def test_broker_month_currency_manual_and_optional_evidence_fail_closed(database
         "existing_cash_reconciliation_required"
         in _broker_month_preview(client, intent, xml)["conflicts"]
     )
+
+
+def test_broker_month_reconciles_zero_cash_only_after_reviewed_preview(database):
+    intent = _broker_month_setup(database)
+    client = TestClient(create_app(database=database))
+    xml = broker_month_xml()
+    with database.session_factory() as session:
+        cash = CashBalance(
+            reporting_month_id=intent["reporting_month_id"],
+            account_id=intent["account_id"],
+            name="Existing cash",
+            amount_kopecks=0,
+            notes="Existing note",
+        )
+        session.add(cash)
+        session.commit()
+        cash_id = cash.id
+
+    before = _all_month_tables(database)
+    unbalanced = xml.replace(b'real_rest="400.00"', b'real_rest="410.00"')
+    assert unbalanced != xml
+    blocked = _broker_month_preview(client, intent, unbalanced)
+    assert "cash_reconciliation" not in blocked
+    assert "existing_cash_reconciliation_required" in blocked["conflicts"]
+    reviewed = _broker_month_preview(client, intent, xml)
+    assert reviewed["can_apply"]
+    replacement = {
+        "balance_id": cash_id,
+        "recorded_amount": "0.00",
+        "statement_amount": "400.00",
+    }
+    assert reviewed["cash_reconciliation"] == replacement
+    for id_to_confirm in (None, cash_id + 1):
+        result = _broker_month_apply(
+            client, intent, reviewed, xml, reviewed_cash_balance_id=id_to_confirm
+        )
+        assert result.status_code == 409
+        assert "broker_month_cash_reconciliation_unconfirmed" in result.text
+    assert _all_month_tables(database) == before
+
+    with database.session_factory() as session:
+        cash = session.get(CashBalance, cash_id)
+        cash.notes = "Revised after preview"
+        session.commit()
+    stale = _broker_month_apply(client, intent, reviewed, xml, reviewed_cash_balance_id=cash_id)
+    assert stale.status_code == 409 and "broker_month_preview_stale" in stale.text
+    refreshed = _broker_month_preview(client, intent, xml)
+    first = _broker_month_apply(client, intent, refreshed, xml, reviewed_cash_balance_id=cash_id)
+    assert first.status_code == 200, first.text
+    accepted = client.get("/api/broker-months/synthetic-batch").json()["accepted"]
+    assert accepted["cash_reconciliation"] == replacement
+    assert accepted["cash_id"] == cash_id
+    repeated = _broker_month_apply(client, intent, refreshed, xml, reviewed_cash_balance_id=cash_id)
+    assert repeated.status_code == 200 and repeated.json()["duplicate"]
+    changed = _broker_month_apply(client, intent, refreshed, xml)
+    assert changed.status_code == 409 and "idempotency_conflict" in changed.text
+    with database.session_factory() as session:
+        cash = session.scalar(select(CashBalance).where(CashBalance.id == cash_id))
+        assert cash.amount_kopecks == 40000
+        assert cash.name == "Existing cash" and cash.notes == "Revised after preview"
+        assert session.scalar(select(func.count()).select_from(CashBalance)) == 1
+        assert session.scalar(select(func.count()).select_from(PositionSnapshot)) == 1
 
 
 @pytest.mark.parametrize("optional_first", [True, False])
