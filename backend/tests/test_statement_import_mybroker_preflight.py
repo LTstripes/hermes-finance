@@ -3534,7 +3534,15 @@ def test_disclosure_preserves_decimal_lexemes_and_missing_costs():
     assert result["commission_kopecks"] is None
 
 
-@pytest.mark.parametrize("revision", ["source_investment_semantics_v6", None])
+@pytest.mark.parametrize(
+    "revision",
+    [
+        "source_investment_semantics_v26",
+        "source_investment_semantics_v25",
+        "source_investment_semantics_v6",
+        None,
+    ],
+)
 def test_reviewed_legacy_proof_read_transition_preserves_economics_and_evidence(
     database, monkeypatch, revision
 ):
@@ -3575,6 +3583,7 @@ def test_reviewed_legacy_proof_read_transition_preserves_economics_and_evidence(
 @pytest.mark.parametrize(
     "revision",
     [
+        "source_investment_semantics_v26",
         "source_investment_semantics_v25",
         "source_investment_semantics_v24",
         "source_investment_semantics_v6",

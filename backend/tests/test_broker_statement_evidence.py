@@ -1295,17 +1295,29 @@ def test_two_originals_monthly_import_preserves_prior_authority_on_one_database(
     assert _all_month_tables(database) == tables
 
 
-def test_exact_fee_and_promo_change_analytical_result_without_changing_cash(database):
+@pytest.mark.parametrize("explicit_tax", [False, True])
+def test_exact_fee_and_promo_change_analytical_result_without_changing_cash(database, explicit_tax):
     from test_statement_import_mybroker import ACCOUNT
     from test_statement_import_mybroker_endpoints import _all_month_tables
 
-    from hermes_finance.services.source_intake import save_intake
+    from hermes_finance.services.source_intake import read_intake, save_intake
+    from hermes_finance.services.source_money_classifications import choose_classification
     from hermes_finance.services.source_monthly_returns import read_monthly_returns
 
     client, scope, raw, source = existing_statement(database, gift=True)
     accept_bookkeeping(client, scope, raw, source)
     with database.session_factory() as session:
-        save_intake(session, document=raw, filename=FILENAME, request_id="analytical-original")
+        saved = save_intake(
+            session, document=raw, filename=FILENAME, request_id="analytical-original"
+        )
+        if explicit_tax:
+            view = read_intake(session, saved["intake_id"])
+            account_fee = next(
+                r for r in view["money_classifications"] if r["amount_kopecks"] == -125
+            )
+            choose_classification(
+                session, saved["intake_id"], account_fee["source_reference"], "tax"
+            )
     intent = {"base_request_id": "synthetic-batch"}
     files = {"file": (FILENAME, raw, "application/xml")}
     preview = client.post(
@@ -1337,7 +1349,13 @@ def test_exact_fee_and_promo_change_analytical_result_without_changing_cash(data
     assert month.coupons_kopecks == 1000
     assert not report.flows
     # Closing cash contains the 0.02% debit, both posted trade fees and the gift.
-    expected = month.result.closing_kopecks - month.result.opening_kopecks + 125 + 2 * 245 - 1723
+    expected = (
+        month.result.closing_kopecks
+        - month.result.opening_kopecks
+        + (0 if explicit_tax else 125)
+        + 2 * 245
+        - 1723
+    )
     assert month.result.growth_kopecks == report.period.growth_kopecks == expected
     assert _all_month_tables(database) == snapshot
 

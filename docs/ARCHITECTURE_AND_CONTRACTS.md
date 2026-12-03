@@ -2438,9 +2438,20 @@ Preview returns the existing receipt for independent readback. Monthly XML
 source-account and B9 analytical P&L neutralize the exact posted promo credit
 and add back confirmed fees once, using the analytical closing operand. The
 displayed closing balance and dated external-capital totals retain their source
-values. Existing accepted XML/PDF proof precedence and clean instrument
-price/NKD/commission separation still apply. No schema migration or historical
-receipt rewrite is required.
+values. The same exclusions apply to effective historical account-fee targets
+and modern statement exclusions. A separate trade commission needs the exact
+posted leg and effective separate-fee proof. Explicit conflicting classifications
+remain in force. A historical exact gift receipt retains its dated external-gift
+meaning.
+
+Investment semantics v27 bind the analytical adjustments for new XML/PDF
+confirmations. A changed adjustment set makes that proof stale. The same
+adjustment is applied once when that exact proof replaces a monthly calculation
+and is carried into the outer growth and XIRR calculation. Historical XML/PDF
+proofs keep their previous calculations and remain readable only after their
+exact historical dependencies and eligible grammar recompute. The read-only
+compatibility path does not validate a pending historical write. No schema
+migration or historical receipt rewrite is required.
 
 The bounded XML/investment-PDF payout adapter emits ordinary `broker_money_v2`
 intents, not a new writer or receipt format. It requires exact account, period,

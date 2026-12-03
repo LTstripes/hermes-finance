@@ -543,7 +543,9 @@ def _read_money(session, view, choices, gaps, *, selected_accounts=None, payout_
                     "broker_gift_external_flow", view["id"], event_date.replace(day=1), reference
                 )
             )
-        elif adjustment := statement_return_adjustment(session, financial_source, row):
+        elif adjustment := statement_return_adjustment(
+            session, financial_source, row, classification=saved.classification, origin=saved.origin
+        ):
             classification, included, status = adjustment, False, "confirmed"
         elif (row["ordinal"], digest(row)) in linked_credits:
             classification, included, status = "linked_internal_transfer", True, "confirmed"
@@ -1085,6 +1087,8 @@ def _read_monthly_returns(
             schedule = [(d, a, status) for d, a, status in schedule if not lower < d <= upper]
             adjustments = [(d, a) for d, a in adjustments if not lower < d <= upper]
             if interval is not None:
+                if value := interval.get("analytical_closing_adjustment_kopecks"):
+                    adjustments.append((upper, int(value)))
                 schedule.extend(
                     (date.fromisoformat(f["date"]), int(f["amount_kopecks"]), f["status"])
                     for f in interval["external_flows"]

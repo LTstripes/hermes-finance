@@ -36,8 +36,9 @@ VERSION = "source_return_investment_v1"
 # parsing, mybroker_return_structure, source_report_preview._money classification or
 # payout linking / _interval, XIRR / Decimal / money helpers, or proof evidence format.
 # The semantic-module list and SHA256 guard live in test_source_investment_semantics.py.
-SEMANTICS_REVISION = "source_investment_semantics_v26"
-_GIFT_COMPAT_REVISION = "source_investment_semantics_v26"
+_ACCOUNT_ADJUSTMENTS_REVISION = "source_investment_semantics_v27"
+SEMANTICS_REVISION = _ACCOUNT_ADJUSTMENTS_REVISION
+_PENDING_CAPTIONS_CODE = "source_investment_semantics_v26"
 _SIGNED_ID_COMPAT_CODE = "source_investment_semantics_v25"
 _V3_COMPAT_CODE = "source_investment_semantics_v3"
 _GIFT_COMPAT_CODES = (
@@ -166,6 +167,11 @@ def _evidence_digest(plan):
                 "dependency",
             )
         }
+        | (
+            {"account_adjustments": plan["account_adjustments"]}
+            if "account_adjustments" in plan
+            else {}
+        )
     )
 
 
@@ -351,7 +357,15 @@ def _snapshot(session, account, start, end, *, reserved=False, read_dependency=N
         for original, view, error in selected
         if view and not error and original.covered_to >= start and original.covered_from <= end
     )
-    if not reserved and read_dependency is not None and SEMANTICS_REVISION == _GIFT_COMPAT_REVISION:
+    if (
+        not reserved
+        and read_dependency is not None
+        and SEMANTICS_REVISION
+        in {
+            _PENDING_CAPTIONS_CODE,
+            _ACCOUNT_ADJUSTMENTS_REVISION,
+        }
+    ):
         # V9 retains additional uncounted native Money observations and marks
         # explicit unclassified tax for the clean instrument projection. The
         # investment proof derivation uses _account_cost_scope, not those event
@@ -410,7 +424,9 @@ def _snapshot(session, account, start, end, *, reserved=False, read_dependency=N
         )
         # V26 accepts existing pending-trade display fields in the month DRAFT.
         # V25 already handles signed IDs and the investment-proof operands are unchanged.
-        compatible_codes = (_SIGNED_ID_COMPAT_CODE,)
+        # V27 leaves historical XML/PDF calculations on their saved basis.
+        # V26 and V25 both support signed IDs; all older guards still apply.
+        compatible_codes = (_PENDING_CAPTIONS_CODE, _SIGNED_ID_COMPAT_CODE)
         if legacy_id_scope:
             compatible_codes += codes + (older_codes if unchanged_scope else ())
         for code in compatible_codes:
@@ -453,6 +469,17 @@ def _captured_money(session, document, view):
         ):
             raise ProofError("investment_proof_classification_conflict")
     return money
+
+
+def _reviewed_account_adjustments(session, view, plan):
+    from hermes_finance.services.source_return_evidence import statement_account_adjustments
+
+    if "account_adjustments" not in plan:
+        return {}
+    adjustments = statement_account_adjustments(session, view)
+    if adjustments != plan["account_adjustments"]:
+        raise ProofError("investment_proof_dependencies_changed")
+    return adjustments
 
 
 def prepare(session, documents, payloads, filenames, report, intervals, comparison, from_zero):
@@ -521,6 +548,12 @@ def prepare(session, documents, payloads, filenames, report, intervals, comparis
                 },
                 "dependency": dependency,
             }
+            if SEMANTICS_REVISION == _ACCOUNT_ADJUSTMENTS_REVISION:
+                from hermes_finance.services.source_return_evidence import (
+                    statement_account_adjustments,
+                )
+
+                plan["account_adjustments"] = statement_account_adjustments(session, view)
             # Validate the upload interpretation against the retained current
             # Money observations; these observations remain the sole cash.
             if len(captured) != len(document["money"]):
@@ -605,6 +638,7 @@ def _derive(
     if original.id != plan["intake_id"]:
         raise ProofError("investment_proof_binding_changed")
     document = view["document"]
+    adjustments = _reviewed_account_adjustments(session, view, plan)
     money = _captured_money(session, document, view)
     report = _restore_report(plan["report"])
     links, issues = _payout_links([document], {plan["source_sha256"]: money}, report)
@@ -621,6 +655,7 @@ def _derive(
         requested_isin=requested_isin,
         include_xirr=include_xirr,
         include_instruments=include_instruments,
+        account_adjustments=adjustments,
     )
 
 
@@ -1050,6 +1085,7 @@ def confirm(session, *, form_token, preview_digest, request_id, replace_existing
             original, view = _bound_view(selected, plan["source_sha256"])
             if original.id != plan["intake_id"]:
                 raise ProofError("investment_proof_binding_changed")
+            _reviewed_account_adjustments(session, view, plan)
             _captured_money(session, view["document"], view)
             evidence = {
                 **plan,

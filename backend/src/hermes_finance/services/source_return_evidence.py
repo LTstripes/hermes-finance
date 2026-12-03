@@ -34,12 +34,16 @@ def bound_import(session, view):
 
 def effective_bonus(session, source, row):
     """Only the exact reviewed bonus occurrence, never a nearby or matching sum."""
+    return _effective_statement_target(session, source, row, "broker_bonus")
+
+
+def _effective_statement_target(session, source, row, role):
     if source is None:
         return False
     from hermes_finance.services import broker_money as money
 
     target_id = f"{source.id}:{row['ordinal']}"
-    entry = money.latest_proofs(session).get(("broker_bonus", target_id))
+    entry = money.latest_proofs(session).get((role, target_id))
     if entry is None:
         return False
     receipt, proof, target = entry
@@ -48,17 +52,18 @@ def effective_bonus(session, source, row):
         and occurrence["section"] == "money"
         and occurrence["ordinal"] == row["ordinal"]
         and occurrence["row_fingerprint"] == digest(row)
-        and occurrence["role"] == "broker_bonus"
+        and occurrence["role"] == role
         and occurrence["target_id"] == target_id
         for occurrence in proof["occurrences"]
     ) and not money.proof_blockers(session, receipt, proof, target)
 
 
-def statement_return_adjustment(session, source, row):
+def statement_return_adjustment(session, source, row, *, classification, origin):
     """Identify exact accepted cash postings excluded from analytical P&L."""
     if source is None:
         return None
-    from hermes_finance.services.broker_money import effective_occurrence
+    from hermes_finance.persistence import ExecutedTradeOccurrence
+    from hermes_finance.services import broker_money
     from hermes_finance.services.broker_statement_money import ignored_statement_reason
     from hermes_finance.services.returns_read_inputs import normalized_import
 
@@ -69,11 +74,62 @@ def statement_return_adjustment(session, source, row):
     if not 0 <= ordinal < len(rows) or any(rows[ordinal].get(k) != v for k, v in row.items()):
         return None
     stored = rows[ordinal]
+    if stored["currency"] != "RUB":
+        return None
+    posted = Decimal(stored["amount"])
+    if posted < 0 and origin == "user_choice" and classification not in {"fee", "unknown"}:
+        return None
+    if posted > 0 and origin == "user_choice" and classification != "unknown":
+        return None
     if stored["kind"] == "unsupported":
-        return ignored_statement_reason(session, source.id, stored)
-    if effective_occurrence(session, source.id, stored):
+        if posted < 0 and _effective_statement_target(session, source, stored, "account_fee"):
+            return "broker_fee_excluded"
+        reason = ignored_statement_reason(session, source.id, stored)
+        if (posted < 0 and reason == "broker_fee_excluded") or (
+            posted > 0 and reason == "broker_promo_gift_excluded"
+        ):
+            return reason
+        return None
+    if posted >= 0:
+        return None
+    occurrence = session.scalar(
+        select(ExecutedTradeOccurrence).where(
+            ExecutedTradeOccurrence.import_id == source.id,
+            ExecutedTradeOccurrence.section == "money",
+            ExecutedTradeOccurrence.ordinal == ordinal,
+            ExecutedTradeOccurrence.source_fingerprint == digest(stored),
+        )
+    )
+    if occurrence is None:
+        return None
+    entry = broker_money.latest_proofs(session).get(("trade", occurrence.trade_id))
+    if (
+        entry
+        and entry[2].get("cash_proof")
+        and (
+            (entry[2].get("trade_revision") or {}).get("fee_basis") == "separate"
+            and not broker_money.proof_blockers(session, *entry)
+        )
+    ):
         return "broker_fee_excluded"
     return None
+
+
+def statement_account_adjustments(session, view):
+    source = bound_import(session, view)
+    if source is None:
+        return {}
+    document = view["document"]
+    result = {}
+    for row, saved in zip(document["money"], view["money_classifications"], strict=True):
+        reason = statement_return_adjustment(
+            session, source, row, classification=saved["classification"], origin=saved["origin"]
+        )
+        if reason == "broker_promo_gift_excluded" and effective_bonus(session, source, row):
+            continue
+        if reason:
+            result[f"{document['document_sha256']}:money:{row['ordinal']}"] = reason
+    return result
 
 
 def payout_source_unambiguous(views, view, event_date):

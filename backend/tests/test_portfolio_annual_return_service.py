@@ -245,11 +245,12 @@ def native_evidence(monkeypatch):
         operation="unrecognized",
         origin="default_rule",
         status="assumed",
+        key="extra",
     ):
-        ref = "money:1:extra"
+        ref = f"money:1:{key}"
         state.rows.append(
             (
-                ("extra", 0),
+                (key, 0),
                 SourceReturnFlow(
                     START,
                     amount,
@@ -281,6 +282,17 @@ def test_native_history_needs_no_legacy_economic_operands(native_evidence):
     assert Decimal(value["rate"]["value"]) == pytest.approx(Decimal("0.1"))
     assert value["pnl"]["value"] == "1000"
     assert not value["rate"]["estimate"]
+
+
+def test_native_history_keeps_gift_capital_and_neutralizes_fee_once(native_evidence):
+    native_evidence.add(1723, classification="external_gift", status="confirmed")
+    native_evidence.add(-615, classification="broker_fee_excluded", status="confirmed", key="fee")
+    # Overlapping observation of the same fee must not add it back twice.
+    native_evidence.rows.append(native_evidence.rows[-1])
+    native = native_evidence.read()
+    assert native.closing == 11000 + 615
+    assert sum(flow.amount for flow in native.flows) == 10000 + 1723
+    assert calculate([native])["pnl"]["value"] == "-108"
 
 
 @pytest.mark.parametrize("amount", [1, -1, 9999, -9999])
