@@ -24,8 +24,8 @@ def _plan(session, base_request_id, original, broker_bonuses=()):
     intent, plan = plan_statement_money(
         session, base, original, payouts=[], broker_bonuses=broker_bonuses
     )
-    if not plan["decisions"]:
-        raise MyBrokerError("statement_trade_or_account_fee_required")
+    if not plan["decisions"] and not plan["statement_evidence"]["typed_evidence"]["ignored_money"]:
+        raise MyBrokerError("statement_trade_or_ignored_money_required")
     return base, intent, plan
 
 

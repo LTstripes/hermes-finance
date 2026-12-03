@@ -65,29 +65,60 @@ def test_outside_period_old_overlap_preserves_custody_and_does_not_block_october
 
 
 def _accept_money(client, source, raw, *, confirmed):
-    request = {"base_request_id": "synthetic-batch"}
-    if confirmed:
-        request["broker_bonuses"] = [bonus_review(source)]
-    files = {"file": (FILENAME, raw, "application/xml")}
-    preview = client.post(
-        "/api/broker-months/statement-evidence/preview",
-        files=files,
-        data={"intent": json.dumps(request)},
-    )
-    assert preview.status_code == 200, preview.text
-    saved = client.post(
-        "/api/broker-months/statement-evidence/apply",
-        files=files,
-        data={
-            "confirmation": json.dumps(
+    """Seed a synthetic historical receipt for the legacy read-path assertions."""
+    from hermes_finance.domain.broker_money import AccountFeeDecision, BrokerBonusDecision
+    from hermes_finance.persistence import BrokerMonthApply
+    from hermes_finance.services import broker_money, broker_statement_money
+    from hermes_finance.statement_import.mybroker import digest
+
+    with client.app.state.database.session_factory() as session:
+        base = session.get(BrokerMonthApply, "synthetic-batch")
+        intent, plan = broker_statement_money.plan_statement_money(
+            session, base, (FILENAME, raw), payouts=[]
+        )
+        statement = plan["statement_evidence"]
+        statement["contract_version"] = broker_statement_money.LEGACY_CONTRACT
+        typed = statement["typed_evidence"]
+        typed.pop("ignored_money")
+
+        def add_target(model, row_fingerprint):
+            ref = {**model.seed.model_dump(), "row_fingerprint": row_fingerprint}
+            intent.money_decisions.append(model)
+            plan["decisions"].append(
                 {
-                    **request,
-                    "request_id": "returns-money",
-                    "confirmation_digest": preview.json()["confirmation_digest"],
+                    "decision": model.model_dump(mode="json"),
+                    "target_id": f"{model.seed.import_id}:{model.seed.ordinal}",
+                    "occurrences": [ref],
                 }
             )
-        },
-    )
+
+        for fee in typed["account_fees"]:
+            add_target(
+                AccountFeeDecision(
+                    role="account_fee",
+                    seed={
+                        "import_id": base.import_id,
+                        "section": "money",
+                        "ordinal": fee["ordinal"],
+                    },
+                ),
+                fee["row_fingerprint"],
+            )
+        if confirmed:
+            review = BrokerBonusDecision.model_validate(bonus_review(source))
+            add_target(review, review.row_fingerprint)
+        synthetic_digest = digest(["synthetic-legacy-statement", plan])
+        broker_money.stage_money(
+            session,
+            intent,
+            plan,
+            base,
+            request_id="returns-money",
+            fingerprint=synthetic_digest,
+            confirmation_digest=synthetic_digest,
+        )
+        session.commit()
+    saved = client.get("/api/broker-months/returns-money")
     assert saved.status_code == 200, saved.text
     assert all(t["effective"] for t in saved.json()["targets"])
 

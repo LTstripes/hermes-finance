@@ -7,9 +7,7 @@ from datetime import date
 from pydantic import ValidationError
 
 from hermes_finance.domain.broker_money import (
-    AccountFeeDecision,
     BrokerBonusDecision,
-    BrokerBonusReview,
     MoneyDecision,
     MoneyIntentV3,
 )
@@ -27,50 +25,9 @@ from hermes_finance.services.broker_money_ownership import conflicts
 from hermes_finance.statement_import.broker_intake_evidence import read_intake_evidence
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
-CONTRACT = "broker-statement-money-evidence-v1"
+CONTRACT = "broker-statement-money-evidence-v2"
+LEGACY_CONTRACT = "broker-statement-money-evidence-v1"
 BOND = "bond_source_caption_v1"
-
-
-def reviewed_bonus(session, source, inventory, sources, review, raw):
-    """No automatic recognition: confirm only an explicitly selected native row."""
-    from hermes_finance.services.mybroker_money_candidates import _narratives
-    from hermes_finance.services.source_money_classifications import _is_promo_gift
-
-    if not isinstance(review, BrokerBonusReview):
-        review = BrokerBonusReview.model_validate(review)
-    if review.seed.import_id != source.id or not review.confirmed_broker_bonus:
-        raise MyBrokerError("exact_confirmed_broker_bonus_required")
-    reasons = set()
-    observation, refs = money._cohort(inventory, review.seed, sources, reasons)
-    if reasons or observation is None or len(refs) != 1:
-        raise MyBrokerError("broker_bonus_complete_occurrence_required")
-    row = observation["row"]
-    if (
-        review.row_fingerprint != digest(row)
-        or row["kind"] != "unsupported"
-        or observation["trade_identity"] is not None
-        or row["currency"] != "RUB"
-        or observation["amount_minor"] is None
-        or observation["amount_minor"] <= 0
-        or not str(source.covered_from) <= row["date"] <= str(source.covered_to)
-    ):
-        raise MyBrokerError("broker_bonus_source_facts_invalid")
-    # Reuse the existing narrow promo shape as a refusal guard. It grants no
-    # bonus authority by itself and never changes provisional classifications.
-    operation, narrative, _ = list(_narratives(raw))[row["ordinal"]]
-    if digest([operation, narrative]) != observation["narrative_digest"] or not _is_promo_gift(
-        operation, narrative
-    ):
-        raise MyBrokerError("broker_bonus_native_shape_required")
-    target_id = f"{source.id}:{row['ordinal']}"
-    if conflicts(session, refs, "broker_bonus", target_id):
-        raise MyBrokerError("broker_bonus_occurrence_already_owned")
-    model = BrokerBonusDecision(**review.model_dump())
-    return model, {
-        "decision": model.model_dump(mode="json"),
-        "target_id": target_id,
-        "occurrences": refs,
-    }
 
 
 def base_blockers(session, base, *, require_draft):
@@ -112,15 +69,6 @@ def base_blockers(session, base, *, require_draft):
     ):
         blockers.add("source_authority_changed")
     return sorted(blockers)
-
-
-def _ref(source, row):
-    return {
-        "import_id": source.id,
-        "section": "money",
-        "ordinal": row["ordinal"],
-        "row_fingerprint": digest(row),
-    }
 
 
 def plan_statement_money(session, base, original, *, payouts, broker_bonuses=()):
@@ -230,29 +178,8 @@ def plan_statement_money(session, base, original, *, payouts, broker_bonuses=())
                     "occurrences": refs,
                 }
             )
-    for fee in typed["account_fees"]:
-        row = next(r for r in document["money"] if r["ordinal"] == fee["ordinal"])
-        ref = _ref(source, row)
-        target_id = f"{source.id}:{row['ordinal']}"
-        if conflicts(session, [ref], "account_fee", target_id):
-            raise MyBrokerError("statement_account_fee_already_owned")
-        model = AccountFeeDecision(
-            role="account_fee", seed={k: ref[k] for k in ("import_id", "section", "ordinal")}
-        )
-        models.append(model)
-        decisions.append(
-            {
-                "decision": model.model_dump(mode="json"),
-                "target_id": target_id,
-                "occurrences": [ref],
-            }
-        )
-    if len(broker_bonuses) > 1:
-        raise MyBrokerError("one_broker_bonus_review_per_source_required")
-    for review in broker_bonuses:
-        model, decision = reviewed_bonus(session, source, inventory, sources, review, raw)
-        models.append(model)
-        decisions.append(decision)
+    if broker_bonuses:
+        raise MyBrokerError("broker_bonus_review_not_supported")
     intent = intent.model_copy(update={"money_decisions": models})
     statement = {
         "contract_version": CONTRACT,
@@ -305,11 +232,37 @@ def _statement_proof_blockers(session, receipt, proof):
     if any(t.get("role") not in {"trade", "account_fee", "broker_bonus"} for t in proof["targets"]):
         return ["statement_money_target_role_invalid"]
     statement = proof.get("statement_evidence", {})
-    if statement.get("contract_version") != CONTRACT:
+    if statement.get("contract_version") not in {CONTRACT, LEGACY_CONTRACT}:
         return ["statement_money_evidence_invalid"]
     source = session.get(MyBrokerImport, receipt.import_id, populate_existing=True)
-    if not source or statement.get("source_sha256") != source.document_sha256:
+    if (
+        not source
+        or statement.get("source_sha256") != source.document_sha256
+        or (receipt.import_id, receipt.account_id, receipt.reporting_month_id)
+        != (base.import_id, base.account_id, base.reporting_month_id)
+    ):
         return ["statement_money_source_changed"]
+    document = json.loads(source.normalized_json)
+    rows = {row["ordinal"]: row for row in document["money"]}
+    if statement.get("contract_version") == CONTRACT:
+        ignored = statement.get("typed_evidence", {}).get("ignored_money")
+        if not isinstance(ignored, list):
+            return ["statement_money_ignored_evidence_invalid"]
+        seen_ignored = set()
+        for item in ignored:
+            if not isinstance(item, dict):
+                return ["statement_money_ignored_evidence_invalid"]
+            ordinal = item.get("ordinal")
+            if (
+                type(ordinal) is not int
+                or ordinal in seen_ignored
+                or item.get("reason") not in {"broker_fee_excluded", "broker_promo_gift_excluded"}
+                or ordinal not in rows
+                or rows[ordinal]["kind"] != "unsupported"
+                or digest(rows[ordinal]) != item.get("row_fingerprint")
+            ):
+                return ["statement_money_ignored_evidence_changed"]
+            seen_ignored.add(ordinal)
     for target in proof["targets"]:
         if target["role"] != "broker_bonus":
             continue
@@ -353,8 +306,6 @@ def _statement_proof_blockers(session, receipt, proof):
         ]
         if len(expected) != 1 or group["group_id"] != digest([source.id, group["cohort_digest"]]):
             return ["statement_nkd_group_changed"]
-        document = json.loads(source.normalized_json)
-        rows = {r["ordinal"]: r for r in document["money"]}
         if any(
             ref["import_id"] != source.id
             or ref["ordinal"] not in rows
@@ -380,6 +331,17 @@ def effective_statement_occurrence(session, source_id, row):
     for receipt, proof in money.receipts(session):
         if proof["contract_version"] != money.CONTRACT_V3 or proof["operation"] == "retire":
             continue
+        statement = proof.get("statement_evidence", {})
+        if (
+            receipt.import_id == source_id
+            and statement.get("contract_version") == CONTRACT
+            and not statement_proof_blockers(session, receipt, proof)
+            and any(
+                item["ordinal"] == row["ordinal"] and item["row_fingerprint"] == digest(row)
+                for item in statement["typed_evidence"]["ignored_money"]
+            )
+        ):
+            return True
         for target in proof["targets"]:
             if (
                 target["role"] not in {"account_fee", "broker_bonus"}
