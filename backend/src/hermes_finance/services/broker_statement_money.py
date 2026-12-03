@@ -14,7 +14,6 @@ from hermes_finance.domain.broker_money import (
 from hermes_finance.persistence import (
     Account,
     BrokerMonthApply,
-    ExecutedTrade,
     Instrument,
     MyBrokerImport,
     ReportingMonth,
@@ -28,6 +27,46 @@ from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 CONTRACT = "broker-statement-money-evidence-v2"
 LEGACY_CONTRACT = "broker-statement-money-evidence-v1"
 BOND = "bond_source_caption_v1"
+
+
+def _trade_only_bindings(session, source, document, account_id, context):
+    positioned = {row["isin"] for row in document["positions"]}
+    result = []
+    for trade in document["trades"]:
+        identity, isin = trade["identity"], trade["core"]["isin"]
+        if (
+            not identity
+            or isin in positioned
+            or trade["section"] != "completed"
+            or trade["state"] != "settled"
+            or trade["repo_observed"]
+            or trade["accrued_interest"] is not None
+        ):
+            continue
+        saved = context["trades"].get(identity)
+        if saved is None or saved.account_id != account_id:
+            continue
+        candidate = executed_trades._candidate(session, context, identity, cash_proof={})
+        instrument = session.get(Instrument, saved.instrument_id, populate_existing=True)
+        if (
+            not candidate["conflicts"]
+            and instrument is not None
+            and instrument.isin == isin
+            and instrument.instrument_type in {"stock", "fund"}
+            and instrument.currency == trade["core"]["currency"] == "RUB"
+            and any(
+                row["import_id"] == source.id and row["source_fingerprint"] == digest(trade)
+                for row in candidate["evidence"]["occurrences"]
+            )
+        ):
+            result.append(
+                {
+                    "identity": identity,
+                    "bindings": candidate["bindings"],
+                    "instrument_type": instrument.instrument_type,
+                }
+            )
+    return result
 
 
 def base_blockers(session, base, *, require_draft):
@@ -84,7 +123,11 @@ def plan_statement_money(session, base, original, *, payouts, broker_bonuses=())
     source = session.get(MyBrokerImport, base.import_id)
     document = json.loads(source.normalized_json)
     filename, raw = original
-    typed = read_intake_evidence(raw, filename, source=document)
+    native_context = executed_trades._context(session)
+    trade_only = _trade_only_bindings(session, source, document, base.account_id, native_context)
+    typed = read_intake_evidence(
+        raw, filename, source=document, mapped_non_bond={row["identity"] for row in trade_only}
+    )
     if typed["issues"]:
         raise MyBrokerError("statement_trade_evidence_review_required")
     intent = MoneyIntentV3(
@@ -96,8 +139,7 @@ def plan_statement_money(session, base, original, *, payouts, broker_bonuses=())
     if blockers or len(sources) != 1:
         raise MyBrokerError("statement_overlapping_originals_review_required")
     decisions, groups, models = [], [], []
-    native_context = executed_trades._context(session)
-    by_identity = {t.source_identity: t for t in broker_months._rows(session, ExecutedTrade)}
+    by_identity = native_context["trades"]
     for cohort in typed["nkd_cohorts"]:
         group = {
             **cohort,
@@ -185,6 +227,7 @@ def plan_statement_money(session, base, original, *, payouts, broker_bonuses=())
         "contract_version": CONTRACT,
         "source_sha256": source.document_sha256,
         "typed_evidence": typed,
+        **({"trade_only_bindings": trade_only} if trade_only else {}),
         "instruments": [
             money.material(session.get(Instrument, i))
             for i in sorted(
@@ -243,6 +286,12 @@ def _statement_proof_blockers(session, receipt, proof):
     ):
         return ["statement_money_source_changed"]
     document = json.loads(source.normalized_json)
+    if "trade_only_bindings" in statement and statement[
+        "trade_only_bindings"
+    ] != _trade_only_bindings(
+        session, source, document, base.account_id, executed_trades._context(session)
+    ):
+        return ["statement_money_instrument_changed"]
     rows = {row["ordinal"]: row for row in document["money"]}
     if statement.get("contract_version") == CONTRACT:
         ignored = statement.get("typed_evidence", {}).get("ignored_money")

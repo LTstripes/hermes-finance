@@ -892,31 +892,48 @@ def _add_synthetic_stock_and_pending(
 
 @pytest.mark.parametrize("include_bond", [True, False])
 @pytest.mark.parametrize("gift", [False, True])
+@pytest.mark.parametrize("full_sale", [False, True])
 def test_stock_trades_with_pending_captions_and_fees_or_bonus_allow_close(
-    database, include_bond, gift
+    database, include_bond, gift, full_sale
 ):
     from test_statement_import_mybroker_metadata import metadata_xml
 
     from hermes_finance.persistence import Instrument
+    from hermes_finance.services.broker_identity_mappings import confirm_mapping
     from hermes_finance.services.instruments import create_instrument
     from hermes_finance.statement_import.broker_intake_evidence import read_intake_evidence
+    from hermes_finance.statement_import.mybroker import PROVIDER
 
     scope = _broker_month_setup(database)
     with database.session_factory() as session:
         session.get(Instrument, 1).instrument_type = "bond"
-        create_instrument(
+        stock = create_instrument(
             session,
             name="Synthetic stock",
             instrument_type="stock",
             isin="RU000A000002",
         )
+        if full_sale:
+            confirm_mapping(
+                session,
+                provider=PROVIDER,
+                subject_kind="instrument",
+                provider_identity="RU000A000002",
+                hermes_target_id=stock.id,
+                observed_isin="RU000A000002",
+            )
         session.commit()
 
     raw = _add_synthetic_stock_and_pending(
         typed_bond_intake_xml(sell=False, copies=1),
         include_bond=include_bond,
-        add_pending=True,
+        add_pending=not full_sale,
     )
+    if full_sale:
+        root = ET.fromstring(raw)
+        groups = root.find(".//{MyBroker}Positions//{MyBroker}active_type_Collection")
+        groups.remove(groups[-1])
+        raw = ET.tostring(root)
     raw = add_synthetic_posting(
         raw,
         "Комиссия",
@@ -935,7 +952,7 @@ def test_stock_trades_with_pending_captions_and_fees_or_bonus_allow_close(
     raw = metadata_xml(raw)
 
     evidence = read_intake_evidence(raw, FILENAME)
-    assert evidence["issues"] == [], evidence["issues"]
+    assert bool(evidence["issues"]) == full_sale, evidence["issues"]
     assert len(evidence["nkd_cohorts"]) == int(include_bond)
     assert len(evidence["account_fees"]) == 1
 

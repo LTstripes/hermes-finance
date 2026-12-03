@@ -40,7 +40,7 @@ def _minor(value):
     return int(amount)
 
 
-def read_intake_evidence(document, filename, *, source=None):
+def read_intake_evidence(document, filename, *, source=None, mapped_non_bond=()):
     source = deepcopy(source) if source is not None else parse_mybroker(document, filename)
     if any("cash_legs" not in t for t in source["trades"]):
         from hermes_finance.services.mybroker_import import _attach_cash
@@ -157,7 +157,13 @@ def read_intake_evidence(document, filename, *, source=None):
             )
     for trade, node in zip(settled, raw_trades, strict=True):
         if (
-            trade["core"]["isin"] in non_bond_isins
+            (
+                trade["core"]["isin"] in non_bond_isins
+                or (
+                    trade["core"]["isin"] not in position_types
+                    and trade["identity"] in mapped_non_bond
+                )
+            )
             and trade["accrued_interest"] is None
             and node.get("summ_nkd") is None
             and not trade["repo_observed"]

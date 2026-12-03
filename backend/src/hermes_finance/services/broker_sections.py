@@ -541,6 +541,7 @@ def _plan(session, intent, document, filename):
             allow_pending_trade_captions=True,
         ),
         [],
+        source_intake=True,
     )
     blockers.update(identity["conflicts"])
     if not identity["can_stage"] or any(
