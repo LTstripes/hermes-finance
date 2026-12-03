@@ -139,15 +139,37 @@ def _is_promo_gift(operation, narrative):
     )
 
 
+def _is_exact_broker_bank_commission(operation, narrative, amount):
+    if "\r" in operation or "\n" in operation or "\r" in narrative or "\n" in narrative:
+        return False
+    if Decimal(amount) >= 0:
+        return False
+    normalized_operation, normalized_narrative = (
+        " ".join(value.casefold().replace("ё", "е").split()) for value in (operation, narrative)
+    )
+    return (
+        normalized_operation == "комиссия"
+        and re.fullmatch(
+            r"банка по исполнению расчетов на фр(?: \([^()\r\n]+\))? за "
+            r"[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{4} "
+            r"(?:\(ставка по тарифу |по тарифу )(?:0,02|0\.02)%\)?\.?",
+            normalized_narrative,
+        )
+        is not None
+    )
+
+
 def default_classification(
     operation, narrative, kind, amount, *, source_account=None, selected_accounts=None
 ):
     # A settlement label alone cannot prove a verbal NKD purchase link.
     if kind in {"commission", "settlement"} and _is_verbal_nkd(f"{operation} {narrative}"):
         return "unknown"
+    if _is_exact_broker_bank_commission(operation, narrative, amount):
+        return "ignored"
     # Parsed trade/commission types and explicit cash directions precede income words.
     if kind == "commission":
-        return "fee"
+        return "unknown" if _is_promo_gift(operation, narrative) else "ignored"
     if kind == "settlement":
         return "trade_settlement"
     op = operation.casefold().strip()
@@ -194,11 +216,15 @@ def default_classification(
         return "coupon" if Decimal(amount) >= 0 else "unknown"
     # Explicit cash/trade/NKD semantics precede gifts; generic tax/fee words do not.
     if Decimal(amount) > 0 and _is_promo_gift(operation, narrative):
-        return "external_deposit"
+        return "ignored"
     if "ндфл" in text:
         return "tax"
-    if any(word in text for word in ("комисси", "тариф", "commission")):
-        return "fee"
+    if Decimal(amount) < 0 and _is_promo_gift(operation, narrative):
+        return "unknown"
+    if any(word in text for word in ("комисси", "commission")):
+        return "ignored"
+    if "тариф" in text:
+        return "ignored"
     # An income word inside an unsupported operation is not income evidence.
     # In particular, a typo in a withdrawal must not become a negative dividend.
     if Decimal(amount) >= 0:

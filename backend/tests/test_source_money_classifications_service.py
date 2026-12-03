@@ -2,6 +2,7 @@
 
 from collections import Counter
 from datetime import UTC, date, datetime
+from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
@@ -761,7 +762,7 @@ def test_legacy_unknown_income_and_promo_refresh_on_new_save_preserving_user_cho
     rows = saved_rows(db, intake)
     assert [row.classification for row in rows] == [
         "dividend",
-        "external_deposit",
+        "ignored",
         "unknown",
         "unknown",
     ]
@@ -776,9 +777,15 @@ def test_legacy_unknown_income_and_promo_refresh_on_new_save_preserving_user_cho
 @pytest.mark.parametrize(
     "operation,narrative,amount,expected",
     [
-        ("Перевод", "Выплата подарка в рамках акции Synthetic promo", "300", "external_deposit"),
-        ("Payment", "ПОДАРЁННЫЕ СРЕДСТВА ПО АКЦИИ Synthetic promo", "300", "external_deposit"),
-        ("Выплата", "Подарок по акции Synthetic promo", "300", "external_deposit"),
+        ("Перевод", "Выплата подарка в рамках акции Synthetic promo", "300", "ignored"),
+        (
+            "Перевод",
+            "Выплата по поручению клиента в рамках Акция в подарок в соответствии с Правилами проведения акции.",
+            "17.23",
+            "ignored",
+        ),
+        ("Payment", "ПОДАРЁННЫЕ СРЕДСТВА ПО АКЦИИ Synthetic promo", "300", "ignored"),
+        ("Выплата", "Подарок по акции Synthetic promo", "300", "ignored"),
         ("Перевод", "Подарок по акции Synthetic promo", "0", "unknown"),
         ("Перевод", "Подарок по акции Synthetic promo", "-300", "unknown"),
         ("Перевод", "Подарок Synthetic promo", "300", "unknown"),
@@ -819,6 +826,54 @@ def test_promo_gift_requires_a_single_line_gift_and_promo_phrase(narrative):
     assert default_classification("Перевод", narrative, "unsupported", "300") == "unknown"
 
 
+def test_broker_commissions_and_tariffs_are_ignored_by_default_classification():
+    assert (
+        default_classification(
+            "Комиссия",
+            "Банка по исполнению расчетов на ФР за 22.01.2030 по тарифу 0,02%.",
+            "unsupported",
+            "-1.25",
+        )
+        == "ignored"
+    )
+    assert (
+        default_classification(
+            "Комиссия",
+            "Банка по исполнению расчетов на ФР (МБ и СПБ) за 22.01.2030 (ставка по тарифу 0,02%).",
+            "unsupported",
+            "-1.25",
+        )
+        == "ignored"
+    )
+    assert default_classification("Комиссия", "По сделке", "commission", "-0.60") == "ignored"
+    assert default_classification("Комиссия", "Synthetic fee", "unsupported", "-0.60") == "ignored"
+    assert (
+        default_classification("Тариф", "Синтетический брокерский тариф", "unsupported", "-0.60")
+        == "ignored"
+    )
+    assert (
+        default_classification("Комиссия", "Возврат комиссии", "unsupported", "0.60") == "ignored"
+    )
+    assert (
+        default_classification(
+            "Комиссия",
+            "Банка по исполнению расчетов на ФР за 22.01.2030 по тарифу 0,03%.",
+            "unsupported",
+            "-1.25",
+        )
+        == "ignored"
+    )
+    assert (
+        default_classification(
+            "Комиссия",
+            "Банка по исполнению расчетов на ФР за 22.01.2030 по тарифу 0,02%. Дополнение",
+            "unsupported",
+            "-1.25",
+        )
+        == "ignored"
+    )
+
+
 @pytest.mark.parametrize(
     "narrative",
     [
@@ -830,7 +885,7 @@ def test_promo_gift_requires_a_single_line_gift_and_promo_phrase(narrative):
     ],
 )
 def test_promo_gift_normalizes_case_letters_and_whitespace(narrative):
-    assert default_classification("Перевод", narrative, "unsupported", "300") == "external_deposit"
+    assert default_classification("Перевод", narrative, "unsupported", "300") == "ignored"
 
 
 @pytest.mark.parametrize(
@@ -866,20 +921,20 @@ def test_promo_gift_reversal_operation_is_excluded(operation):
             "Подарок по акции (НДФЛ 35%) Synthetic",
             "unsupported",
             "300",
-            "external_deposit",
+            "ignored",
         ),
         (
             "Перевод",
             "Подарок по акции без комиссии Synthetic",
             "unsupported",
             "300",
-            "external_deposit",
+            "ignored",
         ),
         ("Перевод", "Подарок по акции (НДФЛ 35%) Synthetic", "unsupported", "-300", "tax"),
-        ("Перевод", "Подарок по акции без комиссии Synthetic", "unsupported", "-300", "fee"),
+        ("Перевод", "Подарок по акции без комиссии Synthetic", "unsupported", "-300", "unknown"),
         ("НДФЛ", "Synthetic withholding", "unsupported", "-3", "tax"),
-        ("Комиссия", "Synthetic fee", "unsupported", "-3", "fee"),
-        ("Перевод", "Подарок по акции Synthetic", "commission", "300", "fee"),
+        ("Комиссия", "Synthetic fee", "unsupported", "-3", "ignored"),
+        ("Перевод", "Подарок по акции Synthetic", "commission", "300", "unknown"),
         ("Перевод", "Подарок по акции Synthetic", "settlement", "300", "trade_settlement"),
         ("Вывод", "Подарок по акции Synthetic", "unsupported", "300", "external_withdrawal"),
         ("Внесено", "Подарок по акции Synthetic", "unsupported", "300", "external_deposit"),
@@ -927,7 +982,7 @@ def test_promo_gift_precedence(operation, narrative, kind, amount, expected):
         "Подарок\u00a0по\u00a0акции без комиссии Synthetic",
     ],
 )
-def test_promo_gift_tax_or_fee_mentions_are_contributions(db, narrative):
+def test_promo_gift_tax_or_fee_mentions_are_ignored_from_monthly_flows(db, narrative):
     intake, _ = save_month(
         db,
         beginning="1000",
@@ -936,21 +991,23 @@ def test_promo_gift_tax_or_fee_mentions_are_contributions(db, narrative):
         extra=(("Перевод", narrative, "300"),),
     )
     row = saved_rows(db, intake)[0]
-    assert row.classification == "external_deposit"
+    assert row.classification == "ignored"
     assert row.narrative == narrative
     assert (row.origin, row.status) == ("default_rule", "assumed")
     before = snapshot(db)
     result = read(db)
-    assert result.months[0].result.contributions_kopecks == 30_000
+    assert result.months[0].result.contributions_kopecks == 0
     assert result.months[0].result.growth_kopecks == 0
-    assert len(result.flows) == 1
-    assert result.flows[0].status == "assumed"
-    assert result.defaults_applied == result.flows
+    assert result.months[0].result.modified_dietz_return == Decimal(0)
+    assert result.period.growth_kopecks == 0
+    assert result.period.xirr_period_return == Decimal(0)
+    assert not result.flows
+    assert not result.defaults_applied
     assert not result.gaps
     assert snapshot(db) == before
 
 
-def test_non_rub_promo_gift_default_is_unconfirmable_and_withholds_returns(db):
+def test_non_rub_promo_gift_default_is_ignored_without_return_flow(db):
     intake, _ = save_month(
         db,
         candidate_count=0,
@@ -959,7 +1016,7 @@ def test_non_rub_promo_gift_default_is_unconfirmable_and_withholds_returns(db):
     )
     row = saved_rows(db, intake)[0]
     assert row.currency == "USD"
-    assert row.classification == "external_deposit"
+    assert row.classification == "ignored"
     assert (row.origin, row.status) == ("default_rule", "assumed")
     before = snapshot(db)
     client = TestClient(create_app(database=db))
@@ -972,18 +1029,90 @@ def test_non_rub_promo_gift_default_is_unconfirmable_and_withholds_returns(db):
     assert snapshot(db) == before
     result = read(db)
     assert not result.flows
-    reasons = {"currency_unsupported", "unknown_flow"}
-    assert reasons <= {gap.code for gap in result.gaps}
-    assert reasons <= set(result.months[0].flags)
-    assert result.months[0].result.contributions_kopecks is None
-    assert result.months[0].result.growth_kopecks is None
-    assert result.months[0].result.modified_dietz_return is None
-    for totals in (result.period, result.segments[0]):
-        assert totals.contributions_kopecks is None
-        assert totals.growth_kopecks is None
-        assert totals.xirr_period_return is None
-        assert reasons <= set(totals.growth_reason_codes)
+    assert not result.gaps
     assert snapshot(db) == before
+
+
+def test_ignored_promo_gift_is_removed_from_later_month_return_basis(db):
+    save_month(
+        db,
+        month=4,
+        beginning="1000",
+        closing="1300",
+        candidate_count=0,
+        extra=(("Перевод", "Подарок по акции Synthetic", "300"),),
+    )
+    save_month(db, month=5, beginning="1300", closing="1350", candidate_count=0)
+
+    result = read(db)
+
+    first, second = result.months
+    assert first.result.opening_kopecks is not None and first.result.closing_kopecks is not None
+    assert second.result.opening_kopecks is not None and second.result.closing_kopecks is not None
+    assert first.result.opening_kopecks == 200_000
+    assert first.result.closing_kopecks - first.result.opening_kopecks == 30_000
+    assert second.result.opening_kopecks == first.result.closing_kopecks
+    assert second.result.closing_kopecks - second.result.opening_kopecks == 5_000
+    assert first.result.growth_kopecks == 0
+    assert first.result.modified_dietz_return == Decimal(0)
+    assert second.result.growth_kopecks == result.period.growth_kopecks == 5_000
+    assert second.result.modified_dietz_return == Decimal("0.025")
+    assert result.period.chained_return == Decimal("0.025")
+    assert not result.flows
+
+
+def test_legacy_fee_classification_is_removed_from_monthly_return(db):
+    intake, _ = save_month(
+        db,
+        beginning="1000",
+        closing="998.75",
+        candidate_count=0,
+        extra=(
+            (
+                "Комиссия",
+                "Банка по исполнению расчетов на ФР за 22.01.2030 по тарифу 0,02%.",
+                "-1.25",
+            ),
+        ),
+    )
+
+    row = saved_rows(db, intake)[0]
+    with db.session_factory() as session:
+        session.get(SourceMoneyClassification, row.id).classification = "fee"
+        session.commit()
+    result = read(db)
+
+    assert result.months[0].result.growth_kopecks == result.period.growth_kopecks == 0
+    assert result.months[0].result.modified_dietz_return == Decimal(0)
+    assert not result.flows
+    assert not result.gaps
+    assert saved_rows(db, intake)[0].classification == "fee"
+
+
+def test_exact_broker_bonus_confirmation_is_hidden_from_returns(db, monkeypatch):
+    from hermes_finance.services import source_monthly_returns
+
+    intake, _ = save_month(
+        db,
+        beginning="1000",
+        closing="1300",
+        candidate_count=0,
+        extra=(("Перевод", "Подарок по акции Synthetic", "300"),),
+    )
+    row = saved_rows(db, intake)[0]
+    with db.session_factory() as session:
+        saved = session.get(SourceMoneyClassification, row.id)
+        saved.classification = "unknown"  # Legacy default before exact gift review.
+        session.commit()
+    monkeypatch.setattr(source_monthly_returns, "effective_bonus", lambda *_: True)
+
+    result = read(db)
+
+    assert result.flows == result.defaults_applied == ()
+    assert result.months[0].result.growth_kopecks == result.period.growth_kopecks == 0
+    assert result.months[0].result.modified_dietz_return == Decimal(0)
+    assert not result.gaps
+    assert saved_rows(db, intake)[0].classification == "unknown"
 
 
 @pytest.mark.parametrize(
@@ -996,7 +1125,7 @@ def test_non_rub_promo_gift_default_is_unconfirmable_and_withholds_returns(db):
         "в соответствии с Правилами проведения акции.",
     ],
 )
-def test_promo_gift_upload_and_coupon_compute_monthly_return(db, narrative):
+def test_ignored_promo_gift_does_not_become_flow_and_coupon_counts(db, narrative):
     intake, _ = save_month(
         db,
         beginning="1000",
@@ -1008,23 +1137,23 @@ def test_promo_gift_upload_and_coupon_compute_monthly_return(db, narrative):
         ),
     )
     rows = saved_rows(db, intake)
-    assert [row.classification for row in rows] == ["external_deposit", "coupon"]
+    assert [row.classification for row in rows] == ["ignored", "coupon"]
     assert all((row.origin, row.status) == ("default_rule", "assumed") for row in rows)
     before = snapshot(db)
     result = read(db)
     month = result.months[0]
-    assert month.result.contributions_kopecks == 30_000
+    assert month.result.contributions_kopecks == 0
     assert month.result.withdrawals_kopecks == 0
     assert month.result.growth_kopecks == 700
+    assert result.period.growth_kopecks == 700
     assert month.result.modified_dietz_return is not None
     assert month.coupons_kopecks == 700
-    assert len(result.flows) == 1
-    assert result.flows[0].amount_kopecks == 30_000
+    assert not result.flows
     assert not result.gaps
     assert snapshot(db) == before
 
 
-def test_promo_gift_resave_refreshes_defaults_and_preserves_manual_put(db):
+def test_promo_gift_resave_preserves_manual_choice_without_blocking_returns(db):
     intake, (raw, filename) = save_month(
         db,
         candidate_count=0,
@@ -1050,7 +1179,7 @@ def test_promo_gift_resave_refreshes_defaults_and_preserves_manual_put(db):
     )
     assert response.status_code == 200, response.text
     before = saved_rows(db, intake)
-    assert "unknown_flow" in {gap.code for gap in read(db).gaps}
+    assert "unknown_flow" not in {gap.code for gap in read(db).gaps}
     assert [row.classification for row in saved_rows(db, intake)] == ["unknown", "unknown"]
     with db.session_factory() as session:
         # Same-request replay cannot refresh defaults.
@@ -1063,7 +1192,8 @@ def test_promo_gift_resave_refreshes_defaults_and_preserves_manual_put(db):
             session, document=raw, filename=filename, request_id="refresh-promo-gifts"
         )
     after = saved_rows(db, intake)
-    assert [row.classification for row in after] == ["external_deposit", "unknown"]
+    assert [row.classification for row in after] == ["ignored", "unknown"]
+    assert "unknown_flow" not in {gap.code for gap in read(db).gaps}
     assert [(row.id, row.source_reference, row.created_at) for row in after] == [
         (row.id, row.source_reference, row.created_at) for row in before
     ]
@@ -1099,7 +1229,7 @@ def test_upload_persists_every_row_replay_preserves_choices_and_get_income(db):
     assert Counter(row.classification for row in rows) == {
         "external_deposit": 1,
         "coupon": 2,
-        "fee": 1,
+        "ignored": 1,
         "unknown": 1,
     }
     assert len({row.source_reference for row in rows}) == 5
@@ -1931,7 +2061,7 @@ def test_client_order_promo_template_normalization(promo, ending, spacing):
         f"В СООТВЕТСТВИИ С ПРАВИЛАМИ ПРОВЕДЕНИЯ АКЦИИ{ending}"
     )
     narrative = spacing + narrative.replace(" ", spacing * 2) + spacing
-    assert default_classification("Перевод", narrative, "unsupported", "30") == "external_deposit"
+    assert default_classification("Перевод", narrative, "unsupported", "30") == "ignored"
 
 
 @pytest.mark.parametrize(

@@ -34,6 +34,7 @@ TRANSITION = (
     "0073_alfa_savings_links",
     "0074_deposit_return_evidence",
     "0075_instrument_reference_data",
+    "0076_ignored_source_money",
 )
 
 

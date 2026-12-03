@@ -746,15 +746,16 @@ def _trades(session, views, isin, month, instrument_type, flags):
                 basis = _bond_total_basis(session, trade, flags, documents=documents[key])
             else:
                 basis = _native_total_basis(session, trade)
-            cash_total = _trade_cash_total(amount, nkd, fee, qty, basis)
-            if cash_total is None:
+            posted_cash_total = _trade_cash_total(amount, nkd, fee, qty, basis)
+            if posted_cash_total is None:
                 flags.add("trade_nkd_basis_unknown")
                 invalid = True
                 continue
+            economic_total = _trade_cash_total(amount, nkd, 0, qty, basis)
             if qty > 0:
-                buys += cash_total
+                buys += economic_total
             else:
-                sells += cash_total
+                sells += economic_total
             with localcontext() as context:
                 context.prec = 100
                 quantity += qty
@@ -1022,16 +1023,13 @@ def _all_time(months):
 def _breakdown_analysis(analysis, money_roles):
     """Reclassify counted cash once, preserving settlement dates and missing operands."""
     start, end = analysis.opening_date, analysis.closing_date
-    embedded_fees, paid_nkd = 0, 0
+    paid_nkd = 0
     nkd_known = True
     costs_complete = analysis.coverage["costs"].complete
     for event in analysis.events:
         if not event.counted or event.kind not in {"BUY", "SELL"}:
             continue
         inside = [leg for leg in event.cash_legs if start < leg.date <= end]
-        embedded_fees += sum(
-            leg.instrument_flow_kopecks for leg in inside if leg.role == "commission"
-        )
         if event.kind != "BUY":
             continue
         explicit_nkd = [leg for leg in event.cash_legs if leg.role == "nkd"]
@@ -1083,7 +1081,7 @@ def _breakdown_analysis(analysis, money_roles):
         return Metric(value, status, reasons, assumptions)
 
     components["payouts"] = combine(("coupons", "dividends"))
-    components["commissions"] = combine(("fees",), embedded_fees if costs_complete else None)
+    components["commissions"] = combine(("fees",))
     components["paid_nkd"] = Metric(
         paid_nkd,
         "supported" if paid_nkd is not None else "unavailable",
@@ -1091,7 +1089,7 @@ def _breakdown_analysis(analysis, money_roles):
     )
     components["price_and_trades"] = combine(
         ("valuation_and_trades", "redemption"),
-        None if paid_nkd is None or not costs_complete else embedded_fees + paid_nkd,
+        None if paid_nkd is None or not costs_complete else paid_nkd,
     )
     return replace(analysis, components=components)
 
@@ -1133,14 +1131,16 @@ def _with_return_breakdown(result, views, *, account_rows=()):
         aggregate(name)
         for name in ("payouts", "price_and_trades", "commissions", "paid_nkd", "taxes")
     ]
-    # Keep proven account costs in their own expense rows without allocating them to ISINs.
+    # Commissions are evidence-only; retain proven account taxes without allocating them to ISINs.
     account_costs = {
-        kind: -sum(int(row["amount_kopecks"]) for row in account_rows if row["kind"] == name)
-        for kind, name in (("FEE", "account_fee"), ("TAX", "account_tax"))
+        "FEE": 0,
+        "TAX": -sum(
+            int(row["amount_kopecks"]) for row in account_rows if row["kind"] == "account_tax"
+        ),
     }
     if reconciliation:
         for event in result.account_reconciliation_events:
-            if event.kind in account_costs and not event.reason_codes:
+            if event.kind == "TAX" and not event.reason_codes:
                 account_costs[event.kind] += sum(
                     leg.instrument_flow_kopecks
                     for leg in event.cash_legs

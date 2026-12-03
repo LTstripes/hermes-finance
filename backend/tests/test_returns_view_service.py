@@ -1202,7 +1202,8 @@ def test_detail_api_reuses_dated_analysis_with_provenance_unknowns_and_replay(db
                 legs = [leg for e in payload["events"] for leg in e["cash_legs"]]
                 assert len({leg["ownership"] for leg in legs}) == len(legs)
                 assert all(
-                    int(leg["instrument_flow_kopecks"]) == -int(leg["account_cash_kopecks"])
+                    int(leg["instrument_flow_kopecks"])
+                    == (0 if leg["role"] == "commission" else -int(leg["account_cash_kopecks"]))
                     for leg in legs
                 )
                 assert all(e["counted"] and e["current"] for e in payload["events"])
@@ -1212,13 +1213,12 @@ def test_detail_api_reuses_dated_analysis_with_provenance_unknowns_and_replay(db
                 assert wire["closing"]["date"] == payload["valuation_date"] == "2030-04-30"
                 assert wire["closing"]["economic_value_kopecks"] == "440000"
                 if holding == "zero":
-                    # 4400 - (2000+5) - (3030+7) + (1100-3) = 455 RUB.
-                    assert wire["pnl"]["value"] == payload["pnl"]["value"] == "45500"
-                    # 200500*10 + 303700*5 - 109700*2 = 3304100 kopeck-days.
-                    assert wire["modified_dietz"]["capital_days"] == "3304100"
+                    assert wire["pnl"]["value"] == payload["pnl"]["value"] == "47000"
+                    # Trade commissions remain evidence but have no return/capital effect.
+                    assert wire["modified_dietz"]["capital_days"] == "3295000"
                     with localcontext() as context:
                         context.prec = 60
-                        expected_rate = Decimal(13650) / Decimal(33041)
+                        expected_rate = Decimal(47000 * 30) / Decimal(3295000)
                     assert Decimal(wire["modified_dietz"]["value"]) == expected_rate
                     assert payload["rate"]["unit"] == "fraction"
                     assert payload["rate"]["method"] == "modified_dietz"

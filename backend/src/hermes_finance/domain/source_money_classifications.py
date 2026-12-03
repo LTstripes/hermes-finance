@@ -14,5 +14,6 @@ MoneyClassification = Literal[
     "tax",
     "trade_settlement",
     "internal_transfer",
+    "ignored",
     "unknown",
 ]

@@ -7,7 +7,6 @@ from datetime import date
 from pydantic import ValidationError
 
 from hermes_finance.domain.broker_money import (
-    AccountFeeDecision,
     BrokerBonusDecision,
     BrokerBonusReview,
     MoneyDecision,
@@ -27,7 +26,8 @@ from hermes_finance.services.broker_money_ownership import conflicts
 from hermes_finance.statement_import.broker_intake_evidence import read_intake_evidence
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
-CONTRACT = "broker-statement-money-evidence-v1"
+CONTRACT = "broker-statement-money-evidence-v2"
+LEGACY_CONTRACT = "broker-statement-money-evidence-v1"
 BOND = "bond_source_caption_v1"
 
 
@@ -230,29 +230,8 @@ def plan_statement_money(session, base, original, *, payouts, broker_bonuses=())
                     "occurrences": refs,
                 }
             )
-    for fee in typed["account_fees"]:
-        row = next(r for r in document["money"] if r["ordinal"] == fee["ordinal"])
-        ref = _ref(source, row)
-        target_id = f"{source.id}:{row['ordinal']}"
-        if conflicts(session, [ref], "account_fee", target_id):
-            raise MyBrokerError("statement_account_fee_already_owned")
-        model = AccountFeeDecision(
-            role="account_fee", seed={k: ref[k] for k in ("import_id", "section", "ordinal")}
-        )
-        models.append(model)
-        decisions.append(
-            {
-                "decision": model.model_dump(mode="json"),
-                "target_id": target_id,
-                "occurrences": [ref],
-            }
-        )
-    if len(broker_bonuses) > 1:
-        raise MyBrokerError("one_broker_bonus_review_per_source_required")
-    for review in broker_bonuses:
-        model, decision = reviewed_bonus(session, source, inventory, sources, review, raw)
-        models.append(model)
-        decisions.append(decision)
+    if broker_bonuses:
+        raise MyBrokerError("broker_bonus_review_not_supported")
     intent = intent.model_copy(update={"money_decisions": models})
     statement = {
         "contract_version": CONTRACT,
@@ -305,11 +284,30 @@ def _statement_proof_blockers(session, receipt, proof):
     if any(t.get("role") not in {"trade", "account_fee", "broker_bonus"} for t in proof["targets"]):
         return ["statement_money_target_role_invalid"]
     statement = proof.get("statement_evidence", {})
-    if statement.get("contract_version") != CONTRACT:
+    if statement.get("contract_version") not in {CONTRACT, LEGACY_CONTRACT}:
         return ["statement_money_evidence_invalid"]
     source = session.get(MyBrokerImport, receipt.import_id, populate_existing=True)
     if not source or statement.get("source_sha256") != source.document_sha256:
         return ["statement_money_source_changed"]
+    document = json.loads(source.normalized_json)
+    rows = {row["ordinal"]: row for row in document["money"]}
+    if statement.get("contract_version") == CONTRACT:
+        ignored = statement.get("typed_evidence", {}).get("ignored_money")
+        if not isinstance(ignored, list):
+            return ["statement_money_ignored_evidence_invalid"]
+        seen_ignored = set()
+        for item in ignored:
+            ordinal = item.get("ordinal")
+            key = (ordinal, item.get("reason"))
+            if (
+                not isinstance(ordinal, int)
+                or key in seen_ignored
+                or item.get("reason") not in {"broker_fee_excluded", "broker_promo_gift_excluded"}
+                or ordinal not in rows
+                or digest(rows[ordinal]) != item.get("row_fingerprint")
+            ):
+                return ["statement_money_ignored_evidence_changed"]
+            seen_ignored.add(key)
     for target in proof["targets"]:
         if target["role"] != "broker_bonus":
             continue
@@ -380,6 +378,17 @@ def effective_statement_occurrence(session, source_id, row):
     for receipt, proof in money.receipts(session):
         if proof["contract_version"] != money.CONTRACT_V3 or proof["operation"] == "retire":
             continue
+        ignored = (
+            proof.get("statement_evidence", {}).get("typed_evidence", {}).get("ignored_money", [])
+        )
+        if any(
+            item.get("ordinal") == row["ordinal"]
+            and item.get("row_fingerprint") == digest(row)
+            and item.get("reason") in {"broker_fee_excluded", "broker_promo_gift_excluded"}
+            for item in ignored
+        ):
+            if not statement_proof_blockers(session, receipt, proof):
+                return True
         for target in proof["targets"]:
             if (
                 target["role"] not in {"account_fee", "broker_bonus"}

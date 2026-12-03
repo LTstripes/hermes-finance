@@ -1448,6 +1448,49 @@ def test_filename_alias_uses_single_document_row_scope_and_does_not_write(db):
     assert snapshot(db) == before
 
 
+def test_broker_commission_is_evidence_only_in_monthly_return(
+    tmp_path, source_returns_database_factory
+):
+    baseline_dir = tmp_path / "baseline"
+    commissioned_dir = tmp_path / "commissioned"
+    baseline_dir.mkdir()
+    commissioned_dir.mkdir()
+    baseline_db = source_returns_database_factory(baseline_dir)
+    commissioned_db = source_returns_database_factory(commissioned_dir)
+    try:
+        save_month(
+            baseline_db,
+            beginning="100.00",
+            closing="91.00",
+            candidate_count=0,
+        )
+        intake_id, _ = save_month(
+            commissioned_db,
+            beginning="100.00",
+            closing="90.00",
+            candidate_count=0,
+            extra=(("Тариф", "Синтетический брокерский тариф", "-1.00"),),
+        )
+
+        baseline = read(baseline_db).months[0].result
+        commissioned = read(commissioned_db)
+        with commissioned_db.session_factory() as session:
+            saved = source_intake.read_intake(session, intake_id)
+
+        assert commissioned.months[0].result.growth_kopecks == baseline.growth_kopecks
+        assert commissioned.months[0].result.modified_dietz_return == baseline.modified_dietz_return
+        assert commissioned.flows == ()
+        assert (
+            next(row for row in saved["money_classifications"] if row["operation"] == "Тариф")[
+                "classification"
+            ]
+            == "ignored"
+        )
+    finally:
+        baseline_db.engine.dispose()
+        commissioned_db.engine.dispose()
+
+
 def test_filename_alias_conflicting_single_row_accounts_across_documents(db):
     save_service_month(db)
     save_service_month(db, 5, row_account="7654321-000")

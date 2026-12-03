@@ -313,7 +313,7 @@ class SourceMoneyClassification(Base):
         UniqueConstraint("observation_id", name="uq_source_money_observation"),
         CheckConstraint(
             "classification IN ('external_deposit','external_withdrawal','coupon','dividend',"
-            "'fee','tax','trade_settlement','internal_transfer','unknown')",
+            "'fee','tax','trade_settlement','internal_transfer','ignored','unknown')",
             name="ck_source_money_classification",
         ),
         CheckConstraint("origin IN ('default_rule','user_choice')", name="ck_source_money_origin"),

@@ -640,7 +640,7 @@ def _effective_payout_instrument(
 
 
 def apply_cash_gifts(session, view, rows):
-    """Project only current exact cash gifts; never mutate saved source rows."""
+    """Project current exact cash gifts as ignored; never mutate saved rows."""
     source = bound_import(session, view)
     captured = view["money_classifications"]
     raw = view["document"]["money"]
@@ -656,7 +656,7 @@ def apply_cash_gifts(session, view, rows):
             and value["currency"] == saved["currency"] == "RUB"
             and effective_bonus(session, source, original)
         )
-        result.append({**value, "classification": "external_gift"} if eligible else value)
+        result.append({**value, "classification": "ignored"} if eligible else value)
     return result
 
 

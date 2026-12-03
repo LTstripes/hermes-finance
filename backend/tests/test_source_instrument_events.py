@@ -1245,13 +1245,22 @@ def test_explicit_account_only_cost_is_not_allocated_and_tax_is_once(db):
             ("НДФЛ", ISIN, "-13"),
             ("Комиссия", "account maintenance", "-2"),
         ),
+        mutate=lambda root: root.find(".//m:Details[@active_name='RUB']", NS).set(
+            "real_rest", "1085.00"
+        ),
     )
     result = read(db)
+    (commission,) = result.account_reconciliation_events
+    assert commission.classification == "ignored"
+    assert commission.attribution_basis == "account_only" and not commission.counted
     a = by_isin(result)[ISIN].analysis
     assert a.pnl.value == 8700
     assert by_isin(result)[ISIN].months[0].total_kopecks == 8700
     assert a.components["taxes"].value == 1300
-    assert result.account_reconciliation_events[0].cash_legs[0].account_cash_kopecks == -200
+    assert result.reconciliation.account_growth.value == 8700
+    assert result.reconciliation.account_only_result.value == 0
+    assert result.reconciliation.residual.value == 0 and result.reconciliation.complete
+    assert commission.cash_legs[0].account_cash_kopecks == -200
 
 
 @pytest.mark.parametrize(
@@ -2621,6 +2630,7 @@ def test_bond_buy_money_principal_keeps_native_nkd_once(db, nkd, fee):
     result = read(db)
     instrument = by_isin(result)[BOND]
     analysis = instrument.analysis
+    assert analysis is not None
     (buy,) = analysis.events
     assert buy.counted, buy.reason_codes
     assert buy.native_total_basis == "includes_paid_nkd"
@@ -2636,12 +2646,17 @@ def test_bond_buy_money_principal_keeps_native_nkd_once(db, nkd, fee):
     assert legs["nkd"].ownership == buy.event_key + ":nkd"
     assert legs["nkd"].source_references == buy.source_references
     assert all(legs[role].ownership.startswith("money:") for role in ("principal", "commission"))
-    cost = int((Decimal(amount) + Decimal(fee)) * 100)
-    assert -sum(leg.account_cash_kopecks for leg in buy.cash_legs) == cost
-    assert analysis.components["buys"].value == instrument.months[0].buys_cost_kopecks == cost
-    assert analysis.statement_estimate.pnl.value == 110000 - cost
+    posted_cash = int((Decimal(amount) + Decimal(fee)) * 100)
+    economic_cost = int(Decimal(amount) * 100)
+    assert -sum(leg.account_cash_kopecks for leg in buy.cash_legs) == posted_cash
+    assert legs["commission"].account_cash_kopecks == -int(Decimal(fee) * 100)
+    assert legs["commission"].instrument_flow_kopecks == 0
+    assert (
+        analysis.components["buys"].value == instrument.months[0].buys_cost_kopecks == economic_cost
+    )
+    assert analysis.statement_estimate.pnl.value == 110000 - economic_cost
     assert analysis.statement_estimate.modified_dietz.capital_days == (
-        100000 * 14 + int(Decimal(nkd) * 100) * 15 + int(Decimal(fee) * 100) * 13
+        100000 * 14 + int(Decimal(nkd) * 100) * 15
     )
     assert analysis.pnl.value is analysis.modified_dietz.value is None
     assert "bond_valuation_basis_unknown" in analysis.reason_codes

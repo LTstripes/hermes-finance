@@ -3,7 +3,7 @@
 import json
 from copy import deepcopy
 from datetime import UTC, date, datetime
-from decimal import Decimal, localcontext
+from decimal import Decimal
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
@@ -11,7 +11,6 @@ import pytest
 from sqlalchemy import select
 from test_broker_statement_evidence import (
     accept_bookkeeping,
-    bonus_review,
     existing_statement,
 )
 from test_source_monthly_returns_service import (
@@ -26,7 +25,7 @@ from test_statement_import_mybroker import ACCOUNT, FILENAME, ISIN
 from test_statement_import_mybroker import database as database
 from test_statement_import_mybroker_preflight import original, saved_investment_preview
 
-from hermes_finance.persistence import Instrument, SourceMoneyClassification
+from hermes_finance.persistence import SourceMoneyClassification
 from hermes_finance.services import (
     ai_source_returns,
     returns_overall,
@@ -62,34 +61,6 @@ def test_outside_period_old_overlap_preserves_custody_and_does_not_block_october
     assert october.result.modified_dietz_return is not None
     assert any(row.result.growth_kopecks is None for row in result.months if row is not october)
     assert snapshot(db) == before
-
-
-def _accept_money(client, source, raw, *, confirmed):
-    request = {"base_request_id": "synthetic-batch"}
-    if confirmed:
-        request["broker_bonuses"] = [bonus_review(source)]
-    files = {"file": (FILENAME, raw, "application/xml")}
-    preview = client.post(
-        "/api/broker-months/statement-evidence/preview",
-        files=files,
-        data={"intent": json.dumps(request)},
-    )
-    assert preview.status_code == 200, preview.text
-    saved = client.post(
-        "/api/broker-months/statement-evidence/apply",
-        files=files,
-        data={
-            "confirmation": json.dumps(
-                {
-                    **request,
-                    "request_id": "returns-money",
-                    "confirmation_digest": preview.json()["confirmation_digest"],
-                }
-            )
-        },
-    )
-    assert saved.status_code == 200, saved.text
-    assert all(t["effective"] for t in saved.json()["targets"])
 
 
 @pytest.mark.parametrize(
@@ -315,8 +286,7 @@ def test_overlap_receipt_requires_one_identical_unambiguous_group(monkeypatch, c
     assert result == (ISIN if case in {"valid", "user_choice"} else None)
 
 
-@pytest.mark.parametrize("confirmed", [False, True])
-def test_cash_gift_keeps_account_flow_without_blocking_instrument_evidence(database, confirmed):
+def test_legacy_cash_gift_classification_is_ignored_in_returns(database):
     client, scope, raw, source = existing_statement(database, gift=True)
     with database.session_factory() as session:
         saved = source_intake.save_intake(
@@ -328,10 +298,9 @@ def test_cash_gift_keeps_account_flow_without_blocking_instrument_evidence(datab
                 SourceMoneyClassification.date == date(2030, 1, 23),
             )
         )
-        bonus.classification = "unknown"
+        bonus.classification = "external_deposit"
         session.commit()
     accept_bookkeeping(client, scope, raw, source)
-    _accept_money(client, source, raw, confirmed=confirmed)
     before = snapshot(database)
     with database.session_factory() as session:
         monthly = read_monthly_returns(session, source_account=ACCOUNT)
@@ -344,21 +313,17 @@ def test_cash_gift_keeps_account_flow_without_blocking_instrument_evidence(datab
             include_monthly_history=False,
         )
     analysis = next(row.analysis for row in result.instruments if row.isin == ISIN)
-    if confirmed:
-        assert len(monthly.flows) == 1
-        assert monthly.flows[0].classification == "external_gift"
-        assert monthly.flows[0].amount_kopecks == 1723
-        row = monthly.months[0].result
-        assert row.contributions_kopecks == 1723
-        assert row.growth_kopecks == row.closing_kopecks - row.opening_kopecks - 1723
-        assert "broker_gift_external_flow" in {gap.code for gap in monthly.gaps}
-        assert "broker_gift_external_flow" not in {gap.code for gap in result.gaps}
-        assert "broker_gift_external_flow" not in analysis.reason_codes
-        assert not any(event.classification == "external_gift" for event in analysis.events)
-    else:
-        assert monthly.flows == ()
-        assert "unrecognized_money" in {gap.code for gap in monthly.gaps}
-        assert "unrecognized_money" in analysis.reason_codes
+    row = monthly.months[0].result
+    assert analysis is not None
+    assert monthly.flows == ()
+    assert row.contributions_kopecks == 0
+    assert row.growth_kopecks is not None
+    assert "unrecognized_money" not in {gap.code for gap in monthly.gaps}
+    assert "broker_gift_external_flow" not in {gap.code for gap in monthly.gaps}
+    assert "broker_gift_external_flow" not in {gap.code for gap in result.gaps}
+    assert "unrecognized_money" not in analysis.reason_codes
+    assert "broker_gift_external_flow" not in analysis.reason_codes
+    assert not any(event.classification == "external_gift" for event in analysis.events)
     assert snapshot(database) == before
 
 
@@ -398,14 +363,13 @@ def test_bonus_source_binding_compares_parser_facts_and_rejects_mismatches(datab
     assert snapshot(database) == before
 
 
-@pytest.mark.parametrize("confirmed,stale", [(False, False), (True, False), (True, True)])
-def test_only_current_exact_cash_gift_is_external_without_new_cash(database, confirmed, stale):
+@pytest.mark.parametrize("legacy_classification", ["unknown", "external_deposit", "fee"])
+def test_legacy_exact_cash_gift_is_ignored_in_all_return_views(database, legacy_classification):
     client, scope, raw, source = existing_statement(database, gift=True)
     with database.session_factory() as session:
         saved = source_intake.save_intake(
             session, document=raw, filename=FILENAME, request_id="returns-original"
         )
-    # Reproduce a saved legacy UNKNOWN; a fresh Save uses the newer promo default.
     with database.session_factory() as session:
         bonus = session.scalar(
             select(SourceMoneyClassification).where(
@@ -413,15 +377,9 @@ def test_only_current_exact_cash_gift_is_external_without_new_cash(database, con
                 SourceMoneyClassification.date == date(2030, 1, 23),
             )
         )
-        assert bonus.classification == "external_deposit"
-        bonus.classification = "unknown"
+        bonus.classification = legacy_classification
         session.commit()
     accept_bookkeeping(client, scope, raw, source)
-    _accept_money(client, source, raw, confirmed=confirmed)
-    if stale:
-        with database.session_factory() as session:
-            session.get(Instrument, 1).name = "Synthetic changed metadata"
-            session.commit()
     before = snapshot(database)
     with database.session_factory() as session:
         intake = source_intake.read_intake(session, saved["intake_id"])
@@ -434,94 +392,26 @@ def test_only_current_exact_cash_gift_is_external_without_new_cash(database, con
         )
     row = monthly.months[0]
     bonus = next(r for r in intake["money_classifications"] if str(r["date"]) == "2030-01-23")
-    assert bonus["classification"] == "unknown"  # read never writes the classification
-    eligible = confirmed and not stale
-    assert len(monthly.flows) == int(eligible)
-    if eligible:
-        gift = monthly.flows[0]
-        assert (gift.classification, gift.included, gift.status) == (
-            "external_gift",
-            True,
-            "confirmed",
-        )
-        assert (gift.event_date, gift.amount_kopecks) == (date(2030, 1, 23), 1723)
-        assert row.result.contributions_kopecks == 1723
-        assert row.result.growth_kopecks == (
-            row.result.closing_kopecks - row.result.opening_kopecks - 1723
-        )
-        # Gift on January23 has eight days' weight; real sale settlements in
-        # this fixture are cash conversion, not additional contributions.
-        with localcontext() as context:
-            context.prec = 60
-            expected_rate = Decimal(row.result.growth_kopecks * 31) / Decimal(
-                row.result.opening_kopecks * 31 + 1723 * 8
-            )
-        assert row.result.modified_dietz_return == expected_rate
-    assert (row.result.growth_kopecks is not None) == eligible
-    assert (row.result.modified_dietz_return is not None) == eligible
+    assert bonus["classification"] == legacy_classification  # Reads never rewrite source choices.
+    assert monthly.flows == ()
+    assert row.result.contributions_kopecks == 0
+    assert row.result.growth_kopecks is not None
+    assert row.result.modified_dietz_return is not None
     codes = {gap.code for gap in monthly.gaps}
-    assert ("broker_gift_external_flow" in codes) == eligible
-    assert ("unrecognized_money" in codes) == (not eligible)
-    expected = None if row.result.growth_kopecks is None else str(row.result.growth_kopecks)
+    assert "broker_gift_external_flow" not in codes
+    assert "unrecognized_money" not in codes
+    expected = str(row.result.growth_kopecks)
     assert ordinary["selected"]["pnl"]["value"] == expected
     interval = exported["data"]["accounts"][0]["intervals"][0]
     value = interval["account"]["metrics"]["pnl"]["value"]
-    assert (value is None) == (not eligible)
-    if eligible:
-        assert interval["account"]["contributions"] == {"amount": "17.23", "currency": "RUB"}
-        assert interval["account"]["external_flows"] == [
-            {
-                "date": "2030-01-23",
-                "amount": {"amount": "17.23", "currency": "RUB"},
-                "status": "confirmed",
-            }
-        ]
+    assert value is not None
+    assert Decimal(interval["account"]["contributions"]["amount"]) == 0
+    assert interval["account"]["external_flows"] == []
     assert snapshot(database) == before
-    if eligible:
-        from hermes_finance.persistence import MyBrokerImport
-        from hermes_finance.services.source_return_evidence import effective_bonus
-
-        with database.session_factory() as session:
-            financial_source = session.get(MyBrokerImport, source["import_id"])
-            raw_bonus = next(
-                r for r in source["accepted"]["document"]["money"] if r["date"] == "2030-01-23"
-            )
-            assert effective_bonus(session, financial_source, raw_bonus)
-            assert not effective_bonus(session, None, raw_bonus)
-            assert not effective_bonus(
-                session, financial_source, {**raw_bonus, "ordinal": raw_bonus["ordinal"] + 100}
-            )
-            assert not effective_bonus(session, financial_source, {**raw_bonus, "amount": "17.24"})
-            from hermes_finance.domain.broker_statement_provisional import (
-                ProvisionalAssumptions,
-                ProvisionalChoice,
-            )
-
-            reference = monthly.flows[0].source_references[0]
-            _, _, _, ordinal, fingerprint = reference.split(":")
-            excluded = ProvisionalAssumptions(
-                schedule_mode="explicit_empty",
-                selections=(
-                    ProvisionalChoice(
-                        requirement_id=f"candidate:{ordinal}:{fingerprint[:12]}",
-                        source_references=(reference,),
-                        choice="exclude_from_external_schedule",
-                    ),
-                ),
-            )
-            authoritative = read_monthly_returns(
-                session, source_account=ACCOUNT, assumptions={saved["intake_id"]: excluded}
-            )
-            assert authoritative.flows[0].included
-            assert authoritative.months[0].result.contributions_kopecks == 1723
-        assert snapshot(database) == before
 
 
-@pytest.mark.parametrize("confirmed", [False, True])
 @pytest.mark.parametrize("user_choice", [None, "unknown", "external_deposit", "fee"])
-def test_cash_gift_resolves_unknown_but_preserves_other_economic_choices(
-    database, confirmed, user_choice
-):
+def test_exact_promo_gift_stays_out_of_returns_after_manual_classification(database, user_choice):
     from hermes_finance.services.source_money_classifications import choose_classification
 
     client, scope, raw, source = existing_statement(database, gift=True)
@@ -531,13 +421,12 @@ def test_cash_gift_resolves_unknown_but_preserves_other_economic_choices(
         )
         intake = source_intake.read_intake(session, saved["intake_id"])
         bonus = next(r for r in intake["money_classifications"] if r["date"] == date(2030, 1, 23))
-        assert bonus["classification"] == "external_deposit"
+        assert bonus["classification"] == "ignored"
         if user_choice is not None:
             choose_classification(
                 session, saved["intake_id"], bonus["source_reference"], user_choice
             )
     accept_bookkeeping(client, scope, raw, source)
-    _accept_money(client, source, raw, confirmed=confirmed)
     before = snapshot(database)
     with database.session_factory() as session:
         monthly = read_monthly_returns(session, source_account=ACCOUNT)
@@ -550,30 +439,18 @@ def test_cash_gift_resolves_unknown_but_preserves_other_economic_choices(
         intake = source_intake.read_intake(session, saved["intake_id"])
     row = monthly.months[0].result
     assert limited == row
-    eligible = confirmed and user_choice != "fee"
-    expected_classification = user_choice or "external_deposit"
+    expected_classification = user_choice or "ignored"
     bonus = next(r for r in intake["money_classifications"] if r["date"] == date(2030, 1, 23))
     assert bonus["classification"] == expected_classification
-    assert ("broker_gift_external_flow" in {g.code for g in monthly.gaps}) == eligible
-    if user_choice == "unknown" and not eligible:
-        assert monthly.flows == ()
-        assert row.contributions_kopecks is row.growth_kopecks is None
-    elif user_choice == "fee":
-        assert monthly.flows == ()
-        assert row.contributions_kopecks == 0
-        assert row.growth_kopecks == row.closing_kopecks - row.opening_kopecks
-    else:
-        assert len(monthly.flows) == 1
-        assert monthly.flows[0].amount_kopecks == 1723
-        assert row.contributions_kopecks == 1723
-        assert monthly.flows[0].classification == (
-            "external_gift" if eligible else "external_deposit"
-        )
-        assert row.growth_kopecks == row.closing_kopecks - row.opening_kopecks - 1723
+    assert monthly.flows == ()
+    assert row.contributions_kopecks == 0
+    assert row.growth_kopecks is not None
+    assert "broker_gift_external_flow" not in {g.code for g in monthly.gaps}
+    assert "unrecognized_money" not in {g.code for g in monthly.gaps}
     assert snapshot(database) == before
 
 
-def test_overlapping_cash_gift_occurrences_count_once_without_borrowing_proof(database):
+def test_overlapping_cash_gift_occurrences_are_ignored_without_review(database):
     client, scope, raw, source = existing_statement(database, gift=True)
     with database.session_factory() as session:
         source_intake.save_intake(session, document=raw, filename=FILENAME, request_id="gift-first")
@@ -590,18 +467,13 @@ def test_overlapping_cash_gift_occurrences_count_once_without_borrowing_proof(da
             session, document=overlapping, filename=FILENAME, request_id="gift-overlap"
         )
     accept_bookkeeping(client, scope, raw, source)
-    _accept_money(client, source, raw, confirmed=True)
     before = snapshot(database)
     with database.session_factory() as session:
         monthly = read_monthly_returns(session, source_account=ACCOUNT)
-    assert len(monthly.flows) == 1
-    gift = monthly.flows[0]
-    assert (gift.classification, gift.amount_kopecks, gift.status) == (
-        "external_gift",
-        1723,
-        "confirmed",
-    )
-    assert len(gift.source_references) == 2
+    assert monthly.flows == ()
+    deduplicated = [gap for gap in monthly.gaps if gap.code == "overlap_flow_deduplicated"]
+    assert deduplicated
+    assert "unrecognized_money" not in {gap.code for gap in monthly.gaps}
     assert snapshot(database) == before
 
 
@@ -622,27 +494,40 @@ def test_in_kind_gift_without_cash_or_valuation_stays_unresolved(db):
     assert snapshot(db) == before
 
 
-@pytest.mark.parametrize("change", ["dependency", "withdrawn"])
-def test_saved_investment_gift_proof_currentness_and_ai(database, monkeypatch, change):
+def test_saved_investment_proof_excludes_cash_gift_and_fee_from_ai(database, monkeypatch):
     from test_statement_import_mybroker_preflight import investment_case
 
-    from hermes_finance.services import broker_money, mybroker_preflight, source_report_preview
+    from hermes_finance.services import mybroker_preflight, source_report_preview
 
+    rate_calls = []
+    original_rates = source_report_preview._rates
+
+    def record_rates(*args, **kwargs):
+        rate_calls.append((args, kwargs))
+        return original_rates(*args, **kwargs)
+
+    monkeypatch.setattr(source_report_preview, "_rates", record_rates)
     client, scope, raw, source = existing_statement(database, gift=True)
     with database.session_factory() as session:
         saved = source_intake.save_intake(
             session, document=raw, filename=FILENAME, request_id="gift-investment-source"
         )
-        bonus = session.scalar(
+        gift = session.scalar(
             select(SourceMoneyClassification).where(
                 SourceMoneyClassification.intake_id == saved["intake_id"],
                 SourceMoneyClassification.date == date(2030, 1, 23),
             )
         )
-        bonus.classification, bonus.origin, bonus.status = "unknown", "user_choice", "confirmed"
+        fee = session.scalar(
+            select(SourceMoneyClassification).where(
+                SourceMoneyClassification.intake_id == saved["intake_id"],
+                SourceMoneyClassification.date == date(2030, 1, 22),
+            )
+        )
+        gift.classification, gift.origin, gift.status = "fee", "user_choice", "confirmed"
+        fee.classification = "fee"
         session.commit()
     accept_bookkeeping(client, scope, raw, source)
-    _accept_money(client, source, raw, confirmed=True)
     _, _, _, report, _ = investment_case()
     monkeypatch.setattr(source_report_preview, "extract_pdf_text_layer", lambda _: None)
     monkeypatch.setattr(source_report_preview, "parse_investment_report", lambda *_: report)
@@ -670,71 +555,89 @@ def test_saved_investment_gift_proof_currentness_and_ai(database, monkeypatch, c
         )
     assert saved_proof["status"] == "current"
     interval = saved_proof["interval"]
-    assert interval["contributions_kopecks"] == "1723"
+    assert interval["contributions_kopecks"] == "0"
+    assert interval["external_flows"] == []
     assert interval["pnl"]["value"] is not None
+    account_rate_call = next(
+        (args, kwargs)
+        for args, kwargs in rate_calls
+        if args[4] == [] and kwargs.get("ignored_adjustments")
+    )
+    args, kwargs = account_rate_call
+    adjustments = kwargs["ignored_adjustments"]
+    assert (date(2030, 1, 22), -125) in adjustments
+    assert (date(2030, 1, 23), 1723) in adjustments
+    from hermes_finance.domain.monthly_return_chain import (
+        calculate_interval_return,
+        calculate_monthly_return_chain,
+    )
+
+    adjusted_opening = args[2] - sum(amount for day, amount in adjustments if day <= args[0])
+    adjusted_closing = args[3] - sum(amount for day, amount in adjustments if day <= args[1])
+    expected_interval = calculate_interval_return(
+        (args[0], adjusted_opening), (args[1], adjusted_closing), args[4]
+    )
+    expected_period = calculate_monthly_return_chain(
+        [(args[0], adjusted_opening), (args[1], adjusted_closing)], args[4]
+    ).period
+    assert interval["pnl"]["value"] == str(expected_interval.growth_kopecks)
+    assert interval["modified_dietz"]["value"] == str(expected_interval.modified_dietz_return)
+    assert interval["xirr_period"]["value"] == str(expected_period.xirr_period_return)
+    assert interval["xirr_annualized"]["value"] == str(expected_period.xirr_annualized_return)
     assert monthly.months[0].result.growth_kopecks == int(interval["pnl"]["value"])
     assert ordinary["selected"]["pnl"]["value"] == interval["pnl"]["value"]
     selected = export["data"]["accounts"][0]["intervals"][0]["account"]
-    assert selected["contributions"]["amount"] == "17.23"
+    assert Decimal(selected["contributions"]["amount"]) == 0
+    assert selected["external_flows"] == []
     assert Decimal(selected["metrics"]["pnl"]["value"]["amount"]) == (
         Decimal(interval["pnl"]["value"]) / 100
     )
     assert snapshot(database) == before
-    # A changed dependency invalidates the exact gift proof and saved investment proof.
-    if change == "dependency":
-        with database.session_factory() as session:
-            session.get(Instrument, 1).name = "Changed synthetic gift proof dependency"
-            session.commit()
-    else:
-        # Model absence of the previously present exact proof head without
-        # changing any receipt or financial row.
-        monkeypatch.setattr(broker_money, "latest_proofs", lambda session: {})
-    with database.session_factory() as session:
-        stale = proofs.read_reports(session, source_account=ACCOUNT)[0]
-        monthly = read_monthly_returns(session, source_account=ACCOUNT)
-        stale_export = ai_source_returns.source_returns_section(
-            session, as_of_date=date(2030, 1, 31), reporting_period=(2030, 1)
-        )
-    assert stale["status"] == "stale"
-    assert "investment_proof_dependencies_changed" in stale["reason_codes"]
-    assert monthly.months[0].result.growth_kopecks is None
-    assert stale_export["data"]["accounts"][0]["intervals"][0]["account"] is None
 
 
-def test_old_investment_proof_becomes_stale_when_gift_proof_is_added(database, monkeypatch):
+def test_investment_proof_becomes_stale_when_ignored_gift_classification_changes(
+    database, monkeypatch
+):
     from test_statement_import_mybroker_preflight import investment_case
 
     from hermes_finance.services import mybroker_preflight, source_report_preview
 
-    # Isolate gift dependency currentness from v8's intentional rejection of
-    # legacy unallocated instrument-cost semantics.
-    client, scope, raw, source = existing_statement(
-        database, gift=True, fee_narrative="account maintenance"
-    )
+    client, scope, raw, source = existing_statement(database, gift=True)
     with database.session_factory() as session:
-        source_intake.save_intake(
+        saved = source_intake.save_intake(
             session, document=raw, filename=FILENAME, request_id="old-proof-gift-source"
         )
     accept_bookkeeping(client, scope, raw, source)
     _, _, _, report, _ = investment_case()
     monkeypatch.setattr(source_report_preview, "extract_pdf_text_layer", lambda _: None)
     monkeypatch.setattr(source_report_preview, "parse_investment_report", lambda *_: report)
-    with monkeypatch.context() as old:
-        old.setattr(proofs, "SEMANTICS_REVISION", "source_investment_semantics_v2")
-        with database.session_factory() as session:
-            preview = mybroker_preflight.preview_batch(
-                session, originals=[(FILENAME, raw)], income_report=b"synthetic pdf"
-            )["source_return_preview"]["persistence"]
-            assert preview["available"], preview
-            proofs.confirm(
-                session,
-                form_token=preview["form_token"],
-                preview_digest=preview["preview_digest"],
-                request_id="old-proof-before-gift",
-            )
+    with database.session_factory() as session:
+        preview = mybroker_preflight.preview_batch(
+            session, originals=[(FILENAME, raw)], income_report=b"synthetic pdf"
+        )["source_return_preview"]["persistence"]
+        assert preview["available"], preview
+        proofs.confirm(
+            session,
+            form_token=preview["form_token"],
+            preview_digest=preview["preview_digest"],
+            request_id="current-proof-before-classification-change",
+        )
     with database.session_factory() as session:
         assert proofs.read_reports(session, source_account=ACCOUNT)[0]["status"] == "current"
-    _accept_money(client, source, raw, confirmed=True)
+    with database.session_factory() as session:
+        gift = session.scalar(
+            select(SourceMoneyClassification).where(
+                SourceMoneyClassification.intake_id == saved["intake_id"],
+                SourceMoneyClassification.date == date(2030, 1, 23),
+            )
+        )
+        assert gift.classification == "ignored"
+        gift.classification, gift.origin, gift.status = (
+            "external_deposit",
+            "user_choice",
+            "confirmed",
+        )
+        session.commit()
     with database.session_factory() as session:
         result = proofs.read_reports(session, source_account=ACCOUNT)[0]
     assert result["status"] == "stale"

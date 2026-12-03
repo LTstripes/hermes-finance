@@ -3408,6 +3408,100 @@ def test_investment_proof_migration_rejects_guard_drift_before_any_ddl(tmp_path)
             )
 
 
+def test_ignored_money_migration_preserves_rows_and_refuses_downgrade(tmp_path):
+    from sqlalchemy import select
+    from test_source_monthly_returns_service import save_month
+
+    from hermes_finance.database import create_database
+    from hermes_finance.persistence import SourceMoneyClassification
+
+    path = tmp_path / "synthetic-ignored-money-migration.db"
+    previous = "0075_instrument_reference_data"
+    prepared = run_alembic(path, "upgrade", previous)
+    assert prepared.returncode == 0, prepared.stderr
+
+    database = create_database(path)
+    intake_id, _ = save_month(
+        database,
+        candidate_count=0,
+        extra=(("Synthetic operation", "Synthetic activity", "-1.00"),),
+    )
+    with database.session_factory() as session:
+        row = session.scalar(
+            select(SourceMoneyClassification).where(
+                SourceMoneyClassification.intake_id == intake_id,
+                SourceMoneyClassification.operation == "Synthetic operation",
+            )
+        )
+        assert row is not None and row.classification == "unknown"
+        row_id = row.id
+        original = (
+            row.intake_id,
+            row.observation_id,
+            row.source_reference,
+            row.date.isoformat(),
+            row.amount_kopecks,
+            row.currency,
+            row.operation,
+            row.narrative,
+            row.origin,
+            row.status,
+        )
+    database.engine.dispose()
+
+    upgraded = run_alembic(path, "upgrade", "head")
+    assert upgraded.returncode == 0, upgraded.stderr
+    assert revision_rows(path) == [REVISION]
+    with sqlite3.connect(path) as connection:
+        guards = {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
+        }
+        assert {
+            "return_proof_source_intake_money_classifications_insert",
+            "return_proof_source_intake_money_classifications_update",
+            "return_proof_source_intake_money_classifications_delete",
+        } <= guards
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE source_intake_money_classifications SET classification='ignored' WHERE id=?",
+            (row_id,),
+        )
+        connection.commit()
+
+    refused = run_alembic(path, "downgrade", previous)
+    assert refused.returncode != 0
+    assert "Saved ignored source-money classifications require forward recovery" in refused.stderr
+    assert revision_rows(path) == [REVISION]
+    with sqlite3.connect(path) as connection:
+        row = connection.execute(
+            "SELECT intake_id,observation_id,source_reference,date,amount_kopecks,currency,"
+            "operation,narrative,classification,origin,status "
+            "FROM source_intake_money_classifications WHERE id=?",
+            (row_id,),
+        ).fetchone()
+        assert row == (*original[:8], "ignored", *original[8:])
+        connection.execute(
+            "UPDATE source_intake_money_classifications SET classification='unknown' WHERE id=?",
+            (row_id,),
+        )
+        connection.commit()
+
+    downgraded = run_alembic(path, "downgrade", previous)
+    assert downgraded.returncode == 0, downgraded.stderr
+    assert revision_rows(path) == [previous]
+    restored = run_alembic(path, "upgrade", "head")
+    assert restored.returncode == 0, restored.stderr
+    assert revision_rows(path) == [REVISION]
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT classification FROM source_intake_money_classifications WHERE id=?",
+            (row_id,),
+        ).fetchone() == ("unknown",)
+        assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
 def test_source_money_classification_migration_populated_downgrade_and_reupgrade(tmp_path):
     from datetime import UTC, datetime
 

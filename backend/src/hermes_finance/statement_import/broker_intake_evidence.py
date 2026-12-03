@@ -43,7 +43,9 @@ def read_intake_evidence(document, filename, *, source=None):
     if source["document_sha256"] != __import__("hashlib").sha256(document).hexdigest():
         raise ValueError("source_original_mismatch")
     root = ET.fromstring(document.decode("utf-8-sig"))
-    structural = draft_structure_exceptions(document, source, repeated_occurrences=True)
+    structural = draft_structure_exceptions(
+        document, source, repeated_occurrences=True, allow_pending_trade_captions=True
+    )
     sections = parse_section_metadata(document, filename)["sections"]
     table = root.find("m:Trades/m:Report/m:Tablix2", NS)
     basis = bool(
@@ -81,9 +83,18 @@ def read_intake_evidence(document, filename, *, source=None):
         for n in root.findall(".//m:Positions//m:Details", NS)
         if n.get("active_type") == "Облигации"
     }
+    non_bond_isins = {
+        n.get("ISIN1")
+        for n in root.findall(".//m:Positions//m:Details", NS)
+        if n.get("ISIN1") and n.get("active_type") in {"Акции", "Фонды"}
+    } - bond_isins
     fees = []
+    ignored_money = []
+    from hermes_finance.services.source_money_classifications import _is_promo_gift
+
     for item in money:
         row = item["row"]
+        amount_minor = _minor(row["amount"])
         if row["kind"] != "unsupported":
             continue
         if item["operation"] == "НКД по сделке":
@@ -97,7 +108,7 @@ def read_intake_evidence(document, filename, *, source=None):
             candidates[key].append(item)
         elif item["operation"] == "Комиссия":
             match = _FEE.fullmatch(_text(item["description"]))
-            if match and _minor(row["amount"]) is not None and _minor(row["amount"]) < 0:
+            if match and amount_minor is not None and amount_minor < 0:
                 day = ".".join(reversed(row["date"].split("-")))
                 if row["currency"] == "RUB" and match["day"] == day:
                     fees.append(
@@ -109,7 +120,38 @@ def read_intake_evidence(document, filename, *, source=None):
                             "row_fingerprint": item["row_fingerprint"],
                         }
                     )
+                    ignored_money.append(
+                        {
+                            "ordinal": row["ordinal"],
+                            "reason": "broker_fee_excluded",
+                            "row_fingerprint": item["row_fingerprint"],
+                        }
+                    )
+        elif (
+            item["operation"] == "Перевод"
+            and row["currency"] == "RUB"
+            and amount_minor is not None
+            and amount_minor > 0
+            and source["covered_from"] <= row["date"] <= source["covered_to"]
+            and _is_promo_gift(item["operation"], item["description"])
+        ):
+            ignored_money.append(
+                {
+                    "ordinal": row["ordinal"],
+                    "reason": "broker_promo_gift_excluded",
+                    "row_fingerprint": item["row_fingerprint"],
+                }
+            )
     for trade, node in zip(settled, raw_trades, strict=True):
+        if (
+            trade["core"]["isin"] in non_bond_isins
+            and trade["accrued_interest"] is None
+            and node.get("summ_nkd") is None
+            and not trade["repo_observed"]
+        ):
+            # Non-bond equity/fund executions carry no NKD leg; leave their fee
+            # proof to dedicated stock rules without blocking bond/fee/bonus intake.
+            continue
         qty = Decimal(trade["core"]["quantity"])
         nkd = _minor(trade["accrued_interest"])
         fee = _minor(trade["bank_commission"])
@@ -218,5 +260,6 @@ def read_intake_evidence(document, filename, *, source=None):
         "explicit_bond_basis": basis,
         "nkd_cohorts": cohorts,
         "account_fees": fees,
+        "ignored_money": sorted(ignored_money, key=lambda item: item["ordinal"]),
         "issues": issues,
     }

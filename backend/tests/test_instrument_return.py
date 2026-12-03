@@ -1,5 +1,6 @@
 """Independent integer/fraction acceptance vectors from the accepted #891 contract."""
 
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal, localcontext
 from fractions import Fraction
@@ -44,6 +45,60 @@ def event(kind, rubles, day, index=0, **kwargs):
         cash_legs=(CashLeg(kind, START + timedelta(days=day), credit, -credit, (key,), key),),
         **kwargs,
     )
+
+
+def test_trade_commission_evidence_does_not_change_instrument_return():
+    buy = event("BUY", 1000, 10)
+    commission = CashLeg(
+        "commission", START + timedelta(days=10), -200, 200, ("commission-ref",), "commission-ref"
+    )
+    buy = replace(
+        buy,
+        cash_legs=(*buy.cash_legs, commission),
+        commission_kopecks=200,
+    )
+
+    components, pnl, _, modified_dietz, _ = calculate_economics(
+        endpoint(0), endpoint(1100 * 100, True), (buy,), COMPLETE
+    )
+
+    assert components["buys"].value == 100_000
+    assert components["fees"].value == 0
+    assert pnl.value == 10_000
+    assert modified_dietz.capital_days == 2_000_000
+
+
+def test_ignored_money_event_does_not_change_instrument_return():
+    buy = event("BUY", 1000, 10)
+    ignored = InstrumentEvent(
+        event_key="ignored-commission",
+        provider="synthetic",
+        native_source_account="account",
+        isin="ZZ0000000011",
+        effective_isin="ZZ0000000011",
+        kind="UNRESOLVED",
+        event_date=START + timedelta(days=10),
+        source_references=("ignored-commission",),
+        classification="ignored",
+        cash_legs=(
+            CashLeg(
+                "ignored",
+                START + timedelta(days=10),
+                -200,
+                200,
+                ("ignored-commission",),
+                "ignored-commission",
+            ),
+        ),
+    )
+
+    components, pnl, _, modified_dietz, _ = calculate_economics(
+        endpoint(0), endpoint(1100 * 100, True), (buy, ignored), COMPLETE
+    )
+
+    assert components["buys"].value == 100_000
+    assert pnl.value == 10_000
+    assert modified_dietz.capital_days == 2_000_000
 
 
 @pytest.mark.parametrize(

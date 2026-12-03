@@ -403,10 +403,20 @@ def _trade_disclosure(row, primary, occurrences, *, account, isin, currency, sta
     }
 
 
-def _rates(start, end, v0, v1, flows, reasons=(), *, include_xirr=True):
-    interval = calculate_interval_return((start, v0), (end, v1), flows)
+def _return_balance(value, boundary, ignored_adjustments):
+    if value is None:
+        return None
+    return value - sum(
+        amount for event_date, amount in ignored_adjustments if event_date <= boundary
+    )
+
+
+def _rates(start, end, v0, v1, flows, reasons=(), *, include_xirr=True, ignored_adjustments=()):
+    adjusted_v0 = _return_balance(v0, start, ignored_adjustments)
+    adjusted_v1 = _return_balance(v1, end, ignored_adjustments)
+    interval = calculate_interval_return((start, adjusted_v0), (end, adjusted_v1), flows)
     period = (
-        calculate_monthly_return_chain([(start, v0), (end, v1)], flows).period
+        calculate_monthly_return_chain([(start, adjusted_v0), (end, adjusted_v1)], flows).period
         if include_xirr
         else None
     )
@@ -724,9 +734,7 @@ def _interval(
         expected_trade_counts[key] += 1
         if t.get("bank_commission") is None:
             issues[isin].add("native_commission_unavailable")
-        expected[key] += (-1 if q > 0 else 1) * abs(_minor(t["core"]["trade_amount"])) - abs(
-            _minor(t.get("bank_commission") or "0")
-        )
+        expected[key] += (-1 if q > 0 else 1) * abs(_minor(t["core"]["trade_amount"]))
         if t.get("repo_observed"):
             issues[isin].update(repo_issue_blockers[isin])
             if len(t.get("ids", [])) == 1 and (
@@ -751,6 +759,7 @@ def _interval(
     redemptions = defaultdict(Decimal)
     matched_cancellations = []
     reg_to_isin = defaultdict(set)
+    ignored_adjustments = []
     for row in money:
         if row["ref"] in links:
             reg_to_isin[links[row["ref"]][1]].add(links[row["ref"]][0])
@@ -759,6 +768,10 @@ def _interval(
         if not start < day <= end:
             raise MyBrokerError("source_return_money_outside_period")
         kind = row["classification"]
+        if kind == "ignored":
+            if currency == "RUB":
+                ignored_adjustments.append((day, amount))
+            continue
         if kind in {"fee", "tax"} and (
             amount >= 0
             or re.search(
@@ -1203,7 +1216,14 @@ def _interval(
         external.append((end, 0, "unknown"))
         account_reasons.add("non_rub_money_valuation_unknown")
     rates = _rates(
-        start, end, v0total, v1total, external, account_reasons, include_xirr=include_xirr
+        start,
+        end,
+        v0total,
+        v1total,
+        external,
+        account_reasons,
+        include_xirr=include_xirr,
+        ignored_adjustments=ignored_adjustments,
     )
     known_subtotal = {
         **rates["pnl"],
@@ -1229,6 +1249,8 @@ def _interval(
     )
     pnl_value = rates["pnl"]["value"]
     reported = report.reported_pnl.get(account)
+    if reported is not None:
+        reported -= sum(amount for _, amount in ignored_adjustments)
     pnl_delta = (
         None
         if pnl_value is None

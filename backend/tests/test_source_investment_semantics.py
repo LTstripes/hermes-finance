@@ -59,7 +59,9 @@ SEMANTIC_MODULES = (
 )
 
 # Pin the revision alongside the digest so bumping either alone fails the guard.
-# V26 opts into existing pending-trade captions for month DRAFT only.
+# V28 excludes broker commissions and tariffs from return semantics; affected
+# existing proofs must be re-derived, while exact unaffected scopes retain compatibility.
+# V27 opts into existing pending-trade captions for month DRAFT only.
 # V25 accepts signed second trade IDs with a numeric-only v24 receipt compatibility edge.
 # Investment proof derivation and inputs are unchanged from V23.
 # V23 adds clean gold FIFO decomposition. Source operands and receipt
@@ -69,8 +71,8 @@ SEMANTIC_MODULES = (
 # compatibility with older proofs
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v26",
-    "6b3194234381a32235914a94b20b7455e13cade5aab8707ed68c12ff843deae1",
+    "source_investment_semantics_v28",
+    "f7da56e2e02f849c331940fc32ab68b24a219456d691f6c5fe454e5c91812535",
 )
 
 

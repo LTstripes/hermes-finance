@@ -171,6 +171,11 @@ def calculate_economics(opening, closing, events, coverage):
     owners = [leg.ownership for _, leg in legs]
     if len(owners) != len(set(owners)):
         raise ValueError("duplicate cash ownership")
+    economic_legs = [
+        (event, leg)
+        for event, leg in legs
+        if event.kind != "FEE" and event.classification != "ignored" and leg.role != "commission"
+    ]
     assumptions = tuple(sorted({a for e in events for a in e.assumptions}))
     reasons = tuple(
         sorted({r for c in coverage.values() if not c.complete for r in c.reason_codes})
@@ -196,7 +201,7 @@ def calculate_economics(opening, closing, events, coverage):
         ("fees", "FEE"),
         ("taxes", "TAX"),
     ):
-        selected = [leg for e, leg in legs if e.kind == kind]
+        selected = [leg for e, leg in economic_legs if e.kind == kind]
         value = sum(
             leg.instrument_flow_kopecks
             if kind in {"BUY", "FEE", "TAX"}
@@ -216,7 +221,7 @@ def calculate_economics(opening, closing, events, coverage):
         )
     flows = [
         (leg.date, leg.instrument_flow_kopecks, "assumed" if e.assumptions else "confirmed")
-        for e, leg in legs
+        for e, leg in economic_legs
     ]
 
     def result(v0, v1, available, why, extra_assumptions=()):
@@ -276,11 +281,11 @@ def calculate_economics(opening, closing, events, coverage):
         assumptions,
     )
     # This subtotal is explicitly observed cash plus known valuation change, never full P.
-    known = -sum(leg.instrument_flow_kopecks for _, leg in legs)
+    known = -sum(leg.instrument_flow_kopecks for _, leg in economic_legs)
     if v0 is not None and v1 is not None:
         known += v1 - v0
     subtotal = Metric(
-        known if legs or (v0 is not None and v1 is not None) else None,
+        known if economic_legs or (v0 is not None and v1 is not None) else None,
         "partial",
         reasons,
         assumptions,

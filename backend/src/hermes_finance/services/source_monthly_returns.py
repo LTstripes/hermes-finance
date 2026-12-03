@@ -31,6 +31,7 @@ from hermes_finance.persistence import SourceIntakeOriginal, SourceMoneyClassifi
 from hermes_finance.services import broker_statement_provisional as provisional
 from hermes_finance.services import source_intake
 from hermes_finance.services.source_money_classifications import (
+    default_classification,
     is_broker_transfer,
     is_contract_cash_return,
     source_reference,
@@ -231,6 +232,14 @@ def _month_end(day):
 
 def _next_month(day):
     return (day.replace(day=28) + timedelta(days=4)).replace(day=1)
+
+
+def _return_balance(value, boundary, ignored_adjustments):
+    if value is None:
+        return None
+    return value - sum(
+        amount for event_date, amount in ignored_adjustments if event_date <= boundary
+    )
 
 
 def _native_scope(document):
@@ -452,18 +461,18 @@ def _read_money(session, view, choices, gaps, *, selected_accounts=None, payout_
                 gaps.append(SourceReturnGap(code, view["id"], month, reference))
                 month = _next_month(month)
             continue
-        if normalize_currency(row.get("currency")) != "RUB":
-            gaps.append(
-                SourceReturnGap(
-                    "currency_unsupported",
-                    view["id"],
-                    month=event_date.replace(day=1),
-                    source_reference=reference,
-                )
-            )
-            continue
         saved = persisted.get(reference)
         if saved is None:
+            if normalize_currency(row.get("currency")) != "RUB":
+                gaps.append(
+                    SourceReturnGap(
+                        "currency_unsupported",
+                        view["id"],
+                        month=event_date.replace(day=1),
+                        source_reference=reference,
+                    )
+                )
+                continue
             gaps.append(
                 SourceReturnGap(
                     "classification_missing_legacy_intake",
@@ -474,6 +483,20 @@ def _read_money(session, view, choices, gaps, *, selected_accounts=None, payout_
             )
             continue
         classification = saved.classification
+        if (
+            default_classification(
+                saved.operation,
+                saved.narrative,
+                row.get("kind"),
+                row["amount"],
+                source_account=row["source_account"],
+                selected_accounts={row["source_account"]},
+            )
+            == "ignored"
+        ):
+            # Preserve the global exclusion for legacy saved classifications too;
+            # exact broker fees and promo gifts are not external flows or returns.
+            classification = "ignored"
         if (
             classification == "unknown"
             and (saved.origin, saved.status) == ("default_rule", "assumed")
@@ -496,6 +519,34 @@ def _read_money(session, view, choices, gaps, *, selected_accounts=None, payout_
                 ),
             )
         amount = saved.amount_kopecks
+        if classification == "ignored":
+            if (
+                amount is None
+                or amount != provisional._minor(row.get("amount"))
+                or saved.date != event_date
+                or normalize_currency(saved.currency) != normalize_currency(row.get("currency"))
+            ):
+                gaps.append(
+                    SourceReturnGap(
+                        "invalid_money_row",
+                        view["id"],
+                        month=event_date.replace(day=1),
+                        source_reference=reference,
+                    )
+                )
+                continue
+            if normalize_currency(row.get("currency")) != "RUB":
+                continue
+        if normalize_currency(row.get("currency")) != "RUB":
+            gaps.append(
+                SourceReturnGap(
+                    "currency_unsupported",
+                    view["id"],
+                    month=event_date.replace(day=1),
+                    source_reference=reference,
+                )
+            )
+            continue
         external = classification in {"external_deposit", "external_withdrawal"}
         if (
             normalize_currency(saved.currency) != "RUB"
@@ -523,15 +574,9 @@ def _read_money(session, view, choices, gaps, *, selected_accounts=None, payout_
             and amount > 0
             and effective_bonus(session, financial_source, row)
         ):
-            # A current exact cash-gift proof supplies the missing meaning of
-            # UNKNOWN, including a prior explicit UNKNOWN. It never rewrites the
-            # saved choice, creates cash, or supplies an in-kind asset valuation.
-            classification, included, status = "external_gift", True, "confirmed"
-            gaps.append(
-                SourceReturnGap(
-                    "broker_gift_external_flow", view["id"], event_date.replace(day=1), reference
-                )
-            )
+            # A current exact cash-gift proof confirms exclusion, never a
+            # contribution or an investment-return input.
+            classification, included, status = "ignored", False, "confirmed"
         # Preserve the Python provisional-choice compatibility surface for default
         # rows only. A confirmed gift is not an optional Owner-funding assumption.
         requirement = f"candidate:{row['ordinal']}:{digest(row)[:12]}"
@@ -801,6 +846,7 @@ def _read_monthly_returns(
         gaps.append(SourceReturnGap("custody_cancellation_unresolved", intake_id, covered_month))
 
     flows = []
+    ignored_adjustments = []
     income = defaultdict(lambda: {"coupon": 0, "dividend": 0})
     assumed_income_months = set()
     ambiguous_income = set()
@@ -845,6 +891,8 @@ def _read_monthly_returns(
                 assumed_income_months.add(income_month)
         elif flow.classification in {"external_deposit", "external_withdrawal", "external_gift"}:
             flows.append(replace(flow, source_references=refs))
+        elif flow.classification == "ignored":
+            ignored_adjustments.append((flow.event_date, flow.amount_kopecks))
         if len(observations) > 1:
             gaps.append(SourceReturnGap("overlap_flow_deduplicated", source_reference=refs[0]))
     flows.sort(key=lambda flow: (flow.event_date, flow.source_references))
@@ -925,8 +973,14 @@ def _read_monthly_returns(
         from hermes_finance.domain.monthly_return_chain import calculate_interval_return
 
         calculated = calculate_interval_return(
-            (month - timedelta(days=1), opening), (end, closing), schedule
+            (
+                month - timedelta(days=1),
+                _return_balance(opening, month - timedelta(days=1), ignored_adjustments),
+            ),
+            (end, _return_balance(closing, end, ignored_adjustments)),
+            schedule,
         )
+        calculated = replace(calculated, opening_kopecks=opening, closing_kopecks=closing)
         if {month - timedelta(days=1), end} & conflicting_endpoint_dates:
             calculated = replace(
                 calculated, reason_codes=(*calculated.reason_codes, "duplicate_position")
@@ -1058,7 +1112,7 @@ def _read_monthly_returns(
                 schedule.append((upper, 0, "unknown"))
     if target_month is not None:
         return rows[0].result
-    period = _period_totals(rows, schedule, period_uncertain_months)
+    period = _period_totals(rows, schedule, period_uncertain_months, ignored_adjustments)
     groups = []
     current = []
     for row in rows:
@@ -1079,7 +1133,7 @@ def _read_monthly_returns(
             **asdict(
                 period
                 if group == rows
-                else _period_totals(group, schedule, period_uncertain_months)
+                else _period_totals(group, schedule, period_uncertain_months, ignored_adjustments)
             ),
         )
         for group in groups
@@ -1114,10 +1168,25 @@ def _read_monthly_returns(
     )
 
 
-def _period_totals(rows, schedule, uncertain_months):
+def _period_totals(rows, schedule, uncertain_months, ignored_adjustments=()):
     """Use native monthly endpoints/rates and retain unknown-flow blockers."""
-    boundaries = [(rows[0].result.opening_date, rows[0].result.opening_kopecks)] + [
-        (row.result.closing_date, row.result.closing_kopecks) for row in rows
+    boundaries = [
+        (
+            rows[0].result.opening_date,
+            _return_balance(
+                rows[0].result.opening_kopecks,
+                rows[0].result.opening_date,
+                ignored_adjustments,
+            ),
+        )
+    ] + [
+        (
+            row.result.closing_date,
+            _return_balance(
+                row.result.closing_kopecks, row.result.closing_date, ignored_adjustments
+            ),
+        )
+        for row in rows
     ]
     period = calculate_monthly_return_chain(boundaries, schedule).period
     chain_reasons = list(

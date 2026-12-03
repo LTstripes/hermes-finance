@@ -349,6 +349,7 @@ def test_backup_copy_stale_proof_preserves_observed_clean_components(db, monkeyp
 @pytest.mark.parametrize(
     "revision",
     [
+        "source_investment_semantics_v27",
         "source_investment_semantics_v3",
         "source_investment_semantics_v18",
         "source_investment_semantics_v19",

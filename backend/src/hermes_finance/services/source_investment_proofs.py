@@ -36,8 +36,8 @@ VERSION = "source_return_investment_v1"
 # parsing, mybroker_return_structure, source_report_preview._money classification or
 # payout linking / _interval, XIRR / Decimal / money helpers, or proof evidence format.
 # The semantic-module list and SHA256 guard live in test_source_investment_semantics.py.
-SEMANTICS_REVISION = "source_investment_semantics_v26"
-_GIFT_COMPAT_REVISION = "source_investment_semantics_v26"
+SEMANTICS_REVISION = "source_investment_semantics_v28"
+_GIFT_COMPAT_REVISION = "source_investment_semantics_v28"
 _SIGNED_ID_COMPAT_CODE = "source_investment_semantics_v25"
 _V3_COMPAT_CODE = "source_investment_semantics_v3"
 _GIFT_COMPAT_CODES = (
@@ -215,6 +215,30 @@ def _old_cost_meaning_unchanged(view):
     return True
 
 
+def _ignored_money_meaning_unchanged(view):
+    from hermes_finance.services.source_money_classifications import default_classification
+
+    document_rows = view["document"].get("money", [])
+    captured_rows = view["money_classifications"]
+    if len(document_rows) != len(captured_rows):
+        return False
+    for raw, captured in zip(document_rows, captured_rows, strict=True):
+        if (
+            captured["classification"] == "ignored"
+            or default_classification(
+                captured["operation"],
+                captured["narrative"],
+                raw.get("kind"),
+                raw["amount"],
+                source_account=raw["source_account"],
+                selected_accounts={raw["source_account"]},
+            )
+            == "ignored"
+        ):
+            return False
+    return True
+
+
 def _legacy_trade_ids_only(document):
     """Match trade-ID shapes accepted before signed second IDs were introduced."""
     trades = document.get("trades") if isinstance(document, dict) else None
@@ -337,6 +361,7 @@ def _snapshot(session, account, start, end, *, reserved=False, read_dependency=N
     unchanged_scope = all(
         not any(t.get("repo_observed") for t in view["document"].get("trades", []))
         and _old_cost_meaning_unchanged(view)
+        and _ignored_money_meaning_unchanged(view)
         and not any(
             r["classification"] in {"fee", "tax"}
             and (
@@ -377,7 +402,11 @@ def _snapshot(session, account, start, end, *, reserved=False, read_dependency=N
         # V25 accepts a signed second native ID. It preserves every v24 numeric
         # fact exactly; only read-only historical checks may use that edge, and
         # only when all in-scope IDs still match the prior parser grammar.
+        # V27 remains compatible only when the selected source has no ignored
+        # commission/gift rows; those scopes must be re-proved under V28.
         codes = (
+            "source_investment_semantics_v27",
+            "source_investment_semantics_v26",
             "source_investment_semantics_v24",
             "source_investment_semantics_v23",
             "source_investment_semantics_v22",
@@ -410,7 +439,7 @@ def _snapshot(session, account, start, end, *, reserved=False, read_dependency=N
         )
         # V26 accepts existing pending-trade display fields in the month DRAFT.
         # V25 already handles signed IDs and the investment-proof operands are unchanged.
-        compatible_codes = (_SIGNED_ID_COMPAT_CODE,)
+        compatible_codes = (_SIGNED_ID_COMPAT_CODE,) if unchanged_scope else ()
         if legacy_id_scope:
             compatible_codes += codes + (older_codes if unchanged_scope else ())
         for code in compatible_codes:
@@ -442,10 +471,7 @@ def _captured_money(session, document, view):
             (
                 captured["origin"] == "user_choice"
                 and value["classification"] != captured["classification"]
-                and not (
-                    value["classification"] == "external_gift"
-                    and captured["classification"] in {"unknown", "external_deposit"}
-                )
+                and value["classification"] not in {"external_gift", "ignored"}
             )
             or value["minor"] != captured["amount_kopecks"]
             or str(value["day"]) != str(captured["date"])

@@ -966,10 +966,11 @@ def test_investment_joint_preview_cash_once_rates_and_no_writes(database, monkey
     result = first["source_return_preview"]
     assert not result["financial_apply_available"] and not result["close_available"]
     a = result["intervals"][0]
-    assert a["pnl"]["value"] == "9000"
-    assert a["instruments"][0]["pnl"]["value"] == "9000"
+    assert a["pnl"]["value"] == "10000"
+    assert a["instruments"][0]["pnl"]["value"] == "10000"
     assert a["instruments"][0]["components"]["buys"]["value"] == "100000"
-    assert a["instruments"][0]["components"]["fees"]["value"] == "1000"
+    assert a["instruments"][0]["components"]["fees"]["value"] == "0"
+    assert first["documents"][0]["inventory"]["trades"][0]["bank_commission"] == "10"
     assert a["modified_dietz"]["value"] is not None
     assert a["xirr_annualized"]["annualized"] is True
     assert a["xirr_period"]["value"] != a["xirr_annualized"]["value"]

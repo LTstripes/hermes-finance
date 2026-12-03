@@ -68,7 +68,7 @@ def _fingerprint(value):
 def _account_cost_scope(saved, classification, isin):
     text = (saved["operation"] + " " + saved["narrative"]).casefold()
     return (
-        classification in {"fee", "tax"}
+        classification in {"fee", "tax", "ignored"}
         and isin is None
         and saved.get("amount_kopecks", 0) < 0
         and normalize_currency(saved.get("currency")) == "RUB"
@@ -1100,7 +1100,7 @@ def read_events(
                     else m["basis"]
                 ),
                 current=not reasons,
-                counted=not reasons and not account_only,
+                counted=not reasons and not account_only and classification != "ignored",
                 reason_codes=tuple(sorted(reasons)),
                 assumptions=assumptions,
                 cash_legs=(
@@ -1439,6 +1439,7 @@ def reconcile_account(session, views, start, end, analyses, events, *, filtered=
         if g.month and (start + timedelta(days=1)).replace(day=1) <= g.month <= end.replace(day=1)
     )
     external = 0
+    ignored_adjustments = 0
     assumptions = set()
     for copies in flows.values():
         selected = [f for f in copies if f.status == "confirmed"] or copies
@@ -1447,6 +1448,8 @@ def reconcile_account(session, views, start, end, analyses, events, *, filtered=
         flow = selected[0]
         if flow.classification == "unknown":
             reasons.add("unrecognized_money")
+        if flow.classification == "ignored":
+            ignored_adjustments += flow.amount_kopecks
         if flow.included:
             external += flow.amount_kopecks
             if flow.status == "assumed":
@@ -1455,11 +1458,16 @@ def reconcile_account(session, views, start, end, analyses, events, *, filtered=
         reasons.add("instrument_results_incomplete")
     if any(e.reason_codes for e in events if e.event_date and start < e.event_date <= end):
         reasons.add("unresolved_cash_evidence")
-    account_growth = None if None in values else values[1] - values[0] - external
+    opening, closing = values
+    account_growth = (
+        None
+        if opening is None or closing is None
+        else closing - opening - external - ignored_adjustments
+    )
     cash_only = sum(
         leg.account_cash_kopecks
         for e in events
-        if e.attribution_basis == "account_only"
+        if e.attribution_basis == "account_only" and e.classification != "ignored"
         for leg in e.cash_legs
         if start < leg.date <= end and not e.reason_codes
     )

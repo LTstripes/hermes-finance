@@ -358,21 +358,21 @@ def test_stock_dividend_bond_coupon_nkd_purchase_sale_and_all_time(db, accepted_
     assert a.total_kopecks == 12_500 and a.return_percent == Decimal("12.5")
     assert a.confirmed_income_kopecks == 2_500 and not a.income_assumptions_used
     assert a.flags == ("income_confirmed",) and not a.approximate
-    assert m.sells_proceeds_kopecks == 45_800
-    assert m.price_effect_kopecks == 4_800 and m.total_kopecks == 4_800
+    assert m.sells_proceeds_kopecks == 46_000
+    assert m.price_effect_kopecks == 5_000 and m.total_kopecks == 5_000
     assert not m.flags and not m.approximate
     b, second = bond.months
-    assert b.buys_cost_kopecks == 102_500  # native total (including NKD) + fee
-    assert b.price_effect_kopecks == 12_500 and b.coupons_kopecks == 3_000
-    assert b.total_kopecks == 15_500 and b.capital_base_kopecks == 302_500
+    assert b.buys_cost_kopecks == 102_000  # native total including NKD; commission ignored
+    assert b.price_effect_kopecks == 13_000 and b.coupons_kopecks == 3_000
+    assert b.total_kopecks == 16_000 and b.capital_base_kopecks == 302_000
     assert b.assumed_income_kopecks == 3_000 and b.income_assumptions_used
     assert b.approximate and "bond_valuation_basis_unknown" in b.flags
     assert "seam_mismatch" not in b.flags
     assert second.total_kopecks == 3_000
-    assert stock.all_time.total_kopecks == 17_300
-    assert stock.all_time.price_effect_kopecks == 14_800
+    assert stock.all_time.total_kopecks == 17_500
+    assert stock.all_time.price_effect_kopecks == 15_000
     assert stock.all_time.income_kopecks == 2_500
-    assert bond.all_time.total_kopecks == 18_500
+    assert bond.all_time.total_kopecks == 19_000
     assert not stock.all_time.partial and not bond.all_time.partial
     assert stock.all_time.missing_months == ()
     assert result.financial_authority == "none"
@@ -447,12 +447,12 @@ def test_bad_trade_only_blocks_its_instrument_month(db, missing):
     assert second.total_kopecks == 3_000
 
 
-def test_bond_sale_includes_received_nkd_and_subtracts_fees(db, accepted_basis):
+def test_bond_sale_includes_received_nkd_and_excludes_commission_from_return(db, accepted_basis):
     save(db, bond=("2", "1", "2000", "1050"), trades=((BOND, "-1", "1020", "20", "5"),))
     row = by_isin(read(db))[BOND].months[0]
-    assert row.sells_proceeds_kopecks == 101_500
-    assert row.price_effect_kopecks == 6_500
-    assert row.total_kopecks == 6_500 and row.approximate
+    assert row.sells_proceeds_kopecks == 102_000
+    assert row.price_effect_kopecks == 7_000
+    assert row.total_kopecks == 7_000 and row.approximate
 
 
 def test_seams_use_own_valuations_and_quantity_without_trade_is_flagged(db):
@@ -471,8 +471,8 @@ def test_overlaps_deduplicate_trades_and_preserve_income_multiplicity(db, accept
     save(db, extra=extra, marker="overlap")
     result = read(db)
     row = by_isin(result)[BOND].months[0]
-    assert row.buys_cost_kopecks == 102_500
-    assert row.coupons_kopecks == 6_000 and row.total_kopecks == 18_500
+    assert row.buys_cost_kopecks == 102_000
+    assert row.coupons_kopecks == 6_000 and row.total_kopecks == 19_000
     assert len(result.income) == 2
     assert all(len(item.source_references) == 2 for item in result.income)
 
@@ -1078,14 +1078,14 @@ def test_bond_native_total_basis_counts_nkd_once(db, monkeypatch, basis, amount,
         assert snapshot(db) == before
         return
     if quantity == "1":
-        assert row.buys_cost_kopecks == 102_500
+        assert row.buys_cost_kopecks == 102_000
         assert row.sells_proceeds_kopecks == 0
-        assert row.price_effect_kopecks == row.total_kopecks == 12_500
-        assert row.capital_base_kopecks == 302_500
+        assert row.price_effect_kopecks == row.total_kopecks == 13_000
+        assert row.capital_base_kopecks == 302_000
     else:
         assert row.buys_cost_kopecks == 0
-        assert row.sells_proceeds_kopecks == 101_500
-        assert row.price_effect_kopecks == row.total_kopecks == 6_500
+        assert row.sells_proceeds_kopecks == 102_000
+        assert row.price_effect_kopecks == row.total_kopecks == 7_000
         assert row.capital_base_kopecks == 200_000
     assert row.return_percent == service._percent(row.total_kopecks, row.capital_base_kopecks)
     assert "trade_nkd_basis_unknown" not in row.flags
@@ -1259,8 +1259,8 @@ def test_ruble_currency_aliases_match_rub_for_instrument_income_and_trades(db, c
     )
     result = read(db)
     row = by_isin(result)[ISIN].months[0]
-    assert row.buys_cost_kopecks == 10_100
-    assert row.dividends_kopecks == 2_500 and row.total_kopecks == 13_400
+    assert row.buys_cost_kopecks == 10_000
+    assert row.dividends_kopecks == 2_500 and row.total_kopecks == 13_500
     assert row.income_complete
     assert not {"currency_unsupported", "trade_currency_unsupported"}.intersection(row.flags)
     assert "currency_unsupported" not in {gap.code for gap in result.gaps}
@@ -1348,7 +1348,7 @@ def test_accepted_basis_is_bound_to_exact_trade_components(db, monkeypatch, basi
             assert result.buys_cost_kopecks is None and result.total_kopecks is None
             assert {"trade_nkd_basis_unknown", "trade_nkd_basis_conflict"} <= set(result.flags)
         else:
-            assert result.buys_cost_kopecks == 102_500 and result.total_kopecks == 12_500
+            assert result.buys_cost_kopecks == 102_000 and result.total_kopecks == 13_000
             assert "trade_nkd_basis_unknown" not in result.flags
         for field in ("trade_amount", "quantity", "trade_time", "isin"):
             changed = deepcopy(trade)
@@ -1384,8 +1384,8 @@ def test_overlapping_rur_and_rub_trades_and_income_are_counted_once(db):
     save(db, **options, mutate=legacy_currency, marker="legacy-currency-copy")
     result = read(db)
     row = by_isin(result)[ISIN].months[0]
-    assert row.buys_cost_kopecks == 10_100 and row.dividends_kopecks == 2_500
-    assert row.total_kopecks == 13_400 and row.income_complete
+    assert row.buys_cost_kopecks == 10_000 and row.dividends_kopecks == 2_500
+    assert row.total_kopecks == 13_500 and row.income_complete
     assert "overlapping_trade_conflict" not in row.flags
     assert len(result.income) == 1 and len(result.income[0].source_references) == 2
 
@@ -1417,13 +1417,13 @@ def test_explicit_face_cannot_select_mybroker_excludes_basis(db, quantity, amoun
         assert snapshot(db) == before
         return
     if quantity == "2":
-        assert row.buys_cost_kopecks == 207_300  # T already includes NKD; add only fee.
+        assert row.buys_cost_kopecks == 207_000  # T includes NKD; commission has no return effect.
         assert row.sells_proceeds_kopecks == 0
-        assert row.total_kopecks == 12_700
+        assert row.total_kopecks == 13_000
     else:
         assert row.buys_cost_kopecks == 0
-        assert row.sells_proceeds_kopecks == 206_700
-        assert row.total_kopecks == 16_700
+        assert row.sells_proceeds_kopecks == 207_000
+        assert row.total_kopecks == 17_000
     assert "trade_nkd_basis_unknown" not in row.flags
     assert row.approximate and "bond_valuation_basis_unknown" in row.flags
     with localcontext() as context:
@@ -1435,8 +1435,8 @@ def test_explicit_face_cannot_select_mybroker_excludes_basis(db, quantity, amoun
 @pytest.mark.parametrize(
     "amount,nkd,expected",
     [
-        ("2070.01", "40", 207_301),
-        ("2069.99", "40", 207_299),
+        ("2070.01", "40", 207_001),
+        ("2069.99", "40", 206_999),
         ("2030.01", "40", None),
         ("2029.99", "40", None),
         ("2070.02", "40", None),
@@ -1444,8 +1444,8 @@ def test_explicit_face_cannot_select_mybroker_excludes_basis(db, quantity, amoun
         ("2030.02", "40", None),
         ("2029.98", "40", None),
         ("1055", "40", None),  # Explicit face 1000: neither equation matches.
-        ("2030.00", "0.01", 203_300),  # Includes consistency is within tolerance.
-        ("2030.00", "0", 203_300),  # Explicit zero NKD remains a valid component.
+        ("2030.00", "0.01", 203_000),  # Includes consistency is within tolerance.
+        ("2030.00", "0", 203_000),  # Explicit zero NKD remains a valid component.
     ],
 )
 def test_details_bond_basis_uses_exact_per_row_kopeck_tolerance(db, amount, nkd, expected):
@@ -1467,7 +1467,7 @@ def test_details_bond_basis_uses_exact_per_row_kopeck_tolerance(db, amount, nkd,
 
 
 @pytest.mark.parametrize(
-    "amounts,expected", [(("2070", "2070"), 414_600), (("2070.02", "2069.98"), None)]
+    "amounts,expected", [(("2070", "2070"), 414_000), (("2070.02", "2069.98"), None)]
 )
 def test_mybroker_bond_consistency_is_checked_per_trade_before_summing(db, amounts, expected):
     def mutate(root):
@@ -1509,8 +1509,8 @@ def test_non_rub_money_preserves_known_price_components(db, accepted_basis, obse
     stock, bond = instruments[ISIN].months[0], instruments[BOND].months[0]
     assert (stock.buys_cost_kopecks, stock.sells_proceeds_kopecks) == (0, 0)
     assert stock.price_effect_kopecks == 10_000
-    assert (bond.buys_cost_kopecks, bond.sells_proceeds_kopecks) == (102_500, 0)
-    assert bond.price_effect_kopecks == 12_500
+    assert (bond.buys_cost_kopecks, bond.sells_proceeds_kopecks) == (102_000, 0)
+    assert bond.price_effect_kopecks == 13_000
     assert "currency_unsupported" in {gap.code for gap in result.gaps}
     for instrument, amount in ((instruments[ISIN], 2_500), (instruments[BOND], 3_000)):
         row = instrument.months[0]
@@ -1592,7 +1592,7 @@ def test_malformed_proof_claims_fall_back_or_withhold(db, monkeypatch, claims, k
     )
     before = snapshot(db)
     row = by_isin(read(db))[BOND].months[0]
-    assert row.buys_cost_kopecks == 102_500  # MyBroker native total includes NKD.
+    assert row.buys_cost_kopecks == 102_000  # Native total includes NKD; commission is excluded.
     assert "trade_nkd_basis_unknown" not in row.flags
     assert ("trade_face_value_missing" in row.flags) == (not known_face)
     assert row.approximate
@@ -1619,12 +1619,12 @@ def test_explicit_face_checks_mybroker_includes_basis(db, face, quantity, inclus
     save(db, trades=((BOND, quantity, amount, "40", "3"),), mutate=mutate)
     before = snapshot(db)
     row = by_isin(read(db))[BOND].months[0]
-    expected = int((principal + 40 + (3 if quantity == "2" else -3)) * 100)
+    expected = int((principal + 40) * 100)
     if location == "trade" and not inclusive:
         assert row.buys_cost_kopecks is row.sells_proceeds_kopecks is row.total_kopecks is None
         assert "trade_nkd_basis_conflict" in row.flags
     else:
-        expected = int((Decimal(amount) + (3 if quantity == "2" else -3)) * 100)
+        expected = int(Decimal(amount) * 100)
         assert row.buys_cost_kopecks == (expected if quantity == "2" else 0)
         assert row.sells_proceeds_kopecks == (expected if quantity == "-2" else 0)
         assert ("trade_face_value_missing" in row.flags) == (location == "position")
@@ -1647,7 +1647,7 @@ def test_position_nominal_never_supplies_trade_face(db, face):
     save(db, mutate=mutate)
     result = by_isin(read(db))
     row = result[BOND].months[0]
-    assert row.buys_cost_kopecks == 102_500
+    assert row.buys_cost_kopecks == 102_000
     assert "trade_face_value_missing" in row.flags and row.approximate
     assert "trade_nkd_basis_unknown" not in row.flags
     assert row.income_complete and result[ISIN].months[0].total_kopecks == 10_000
@@ -1677,7 +1677,7 @@ def test_conflicting_face_evidence_is_withheld(db, location):
     save(db, mutate=mutate, marker="conflicting-face")
     row = by_isin(read(db))[BOND].months[0]
     if location == "position":
-        assert row.buys_cost_kopecks == 102_500
+        assert row.buys_cost_kopecks == 102_000
         assert "trade_face_value_missing" in row.flags
         assert "trade_nkd_basis_unknown" not in row.flags
     else:
@@ -1696,7 +1696,7 @@ def test_explicit_trade_nominal_takes_precedence_over_position(db, face):
     amount = "520" if face == "500" else "1020"
     save(db, trades=((BOND, "1", amount, "20", "5"),), mutate=mutate)
     row = by_isin(read(db))[BOND].months[0]
-    expected = {"500": 52_500, "": 102_500, "invalid": None}[face]
+    expected = {"500": 52_000, "": 102_000, "invalid": None}[face]
     assert row.buys_cost_kopecks == expected
     assert ("trade_face_value_missing" in row.flags) == (face == "")
     assert ("trade_nkd_basis_unknown" in row.flags) == (expected is None)
@@ -1710,7 +1710,7 @@ def test_nominal_differences_do_not_affect_stock_trade_deduplication(db):
     save(db, **options)
     save(db, **options, mutate=mutate, marker="stock-nominal")
     row = by_isin(read(db))[ISIN].months[0]
-    assert row.buys_cost_kopecks == 10_100 and row.total_kopecks == 10_900
+    assert row.buys_cost_kopecks == 10_000 and row.total_kopecks == 11_000
     assert "overlapping_trade_conflict" not in row.flags
 
 
@@ -1727,7 +1727,7 @@ def test_overlap_missing_and_empty_trade_nominal_is_one_trade(db):
     save(db, mutate=empty_nominal, marker="empty-nominal")
     row = by_isin(read(db))[BOND].months[0]
     assert len(row.intake_ids) == 2
-    assert row.buys_cost_kopecks == 102_500  # One counted trade; no nominal is invented.
+    assert row.buys_cost_kopecks == 102_000  # One counted trade; commission is excluded.
     assert "overlapping_trade_conflict" not in row.flags
     assert "trade_face_value_missing" in row.flags
 
@@ -1795,14 +1795,14 @@ def test_non_overlap_trade_nominal_empty_explicit_and_invalid(db, trade_nominal)
         assert "trade_nkd_basis_unknown" in row.flags
         assert "trade_face_value_missing" not in row.flags
     else:
-        assert row.buys_cost_kopecks == 102_500
-        assert row.total_kopecks == 12_500
+        assert row.buys_cost_kopecks == 102_000
+        assert row.total_kopecks == 13_000
         assert "trade_nkd_basis_unknown" not in row.flags
         assert ("trade_face_value_missing" in row.flags) == (trade_nominal == "")
     assert snapshot(db) == before
 
 
-@pytest.mark.parametrize("trade_face, expected", [(None, 50_300), ("1000", None), ("500", 50_300)])
+@pytest.mark.parametrize("trade_face, expected", [(None, 50_000), ("1000", None), ("500", 50_000)])
 def test_post_amortization_position_nominal_does_not_prove_trade_face(db, trade_face, expected):
     def mutate(root):
         root.find(f".//m:Details[@ISIN1='{BOND}']", NS).set("nominal", "500")
@@ -1902,7 +1902,7 @@ def test_malformed_proof_envelope_falls_back_or_withholds(
     )
     before = snapshot(db)
     row = by_isin(read(db))[BOND].months[0]
-    assert row.buys_cost_kopecks == 102_500  # MyBroker native total includes NKD.
+    assert row.buys_cost_kopecks == 102_000  # MyBroker native total includes NKD.
     assert "trade_nkd_basis_unknown" not in row.flags
     assert ("trade_face_value_missing" in row.flags) == (not known_face)
     assert row.approximate
@@ -1970,7 +1970,7 @@ def test_proof_attribute_error_falls_back_or_withholds(db, monkeypatch, known_fa
     )
     before = snapshot(db)
     row = by_isin(read(db))[BOND].months[0]
-    assert row.buys_cost_kopecks == 102_500  # MyBroker native total includes NKD.
+    assert row.buys_cost_kopecks == 102_000  # MyBroker native total includes NKD.
     assert "trade_nkd_basis_unknown" not in row.flags
     assert ("trade_face_value_missing" in row.flags) == (not known_face)
     assert row.approximate
@@ -2003,10 +2003,8 @@ def test_missing_or_empty_trade_face_uses_mybroker_definition_without_nominal(
     before = snapshot(db)
     instrument = by_isin(read(db))[BOND]
     row = instrument.months[0]
-    assert row.buys_cost_kopecks == (int(Decimal(amount) * 100) + 300 if quantity == "2" else 0)
-    assert row.sells_proceeds_kopecks == (
-        int(Decimal(amount) * 100) - 300 if quantity == "-2" else 0
-    )
+    assert row.buys_cost_kopecks == (int(Decimal(amount) * 100) if quantity == "2" else 0)
+    assert row.sells_proceeds_kopecks == (int(Decimal(amount) * 100) if quantity == "-2" else 0)
     assert row.total_kopecks is not None and row.return_percent is not None
     assert "trade_face_value_missing" in row.flags and row.approximate
     assert "trade_nkd_basis_unknown" not in row.flags
@@ -2036,7 +2034,7 @@ def test_missing_trade_face_never_infers_basis_from_assumed_nominal(db, amount, 
 
     save(db, trades=((BOND, "2", amount, nkd, "3"),), mutate=mutate)
     row = by_isin(read(db))[BOND].months[0]
-    assert row.buys_cost_kopecks == int(Decimal(amount) * 100) + 300
+    assert row.buys_cost_kopecks == int(Decimal(amount) * 100)
     assert "trade_nkd_basis_unknown" not in row.flags
     assert "trade_face_value_missing" in row.flags
 
@@ -2068,7 +2066,7 @@ def test_missing_nominal_mybroker_total_includes_nkd_without_assumed_face(db):
         mutate=mutate,
     )
     row = by_isin(read(db))[BOND].months[0]
-    assert row.buys_cost_kopecks == 1_000_700
+    assert row.buys_cost_kopecks == 1_000_000
     assert "trade_face_value_missing" in row.flags and row.approximate
     assert "face_value_assumed" not in row.flags
     assert "trade_nkd_basis_unknown" not in row.flags
@@ -2086,7 +2084,7 @@ def test_explicit_trade_nominal_500_on_same_counterexample_uses_includes(db):
         mutate=mutate,
     )
     row = by_isin(read(db))[BOND].months[0]
-    assert row.buys_cost_kopecks == 1_000_700  # amount + fee; NKD is included.
+    assert row.buys_cost_kopecks == 1_000_000  # Native amount includes NKD; commission is excluded.
     assert "trade_face_value_missing" not in row.flags
     assert "trade_nkd_basis_unknown" not in row.flags
     assert row.approximate  # Bond valuation basis remains a disclosure.
@@ -2222,9 +2220,9 @@ def test_breakdown_payouts_exceed_total_and_components_reconcile(native_money):
     c = result.components
     assert result.pnl == original.pnl
     assert result.modified_dietz == original.modified_dietz
-    assert c["payouts"].value == 1500 > result.pnl.value == 400
+    assert c["payouts"].value == 1500 > result.pnl.value == 500
     assert c["price_and_trades"].value == -800
-    assert c["commissions"].value == 100
+    assert c["commissions"].value == 0
     assert c["paid_nkd"].value == 200
     assert (
         c["payouts"].value
@@ -2271,9 +2269,9 @@ def test_account_breakdown_reconciles_without_allocating_account_only_cash():
         reconciliation=AccountReconciliation(
             analysis.opening_date,
             analysis.closing_date,
-            Metric(375, "supported"),
+            Metric(500, "supported"),
             analysis.pnl,
-            Metric(-25, "supported"),
+            Metric(0, "supported"),
             Metric(0, "supported"),
             True,
             (),
@@ -2285,15 +2283,15 @@ def test_account_breakdown_reconciles_without_allocating_account_only_cash():
     assert wire["breakdown"]["payouts_kopecks"] == "1500"
     assert "paid_nkd" not in wire["instruments"][0]["analysis"]["components"]
     assert "paid_nkd" not in result.instruments[0].analysis.components
-    assert breakdown.total_kopecks == "375"
-    assert breakdown.other_kopecks == "-25"
+    assert breakdown.total_kopecks == "500"
+    assert breakdown.other_kopecks == "0"
     with_fee = service._with_return_breakdown(
         result,
         [],
         account_rows=({"kind": "account_fee", "amount_kopecks": "-25"},),
     ).breakdown
     assert with_fee.complete
-    assert with_fee.commissions_kopecks == "125"
+    assert with_fee.commissions_kopecks == "0"
     assert with_fee.other_kopecks == "0"
     assert (
         int(breakdown.payouts_kopecks)
@@ -2302,7 +2300,7 @@ def test_account_breakdown_reconciles_without_allocating_account_only_cash():
         - int(breakdown.paid_nkd_kopecks)
         - int(breakdown.taxes_kopecks)
         + int(breakdown.other_kopecks)
-    ) == 375
+    ) == 500
 
 
 def test_saved_source_breakdown_retains_payouts_larger_than_net_result(db):
@@ -2349,7 +2347,7 @@ def test_breakdown_nkd_uses_cash_dates_and_does_not_repeat_on_split_principal():
     assert service._breakdown_analysis(analysis, {}).components["paid_nkd"].value == 0
 
 
-def test_breakdown_sale_nkd_is_not_paid_again_and_sale_commission_is_separate():
+def test_breakdown_sale_nkd_is_not_paid_again_and_commission_is_excluded():
     from hermes_finance.domain.instrument_return import CashLeg, calculate_economics
 
     original = breakdown_analysis()
@@ -2373,7 +2371,7 @@ def test_breakdown_sale_nkd_is_not_paid_again_and_sale_commission_is_separate():
     result = service._breakdown_analysis(analysis, {})
     c = result.components
     assert c["paid_nkd"].value == 200
-    assert c["commissions"].value == 130
+    assert c["commissions"].value == 0
     assert c["price_and_trades"].value == 4200
     assert (
         (
@@ -2383,7 +2381,7 @@ def test_breakdown_sale_nkd_is_not_paid_again_and_sale_commission_is_separate():
             - c["paid_nkd"].value
         )
         == result.pnl.value
-        == 5370
+        == 5500
     )
 
 
