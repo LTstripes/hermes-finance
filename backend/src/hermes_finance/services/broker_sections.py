@@ -526,7 +526,13 @@ def _plan(session, intent, document, filename):
         blockers.add("source_disposition_changed")
     identity = mybroker_identity._prepare(
         session,
-        parse_identity(document, filename, incomplete_draft=True, repeated_occurrences=True),
+        parse_identity(
+            document,
+            filename,
+            incomplete_draft=True,
+            repeated_occurrences=True,
+            allow_pending_trade_captions=True,
+        ),
         [],
     )
     blockers.update(identity["conflicts"])
@@ -546,7 +552,9 @@ def _plan(session, intent, document, filename):
                 draft_structure_exceptions,
             )
 
-            structure = draft_structure_exceptions(document, stored, repeated_occurrences=True)
+            structure = draft_structure_exceptions(
+                document, stored, repeated_occurrences=True, allow_pending_trade_captions=True
+            )
             if not structure or not set(structure) <= {
                 "positions_tax_footer_unresolved",
                 "money_controls_unresolved",

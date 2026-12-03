@@ -355,9 +355,9 @@ def test_repeated_snapshot_reads_are_equivalent_and_later_changes_still_block(
         event.remove(database.engine, "before_cursor_execute", count)
 
 
-@pytest.mark.parametrize("gift,confirmed", [(False, False), (True, False), (True, True)])
-def test_existing_source_enrichment_preserves_payout_cash_and_facts_and_discloses_bonus(
-    database, gift, confirmed
+@pytest.mark.parametrize("gift", [False, True])
+def test_existing_source_enrichment_preserves_payout_cash_and_ignores_non_economic_rows(
+    database, gift
 ):
     from sqlalchemy import select
 
@@ -391,8 +391,6 @@ def test_existing_source_enrichment_preserves_payout_cash_and_facts_and_disclose
         source_before = material(session.get(BrokerMonthApply, "synthetic-batch"))
     accept_bookkeeping(client, scope, raw, source)
     request = {"base_request_id": "synthetic-batch"}
-    if confirmed:
-        request["broker_bonuses"] = [bonus_review(source)]
     files = {"file": (FILENAME, raw, "application/xml")}
     preview = client.post(
         "/api/broker-months/statement-evidence/preview",
@@ -416,30 +414,13 @@ def test_existing_source_enrichment_preserves_payout_cash_and_facts_and_disclose
         assert result["duplicate"] == bool(attempt)
         assert all(t["effective"] for t in result["targets"])
         assert [t["role"] for t in result["targets"]].count("trade") == 2
-        assert [t["role"] for t in result["targets"]].count("account_fee") == 1
-        assert [t["role"] for t in result["targets"]].count("broker_bonus") == int(confirmed)
-        assert result["exceptions"] == (
-            ["money_semantics_unsupported"] if gift and not confirmed else []
-        )
-        if confirmed:
-            assert (
-                next(t["facts"]["amount"] for t in result["targets"] if t["role"] == "broker_bonus")
-                == "17.23"
-            )
+        assert not any(t["role"] in {"account_fee", "broker_bonus"} for t in result["targets"])
+        assert result["exceptions"] == []
     month = scope["reporting_month_id"]
     context = client.get(f"/api/months/{month}/draft-payouts").json()
-    assert context["eligible_positions"] == (0 if gift and not confirmed else 1)
+    assert context["eligible_positions"] == 1
     readiness = client.get(f"/api/months/{month}/close-readiness").json()
-    assert readiness["can_close"] == (not gift or confirmed)
-    if gift and not confirmed:
-        assert any(
-            item["code"] == "money_semantics_unsupported" and item["severity"] == "hard_blocker"
-            for item in readiness["items"]
-        )
-        rejected = client.post(f"/api/months/{month}/close")
-        assert rejected.status_code == 422, rejected.text
-        assert rejected.json()["error"]["code"] == "money_semantics_unsupported"
-        assert client.get(f"/api/months/{month}").json()["status"] == "draft"
+    assert readiness["can_close"] is True
     assert all(
         t["effective"]
         for t in client.get("/api/broker-months/existing-net-payout").json()["targets"]
@@ -450,6 +431,120 @@ def test_existing_source_enrichment_preserves_payout_cash_and_facts_and_disclose
             for model in models
         } == before
         assert material(session.get(BrokerMonthApply, "synthetic-batch")) == source_before
+
+
+def test_owner_ignored_commission_and_promo_gift_are_source_evidence_not_money_targets(
+    database,
+):
+    from hermes_finance.statement_import.broker_intake_evidence import read_intake_evidence
+
+    _client, _scope, raw, _source = existing_statement(database, gift=True)
+    evidence = read_intake_evidence(raw, FILENAME)
+
+    assert [item["reason"] for item in evidence["ignored_money"]] == [
+        "broker_fee_excluded",
+        "broker_promo_gift_excluded",
+    ]
+    assert len({item["ordinal"] for item in evidence["ignored_money"]}) == 2
+    assert all(len(item["row_fingerprint"]) == 64 for item in evidence["ignored_money"])
+
+
+def test_ignored_money_receipt_cannot_be_used_for_another_original(database):
+    from hermes_finance.persistence import MyBrokerImport
+    from hermes_finance.services.broker_statement_money import effective_statement_occurrence
+
+    client, scope, raw, source = existing_statement(database, gift=True)
+    accept_bookkeeping(client, scope, raw, source)
+    request = {"base_request_id": "synthetic-batch"}
+    files = {"file": (FILENAME, raw, "application/xml")}
+    preview = client.post(
+        "/api/broker-months/statement-evidence/preview",
+        files=files,
+        data={"intent": json.dumps(request)},
+    )
+    assert preview.status_code == 200, preview.text
+    plan = preview.json()
+    saved = client.post(
+        "/api/broker-months/statement-evidence/apply",
+        files=files,
+        data={
+            "confirmation": json.dumps(
+                {
+                    **request,
+                    "request_id": "exact-original-proof",
+                    "confirmation_digest": plan["confirmation_digest"],
+                }
+            )
+        },
+    )
+    assert saved.status_code == 200, saved.text
+
+    with database.session_factory() as session:
+        import_id = source["import_id"]
+        original = session.get(MyBrokerImport, import_id)
+        money = {row["ordinal"]: row for row in json.loads(original.normalized_json)["money"]}
+        for ignored in plan["statement_evidence"]["typed_evidence"]["ignored_money"]:
+            row = money[ignored["ordinal"]]
+            assert effective_statement_occurrence(session, import_id, row)
+            assert not effective_statement_occurrence(session, import_id + 1, row)
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Выплата по поручению клиента в рамках Другая программа в соответствии с Правилами проведения акции.",
+        "Возврат выплаты по поручению клиента в рамках Акция в подарок в соответствии с Правилами проведения акции.",
+    ],
+)
+def test_other_promotional_or_reversal_rows_are_not_ignored(description):
+    from hermes_finance.statement_import.broker_intake_evidence import read_intake_evidence
+
+    raw = add_synthetic_posting(
+        typed_bond_intake_xml(sell=False, copies=1),
+        "Перевод",
+        description,
+        "17.23",
+        "2030-01-23",
+    )
+    assert not read_intake_evidence(raw, FILENAME)["ignored_money"]
+
+
+def test_broker_bonus_no_longer_changes_financial_returns_or_close_gate(database):
+    client, scope, raw, source = existing_statement(database, gift=True)
+    accept_bookkeeping(client, scope, raw, source)
+    files = {"file": (FILENAME, raw, "application/xml")}
+    request = {"base_request_id": "synthetic-batch"}
+    preview = client.post(
+        "/api/broker-months/statement-evidence/preview",
+        files=files,
+        data={"intent": json.dumps(request)},
+    )
+    assert preview.status_code == 200, preview.text
+    saved = client.post(
+        "/api/broker-months/statement-evidence/apply",
+        files=files,
+        data={
+            "confirmation": json.dumps(
+                {
+                    **request,
+                    "request_id": "ignored-fee-gift-proof",
+                    "confirmation_digest": preview.json()["confirmation_digest"],
+                }
+            )
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    result = saved.json()
+    assert not any(
+        target["role"] in {"account_fee", "broker_bonus"} for target in result["targets"]
+    )
+    assert [target["role"] for target in result["targets"]].count("trade") == 2
+    assert result["exceptions"] == []
+    assert client.get(f"/api/months/{scope['reporting_month_id']}/close-readiness").json()[
+        "can_close"
+    ]
+    month = client.get(f"/api/months/{scope['reporting_month_id']}/draft-payouts").json()
+    assert month["eligible_positions"] == 1
 
 
 @pytest.mark.parametrize("case", ["stale_aba", "rollback", "wrong_original", "client_amount"])
@@ -643,60 +738,266 @@ def test_bonus_proof_cannot_waive_missing_confirmation_identity_or_source_semant
     assert _all_month_tables(database) == before
 
 
-@pytest.mark.parametrize("case", ["rollback", "changed_review_replay", "permanent_ownership"])
-def test_bonus_proof_recovery_and_cross_writer_ownership(database, monkeypatch, case):
+def test_statement_money_never_accepts_promo_gift_as_a_financial_target(database):
     from test_statement_import_mybroker_endpoints import _all_month_tables
-
-    from hermes_finance.services import broker_money
-    from hermes_finance.services.broker_money_ownership import conflicts
-    from hermes_finance.statement_import.mybroker import MyBrokerError
 
     client, scope, raw, source = existing_statement(database, gift=True)
     accept_bookkeeping(client, scope, raw, source)
-    request = {"base_request_id": "synthetic-batch", "broker_bonuses": [bonus_review(source)]}
-    files = {"file": (FILENAME, raw, "application/xml")}
+    before = _all_month_tables(database)
     preview = client.post(
+        "/api/broker-months/statement-evidence/preview",
+        files={"file": (FILENAME, raw, "application/xml")},
+        data={
+            "intent": json.dumps(
+                {"base_request_id": "synthetic-batch", "broker_bonuses": [bonus_review(source)]}
+            )
+        },
+    )
+    assert preview.status_code == 422
+    assert "broker_bonus_review_not_supported" in preview.text
+    assert _all_month_tables(database) == before
+
+
+def _add_synthetic_stock_and_pending(
+    raw,
+    *,
+    isin="RU000A000002",
+    active_type="Акции",
+    include_bond=True,
+    include_nkd=False,
+    repo=False,
+    add_pending=False,
+):
+    root = ET.fromstring(raw)
+    ns = "{MyBroker}"
+    positions = root.find(f".//{ns}Positions//{ns}active_type_Collection")
+    stock_group = deepcopy(positions[-1])
+    stock_details = stock_group.find(f"{ns}Details_Collection")
+    stock_node = deepcopy(stock_details[0])
+    stock_details.clear()
+    stock_node.set("active_type", active_type)
+    stock_node.set("active_name", "Synthetic stock")
+    stock_node.set("ISIN1", isin)
+    stock_node.set("income_rest", "5")
+    stock_node.set("income_volume", "500.00")
+    stock_node.set("real_rest", "3")
+    stock_node.set("real_volume", "300.00")
+    stock_node.set("forward_rest", "4" if add_pending else "3")
+    stock_details.append(stock_node)
+    positions.append(stock_group)
+
+    trades_table = root.find(f"{ns}Trades/{ns}Report/{ns}Tablix2")
+    trades_collection = trades_table.find(f"{ns}Details_Collection")
+    trade_template = deepcopy(trades_collection[0])
+    if not include_bond:
+        trades_collection.clear()
+        money_rows = root.find(f".//{ns}Trades2//{ns}rn_Collection")
+        money_template = deepcopy(money_rows[-1])
+        money_rows.clear()
+        # Reset bond position quantity delta to zero when bond trades are removed.
+        bond_pos = root.find(f".//{ns}Details[@active_type='Облигации']")
+        bond_pos.set("income_rest", bond_pos.get("real_rest"))
+        cash = root.find(f".//{ns}Details[@active_name='RUB']")
+        cash.set("real_rest", cash.get("income_rest"))
+    else:
+        money_rows = root.find(f".//{ns}Trades2//{ns}rn_Collection")
+        money_template = deepcopy(money_rows[-1])
+
+    stock_trade = deepcopy(trade_template)
+    stock_trade.set("trade_no", "19000000001\r\n2900000001")
+    stock_trade.set("isin_reg", isin)
+    stock_trade.set("p_name", "Synthetic stock")
+    stock_trade.set("qty", "-2")
+    stock_trade.set("Price", "100.00")
+    stock_trade.set("summ_trade", "200.00")
+    stock_trade.set("bank_tax", "0.60")
+    if include_nkd:
+        stock_trade.set("summ_nkd", "1.00")
+    else:
+        stock_trade.attrib.pop("summ_nkd", None)
+    if repo:
+        stock_trade.set("repo_no", "R1")
+    trades_collection.append(stock_trade)
+
+    for operation, description, amount in (
+        ("Расчеты по сделке 19000000001", "c Synthetic stock", "200.00"),
+        ("Комиссия по сделке 19000000001", "по сделке с Synthetic stock", "-0.60"),
+    ):
+        row = deepcopy(money_template)
+        row.find(f"{ns}oper_type").set("oper_type", operation)
+        row.find(f".//{ns}comment").set("comment", description)
+        row.find(f".//{ns}p_code[@volume]").set("volume", amount)
+        money_rows.append(row)
+    for row in list(money_rows)[:-1]:
+        for tag, key in (
+            ("Textbox83", "money_volume"),
+            ("Textbox84", "all_volume"),
+            ("Textbox93", "debet_volume"),
+        ):
+            row.find(f".//{ns}{tag}").set(key, "")
+
+    cash = root.find(f".//{ns}Details[@active_name='RUB']")
+    cash.set("real_rest", str(Decimal(cash.get("real_rest")) + Decimal("200.00") - Decimal("0.60")))
+    if add_pending:
+        cash.set("forward_rest", str(Decimal(cash.get("real_rest")) - Decimal("100.30")))
+        trades_report = root.find(f"{ns}Trades/{ns}Report")
+        assert trades_report is not None
+        existing_pending = trades_report.find(f"{ns}Tablix3")
+        if existing_pending is not None:
+            trades_report.remove(existing_pending)
+        pending_table = ET.SubElement(
+            trades_report,
+            f"{ns}Tablix3",
+            {
+                "Textbox167": "Количество актива⁷,\nшт./грамм",
+                "Textbox168": "Цена",
+                "Textbox35": "Сумма сделки в валюте сделки⁸",
+                "Textbox173": "Сумма сделки \r\nв валюте расчетов⁸",
+                "Textbox178": "\r\nКомиссия\r\nбанка",
+                "Textbox161": "Ставка\r\nрепо/своп,\r\n%⁹",
+                "Textbox13": "№ пары\r\nрепо/своп",
+                "Textbox137": "⁶ Места заключения сделок: МБ ФР — Московская биржа Фондовый рынок; ВР — Валютный рынок и рынок драгоценных металлов; МБ СР — Московская биржа Срочный рынок;",
+                "Textbox138": "СПБ — Санкт-Петербургская биржа; OTC НРД — внебиржевой рынок с расчетами в Национальном Расчетном Депозитарии; ОТС - Внебиржевая торговля.",
+                "Textbox112": '⁷ Количество актива со знаком "-" применяется для отражения направления движения актива в результате исполнения сделки: указание знака "-" означает выбытие актива; без знака - поступление актива',
+                "Textbox121": "⁸ В случае сделки по облигации, сумма включает НКД.",
+                "Textbox127": "⁹  Указывается ставка в % годовых. С 19.08.2024г., за исключением сделок репо с ценными бумагами на МБ ФР, указывается годовая ставка за день при базисе 365 дней",
+                "Textbox156": "¹⁰ ",
+            },
+        )
+        pending_collection = ET.SubElement(pending_table, f"{ns}Details2_Collection")
+        ET.SubElement(
+            pending_collection,
+            f"{ns}Details2",
+            {
+                "trade_no1": "19000000099\r\n-2900000099",
+                "db_time2": "31.01.2030 15:30:00\r\n 31.01.2030 15:30:00",
+                "save_settlement_date3": "01.02.2030",
+                "save_depo_settlement_date3": "01.02.2030",
+                "settlement_time2": "01.02.2030 1:15:00\r\n ",
+                "acc_code2": "1234567-000",
+                "place_name2": "МБ ФР",
+                "isin_reg1": isin,
+                "p_name2": "Synthetic stock",
+                "qty2": "1.0000000000",
+                "Price2": "100.00000000",
+                "summ_trade2": "100.00",
+                "curr_calc2": "RUB",
+                "bank_tax2": "0.30",
+                "Textbox16": "RUB",
+                "repo_no1": "",
+            },
+        )
+    return ET.tostring(root)
+
+
+@pytest.mark.parametrize("include_bond", [True, False])
+@pytest.mark.parametrize("gift", [False, True])
+def test_stock_trades_with_pending_captions_and_fees_or_bonus_allow_close(
+    database, include_bond, gift
+):
+    from test_statement_import_mybroker_metadata import metadata_xml
+
+    from hermes_finance.persistence import Instrument
+    from hermes_finance.services.instruments import create_instrument
+    from hermes_finance.statement_import.broker_intake_evidence import read_intake_evidence
+
+    scope = _broker_month_setup(database)
+    with database.session_factory() as session:
+        session.get(Instrument, 1).instrument_type = "bond"
+        create_instrument(
+            session,
+            name="Synthetic stock",
+            instrument_type="stock",
+            isin="RU000A000002",
+        )
+        session.commit()
+
+    raw = _add_synthetic_stock_and_pending(
+        typed_bond_intake_xml(sell=False, copies=1),
+        include_bond=include_bond,
+        add_pending=True,
+    )
+    raw = add_synthetic_posting(
+        raw,
+        "Комиссия",
+        "Банка по исполнению расчетов на ФР (МБ и СПБ) за 22.01.2030 (ставка по тарифу 0,02%).",
+        "-1.25",
+        "2030-01-22",
+    )
+    if gift:
+        raw = add_synthetic_posting(
+            raw,
+            "Перевод",
+            "Выплата по поручению клиента в рамках Акция в подарок в соответствии с Правилами проведения акции.",
+            "17.23",
+            "2030-01-23",
+        )
+    raw = metadata_xml(raw)
+
+    evidence = read_intake_evidence(raw, FILENAME)
+    assert evidence["issues"] == [], evidence["issues"]
+    assert len(evidence["nkd_cohorts"]) == int(include_bond)
+    assert len(evidence["account_fees"]) == 1
+
+    client = TestClient(create_app(database=database))
+    preview = _broker_month_preview(client, scope, raw)
+    assert preview["can_apply"], preview["conflicts"]
+    source = _broker_month_apply(client, scope, preview, raw)
+    assert source.status_code == 200, source.text
+    source = source.json()
+
+    # Pending T+1 trade captions must also pass section bookkeeping disposition.
+    accept_bookkeeping(client, scope, raw, source)
+
+    request = {"base_request_id": "synthetic-batch"}
+    files = {"file": (FILENAME, raw, "application/xml")}
+    ev_preview = client.post(
         "/api/broker-months/statement-evidence/preview",
         files=files,
         data={"intent": json.dumps(request)},
     )
-    assert preview.status_code == 200, preview.text
-    command = {
-        **request,
-        "request_id": "reviewed-bonus-proof",
-        "confirmation_digest": preview.json()["confirmation_digest"],
-    }
-    before = _all_month_tables(database)
-    if case == "rollback":
-        stage = broker_money.stage_money
-
-        def fail_after_stage(*args, **kwargs):
-            stage(*args, **kwargs)
-            raise MyBrokerError("synthetic_bonus_failure")
-
-        monkeypatch.setattr(broker_money, "stage_money", fail_after_stage)
+    assert ev_preview.status_code == 200, ev_preview.text
     saved = client.post(
         "/api/broker-months/statement-evidence/apply",
         files=files,
-        data={"confirmation": json.dumps(command)},
+        data={
+            "confirmation": json.dumps(
+                {
+                    **request,
+                    "request_id": "stock-and-fee-proof",
+                    "confirmation_digest": ev_preview.json()["confirmation_digest"],
+                }
+            )
+        },
     )
-    assert saved.status_code == (409 if case == "rollback" else 200), saved.text
-    if case == "rollback":
-        assert _all_month_tables(database) == before
-    elif case == "changed_review_replay":
-        after = _all_month_tables(database)
-        command["broker_bonuses"][0]["reference"] = "different-review"
-        replay = client.post(
-            "/api/broker-months/statement-evidence/apply",
-            files=files,
-            data={"confirmation": json.dumps(command)},
-        )
-        assert replay.status_code == 409 and "idempotency_conflict" in replay.text
-        assert _all_month_tables(database) == after
-    else:
-        review = request["broker_bonuses"][0]
-        reference = {**review["seed"], "row_fingerprint": review["row_fingerprint"]}
-        with database.session_factory() as session:
-            assert conflicts(session, [reference], "account_funding", 999)
-            assert conflicts(session, [reference], "coupon", 999)
-            assert conflicts(session, [reference], "trade", 999)
+    assert saved.status_code == 200, saved.text
+    result = saved.json()
+    assert all(t["effective"] for t in result["targets"])
+    assert [t["role"] for t in result["targets"]].count("account_fee") == 0
+    assert [t["role"] for t in result["targets"]].count("broker_bonus") == 0
+    expected_ignored = {"broker_fee_excluded"}
+    if gift:
+        expected_ignored.add("broker_promo_gift_excluded")
+    assert {
+        item["reason"]
+        for item in result["accepted"]["statement_evidence"]["typed_evidence"]["ignored_money"]
+    } == expected_ignored
+    assert [t["role"] for t in result["targets"]].count("trade") == int(include_bond)
+
+    readiness = client.get(f"/api/months/{scope['reporting_month_id']}/close-readiness").json()
+    assert readiness["can_close"] is True, readiness["items"]
+    assert not any(item["code"] == "money_semantics_unsupported" for item in readiness["items"])
+
+
+@pytest.mark.parametrize("case", ["stock_with_nkd", "stock_repo", "unknown_active_type"])
+def test_non_bond_trade_with_nkd_repo_or_unknown_type_fails_closed(case):
+    from hermes_finance.statement_import.broker_intake_evidence import read_intake_evidence
+
+    raw = _add_synthetic_stock_and_pending(
+        typed_bond_intake_xml(sell=False, copies=1),
+        active_type="Неизвестный тип" if case == "unknown_active_type" else "Акции",
+        include_nkd=(case == "stock_with_nkd"),
+        repo=(case == "stock_repo"),
+    )
+    evidence = read_intake_evidence(raw, FILENAME)
+    assert any(issue["code"] == "typed_bond_cash_evidence_required" for issue in evidence["issues"])

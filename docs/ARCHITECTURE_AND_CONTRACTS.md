@@ -2388,31 +2388,24 @@ native bond captions must independently establish inclusion of NKD; complete
 BUY/SELL NKD cohorts preserve every occurrence and prove identical per-execution
 economics without assigning indistinguishable rows to guessed trade IDs. Native
 settlement, separately posted NKD and bank commission must reconcile exactly with
-their source dates/currency/direction and complete identifiers. A recognized exact
-daily account commission is owned once at account level, never allocated to trades
-or deducted from closing cash again. Missing/zero/ambiguous basis remains blocked.
-V3 here accepts trade/account-fee proof and the explicit broker-bonus occurrence
-disposition below: existing v1/v2 payouts and H2 capital
-events cannot be created, replaced or reclassified. Preview is read-only; Apply
-reserves the writer, recomputes the full plan, rejects stale/ABA contexts and
-atomically appends proof/revision/ownership, with exact-key replay and independent
-GET. A compatible backend release must precede any new proof persistence; no
-schema migration or historical receipt rewrite is required.
+their source dates/currency/direction and complete identifiers. Ordinary stock
+and fund executions with an unambiguous source asset type and no NKD or repo do
+not create bond evidence. Unknown, ambiguous and malformed executions retain
+their review requirements.
 
-An optional `broker_bonuses` request selects at most one exact source Money seed,
-row fingerprint, bounded reference and strict affirmative `confirmed_broker_bonus`.
-There are no client amount/date/currency/instrument fields. Server reattachment
-must prove a positive exact RUB unsupported row, no execution linkage, exact
-account/month/source, one complete unambiguous occurrence and no competing owner.
-The existing narrow promo-gift shape is a refusal guard, never automatic financial
-classification. Without explicit confirmation the row remains unresolved. A
-`broker_bonus` journal target owns that immutable occurrence permanently and binds
-the ordinary full preview/physical/currentness context; changed selection conflicts
-on replay, failure rolls back all proof/revision changes. It creates no cash,
-ICF/payout, ExternalFlow, H2 capital, instrument or tax components and leaves
-provisional intake classification unchanged. Paid cash is already in the closing
-balance. This resolves only its Money/bookkeeping obligation; Owner/portfolio cash
-coverage, tax and exact return prerequisites remain independently unknown.
+The server records the exact 0.02% account commission and exact positive RUB
+«Акция в подарок» posting as ignored occurrences, scoped to the receipt's
+original, account and month. Every occurrence is tied to its ordinal and S1 row
+fingerprint. Ignored rows create no fee, income, payout, capital, cash or position
+entries and preserve the original and closing cash. Unrecognized rows retain
+their Close and currentness checks. Existing account-fee and broker-bonus proofs
+retain their historical readback. New requests containing explicit bonus reviews
+are rejected. Existing payouts and H2 events keep their own writers.
+
+Preview is read-only. Apply reserves the writer, recomputes the complete plan,
+rejects stale contexts and atomically appends proof and any eligible trade
+revisions. Replay uses the exact request key and GET independently validates the
+receipt. No schema migration or historical receipt rewrite is required.
 
 The bounded XML/investment-PDF payout adapter emits ordinary `broker_money_v2`
 intents, not a new writer or receipt format. It requires exact account, period,
