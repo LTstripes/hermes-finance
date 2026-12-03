@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from enum import StrEnum
 
 from sqlalchemy import select
@@ -99,17 +99,19 @@ def merged_payout_calendar(
     reporting_month_id: int,
     forecast_version: str,
     from_date: date | None = None,
+    current: bool = False,
 ) -> tuple[MergedPayoutCalendarMonth, ...]:
     """Reuse the same calendar only inside this immutable read snapshot."""
     return snapshot_read_result(
         session,
         "merged_payout_calendar",
-        (reporting_month_id, forecast_version, from_date),
+        (reporting_month_id, forecast_version, from_date, current),
         lambda: _merged_payout_calendar(
             session,
             reporting_month_id=reporting_month_id,
             forecast_version=forecast_version,
             from_date=from_date,
+            current=current,
         ),
     )
 
@@ -120,6 +122,7 @@ def _merged_payout_calendar(
     reporting_month_id: int,
     forecast_version: str,
     from_date: date | None = None,
+    current: bool = False,
 ) -> tuple[MergedPayoutCalendarMonth, ...]:
     """Merge countable manual and applied-provider expected payouts read-only."""
 
@@ -133,6 +136,13 @@ def _merged_payout_calendar(
             raise ReportingMonthNotFoundError(f"reporting month {reporting_month_id} was not found")
         start = from_date or month.snapshot_date
         end_exclusive = _one_year_after(start)
+        if current:
+            from hermes_finance.services.draft_payouts import latest_closed_id
+
+            if latest_closed_id(session) == reporting_month_id:
+                start = max(start, month.snapshot_date + timedelta(days=1))
+            else:
+                current = False
 
         manual_rows = session.execute(
             select(ExpectedCashFlow, Account.name, Instrument.name)
@@ -191,6 +201,19 @@ def _merged_payout_calendar(
     from hermes_finance.services.actual_payouts import future_states
 
     actual_states = future_states(session, reporting_month_id)
+    if current:
+        from hermes_finance.services.actual_payouts import event_key
+        from hermes_finance.services.draft_payouts import _actual_conflict, current_provider_rows
+
+        reference_rows = current_provider_rows(session, reporting_month_id, version)
+        overlays = {event_key(row[0]) for row in reference_rows}
+        retained = [row for row in provider_rows if event_key(row[0]) not in overlays]
+        provider_rows = retained + [
+            row
+            for row in reference_rows
+            if start <= row[0].payment_date < end_exclusive
+            and not _actual_conflict(session, row[0])
+        ]
     incomplete_periods = set()
     for (kind, ident), state in actual_states.items():
         if state == "unresolved":
@@ -354,7 +377,7 @@ def _merged_payout_calendar(
                     else None
                 ),
                 linked_manual_id=resolved_manual_id,
-                source_as_of_date=None,
+                source_as_of_date=(payout.first_applied_at.date() if payout.id < 0 else None),
             )
         )
 

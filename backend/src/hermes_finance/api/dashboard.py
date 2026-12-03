@@ -634,10 +634,11 @@ def _income_plan_summary_out(result: IncomePlanSummaryResult) -> IncomePlanSumma
 def get_income_plan_summary(
     month_id: int,
     forecast_version: str = Query(default=DEFAULT_FORECAST_VERSION, min_length=1, max_length=32),
+    current: bool = Query(default=False),
     session: Session = Depends(session_for_request),
 ) -> IncomePlanSummaryOut:
     return _income_plan_summary_out(
-        income_plan_summary(session, month_id, forecast_version=forecast_version)
+        income_plan_summary(session, month_id, forecast_version=forecast_version, current=current)
     )
 
 

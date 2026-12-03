@@ -42,11 +42,14 @@ def income_plan_summary(
     reporting_month_id: int,
     *,
     forecast_version: str = DEFAULT_FORECAST_VERSION,
+    current: bool = False,
 ) -> IncomePlanSummaryResult:
     """Assemble the independent, read-only S10 planning summary."""
     reporting_month = get_reporting_month(session, reporting_month_id)
-    forecast = forecast_passive_income(session, reporting_month_id, forecast_version)
-    coverage = coverage_and_goals(session, reporting_month_id, forecast_version)
+    forecast = forecast_passive_income(
+        session, reporting_month_id, forecast_version, current=current
+    )
+    coverage = coverage_and_goals(session, reporting_month_id, forecast_version, current=current)
     cash_balance = cash_balance_for_month(session, reporting_month_id)
 
     # Coverage is the canonical planning warning aggregate: it carries the

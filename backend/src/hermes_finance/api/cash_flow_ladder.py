@@ -185,12 +185,15 @@ def cash_flow_ladder_to_out(result: CashFlowLadderResult) -> CashFlowLadderOut:
 def get_cash_flow_ladder(
     month_id: int,
     forecast_version: str = Query(default=DEFAULT_FORECAST_VERSION, min_length=1, max_length=32),
+    current: bool = Query(default=False),
     session: Session = Depends(session_for_request),
 ) -> CashFlowLadderOut:
     return with_event_short_names(
         session,
         cash_flow_ladder_to_out(
-            build_cash_flow_ladder(session, month_id, forecast_version=forecast_version)
+            build_cash_flow_ladder(
+                session, month_id, forecast_version=forecast_version, current=current
+            )
         ),
     )
 

@@ -241,6 +241,7 @@ export type DraftPayoutContext = {
   context_digest: string;
   view_digest: string;
   eligible_positions: number;
+  forecast_as_of?: string | null;
   items: DraftPayoutPosition[];
 };
 
@@ -251,10 +252,17 @@ export type DraftPayoutResult = {
   items: (DraftPayoutPosition & { status: string; saved_payout_ids: number[] })[];
 };
 
-export async function getDraftPayoutContext(monthId: number, signal?: AbortSignal) {
-  const value = await apiRequest<DraftPayoutContext>(`/api/months/${monthId}/draft-payouts`, {
-    signal,
-  });
+export async function getDraftPayoutContext(
+  monthId: number,
+  signal?: AbortSignal,
+  current = false,
+) {
+  const value = await apiRequest<DraftPayoutContext>(
+    `/api/months/${monthId}/${current ? "current-payouts" : "draft-payouts"}`,
+    {
+      signal,
+    },
+  );
   if (
     value.reporting_month_id !== monthId ||
     !Array.isArray(value.items) ||
@@ -264,9 +272,9 @@ export async function getDraftPayoutContext(monthId: number, signal?: AbortSigna
   return value;
 }
 
-export async function refreshDraftPayouts(monthId: number, contextDigest: string) {
+export async function refreshDraftPayouts(monthId: number, contextDigest: string, current = false) {
   const value = await apiRequest<DraftPayoutResult>(
-    `/api/months/${monthId}/draft-payouts/refresh`,
+    `/api/months/${monthId}/${current ? "current-payouts" : "draft-payouts"}/refresh`,
     {
       method: "POST",
       body: { context_digest: contextDigest, forecast_version: "v1" },
@@ -331,11 +339,13 @@ export function listPayoutCalendar(
   monthId: number,
   forecastVersion: string,
   signal?: AbortSignal,
+  current = false,
 ): Promise<PayoutCalendarMonth[]> {
   const query = new URLSearchParams({
     month_id: String(monthId),
     forecast_version: forecastVersion,
   });
+  if (current) query.set("current", "true");
   return apiRequest<PayoutCalendarMonth[]>(`/api/payouts/calendar?${query.toString()}`, {
     method: "GET",
     signal,

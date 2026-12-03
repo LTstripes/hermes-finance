@@ -2534,6 +2534,21 @@ class ExpectedCashFlow(Base):
     notes: Mapped[str | None] = mapped_column(String(2000), nullable=True)
 
 
+class CurrentPayoutForecast(Base):
+    """Last verified reference schedule for one saved position and forecast version."""
+
+    __tablename__ = "current_payout_forecasts"
+
+    position_id: Mapped[int] = mapped_column(
+        ForeignKey("position_snapshots.id", ondelete="CASCADE"), primary_key=True
+    )
+    forecast_version: Mapped[str] = mapped_column(String(32), primary_key=True)
+    provider_uid: Mapped[str] = mapped_column(String(128), nullable=False)
+    position_quantity: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    events_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class AppliedProviderPayout(Base):
     """Current owner-accepted provider payout for one month/account/instrument identity."""
 

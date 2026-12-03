@@ -119,8 +119,8 @@ class Provider:
         )
 
 
-def setup(database, provider, xml=None, *, automatic=False):
-    scope = _broker_month_setup(database)
+def setup(database, provider, xml=None, *, automatic=False, bond=False, ready=True):
+    scope = _broker_month_setup(database, bond=bond)
     client = TestClient(
         create_app(database=database, market_data_provider=provider, payout_provider=provider)
     )
@@ -149,7 +149,7 @@ def setup(database, provider, xml=None, *, automatic=False):
     ):
         ack = _broker_month_apply(client, scope, preview, xml)
     assert ack.status_code == 200, ack.text
-    assert client.get("/api/broker-months/synthetic-batch").json()["bookkeeping_ready"]
+    assert client.get("/api/broker-months/synthetic-batch").json()["bookkeeping_ready"] is ready
     return client, scope["reporting_month_id"]
 
 
@@ -975,3 +975,191 @@ def test_readback_digest_detects_account_and_mapping_changes(database):
         session.commit()
     changed_mapping = client.get(f"/api/months/{month}/draft-payouts").json()
     assert changed_mapping["view_digest"] != changed["view_digest"]
+
+
+def test_draft_forecast_uses_actual_endpoint_with_unresolved_money(database):
+    from xml.etree import ElementTree as ET
+
+    from test_statement_import_mybroker_endpoints import draft_structure_xml
+
+    original = ET.fromstring(draft_structure_xml())
+    original.find(".//{MyBroker}Details[@ISIN1]").set("forward_rest", "11")
+    provider = Provider()
+    client, month = setup(database, provider, ET.tostring(original, encoding="utf-8"), ready=False)
+    read = client.get("/api/broker-months/synthetic-batch").json()
+    assert not read["bookkeeping_ready"]
+    assert refresh(client, month)["summary"]["updated"] == 1
+    assert calendar(client, month)[0]["expected_net_amount"]["amount"] == "25.00"
+    assert not client.get("/api/broker-months/synthetic-batch").json()["bookkeeping_ready"]
+
+
+class BondAndStockProvider(Provider):
+    bond_isin = "RU000A000001"
+    bond_uid = "55555555-5555-5555-5555-555555555555"
+
+    def discover_candidates(self, **kwargs):
+        if kwargs["isin"] != self.bond_isin:
+            return super().discover_candidates(**kwargs)
+        candidate = DiscoverCandidate(
+            identity=MarketIdentity("t_invest", self.bond_uid, None, self.bond_isin),
+            instrument_kind=InstrumentType.BOND,
+            verified_isin=self.bond_isin,
+            currency="RUB",
+        )
+        return DiscoverResult(QuoteStatus.OK, candidates=(candidate,))
+
+    def fetch_payouts(self, request):
+        fetched = super().fetch_payouts(request)
+        if request.instrument_uid != self.bond_uid:
+            return fetched
+        return replace(
+            fetched,
+            events=tuple(
+                replace(event, event_kind=PayoutEventKind.COUPON, identity_key="n:1")
+                for event in fetched.events
+            ),
+            coverage=tuple(
+                replace(coverage, event_kind=kind)
+                for coverage in fetched.coverage
+                for kind in (PayoutEventKind.COUPON, PayoutEventKind.REDEMPTION)
+            ),
+        )
+
+
+def test_current_closed_forecast_isolated_and_visible_to_planning(database):
+    from hermes_finance.services.reporting_months import close_reporting_month
+
+    provider = BondAndStockProvider()
+    client, month = setup(database, provider, broker_month_xml(bond=True), bond=True)
+    assert refresh(client, month)["summary"]["updated"] == 2
+    with database.session_factory() as session:
+        close_reporting_month(session, month)
+    before = _all_month_tables(database)
+    historical = calendar(client, month)
+    assert len(historical) == 2
+    route = f"/api/months/{month}/current-payouts"
+
+    def update():
+        context = client.get(route).json()
+        assert context["eligible_positions"] == 2
+        response = client.post(
+            f"{route}/refresh", json={"context_digest": context["context_digest"]}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["readback_digest"] == client.get(route).json()["view_digest"]
+        return response.json()["summary"]
+
+    provider.payment = date(2030, 2, 18)
+    provider.amount = Decimal("3.00")
+    fetch = provider.fetch_payouts
+
+    def partial_fetch(request):
+        if request.instrument_uid == UID:
+            raise RuntimeError("private provider error")
+        return fetch(request)
+
+    provider.fetch_payouts = partial_fetch
+    assert update() == {
+        "updated": 1,
+        "unchanged": 0,
+        "unsupported": 0,
+        "needs_review": 0,
+        "error": 1,
+    }
+    assert client.get(route).json()["forecast_as_of"]
+    provider.fetch_payouts = fetch
+    assert update()["updated"] == 1
+    assert update()["unchanged"] == 2
+    provider.events = lambda event: ()
+    assert update()["unchanged"] == 2
+    response = client.get(
+        f"/api/payouts/calendar?month_id={month}&forecast_version=v1&current=true"
+    )
+    assert response.status_code == 200, response.text
+    rows = [item for period in response.json() for item in period["items"]]
+    assert len(rows) == 2
+    coupons = [item for item in rows if item["flow_type"] == "coupon"]
+    assert [(item["expected_date"], item["expected_net_amount"]["amount"]) for item in coupons] == [
+        ("2030-02-18", "30.00"),
+    ]
+    assert calendar(client, month) == historical
+    for endpoint in ("income-plan-summary", "cash-flow-ladder"):
+        current = client.get(f"/api/months/{month}/{endpoint}?current=true")
+        old = client.get(f"/api/months/{month}/{endpoint}")
+        assert current.status_code == old.status_code == 200
+        assert current.json() != old.json()
+        if endpoint == "income-plan-summary":
+            assert (
+                current.json()["forecast"]["breakdown"]["expected_coupon_announced"]["amount"]
+                == "30.00"
+            )
+            assert (
+                old.json()["forecast"]["breakdown"]["expected_coupon_announced"]["amount"]
+                == "25.00"
+            )
+    after = _all_month_tables(database)
+    assert after.pop("current_payout_forecasts")
+    before.pop("current_payout_forecasts")
+    assert after == before
+
+
+def test_current_forecast_empty_without_mapping_and_actual_exclusion(database):
+    from hermes_finance.services.investment_cash_flows import create_investment_cash_flow
+    from hermes_finance.services.reporting_months import (
+        close_reporting_month,
+        create_reporting_month,
+    )
+
+    provider = Provider()
+    client, month = setup(database, provider)
+    with database.session_factory() as session:
+        close_reporting_month(session, month)
+    route = f"/api/months/{month}/current-payouts"
+    url = f"/api/payouts/calendar?month_id={month}&forecast_version=v1&current=true"
+
+    def update():
+        context = client.get(route).json()
+        result = client.post(f"{route}/refresh", json={"context_digest": context["context_digest"]})
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    provider.events = lambda event: ()
+    result = update()
+    assert result["summary"]["unchanged"] == 1, result
+    assert client.get(url).json() == []
+    assert client.get(route).json()["forecast_as_of"]
+    provider.events = None
+    assert update()["summary"]["updated"] == 1
+    assert len(client.get(url).json()[0]["items"]) == 1
+    with database.session_factory() as session:
+        next_month = create_reporting_month(
+            session, year=2030, month=2, snapshot_date=date(2030, 2, 28)
+        )
+        paid = create_investment_cash_flow(
+            session,
+            reporting_month_id=next_month.id,
+            account_id=1,
+            instrument_id=1,
+            flow_type="dividend",
+            event_date=provider.payment,
+            source="manual",
+            gross_amount="25.00",
+            net_amount="25.00",
+        )
+    assert client.get(url).json() == []
+    assert update()["items"][0]["reason_codes"] == ["actual_payout_review_required"]
+    with database.session_factory() as session:
+        from hermes_finance.persistence import InstrumentMarketMapping, InvestmentCashFlow
+
+        assert session.get(InvestmentCashFlow, paid.id).net_amount_kopecks == 2500
+        assert session.scalar(select(InstrumentMarketMapping)) is None
+        close_reporting_month(session, next_month.id)
+    assert client.get(url).status_code == 409
+    context = client.get(route).json()
+    assert context["eligible_positions"] == 0
+    assert (
+        client.post(
+            f"{route}/refresh", json={"context_digest": context["context_digest"]}
+        ).status_code
+        == 409
+    )

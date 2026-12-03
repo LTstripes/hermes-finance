@@ -1,8 +1,13 @@
 import { apiRequest } from "./client";
 import type { CashFlowLadder } from "./types";
 
-export function getCashFlowLadder(monthId: number, signal?: AbortSignal): Promise<CashFlowLadder> {
+export function getCashFlowLadder(
+  monthId: number,
+  signal?: AbortSignal,
+  current = false,
+): Promise<CashFlowLadder> {
   const params = new URLSearchParams({ forecast_version: "v1" });
+  if (current) params.set("current", "true");
   return apiRequest<CashFlowLadder>(
     `/api/months/${monthId}/cash-flow-ladder?${params.toString()}`,
     { method: "GET", signal },

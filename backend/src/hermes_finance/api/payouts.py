@@ -158,6 +158,10 @@ class DraftPayoutContextOut(BaseModel):
     items: list[DraftPayoutPositionOut]
 
 
+class CurrentPayoutContextOut(DraftPayoutContextOut):
+    forecast_as_of: datetime | None = None
+
+
 DraftPayoutStatus = Literal["updated", "unchanged", "unsupported", "needs_review", "error"]
 
 
@@ -741,10 +745,14 @@ def draft_payout_context_endpoint(
     month_id: int,
     session: Session = Depends(session_for_request),
 ):
+    return _read_payout_context(session, month_id, current=False)
+
+
+def _read_payout_context(session, month_id, *, current):
     try:
         from hermes_finance.services.instrument_names import instrument_names
 
-        result = draft_payouts.read_context(session, month_id)
+        result = draft_payouts.read_context(session, month_id, current=current)
         names = instrument_names(session)
         for item in result["items"]:
             item["short_name"] = names.name(
@@ -762,9 +770,18 @@ def draft_payout_refresh_endpoint(
     request: Request,
     session: Session = Depends(session_for_request),
 ):
+    return _explicit_refresh(request, session, month_id, payload, current=False)
+
+
+def _explicit_refresh(request, session, month_id, payload, *, current):
     try:
         return _refresh_draft_with_providers(
-            request, session, month_id, payload.context_digest, payload.forecast_version
+            request,
+            session,
+            month_id,
+            payload.context_digest,
+            payload.forecast_version,
+            current=current,
         )
     except ReportingMonthNotFoundError as error:
         raise HTTPException(status_code=404, detail="Reporting month not found") from error
@@ -772,7 +789,26 @@ def draft_payout_refresh_endpoint(
         raise _payout_context_changed() from error
 
 
-def _refresh_draft_with_providers(request, session, month_id, context_digest, forecast_version):
+@router.get("/api/months/{month_id}/current-payouts", response_model=CurrentPayoutContextOut)
+def current_payout_context_endpoint(month_id: int, session: Session = Depends(session_for_request)):
+    return _read_payout_context(session, month_id, current=True)
+
+
+@router.post("/api/months/{month_id}/current-payouts/refresh", response_model=DraftPayoutResultOut)
+def current_payout_refresh_endpoint(
+    month_id: int,
+    payload: DraftPayoutRefreshRequest,
+    request: Request,
+    session: Session = Depends(session_for_request),
+):
+    if payload.forecast_version != "v1":
+        raise _payout_context_changed()
+    return _explicit_refresh(request, session, month_id, payload, current=True)
+
+
+def _refresh_draft_with_providers(
+    request, session, month_id, context_digest, forecast_version, *, current=False
+):
     mapping_provider, owned_mapping = resolve_verify_provider(
         request, payload_provider=T_INVEST_PROVIDER
     )
@@ -786,6 +822,7 @@ def _refresh_draft_with_providers(request, session, month_id, context_digest, fo
                 forecast_version=forecast_version,
                 mapping_provider=mapping_provider,
                 payout_provider=payout_provider,
+                current=current,
             )
         finally:
             close_owned_payout_resource(owned_payout)
@@ -1098,21 +1135,25 @@ def payout_calendar_endpoint(
     month_id: int = Query(...),
     forecast_version: str = Query(...),
     from_date: date | None = Query(default=None),
+    current: bool = Query(default=False),
     session: Session = Depends(session_for_request),
 ) -> list[PayoutCalendarMonthOut]:
     with coherent_read_snapshot(session):
-        return _calendar_response(session, month_id, forecast_version, from_date)
+        return _calendar_response(session, month_id, forecast_version, from_date, current=current)
 
 
-def _calendar_response(session, month_id, forecast_version, from_date):
+def _calendar_response(session, month_id, forecast_version, from_date, *, current=False):
     from hermes_finance.services.instrument_names import instrument_names
 
+    if current and draft_payouts.latest_closed_id(session) != month_id:
+        raise _payout_context_changed()
     names = instrument_names(session)
     months = merged_payout_calendar(
         session,
         reporting_month_id=month_id,
         forecast_version=forecast_version,
         from_date=from_date,
+        current=current,
     )
     comparisons = dividend_comparisons(session, months, month_id)
     return [
