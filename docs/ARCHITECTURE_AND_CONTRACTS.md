@@ -2380,6 +2380,13 @@ source/month grain. This neither edits S1 nor classifies any Money row, accepts 
 tax payment or grants H2/return coverage. Existing Transfers/UFSR dispositions
 retain their literal shapes and frozen coverage projection.
 
+For new H2-A1 v3 review of a SOURCE with `unparsed_source_rows`, the coverage
+envelope also binds the `source_bookkeeping` disposition. Only a current proof
+for the exact original, account and matching month suppresses that blocker in
+H2-A1. The frozen envelope identifies this extension, so historical v3 reads and
+retirement checks rebuild the shape they originally accepted. H2-A1 v1/v2,
+H2-A2 and return evidence keep their existing coverage shapes.
+
 `POST /api/broker-months/statement-evidence/preview|apply` supplements an existing
 SOURCE without reimporting positions, trades, cash or payouts. The request names
 only that base receipt and reattaches its exact original. A server-compiled Money
