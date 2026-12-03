@@ -1,4 +1,5 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import type { DraftPayoutContext, DraftPayoutResult } from "../src/api/payouts";
 
 import {
   makeUiV2Workflow,
@@ -8,7 +9,10 @@ import {
 } from "../src/test/uiV2Fixtures";
 
 const payoutMonth = uiV2Months.find((row) => row.id === 12);
-if (!payoutMonth) throw new Error("Synthetic payout month is missing");
+const closedPayoutMonth = uiV2Months.find((row) => row.id === 91);
+if (!payoutMonth || !closedPayoutMonth) throw new Error("Synthetic payout month is missing");
+const refreshLabel = "Обновить прогноз Т-Инвест";
+const currentCheckDate = "2031-08-31T12:00:00Z";
 const payoutPosition = {
   id: 701,
   reporting_month_id: 12,
@@ -138,6 +142,16 @@ const payoutCalendar = [
   },
 ];
 
+const updatedCalendar = payoutCalendar.map((month) => ({
+  ...month,
+  coupon: money("125.00"),
+  passive_net: money("325.00"),
+  total_net: money("1325.00"),
+  items: month.items.map((item) =>
+    item.source_kind === "provider" ? { ...item, expected_net_amount: money("125.00") } : item,
+  ),
+}));
+
 const payoutPreview = {
   reporting_month_id: 12,
   account_id: 3,
@@ -176,10 +190,47 @@ const payoutPreview = {
   ],
 };
 
-async function installPayoutApi(page: Page, mode: "normal" | "partial" | "offline" = "normal") {
+async function installPayoutApi(
+  page: Page,
+  mode: "normal" | "partial" | "offline" = "normal",
+  scope: "draft" | "current" = "draft",
+) {
+  const month = scope === "current" ? closedPayoutMonth : payoutMonth;
+  if (!month) throw new Error("Synthetic payout month is missing");
+  const forecastPath = `/api/months/${month.id}/${scope === "current" ? "current" : "draft"}-payouts`;
+  const position = {
+    ...payoutPosition,
+    id: scope === "current" ? 702 : payoutPosition.id,
+    reporting_month_id: month.id,
+  };
+  const contextItem: DraftPayoutContext["items"][number] = {
+    account_id: position.account_id,
+    account_name: "Синтетический брокерский счёт",
+    instrument_id: position.instrument_id,
+    instrument_name: "Синтетическая облигация",
+    isin: "RU000SYNTH01",
+    position_snapshot_id: position.id,
+    quantity: position.quantity,
+    eligible: true,
+    reason_codes: [],
+  };
+  const secondPosition = { ...position, id: 703, account_id: 2 };
+  const secondItem = {
+    ...contextItem,
+    position_snapshot_id: secondPosition.id,
+    account_id: secondPosition.account_id,
+    account_name: "Синтетический ИИС",
+  };
+  const contextItems = mode === "partial" ? [contextItem, secondItem] : [contextItem];
+  const historicalCalendarUrl = `/api/payouts/calendar?month_id=${month.id}&forecast_version=v1`;
+  const calendarUrl = `${historicalCalendarUrl}${scope === "current" ? "&current=true" : ""}`;
   let offline = false;
+  let refreshed = false;
+  const calls: string[] = [];
   const posts: string[] = [];
+  const refreshBodies: unknown[] = [];
   const errors: string[] = [];
+  const unhandled: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
@@ -187,13 +238,18 @@ async function installPayoutApi(page: Page, mode: "normal" | "partial" | "offlin
       const request = route.request();
       const url = new URL(request.url());
       const pathname = url.pathname;
+      calls.push(`${request.method()} ${pathname}${url.search}`);
       if (request.method() === "POST") posts.push(`POST ${pathname}`);
       if (request.method() === "GET" && pathname === "/api/months") {
         await route.fulfill({ json: uiV2Months });
         return;
       }
-      if (request.method() === "GET" && pathname === "/api/months/12") {
-        await route.fulfill({ json: payoutMonth });
+      if (request.method() === "GET" && pathname === "/api/months/working-status") {
+        await route.fulfill({ json: { month: payoutMonth, completed_steps: 6, total_steps: 10 } });
+        return;
+      }
+      if (request.method() === "GET" && pathname === `/api/months/${month.id}`) {
+        await route.fulfill({ json: month });
         return;
       }
       if (request.method() === "GET" && pathname === "/api/accounts") {
@@ -206,7 +262,12 @@ async function installPayoutApi(page: Page, mode: "normal" | "partial" | "offlin
       }
       if (request.method() === "GET" && pathname === "/api/positions") {
         await route.fulfill({
-          json: url.searchParams.get("month_id") === "12" ? [payoutPosition] : [],
+          json:
+            url.searchParams.get("month_id") === String(month.id)
+              ? mode === "partial"
+                ? [position, secondPosition]
+                : [position]
+              : [],
         });
         return;
       }
@@ -229,25 +290,86 @@ async function installPayoutApi(page: Page, mode: "normal" | "partial" | "offlin
         });
         return;
       }
-      if (request.method() === "GET" && pathname === "/api/payouts/calendar") {
+      if (request.method() === "GET" && pathname === forecastPath && !url.search) {
         if (offline) {
           await route.abort();
           return;
         }
-        await route.fulfill({ json: payoutCalendar });
+        const body: DraftPayoutContext = {
+          reporting_month_id: month.id,
+          snapshot_date: month.snapshot_date,
+          status: scope === "current" ? "closed" : "draft",
+          context_digest: (refreshed ? "c" : "a").repeat(64),
+          view_digest: (refreshed ? "d" : "b").repeat(64),
+          eligible_positions: contextItems.length,
+          items: contextItems,
+          ...(scope === "current" && { forecast_as_of: refreshed ? currentCheckDate : null }),
+        };
+        await route.fulfill({ json: body });
         return;
       }
-      if (request.method() === "GET" && pathname === "/api/months/12/payout-refresh-status") {
+      if (request.method() === "POST" && pathname === `${forecastPath}/refresh` && !url.search) {
+        refreshBodies.push(request.postDataJSON());
+        if (offline) {
+          await route.abort();
+          return;
+        }
+        refreshed = true;
+        const body: DraftPayoutResult = {
+          reporting_month_id: month.id,
+          readback_digest: "d".repeat(64),
+          summary: {
+            updated: 1,
+            unchanged: 0,
+            unsupported: 0,
+            needs_review: 0,
+            error: mode === "partial" ? 1 : 0,
+          },
+          items: [
+            { ...contextItem, status: "updated", saved_payout_ids: scope === "draft" ? [501] : [] },
+            ...(mode === "partial"
+              ? [
+                  {
+                    ...secondItem,
+                    status: "error",
+                    reason_codes: ["provider_error"],
+                    saved_payout_ids: [],
+                  },
+                ]
+              : []),
+          ],
+        };
+        await route.fulfill({ json: body });
+        return;
+      }
+      if (
+        request.method() === "GET" &&
+        [calendarUrl, historicalCalendarUrl].includes(pathname + url.search)
+      ) {
+        if (offline) {
+          await route.abort();
+          return;
+        }
+        await route.fulfill({
+          json:
+            refreshed && pathname + url.search === calendarUrl ? updatedCalendar : payoutCalendar,
+        });
+        return;
+      }
+      if (
+        request.method() === "GET" &&
+        pathname === `/api/months/${month.id}/payout-refresh-status`
+      ) {
         if (offline) {
           await route.abort();
           return;
         }
         await route.fulfill({
           json: {
-            reporting_month_id: 12,
+            reporting_month_id: month.id,
             positions_changed: mode === "partial" ? 1 : 0,
             items: [],
-            forecast_as_of: "2031-08-30T12:00:00Z",
+            forecast_as_of: refreshed ? currentCheckDate : "2031-08-30T12:00:00Z",
             automatic_refresh: {
               status: mode === "partial" ? "partial" : mode === "offline" ? "error" : "completed",
               message: "",
@@ -266,14 +388,10 @@ async function installPayoutApi(page: Page, mode: "normal" | "partial" | "offlin
         await route.fulfill({ json: [] });
         return;
       }
-      if (request.method() === "GET" && pathname === "/api/months/12/close-readiness") {
+      if (request.method() === "GET" && pathname === `/api/months/${month.id}/close-readiness`) {
         await route.fulfill({
           json: {
-            year: 2031,
-            month: 8,
-            status: "draft",
-            snapshot_date: "2031-08-30",
-            source: "manual",
+            ...month,
             can_close: false,
             items: [],
           },
@@ -352,6 +470,7 @@ async function installPayoutApi(page: Page, mode: "normal" | "partial" | "offlin
         });
         return;
       }
+      unhandled.push(`${request.method()} ${pathname}${url.search}`);
       await route.fulfill({
         status: 404,
         json: {
@@ -362,11 +481,23 @@ async function installPayoutApi(page: Page, mode: "normal" | "partial" | "offlin
   );
   return {
     errors,
+    calls,
     posts,
+    refreshBodies,
+    unhandled,
     goOffline: () => {
       offline = true;
     },
   };
+}
+
+async function expectForecastActions(main: Locator) {
+  await expect(main.getByRole("button")).toHaveText([
+    "Перечитать календарь",
+    "Подробности",
+    refreshLabel,
+  ]);
+  return main.getByRole("button", { name: refreshLabel, exact: true });
 }
 
 async function assertNoPageOverflow(page: Page) {
@@ -386,7 +517,7 @@ for (const viewport of [{ name: "desktop", width: 1366, height: 900 }]) {
     const main = page.getByRole("region", { name: "Основной прогноз" });
     await expect(main.getByRole("heading", { name: "Прогноз на 12 месяцев" })).toBeVisible();
     expect(api.posts).toEqual([]);
-    await expect(main.getByRole("button")).toHaveCount(2);
+    await expect(await expectForecastActions(main)).toBeEnabled();
     await expect(main.locator("dd").first()).toHaveText("≈ 300 ₽");
     await expect(main.locator("dd").nth(1)).toHaveText("1 000 ₽");
     await expect(main).not.toContainText(/t_invest|SYNTHETIC-UID|completed|active/);
@@ -467,6 +598,64 @@ for (const viewport of [{ name: "desktop", width: 1366, height: 900 }]) {
   });
 }
 
+for (const scope of ["draft", "current"] as const) {
+  test(`ui-v2 payout forecast: explicit keyboard refresh for ${scope} confirms calendar readback`, async ({
+    page,
+  }) => {
+    const api = await installPayoutApi(page, "normal", scope);
+    const isCurrent = scope === "current";
+    const monthId = isCurrent ? 91 : 12;
+    const pagePath = "/v2/data/payouts";
+    const contextPath = `/api/months/${monthId}/${scope}-payouts`;
+    const historicalCalendarPath = `/api/payouts/calendar?month_id=${monthId}&forecast_version=v1`;
+    const calendarPath = `${historicalCalendarPath}${isCurrent ? "&current=true" : ""}`;
+    await page.goto(isCurrent ? pagePath : `${pagePath}?month=12`);
+    const main = page.getByRole("region", { name: "Основной прогноз" });
+    const refresh = await expectForecastActions(main);
+    await expect(refresh).toBeEnabled();
+    await expect(main.locator("dd").first()).toHaveText("≈ 300 ₽");
+    if (isCurrent) {
+      await expect(page.locator("#payout-forecast-month")).toHaveValue("91");
+      await expect(main.getByRole("heading", { name: "Текущий прогноз" })).toBeVisible();
+      await expect(main.getByText(/Количество на 31\.07\.2031/)).toBeVisible();
+    }
+    expect(api.posts).toEqual([]);
+    await main.getByRole("button", { name: "Перечитать календарь" }).click();
+    await expect(main.getByRole("button", { name: "Перечитать календарь" })).toBeEnabled();
+    expect(api.posts).toEqual([]);
+
+    const beforeRefresh = api.calls.length;
+    await refresh.focus();
+    await expect(refresh).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(main.getByText("Обновлено позиций: 1; без изменений: 0.")).toBeVisible();
+    await expect(main.locator("dd").first()).toHaveText("≈ 325 ₽");
+    expect(api.posts).toEqual([`POST ${contextPath}/refresh`]);
+    expect(api.refreshBodies).toEqual([{ context_digest: "a".repeat(64), forecast_version: "v1" }]);
+    const refreshCall = api.calls.indexOf(`POST ${contextPath}/refresh`, beforeRefresh);
+    expect(refreshCall).toBeGreaterThanOrEqual(beforeRefresh);
+    expect(api.calls.slice(refreshCall + 1)).toEqual(
+      expect.arrayContaining([`GET ${contextPath}`, `GET ${calendarPath}`]),
+    );
+
+    if (isCurrent) {
+      await expect(main.getByText(/Дата обновления прогноза: 31\.08\.2031/)).toBeVisible();
+      const beforeHistory = api.calls.length;
+      await page.getByRole("link", { name: "Прогноз на момент закрытия" }).click();
+      await expect(main.locator("dd").first()).toHaveText("≈ 300 ₽");
+      expect(api.calls.slice(beforeHistory)).toContain(`GET ${historicalCalendarPath}`);
+      await expect(main.getByRole("button", { name: refreshLabel })).toHaveCount(0);
+      await page.getByRole("link", { name: "Текущий прогноз" }).click();
+      await expect(main.locator("dd").first()).toHaveText("≈ 325 ₽");
+    }
+    await page.reload();
+    await expect(main.locator("dd").first()).toHaveText("≈ 325 ₽");
+    expect(api.posts).toEqual([`POST ${contextPath}/refresh`]);
+    expect(api.unhandled).toEqual([]);
+    expect(api.errors).toEqual([]);
+  });
+}
+
 for (const mode of ["partial", "offline"] as const) {
   test(`simplified payout forecast desktop: ${mode} retains dated saved payments`, async ({
     page,
@@ -477,7 +666,9 @@ for (const mode of ["partial", "offline"] as const) {
     const main = page.getByRole("region", { name: "Основной прогноз" });
     const attention = main.getByRole("status", { name: "Требует внимания" });
     await expect(main.getByRole("table")).toBeVisible();
-    await expect(main.getByRole("button")).toHaveCount(2);
+    const refresh = await expectForecastActions(main);
+    await expect(refresh).toBeEnabled();
+    expect(api.posts).toEqual([]);
     await expect(main).toContainText("Последний прогноз: 30.08.2031");
     await expect(attention).toContainText(
       mode === "partial" ? "Прогноз неполный" : "Обновление недоступно",
@@ -485,20 +676,32 @@ for (const mode of ["partial", "offline"] as const) {
     if (mode === "partial") {
       await expect(attention).toContainText("нет сопоставления с T-Invest");
       await expect(attention).toContainText("Есть конфликт выплат");
+      await refresh.click();
+      await expect(main.getByText("Обновлено позиций: 1; без изменений: 0.")).toBeVisible();
+      await expect(main.getByText(/Не удалось обновить часть данных/)).toBeVisible();
+      await expect(main.locator("dd").first()).toHaveText("≈ 325 ₽");
     } else {
       await expect(attention).toContainText("Показан прежний прогноз");
       api.goOffline();
+      await refresh.click();
+      await expect(main.getByText(/Не удалось подтвердить результат/)).toBeVisible();
+      await expect(
+        main.getByRole("button", { name: "Проверить сохранённые прогнозы" }),
+      ).toBeVisible();
+      await expect(refresh).toBeDisabled();
       await main.getByRole("button", { name: "Перечитать календарь" }).click();
       await expect(
         main.getByRole("button", { name: "Перечитать календарь", exact: true }),
       ).toBeEnabled();
       await expect(main.getByRole("table")).toBeVisible();
       await expect(attention).toContainText("Последний прогноз: 30.08.2031");
+      await expect(main.locator("dd").first()).toHaveText("≈ 300 ₽");
     }
     await expect(main).not.toContainText(
       /mapping_ambiguous|possible_manual_duplicate|provider_unavailable/,
     );
-    expect(api.posts).toEqual([]);
+    expect(api.posts).toEqual(["POST /api/months/12/draft-payouts/refresh"]);
+    expect(api.unhandled).toEqual([]);
     expect(api.errors).toEqual([]);
     await assertNoPageOverflow(page);
     await page.screenshot({ path: testInfo.outputPath(`payout-${mode}.png`), fullPage: true });
