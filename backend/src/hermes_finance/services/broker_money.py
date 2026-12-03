@@ -20,6 +20,7 @@ from hermes_finance.domain import RubleAmount
 from hermes_finance.domain.broker_money import MoneyIntent
 from hermes_finance.domain.historical_owner_flows import (
     COMPATIBLE_FLOW_CONTRACT,
+    SECTION_FLOW_CONTRACT,
     SOURCE_CASH_FLOW_CONTRACTS,
     OwnerFlowIntent,
 )
@@ -583,9 +584,29 @@ def _funding(session, intent, decision, occurrences, blockers):
             expected_revision=read["revision"],
             operation=decision.operation,
         )
-    requested = requested or OwnerFlowIntent(
-        evidence_version="h2-a1-owner-rub-v2", account_id=intent.account_id, seed=decision.seed
-    )
+    if requested is None:
+        from hermes_finance.services.broker_sections import coverage_disposition
+
+        source = session.get(MyBrokerImport, decision.seed.import_id)
+        codes = json.loads(source.normalized_json)["syntax_blockers"]
+        authority = coverage_disposition(
+            session,
+            source,
+            intent.account_id,
+            codes,
+            include_bookkeeping="unparsed_source_rows" in codes,
+        )
+        section_aware = any(
+            section["state"] == "effective"
+            for scope in authority["scopes"]
+            if scope["reporting_month_id"] == intent.reporting_month_id
+            for section in scope["sections"]
+        )
+        requested = OwnerFlowIntent(
+            evidence_version=SECTION_FLOW_CONTRACT if section_aware else COMPATIBLE_FLOW_CONTRACT,
+            account_id=intent.account_id,
+            seed=decision.seed,
+        )
     if (
         requested.operation == "revoke"
         or requested.account_id != intent.account_id
