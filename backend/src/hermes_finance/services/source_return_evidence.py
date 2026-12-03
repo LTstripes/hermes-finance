@@ -120,8 +120,11 @@ def statement_account_adjustments(session, view):
     if source is None:
         return {}
     document = view["document"]
+    saved_rows = view["money_classifications"]
+    if len(document["money"]) != len(saved_rows):
+        return {}  # Persistence retains its existing missing-classification refusal.
     result = {}
-    for row, saved in zip(document["money"], view["money_classifications"], strict=True):
+    for row, saved in zip(document["money"], saved_rows, strict=True):
         reason = statement_return_adjustment(
             session, source, row, classification=saved["classification"], origin=saved["origin"]
         )
