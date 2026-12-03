@@ -442,7 +442,7 @@ def _resolve_mapping(session, item, month_id, source_token, tokens, provider, *,
     return None, uid
 
 
-def _actual_review(session, row, states):
+def _actual_review(session, row, states, *, current=False):
     state = states.get(("app", row.applied_payout_id))
     if state in {"paid", "unresolved"}:
         return state
@@ -458,6 +458,15 @@ def _actual_review(session, row, states):
     )
     probe.currency = row.currency
     probe.payment_date = row.payment_date
+    if current:
+        historical = (
+            session.get(AppliedProviderPayout, row.applied_payout_id)
+            if row.applied_payout_id is not None
+            else None
+        )
+        return actual_payouts.current_provider_state(
+            session, probe, historical=historical, historical_state=state
+        )
     return _actual_conflict(session, probe)
 
 
@@ -765,7 +774,7 @@ def _current_payload(session, item, month_id, version, request, fetched, instrum
         ):
             reasons.add("payout_identity_review_required")
             continue
-        actual = _actual_review(session, row, states)
+        actual = _actual_review(session, row, states, current=True)
         if actual == "paid":
             continue
         if actual:

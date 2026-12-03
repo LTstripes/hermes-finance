@@ -1654,6 +1654,11 @@ def test_retired_closed_projection_requires_current_exact_distinct(
     assert len(calendar[0]["items"]) == (0 if invalidate else 1)
     if not invalidate:
         assert calendar[0]["items"][0]["source_id"] == app_id
+    current = client.get(
+        f"/api/payouts/calendar?month_id={month_id}&forecast_version=synthetic-v1&current=true"
+    )
+    assert current.status_code == 200, current.text
+    assert current.json() == calendar
     assert database_bytes(database) == before
 
 

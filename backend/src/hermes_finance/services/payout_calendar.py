@@ -169,18 +169,22 @@ def _merged_payout_calendar(
             )
         )
 
-        provider_rows = session.execute(
+        provider_query = (
             select(AppliedProviderPayout, Account.name, Instrument.name)
             .join(Account, AppliedProviderPayout.account_id == Account.id)
             .outerjoin(Instrument, AppliedProviderPayout.instrument_id == Instrument.id)
             .where(
                 AppliedProviderPayout.reporting_month_id == reporting_month_id,
                 AppliedProviderPayout.lifecycle == AppliedPayoutLifecycle.ACTIVE.value,
+            )
+            .order_by(AppliedProviderPayout.payment_date, AppliedProviderPayout.id)
+        )
+        if not current:
+            provider_query = provider_query.where(
                 AppliedProviderPayout.payment_date >= start,
                 AppliedProviderPayout.payment_date < end_exclusive,
             )
-            .order_by(AppliedProviderPayout.payment_date, AppliedProviderPayout.id)
-        ).all()
+        provider_rows = session.execute(provider_query).all()
 
         reconciliations = list(
             session.scalars(
@@ -201,19 +205,6 @@ def _merged_payout_calendar(
     from hermes_finance.services.actual_payouts import future_states
 
     actual_states = future_states(session, reporting_month_id)
-    if current:
-        from hermes_finance.services.actual_payouts import event_key
-        from hermes_finance.services.draft_payouts import _actual_conflict, current_provider_rows
-
-        reference_rows = current_provider_rows(session, reporting_month_id, version)
-        overlays = {event_key(row[0]) for row in reference_rows}
-        retained = [row for row in provider_rows if event_key(row[0]) not in overlays]
-        provider_rows = retained + [
-            row
-            for row in reference_rows
-            if start <= row[0].payment_date < end_exclusive
-            and not _actual_conflict(session, row[0])
-        ]
     incomplete_periods = set()
     for (kind, ident), state in actual_states.items():
         if state == "unresolved":
@@ -221,6 +212,36 @@ def _merged_payout_calendar(
             day = row.payment_date if kind == "app" else row.expected_date
             if start <= day < end_exclusive:
                 incomplete_periods.add((day.year, day.month))
+
+    if current:
+        from hermes_finance.services.actual_payouts import current_provider_state, event_key
+        from hermes_finance.services.draft_payouts import current_provider_rows
+
+        historical = {event_key(row[0]): row for row in provider_rows}
+        overlays = {
+            event_key(row[0]): row
+            for row in current_provider_rows(session, reporting_month_id, version)
+        }
+        provider_rows = []
+        actual_states = actual_states.copy()
+        for key, row in (historical | overlays).items():
+            payout = row[0]
+            day = payout.payment_date
+            if not start <= day < end_exclusive:
+                continue
+            provider_rows.append(row)
+            saved = historical[key][0] if key in historical else None
+            state = current_provider_state(
+                session,
+                payout,
+                historical=saved,
+                historical_state=actual_states.get(("app", saved.id)) if saved else None,
+            )
+            if state is not None:
+                actual_states["app", payout.id] = state
+            if state == "unresolved":
+                incomplete_periods.add((day.year, day.month))
+
     manual_by_id = {flow.id: flow for flow, _, _ in manual_rows}
     manual_version_by_id = {flow.id: flow for flow in manual_duplicate_pool}
     reconciliation_by_payout = {item.applied_payout_id: item for item in reconciliations}

@@ -1146,7 +1146,8 @@ def test_current_forecast_empty_without_mapping_and_actual_exclusion(database):
             gross_amount="25.00",
             net_amount="25.00",
         )
-    assert client.get(url).json() == []
+    (bucket,) = client.get(url).json()
+    assert bucket["actual_attribution_coverage"] == "unknown" and bucket["items"] == []
     assert update()["items"][0]["reason_codes"] == ["actual_payout_review_required"]
     with database.session_factory() as session:
         from hermes_finance.persistence import InstrumentMarketMapping, InvestmentCashFlow
@@ -1163,3 +1164,83 @@ def test_current_forecast_empty_without_mapping_and_actual_exclusion(database):
         ).status_code
         == 409
     )
+
+
+def test_current_forecast_excludes_received_historical_coupon(database):
+    from hermes_finance.persistence import Instrument
+    from hermes_finance.services.investment_cash_flows import create_investment_cash_flow
+    from hermes_finance.services.payout_calendar import INCOMPLETE_PAYOUT_WARNING
+    from hermes_finance.services.reporting_months import (
+        close_reporting_month,
+        create_reporting_month,
+    )
+
+    provider = BondAndStockProvider()
+    client, month = setup(database, provider, broker_month_xml(bond=True), bond=True)
+    assert refresh(client, month)["summary"]["updated"] == 2
+    with database.session_factory() as session:
+        close_reporting_month(session, month)
+        later = create_reporting_month(session, year=2030, month=2, snapshot_date=date(2030, 2, 28))
+        bond_id = session.scalar(select(Instrument.id).where(Instrument.isin == provider.bond_isin))
+        create_investment_cash_flow(
+            session,
+            reporting_month_id=later.id,
+            account_id=1,
+            instrument_id=bond_id,
+            flow_type="coupon",
+            event_date=provider.payment,
+            source="manual",
+            gross_amount="25.00",
+            net_amount="25.00",
+        )
+
+    before = _all_month_tables(database)
+    url = f"/api/payouts/calendar?month_id={month}&forecast_version=v1"
+    historical = client.get(url)
+    assert historical.status_code == 200
+    assert historical.json()[0]["coupon"]["amount"] == "25.00"
+    plan_url = f"/api/months/{month}/income-plan-summary"
+    ladder_url = f"/api/months/{month}/cash-flow-ladder"
+
+    def assert_current():
+        response = client.get(f"{url}&current=true")
+        assert response.status_code == 200, response.text
+        (bucket,) = response.json()
+        assert bucket["actual_attribution_coverage"] == "unknown"
+        assert [item["flow_type"] for item in bucket["items"]] == ["dividend"]
+        plan = client.get(f"{plan_url}?current=true").json()["forecast"]
+        assert plan["breakdown"]["expected_coupon_announced"]["amount"] == "0.00"
+        assert INCOMPLETE_PAYOUT_WARNING in plan["warnings"]
+        ladder = client.get(f"{ladder_url}?current=true").json()
+        assert [item["flow_type"] for period in ladder["months"] for item in period["items"]] == [
+            "dividend"
+        ]
+        assert INCOMPLETE_PAYOUT_WARNING in ladder["warnings"]
+        assert client.get(url).content == historical.content
+
+    route = f"/api/months/{month}/current-payouts"
+
+    def update():
+        context = client.get(route).json()
+        response = client.post(
+            f"{route}/refresh", json={"context_digest": context["context_digest"]}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["readback_digest"] == client.get(route).json()["view_digest"]
+        return response.json()
+
+    assert client.get(route).json()["forecast_as_of"] is None
+    assert_current()
+    provider.events = lambda event: ()
+    assert update()["summary"]["unchanged"] == 2
+    assert_current()
+    provider.events = None
+    result = update()
+    assert result["summary"]["needs_review"] == 1
+    coupon = next(item for item in result["items"] if item["instrument_id"] == bond_id)
+    assert coupon["reason_codes"] == ["actual_payout_review_required"]
+    assert_current()
+    after = _all_month_tables(database)
+    after.pop("current_payout_forecasts")
+    before.pop("current_payout_forecasts")
+    assert after == before
