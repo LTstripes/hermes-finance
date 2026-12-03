@@ -15,7 +15,7 @@ from time import monotonic
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from hermes_finance.database import coherent_read_snapshot
+from hermes_finance.database import coherent_read_snapshot, snapshot_read_result
 from hermes_finance.domain import InstrumentType, MarketMappingState
 from hermes_finance.market_data.dto import T_INVEST_PROVIDER, QuoteStatus
 from hermes_finance.market_data.payout import PayoutEventKind
@@ -210,7 +210,13 @@ def _position_authority(session, month, position, instrument, receipt):
     ):
         return {"accepted_mapping_changed"}
 
-    for other in broker_months._intersecting_sources(session, document, position.account_id):
+    intersecting = snapshot_read_result(
+        session,
+        "payout_position_intersecting_sources",
+        (source.id, position.account_id),
+        lambda: list(broker_months._intersecting_sources(session, document, position.account_id)),
+    )
+    for other in intersecting:
         if other.id == source.id or other.covered_to != source.covered_to:
             continue
         for row in json.loads(other.normalized_json)["positions"]:
@@ -239,10 +245,8 @@ def _is_refreshable(session, month, current):
     )
 
 
-def _context(session, month_id, *, current=False, version="v1"):
-    month = session.get(ReportingMonth, month_id, populate_existing=True)
-    if month is None:
-        raise ReportingMonthNotFoundError("reporting month not found")
+def _position_items(session, month, *, current):
+    month_id = month.id
     receipts = [
         r
         for r in broker_months._rows(session, BrokerMonthApply)
@@ -302,6 +306,14 @@ def _context(session, month_id, *, current=False, version="v1"):
                 "reason_codes": sorted(reasons),
             }
         )
+    return items
+
+
+def _context(session, month_id, *, current=False, version="v1"):
+    month = session.get(ReportingMonth, month_id, populate_existing=True)
+    if month is None:
+        raise ReportingMonthNotFoundError("reporting month not found")
+    items = _position_items(session, month, current=current)
     source_token = broker_months._dependencies(session)
     context = {
         "reporting_month_id": month_id,
@@ -657,11 +669,14 @@ def current_provider_rows(session, month_id, version):
     """Project current cache rows into C9 without exposing them to settlement."""
     if latest_closed_id(session) != month_id:
         return []
+    month = session.get(ReportingMonth, month_id)
     eligible = {
         item["position_snapshot_id"]
-        for item in _context(session, month_id, current=True, version=version)[0]["items"]
+        for item in _position_items(session, month, current=True)
         if item["eligible"]
     }
+    if not eligible:
+        return []
     saved_rows = session.execute(
         select(CurrentPayoutForecast, PositionSnapshot, Account.name, Instrument.name)
         .join(PositionSnapshot, PositionSnapshot.id == CurrentPayoutForecast.position_id)
