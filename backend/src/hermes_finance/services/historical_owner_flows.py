@@ -145,7 +145,15 @@ def _binding(session, source, alias, account_id, registry, blockers):
     }
 
 
-def _build(session, intent):
+def _bookkeeping_sources(evidence):
+    return {
+        source["import_id"]
+        for source in evidence["dependencies"]["sources"]
+        if source.get("section_authority", {}).get("includes_source_bookkeeping") is True
+    }
+
+
+def _build(session, intent, *, frozen_bookkeeping=None):
     """Discover all accepted reports covering the source date for this account.
 
     Equality only discovers a cohort to review. It never establishes identity.
@@ -216,7 +224,15 @@ def _build(session, intent):
                 from hermes_finance.services.broker_sections import coverage_disposition
 
                 section_authority = coverage_disposition(
-                    session, source, intent.account_id, other["syntax_blockers"]
+                    session,
+                    source,
+                    intent.account_id,
+                    other["syntax_blockers"],
+                    include_bookkeeping=(
+                        "unparsed_source_rows" in other["syntax_blockers"]
+                        if frozen_bookkeeping is None
+                        else source.id in frozen_bookkeeping
+                    ),
                 )
                 blockers.update(section_authority["effective_blockers"])
             else:
@@ -464,12 +480,19 @@ def _withdrawal_context(session, flow, evidence):
     if evidence["contract_version"] == SECTION_FLOW_CONTRACT:
         from hermes_finance.services.broker_sections import coverage_disposition
 
+        bookkeeping_sources = _bookkeeping_sources(evidence)
         context["section_authority"] = []
         for material in sources:
             source = session.get(MyBrokerImport, int(material["id"]))
             try:
                 codes = json.loads(source.normalized_json)["syntax_blockers"]
-                authority = coverage_disposition(session, source, account_id, codes)
+                authority = coverage_disposition(
+                    session,
+                    source,
+                    account_id,
+                    codes,
+                    include_bookkeeping=source.id in bookkeeping_sources,
+                )
             except (KeyError, TypeError, ValueError, AttributeError):
                 authority = {"import_id": source.id, "unavailable": True}
             context["section_authority"].append(authority)
@@ -597,7 +620,9 @@ def _read_historical_owner_flow(session: Session, flow_id: str):
         frozen = OwnerFlowIntent.model_validate(evidence["intent"])
         if evidence["contract_version"] != frozen.evidence_version or frozen.claims is None:
             raise ValueError("invalid_acceptance")
-        rebuilt, reasons, _, _ = _build(session, frozen)
+        rebuilt, reasons, _, _ = _build(
+            session, frozen, frozen_bookkeeping=_bookkeeping_sources(evidence)
+        )
         blockers.extend(reasons)
         if (
             digest(_support(evidence)) != current.material_signature
