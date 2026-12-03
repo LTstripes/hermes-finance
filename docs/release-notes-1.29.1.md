@@ -8,10 +8,10 @@
 
 ## Проверки
 
-- [PR #1299](https://github.com/LTstripes/hermes-finance/pull/1299) принят и включён в main коммитом `66a486f9b7509c357db2f029983aa934c5503fb1`. CI точного кандидата `bc10a37b221921db9a9a786843d91557ae142772` завершился успешно ([run 47077065067](https://github.com/LTstripes/hermes-finance/actions/runs/47077065067)); интегратор подтвердил независимое ревью.
+- [PR #1299](https://github.com/LTstripes/hermes-finance/pull/1299) принят и включён в main. CI точного кандидата `bc10a37b221921db9a9a786843d91557ae142772` завершился успешно ([run 47077065067](https://github.com/LTstripes/hermes-finance/actions/runs/47077065067)); интегратор подтвердил независимое ревью.
 - Кандидат 1.29.1 подготовлен от этого main штатным `scripts/prepare_release_version.py`; release identity suite завершился с результатом 25 passed, 1 skipped (Windows недоступны symlinks).
-- Полный push CI коммита main `66a486f9b7509c357db2f029983aa934c5503fb1` завершился успешно ([run 47080906468](https://github.com/LTstripes/hermes-finance/actions/runs/47080906468)). Проверки PR кандидата 1.29.1 и полный CI его точного SHA остаются отдельными воротами выпуска.
+- Подготовка версии принята через [PR #1300](https://github.com/LTstripes/hermes-finance/pull/1300). Его полный CI и UI comparison прошли на точном кандидате `a7baabdea8169dc55dccf3715af27591855f923b` ([CI 47084164801](https://github.com/LTstripes/hermes-finance/actions/runs/47084164801), [UI 47084164910](https://github.com/LTstripes/hermes-finance/actions/runs/47084164910)). Полный push CI итогового main `8c8aa3119d15be47f5819d2b01dd30791298be1d` завершился успешно ([run 47086881934](https://github.com/LTstripes/hermes-finance/actions/runs/47086881934)).
 
 ## Границы проверки
 
-Изолированный synthetic preflight, Apply, повтор и GET по обоим брокерским пакетам не изменяли суммы остатков, позиции, сделки, выплаты и исходные S1; отдельное банковское зачисление осталось заблокировано с `owner_cash_claims_missing`, месяц — DRAFT. Эти проверки относятся к принятому PR #1299. В рамках подготовки версии финансовые данные, Stable, миграции и закрытие месяца не затрагивались; пользовательская UAT не проводилась.
+Изолированный synthetic preflight, Apply, повтор и GET по обоим брокерским пакетам не изменяли суммы остатков, позиции, сделки, выплаты и исходные S1; отдельное банковское зачисление осталось заблокировано с `owner_cash_claims_missing`, месяц — DRAFT. Эти проверки относятся к принятому PR #1299. Версия 1.29.1 подготовлена, но не опубликована; финансовые данные, Stable, миграции и закрытие месяца не затрагивались. Пользовательская UAT не проводилась.
