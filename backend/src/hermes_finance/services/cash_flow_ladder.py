@@ -183,6 +183,7 @@ def build_cash_flow_ladder(
     reporting_month_id: int,
     *,
     forecast_version: str = "v1",
+    current: bool = False,
 ) -> CashFlowLadderResult:
     """Build a twelve-month ladder and deterministic upcoming-event windows."""
     month = session.get(ReportingMonth, reporting_month_id)
@@ -197,6 +198,7 @@ def build_cash_flow_ladder(
         session,
         reporting_month_id=reporting_month_id,
         forecast_version=version,
+        current=current,
     )
     events: list[CashFlowLadderEvent] = []
     for calendar_month in merged:

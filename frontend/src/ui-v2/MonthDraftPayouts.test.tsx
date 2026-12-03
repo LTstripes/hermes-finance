@@ -496,3 +496,24 @@ test("does not bind a response to a source changed during the request", async ()
   expect(screen.queryByText(/Обновлено позиций/)).toBeNull();
   expect(refreshDraftPayouts).toHaveBeenCalledTimes(1);
 });
+
+test("refreshes current CLOSED forecast and confirms an empty calendar", async () => {
+  vi.mocked(getDraftPayoutContext).mockResolvedValue({
+    ...context,
+    status: "closed",
+    forecast_as_of: "2030-02-03T14:00:00",
+  });
+  vi.mocked(refreshDraftPayouts).mockResolvedValue({
+    ...saved,
+    summary: { ...saved.summary, updated: 0, unchanged: 2 },
+  });
+  const onCalendarRead = vi.fn();
+  show({ closed: true, current: true, onCalendarRead });
+  await waitFor(() => expect(screen.getByRole("button", { name: cta })).toBeEnabled());
+  expect(screen.getByText(/Количество на.*Дата обновления прогноза/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: cta }));
+  expect(await screen.findByText(/без изменений: 2/)).toBeVisible();
+  expect(refreshDraftPayouts).toHaveBeenCalledExactlyOnceWith(1, context.context_digest, true);
+  expect(listPayoutCalendar).toHaveBeenCalledWith(1, "v1", expect.anything(), true);
+  expect(onCalendarRead).toHaveBeenCalledWith([], undefined);
+});

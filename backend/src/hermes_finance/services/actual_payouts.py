@@ -1,10 +1,10 @@
 """Offline ICF-to-forecast evidence in the existing receipt/reconciliation stores."""
 
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import insert, or_, select, update
 from sqlalchemy.orm import Session
 
 from hermes_finance.database import coherent_read_snapshot, snapshot_read_result
@@ -688,6 +688,56 @@ def _distinct_current(session, actual, kind, forecast):
         return dependency == proof["dependency"] and not dependency["money_blockers"]
     except (MyBrokerError, KeyError, ValueError):
         return False
+
+
+def current_provider_state(session, payout, *, historical, historical_state=None):
+    """Review current attribution without reinterpreting any CLOSED forecast."""
+    if historical_state in {"paid", "unresolved"}:
+        return historical_state
+
+    links = list(
+        session.scalars(
+            select(AppliedPayoutReconciliation).where(
+                AppliedPayoutReconciliation.investment_cash_flow_id.is_not(None),
+                AppliedPayoutReconciliation.provider_event_key == event_key(payout),
+            )
+        )
+    )
+    if any(relation_state(session, link) == "paid" for link in links):
+        return "paid"
+
+    dates = {payout.payment_date}
+    if historical is not None:
+        dates.add(historical.payment_date)
+    actual_ids = {link.investment_cash_flow_id for link in links}
+    windows = [
+        InvestmentCashFlow.event_date.between(day - timedelta(days=3), day + timedelta(days=3))
+        for day in dates
+        if day is not None
+    ]
+    if windows:
+        actual_ids.update(
+            session.scalars(
+                select(InvestmentCashFlow.id).where(
+                    InvestmentCashFlow.account_id == payout.account_id,
+                    InvestmentCashFlow.instrument_id == payout.instrument_id,
+                    InvestmentCashFlow.flow_type == payout.event_kind,
+                    InvestmentCashFlow.currency == payout.currency,
+                    or_(*windows),
+                )
+            )
+        )
+    # Distinct evidence covers an exact actual/forecast pair. It cannot clear
+    # another nearby receipt, and proximity alone cannot establish payment.
+    for actual_id in actual_ids:
+        actual = session.get(InvestmentCashFlow, actual_id)
+        if (
+            historical is None
+            or actual is None
+            or not _distinct_current(session, actual, "app", historical)
+        ):
+            return "unresolved"
+    return None
 
 
 def obligations(

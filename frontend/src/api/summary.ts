@@ -1,5 +1,5 @@
 import { ApiClientError, apiRequest } from "./client";
-import type { IncomePlanSummary, MonthSummary, MoneyValue } from "./types";
+import type { IncomePlanSummary, MoneyValue, MonthSummary } from "./types";
 
 const UNAVAILABLE_MONEY: MoneyValue = { amount: "", currency: "RUB" };
 
@@ -49,8 +49,10 @@ export async function getMonthSummary(
 export function getIncomePlanSummary(
   monthId: number,
   signal?: AbortSignal,
+  current = false,
 ): Promise<IncomePlanSummary> {
   const params = new URLSearchParams({ forecast_version: "v1" });
+  if (current) params.set("current", "true");
   return apiRequest<IncomePlanSummary>(
     `/api/months/${monthId}/income-plan-summary?${params.toString()}`,
     {

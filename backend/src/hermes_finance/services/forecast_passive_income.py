@@ -61,6 +61,8 @@ def forecast_passive_income(
     session: Session,
     reporting_month_id: int,
     forecast_version: str,
+    *,
+    current: bool = False,
 ) -> ForecastPassiveIncomeResult:
     """Assemble forecast passive-income input from the database and calculate.
 
@@ -90,6 +92,7 @@ def forecast_passive_income(
         session,
         reporting_month_id=reporting_month_id,
         forecast_version=forecast_version,
+        current=current,
     )
 
     expected_flows: list[ExpectedFlow] = []

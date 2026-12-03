@@ -58,7 +58,9 @@ import { formatDate, formatMonth, formatQuantity } from "../lib/format";
 import { INSTRUMENT_TYPE_LABELS, labelOf, MONTH_STATUS_LABELS } from "../lib/labels";
 import { reasonCopy } from "../lib/reasonCopy";
 import { queryKeys } from "../queryClient";
+import { MonthDraftPayouts } from "./MonthDraftPayouts";
 import { latestClosedMonth, resolveMonthSelection } from "./monthSelection";
+import { calendarTotal, PayoutCalendar } from "./PayoutCalendar";
 import {
   executePayoutSelection,
   type FrozenPayoutGroup,
@@ -69,7 +71,6 @@ import { DataMonthContext, UiV2DataFrame } from "./UiV2DataShell";
 import styles from "./UiV2PayoutForecast.module.css";
 import { isQueryReady, UiV2Loading, UiV2Notice } from "./UiV2StateBlocks";
 import { UiV2StatementImportSection } from "./UiV2StatementImportSection";
-import { calendarTotal, PayoutCalendar } from "./PayoutCalendar";
 
 const PAYOUT_OUTCOME_LABELS: Record<PayoutExecutionResult["outcome"], string> = {
   CONFIRMED: "Сохранение подтверждено",
@@ -270,7 +271,9 @@ function PayoutForecastTool({
   monthId,
   close,
   onApplyingChange,
+  currentForecast,
 }: {
+  currentForecast: boolean;
   onApplyingChange: (active: boolean) => void;
   monthId: number;
   close: MonthlyCloseReturnContext | null;
@@ -363,131 +366,136 @@ function PayoutForecastTool({
     return `${instrumentText} · ${account?.name ?? "Неизвестный счёт"}`;
   }
 
-  const readContext = useCallback(async (target: number, targetVersion: string) => {
-    const generation = ++readGeneration.current;
-    setLoadingContext(true);
-    setContextError(null);
-    setMonthMismatch(false);
-    setMappings([]);
-    setMappingUnavailable(false);
-    setSavedConflict(null);
-    setDiagnosticsPending(true);
-    try {
-      const [
-        freshMonth,
-        accountRows,
-        instrumentRows,
-        positionRows,
-        [calendarRead, refreshRead],
-        expectedRows,
-      ] = await Promise.all([
-        getMonth(target),
-        listAccounts(),
-        listInstruments({ active: true }),
-        listPositions(target),
-        Promise.allSettled([
-          listPayoutCalendar(target, targetVersion),
-          getPayoutRefreshStatus(target),
-        ]),
-        listExpectedFlows(target, targetVersion),
-      ]);
-      if (!alive.current || generation !== readGeneration.current) return;
-      if (
-        freshMonth.id !== target ||
-        positionRows.some((row) => row.reporting_month_id !== target) ||
-        expectedRows.some((row) => row.reporting_month_id !== target)
-      ) {
-        setMonthMismatch(true);
-        setMonth(null);
-        setAccounts([]);
-        setInstruments([]);
-        setPositions([]);
-        setCalendar([]);
-        setRefreshStatus(null);
-        setExpectedCount(null);
-        return;
-      }
-      setMonth(freshMonth);
-      setAccounts(accountRows);
-      setInstruments(instrumentRows);
-      setPositions(positionRows);
-      if (calendarRead.status === "fulfilled") {
-        setCalendar(calendarRead.value);
-        setCalendarLoaded(true);
-      }
-      // Date and status must describe the same successful calendar read.
-      if (calendarRead.status === "fulfilled") {
-        setRefreshStatus(
-          refreshRead.status === "fulfilled" && refreshRead.value.reporting_month_id === target
-            ? refreshRead.value
+  const readContext = useCallback(
+    async (target: number, targetVersion: string) => {
+      const generation = ++readGeneration.current;
+      setLoadingContext(true);
+      setContextError(null);
+      setMonthMismatch(false);
+      setMappings([]);
+      setMappingUnavailable(false);
+      setSavedConflict(null);
+      setDiagnosticsPending(true);
+      try {
+        const [
+          freshMonth,
+          accountRows,
+          instrumentRows,
+          positionRows,
+          [calendarRead, refreshRead],
+          expectedRows,
+        ] = await Promise.all([
+          getMonth(target),
+          listAccounts(),
+          listInstruments({ active: true }),
+          listPositions(target),
+          Promise.allSettled([
+            currentForecast && targetVersion === "v1"
+              ? listPayoutCalendar(target, targetVersion, undefined, true)
+              : listPayoutCalendar(target, targetVersion),
+            getPayoutRefreshStatus(target),
+          ]),
+          listExpectedFlows(target, targetVersion),
+        ]);
+        if (!alive.current || generation !== readGeneration.current) return;
+        if (
+          freshMonth.id !== target ||
+          positionRows.some((row) => row.reporting_month_id !== target) ||
+          expectedRows.some((row) => row.reporting_month_id !== target)
+        ) {
+          setMonthMismatch(true);
+          setMonth(null);
+          setAccounts([]);
+          setInstruments([]);
+          setPositions([]);
+          setCalendar([]);
+          setRefreshStatus(null);
+          setExpectedCount(null);
+          return;
+        }
+        setMonth(freshMonth);
+        setAccounts(accountRows);
+        setInstruments(instrumentRows);
+        setPositions(positionRows);
+        if (calendarRead.status === "fulfilled") {
+          setCalendar(calendarRead.value);
+          setCalendarLoaded(true);
+        }
+        // Date and status must describe the same successful calendar read.
+        if (calendarRead.status === "fulfilled") {
+          setRefreshStatus(
+            refreshRead.status === "fulfilled" && refreshRead.value.reporting_month_id === target
+              ? refreshRead.value
+              : null,
+          );
+        }
+        if (
+          calendarRead.status === "rejected" ||
+          refreshRead.status === "rejected" ||
+          (refreshRead.status === "fulfilled" && refreshRead.value.reporting_month_id !== target)
+        ) {
+          setContextError("Не удалось перечитать сохранённый прогноз или его состояние.");
+        }
+        setExpectedCount(expectedRows.length);
+        setSelectedPositionId((current) =>
+          positionRows.some((row) => String(row.id) === current)
+            ? current
+            : positionRows[0]
+              ? String(positionRows[0].id)
+              : "",
+        );
+        setLoadingContext(false);
+        const mappingInstrumentIds = [
+          ...new Set(
+            positionRows
+              .filter((position) => {
+                const instrument = instrumentRows.find((row) => row.id === position.instrument_id);
+                return (
+                  instrument &&
+                  ["stock", "bond"].includes(instrument.instrument_type) &&
+                  /^\d+(?:\.\d+)?$/.test(position.quantity) &&
+                  /[1-9]/.test(position.quantity)
+                );
+              })
+              .map((row) => row.instrument_id),
+          ),
+        ];
+        const mappingReadsPromise = Promise.allSettled(
+          mappingInstrumentIds.map(async (id) => {
+            const value = await getInstrumentMapping(id);
+            if (value.instrument_id !== id) throw new Error("Сопоставление другой бумаги.");
+            return value;
+          }),
+        );
+        const [mappingReads, readiness] = await Promise.all([
+          mappingReadsPromise,
+          getCloseReadiness(target).catch(() => null),
+        ]);
+        if (!alive.current || generation !== readGeneration.current) return;
+        setMappings(mappingReads.flatMap((row) => (row.status === "fulfilled" ? [row.value] : [])));
+        setMappingUnavailable(mappingReads.some((row) => row.status === "rejected"));
+        // Local-only readback: no provider request happens here.
+        const readinessMatches =
+          readiness &&
+          readiness.year === freshMonth.year &&
+          readiness.month === freshMonth.month &&
+          readiness.status === freshMonth.status &&
+          readiness.snapshot_date === freshMonth.snapshot_date;
+        setSavedConflict(
+          readinessMatches
+            ? readiness.items.some((item) => item.code === "unresolved_payout_reconciliation")
             : null,
         );
+        setDiagnosticsPending(false);
+      } catch (cause) {
+        if (alive.current && generation === readGeneration.current)
+          setContextError(formatApiError(cause));
+      } finally {
+        if (alive.current && generation === readGeneration.current) setLoadingContext(false);
       }
-      if (
-        calendarRead.status === "rejected" ||
-        refreshRead.status === "rejected" ||
-        (refreshRead.status === "fulfilled" && refreshRead.value.reporting_month_id !== target)
-      ) {
-        setContextError("Не удалось перечитать сохранённый прогноз или его состояние.");
-      }
-      setExpectedCount(expectedRows.length);
-      setSelectedPositionId((current) =>
-        positionRows.some((row) => String(row.id) === current)
-          ? current
-          : positionRows[0]
-            ? String(positionRows[0].id)
-            : "",
-      );
-      setLoadingContext(false);
-      const mappingInstrumentIds = [
-        ...new Set(
-          positionRows
-            .filter((position) => {
-              const instrument = instrumentRows.find((row) => row.id === position.instrument_id);
-              return (
-                instrument &&
-                ["stock", "bond"].includes(instrument.instrument_type) &&
-                /^\d+(?:\.\d+)?$/.test(position.quantity) &&
-                /[1-9]/.test(position.quantity)
-              );
-            })
-            .map((row) => row.instrument_id),
-        ),
-      ];
-      const mappingReadsPromise = Promise.allSettled(
-        mappingInstrumentIds.map(async (id) => {
-          const value = await getInstrumentMapping(id);
-          if (value.instrument_id !== id) throw new Error("Сопоставление другой бумаги.");
-          return value;
-        }),
-      );
-      const [mappingReads, readiness] = await Promise.all([
-        mappingReadsPromise,
-        getCloseReadiness(target).catch(() => null),
-      ]);
-      if (!alive.current || generation !== readGeneration.current) return;
-      setMappings(mappingReads.flatMap((row) => (row.status === "fulfilled" ? [row.value] : [])));
-      setMappingUnavailable(mappingReads.some((row) => row.status === "rejected"));
-      // Local-only readback: no provider request happens here.
-      const readinessMatches =
-        readiness &&
-        readiness.year === freshMonth.year &&
-        readiness.month === freshMonth.month &&
-        readiness.status === freshMonth.status &&
-        readiness.snapshot_date === freshMonth.snapshot_date;
-      setSavedConflict(
-        readinessMatches
-          ? readiness.items.some((item) => item.code === "unresolved_payout_reconciliation")
-          : null,
-      );
-      setDiagnosticsPending(false);
-    } catch (cause) {
-      if (alive.current && generation === readGeneration.current)
-        setContextError(formatApiError(cause));
-    } finally {
-      if (alive.current && generation === readGeneration.current) setLoadingContext(false);
-    }
-  }, []);
+    },
+    [currentForecast],
+  );
 
   useEffect(() => {
     alive.current = true;
@@ -1115,6 +1123,20 @@ function PayoutForecastTool({
             </Button>
           </div>
         </div>
+        {(currentForecast || !readOnly) && !close && version === "v1" && (
+          <MonthDraftPayouts
+            monthId={month.id}
+            closed={readOnly}
+            current={currentForecast}
+            disabled={applying}
+            onBusyChange={onApplyingChange}
+            onCalendarRead={(rows, freshStatus) => {
+              setCalendar(rows);
+              setCalendarLoaded(true);
+              if (freshStatus?.reporting_month_id === month.id) setRefreshStatus(freshStatus);
+            }}
+          />
+        )}
         <dl className={styles.totals}>
           <div>
             <dt>Прогноз дохода · купоны и дивиденды</dt>
@@ -1135,8 +1157,8 @@ function PayoutForecastTool({
           </div>
         </dl>
         <p className="muted tiny">
-          Приблизительно · от снимка {formatDate(month.snapshot_date)} · {dateLabel} Личный налог по
-          выплатам T-Invest не учтён.
+          Приблизительно · от снимка {formatDate(month.snapshot_date)} ·{" "}
+          {currentForecast ? "" : dateLabel} Личный налог по выплатам T-Invest не учтён.
         </p>
         <p className={styles.composition}>
           Купоны{" "}
@@ -1574,6 +1596,12 @@ export default function UiV2PayoutForecastPage() {
         : null
     : null;
   const close = parseMonthlyCloseReturnContext(params);
+  const latestClosed =
+    month?.status === "closed" && latestClosedMonth(months.data ?? [])?.id === month.id;
+  const currentForecast = latestClosed && params.get("forecast") !== "history" && !close;
+  const alternateForecastParams = new URLSearchParams(params);
+  if (currentForecast) alternateForecastParams.set("forecast", "history");
+  else alternateForecastParams.delete("forecast");
   const returnPath = close && close.monthId === month?.id ? monthlyCloseReturnPath(close) : null;
   const [payoutWriteActive, setPayoutWriteActive] = useState(false);
   const [statementWriteActive, setStatementWriteActive] = useState(false);
@@ -1636,6 +1664,11 @@ export default function UiV2PayoutForecastPage() {
             </option>
           ))}
         </select>
+        {latestClosed && !close && (
+          <Link to={`${location.pathname}?${alternateForecastParams}`}>
+            {currentForecast ? "Прогноз на момент закрытия" : "Текущий прогноз"}
+          </Link>
+        )}
         {returnPath ? <Link to={returnPath}>Вернуться к закрытию</Link> : null}
         {!returnPath && close ? (
           <span className="muted tiny" role="status">
@@ -1663,6 +1696,7 @@ export default function UiV2PayoutForecastPage() {
             <PayoutForecastTool
               key={`${month.id}:${location.search}`}
               monthId={month.id}
+              currentForecast={currentForecast}
               onApplyingChange={setPayoutWriteActive}
               close={close && close.monthId === month.id ? close : null}
             />

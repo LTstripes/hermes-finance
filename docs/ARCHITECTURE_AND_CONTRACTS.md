@@ -13367,7 +13367,10 @@ unverified even when each requested date window succeeds.
 #### Financial-DRAFT forecast refresh
 
 `GET /api/months/{id}/draft-payouts` returns eligibility, a dependency digest and a
-digest of the full presented context. A completed refresh returns that full digest
+digest of the full presented context. Eligibility checks the accepted source and account
+binding, exact dated actual quantity, instrument identity and competing endpoints for
+the holding. Account-wide Money and Close findings do not establish position eligibility.
+A completed refresh returns that full digest
 only when its pinned source remains current; the UI compares it to the independent
 reread before showing the result. `POST /api/months/{id}/draft-payouts/refresh` remains the explicit provider action.
 Successful new strict financial SOURCE acceptance through `POST /api/broker-months/apply`
@@ -14844,6 +14847,31 @@ An active event temporarily `missing_from_provider` remains counted at the last 
 
 Duplicate/reconciliation state determines one vs two countable rows; there must be no hidden accidental double count.
 
+
+#### Current reference forecast (#1298)
+
+The latest CLOSED report supplies the quantity date and accepted positions for
+the explicit `GET /api/months/{id}/current-payouts` and
+`POST /api/months/{id}/current-payouts/refresh` flow. The POST requires the
+current context digest. It only writes verified per-position T-Invest schedules
+and check timestamps in `current_payout_forecasts`. Existing provider payout
+Apply and actual settlement retain their existing reporting-month guards.
+The position, historical forecast, financial facts and catalog mapping are read-only
+in this flow. An unmapped security requires exact ISIN, type, currency and
+provider UID verification. Another Close or Reopen invalidates the refresh scope.
+
+`GET /api/payouts/calendar?current=true` explicitly requests the current
+reference view for the latest CLOSED report, starting after its snapshot date.
+For each accepted current provider identity, the existing C9 calendar uses
+the current value in place of the matching historical provider event. Manual
+duplicate rules and known or possible actual attribution still control counting.
+A structurally valid empty response records the successful check without
+retiring earlier events. A material provider or local change during confirmation
+requires another explicit refresh.
+
+Income planning and the cash-flow ladder explicitly request the same current
+calendar. Default month reports, historical exports, Close and frozen scenarios
+use the saved month forecast. Neither forecast path creates actual cash flows.
 
 <a id="c9-0011-automatic-investment-payout-calendar-18-b-forecast-passive-income-c04"></a>
 #### B. Forecast passive income (C04)

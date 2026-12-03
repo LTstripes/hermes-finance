@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from enum import StrEnum
 
 from sqlalchemy import select
@@ -99,17 +99,19 @@ def merged_payout_calendar(
     reporting_month_id: int,
     forecast_version: str,
     from_date: date | None = None,
+    current: bool = False,
 ) -> tuple[MergedPayoutCalendarMonth, ...]:
     """Reuse the same calendar only inside this immutable read snapshot."""
     return snapshot_read_result(
         session,
         "merged_payout_calendar",
-        (reporting_month_id, forecast_version, from_date),
+        (reporting_month_id, forecast_version, from_date, current),
         lambda: _merged_payout_calendar(
             session,
             reporting_month_id=reporting_month_id,
             forecast_version=forecast_version,
             from_date=from_date,
+            current=current,
         ),
     )
 
@@ -120,6 +122,7 @@ def _merged_payout_calendar(
     reporting_month_id: int,
     forecast_version: str,
     from_date: date | None = None,
+    current: bool = False,
 ) -> tuple[MergedPayoutCalendarMonth, ...]:
     """Merge countable manual and applied-provider expected payouts read-only."""
 
@@ -133,6 +136,13 @@ def _merged_payout_calendar(
             raise ReportingMonthNotFoundError(f"reporting month {reporting_month_id} was not found")
         start = from_date or month.snapshot_date
         end_exclusive = _one_year_after(start)
+        if current:
+            from hermes_finance.services.draft_payouts import latest_closed_id
+
+            if latest_closed_id(session) == reporting_month_id:
+                start = max(start, month.snapshot_date + timedelta(days=1))
+            else:
+                current = False
 
         manual_rows = session.execute(
             select(ExpectedCashFlow, Account.name, Instrument.name)
@@ -159,18 +169,22 @@ def _merged_payout_calendar(
             )
         )
 
-        provider_rows = session.execute(
+        provider_query = (
             select(AppliedProviderPayout, Account.name, Instrument.name)
             .join(Account, AppliedProviderPayout.account_id == Account.id)
             .outerjoin(Instrument, AppliedProviderPayout.instrument_id == Instrument.id)
             .where(
                 AppliedProviderPayout.reporting_month_id == reporting_month_id,
                 AppliedProviderPayout.lifecycle == AppliedPayoutLifecycle.ACTIVE.value,
+            )
+            .order_by(AppliedProviderPayout.payment_date, AppliedProviderPayout.id)
+        )
+        if not current:
+            provider_query = provider_query.where(
                 AppliedProviderPayout.payment_date >= start,
                 AppliedProviderPayout.payment_date < end_exclusive,
             )
-            .order_by(AppliedProviderPayout.payment_date, AppliedProviderPayout.id)
-        ).all()
+        provider_rows = session.execute(provider_query).all()
 
         reconciliations = list(
             session.scalars(
@@ -198,6 +212,36 @@ def _merged_payout_calendar(
             day = row.payment_date if kind == "app" else row.expected_date
             if start <= day < end_exclusive:
                 incomplete_periods.add((day.year, day.month))
+
+    if current:
+        from hermes_finance.services.actual_payouts import current_provider_state, event_key
+        from hermes_finance.services.draft_payouts import current_provider_rows
+
+        historical = {event_key(row[0]): row for row in provider_rows}
+        overlays = {
+            event_key(row[0]): row
+            for row in current_provider_rows(session, reporting_month_id, version)
+        }
+        provider_rows = []
+        actual_states = actual_states.copy()
+        for key, row in (historical | overlays).items():
+            payout = row[0]
+            day = payout.payment_date
+            if not start <= day < end_exclusive:
+                continue
+            provider_rows.append(row)
+            saved = historical[key][0] if key in historical else None
+            state = current_provider_state(
+                session,
+                payout,
+                historical=saved,
+                historical_state=actual_states.get(("app", saved.id)) if saved else None,
+            )
+            if state is not None:
+                actual_states["app", payout.id] = state
+            if state == "unresolved":
+                incomplete_periods.add((day.year, day.month))
+
     manual_by_id = {flow.id: flow for flow, _, _ in manual_rows}
     manual_version_by_id = {flow.id: flow for flow in manual_duplicate_pool}
     reconciliation_by_payout = {item.applied_payout_id: item for item in reconciliations}

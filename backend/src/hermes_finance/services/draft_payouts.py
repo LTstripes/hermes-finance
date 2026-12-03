@@ -1,19 +1,21 @@
-"""DRAFT-only orchestration of the existing forecast reader/writer.
+"""Refresh DRAFT forecasts or the current reference schedule from latest CLOSED.
 
 No source acceptance, actual payout, ECF, progress journal or background retry.
 Each position commits independently; every refresh starts with fresh reads.
 """
 
+import json
 from collections import Counter
 from copy import deepcopy
-from datetime import timedelta
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from threading import Condition
 from time import monotonic
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from hermes_finance.database import coherent_read_snapshot
+from hermes_finance.database import coherent_read_snapshot, snapshot_read_result
 from hermes_finance.domain import InstrumentType, MarketMappingState
 from hermes_finance.market_data.dto import T_INVEST_PROVIDER, QuoteStatus
 from hermes_finance.market_data.payout import PayoutEventKind
@@ -23,24 +25,35 @@ from hermes_finance.persistence import (
     AppliedPayoutReconciliation,
     AppliedPayoutRevision,
     AppliedProviderPayout,
+    BrokerIdentityMapping,
     BrokerMonthApply,
+    CurrentPayoutForecast,
     ExpectedCashFlow,
     Instrument,
     InstrumentMarketMapping,
     InvestmentCashFlow,
+    MyBrokerImport,
     PositionSnapshot,
     ReportingMonth,
 )
 from hermes_finance.services import actual_payouts, broker_months
 from hermes_finance.services import broker_month_journal as journal
 from hermes_finance.services._guard import require_editable_reporting_month
-from hermes_finance.services.instrument_mappings import get_instrument_mapping, set_accepted_mapping
+from hermes_finance.services.instrument_mappings import (
+    get_instrument_mapping,
+    set_accepted_mapping,
+    verify_identity_with_provider,
+)
+from hermes_finance.services.mybroker_dispositions import (
+    accepted_account_binding,
+    effective_bindings,
+)
 from hermes_finance.services.payout_apply import PayoutApplySelection, apply_payout_preview
 from hermes_finance.services.payout_calendar import merged_payout_calendar
 from hermes_finance.services.payout_preview import PayoutPreviewStatus, build_payout_preview
 from hermes_finance.services.reporting_months import ReportingMonthNotFoundError
 from hermes_finance.services.source_native import NATIVE_SOURCE
-from hermes_finance.statement_import.mybroker import digest
+from hermes_finance.statement_import.mybroker import canonical, digest
 
 
 class AcceptanceRefresh:
@@ -124,24 +137,122 @@ def _forecast_token(session):
                 AppliedPayoutRevision,
                 AppliedPayoutReconciliation,
                 ExpectedCashFlow,
+                CurrentPayoutForecast,
             )
         ]
     )
 
 
-def _context(session, month_id):
-    month = session.get(ReportingMonth, month_id, populate_existing=True)
-    if month is None:
-        raise ReportingMonthNotFoundError("reporting month not found")
+def _position_authority(session, month, position, instrument, receipt):
+    """Validate the accepted endpoint for this holding independently of Money."""
+    source = session.get(MyBrokerImport, receipt.import_id, populate_existing=True)
+    accepted = journal.payload(receipt)
+    if (
+        source is None
+        or digest([source.normalized_json, source.mappings_json, source.parser_version])
+        != accepted["source_digest"]
+    ):
+        return {"source_authority_changed"}
+
+    document = json.loads(source.normalized_json)
+    endpoints = [row for row in document["positions"] if row["isin"] == instrument.isin]
+    if (
+        len(endpoints) != 1
+        or source.covered_from != month.period_start
+        or source.covered_to != month.snapshot_date
+        or month.period_end != month.snapshot_date
+        or position.source_row_key
+        != digest(
+            [
+                "mybroker-native-position-v1",
+                position.account_id,
+                instrument.isin,
+                document["covered_to"],
+            ]
+        )
+        or Decimal(endpoints[0]["actual_quantity"]) != position.quantity
+    ):
+        return {"source_projection_changed"}
+
+    if accepted["instruments"].get(str(instrument.id)) != [
+        instrument.isin,
+        instrument.instrument_type,
+        instrument.currency,
+    ]:
+        return {"instrument_metadata_changed"}
+    if any(
+        control["isin"] == instrument.isin
+        and control["difference"] is not None
+        and Decimal(control["difference"]) != 0
+        for control in accepted.get("quantity_controls", [])
+    ):
+        return {"quantity_control_mismatch"}
+    binding = accepted_account_binding(session, source, endpoints[0]["source_account"])
+    if binding is None or binding["hermes_id"] != position.account_id:
+        return {"account_binding_changed"}
+    expected = [
+        b
+        for b in json.loads(source.mappings_json)
+        if b["kind"] == "instrument" and b["identity"] == instrument.isin
+    ]
+    current = [
+        b
+        for b in effective_bindings(session, source)
+        if b["kind"] == "instrument" and b["identity"] == instrument.isin
+    ]
+    if len(expected) != 1 or expected != current or expected[0]["hermes_id"] != instrument.id:
+        return {"accepted_mapping_changed"}
+    mapping = session.get(BrokerIdentityMapping, expected[0]["mapping_id"])
+    if not mapping or (mapping.status, mapping.provider_identity, mapping.hermes_target_id) != (
+        "effective",
+        instrument.isin,
+        instrument.id,
+    ):
+        return {"accepted_mapping_changed"}
+
+    intersecting = snapshot_read_result(
+        session,
+        "payout_position_intersecting_sources",
+        (source.id, position.account_id),
+        lambda: list(broker_months._intersecting_sources(session, document, position.account_id)),
+    )
+    for other in intersecting:
+        if other.id == source.id or other.covered_to != source.covered_to:
+            continue
+        for row in json.loads(other.normalized_json)["positions"]:
+            if (
+                row["isin"] == instrument.isin
+                and Decimal(row["actual_quantity"]) != position.quantity
+            ):
+                return {"overlapping_endpoint_conflict"}
+    return set()
+
+
+def latest_closed_id(session):
+    return session.scalar(
+        select(ReportingMonth.id)
+        .where(ReportingMonth.status == "closed")
+        .order_by(ReportingMonth.snapshot_date.desc(), ReportingMonth.id.desc())
+        .limit(1)
+    )
+
+
+def _is_refreshable(session, month, current):
+    return (
+        month.status == "closed" and latest_closed_id(session) == month.id
+        if current
+        else month.status == "draft"
+    )
+
+
+def _position_items(session, month, *, current):
+    month_id = month.id
     receipts = [
         r
         for r in broker_months._rows(session, BrokerMonthApply)
         if r.reporting_month_id == month_id and journal.kind(r) == journal.SOURCE
     ]
-    readiness = {
-        r.account_id: broker_months._account_readiness(session, month_id, r.account_id)
-        for r in receipts
-    }
+    refreshable = _is_refreshable(session, month, current)
     items = []
     for position in broker_months._rows(session, PositionSnapshot):
         if position.reporting_month_id != month_id:
@@ -151,7 +262,7 @@ def _context(session, month_id):
             continue
         account = session.get(Account, position.account_id, populate_existing=True)
         instrument = session.get(Instrument, position.instrument_id, populate_existing=True)
-        reasons = set(readiness.get(position.account_id, []))
+        reasons = set()
         bases = [
             r
             for r in receipts
@@ -159,10 +270,12 @@ def _context(session, month_id):
             and r.import_id == position.source_import_id
             and position.id in journal.payload(r)["position_ids"]
         ]
-        if not bases:
+        if len(bases) != 1:
             reasons.add("financial_draft_required")
-        if month.status != "draft":
-            reasons.add("closed_month")
+        elif instrument:
+            reasons.update(_position_authority(session, month, position, instrument, bases[0]))
+        if not refreshable:
+            reasons.add("latest_closed_required" if current else "closed_month")
         if (
             not account
             or account.status != "active"
@@ -193,25 +306,45 @@ def _context(session, month_id):
                 "reason_codes": sorted(reasons),
             }
         )
+    return items
+
+
+def _context(session, month_id, *, current=False, version="v1"):
+    month = session.get(ReportingMonth, month_id, populate_existing=True)
+    if month is None:
+        raise ReportingMonthNotFoundError("reporting month not found")
+    items = _position_items(session, month, current=current)
     source_token = broker_months._dependencies(session)
     context = {
         "reporting_month_id": month_id,
         "snapshot_date": month.snapshot_date.isoformat(),
         "status": month.status,
-        "context_digest": digest([source_token, _forecast_token(session)]),
+        "context_digest": digest([source_token, _forecast_token(session), month_id, current]),
         "eligible_positions": sum(item["eligible"] for item in items),
         "items": items,
     }
+    if current:
+        checked_at = session.scalar(
+            select(CurrentPayoutForecast.checked_at)
+            .join(PositionSnapshot, PositionSnapshot.id == CurrentPayoutForecast.position_id)
+            .where(
+                PositionSnapshot.reporting_month_id == month_id,
+                CurrentPayoutForecast.forecast_version == version,
+            )
+            .order_by(CurrentPayoutForecast.checked_at.desc())
+            .limit(1)
+        )
+        context["forecast_as_of"] = checked_at.isoformat() if checked_at else None
     context["view_digest"] = digest(context)
     return context, source_token
 
 
-def read_context(session, month_id):
+def read_context(session, month_id, *, current=False):
     with coherent_read_snapshot(session):
-        return _context(session, month_id)[0]
+        return _context(session, month_id, current=current)[0]
 
 
-def _source_current(session, month_id, source_token):
+def _source_current(session, month_id, source_token, *, current=False):
     month = session.get(ReportingMonth, month_id, populate_existing=True)
     connection = session.connection()
     return (
@@ -219,29 +352,27 @@ def _source_current(session, month_id, source_token):
         and connection.exec_driver_sql("PRAGMA data_version").scalar_one()
         == session.info["draft_payout_data_version"]
         and month is not None
-        and month.status == "draft"
+        and _is_refreshable(session, month, current)
         and broker_months._dependencies(session) == source_token
     )
 
 
-def _ensure_mapping(session, item, month_id, source_token, tokens, provider):
+def _resolve_mapping(session, item, month_id, source_token, tokens, provider, *, current=False):
     instrument_id = item["instrument_id"]
     mapping_token = tokens[instrument_id]
     with coherent_read_snapshot(session):
         if (
-            not _source_current(session, month_id, source_token)
+            not _source_current(session, month_id, source_token, current=current)
             or _mapping_token(session, instrument_id) != mapping_token
         ):
-            return "draft_changed"
+            return "draft_changed", None
         mapping = get_instrument_mapping(session, instrument_id)
         if mapping.state is MarketMappingState.EXCLUDED:
-            return "mapping_excluded"
+            return "mapping_excluded", None
         if mapping.identity is not None:
-            return (
-                None
-                if mapping.identity.provider == T_INVEST_PROVIDER
-                else "mapping_provider_unsupported"
-            )
+            if mapping.identity.provider != T_INVEST_PROVIDER:
+                return "mapping_provider_unsupported", None
+            return None, mapping.identity.provider_instrument_id
         if (
             session.scalar(
                 select(AppliedProviderPayout.id)
@@ -252,7 +383,7 @@ def _ensure_mapping(session, item, month_id, source_token, tokens, provider):
             )
             is not None
         ):
-            return "mapping_review_required"
+            return "mapping_review_required", None
         instrument = session.get(Instrument, instrument_id)
         kind, isin = InstrumentType(instrument.instrument_type), instrument.isin
     # Only the public ISIN/type leave Hermes. No account/quantity/source payload.
@@ -262,7 +393,11 @@ def _ensure_mapping(session, item, month_id, source_token, tokens, provider):
         or len(candidates.candidates) != 1
         or candidates.rejected
     ):
-        return "mapping_" + candidates.status.value
+        return (
+            "mapping_ambiguous"
+            if candidates.status is QuoteStatus.OK
+            else "mapping_" + candidates.status.value
+        ), None
     candidate = candidates.candidates[0]
     if (
         candidate.identity.provider != T_INVEST_PROVIDER
@@ -271,12 +406,22 @@ def _ensure_mapping(session, item, month_id, source_token, tokens, provider):
         or candidate.instrument_kind is not kind
         or candidate.currency != "RUB"
     ):
-        return "mapping_exact_identity_required"
+        return "mapping_exact_identity_required", None
+
+    uid = candidate.identity.provider_instrument_id
+    if current:
+        verify_identity_with_provider(
+            instrument=instrument,
+            identity=candidate.identity,
+            provider=provider,
+            require_exact=True,
+        )
+        return None, uid
 
     def before_write():
         require_editable_reporting_month(session, month_id)
         if (
-            not _source_current(session, month_id, source_token)
+            not _source_current(session, month_id, source_token, current=current)
             or _mapping_token(session, instrument_id) != mapping_token
         ):
             raise ValueError("draft_changed")
@@ -285,7 +430,7 @@ def _ensure_mapping(session, item, month_id, source_token, tokens, provider):
         session,
         instrument_id,
         provider=T_INVEST_PROVIDER,
-        provider_instrument_id=candidate.identity.provider_instrument_id,
+        provider_instrument_id=uid,
         isin=isin,
         verify_provider=provider,
         require_exact=True,
@@ -294,10 +439,10 @@ def _ensure_mapping(session, item, month_id, source_token, tokens, provider):
         # after commit must not be adopted as this batch's verified identity.
         after_flush=lambda row: tokens.__setitem__(instrument_id, _material(row)),
     )
-    return None
+    return None, uid
 
 
-def _actual_review(session, row, states):
+def _actual_review(session, row, states, *, current=False):
     state = states.get(("app", row.applied_payout_id))
     if state in {"paid", "unresolved"}:
         return state
@@ -311,12 +456,27 @@ def _actual_review(session, row, states):
         event_kind=row.event_kind.value,
         identity_key=row.identity_key,
     )
+    probe.currency = row.currency
+    probe.payment_date = row.payment_date
+    if current:
+        historical = (
+            session.get(AppliedProviderPayout, row.applied_payout_id)
+            if row.applied_payout_id is not None
+            else None
+        )
+        return actual_payouts.current_provider_state(
+            session, probe, historical=historical, historical_state=state
+        )
+    return _actual_conflict(session, probe)
+
+
+def _actual_conflict(session, payout):
     if (
         session.scalar(
             select(AppliedPayoutReconciliation.id)
             .where(
                 AppliedPayoutReconciliation.investment_cash_flow_id.is_not(None),
-                AppliedPayoutReconciliation.provider_event_key == actual_payouts.event_key(probe),
+                AppliedPayoutReconciliation.provider_event_key == actual_payouts.event_key(payout),
             )
             .limit(1)
         )
@@ -324,16 +484,16 @@ def _actual_review(session, row, states):
     ):
         return "unresolved"
     if (
-        row.payment_date
+        payout.payment_date
         and session.scalar(
             select(InvestmentCashFlow.id)
             .where(
-                InvestmentCashFlow.account_id == row.account_id,
-                InvestmentCashFlow.instrument_id == row.instrument_id,
-                InvestmentCashFlow.flow_type == row.event_kind.value,
-                InvestmentCashFlow.currency == row.currency,
+                InvestmentCashFlow.account_id == payout.account_id,
+                InvestmentCashFlow.instrument_id == payout.instrument_id,
+                InvestmentCashFlow.flow_type == payout.event_kind,
+                InvestmentCashFlow.currency == payout.currency,
                 InvestmentCashFlow.event_date.between(
-                    row.payment_date - timedelta(days=3), row.payment_date + timedelta(days=3)
+                    payout.payment_date - timedelta(days=3), payout.payment_date + timedelta(days=3)
                 ),
             )
             .limit(1)
@@ -361,17 +521,19 @@ def _empty_coverage_valid(fetched, instrument_type, request):
     return required <= covered
 
 
-def _refresh_position(session, item, month_id, version, source_token, mapping_token, provider):
+def _refresh_position(
+    session, item, month_id, version, source_token, mapping_token, provider, uid, *, current=False
+):
     with coherent_read_snapshot(session):
         if (
-            not _source_current(session, month_id, source_token)
+            not _source_current(session, month_id, source_token, current=current)
             or _mapping_token(session, item["instrument_id"]) != mapping_token
         ):
             return "needs_review", ["draft_changed"], []
         month = session.get(ReportingMonth, month_id)
         start, end = actual_payouts._future_bounds(month)
-        mapping = get_instrument_mapping(session, item["instrument_id"])
-        uid = mapping.identity.provider_instrument_id
+        if current:
+            start += timedelta(days=1)
         if (
             session.scalar(
                 select(AppliedProviderPayout.id)
@@ -398,12 +560,26 @@ def _refresh_position(session, item, month_id, version, source_token, mapping_to
     fetched = provider.fetch_payouts(request)
     if fetched.provider != T_INVEST_PROVIDER or fetched.instrument_uid != uid or fetched.failures:
         return "error", ["provider_error"], []
+    if current:
+        return _save_current_position(
+            session,
+            item,
+            month_id,
+            version,
+            source_token,
+            mapping_token,
+            context_token,
+            request,
+            fetched,
+            provider,
+            instrument_type,
+        )
     if not fetched.events:
         if not _empty_coverage_valid(fetched, instrument_type, request):
             return "error", ["provider_error"], []
         with coherent_read_snapshot(session):
             if (
-                not _source_current(session, month_id, source_token)
+                not _source_current(session, month_id, source_token, current=current)
                 or _forecast_token(session) != context_token
                 or _mapping_token(session, item["instrument_id"]) != mapping_token
             ):
@@ -412,7 +588,7 @@ def _refresh_position(session, item, month_id, version, source_token, mapping_to
         return "unchanged", [], []
     with coherent_read_snapshot(session):
         if (
-            not _source_current(session, month_id, source_token)
+            not _source_current(session, month_id, source_token, current=current)
             or _forecast_token(session) != context_token
         ):
             return "needs_review", ["draft_changed"], []
@@ -498,8 +674,228 @@ def _refresh_position(session, item, month_id, version, source_token, mapping_to
     return "updated", sorted(reasons), [i.payout_id for i in result.items]
 
 
+def current_provider_rows(session, month_id, version):
+    """Project current cache rows into C9 without exposing them to settlement."""
+    if latest_closed_id(session) != month_id:
+        return []
+    month = session.get(ReportingMonth, month_id)
+    eligible = {
+        item["position_snapshot_id"]
+        for item in _position_items(session, month, current=True)
+        if item["eligible"]
+    }
+    if not eligible:
+        return []
+    saved_rows = session.execute(
+        select(CurrentPayoutForecast, PositionSnapshot, Account.name, Instrument.name)
+        .join(PositionSnapshot, PositionSnapshot.id == CurrentPayoutForecast.position_id)
+        .join(Account, Account.id == PositionSnapshot.account_id)
+        .join(Instrument, Instrument.id == PositionSnapshot.instrument_id)
+        .outerjoin(
+            InstrumentMarketMapping,
+            InstrumentMarketMapping.instrument_id == PositionSnapshot.instrument_id,
+        )
+        .where(
+            PositionSnapshot.reporting_month_id == month_id,
+            CurrentPayoutForecast.forecast_version == version,
+            CurrentPayoutForecast.position_quantity == PositionSnapshot.quantity,
+            or_(
+                InstrumentMarketMapping.instrument_id.is_(None),
+                (InstrumentMarketMapping.provider == T_INVEST_PROVIDER)
+                & (
+                    InstrumentMarketMapping.provider_instrument_id
+                    == CurrentPayoutForecast.provider_uid
+                )
+                & InstrumentMarketMapping.excluded.is_(False),
+            ),
+        )
+    )
+    rows = []
+    for saved, position, account_name, instrument_name in saved_rows:
+        if position.id not in eligible:
+            continue
+        for key, event in json.loads(saved.events_json).items():
+            payout = AppliedProviderPayout(
+                # Disjoint from persisted historical payout IDs and JS-safe.
+                id=-1 - int(digest([position.id, version, key])[:13], 16),
+                reporting_month_id=month_id,
+                account_id=position.account_id,
+                instrument_id=position.instrument_id,
+                source_position_snapshot_id=position.id,
+                provider=T_INVEST_PROVIDER,
+                provider_instrument_uid=saved.provider_uid,
+                lifecycle="active",
+                currency="RUB",
+                quantity=saved.position_quantity,
+                is_approximate=True,
+                **{**event, "payment_date": date.fromisoformat(event["payment_date"])},
+            )
+            rows.append((payout, account_name, instrument_name))
+    return rows
+
+
+def _current_payload(session, item, month_id, version, request, fetched, instrument_type):
+    if (
+        fetched.provider != T_INVEST_PROVIDER
+        or fetched.instrument_uid != request.instrument_uid
+        or fetched.failures
+        or (not fetched.events and not _empty_coverage_valid(fetched, instrument_type, request))
+    ):
+        return {}, {"provider_error"}
+    if not fetched.events:
+        return {}, set()
+
+    preview = build_payout_preview(
+        session,
+        reporting_month_id=month_id,
+        account_id=item["account_id"],
+        instrument_id=item["instrument_id"],
+        position_snapshot_id=item["position_snapshot_id"],
+        forecast_version=version,
+        fetch_result=fetched,
+    )
+    states = actual_payouts.future_states(session, month_id)
+    counts = Counter((row.event_kind, row.identity_key) for row in preview.rows)
+    events, reasons = {}, set()
+    valid_kinds = (
+        {PayoutEventKind.DIVIDEND}
+        if instrument_type == "stock"
+        else {PayoutEventKind.COUPON, PayoutEventKind.REDEMPTION}
+    )
+    for row in preview.rows:
+        if row.status is PayoutPreviewStatus.MISSING_FROM_PROVIDER:
+            continue  # C9: omission alone cannot retire a saved event.
+        if (
+            row.provider != T_INVEST_PROVIDER
+            or row.instrument_uid != request.instrument_uid
+            or row.event_kind not in valid_kinds
+            or not row.identity_key
+            or counts[row.event_kind, row.identity_key] != 1
+        ):
+            reasons.add("payout_identity_review_required")
+            continue
+        actual = _actual_review(session, row, states, current=True)
+        if actual == "paid":
+            continue
+        if actual:
+            reasons.add("actual_payout_review_required")
+            continue
+        if (
+            row.manual_candidate_ids
+            or row.reconciliation
+            or row.applied_lifecycle not in {None, "active"}
+        ):
+            reasons.add("payout_identity_review_required")
+            continue
+        if (
+            row.status
+            not in {
+                PayoutPreviewStatus.NEW,
+                PayoutPreviewStatus.REVISED,
+                PayoutPreviewStatus.UNCHANGED,
+            }
+            or row.currency != "RUB"
+            or row.per_unit_amount is None
+            or row.total_amount_kopecks is None
+            or row.payment_date is None
+            or not request.calendar_from <= row.payment_date <= request.calendar_to
+        ):
+            reasons.add(row.status.value)
+            continue
+        key = digest([row.event_kind.value, row.identity_key])
+        events[key] = {
+            "event_kind": row.event_kind.value,
+            "identity_key": row.identity_key,
+            "payment_date": row.payment_date.isoformat(),
+            "per_unit_amount": str(row.per_unit_amount.normalize()),
+            "total_amount_kopecks": row.total_amount_kopecks,
+            "provider_status": row.provider_status,
+        }
+    return events, reasons
+
+
+def _save_current_position(
+    session,
+    item,
+    month_id,
+    version,
+    source_token,
+    mapping_token,
+    context_token,
+    request,
+    fetched,
+    provider,
+    instrument_type,
+):
+    def is_current():
+        return (
+            _source_current(session, month_id, source_token, current=True)
+            and _forecast_token(session) == context_token
+            and _mapping_token(session, item["instrument_id"]) == mapping_token
+        )
+
+    with coherent_read_snapshot(session):
+        if not is_current():
+            return "needs_review", ["draft_changed"], []
+        events, reasons = _current_payload(
+            session, item, month_id, version, request, fetched, instrument_type
+        )
+    if "provider_error" in reasons:
+        return "error", sorted(reasons), []
+    if reasons and not events:
+        return "needs_review", sorted(reasons), []
+
+    confirmed = provider.fetch_payouts(request) if events else fetched
+    with coherent_read_snapshot(session):
+        confirmed_payload = _current_payload(
+            session, item, month_id, version, request, confirmed, instrument_type
+        )
+    if confirmed_payload != (events, reasons):
+        return "needs_review", ["preview_changed"], []
+    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    if not is_current():
+        session.rollback()
+        return "needs_review", ["draft_changed"], []
+
+    position_id = item["position_snapshot_id"]
+    saved = session.get(CurrentPayoutForecast, (position_id, version))
+    if saved and saved.provider_uid != request.instrument_uid:
+        session.rollback()
+        return "needs_review", ["saved_provider_identity_changed"], []
+    quantity = Decimal(item["quantity"])
+    existing = (
+        json.loads(saved.events_json) if saved and saved.position_quantity == quantity else {}
+    )
+    merged = existing | events
+    events_json = canonical(merged)
+    if saved is None:
+        saved = CurrentPayoutForecast(position_id=position_id, forecast_version=version)
+        session.add(saved)
+    saved.provider_uid = request.instrument_uid
+    saved.position_quantity = quantity
+    saved.checked_at = datetime.now(UTC)
+    saved.events_json = events_json
+    session.commit()
+    with coherent_read_snapshot(session):
+        reread = session.get(CurrentPayoutForecast, (position_id, version), populate_existing=True)
+        if (
+            not _source_current(session, month_id, source_token, current=True)
+            or reread is None
+            or reread.events_json != events_json
+        ):
+            return "error", ["readback_unconfirmed"], []
+    return ("updated" if existing != merged else "unchanged"), sorted(reasons), []
+
+
 def refresh(
-    session, month_id, *, context_digest, forecast_version, mapping_provider, payout_provider
+    session,
+    month_id,
+    *,
+    context_digest,
+    forecast_version,
+    mapping_provider,
+    payout_provider,
+    current=False,
 ):
     # Pin one physical connection across short read/write transactions and I/O.
     # SQLite data_version changes on OTHER connections' commits, including
@@ -521,15 +917,27 @@ def refresh(
                 forecast_version=forecast_version,
                 mapping_provider=mapping_provider,
                 payout_provider=payout_provider,
+                current=current,
             )
 
 
 def _refresh(
-    session, month_id, *, context_digest, forecast_version, mapping_provider, payout_provider
+    session,
+    month_id,
+    *,
+    context_digest,
+    forecast_version,
+    mapping_provider,
+    payout_provider,
+    current=False,
 ):
     with coherent_read_snapshot(session):
-        context, source_token = _context(session, month_id)
-        if context["status"] != "draft" or context["context_digest"] != context_digest:
+        context, source_token = _context(session, month_id, current=current)
+        month = session.get(ReportingMonth, month_id)
+        if (
+            not _is_refreshable(session, month, current)
+            or context["context_digest"] != context_digest
+        ):
             raise ValueError("draft_changed")
         tokens = {
             i["instrument_id"]: _mapping_token(session, i["instrument_id"])
@@ -540,13 +948,14 @@ def _refresh(
         result = {**item, "status": "needs_review", "saved_payout_ids": []}
         if item["eligible"]:
             try:
-                reason = _ensure_mapping(
+                reason, uid = _resolve_mapping(
                     session,
                     item,
                     month_id,
                     source_token,
                     tokens,
                     mapping_provider,
+                    current=current,
                 )
                 if reason:
                     result["reason_codes"] = [reason]
@@ -569,6 +978,8 @@ def _refresh(
                         source_token,
                         tokens[item["instrument_id"]],
                         payout_provider,
+                        uid,
+                        current=current,
                     )
                     result.update(status=status, reason_codes=reasons, saved_payout_ids=ids)
             except Exception:
@@ -579,8 +990,8 @@ def _refresh(
         items.append(result)
     with coherent_read_snapshot(session):
         readback_digest = (
-            _context(session, month_id)[0]["view_digest"]
-            if _source_current(session, month_id, source_token)
+            _context(session, month_id, current=current, version=forecast_version)[0]["view_digest"]
+            if _source_current(session, month_id, source_token, current=current)
             else None
         )
     return {
