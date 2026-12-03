@@ -9,7 +9,7 @@
 
 Канонический main `66a486f9b7509c357db2f029983aa934c5503fb1` включает принятый [PR #1299](https://github.com/LTstripes/hermes-finance/pull/1299) поверх подготовки 1.29.0. На точном кандидате PR `bc10a37b221921db9a9a786843d91557ae142772` CI прошёл ([run 47077065067](https://github.com/LTstripes/hermes-finance/actions/runs/47077065067)); интегратор подтвердил независимое ревью. Миграция схемы не требуется.
 
-Ветка `codex/release-1.29.1` подготовлена от этого main штатным `scripts/prepare_release_version.py`. Release identity suite: 25 passed, 1 skipped (symlinks недоступны в Windows). Изменения PR #1299 и границы проверки описаны в [заметках 1.29.1](release-notes-1.29.1.md). Полный push CI main на `66a486f9b7509c357db2f029983aa934c5503fb1` прошёл ([run 47080906468](https://github.com/LTstripes/hermes-finance/actions/runs/47080906468)). Обязательные проверки PR кандидата 1.29.1 и полный CI его точного SHA остаются воротами выпуска.
+Ветка `codex/release-1.29.1` подготовлена от этого main штатным `scripts/prepare_release_version.py`. Release identity suite: 25 passed, 1 skipped (symlinks недоступны в Windows). Изменения PR #1299 и границы проверки описаны в [заметках 1.29.1](release-notes-1.29.1.md). Полный push CI main на `66a486f9b7509c357db2f029983aa934c5503fb1` прошёл ([run 47080906468](https://github.com/LTstripes/hermes-finance/actions/runs/47080906468)). [PR подготовки #1300](https://github.com/LTstripes/hermes-finance/pull/1300) открыт; его обязательные проверки и независимое ревью ожидаются. Полный CI точного release SHA останется воротом выпуска.
 
 <a id="s2"></a>
 ## 2. Integrated code and limitations
@@ -19,7 +19,7 @@
 <a id="s3"></a>
 ## 3. Next actions
 
-1. Открыть PR подготовки 1.29.1 и дождаться его обязательных проверок и независимого ревью.
+1. Дождаться обязательных проверок и независимого ревью PR подготовки [#1300](https://github.com/LTstripes/hermes-finance/pull/1300).
 2. Перед выпуском подтвердить успешный полный push CI на точном release SHA. Установка 1.29.0 в Stable по-прежнему требует отдельного принятого плана восстановления для миграции 0075.
 3. Сверить один месяц дневника с полной CSV-выпиской Альфы. Ручной Markdown добавить, если за месяц есть записи. После проверки итога и разбора исключений загрузить историю. [Задача дневника](https://github.com/LTstripes/hermes-finance/issues/1227#issuecomment-7059910834)
 4. При закрытии месяца сверить остатки накопительных счетов с банком на дату снимка. Импорт настоящей выписки и сверку проводит владелец.
