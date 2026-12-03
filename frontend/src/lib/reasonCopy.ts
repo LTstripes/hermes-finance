@@ -254,6 +254,7 @@ const COPY: Record<
   maturity_not_persisted: "срок погашения не указан",
   no_dated_payouts: "датированных событий в окне нет",
   unsupported_position_valuation: "оценка позиции непригодна для расчёта",
+  quantity_control_mismatch: "Количество по позиции расходится с движениями бумаг в выписке.",
   latest_closed_required: "Для текущего прогноза нужен последний закрытый снимок.",
   financial_draft_required: "Сначала сохрани финансовый DRAFT из проверенной выписки.",
   closed_month: {

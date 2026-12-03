@@ -180,6 +180,13 @@ def _position_authority(session, month, position, instrument, receipt):
         instrument.currency,
     ]:
         return {"instrument_metadata_changed"}
+    if any(
+        control["isin"] == instrument.isin
+        and control["difference"] is not None
+        and Decimal(control["difference"]) != 0
+        for control in accepted.get("quantity_controls", [])
+    ):
+        return {"quantity_control_mismatch"}
     binding = accepted_account_binding(session, source, endpoints[0]["source_account"])
     if binding is None or binding["hermes_id"] != position.account_id:
         return {"account_binding_changed"}
