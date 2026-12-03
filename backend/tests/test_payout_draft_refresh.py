@@ -1049,7 +1049,7 @@ def test_current_closed_forecast_isolated_and_visible_to_planning(database):
         assert response.json()["readback_digest"] == client.get(route).json()["view_digest"]
         return response.json()["summary"]
 
-    provider.payment = date(2030, 2, 18)
+    provider.payment = date(2030, 12, 18)
     provider.amount = Decimal("3.00")
     fetch = provider.fetch_payouts
 
@@ -1080,7 +1080,7 @@ def test_current_closed_forecast_isolated_and_visible_to_planning(database):
     assert len(rows) == 2
     coupons = [item for item in rows if item["flow_type"] == "coupon"]
     assert [(item["expected_date"], item["expected_net_amount"]["amount"]) for item in coupons] == [
-        ("2030-02-18", "30.00"),
+        ("2030-12-18", "30.00"),
     ]
     assert calendar(client, month) == historical
     for endpoint in ("income-plan-summary", "cash-flow-ladder"):
