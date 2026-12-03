@@ -1467,3 +1467,120 @@ def test_money_reuses_exact_confirmed_source_and_refuses_tracked_transfer(databa
         assert count(session, HistoricalOwnerFlow) == 2
         assert count(session, InvestmentCashFlow) == 0
         assert count(session, ExternalFlow) == 2
+
+
+def test_recurring_cross_month(database):
+    from test_statement_import_historical_owner_flows import attest, section_cash_xml
+    from test_statement_import_mybroker_metadata import section_apply, section_preview
+
+    from hermes_finance.domain.historical_owner_flows import OwnerFlowIntent
+    from hermes_finance.services.reporting_months import create_reporting_month
+
+    with database.session_factory() as session:
+        month2 = create_reporting_month(
+            session, year=2030, month=2, snapshot_date=date(2030, 2, 28)
+        ).id
+    scope = _broker_month_setup(database)
+    client = TestClient(create_app(database=database))
+    root = ET.fromstring(section_cash_xml())
+    root.find(".//{MyBroker}comment").set(
+        "comment", "из АО Synthetic bank со счёта 00000000000000000001"
+    )
+    root.find(".//{MyBroker}Details[@active_name='RUB']").set("real_rest", "412.34")
+    second = ET.tostring(root).replace(b"2030-01-", b"2030-02-").replace(b".01.2030", b".02.2030")
+    for name in ("Trades3", "Trades4"):
+        report = root.find(f"{{MyBroker}}{name}/{{MyBroker}}Report")
+        for child in list(report):
+            report.remove(child)
+    first = ET.tostring(root)
+    original1 = _broker_month_apply(
+        client, scope, _broker_month_preview(client, scope, first), first
+    )
+    assert original1.is_success, original1.text
+    files1 = {"file": (FILENAME, first, "application/xml")}
+    requested = {
+        "contract_version": "broker_money_v2",
+        **scope,
+        "base_request_id": "synthetic-batch",
+        "money_decisions": [
+            {
+                "role": "account_funding",
+                "seed": {"import_id": original1.json()["import_id"], "ordinal": 0},
+            }
+        ],
+    }
+
+    def preview(files, request):
+        r = client.post(
+            "/api/broker-months/preview", files=files, data={"intent": json.dumps(request)}
+        )
+        assert r.is_success, r.text
+        return r.json()
+
+    def apply(files, request, plan, key):
+        r = client.post(
+            "/api/broker-months/apply",
+            files=files,
+            data={
+                "confirmation": json.dumps(
+                    {
+                        **request,
+                        "request_id": key,
+                        "confirmation_digest": plan["confirmation_digest"],
+                    }
+                )
+            },
+        )
+        assert r.is_success, r.text
+        return r.json()
+
+    (prior,) = preview(files1, requested)["decisions"]
+    assert prior["blockers"] == ["owner_cash_claims_missing"]
+    with database.session_factory() as session:
+        claim = attest(session, OwnerFlowIntent.model_validate(prior["owner_flow_intent"]))
+    requested["money_decisions"][0]["owner_flow_intent"] = claim.model_dump(mode="json")
+    apply(files1, requested, preview(files1, requested), "prior-review")
+
+    name = FILENAME.replace("01.01.30-31.01.30", "01.02.30-28.02.30")
+    scope2 = {**scope, "reporting_month_id": month2}
+    original2 = _broker_month_apply(
+        client,
+        scope2,
+        _broker_month_preview(client, scope2, second, filename=name),
+        second,
+        request_id="feb-base",
+        filename=name,
+    )
+    assert original2.is_success, original2.text
+    sections = {
+        "contract_version": "mybroker-section-disposition-v1",
+        **scope2,
+        "base_request_id": "feb-base",
+        "import_id": original2.json()["import_id"],
+        "sections": [{"section": "4_Transfers"}, {"section": "5_UFSR"}],
+    }
+    approval = section_preview(client, sections, second, filename=name).json()
+    assert approval["can_apply"], approval
+    saved_sections = section_apply(
+        client, sections, second, approval, request_id="feb-sections", filename=name
+    )
+    assert saved_sections.is_success, saved_sections.text
+    requested2 = {
+        **requested,
+        **scope2,
+        "base_request_id": "feb-base",
+        "money_decisions": [
+            {
+                "role": "account_funding",
+                "seed": {"import_id": original2.json()["import_id"], "ordinal": 0},
+            }
+        ],
+    }
+    files2 = {"file": (name, second, "application/xml")}
+    second_plan = preview(files2, requested2)
+    assert second_plan["can_apply"], second_plan["blockers"]
+    reviewed = second_plan["decisions"][0]
+    assert reviewed["funding_source_automatic"]
+    assert reviewed["owner_flow_intent"]["evidence_version"] == "h2-a1-owner-rub-v3"
+    assert apply(files2, requested2, second_plan, "feb-funding")["targets"][0]["effective"]
+    assert client.get("/api/broker-months/prior-review").json()["targets"][0]["effective"]
