@@ -2385,7 +2385,24 @@ envelope also binds the `source_bookkeeping` disposition. Only a current proof
 for the exact original, account and matching month suppresses that blocker in
 H2-A1. The frozen envelope identifies this extension, so historical v3 reads and
 retirement checks rebuild the shape they originally accepted. H2-A1 v1/v2,
-H2-A2 and return evidence keep their existing coverage shapes.
+H2-A2 and return evidence keep their existing coverage shapes. Ordinary Money
+proposes the existing H2-A1 v3 contract when this source and month have current
+section dispositions. An existing funding target retains its accepted H2-A1
+version. A new contribution uses exact row claims and the fresh source-set and
+review-context digests.
+
+An incoming bank narrative identifies a funding account when it carries the
+complete account number in the recognized `из АО … со счёта` form. A prior
+explicit funding confirmation can be reused for a later matching row while its
+Money authority remains effective in the same physical database. The receiving
+account, bank and complete account identifier bind that reuse. A bank name alone
+requires the Owner to verify the account of debit. Known tracked accounts go
+through the existing internal-transfer rules. Statement evidence can reconcile
+a credit with an already booked, uniquely identified pair on exact source and
+destination accounts, date, currency and amount. Its receipt binds the original
+ordinal and fingerprint and both existing leg revisions. The transfer remains an
+account-level crossing. The existing linked-flow classifier excludes paired
+in-scope legs from portfolio external flows.
 
 `POST /api/broker-months/statement-evidence/preview|apply` supplements an existing
 SOURCE without reimporting positions, trades, cash or payouts. The request names
@@ -2397,8 +2414,12 @@ economics without assigning indistinguishable rows to guessed trade IDs. Native
 settlement, separately posted NKD and bank commission must reconcile exactly with
 their source dates/currency/direction and complete identifiers. Ordinary stock
 and fund executions with an unambiguous source asset type and no NKD or repo do
-not create bond evidence. Unknown, ambiguous and malformed executions retain
-their review requirements.
+not create bond evidence. When a security has no position rows, an ordinary
+completed trade can use a unique current accepted ISIN mapping to the exact
+stock or fund type. That mapping proves the trade's type only. The original
+labels and separately posted settlement and commission can corroborate an
+exact stock or fund cash control on buys and sells. Unknown, ambiguous and
+malformed executions retain their review requirements.
 
 The server records the exact 0.02% account commission and exact positive RUB
 «Акция в подарок» posting as ignored occurrences, scoped to the receipt's
@@ -2412,7 +2433,14 @@ are rejected. Existing payouts and H2 events keep their own writers.
 Preview is read-only. Apply reserves the writer, recomputes the complete plan,
 rejects stale contexts and atomically appends proof and any eligible trade
 revisions. Replay uses the exact request key and GET independently validates the
-receipt. No schema migration or historical receipt rewrite is required.
+receipt. When the same original's compiled evidence is already effective,
+Preview returns the existing receipt for independent readback. Monthly XML
+source-account and B9 analytical P&L neutralize the exact posted promo credit
+and add back confirmed fees once, using the analytical closing operand. The
+displayed closing balance and dated external-capital totals retain their source
+values. Existing accepted XML/PDF proof precedence and clean instrument
+price/NKD/commission separation still apply. No schema migration or historical
+receipt rewrite is required.
 
 The bounded XML/investment-PDF payout adapter emits ordinary `broker_money_v2`
 intents, not a new writer or receipt format. It requires exact account, period,

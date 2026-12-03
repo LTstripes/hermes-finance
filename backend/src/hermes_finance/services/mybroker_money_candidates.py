@@ -49,6 +49,7 @@ COUPON = re.compile(
     r"д\.ф\.(?P<date>[0-9]{2}\.[0-9]{2}\.[0-9]{2})"
 )
 CASH_IN = re.compile(r"из АО [^\r\n]+")
+FUNDING_ACCOUNT = re.compile(r"из АО (?P<bank>[^\r\n]+?) со сч[её]та (?P<account>[0-9]{20})")
 GROUPS = "m:Trades2/m:Report/m:Tablix1/m:settlement_date_Collection/m:settlement_date"
 AMOUNTS = (
     "m:money_volume_begin1_Collection/m:money_volume_begin1/m:p_code_Collection/m:p_code/m:p_code"

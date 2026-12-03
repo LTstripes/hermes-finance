@@ -40,6 +40,7 @@ from hermes_finance.services.source_return_evidence import (
     bound_import,
     effective_bonus,
     effective_section_blockers,
+    statement_return_adjustment,
 )
 from hermes_finance.statement_import.money import normalize_currency
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
@@ -424,6 +425,8 @@ def _money(session, view, choices, gaps, *, selected_accounts=None, payout_group
 
 
 def _read_money(session, view, choices, gaps, *, selected_accounts=None, payout_groups=None):
+    from hermes_finance.services.broker_statement_money import effective_internal_funding
+
     persisted = {
         row.source_reference: row
         for row in session.scalars(
@@ -435,6 +438,14 @@ def _read_money(session, view, choices, gaps, *, selected_accounts=None, payout_
     counts = defaultdict(int)
     result = []
     financial_source = bound_import(session, view)
+    linked_credits = (
+        {
+            (item["occurrence"]["ordinal"], item["occurrence"]["row_fingerprint"])
+            for item in effective_internal_funding(session, source_id=financial_source.id)
+        }
+        if financial_source
+        else set()
+    )
     for row in view["document"].get("money", []):
         event_date = date.fromisoformat(row["date"])
         reference = source_reference(view["id"], row)
@@ -532,6 +543,10 @@ def _read_money(session, view, choices, gaps, *, selected_accounts=None, payout_
                     "broker_gift_external_flow", view["id"], event_date.replace(day=1), reference
                 )
             )
+        elif adjustment := statement_return_adjustment(session, financial_source, row):
+            classification, included, status = adjustment, False, "confirmed"
+        elif (row["ordinal"], digest(row)) in linked_credits:
+            classification, included, status = "linked_internal_transfer", True, "confirmed"
         # Preserve the Python provisional-choice compatibility surface for default
         # rows only. A confirmed gift is not an optional Owner-funding assumption.
         requirement = f"candidate:{row['ordinal']}:{digest(row)[:12]}"
@@ -540,7 +555,13 @@ def _read_money(session, view, choices, gaps, *, selected_accounts=None, payout_
             if choices
             and external
             and saved.origin == "default_rule"
-            and classification != "external_gift"
+            and classification
+            not in {
+                "external_gift",
+                "broker_fee_excluded",
+                "broker_promo_gift_excluded",
+                "linked_internal_transfer",
+            }
             else []
         )
         selected = [choice for choice in requested if choice.source_references == (reference,)]
@@ -801,6 +822,7 @@ def _read_monthly_returns(
         gaps.append(SourceReturnGap("custody_cancellation_unresolved", intake_id, covered_month))
 
     flows = []
+    adjustments = []
     income = defaultdict(lambda: {"coupon": 0, "dividend": 0})
     assumed_income_months = set()
     ambiguous_income = set()
@@ -843,8 +865,15 @@ def _read_monthly_returns(
             income[income_month][flow.classification] += flow.amount_kopecks
             if flow.status == "assumed":
                 assumed_income_months.add(income_month)
-        elif flow.classification in {"external_deposit", "external_withdrawal", "external_gift"}:
+        elif flow.classification in {
+            "external_deposit",
+            "external_withdrawal",
+            "external_gift",
+            "linked_internal_transfer",
+        }:
             flows.append(replace(flow, source_references=refs))
+        elif flow.classification in {"broker_fee_excluded", "broker_promo_gift_excluded"}:
+            adjustments.append((flow.event_date, -flow.amount_kopecks))
         if len(observations) > 1:
             gaps.append(SourceReturnGap("overlap_flow_deduplicated", source_reference=refs[0]))
     flows.sort(key=lambda flow: (flow.event_date, flow.source_references))
@@ -924,9 +953,16 @@ def _read_monthly_returns(
         # XIRR is calculated separately for actual periods and segments.
         from hermes_finance.domain.monthly_return_chain import calculate_interval_return
 
-        calculated = calculate_interval_return(
-            (month - timedelta(days=1), opening), (end, closing), schedule
+        opening_date = month - timedelta(days=1)
+        analytical_closing = (
+            closing + _cash_adjustment(adjustments, opening_date, end)
+            if closing is not None
+            else None
         )
+        calculated = calculate_interval_return(
+            (opening_date, opening), (end, analytical_closing), schedule
+        )
+        calculated = replace(calculated, closing_kopecks=closing)
         if {month - timedelta(days=1), end} & conflicting_endpoint_dates:
             calculated = replace(
                 calculated, reason_codes=(*calculated.reason_codes, "duplicate_position")
@@ -1047,6 +1083,7 @@ def _read_monthly_returns(
                 continue
             lower, upper = row.result.opening_date, row.result.closing_date
             schedule = [(d, a, status) for d, a, status in schedule if not lower < d <= upper]
+            adjustments = [(d, a) for d, a in adjustments if not lower < d <= upper]
             if interval is not None:
                 schedule.extend(
                     (date.fromisoformat(f["date"]), int(f["amount_kopecks"]), f["status"])
@@ -1058,7 +1095,7 @@ def _read_monthly_returns(
                 schedule.append((upper, 0, "unknown"))
     if target_month is not None:
         return rows[0].result
-    period = _period_totals(rows, schedule, period_uncertain_months)
+    period = _period_totals(rows, schedule, period_uncertain_months, adjustments)
     groups = []
     current = []
     for row in rows:
@@ -1079,7 +1116,7 @@ def _read_monthly_returns(
             **asdict(
                 period
                 if group == rows
-                else _period_totals(group, schedule, period_uncertain_months)
+                else _period_totals(group, schedule, period_uncertain_months, adjustments)
             ),
         )
         for group in groups
@@ -1114,11 +1151,18 @@ def _read_monthly_returns(
     )
 
 
-def _period_totals(rows, schedule, uncertain_months):
+def _cash_adjustment(adjustments, start, end):
+    return sum(amount for day, amount in adjustments if start < day <= end)
+
+
+def _period_totals(rows, schedule, uncertain_months, adjustments):
     """Use native monthly endpoints/rates and retain unknown-flow blockers."""
     boundaries = [(rows[0].result.opening_date, rows[0].result.opening_kopecks)] + [
         (row.result.closing_date, row.result.closing_kopecks) for row in rows
     ]
+    end, value = boundaries[-1]
+    if value is not None:
+        boundaries[-1] = (end, value + _cash_adjustment(adjustments, boundaries[0][0], end))
     period = calculate_monthly_return_chain(boundaries, schedule).period
     chain_reasons = list(
         dict.fromkeys(reason for row in rows for reason in row.result.reason_codes)

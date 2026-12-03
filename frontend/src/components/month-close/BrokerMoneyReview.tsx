@@ -2,11 +2,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   applyBrokerMoney,
+  applyStatementMoney,
   type MoneyDecision,
   type MoneyIntent,
   type MoneyPreview,
   type MoneyReadback,
   previewBrokerMoney,
+  previewStatementMoney,
   readBrokerMoney,
 } from "../../api/brokerMoney";
 import { formatApiError } from "../../api/client";
@@ -79,7 +81,9 @@ export function MoneyStored({ saved }: { saved: MoneyReadback }) {
                   ? "Комиссия покупки акции"
                   : target.cash_proof?.proof_variant === "bond_source_caption_v1"
                     ? "Сделка с облигацией"
-                    : roleLabel(target.role)}
+                    : target.cash_proof?.proof_variant === "statement_non_bond_separate_fee_v1"
+                      ? "Комиссия по сделке"
+                      : roleLabel(target.role)}
               </Td>
               <Td>
                 {target.target_id}
@@ -101,11 +105,13 @@ export function MoneyStored({ saved }: { saved: MoneyReadback }) {
                     }
                   >
                     Расчёт: {formatMoney(signedMinor(target.cash_proof?.signed_minor?.settlement))},{" "}
-                    {target.cash_proof?.proof_variant !== "stock_buy_separate_fee_v1" && (
-                      <>
-                        НКД: {formatMoney(signedMinor(target.cash_proof?.signed_minor?.paid_nkd))},{" "}
-                      </>
-                    )}
+                    {target.cash_proof?.proof_variant !== "stock_buy_separate_fee_v1" &&
+                      target.cash_proof?.proof_variant !== "statement_non_bond_separate_fee_v1" && (
+                        <>
+                          НКД: {formatMoney(signedMinor(target.cash_proof?.signed_minor?.paid_nkd))}
+                          ,{" "}
+                        </>
+                      )}
                     комиссия:{" "}
                     {formatMoney(signedMinor(target.cash_proof?.signed_minor?.commission))}. Сумма
                     сделки:{" "}
@@ -118,11 +124,13 @@ export function MoneyStored({ saved }: { saved: MoneyReadback }) {
                     )}
                     {target.cash_proof?.proof_variant === "stock_buy_separate_fee_v1"
                       ? `без комиссии; независимое основание: ${target.cash_proof.claims?.basis_reference ?? "неизвестно"}`
-                      : target.cash_proof?.claims?.native_total_basis === "includes_paid_nkd"
-                        ? "включает НКД"
-                        : target.cash_proof?.claims?.native_total_basis === "excludes_paid_nkd"
-                          ? "не включает НКД"
-                          : "основание не указано"}
+                      : target.cash_proof?.proof_variant === "statement_non_bond_separate_fee_v1"
+                        ? "без комиссии"
+                        : target.cash_proof?.claims?.native_total_basis === "includes_paid_nkd"
+                          ? "включает НКД"
+                          : target.cash_proof?.claims?.native_total_basis === "excludes_paid_nkd"
+                            ? "не включает НКД"
+                            : "основание не указано"}
                   </span>
                 ) : target.role === "account_fee" || target.role === "broker_bonus" ? (
                   formatMoney(target.facts?.amount, { empty: "неизвестно" })
@@ -223,6 +231,7 @@ export function BrokerMoneyReview({
   const [saved, setSaved] = useState<MoneyReadback | null>(null);
   const [pending, setPending] = useState<{
     committed: MoneyReadback | null;
+    contract?: "broker_money_v3";
     digest: string;
     id: string;
   } | null>(null);
@@ -274,22 +283,76 @@ export function BrokerMoneyReview({
     request.current = null;
     setError(null);
   }
-  function valid(result: MoneyPreview | MoneyReadback) {
+  function valid(
+    result: Pick<
+      MoneyReadback,
+      "contract_version" | "account_id" | "reporting_month_id" | "base_request_id"
+    >,
+    contract?: "broker_money_v3",
+  ) {
     if (
-      result.contract_version !== (dividends ? "broker_money_v2" : "broker_money_v1") ||
+      result.contract_version !==
+        (contract ?? (dividends ? "broker_money_v2" : "broker_money_v1")) ||
       result.account_id !== accountId ||
       result.reporting_month_id !== monthId ||
       result.base_request_id !== baseRequestId
     )
       throw new Error("Получены Money другого счёта, месяца или источника.");
   }
-  async function inspect() {
+  async function applyRecognized() {
+    if (files.length !== 1 || busy || closed || pending) return;
+    invalidate();
+    const version = generation.current;
+    const current = () =>
+      active.current &&
+      generation.current === version &&
+      currentScope.current === scope &&
+      !closedRef.current;
+    setBusy(true);
+    try {
+      const plan = await previewStatementMoney(files[0], baseRequestId);
+      valid({ ...plan.intent, contract_version: "broker_money_v3" }, "broker_money_v3");
+      if (!current()) return;
+      if (plan.existing_request_id) {
+        const read = await readBrokerMoney(plan.existing_request_id);
+        valid(read, "broker_money_v3");
+        if (current() && read.request_id === plan.existing_request_id) setSaved(read);
+        return;
+      }
+      const command = {
+        committed: null,
+        contract: "broker_money_v3" as const,
+        digest: plan.confirmation_digest,
+        id: crypto.randomUUID(),
+      };
+      setPending(command);
+      const committed = await applyStatementMoney(
+        files[0],
+        baseRequestId,
+        command.digest,
+        command.id,
+      );
+      if (current()) setPending({ ...command, committed });
+      const read = await readBrokerMoney(command.id);
+      checkReadback(read, { ...command, committed });
+      if (!current()) return;
+      setSaved(read);
+      setPending(null);
+      setPreview(null);
+      await cache.invalidateQueries();
+    } catch (e) {
+      if (current()) setError(formatApiError(e));
+    } finally {
+      if (current()) setBusy(false);
+    }
+  }
+  async function inspect(selected = decisions) {
     if (!files.length || busy || closed) return;
     invalidate();
     const version = generation.current;
     setBusy(true);
     try {
-      const result = await previewBrokerMoney(files, intent());
+      const result = await previewBrokerMoney(files, intent(selected));
       valid(result);
       if (
         active.current &&
@@ -317,6 +380,24 @@ export function BrokerMoneyReview({
       )
         setBusy(false);
     }
+  }
+  const fundingCandidates = (preview?.inventory ?? []).filter(
+    (row) =>
+      row.candidate_kind === "account_cash_in_candidate" &&
+      !row.funding_source_tracked &&
+      row.occurrence.import_id === importId &&
+      !decisions.some((decision) => identity(decision.seed) === identity(row.occurrence)),
+  );
+  function inspectFunding() {
+    const selected: MoneyDecision[] = [
+      ...decisions,
+      ...fundingCandidates.map(({ occurrence: { import_id, ordinal, section } }) => ({
+        role: "account_funding" as const,
+        seed: { import_id, ordinal, section },
+      })),
+    ];
+    setDecisions(selected);
+    void inspect(selected);
   }
   async function apply() {
     if (!preview || !reviewed || !currentPlan || busy || closed || pending) return;
@@ -351,7 +432,12 @@ export function BrokerMoneyReview({
             existing_target_is_same_payment: proposed.target_id != null,
           };
         }
-        if (decision.role === "account_funding" && proposed.h2_plan && proposed.owner_flow_intent)
+        if (
+          decision.role === "account_funding" &&
+          proposed.h2_plan &&
+          proposed.owner_flow_intent &&
+          !proposed.funding_source_automatic
+        )
           decision.owner_flow_intent = {
             ...proposed.owner_flow_intent,
             claims: {
@@ -486,17 +572,7 @@ export function BrokerMoneyReview({
     setError(null);
     try {
       const read = await readBrokerMoney(pending.id);
-      valid(read);
-      if (
-        read.request_id !== pending.id ||
-        read.confirmation_digest !== pending.digest ||
-        (pending.committed !== null &&
-          (JSON.stringify(read.accepted) !== JSON.stringify(pending.committed.accepted) ||
-            JSON.stringify(read.targets) !== JSON.stringify(pending.committed.targets) ||
-            JSON.stringify(read.current_targets) !==
-              JSON.stringify(pending.committed.current_targets)))
-      )
-        throw new Error("Независимое GET Money не совпало с сохранённым batch.");
+      checkReadback(read, pending);
       if (
         !active.current ||
         generation.current !== version ||
@@ -526,6 +602,19 @@ export function BrokerMoneyReview({
       )
         setBusy(false);
     }
+  }
+  function checkReadback(read: MoneyReadback, command: NonNullable<typeof pending>) {
+    valid(read, command.contract);
+    if (
+      read.request_id !== command.id ||
+      read.confirmation_digest !== command.digest ||
+      (command.committed !== null &&
+        (JSON.stringify(read.accepted) !== JSON.stringify(command.committed.accepted) ||
+          JSON.stringify(read.targets) !== JSON.stringify(command.committed.targets) ||
+          JSON.stringify(read.current_targets) !==
+            JSON.stringify(command.committed.current_targets)))
+    )
+      throw new Error("Независимое GET Money не совпало с сохранённым batch.");
   }
   function update(decision: MoneyDecision) {
     setDecisions((rows) =>
@@ -560,6 +649,13 @@ export function BrokerMoneyReview({
         <details>
           <summary>Принять Money в этот черновик</summary>
           <div className={styles.stack}>
+            <Button
+              type="button"
+              disabled={busy || pending != null || files.length !== 1}
+              onClick={() => void applyRecognized()}
+            >
+              Применить распознанные комиссии, промовыплаты, НКД и связанные переводы
+            </Button>
             <p>
               Счёт #{accountId}. Точные даты и RUB суммы взяты из источника. Один batch дополняет
               существующий черновик. НКД и комиссия требуют отдельной доказанной связи с покупкой и
@@ -633,6 +729,11 @@ export function BrokerMoneyReview({
             </Button>
             {preview && (
               <>
+                {fundingCandidates.length > 0 && (
+                  <Button type="button" disabled={busy || pending != null} onClick={inspectFunding}>
+                    Подготовить распознанные пополнения
+                  </Button>
+                )}
                 <Table>
                   <caption>Все наблюдения Money</caption>
                   <thead>
@@ -658,19 +759,21 @@ export function BrokerMoneyReview({
                           {row.candidate_kind}
                         </Td>
                         <Td>
-                          {row.occurrence.import_id === importId &&
-                          ([
-                            "coupon_paid_candidate",
-                            "dividend_paid_candidate",
-                            "account_cash_in_candidate",
-                            "trade_paid_nkd_candidate",
-                          ].includes(row.candidate_kind) ||
-                            (row.s1_kind === "commission" &&
-                              preview.trade_choices?.some(
-                                (trade) =>
-                                  trade.source_identity === row.trade_identity &&
-                                  trade.instrument_type === "stock",
-                              ))) ? (
+                          {row.funding_source_tracked ? (
+                            "Перевод между счетами. Сверь связанные проводки."
+                          ) : row.occurrence.import_id === importId &&
+                            ([
+                              "coupon_paid_candidate",
+                              "dividend_paid_candidate",
+                              "account_cash_in_candidate",
+                              "trade_paid_nkd_candidate",
+                            ].includes(row.candidate_kind) ||
+                              (row.s1_kind === "commission" &&
+                                preview.trade_choices?.some(
+                                  (trade) =>
+                                    trade.source_identity === row.trade_identity &&
+                                    trade.instrument_type === "stock",
+                                ))) ? (
                             <label>
                               <input
                                 type="checkbox"
@@ -997,13 +1100,16 @@ export function BrokerMoneyReview({
                           </p>
                         )}
                       </div>
+                    ) : proposed.funding_source_automatic ? (
+                      <p>
+                        Распознано пополнение с ранее подтверждённого счёта ••••{" "}
+                        {proposed.funding_source?.last_four}.
+                      </p>
                     ) : (
                       <p>
-                        Подтверждаю идентифицируемую исходную строку, дату фактической проводки,
-                        знак и денежное пополнение из-за границы этого счёта. Это не доход, налог,
-                        акция, внутреннее движение, расчёт сделки, комиссия, перевод другого
-                        отслеживаемого счёта или вклад бумагами. Все показанные наблюдения относятся
-                        к одному событию. Граница портфеля неизвестна.
+                        Сверь счёт списания с банковской выпиской. Подтверди, что все показанные
+                        строки описывают одно денежное пополнение с твоего счёта вне учёта Hermes.
+                        Если это перевод между счетами в Hermes, сверяй его как внутренний перевод.
                       </p>
                     )}
                   </div>

@@ -54,6 +54,28 @@ def effective_bonus(session, source, row):
     ) and not money.proof_blockers(session, receipt, proof, target)
 
 
+def statement_return_adjustment(session, source, row):
+    """Identify exact accepted cash postings excluded from analytical P&L."""
+    if source is None:
+        return None
+    from hermes_finance.services.broker_money import effective_occurrence
+    from hermes_finance.services.broker_statement_money import ignored_statement_reason
+    from hermes_finance.services.returns_read_inputs import normalized_import
+
+    if row["kind"] not in {"unsupported", "commission"}:
+        return None
+    rows = normalized_import(session, source)["money"]
+    ordinal = row["ordinal"]
+    if not 0 <= ordinal < len(rows) or any(rows[ordinal].get(k) != v for k, v in row.items()):
+        return None
+    stored = rows[ordinal]
+    if stored["kind"] == "unsupported":
+        return ignored_statement_reason(session, source.id, stored)
+    if effective_occurrence(session, source.id, stored):
+        return "broker_fee_excluded"
+    return None
+
+
 def payout_source_unambiguous(views, view, event_date):
     """Only use a receipt directly when no other selected source covers the date."""
     day = str(event_date)
