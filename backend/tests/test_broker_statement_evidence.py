@@ -1340,3 +1340,130 @@ def test_exact_fee_and_promo_change_analytical_result_without_changing_cash(data
     expected = month.result.closing_kopecks - month.result.opening_kopecks + 125 + 2 * 245 - 1723
     assert month.result.growth_kopecks == report.period.growth_kopecks == expected
     assert _all_month_tables(database) == snapshot
+
+
+def test_money_reuses_exact_confirmed_source_and_refuses_tracked_transfer(database):
+    from test_statement_import_historical_owner_flows import attest, count, section_cash_xml
+    from test_statement_import_mybroker import FILENAME
+    from test_statement_import_mybroker_metadata import _section_accept, section_setup
+
+    from hermes_finance.domain.historical_owner_flows import OwnerFlowIntent
+    from hermes_finance.persistence import ExternalFlow, HistoricalOwnerFlow, InvestmentCashFlow
+    from hermes_finance.services.accounts import create_account
+    from hermes_finance.services.external_flows import (
+        classify_external_flow,
+        create_external_flow,
+        create_external_transfer_link,
+    )
+
+    source_number = "00000000000000000001"
+    tracked_number = "00000000000000000002"
+    with database.session_factory() as session:
+        bank = create_account(
+            session,
+            name="Synthetic bank account",
+            account_type="cash",
+            external_code=tracked_number,
+        )
+        bank_id = bank.id
+    root = ET.fromstring(section_cash_xml())
+    root.find(".//{MyBroker}comment").set(
+        "comment", f"из АО Synthetic bank со счёта {source_number}"
+    )
+    root.find(".//{MyBroker}Details[@active_name='RUB']").set("real_rest", "412.34")
+    raw = ET.tostring(root)
+    for day, amount, narration in (
+        ("2030-01-18", "5.00", f"из АО Synthetic bank со счёта {source_number}"),
+        ("2030-01-19", "6.00", "из АО Synthetic bank"),
+        ("2030-01-20", "7.00", f"из АО Synthetic bank со счёта {tracked_number}"),
+    ):
+        raw = add_synthetic_posting(raw, "Перевод", narration, amount, day)
+    client, section, raw = section_setup(database, raw=raw)
+    _section_accept(client, section, raw)
+    files = {"file": (FILENAME, raw, "application/xml")}
+
+    def intent(ordinal):
+        return {
+            "contract_version": "broker_money_v2",
+            **{k: section[k] for k in ("base_request_id", "reporting_month_id", "account_id")},
+            "money_decisions": [
+                {
+                    "role": "account_funding",
+                    "seed": {"import_id": section["import_id"], "ordinal": ordinal},
+                }
+            ],
+        }
+
+    def plan(requested):
+        response = client.post(
+            "/api/broker-months/preview", files=files, data={"intent": json.dumps(requested)}
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def save(requested, reviewed, request_id):
+        return client.post(
+            "/api/broker-months/apply",
+            files=files,
+            data={
+                "confirmation": json.dumps(
+                    {
+                        **requested,
+                        "request_id": request_id,
+                        "confirmation_digest": reviewed["confirmation_digest"],
+                    }
+                )
+            },
+        )
+
+    first = intent(0)
+    (proposal,) = plan(first)["decisions"]
+    assert proposal["blockers"] == ["owner_cash_claims_missing"]
+    with database.session_factory() as session:
+        claim = attest(session, OwnerFlowIntent.model_validate(proposal["owner_flow_intent"]))
+    first["money_decisions"][0]["owner_flow_intent"] = claim.model_dump(mode="json")
+    assert save(first, plan(first), "explicit-source-review").status_code == 200
+    automatic = intent(1)
+    reviewed = plan(automatic)
+    assert reviewed["can_apply"], reviewed["blockers"]
+    assert reviewed["decisions"][0]["funding_source_automatic"] is True
+    assert (
+        reviewed["decisions"][0]["owner_flow_intent"]["claims"]["reference"]
+        == "explicit-source-review"
+    )
+    assert save(automatic, reviewed, "recurring-source").status_code == 200
+    assert save(automatic, reviewed, "recurring-source").json()["duplicate"]
+    assert client.get("/api/broker-months/recurring-source").json()["targets"][0]["effective"]
+    assert plan(intent(2))["decisions"][0]["blockers"] == ["owner_cash_claims_missing"]
+
+    with database.session_factory() as session:
+        transfer = create_external_transfer_link(session, transfer_key="synthetic-bank-statement")
+        for account_id, direction, kind in (
+            (bank_id, "withdrawal", "external_withdrawal"),
+            (section["account_id"], "contribution", "external_contribution"),
+        ):
+            leg = create_external_flow(
+                session,
+                reporting_month_id=section["reporting_month_id"],
+                account_id=account_id,
+                event_date=date(2030, 1, 20),
+                boundary_amount="7.00",
+                direction=direction,
+                kind=kind,
+                scope_membership="stable_in_scope",
+                transfer_link_id=transfer.id,
+                source="synthetic-statement",
+            )
+        assert (
+            classify_external_flow(session, leg.id, scope="portfolio").value == "internal_transfer"
+        )
+    internal = intent(3)
+    review = plan(internal)
+    assert {"tracked_funding_source_requires_transfer", "legacy_flow_or_transfer_overlap"} <= set(
+        review["blockers"]
+    )
+    assert save(internal, review, "prohibited-second-leg").status_code == 409
+    with database.session_factory() as session:
+        assert count(session, HistoricalOwnerFlow) == 2
+        assert count(session, InvestmentCashFlow) == 0
+        assert count(session, ExternalFlow) == 2
