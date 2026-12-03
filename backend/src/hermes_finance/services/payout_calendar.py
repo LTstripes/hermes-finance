@@ -377,7 +377,7 @@ def _merged_payout_calendar(
                     else None
                 ),
                 linked_manual_id=resolved_manual_id,
-                source_as_of_date=(payout.first_applied_at.date() if payout.id < 0 else None),
+                source_as_of_date=None,
             )
         )
 

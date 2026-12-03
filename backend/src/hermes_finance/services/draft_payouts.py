@@ -719,7 +719,6 @@ def current_provider_rows(session, month_id, version):
                 currency="RUB",
                 quantity=saved.position_quantity,
                 is_approximate=True,
-                first_applied_at=saved.checked_at,
                 **{**event, "payment_date": date.fromisoformat(event["payment_date"])},
             )
             rows.append((payout, account_name, instrument_name))
