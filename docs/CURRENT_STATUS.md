@@ -13,7 +13,11 @@ Release identity suite завершился с результатом 25 passed,
 
 3 декабря опубликованный тег 1.29.1 проверен интегратором и установлен в Stable штатным OPS02. Backup-first update подготовил и проверил commit `8c8aa3119d15be47f5819d2b01dd30791298be1d`; резервная копия `finance_backup_20261203T112026143091Z.sqlite3` создана до обновления. После отдельного Start `/api/health` вернул `status=ok`, `version=1.29.1`. Новая миграция не запускалась.
 
-Ноябрь 2026 оставлен DRAFT. Live `can_close=false`: готово 9 из 10 шагов; оставшиеся блокеры — незавершённая сверка брокерского счёта и ИИС. Денежный взнос не применён. Прогноз Т‑Инвест не обновлён: штатная кнопка отключена, пока не сохранены позиции из брокерских выписок. Личные XML и суммы в эти release notes не включаются.
+3 декабря опубликованный [релиз 1.29.2](https://github.com/LTstripes/hermes-finance/releases/tag/v1.29.2) установлен в Stable через OPS02. Тег и канонический main указывают на `8c6344d86a76dcb5339c718e0286e72807368614`. [Push CI](https://github.com/LTstripes/hermes-finance/actions/runs/47117241134) прошёл. До переключения создан backup `finance_backup_20261203T141945814237Z.sqlite3`. Prepare и Validate прошли. После отдельного Start `/api/health` вернул `status=ok`, `version=1.29.2`. Новых миграций не запускали.
+
+После Start штатный Money API сохранил одно согласованное пополнение с H2-A1 v3. Независимый GET подтвердил одну действующую запись, повтор Apply вернул `duplicate=true`. Все 20 прежних Money-подтверждений действуют, идентификаторы позиций и сделок совпадают с состоянием до обновления. Ноябрь 2026 остаётся DRAFT. `close-readiness` вернул `can_close=true`, жёстких блокеров нет.
+
+Штатный refresh прогноза Т-Инвест ответил HTTP 200. Результат — 0 обновлений, 20 позиций требуют проверки, GET подтвердил отсутствие изменений. Для прогноза остаются `actual_settlement_missing`, `commission_basis_unresolved`, `endpoint_unsettled`, `pending_not_cash` и `settlement_cash_missing_or_ambiguous`.
 
 <a id="s2"></a>
 ## 2. Integrated code and limitations
@@ -23,12 +27,10 @@ Release identity suite завершился с результатом 25 passed,
 <a id="s3"></a>
 ## 3. Next actions
 
-1. Завершить сверку двух ноябрьских брокерских источников на исходных полных XML; затем проверить сохранение позиций.
-2. Через штатный preview подтвердить согласованное пополнение с полным Owner claim и применить его только после проверки источника, полей claim и readback.
-3. После сохранения позиций проверить доступность и результат обновления прогноза Т‑Инвест. Повторно проверить `can_close`; месяц оставить DRAFT, пока отдельно не будет принято решение о закрытии.
-4. Сверить один месяц дневника с полной CSV-выпиской Альфы. [Задача дневника](https://github.com/LTstripes/hermes-finance/issues/1227#issuecomment-7059910834)
+1. Для прогноза выплат разобрать оставшиеся причины недоступности позиций. Ноябрьский DRAFT готов к закрытию по Close readiness.
+2. Сверить один месяц дневника с полной CSV-выпиской Альфы. [Задача дневника](https://github.com/LTstripes/hermes-finance/issues/1227#issuecomment-7059910834)
 
 <a id="s4"></a>
 ## 4. Evidence boundaries
 
-Stable 1.29.1 подтверждена локальным health/version readback. November DRAFT и финансовые записи не изменялись в рамках OPS02. Закрытие месяца не выполнялось; forecast refresh и Owner cash-flow Apply не выполнялись. Результат установки отделён от незавершённой пользовательской сверки. [Более ранняя история](archive/current-status-through-2026-11-05.md)
+Stable 1.29.2 подтверждена локальным health/version readback. Money Apply выполнен после установки. Закрытие месяца не выполнялось. [Более ранняя история](archive/current-status-through-2026-11-05.md)
