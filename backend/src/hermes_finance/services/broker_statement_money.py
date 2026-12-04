@@ -14,20 +14,121 @@ from hermes_finance.domain.broker_money import (
 from hermes_finance.persistence import (
     Account,
     BrokerMonthApply,
-    ExecutedTrade,
     Instrument,
     MyBrokerImport,
     ReportingMonth,
 )
 from hermes_finance.services import broker_money as money
 from hermes_finance.services import broker_months, executed_trades
+from hermes_finance.services.broker_internal_funding import (
+    internal_funding_current,
+    match_internal_funding,
+)
 from hermes_finance.services.broker_money_ownership import conflicts
+from hermes_finance.services.broker_trade_money import (
+    STATEMENT_NON_BOND_FEE,
+    exact_minor,
+)
+from hermes_finance.services.mybroker_dispositions import accepted_account_binding
 from hermes_finance.statement_import.broker_intake_evidence import read_intake_evidence
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
 CONTRACT = "broker-statement-money-evidence-v2"
 LEGACY_CONTRACT = "broker-statement-money-evidence-v1"
 BOND = "bond_source_caption_v1"
+
+
+def _trade_only_bindings(session, source, document, account_id, context):
+    positioned = {row["isin"] for row in document["positions"]}
+    result = []
+    for trade in document["trades"]:
+        identity, isin = trade["identity"], trade["core"]["isin"]
+        if (
+            not identity
+            or isin in positioned
+            or trade["section"] != "completed"
+            or trade["state"] != "settled"
+            or trade["repo_observed"]
+            or trade["accrued_interest"] is not None
+        ):
+            continue
+        saved = context["trades"].get(identity)
+        if saved is None or saved.account_id != account_id:
+            continue
+        candidate = executed_trades._candidate(session, context, identity, cash_proof={})
+        instrument = session.get(Instrument, saved.instrument_id, populate_existing=True)
+        if (
+            not candidate["conflicts"]
+            and instrument is not None
+            and instrument.isin == isin
+            and instrument.instrument_type in {"stock", "fund"}
+            and instrument.currency == trade["core"]["currency"] == "RUB"
+            and any(
+                row["import_id"] == source.id and row["source_fingerprint"] == digest(trade)
+                for row in candidate["evidence"]["occurrences"]
+            )
+        ):
+            result.append(
+                {
+                    "identity": identity,
+                    "bindings": candidate["bindings"],
+                    "instrument_type": instrument.instrument_type,
+                }
+            )
+    return result
+
+
+def _non_bond_fee_decision(session, context, identity, source, account_id, previous):
+    trade = context["trades"].get(identity)
+    if trade is None or trade.account_id != account_id or ("trade", trade.id) in previous:
+        return None
+    instrument = session.get(Instrument, trade.instrument_id, populate_existing=True)
+    if instrument is None or instrument.instrument_type not in {"stock", "fund"}:
+        return None
+    prior = executed_trades._candidate(session, context, identity, cash_proof={})
+    legs = prior["evidence"]["cash_legs"]
+    if {leg["role"] for leg in legs} != {"settlement", "commission"} or len(legs) != 2:
+        return None
+    if any(len(leg["occurrences"]) != 1 for leg in legs):
+        return None
+    proof = {
+        "proof_variant": STATEMENT_NON_BOND_FEE,
+        "claims": {"native_total_basis": "excludes_separate_fee"},
+        "source_identity": identity,
+        "native_ids": prior["ids"],
+        "source_sha256": source.document_sha256,
+        "signed_minor": {leg["role"]: str(exact_minor(leg["source_amount"])) for leg in legs},
+    }
+    candidate = executed_trades._candidate(session, context, identity, cash_proof=proof)
+    refs = [
+        {
+            "import_id": occurrence["import_id"],
+            "section": "money",
+            "ordinal": occurrence["ordinal"],
+            "row_fingerprint": occurrence["source_fingerprint"],
+        }
+        for leg in legs
+        for occurrence in leg["occurrences"]
+    ]
+    if (
+        candidate["conflicts"]
+        or broker_months._bookkeeping_trade_blockers(candidate)
+        or any(ref["import_id"] != source.id for ref in refs)
+        or conflicts(session, refs, "trade", trade.id)
+    ):
+        return None
+    model = MoneyDecision(
+        role="trade",
+        seed={k: refs[0][k] for k in ("import_id", "section", "ordinal")},
+        trade_id=trade.id,
+        expected_trade_revision=prior["revision"],
+    )
+    return model, {
+        "decision": model.model_dump(mode="json"),
+        "target_id": trade.id,
+        "candidate": candidate,
+        "occurrences": refs,
+    }
 
 
 def base_blockers(session, base, *, require_draft):
@@ -84,7 +185,11 @@ def plan_statement_money(session, base, original, *, payouts, broker_bonuses=())
     source = session.get(MyBrokerImport, base.import_id)
     document = json.loads(source.normalized_json)
     filename, raw = original
-    typed = read_intake_evidence(raw, filename, source=document)
+    native_context = executed_trades._context(session)
+    trade_only = _trade_only_bindings(session, source, document, base.account_id, native_context)
+    typed = read_intake_evidence(
+        raw, filename, source=document, mapped_non_bond={row["identity"] for row in trade_only}
+    )
     if typed["issues"]:
         raise MyBrokerError("statement_trade_evidence_review_required")
     intent = MoneyIntentV3(
@@ -95,9 +200,11 @@ def plan_statement_money(session, base, original, *, payouts, broker_bonuses=())
     inventory, sources, blockers = money._union(session, intent, [original])
     if blockers or len(sources) != 1:
         raise MyBrokerError("statement_overlapping_originals_review_required")
+    internal_funding = match_internal_funding(session, base, inventory)
+    if internal_funding:
+        typed["internal_funding"] = internal_funding
     decisions, groups, models = [], [], []
-    native_context = executed_trades._context(session)
-    by_identity = {t.source_identity: t for t in broker_months._rows(session, ExecutedTrade)}
+    by_identity = native_context["trades"]
     for cohort in typed["nkd_cohorts"]:
         group = {
             **cohort,
@@ -180,24 +287,28 @@ def plan_statement_money(session, base, original, *, payouts, broker_bonuses=())
             )
     if broker_bonuses:
         raise MyBrokerError("broker_bonus_review_not_supported")
+    instrument_ids = {
+        by_identity[identity].instrument_id
+        for cohort in typed["nkd_cohorts"]
+        for identity in cohort["trade_identities"]
+    }
+    previous = money.latest_proofs(session) if typed.get("non_bond_fee_trades") else {}
+    for identity in typed.get("non_bond_fee_trades", []):
+        result = _non_bond_fee_decision(
+            session, native_context, identity, source, base.account_id, previous
+        )
+        if result is not None:
+            model, decision = result
+            models.append(model)
+            decisions.append(decision)
+            instrument_ids.add(by_identity[identity].instrument_id)
     intent = intent.model_copy(update={"money_decisions": models})
     statement = {
         "contract_version": CONTRACT,
         "source_sha256": source.document_sha256,
         "typed_evidence": typed,
-        "instruments": [
-            money.material(session.get(Instrument, i))
-            for i in sorted(
-                {
-                    t.instrument_id
-                    for t in by_identity.values()
-                    if t.source_identity
-                    in {
-                        identity for c in typed["nkd_cohorts"] for identity in c["trade_identities"]
-                    }
-                }
-            )
-        ],
+        **({"trade_only_bindings": trade_only} if trade_only else {}),
+        "instruments": [money.material(session.get(Instrument, i)) for i in sorted(instrument_ids)],
     }
     plan = {
         "sources": sources,
@@ -243,7 +354,38 @@ def _statement_proof_blockers(session, receipt, proof):
     ):
         return ["statement_money_source_changed"]
     document = json.loads(source.normalized_json)
+    if "trade_only_bindings" in statement and statement[
+        "trade_only_bindings"
+    ] != _trade_only_bindings(
+        session, source, document, base.account_id, executed_trades._context(session)
+    ):
+        return ["statement_money_instrument_changed"]
     rows = {row["ordinal"]: row for row in document["money"]}
+    internal_funding = statement.get("typed_evidence", {}).get("internal_funding", [])
+    if internal_funding and [
+        row.id
+        for row in money._sources(
+            session,
+            MoneyIntentV3(
+                base_request_id=base.request_id,
+                reporting_month_id=base.reporting_month_id,
+                account_id=base.account_id,
+            ),
+        )
+    ] != [source.id]:
+        return ["statement_internal_funding_changed"]
+    for match in internal_funding:
+        row = rows.get(match["occurrence"]["ordinal"])
+        if (
+            row is None
+            or any(
+                (binding := accepted_account_binding(session, source, alias)) is None
+                or binding["hermes_id"] != base.account_id
+                for alias in (document["filename_account"], row["source_account"])
+            )
+            or not internal_funding_current(session, base, row, match)
+        ):
+            return ["statement_internal_funding_changed"]
     if statement.get("contract_version") == CONTRACT:
         ignored = statement.get("typed_evidence", {}).get("ignored_money")
         if not isinstance(ignored, list):
@@ -298,6 +440,28 @@ def _statement_proof_blockers(session, receipt, proof):
     for old in statement.get("instruments", []):
         if money.material(session.get(Instrument, int(old["id"]), populate_existing=True)) != old:
             return ["statement_money_instrument_changed"]
+    non_bond_targets = [
+        t
+        for t in proof["targets"]
+        if t.get("cash_proof", {}).get("proof_variant") == STATEMENT_NON_BOND_FEE
+    ]
+    if non_bond_targets:
+        context = executed_trades._context(session)
+        for target in non_bond_targets:
+            cash = target["cash_proof"]
+            identity = cash["source_identity"]
+            trade = context["trades"].get(identity)
+            if (
+                trade is None
+                or trade.id != target["target_id"]
+                or trade.account_id != base.account_id
+                or identity not in statement["typed_evidence"].get("non_bond_fee_trades", [])
+                or cash.get("source_sha256") != source.document_sha256
+            ):
+                return ["statement_non_bond_identity_conflict"]
+            candidate = executed_trades._candidate(session, context, identity, cash_proof=cash)
+            if candidate["conflicts"] or broker_months._bookkeeping_trade_blockers(candidate):
+                return ["statement_trade_cash_control_failed"]
     for group in proof.get("statement_groups", []):
         expected = [
             c
@@ -326,8 +490,13 @@ def _statement_proof_blockers(session, receipt, proof):
     return []
 
 
-def effective_statement_occurrence(session, source_id, row):
-    latest = money.latest_proofs(session)
+def ignored_statement_reason(session, source_id, row):
+    from hermes_finance.services.actual_payouts import _physical
+
+    try:
+        physical = _physical(session)
+    except MyBrokerError:
+        return None
     for receipt, proof in money.receipts(session):
         if proof["contract_version"] != money.CONTRACT_V3 or proof["operation"] == "retire":
             continue
@@ -335,13 +504,34 @@ def effective_statement_occurrence(session, source_id, row):
         if (
             receipt.import_id == source_id
             and statement.get("contract_version") == CONTRACT
-            and not statement_proof_blockers(session, receipt, proof)
-            and any(
-                item["ordinal"] == row["ordinal"] and item["row_fingerprint"] == digest(row)
-                for item in statement["typed_evidence"]["ignored_money"]
-            )
+            and proof.get("physical_incarnation") == physical
         ):
-            return True
+            matched = next(
+                (
+                    item
+                    for item in statement.get("typed_evidence", {}).get("ignored_money", [])
+                    if item["ordinal"] == row["ordinal"] and item["row_fingerprint"] == digest(row)
+                ),
+                None,
+            )
+            if matched and not statement_proof_blockers(session, receipt, proof):
+                return matched["reason"]
+    return None
+
+
+def effective_statement_occurrence(session, source_id, row):
+    if ignored_statement_reason(session, source_id, row):
+        return True
+    if any(
+        evidence["occurrence"]["ordinal"] == row["ordinal"]
+        and evidence["occurrence"]["row_fingerprint"] == digest(row)
+        for evidence in effective_internal_funding(session, source_id=source_id)
+    ):
+        return True
+    latest = money.latest_proofs(session)
+    for receipt, proof in money.receipts(session):
+        if proof["contract_version"] != money.CONTRACT_V3 or proof["operation"] == "retire":
+            continue
         for target in proof["targets"]:
             if (
                 target["role"] not in {"account_fee", "broker_bonus"}
@@ -367,7 +557,7 @@ def effective_statement_occurrence(session, source_id, row):
                 latest.get(("trade", t["target_id"]))
                 for t in proof["targets"]
                 if t["role"] == "trade"
-                and t["cash_proof"]["cohort"]["group_id"] == group["group_id"]
+                and t["cash_proof"].get("cohort", {}).get("group_id") == group["group_id"]
             ]
             if entries and all(
                 e
@@ -377,3 +567,34 @@ def effective_statement_occurrence(session, source_id, row):
             ):
                 return True
     return False
+
+
+def effective_internal_funding(session, *, source_id=None, month_id=None, account_id=None):
+    from hermes_finance.services.actual_payouts import _physical
+
+    result = []
+    for receipt, proof in money.receipts(session):
+        if (
+            proof["contract_version"] != money.CONTRACT_V3
+            or proof["operation"] == "retire"
+            or (source_id is not None and receipt.import_id != source_id)
+            or (month_id is not None and receipt.reporting_month_id != month_id)
+            or (account_id is not None and receipt.account_id != account_id)
+        ):
+            continue
+        matches = (
+            proof.get("statement_evidence", {})
+            .get("typed_evidence", {})
+            .get("internal_funding", [])
+        )
+        if not matches:
+            continue
+        try:
+            physical = _physical(session)
+        except MyBrokerError:
+            return []
+        if proof.get("physical_incarnation") == physical and not statement_proof_blockers(
+            session, receipt, proof
+        ):
+            result.extend(matches)
+    return result

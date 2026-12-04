@@ -85,7 +85,6 @@ def test_money_v3_funding_uses_current_source_bookkeeping(database):
     with database.session_factory() as session:
         old = flow.model_copy(update={"evidence_version": "h2-a1-owner-rub-v2"})
         assert "unparsed_source_rows" in preview_historical_owner_flow(session, old)["blockers"]
-        reviewed = attest(session, flow)
     money = {
         "contract_version": "broker_money_v2",
         **{k: section[k] for k in ("base_request_id", "reporting_month_id", "account_id")},
@@ -93,11 +92,21 @@ def test_money_v3_funding_uses_current_source_bookkeeping(database):
             {
                 "role": "account_funding",
                 "seed": seed,
-                "owner_flow_intent": reviewed.model_dump(mode="json"),
             }
         ],
     }
     files = {"file": (FILENAME, raw, "application/xml")}
+    inspected = client.post(
+        "/api/broker-months/preview", files=files, data={"intent": json.dumps(money)}
+    )
+    assert inspected.status_code == 200, inspected.text
+    (proposal,) = inspected.json()["decisions"]
+    assert proposal["blockers"] == ["owner_cash_claims_missing"]
+    assert proposal["owner_flow_intent"]["evidence_version"] == V3
+    proposed_flow = OwnerFlowIntent.model_validate(proposal["owner_flow_intent"])
+    with database.session_factory() as session:
+        reviewed = attest(session, proposed_flow)
+    money["money_decisions"][0]["owner_flow_intent"] = reviewed.model_dump(mode="json")
     preview = client.post(
         "/api/broker-months/preview", files=files, data={"intent": json.dumps(money)}
     )

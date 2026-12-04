@@ -81,6 +81,7 @@ export type MoneyPreview = {
     candidate_kind: string;
     s1_kind?: string;
     trade_identity?: string | null;
+    funding_source_tracked?: boolean;
     description: string;
     date: string;
     signed_amount: string;
@@ -104,6 +105,8 @@ export type MoneyPreview = {
     blockers: string[];
     review_context_digest?: string;
     owner_flow_intent?: Record<string, unknown>;
+    funding_source?: { last_four: string };
+    funding_source_automatic?: boolean;
     h2_plan?: { source_set_fingerprint: string; review_context_digest: string } | null;
     competing_payouts?: Record<string, string | null>[];
     native_ids?: string[];
@@ -121,7 +124,10 @@ export type MoneyTarget = {
   h2?: { account_scope: { status: string }; portfolio_scope: { status: string } };
   trade_revision?: Record<string, string | null>;
   cash_proof?: {
-    proof_variant?: "stock_buy_separate_fee_v1" | "bond_source_caption_v1";
+    proof_variant?:
+      | "stock_buy_separate_fee_v1"
+      | "bond_source_caption_v1"
+      | "statement_non_bond_separate_fee_v1";
     signed_minor?: Record<string, string>;
     claims?: { native_total_basis: string; basis_reference?: string };
     nkd_leg?: { source_amount: string | null; direction: "debit" | "credit" };
@@ -173,4 +179,26 @@ export function applyBrokerMoney(
 }
 export function readBrokerMoney(requestId: string) {
   return apiRequest<MoneyReadback>(`/api/broker-months/${encodeURIComponent(requestId)}`);
+}
+
+export function previewStatementMoney(file: File, baseRequestId: string) {
+  return apiMultipart<{
+    confirmation_digest: string;
+    existing_request_id?: string;
+    intent: { base_request_id: string; reporting_month_id: number; account_id: number };
+  }>(
+    "/api/broker-months/statement-evidence/preview",
+    form([file], { base_request_id: baseRequestId }, "intent"),
+  );
+}
+
+export function applyStatementMoney(file: File, baseRequestId: string, digest: string, id: string) {
+  return apiMultipart<MoneyReadback>(
+    "/api/broker-months/statement-evidence/apply",
+    form(
+      [file],
+      { base_request_id: baseRequestId, confirmation_digest: digest, request_id: id },
+      "confirmation",
+    ),
+  );
 }

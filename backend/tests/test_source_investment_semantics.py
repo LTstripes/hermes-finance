@@ -20,8 +20,12 @@ SEMANTIC_MODULES = (
     "domain/source_money_classifications.py",
     "domain/xirr.py",
     "domain/xirr_roots.py",
+    "services/broker_internal_funding.py",
+    "services/broker_money.py",
     "services/broker_money_ownership.py",
+    "services/broker_statement_money.py",
     "services/broker_trade_money.py",
+    "services/executed_trades.py",
     "services/clean_closed_position.py",
     "services/clean_instrument_return.py",
     "services/clean_gold_returns.py",
@@ -48,6 +52,7 @@ SEMANTIC_MODULES = (
     "services/source_report_preview.py",
     "services/source_return_evidence.py",
     "services/source_return_proofs.py",
+    "statement_import/broker_intake_evidence.py",
     "statement_import/investment_money.py",
     "statement_import/investment_report.py",
     "statement_import/money.py",
@@ -59,6 +64,8 @@ SEMANTIC_MODULES = (
 )
 
 # Pin the revision alongside the digest so bumping either alone fails the guard.
+# V27 adjusts account analytical closing operands without writing balances.
+# Historical XML/PDF proofs retain their exact prior account calculations.
 # V26 opts into existing pending-trade captions for month DRAFT only.
 # V25 accepts signed second trade IDs with a numeric-only v24 receipt compatibility edge.
 # Investment proof derivation and inputs are unchanged from V23.
@@ -69,8 +76,8 @@ SEMANTIC_MODULES = (
 # compatibility with older proofs
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v26",
-    "6b3194234381a32235914a94b20b7455e13cade5aab8707ed68c12ff843deae1",
+    "source_investment_semantics_v27",
+    "4bdfd5e1ba71dafbe13c31e17c61ef20f26d6ec146093c020f0c68671516cef9",
 )
 
 

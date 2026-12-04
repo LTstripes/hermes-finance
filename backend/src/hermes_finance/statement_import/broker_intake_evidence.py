@@ -7,7 +7,7 @@ sets are retained; an indistinguishable cohort never invents individual edges.
 import re
 from collections import defaultdict
 from copy import deepcopy
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from xml.etree import ElementTree as ET
 
 from hermes_finance.statement_import.mybroker import NS, digest, parse_mybroker
@@ -34,13 +34,15 @@ def _text(value):
 def _minor(value):
     if value is None:
         return None
-    amount = Decimal(value) * 100
+    with localcontext() as context:
+        context.prec = 100
+        amount = Decimal(value) * 100
     if not amount.is_finite() or amount != amount.to_integral_value() or abs(amount) > 2**63 - 1:
         return None
     return int(amount)
 
 
-def read_intake_evidence(document, filename, *, source=None):
+def read_intake_evidence(document, filename, *, source=None, mapped_non_bond=()):
     source = deepcopy(source) if source is not None else parse_mybroker(document, filename)
     if any("cash_legs" not in t for t in source["trades"]):
         from hermes_finance.services.mybroker_import import _attach_cash
@@ -155,9 +157,16 @@ def read_intake_evidence(document, filename, *, source=None):
                     "row_fingerprint": item["row_fingerprint"],
                 }
             )
+    non_bond_fee_trades = []
     for trade, node in zip(settled, raw_trades, strict=True):
         if (
-            trade["core"]["isin"] in non_bond_isins
+            (
+                trade["core"]["isin"] in non_bond_isins
+                or (
+                    trade["core"]["isin"] not in position_types
+                    and trade["identity"] in mapped_non_bond
+                )
+            )
             and trade["accrued_interest"] is None
             and node.get("summ_nkd") is None
             and not trade["repo_observed"]
@@ -165,6 +174,12 @@ def read_intake_evidence(document, filename, *, source=None):
             and trade["state"] == "settled"
             and trade["depo_settlement_date"]
         ):
+            if (
+                basis
+                and trade["bank_commission"] is not None
+                and Decimal(trade["bank_commission"]) > 0
+            ):
+                non_bond_fee_trades.append(trade["identity"])
             continue
         qty = Decimal(trade["core"]["quantity"])
         nkd = _minor(trade["accrued_interest"])
@@ -273,6 +288,7 @@ def read_intake_evidence(document, filename, *, source=None):
         "metadata_sections": sections,
         "explicit_bond_basis": basis,
         "nkd_cohorts": cohorts,
+        **({"non_bond_fee_trades": sorted(non_bond_fee_trades)} if non_bond_fee_trades else {}),
         "account_fees": fees,
         "ignored_money": sorted(ignored_money, key=lambda item: item["ordinal"]),
         "issues": issues,

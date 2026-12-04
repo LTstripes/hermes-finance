@@ -239,6 +239,25 @@ def _prepare(
             or effective[0].observed_isin not in (None, isin)
         ):
             row_conflicts.add("instrument_mapping_conflict")
+        trade_only = (
+            source_intake
+            and target is not None
+            and target.isin == isin
+            and target.instrument_type in {"stock", "fund"}
+            and len(effective) == 1
+            and not row_conflicts
+            and all(row["section"] == "completed" for row in observed["observations"])
+        )
+        if trade_only:
+            observed = {
+                **observed,
+                "instrument_type": target.instrument_type,
+                "source_name": target.name,
+                "evidence_gaps": sorted(
+                    set(observed["evidence_gaps"])
+                    - {"instrument_type_unproven", "instrument_name_unproven"}
+                ),
+            }
         if target and (
             target.isin != isin
             or target.instrument_type != observed["instrument_type"]

@@ -621,7 +621,9 @@ def _interval(
     requested_isin=None,
     include_xirr=True,
     include_instruments=True,
+    account_adjustments=None,
 ):
+    account_adjustments = account_adjustments or {}
     account = document["filename_account"]
     native_account = {r["source_account"] for r in document["money"] + document["positions"]}
     native_account.update(t["core"]["source_account"] for t in document["trades"])
@@ -774,6 +776,8 @@ def _interval(
             raise MyBrokerError("source_return_money_account_conflict")
         if currency != "RUB":
             unlinked.append(row)
+            continue
+        if account_adjustments.get(row["ref"]) == "broker_promo_gift_excluded":
             continue
         if kind in {"external_deposit", "external_withdrawal", "external_gift"}:
             external.append((day, amount, "confirmed"))
@@ -1202,8 +1206,16 @@ def _interval(
     if any(r["currency"] != "RUB" for r in unlinked):
         external.append((end, 0, "unknown"))
         account_reasons.add("non_rub_money_valuation_unknown")
+    adjustment = -sum(row["minor"] for row in money if row["ref"] in account_adjustments)
+    analytical_closing = None if v1total is None else v1total + adjustment
     rates = _rates(
-        start, end, v0total, v1total, external, account_reasons, include_xirr=include_xirr
+        start,
+        end,
+        v0total,
+        analytical_closing,
+        external,
+        account_reasons,
+        include_xirr=include_xirr,
     )
     known_subtotal = {
         **rates["pnl"],
@@ -1234,7 +1246,7 @@ def _interval(
         if pnl_value is None
         or reported is None
         or not (inception or date.fromisoformat(document["covered_from"]) == report.start)
-        else int(pnl_value) - reported
+        else int(pnl_value) - adjustment - reported
     )
     if pdf_delta not in (None, 0) or pnl_delta not in (None, 0) or cash_delta not in (None, 0):
         account_reasons.add("source_control_mismatch")
@@ -1254,6 +1266,7 @@ def _interval(
         "history_from_zero": inception,
         "opening_kopecks": None if v0total is None else str(v0total),
         "closing_kopecks": None if v1total is None else str(v1total),
+        **({"analytical_closing_adjustment_kopecks": str(adjustment)} if adjustment else {}),
         "contributions_kopecks": None
         if any(s == "unknown" for _, _, s in external)
         else str(sum(a for _, a, _ in external if a > 0)),
@@ -1349,8 +1362,17 @@ def preview_source_reports(session, entries, originals, income_report, *, histor
 
     payloads = {hashlib.sha256(raw).hexdigest(): raw for _, raw in originals}
     money = {d["document_sha256"]: _money(d, payloads[d["document_sha256"]]) for d in documents}
-    from hermes_finance.services.source_return_evidence import apply_cash_gifts
+    from hermes_finance.services.source_investment_proofs import (
+        _ACCOUNT_ADJUSTMENTS_REVISION,
+        SEMANTICS_REVISION,
+        prepare,
+    )
+    from hermes_finance.services.source_return_evidence import (
+        apply_cash_gifts,
+        statement_account_adjustments,
+    )
 
+    adjustments = {}
     for d in documents:
         selected, _ = _selected_sources(session, d["filename_account"])
         matches = [
@@ -1362,6 +1384,10 @@ def preview_source_reports(session, entries, originals, income_report, *, histor
             money[d["document_sha256"]] = apply_cash_gifts(
                 session, matches[0], money[d["document_sha256"]]
             )
+            if SEMANTICS_REVISION == _ACCOUNT_ADJUSTMENTS_REVISION:
+                adjustments[d["document_sha256"]] = statement_account_adjustments(
+                    session, matches[0]
+                )
     links, issues = _payout_links(documents, money, report)
     intervals = []
     comparison = []
@@ -1455,10 +1481,9 @@ def preview_source_reports(session, entries, originals, income_report, *, histor
                     links,
                     issues,
                     history_from_zero,
+                    account_adjustments=adjustments.get(d["document_sha256"]),
                 )
             )
-    from hermes_finance.services.source_investment_proofs import prepare
-
     persistence = prepare(
         session,
         sorted(documents, key=lambda d: d["filename_account"]),
