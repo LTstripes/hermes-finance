@@ -77,9 +77,9 @@ def read_executed_trades_in_period(session, start: date, end: date) -> list[dict
         dates = {
             trade.id: json.loads(trade.core_json)["trade_time"][:10]
             for trade in session.scalars(
-                select(ExecutedTrade).order_by(ExecutedTrade.id).execution_options(
-                    populate_existing=True
-                )
+                select(ExecutedTrade)
+                .order_by(ExecutedTrade.id)
+                .execution_options(populate_existing=True)
             )
         }
         selected = {
