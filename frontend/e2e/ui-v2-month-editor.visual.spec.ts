@@ -1807,9 +1807,9 @@ test("closed statement remarks and file counts stay explicit at desktop zoom @vi
         items: ["SYNTHETIC-A", "SYNTHETIC-B", null].map((account, index) => ({
           document_sha256: `synthetic-${index}`,
           filename_digest: `name-${index}`,
-          intake_id: null,
+          intake_id: account ? index + 1 : null,
           kind: account ? "mybroker_xml" : "income_pdf",
-          slot: "synthetic",
+          slot: account ?? "pdf",
           source_accounts: account ? [account] : [],
           covered_from: "2030-04-01",
           covered_to: "2030-04-30",
@@ -1836,19 +1836,19 @@ test("closed statement remarks and file counts stay explicit at desktop zoom @vi
     await page.evaluate((value) => {
       document.documentElement.style.zoom = String(value);
     }, zoom);
-    const remarks = page.getByRole("region", { name: "Замечания к выпискам" });
-    await expect(remarks.getByRole("heading")).toHaveText("Замечания к выпискам: 7");
-    await expect(remarks.getByRole("listitem")).toHaveCount(5);
     await expect(page.locator("#month-panel-total")).toHaveText("2 счёта · 3 файла");
+    const accounts = page.getByRole("list", { name: "Выписки по счетам" });
+    await expect(accounts.getByRole("listitem")).toHaveCount(2);
     await expect(
-      page.getByRole("list", { name: "Сохранённые файлы" }).getByRole("listitem"),
-    ).toHaveCount(3);
+      page.getByRole("list", { name: "Депозитарные отчёты о выплатах" }).getByRole("listitem"),
+    ).toHaveCount(1);
     for (const account of ["SYNTHETIC-A", "SYNTHETIC-B"])
-      await expect(page.getByText(`Договор: ${account}`, { exact: true })).toHaveCount(1);
-    await expect(
-      page.getByText("Подробнее о разборе файлов", { exact: true }).locator(".."),
-    ).not.toHaveAttribute("open");
-    await remarks.getByRole("button", { name: "Показать все 7" }).click();
+      await expect(accounts.getByText(account, { exact: true })).toHaveCount(1);
+    const details = page.getByText("Подробнее о разборе файлов", { exact: true });
+    await expect(details.locator("..")).not.toHaveAttribute("open");
+    await details.click();
+    const remarks = page.getByRole("region", { name: "Замечания к выпискам" });
+    await expect(remarks.getByRole("heading")).toHaveText("Замечания к выпискам · 7");
     await expect(remarks.getByRole("listitem")).toHaveCount(7);
     await expect(page.locator('input[type="file"]')).toHaveCount(0);
     await expectNoTableOverflow(page);
