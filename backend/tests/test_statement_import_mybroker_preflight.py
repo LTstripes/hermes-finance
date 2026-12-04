@@ -3746,12 +3746,17 @@ def test_clean_current_pdf_identical_coupon_occurrences_are_preserved(current_bo
     assert account["period"] == exported["period"]
     assert account["clean"]["coupons"] == row["coupons"]
     assert row["coupons"]["value"] == "6000"
-    # The export deliberately uses file-local purchase IDs. All financial fields agree.
+    # The report presents the same amounts with a six-place purchase fraction.
+    (card_purchase,) = account["purchases"]
+    (exported_purchase,) = row["purchases"]
+    assert card_purchase["return_fraction"].startswith("0.009803921568")
+    assert exported_purchase["return_fraction"] == "0.009804"
+    presentation_keys = {"id", "return_context", "return_fraction"}
     assert [
-        {key: value for key, value in purchase.items() if key not in {"id", "return_context"}}
+        {key: value for key, value in purchase.items() if key not in presentation_keys}
         for purchase in account["purchases"]
     ] == [
-        {key: value for key, value in purchase.items() if key not in {"id", "return_context"}}
+        {key: value for key, value in purchase.items() if key not in presentation_keys}
         for purchase in row["purchases"]
     ]
     assert snapshot(database) == before
