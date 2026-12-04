@@ -32,6 +32,7 @@ def download_ai_financial_review_json(
     request: Request,
     forecast_version: str = Query(default=DEFAULT_FORECAST_VERSION, min_length=1, max_length=32),
     generated_at: datetime | None = Query(default=None),
+    include_purchases: bool = Query(default=False),
     session: Session = Depends(session_for_request),
 ) -> Response:
     try:
@@ -43,6 +44,7 @@ def download_ai_financial_review_json(
             session,
             forecast_version=forecast_version,
             generated_at=generated_at,
+            include_purchases=include_purchases,
             evaluated_on=moscow_today(request),
         )
         filename = ai_financial_review_filename(as_of_date=_as_of_date(report), media="json")

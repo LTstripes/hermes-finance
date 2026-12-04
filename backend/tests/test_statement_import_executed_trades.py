@@ -38,6 +38,7 @@ from hermes_finance.persistence import (
     PositionSnapshot,
     ReportingMonth,
 )
+from hermes_finance.services.ai_financial_review import assemble_ai_financial_review
 from hermes_finance.services.broker_identity_mappings import revoke_mapping
 from hermes_finance.services.class_endpoint_eligibility import class_endpoint_eligibility
 from hermes_finance.services.executed_trades import (
@@ -164,6 +165,42 @@ def test_pending_to_settled_frozen_core_distinct_actual_dates_and_append_only_re
         assert second["revisions"][0] == first["revisions"][0]
         assert second["revision"] == 2
         assert second["evidence"]["planned_dates"] is None
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_ai_report_keeps_canonical_sell_without_position(database, pending):
+    from hermes_finance.services.reporting_months import create_reporting_month
+
+    with database.session_factory() as session:
+        key = identity(accept_source(session, fixture(qty="-10", pending=pending)))
+        trade = promote(session, [key])["trades"][0]
+        month = create_reporting_month(session, year=2030, month=1, snapshot_date=date(2030, 1, 31))
+        month.status = "closed"
+        session.commit()
+        assert count(session, PositionSnapshot) == 0
+        report = assemble_ai_financial_review(session)
+        section = report["sections"]["trades_in_period"]
+        (row,) = section["data"]["items"]
+        assert row["side"] == "sell"
+        assert row["quantity"] == "10"
+        assert row["state"] == ("pending" if pending else "settled")
+        assert row["settlement_date"] == (None if pending else "2030-01-17")
+        assert row["execution_date"] == trade["core"]["trade_time"][:10]
+        assert row["observed_trade_amount"] == {"amount": "1000.00", "currency": "RUB"}
+        assert set(row) == {
+            "execution_date",
+            "settlement_date",
+            "account_ref",
+            "instrument_ref",
+            "side",
+            "quantity",
+            "observed_trade_amount",
+            "state",
+            "reason_codes",
+        }
+        portfolio = report["sections"]["current_portfolio"]["data"]
+        assert row["instrument_ref"] in {item["ref"] for item in portfolio["instruments"]}
+        assert row["account_ref"] in {item["ref"] for item in portfolio["accounts"]}
 
 
 def test_distinct_ordered_native_ids_same_economics_stay_distinct(database):

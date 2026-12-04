@@ -46,6 +46,17 @@ def _at(document: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any]:
     return value
 
 
+def test_current_compact_example_validates_and_keeps_new_sections_strict():
+    example = _load(SCHEMAS / "ai_financial_review.v3_6.synthetic.json")
+    validate_ai_financial_review(example)
+    assert example["sections"]["clean_returns"]["data"]["purchase_details"] == "omitted"
+    example["sections"]["cross_account_concentration"]["data"]["top_instruments"][0][
+        "instrument_id"
+    ] = 42
+    with pytest.raises(AiFinancialReviewValidationError):
+        validate_ai_financial_review(example)
+
+
 def test_capital_flow_twrr_example_rejects_unknown_as_zero_and_extra_identifiers():
     schema = _load(SCHEMAS / "ai_financial_review.v3_3.schema.json")
     example = _load(SCHEMAS / "ai_financial_review.v3_3.twrr.synthetic.json")

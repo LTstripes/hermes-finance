@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from hermes_finance.database import coherent_read_operation
+from hermes_finance.database import coherent_read_operation, snapshot_read_result
 from hermes_finance.domain import ExpectedCashFlowType, InstrumentType, RubleAmount
 from hermes_finance.domain.risk_allocation import (
     ConcentrationItem,
@@ -293,7 +293,17 @@ def risk_allocation_for_month(
     version = forecast_version.strip()
     if not version:
         raise ValueError("forecast_version must not be empty")
+    return snapshot_read_result(
+        session,
+        "risk_allocation",
+        (reporting_month_id, top_n, version, valuation_eligible),
+        lambda: _risk_allocation(session, reporting_month_id, top_n, version, valuation_eligible),
+    )
 
+
+def _risk_allocation(
+    session: Session, reporting_month_id: int, top_n: int, version: str, valuation_eligible: bool
+) -> RiskAllocationResult:
     with session.no_autoflush:
         month = session.get(ReportingMonth, reporting_month_id)
         if month is None:
@@ -604,6 +614,7 @@ def risk_allocation_for_month(
         payout_concentration=payout_metric,
         redemption_concentration=redemption_metric,
         support=support,
+        eligible_positions=domain_positions,
     )
 
 

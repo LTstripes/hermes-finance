@@ -32,7 +32,7 @@ from hermes_finance.domain import PerformanceScope
 from hermes_finance.domain.liquid_capital import LinkedPairReadModel
 from hermes_finance.domain.values import PercentageRate, RubleAmount
 from hermes_finance.persistence import ReportingMonth
-from hermes_finance.services import ai_review_payloads
+from hermes_finance.services import ai_review_monthly, ai_review_payloads
 from hermes_finance.services.accounts import list_accounts
 from hermes_finance.services.ai_analysis_bundle import (
     SCHEMA_VERSION as BUNDLE_SCHEMA_VERSION,
@@ -84,7 +84,7 @@ from hermes_finance.services.risk_allocation import DEFAULT_TOP_N
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-SCHEMA_VERSION = "3.5.0"
+SCHEMA_VERSION = "3.6.0"
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -152,8 +152,10 @@ class AiFinancialReviewValidationError(RuntimeError):
 
 def _schema_path(version: str = SCHEMA_VERSION) -> Path:
     filename = (
-        "ai_financial_review.v3_5.schema.json"
+        "ai_financial_review.v3_6.schema.json"
         if version == SCHEMA_VERSION
+        else "ai_financial_review.v3_5.schema.json"
+        if version == "3.5.0"
         else "ai_financial_review.v3_4.schema.json"
         if version == "3.4.0"
         else "ai_financial_review.v3_3.schema.json"
@@ -492,6 +494,7 @@ def _instrument_reference_section(
                 {
                     "event_ref": f"{instrument_ref}-{kind.lower()}-{event_counts[kind]:04d}",
                     "kind": kind,
+                    **({"offer_right": "unverified"} if kind == "CALL" else {}),
                     "data": event_data,
                     "field_freshness": safe_field_freshness,
                     "preserved_omitted_fields": [
@@ -530,6 +533,11 @@ def _instrument_reference_section(
                 "field_freshness": (saved.get("field_freshness") if has_saved_facts else {}),
                 "reference_data": safe_facts,
                 "events": safe_events,
+                "yield_to_maturity": {
+                    "value": None,
+                    "status": "unavailable",
+                    "reason_codes": ["authoritative_yield_to_maturity_not_supported"],
+                },
             }
         )
     if not records or not any(item["reference_data"] is not None for item in records):
@@ -1146,19 +1154,33 @@ def _portfolio_data(
                 source="persisted_snapshot",
                 reason_codes=["authoritative_value_unavailable"],
             )
+        unit_price = item.get("market_price_per_unit")
+        cost_basis = item.get("cost_basis")
+        if row is not None and row.price_source == "broker_statement_native":
+            # Native positions authorize the reported valuation. A per-unit
+            # quote and FIFO basis for the closing quantity require separate proof.
+            unit_price = _unavailable_money_metric(
+                source="persisted_snapshot",
+                reason_codes=[
+                    *(_reason_codes(unit_price.get("reason_codes")) if unit_price else ()),
+                    "saved_unit_price_unavailable",
+                ],
+            )
+            cost_basis = _unavailable_money_metric(
+                source="persisted_snapshot", reason_codes=["saved_remaining_cost_basis_unavailable"]
+            )
         positions.append(
             {
                 "account_ref": account_ref,
                 "instrument_ref": instrument_ref,
                 "quantity": decimal_quantity(item.get("quantity")),
                 "average_acquisition_cost_per_unit": average_cost,
-                "market_price_per_unit": item.get("market_price_per_unit"),
+                "market_price_per_unit": unit_price,
                 "market_value": item.get("market_value"),
-                "cost_basis": item.get("cost_basis"),
+                "cost_basis": cost_basis,
                 "cost_basis_state": (
                     "known"
-                    if isinstance(item.get("cost_basis"), Mapping)
-                    and item["cost_basis"].get("value") is not None
+                    if isinstance(cost_basis, Mapping) and cost_basis.get("value") is not None
                     else "unknown"
                 ),
                 "unrealized_result": item.get("unrealized_result"),
@@ -1868,6 +1890,7 @@ def assemble_ai_financial_review(
     evaluated_on: date | None = None,
     forecast_version: str = DEFAULT_FORECAST_VERSION,
     top_n: int = DEFAULT_TOP_N,
+    include_purchases: bool = False,
 ) -> dict[str, object]:
     """Compose the canonical AI financial review from accepted read models."""
 
@@ -1959,8 +1982,9 @@ def assemble_ai_financial_review(
     for row in sorted(account_rows, key=lambda item: (item.name, item.account_type, item.id)):
         account_ref_by_id[row.id] = _bundle_slug("acct", row.name, used_refs)
     instrument_ref_by_id: dict[int, str] = {}
+    instrument_rows = list_instruments(session)
     for row in sorted(
-        list_instruments(session),
+        instrument_rows,
         key=lambda item: (item.name, item.instrument_type, item.id),
     ):
         instrument_ref_by_id[row.id] = _bundle_slug("inst", row.name, used_refs)
@@ -2177,17 +2201,21 @@ def assemble_ai_financial_review(
         clean_overall["annual_return"] = read_annual_return(
             session, clean_overall["source_accounts"]
         )
+        clean_overview = read_clean_overview(
+            session,
+            # The accepted v27 reader uses this flag for more than lot output:
+            # it also selects evidence used by clean position calculations.
+            include_purchases=True,
+            include_position_rates=True,
+            include_position_results=True,
+        )
         clean_data = review_clean_returns(
             session,
-            read_clean_overview(
-                session,
-                include_purchases=True,
-                include_position_rates=True,
-                include_position_results=True,
-            ),
+            clean_overview,
             clean_overall,
             account_names={row.id: row.name for row in list_accounts(session)},
             instrument_names={row.id: row.name for row in list_instruments(session)},
+            include_purchases=include_purchases,
         )
         sections["source_returns"] = _section(
             status="unavailable", reasons=("superseded_by_clean_returns",), data=None
@@ -2196,17 +2224,59 @@ def assemble_ai_financial_review(
             status="unavailable", reasons=("superseded_by_clean_returns",), data=None
         )
 
+    position_snapshots = list_position_snapshots(session)
     report_month_ids = set(history_month_ids.values())
     referenced_instrument_ids = {
         snapshot.instrument_id
-        for snapshot in list_position_snapshots(session)
+        for snapshot in position_snapshots
         if snapshot.reporting_month_id in report_month_ids
     }
+    trade_section = ai_review_monthly.trades_in_period(
+        session,
+        current_month,
+        account_ref_by_id,
+        instrument_ref_by_id,
+    )
+    sections["trades_in_period"] = trade_section
+    traded_instrument_refs = {row["instrument_ref"] for row in trade_section["data"]["items"]}
+    referenced_instrument_ids.update(
+        instrument_id
+        for instrument_id, ref in instrument_ref_by_id.items()
+        if ref in traded_instrument_refs
+    )
     sections["instrument_reference_data"] = _instrument_reference_section(
         session,
         instrument_ids=referenced_instrument_ids,
         instrument_ref_by_id=instrument_ref_by_id,
         financial_period_end=package_metadata.get("as_of_date"),
+    )
+    previous_month = month_by_period.get(
+        (current_month.year, current_month.month - 1)
+        if current_month.month > 1
+        else (current_month.year - 1, 12)
+    )
+    sections["monthly_capital_bridge"] = ai_review_monthly.capital_bridge(
+        session,
+        current_month,
+        account_ref_by_id,
+        instrument_ref_by_id,
+        bundle_points[reporting_period]["kpis"]["passive_income_actual"],
+    )
+    sections["position_changes"] = ai_review_monthly.position_changes(
+        current_month,
+        previous_month,
+        position_snapshots,
+        {row.id: row for row in instrument_rows},
+        account_ref_by_id,
+        instrument_ref_by_id,
+    )
+    sections["cross_account_concentration"] = ai_review_monthly.concentration(
+        session,
+        current_month,
+        top_n,
+        version,
+        account_ref_by_id,
+        instrument_ref_by_id,
     )
 
     coverage = {
@@ -2462,8 +2532,21 @@ def assemble_ai_financial_review(
         }
     )
     report["field_states"].sort(key=lambda item: str(item["path"]))
+    from hermes_finance.services.ai_review_presentation import present_clean_returns
     from hermes_finance.services.instrument_names import with_short_names
 
+    present_clean_returns(clean_data, include_purchases=include_purchases)
+    sections["returns_summary"] = ai_review_monthly.returns_summary(
+        clean_data, clean_overall, clean_overview, twrr
+    )
+    for section_name in (
+        "monthly_capital_bridge",
+        "trades_in_period",
+        "position_changes",
+        "cross_account_concentration",
+        "returns_summary",
+    ):
+        domains[section_name] = _coverage_from_section(sections[section_name])
     report = with_short_names(session, report)
     validate_ai_financial_review(report)
     return report

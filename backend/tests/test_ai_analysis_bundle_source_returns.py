@@ -90,7 +90,7 @@ def test_current_clean_returns_match_ordinary_overview_and_card(database, monkey
         overview["annual_return"] = read_annual_return(session, overview["source_accounts"])
         isin = clean["accounts"][0]["instruments"][0]["isin"]
         card = returns_overall.read_clean_instrument_card(session, isin)
-    assert report["schema_version"] == "3.5.0"
+    assert report["schema_version"] == "3.6.0"
     assert report["sections"]["capital_flow_twrr"] == {
         "status": "unavailable",
         "reason_codes": ["performance_window_reporting_month_not_closed"],
@@ -462,10 +462,14 @@ def test_current_fifo_export_matches_card(database):
     before = snapshot(database)
     with TestClient(create_app(database)) as client:
         card = client.get("/api/returns/instrument-card", params={"isin": isin}).json()
-        response = client.get("/api/export/ai-financial-review/json")
+        request = "/api/export/ai-financial-review/json"
+        frozen_time = {"generated_at": "2030-05-01T00:00:00Z"}
+        response = client.get(request, params={**frozen_time, "include_purchases": True})
+        compact = client.get(request, params=frozen_time)
+        assert compact.status_code == 200, compact.text
     assert response.status_code == 200, response.text
     report = response.json()
-    assert report["schema_version"] == "3.5.0"
+    assert report["schema_version"] == "3.6.0"
     data = report["sections"]["clean_returns"]["data"]
     assert data["purchase_method"] == "fifo_clean_price_and_sales_without_payouts_v1"
     account = data["accounts"][0]
@@ -481,6 +485,18 @@ def test_current_fifo_export_matches_card(database):
     assert [row["price_result_kopecks"] for row in actual] == ["8000", "-5000"]
     assert [row["return_fraction"] for row in actual] == ["0.8", "-0.25"]
     assert ACCOUNT not in canonical_json(report)
+    from hermes_finance.services.ai_financial_review import validate_ai_financial_review
+    from hermes_finance.services.ai_review_presentation import present_clean_returns
+
+    assert data["purchase_details"] == "included"
+    compact_payload = compact.json()
+    compact_data = compact_payload["sections"]["clean_returns"]["data"]
+    assert compact_data["purchase_details"] == "omitted"
+    assert "purchases" not in compact_data["accounts"][0]["instruments"][0]
+    validate_ai_financial_review(compact_payload)
+    validate_ai_financial_review(report)
+    present_clean_returns(data, include_purchases=False)
+    assert report == compact_payload
     assert snapshot(database) == before
 
 
@@ -511,7 +527,9 @@ def test_v31_keeps_closed_purchase_when_open_valuation_is_unknown(database):
     before = snapshot(database)
     with TestClient(create_app(database)) as client:
         card = client.get("/api/returns/instrument-card", params={"isin": isin})
-        report = client.get("/api/export/ai-financial-review/json")
+        report = client.get(
+            "/api/export/ai-financial-review/json", params={"include_purchases": True}
+        )
     assert card.status_code == report.status_code == 200, (card.text, report.text)
     card_account = card.json()["accounts"][0]
     ai_account = report.json()["sections"]["clean_returns"]["data"]["accounts"][0]
@@ -560,7 +578,9 @@ def test_v31_blank_nkd_keeps_the_statement_total_of_a_later_bond_purchase(databa
     before = snapshot(database)
     with TestClient(create_app(database)) as client:
         card = client.get("/api/returns/instrument-card", params={"isin": isin})
-        report = client.get("/api/export/ai-financial-review/json")
+        report = client.get(
+            "/api/export/ai-financial-review/json", params={"include_purchases": True}
+        )
     assert card.status_code == report.status_code == 200, (card.text, report.text)
     account = card.json()["accounts"][0]
     exported = report.json()["sections"]["clean_returns"]["data"]["accounts"][0]
@@ -607,7 +627,9 @@ def test_v31_fifo_same_day_buys_sold_together_match_card(database):
     before = snapshot(database)
     with TestClient(create_app(database)) as client:
         card = client.get("/api/returns/instrument-card", params={"isin": isin})
-        report = client.get("/api/export/ai-financial-review/json")
+        report = client.get(
+            "/api/export/ai-financial-review/json", params={"include_purchases": True}
+        )
     assert card.status_code == report.status_code == 200, (card.text, report.text)
     account = card.json()["accounts"][0]
     exported = report.json()["sections"]["clean_returns"]["data"]["accounts"][0]
@@ -1762,11 +1784,18 @@ def test_v32_preserves_saved_v3_validation(database, monkeypatch, version):
             )
         legacy.pop("annual_return", None)
         legacy["reading_guide"].pop("annual_return", None)
-    # Recreate the historic payload shape: v3.0-v3.2 predate this v3.4 section.
-    report["sections"].pop("instrument_reference_data")
-    report["coverage"]["domains"].pop("instrument_reference_data")
-    report["sections"].pop("capital_flow_twrr")
-    report["coverage"]["domains"].pop("capital_flow_twrr")
+    # Recreate the historic payload shape without any later sections.
+    for section in (
+        "instrument_reference_data",
+        "capital_flow_twrr",
+        "monthly_capital_bridge",
+        "trades_in_period",
+        "position_changes",
+        "cross_account_concentration",
+        "returns_summary",
+    ):
+        report["sections"].pop(section)
+        report["coverage"]["domains"].pop(section)
     report["field_states"] = [
         row for row in report["field_states"] if row["path"] != "sections.capital_flow_twrr"
     ]
@@ -1821,3 +1850,72 @@ def test_v32_portfolio_cost_basis_unknown_is_distinct_from_zero(monkeypatch, kno
         assert actual["cost_basis"]["value"] is None
     else:
         assert actual["cost_basis"]["value"]["amount"] == "0.00"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, None),
+        ("0", "0"),
+        ("0.000000499999", "0"),
+        ("-0.0000005", "-0.000001"),
+        ("0.1234565", "0.123457"),
+        ("-0.1234565", "-0.123457"),
+        ("999999999999999999999999999999.9999995", "1000000000000000000000000000000"),
+    ],
+)
+def test_v36_fraction_presentation(value, expected):
+    from hermes_finance.services.ai_review_presentation import display_fraction
+
+    assert display_fraction(value) == expected
+
+
+def test_v36_large_purchase_history_keeps_both_accounts_and_exact_totals():
+    from copy import deepcopy
+
+    from hermes_finance.services.ai_review_presentation import present_clean_returns
+
+    long_fraction = "0." + "1234567890" * 20
+    exact_money = "900719925474099300"
+    purchase = {"return_fraction": long_fraction, "cost_kopecks": exact_money, "quantity": "1.25"}
+    original = {
+        "accounts": [
+            {
+                "account_ref": f"source-account-{account}",
+                "period": {"start": "2030-01-01", "end": "2030-12-31"},
+                "instruments": [
+                    {
+                        "pnl": {"value": exact_money},
+                        "isin": f"RU{instrument:010d}",
+                        "simple_return": {"value": long_fraction},
+                        "xirr": {"value": None, "reason_codes": ["short_holding"]},
+                        "purchases": [
+                            {**purchase, "id": f"purchase-{index}"} for index in range(300)
+                        ],
+                    }
+                    for instrument in range(1, 5)
+                ],
+            }
+            for account in range(1, 3)
+        ]
+    }
+    compact, detailed = deepcopy(original), deepcopy(original)
+    present_clean_returns(compact, include_purchases=False)
+    present_clean_returns(detailed, include_purchases=True)
+    before, detail, after = (
+        canonical_json(data).encode("utf-8") for data in (original, detailed, compact)
+    )
+    print(f"2,400 synthetic purchase rows: {len(before)} / {len(detail)} / {len(after)} bytes")
+    assert len(after) < len(before) / 10
+    assert len(detail) < len(before)
+    assert len(json.loads(after)["accounts"]) == 2
+    for account in json.loads(detail)["accounts"]:
+        for item in account["instruments"]:
+            assert item["pnl"]["value"] == exact_money
+            assert item["xirr"]["value"] is None
+            assert len(item["purchases"]) == 300
+            assert item["purchases"][-1]["return_fraction"] == "0.123457"
+            assert item["purchases"][-1]["quantity"] == "1.25"
+            assert item["purchases"][-1]["cost_kopecks"] == exact_money
+    present_clean_returns(detailed, include_purchases=False)
+    assert detailed == compact

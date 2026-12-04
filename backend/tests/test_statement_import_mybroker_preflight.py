@@ -2795,6 +2795,7 @@ def test_saved_proof_repo_custody_readback(database, monkeypatch, safe, card_fir
                 session,
                 generated_at=datetime(2030, 2, 1, tzinfo=UTC),
                 evaluated_on=date(2030, 2, 1),
+                include_purchases=True,
             )
             result = read_clean_account(
                 session,
@@ -3737,7 +3738,7 @@ def test_clean_current_pdf_identical_coupon_occurrences_are_preserved(current_bo
             assert clean["pnl"]["value"] == "7000"
     with TestClient(create_app(database=database)) as client:
         card = client.get("/api/returns/instrument-card", params={"isin": ISIN})
-        ai = client.get("/api/export/ai-financial-review/json")
+        ai = client.get("/api/export/ai-financial-review/json", params={"include_purchases": True})
     assert card.status_code == ai.status_code == 200
     account = card.json()["accounts"][0]
     exported = ai.json()["sections"]["clean_returns"]["data"]["accounts"][0]
@@ -3745,12 +3746,17 @@ def test_clean_current_pdf_identical_coupon_occurrences_are_preserved(current_bo
     assert account["period"] == exported["period"]
     assert account["clean"]["coupons"] == row["coupons"]
     assert row["coupons"]["value"] == "6000"
-    # The export deliberately uses file-local purchase IDs. All financial fields agree.
+    # The report presents the same amounts with a six-place purchase fraction.
+    (card_purchase,) = account["purchases"]
+    (exported_purchase,) = row["purchases"]
+    assert card_purchase["return_fraction"].startswith("0.009803921568")
+    assert exported_purchase["return_fraction"] == "0.009804"
+    presentation_keys = {"id", "return_context", "return_fraction"}
     assert [
-        {key: value for key, value in purchase.items() if key not in {"id", "return_context"}}
+        {key: value for key, value in purchase.items() if key not in presentation_keys}
         for purchase in account["purchases"]
     ] == [
-        {key: value for key, value in purchase.items() if key not in {"id", "return_context"}}
+        {key: value for key, value in purchase.items() if key not in presentation_keys}
         for purchase in row["purchases"]
     ]
     assert snapshot(database) == before

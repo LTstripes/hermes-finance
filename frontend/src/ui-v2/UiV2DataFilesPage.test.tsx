@@ -298,7 +298,7 @@ describe("UI v2 Data files", () => {
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:month-export");
   });
 
-  it("downloads the referenced full-history AI format without month scope or a write", async () => {
+  it("downloads compact by default and includes purchases only on request", async () => {
     const user = userEvent.setup();
     const anchorClick = vi
       .spyOn(HTMLAnchorElement.prototype, "click")
@@ -318,6 +318,17 @@ describe("UI v2 Data files", () => {
     expect(request).toBeDefined();
     const url = new NativeURL(String(request?.[0]), "http://localhost");
     expect([...url.searchParams.entries()]).toEqual([]);
+
+    await user.click(screen.getByRole("checkbox", { name: "Включить историю покупок" }));
+    await user.click(screen.getByRole("button", { name: "Выгрузить отчёт для AI" }));
+    await waitFor(() => expect(anchorClick).toHaveBeenCalledTimes(2));
+    const detailed = fetchMock.mock.calls.find(([url]) =>
+      String(url).includes("include_purchases=true"),
+    );
+    expect(detailed).toBeDefined();
+    expect([...new NativeURL(String(detailed?.[0]), "http://localhost").searchParams]).toEqual([
+      ["include_purchases", "true"],
+    ]);
     expect(calls.some(({ method }) => method !== "GET")).toBe(false);
   });
 

@@ -46,7 +46,7 @@ from hermes_finance.services.total_income import total_income
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = REPO_ROOT / "docs" / "schemas" / "ai_analysis_bundle.schema.json"
 FINANCIAL_REVIEW_SCHEMA_PATH = (
-    REPO_ROOT / "docs" / "schemas" / "ai_financial_review.v3_5.schema.json"
+    REPO_ROOT / "docs" / "schemas" / "ai_financial_review.v3_6.schema.json"
 )
 PORTFOLIO_REVIEW_SCHEMA_PATH = (
     REPO_ROOT / "docs" / "schemas" / "portfolio_review_package.schema.json"
@@ -1359,8 +1359,11 @@ def test_two_account_snapshot_gap_propagates_across_review_goal_and_allocation(
     total_net_worth = package_capital["data"]["total_net_worth"]
     assert total_net_worth["value"] is None
     assert total_net_worth["availability"] == "unavailable"
-    assert total_net_worth["reason_codes"] == ["no_authoritative_aggregate"]
-    assert snapshot_reason not in total_net_worth["reason_codes"]
+    assert total_net_worth["reason_codes"] == [
+        snapshot_reason,
+        "net_worth_component_unavailable",
+        "property_snapshot_missing",
+    ]
     assert package["sections"]["dynamics"]["status"] == "partial"
     assert package["sections"]["dynamics"]["reason_codes"] == [snapshot_reason]
     assert package["sections"]["dynamics"]["data"]["history"][0]["coverage"] == point["coverage"]
@@ -1428,7 +1431,9 @@ def test_two_account_snapshot_gap_propagates_across_review_goal_and_allocation(
     assert review_net["precision"] == "exact"
     assert review_net["reason_codes"] == [snapshot_reason]
     assert review_capital["data"]["total_net_worth"]["reason_codes"] == [
-        "no_authoritative_aggregate"
+        snapshot_reason,
+        "net_worth_component_unavailable",
+        "property_snapshot_missing",
     ]
     assert review["coverage"]["domains"]["capital"]["reason_codes"] == [
         snapshot_reason,
@@ -1878,7 +1883,7 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
     payload = json.loads(response.content.decode("utf-8"))
     _financial_review_validator().validate(payload)
     assert payload["schema_name"] == "hermes.finance.ai_financial_review"
-    assert payload["schema_version"] == "3.5.0"
+    assert payload["schema_version"] == "3.6.0"
     assert response.headers["content-type"] == "application/json; charset=utf-8"
     assert payload["metadata"]["generation_mode"] == "read_only"
     assert payload["metadata"]["source_contracts"] == [
@@ -1905,6 +1910,11 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
         "currency": "RUB",
     }
     assert reference_record["reference_data"]["borrower_name"] == "Synthetic Borrower"
+    assert reference_record["yield_to_maturity"] == {
+        "status": "unavailable",
+        "value": None,
+        "reason_codes": ["authoritative_yield_to_maturity_not_supported"],
+    }
     assert reference_record["reference_data"]["source_conflicts"][0]["field"] == "issue_form"
     source_coupon = next(event for event in reference_record["events"] if event["kind"] == "CPN")
     assert source_coupon["data"]["event_date"] == "2024-06-01"
@@ -3022,7 +3032,7 @@ def test_financial_review_rejects_retired_version_selector_before_assembly(
             "/api/export/ai-financial-review/json", params={"format_version": version}
         )
     assert response.status_code == 422, response.text
-    assert "only 3.5.0; omit format_version" in response.json()["error"]["message"]
+    assert "only 3.6.0; omit format_version" in response.json()["error"]["message"]
     assert "content-disposition" not in response.headers
     assert _table_counts(database) == before
 
@@ -3059,9 +3069,9 @@ def test_openapi_exposes_only_current_ai_export_routes_and_parameters(app_contex
         ("/api/export/ai-analysis-bundle", "post"),
         ("/api/export/ai-analysis-bundle/markdown", "post"),
     ]:
-        assert {p["name"] for p in paths[path][method].get("parameters", [])} == {
-            "forecast_version",
-            "generated_at",
-        }
+        expected = {"forecast_version", "generated_at"}
+        if path == "/api/export/ai-financial-review/json":
+            expected.add("include_purchases")
+        assert {p["name"] for p in paths[path][method].get("parameters", [])} == expected
     assert client.get("/api/export/ai-financial-review").status_code == 404
     assert client.post("/api/export/ai-analysis-bundle/json").status_code == 404
