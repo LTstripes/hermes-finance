@@ -1,16 +1,20 @@
 """Monthly additions to the AI export, projected from persisted read models."""
 
+import json
 from collections import defaultdict
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 
 from fastapi.encoders import jsonable_encoder
+from sqlalchemy import select
 
+from hermes_finance.database import coherent_read_snapshot
 from hermes_finance.domain.risk_allocation import percentage
 from hermes_finance.domain.values import RubleAmount
+from hermes_finance.persistence import ExecutedTrade
 from hermes_finance.services.ai_source_returns import canonical_reason_code, decimal_quantity
 from hermes_finance.services.capital_composition import closed_report_comparison
-from hermes_finance.services.executed_trades import read_executed_trades_in_period
+from hermes_finance.services.executed_trades import read_executed_trades
 from hermes_finance.services.risk_allocation import risk_allocation_for_month
 
 
@@ -64,6 +68,29 @@ def capital_bridge(session, month, account_refs, instrument_refs, passive_income
             )
     data["passive_income_reference_only"] = passive_income
     return _section(data, reasons)
+
+
+def read_executed_trades_in_period(session, start: date, end: date) -> list[dict]:
+    """Select execution dates for the export; reuse the accepted canonical reader."""
+    with coherent_read_snapshot(session):
+        first_day, last_day = start.isoformat(), end.isoformat()
+        dates = {
+            trade.id: json.loads(trade.core_json)["trade_time"][:10]
+            for trade in session.scalars(
+                select(ExecutedTrade).order_by(ExecutedTrade.id).execution_options(
+                    populate_existing=True
+                )
+            )
+        }
+        selected = {
+            trade_id: day for trade_id, day in dates.items() if first_day <= day <= last_day
+        }
+        if not selected:
+            return []
+        return [
+            {**trade, "execution_date": selected[trade["trade_id"]]}
+            for trade in read_executed_trades(session, list(selected))["trades"]
+        ]
 
 
 def trades_in_period(session, month, account_refs, instrument_refs):

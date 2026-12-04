@@ -542,23 +542,6 @@ def read_executed_trades(session: Session, trade_ids: list[int] | None = None) -
         }
 
 
-def read_executed_trades_in_period(session: Session, start: date, end: date) -> list[dict]:
-    """Filter canonical executions by their recorded execution day before reading revisions."""
-    with coherent_read_snapshot(session):
-        first_day, last_day = start.isoformat(), end.isoformat()
-        candidate_dates = (
-            (trade, json.loads(trade.core_json)["trade_time"][:10])
-            for trade in _rows(session, ExecutedTrade)
-        )
-        selected = [(trade, day) for trade, day in candidate_dates if first_day <= day <= last_day]
-        if not selected:
-            return []
-        context = _context(session)
-        return [
-            {**_read(session, context, trade), "execution_date": day} for trade, day in selected
-        ]
-
-
 def stage_executed_trades(
     session: Session, plan: dict, *, confirmation_digest: str, request_id: str
 ) -> list[int]:
