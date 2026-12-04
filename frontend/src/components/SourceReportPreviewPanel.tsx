@@ -202,7 +202,12 @@ export function SourceReportPreviewPanel({
       const next = await previewSourceReports(xml, pdf, fromZero, controller.signal);
       if (current === generation.current) setResult(next);
     } catch (cause) {
-      if (current === generation.current) setError(formatApiError(cause));
+      if (current === generation.current)
+        setError(
+          monthly
+            ? "Не удалось сверить выплаты. Проверь, что в инвестиционном отчёте Альфы есть счета из XML и совпадает дата окончания. Исправленный файл можно добавить в шаге 1."
+            : formatApiError(cause),
+        );
     } finally {
       if (current === generation.current) setBusy(false);
     }

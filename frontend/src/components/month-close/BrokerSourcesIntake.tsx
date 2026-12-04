@@ -106,6 +106,7 @@ export function BrokerSourcesIntake({
   const [investmentFiles, setInvestmentFiles] = useState<Original[]>([]);
   const [investmentPdf, setInvestmentPdf] = useState<File | null>(null);
   const investmentStep = useRef<HTMLElement>(null);
+  const uploadInput = useRef<HTMLInputElement>(null);
   const originals = useRef<Original[]>([]);
   const query = useQuery({
     queryKey: ["broker-sources", month.id],
@@ -337,6 +338,7 @@ export function BrokerSourcesIntake({
     const original = originals.current.find((value) => matches(item, value));
     if (!original) {
       setMessages([copy.reselectPdf]);
+      uploadInput.current?.focus();
       return;
     }
     setPdf({ file: original.file, key: Date.now() });
@@ -428,6 +430,7 @@ export function BrokerSourcesIntake({
             <label>
               {copy.choose}
               <input
+                ref={uploadInput}
                 type="file"
                 multiple
                 accept=".xml,.pdf,application/xml,application/pdf"
