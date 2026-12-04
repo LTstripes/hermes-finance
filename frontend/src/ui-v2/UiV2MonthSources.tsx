@@ -48,13 +48,16 @@ export function UiV2MonthSources({
   const client = useQueryClient();
   const { session, original } = useBrokerOriginalSession();
   const [reviewExpanded, setReviewExpanded] = useState(Boolean(original.file));
-  useEffect(() => {
-    if (reviewExpanded) document.getElementById("month-source-review")?.focus();
-  }, [reviewExpanded]);
   const [reportXmlFiles, setReportXmlFiles] = useState<File[]>([]);
   const savedFiles = useRef(new Map<number, File>());
   const savedSources = useRef(new Map<number, SourceIntake>());
-  type SourceSelection = { id: number; file?: File; account: string; snapshot: SourceIntake };
+  type SourceSelection = {
+    id: number;
+    file?: File;
+    account: string;
+    snapshot: SourceIntake;
+    autoPreview?: boolean;
+  };
   const sourceAfterNavigation = useRef<SourceSelection | null>(null);
   const [nextSource, setNextSource] = useState<SourceSelection | null>(null);
   const [reviewError, setReviewError] = useState<{ message: string; monthId?: number } | null>(
@@ -100,9 +103,13 @@ export function UiV2MonthSources({
       file?: File;
       snapshot?: SourceIntake;
       preserveDraft?: boolean;
+      autoPreview?: boolean;
     } | null,
   }));
   const changingScope = scope !== review.scope || month.id !== review.monthId;
+  useEffect(() => {
+    if (reviewExpanded && !changingScope) document.getElementById("month-source-review")?.focus();
+  }, [reviewExpanded, changingScope]);
   const unresolved = Boolean(original.pending) || original.busy || Boolean(journalCommand);
   const uploadWouldDiscard =
     Boolean(original.file) && (journalDirty || original.decisions.length > 0);
@@ -136,7 +143,10 @@ export function UiV2MonthSources({
       scope,
       monthId: month.id,
       generation: previous.generation + 1,
-      selection: selected && snapshot ? { id: selected.id, file: selected.file, snapshot } : null,
+      selection:
+        selected && snapshot
+          ? { id: selected.id, file: selected.file, snapshot, autoPreview: selected.autoPreview }
+          : null,
     }));
   }, [changingScope, unresolved, scope, month.id, session, sourceForReview]);
   const period = `${month.year}-${String(month.month).padStart(2, "0")}`;
@@ -199,18 +209,24 @@ export function UiV2MonthSources({
       sourceAfterNavigation.current = target;
       selectAccount(target.account);
     } else {
+      if (reviewExpanded) document.getElementById("month-source-review")?.focus();
       setReview((previous) => ({
         ...previous,
         monthId: month.id,
         generation: previous.generation + 1,
-        selection: { id: target.id, file: target.file, snapshot: target.snapshot },
+        selection: {
+          id: target.id,
+          file: target.file,
+          snapshot: target.snapshot,
+          autoPreview: target.autoPreview,
+        },
       }));
     }
     setReviewExpanded(true);
     setReviewError(null);
     onReview?.(target.id);
   }
-  function openSource(id: number) {
+  function openSource(id: number, autoPreview?: boolean) {
     if (unresolved) return;
     const source = sourceForReview(id);
     if (!source) {
@@ -227,7 +243,7 @@ export function UiV2MonthSources({
     }
     const sourceScope = sourceAccounts(source);
     const targetAccount =
-      !account || sourceScope.includes(account)
+      (autoPreview === undefined && !account) || sourceScope.includes(account)
         ? account
         : source.document.filename_account || (sourceScope.length === 1 ? sourceScope[0] : "");
     if (account && (!targetAccount || !accounts.includes(targetAccount))) {
@@ -249,6 +265,7 @@ export function UiV2MonthSources({
       file: savedFiles.current.get(id),
       account: targetAccount,
       snapshot: source,
+      autoPreview,
     };
     if ((journalDirty || original.file) && (selectedId !== id || targetAccount !== account))
       setNextSource(target);
@@ -374,7 +391,6 @@ export function UiV2MonthSources({
         <div className={styles.stack}>
           <BrokerSourcesIntake
             key={month.id}
-            detailsOpen={reviewExpanded || unresolved}
             month={month}
             step={step}
             readinessRemarks={readinessRemarks}
@@ -388,6 +404,49 @@ export function UiV2MonthSources({
             disabled={unresolved || uploadWouldDiscard || historicalUploadPending}
             onSaved={rememberSource}
             onReview={openSource}
+            reviewDisabled={historicalUploadPending || pdfDirty || changingScope}
+            monthReview={
+              <div id="month-source-review" tabIndex={-1}>
+                <details open={reviewExpanded || unresolved}>
+                  {/* biome-ignore lint/a11y/noStaticElementInteractions: native summary supports keyboard activation; controlled click avoids delayed toggle events hiding GET recovery. */}
+                  <summary
+                    onClick={(event) => {
+                      event.preventDefault();
+                      setReviewExpanded((value) => !value);
+                    }}
+                  >
+                    Подробности разбора и сохранение месяца
+                  </summary>
+                  {changingScope && unresolved && (
+                    <p role="alert">
+                      Переключение счёта отложено. Разбор остаётся в прежнем контексте:{" "}
+                      {original.pending?.preview.document.filename_account ||
+                        JSON.parse(review.scope).join(" / ") ||
+                        "Все счета"}{" "}
+                      · месяц #{review.monthId}. Заверши чтение результата исходного запроса.
+                      Изменения заблокированы; новый POST не выполняется.
+                    </p>
+                  )}
+                  {(!changingScope || unresolved) && (
+                    <BrokerMonthReview
+                      key={review.generation}
+                      monthId={review.monthId}
+                      closed={month.status === "closed"}
+                      scopeBlocked={changingScope || pdfDirty}
+                      sourceAccount={
+                        changingScope
+                          ? (JSON.parse(review.scope)[0] ?? "")
+                          : invalidAccount
+                            ? null
+                            : account
+                      }
+                      intakeSelection={review.selection}
+                      onDirtyChange={reportDirty}
+                    />
+                  )}
+                </details>
+              </div>
+            }
           >
             <div>
               <h3>Сохранённые источники месяца</h3>
@@ -570,46 +629,6 @@ export function UiV2MonthSources({
                   ) : null}
                 </section>
               )}
-            <div id="month-source-review" tabIndex={-1}>
-              <details open={reviewExpanded || unresolved}>
-                {/* biome-ignore lint/a11y/noStaticElementInteractions: native summary supports keyboard activation; controlled click avoids delayed toggle events hiding GET recovery. */}
-                <summary
-                  onClick={(event) => {
-                    event.preventDefault();
-                    setReviewExpanded((value) => !value);
-                  }}
-                >
-                  Подробности разбора и сохранение месяца
-                </summary>
-                {changingScope && unresolved && (
-                  <p role="alert">
-                    Переключение счёта отложено. Разбор остаётся в прежнем контексте:{" "}
-                    {original.pending?.preview.document.filename_account ||
-                      JSON.parse(review.scope).join(" / ") ||
-                      "Все счета"}{" "}
-                    · месяц #{review.monthId}. Заверши чтение результата исходного запроса.
-                    Изменения заблокированы; новый POST не выполняется.
-                  </p>
-                )}
-                {(!changingScope || unresolved) && (
-                  <BrokerMonthReview
-                    key={review.generation}
-                    monthId={review.monthId}
-                    closed={month.status === "closed"}
-                    scopeBlocked={changingScope || pdfDirty}
-                    sourceAccount={
-                      changingScope
-                        ? (JSON.parse(review.scope)[0] ?? "")
-                        : invalidAccount
-                          ? null
-                          : account
-                    }
-                    intakeSelection={review.selection}
-                    onDirtyChange={reportDirty}
-                  />
-                )}
-              </details>
-            </div>
             {!!account &&
               !invalidAccount &&
               !changingScope &&

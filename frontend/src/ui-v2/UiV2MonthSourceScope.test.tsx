@@ -27,11 +27,20 @@ import { UiV2MonthSources } from "./UiV2MonthSources";
 
 // The unified uploader has its own mixed-file/recovery contract tests.
 vi.mock("../components/month-close/BrokerSourcesIntake", () => ({
-  BrokerSourcesIntake: ({ children }: { children?: import("react").ReactNode }) => (
-    <details>
-      <summary>Подробнее о разборе файлов</summary>
-      {children}
-    </details>
+  BrokerSourcesIntake: ({
+    children,
+    monthReview,
+  }: {
+    children?: import("react").ReactNode;
+    monthReview?: import("react").ReactNode;
+  }) => (
+    <>
+      {monthReview}
+      <details>
+        <summary>Подробнее о разборе файлов</summary>
+        {children}
+      </details>
+    </>
   ),
 }));
 
@@ -312,7 +321,7 @@ it("late Preview from A cannot revive after B→A", async () => {
   chooseAccount("A");
   await act(async () => late.resolve(preview));
   expect(screen.queryByRole("button", { name: /Сохранить данные месяца/ })).toBeNull();
-  expect(screen.getByRole("button", { name: "Проверить изменения" })).toBeDisabled();
+  expect(screen.getByLabelText("Выбрать файл XML для проверки")).toBeEnabled();
 });
 it.each([false, true])(
   "pending Apply / lost ACK (%s) retains same intent and GET recovers before B is exposed",

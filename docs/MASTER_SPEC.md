@@ -202,46 +202,34 @@ existing explicit preview and selected-row Apply. Closed month step marks use
 **✓** as a presentation of the closed lifecycle, while the separate remarks keep
 their authoritative checklist state. Month figures use whole-ruble display with
 exact amounts in tooltips, preserving the shared sub-ruble and UNKNOWN rules.
-The statements tile provides one multi-file XML/PDF intake with account-statement
-slots and an income-payment PDF slot. Three files are a typical example, not a
-required set. Type, account and payment period are detected by the existing readers.
-The statement panel header counts accounts and files from the displayed saved-file
-read. Rows show mapped account names, the contract once, period and saved state.
-File and source-readiness remarks are visible in plain language (five initially, with explicit expansion);
-technical parsing tools share one **Подробнее о разборе файлов** disclosure.
-Successful files survive a failed sibling; only problematic files need retry.
-The ordinary view shows **Всё в порядке**, a partial upload result or **Нужен разбор файлов: N**.
-Only unresolved findings offer one **Разобрать операцию** action opening the existing
-durable review. Known affected instruments/operations show their source name, account,
-date and exact known quantity/amount; unrelated diagnostics stay in file details.
-Recognized non-economic section flags do not request another confirmation. Original
-findings and saved decisions remain available; unknown structures and changed evidence
-still require review. Reopening unchanged sources never appends a confirmation.
-Findings are warnings and never create a new Close blocker. Technical source,
-Money, positions, estimates and journal tables stay in collapsed **Подробности**.
-The payout PDF descriptor survives Reload; financial acceptance still needs the exact
-original and explicit selected-row Prepare/Apply. It is separate from the optional
-investment-report PDF below. The details retain the existing XML intake for
-historical/partial originals and exact-original reselection, plus saved originals
-for the selected period/account, exceptions, recognized instruments and quantities,
-corrections and the available preliminary result. The statements tile retains read-only
-dated quantities but no T-Invest request button; the forecast action stays in **Выплаты**.
-Source-only Save and strict financial Preview/Apply remain distinct internal
-stages. Verified saved uploads can supply the same in-memory original to strict
-review; a fresh exact original is required again after Reload.
-Under the same XML upload, **Расшифровка купонов и дивидендов — PDF Альфы** accepts
-one investment-report PDF for the last selected XML account set. It previews the
-file's actual range, matched actual payouts, saved-history repeats/conflicts and
-source account/instrument RUB results with period and annual percentage labels.
-Long originals explicitly show a historical interval; new monthly originals use
-their own matching closing date. The PDF supplies identity/control, never another
-payment. Account-wide costs/taxes and unresolved links remain separate. This slice
-allows explicit source-only Save of verified PDF links after XML Save, with
-conflict preview and explicit replacement confirmation. Saved evidence is
-rechecked and results recomputed after Reload in the ordinary returns readers;
-stale evidence hides numbers and requires fresh Preview. Neither Save financially
-applies history nor rewrites CLOSED; no old month needs Close. The ordinary **Выплаты** step keeps actual records and its existing
-explicit future T-Invest action without another broker-document upload form.
+The **Брокерские выписки** panel follows three steps.
+
+1. **Загрузка файлов** accepts monthly XML, the depositary income-payment PDF and
+   the Alfa investment-report PDF in one drop zone. The report readers recognize
+   the PDF type. The depositary report goes to payment review and the investment
+   report offers a direct action to payment reconciliation. Each file keeps its
+   own outcome and successful siblings survive a failed file.
+2. **Принятие выписок в месяц** groups monthly XML by account, shows a known
+   account name and leads with the latest upload. An earlier accepted version
+   stays visible with its own acceptance status and remaining operations.
+   Other earlier versions stay in a disclosure. Replaying an unchanged
+   original keeps its place. The review uses the
+   existing account recognition, preview and explicit save. After Reload,
+   **Выбрать файл XML для проверки** takes the exact original in the review.
+   The depositary PDF keeps its saved descriptor and requires the original and
+   explicit selection of payments before acceptance.
+3. **Сверка выплат с инвестиционным PDF** is optional. It shows the saved
+   reconciliation status by account and uses the selected XML originals and
+   one investment report. The full results and diagnostics are expandable.
+   Replacing existing evidence requires explicit confirmation. Saved evidence
+   is rechecked after Reload. Stale results require a fresh review.
+
+The source and readiness findings, historical XML intake, account filter and
+read-only source estimates remain under **Подробнее о разборе файлов**. The
+**Выплаты** panel retains the provider forecast action. Saving a source and
+accepting a financial month use their existing separate writers and readbacks.
+The Close checklist keeps its backend-owned readiness.
+
 Full calendar originals and historical/partial overlaps are counted separately;
 historical/partial overlaps are collapsed separately. Both the month list and
 saved-review selector include bound sources or unbound calendar overlaps, not

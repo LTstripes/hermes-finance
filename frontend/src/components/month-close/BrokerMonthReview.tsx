@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { listAccounts } from "../../api/accounts";
 import {
@@ -10,6 +10,7 @@ import {
   previewBrokerMonth,
 } from "../../api/brokerMonths";
 import { formatApiError } from "../../api/client";
+import { brokerFileIdentity } from "../../api/brokerSources";
 import type { SourceIntake } from "../../api/sourceIntake";
 import { getMonth } from "../../api/months";
 import type { InstrumentLabel, MyBrokerDocument } from "../../api/mybrokerImport";
@@ -204,6 +205,24 @@ function AccountAliases({ preview }: { preview: BrokerMonthPreview }) {
   );
 }
 
+export function brokerMonthQuery(monthId: number) {
+  return {
+    queryKey: ["broker-months", monthId],
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const result = await listBrokerMonths(monthId, signal);
+      if (
+        !Array.isArray(result) ||
+        result.some(
+          (batch) =>
+            batch.contract_version !== "broker_month_v1" || batch.reporting_month_id !== monthId,
+        )
+      )
+        throw new Error("Сохранённые выписки месяца не подтверждены.");
+      return result;
+    },
+  };
+}
+
 export function BrokerMonthReview({
   monthId,
   closed,
@@ -219,6 +238,7 @@ export function BrokerMonthReview({
     file?: File;
     snapshot?: SourceIntake;
     preserveDraft?: boolean;
+    autoPreview?: boolean;
   } | null;
   onDirtyChange?: (dirty: boolean) => void;
   scopeBlocked?: boolean;
@@ -235,21 +255,7 @@ export function BrokerMonthReview({
       return result;
     },
   });
-  const batches = useQuery({
-    queryKey: ["broker-months", monthId],
-    queryFn: async ({ signal }) => {
-      const result = await listBrokerMonths(monthId, signal);
-      if (
-        !Array.isArray(result) ||
-        result.some(
-          (batch) =>
-            batch.contract_version !== "broker_month_v1" || batch.reporting_month_id !== monthId,
-        )
-      )
-        throw new Error("Сохранённые источники месяца не подтверждены.");
-      return result;
-    },
-  });
+  const batches = useQuery(brokerMonthQuery(monthId));
   const [preview, setPreview] = useState<BrokerMonthPreview | null>(null);
   const [previewEpoch, setPreviewEpoch] = useState<number | null>(null);
   const readback = original.confirmed;
@@ -364,9 +370,7 @@ export function BrokerMonthReview({
           context.coveredFrom !== `${end.slice(0, 7)}-01` ||
           context.coveredTo !== end
         ) {
-          setNotice(
-            "Период XML не совпадает с открытым DRAFT и его снимком. Открой соответствующий месяц или выбери полный XML этого месяца; месяц автоматически не меняется.",
-          );
+          setNotice("Выбери выписку за весь открытый месяц или открой месяц, указанный в файле.");
           return;
         }
         if (!Array.isArray(available)) throw new Error("Список счетов не подтверждён.");
@@ -377,9 +381,7 @@ export function BrokerMonthReview({
             ["brokerage", "iis"].includes(a.account_type),
         );
         if (!context.accountId || matches.length !== 1) {
-          setNotice(
-            "Точная привязка оригинала не подтверждена. Выбери счёт вручную; новые aliases потребуют отдельного подтверждения.",
-          );
+          setNotice("Выбери брокерский счёт для этой выписки.");
           return;
         }
         target = String(context.accountId);
@@ -414,8 +416,53 @@ export function BrokerMonthReview({
     } catch (e) {
       if (current()) {
         setError(formatApiError(e));
-        setNotice("Выбери счёт вручную для обычного Preview или повтори проверку оригинала.");
+        setNotice("Проверь выбранный файл и счёт, затем повтори проверку.");
       }
+    } finally {
+      if (current()) setBusy(false);
+    }
+  }
+  const autoCheck = useEffectEvent((selectedFile: File) => void inspect(selectedFile));
+  const autoChecked = useRef<File | null>(null);
+  useEffect(() => {
+    if (
+      !readOnly &&
+      !journalPending &&
+      !original.pending &&
+      intakeSelection?.autoPreview &&
+      file &&
+      file === intakeSelection.file &&
+      autoChecked.current !== file
+    ) {
+      autoChecked.current = file;
+      autoCheck(file);
+    }
+  }, [file, intakeSelection, journalPending, original.pending, readOnly]);
+
+  async function reselectOriginal(selectedFile: File) {
+    if (readOnly || busy || journalPending || original.pending) return;
+    invalidateReview();
+    const version = generation.current;
+    const epoch = session.snapshot().epoch;
+    const current = () => version === generation.current && epoch === session.snapshot().epoch;
+    setBusy(true);
+    try {
+      const expected = intakeSelection?.snapshot;
+      if (expected) {
+        const identity = await brokerFileIdentity(selectedFile);
+        if (!current()) return;
+        if (identity.document_sha256 !== expected.document_sha256) {
+          setError(
+            "Этот XML отличается от выбранной выписки. Выбери её оригинал или загрузи новую версию в шаге 1.",
+          );
+          return;
+        }
+      }
+      if (!current()) return;
+      session.select(selectedFile, monthId, accountId);
+      void inspect(selectedFile, accountId);
+    } catch {
+      if (current()) setError("Не удалось прочитать XML. Выбери файл ещё раз.");
     } finally {
       if (current()) setBusy(false);
     }
@@ -468,8 +515,35 @@ export function BrokerMonthReview({
           ...(batch.accepted.document?.source_accounts ?? []),
         ].includes(sourceAccount)),
   );
+  const guided = intakeSelection?.autoPreview !== undefined;
+  const showOriginalForm = !(
+    guided &&
+    saved.length > 0 &&
+    (intakeSelection.autoPreview === false || Boolean(confirmedRequestId))
+  );
+  const journal = (
+    <SourceIntakeJournal
+      onDirtyChange={onDirtyChange}
+      intakeSelection={intakeSelection}
+      sourceAccount={sourceAccount}
+      monthId={monthId}
+      closed={readOnly}
+      disabled={busy || Boolean(original.pending)}
+      preview={previewEpoch === original.epoch ? preview : null}
+      receipts={saved}
+      onChanged={() => {
+        invalidateReview();
+        session.invalidate();
+      }}
+      onReview={(decisions) => {
+        session.invalidate();
+        session.decide(decisions);
+        void inspect(file, accountId, decisions);
+      }}
+    />
+  );
   return (
-    <Panel title="Месяц из MyBroker" label="Исходный отчёт">
+    <Panel title="Проверка выписки">
       <div className={styles.stack}>
         <details>
           <summary>Подробнее о проверке выписки</summary>
@@ -483,60 +557,74 @@ export function BrokerMonthReview({
             видимыми.
           </p>
         </details>
-        {!readOnly ? (
+        {!readOnly && showOriginalForm ? (
           <>
-            <label className={styles.field}>
-              Брокерский счёт{" "}
-              <select
-                aria-label="Брокерский счёт"
-                value={accountId}
-                disabled={original.busy || Boolean(original.pending) || journalPending}
-                onChange={(e) => {
-                  const target = e.target.value;
-                  session.select(file, monthId, target);
-                  invalidateReview();
-                  if (file && target) void inspect(file, target);
-                }}
+            {!file && (
+              <label className={styles.field}>
+                Выбрать файл XML для проверки
+                <input
+                  type="file"
+                  accept=".xml,application/xml"
+                  disabled={busy || Boolean(original.pending) || journalPending}
+                  onChange={(event) => {
+                    const selectedFile = event.target.files?.[0];
+                    event.target.value = "";
+                    if (selectedFile) void reselectOriginal(selectedFile);
+                  }}
+                />
+              </label>
+            )}
+            {(file || !intakeSelection) && (
+              <label className={styles.field}>
+                Брокерский счёт{" "}
+                <select
+                  aria-label="Брокерский счёт"
+                  value={accountId}
+                  disabled={original.busy || Boolean(original.pending) || journalPending}
+                  onChange={(e) => {
+                    const target = e.target.value;
+                    session.select(file, monthId, target);
+                    invalidateReview();
+                    if (file && target) void inspect(file, target);
+                  }}
+                >
+                  <option value="">Выбери счёт</option>
+                  {accounts.data
+                    ?.filter(
+                      (a) => a.status === "active" && ["brokerage", "iis"].includes(a.account_type),
+                    )
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
+            {file && (
+              <Button
+                type="button"
+                onClick={() => void inspect()}
+                disabled={!file || busy || original.pending != null || journalPending}
               >
-                <option value="">Выбери счёт</option>
-                {accounts.data
-                  ?.filter(
-                    (a) => a.status === "active" && ["brokerage", "iis"].includes(a.account_type),
-                  )
-                  .map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-              </select>
-            </label>
-            <Button
-              type="button"
-              onClick={() => void inspect()}
-              disabled={!file || busy || original.pending != null || journalPending}
-            >
-              {busy ? "Проверяем…" : "Проверить изменения"}
-            </Button>
+                {busy ? "Проверяем…" : "Проверить изменения"}
+              </Button>
+            )}
           </>
-        ) : (
+        ) : readOnly ? (
           <p>
             {closed
               ? "Месяц закрыт. Доступно чтение сохранённого источника; импорт его не изменяет."
               : "Редактирование прежнего контекста заблокировано до подтверждения счёта и результата сохранения."}
           </p>
-        )}
+        ) : null}
         {accounts.error || batches.error ? (
           <p role="alert">
             Не удалось обновить состояние источников:{" "}
             {formatApiError(accounts.error ?? batches.error)}
           </p>
         ) : null}
-        {file ? (
-          <p>
-            Оригинал в текущем сеансе: {file.name}. После перезагрузки приложения или страницы
-            pending-источник нужно выбрать заново.
-          </p>
-        ) : null}
+        {file ? <p>Оригинал в текущем сеансе: {file.name}.</p> : null}
         {error || original.error ? <p role="alert">{error ?? original.error}</p> : null}
         {original.pending && !closed ? (
           <div className={styles.stack}>
@@ -559,25 +647,14 @@ export function BrokerMonthReview({
           </div>
         ) : null}
         {notice ? <p role="status">{notice}</p> : null}
-        <SourceIntakeJournal
-          onDirtyChange={onDirtyChange}
-          intakeSelection={intakeSelection}
-          sourceAccount={sourceAccount}
-          monthId={monthId}
-          closed={readOnly}
-          disabled={busy || Boolean(original.pending)}
-          preview={previewEpoch === original.epoch ? preview : null}
-          receipts={saved}
-          onChanged={() => {
-            invalidateReview();
-            session.invalidate();
-          }}
-          onReview={(decisions) => {
-            session.invalidate();
-            session.decide(decisions);
-            void inspect(file, accountId, decisions);
-          }}
-        />
+        {guided ? (
+          <details open={journalPending || undefined}>
+            <summary>Разбор бумаг и исходных данных</summary>
+            {journal}
+          </details>
+        ) : (
+          journal
+        )}
         {preview &&
         previewEpoch === original.epoch &&
         !readOnly &&
@@ -595,8 +672,7 @@ export function BrokerMonthReview({
                     disabled={busy || !preview.can_apply}
                     onChange={(e) => setBindingsReviewed(e.target.checked)}
                   />{" "}
-                  Я подтверждаю, что все новые aliases в таблице относятся к указанному счёту в
-                  приложении.
+                  Я подтверждаю, что номера договоров в таблице относятся к выбранному счёту.
                 </label>
               </>
             ) : null}
@@ -612,12 +688,9 @@ export function BrokerMonthReview({
                 {formatMoney(cashReconciliation.statement_amount)} по выписке.
               </label>
             )}
-            <p>
-              Кнопка сохраняет только показанные факты источника в DRAFT. Она не подтверждает Money,
-              комиссии, НКД, Close или точную доходность.
-            </p>
             <Button
               type="button"
+              variant={guided ? "primary" : "secondary"}
               onClick={() => void apply()}
               disabled={
                 busy ||
@@ -637,41 +710,8 @@ export function BrokerMonthReview({
             </details>
           </>
         ) : saved.length ? (
-          saved.map((previous) => (
-            <div key={previous.account_id} className={styles.stack}>
-              <p role="status">
-                Счёт #{previous.account_id}.{" "}
-                {confirmedRequestId === previous.request_id
-                  ? "Сохранённый результат подтверждён независимым чтением."
-                  : "Сохранённый источник месяца."}{" "}
-                {previous.bookkeeping_ready
-                  ? "Брокерский компонент готов к общей проверке."
-                  : "Черновик неполный; замечания сохранены."}
-              </p>
-              {previous.accepted.document ? (
-                <SourceInventory
-                  document={previous.accepted.document}
-                  labels={previous.instrument_labels}
-                />
-              ) : (
-                <p role="alert">
-                  Исходные доказательства изменены. Сохранённая оценка не подтверждена.
-                </p>
-              )}
-              <Exceptions codes={previous.exceptions} />
-              <BrokerMoneyReview
-                key={`${previous.request_id}:${original.epoch}`}
-                baseRequestId={previous.request_id}
-                monthId={monthId}
-                accountId={previous.account_id}
-                importId={previous.import_id}
-                closed={readOnly || journalPending}
-                stored={previous.money_acceptance}
-                originalFile={
-                  !readOnly && !journalPending ? session.candidate(previous) : undefined
-                }
-                sessionEpoch={original.epoch}
-              />
+          saved.map((previous) => {
+            const payoutReview = (
               <ActualPayoutReview
                 key={`payout:${previous.request_id}:${original.epoch}`}
                 baseRequestId={previous.request_id}
@@ -679,8 +719,59 @@ export function BrokerMonthReview({
                 accountId={previous.account_id}
                 closed={readOnly || journalPending}
               />
-            </div>
-          ))
+            );
+            return (
+              <div key={previous.account_id} className={styles.stack}>
+                <p role="status">
+                  {accounts.data?.find((account) => account.id === previous.account_id)?.name ??
+                    `Счёт #${previous.account_id}`}{" "}
+                  {confirmedRequestId === previous.request_id
+                    ? "Сохранённый результат подтверждён независимым чтением."
+                    : "Сохранённый источник месяца."}{" "}
+                  {previous.bookkeeping_ready
+                    ? "Выписка принята в месяц."
+                    : "Проверь оставшиеся операции перед закрытием месяца."}
+                </p>
+                {previous.accepted.document && (
+                  <details>
+                    <summary>Подробности принятой выписки</summary>
+                    <SourceInventory
+                      document={previous.accepted.document}
+                      labels={previous.instrument_labels}
+                    />
+                    <Exceptions codes={previous.exceptions} />
+                  </details>
+                )}
+                {!previous.accepted.document && (
+                  <p role="alert">
+                    Исходные доказательства изменены. Сохранённая оценка не подтверждена.
+                  </p>
+                )}
+                <BrokerMoneyReview
+                  key={`${previous.request_id}:${original.epoch}`}
+                  baseRequestId={previous.request_id}
+                  monthId={monthId}
+                  accountId={previous.account_id}
+                  importId={previous.import_id}
+                  closed={readOnly || journalPending}
+                  guided={intakeSelection?.autoPreview !== undefined && !previous.bookkeeping_ready}
+                  stored={previous.money_acceptance}
+                  originalFile={
+                    !readOnly && !journalPending ? session.candidate(previous) : undefined
+                  }
+                  sessionEpoch={original.epoch}
+                />
+                {guided ? (
+                  <details>
+                    <summary>Связать фактические выплаты с прогнозом</summary>
+                    {payoutReview}
+                  </details>
+                ) : (
+                  payoutReview
+                )}
+              </div>
+            );
+          })
         ) : null}
       </div>
     </Panel>

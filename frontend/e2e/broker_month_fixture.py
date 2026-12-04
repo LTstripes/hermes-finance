@@ -340,6 +340,30 @@ def main():
 
         @app.get("/api/synthetic-broker-source/{kind}")
         def source(kind: str):
+            if kind in {"steps-income", "steps-investment", "steps-historical-investment"}:
+                from _statement_pdf import build_income_report_pdf, build_text_pdf
+
+                if kind == "steps-income":
+                    document = build_income_report_pdf(
+                        [
+                            {
+                                "isin": "RU000A000849",
+                                "security_name": "Synthetic original-first bond",
+                                "record_date": "15.08.2042",
+                                "payment_date": "17.08.2042",
+                            }
+                        ]
+                    )
+                else:
+                    period = (
+                        "01.01.2039 по 31.10.2039"
+                        if kind == "steps-historical-investment"
+                        else "01.08.2042 по 31.08.2042"
+                    )
+                    document = build_text_pdf(
+                        [[(40.0, 800.0, "Инвестиционный отчёт"), (40.0, 760.0, f"Период с {period}")]]
+                    )
+                return Response(document, media_type="application/pdf")
             if kind == "dividend-settlement":
                 from test_statement_import_payout_reconciliation import (
                     dividend_xml,
