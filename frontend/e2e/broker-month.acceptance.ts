@@ -476,7 +476,9 @@ test("exact structural exceptions permit reviewed incomplete DRAFT and GET, whil
   await reloadWorkspace(page);
   await monthPanel(page, "brokers");
   await showSourceReview(page);
-  await expect(page.getByText(/Черновик неполный; замечания сохранены/)).toBeVisible();
+  await expect(
+    page.getByText("Проверь оставшиеся операции перед закрытием месяца.", { exact: false }),
+  ).toBeVisible();
   await page.screenshot({
     path: info.outputPath("incomplete-structure-get-1280.png"),
     fullPage: true,
