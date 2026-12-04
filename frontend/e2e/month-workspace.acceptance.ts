@@ -213,7 +213,7 @@ test("desktop broker steps route both PDFs, keep the latest XML and accept the o
   await uploadMonthFiles(page, [updated]);
   await uploadMonthFiles(page, [original]);
   await expect(page.getByText("Этот файл уже загружен.", { exact: true })).toBeVisible();
-  await expect(rows.getByText("Последняя версия", { exact: true })).toBeVisible();
+  await expect(rows.getByText("Последняя загрузка · версия 2", { exact: true })).toBeVisible();
   await expect(rows.getByText("Предыдущие версии · 1", { exact: true })).toBeVisible();
   await expect(rows.getByRole("button", { name: "Проверить и принять", exact: true })).toHaveCount(
     1,
@@ -252,6 +252,83 @@ test("desktop broker steps route both PDFs, keep the latest XML and accept the o
   ).toHaveAccessibleName(/Брокерские выписки.*требует решения/);
   await fits(page);
   await page.screenshot({ path: info.outputPath("broker-steps-1440.png"), fullPage: true });
+
+  await test.step("accepted XML stays visible when a new version is uploaded and the accepted XML is replayed", async () => {
+    const receiptUrl = `/api/broker-months?reporting_month_id=${month.id}`;
+    const receiptsBefore = await (await request.get(receiptUrl)).json();
+    expect(receiptsBefore).toHaveLength(1);
+    expect(receiptsBefore[0].bookkeeping_ready).toBe(false);
+    const acceptedHash: string = receiptsBefore[0].accepted.document.document_sha256;
+    const inventoryUrl = "/api/synthetic-broker-inventory";
+    const inventory = await (await request.get(inventoryUrl)).json();
+
+    const next = {
+      ...original,
+      buffer: Buffer.from(xml.replace("</", "<!-- next revision --></")),
+    };
+    const uploaded = await uploadMonthFiles(page, [next]);
+    const nextHash: string = uploaded.results[0].item.document_sha256;
+    expect(nextHash).not.toBe(acceptedHash);
+    expect(await (await request.get(receiptUrl)).json()).toEqual(receiptsBefore);
+    const replay = await uploadMonthFiles(page, [updated]);
+    expect(replay.results[0]).toMatchObject({
+      duplicate: true,
+      item: { document_sha256: acceptedHash },
+    });
+
+    const expectVersionsVisible = async () => {
+      await expect(page.locator("#month-panel-total")).toHaveText("1 счёт · 4 файла");
+      await expect(rows.getByText("Последняя загрузка · версия 3", { exact: true })).toBeVisible();
+      await expect(
+        rows.getByText("Не принято в месяц", { exact: true }).filter({ visible: true }),
+      ).toHaveCount(1);
+      await expect(
+        rows.getByRole("button", { name: "Проверить и принять", exact: true }),
+      ).toBeVisible();
+      const accepted = rows.getByRole("list", { name: "Принятые предыдущие версии" });
+      await expect(
+        accepted.getByText("Принятая выписка · версия 2", { exact: true }),
+      ).toBeVisible();
+      await expect(accepted.getByText("Принято в месяц", { exact: true })).toBeVisible();
+      await expect(accepted.getByText("Нужен разбор операций", { exact: true })).toBeVisible();
+      await expect(
+        accepted.getByRole("button", { name: "Разобрать операции", exact: true }),
+      ).toBeEnabled();
+      await expect(
+        rows.getByText("Предыдущие версии · 1", { exact: true }).locator(".."),
+      ).not.toHaveAttribute("open");
+    };
+    await expectVersionsVisible();
+    await page.reload();
+    await expectVersionsVisible();
+    await fits(page);
+    await page.screenshot({
+      path: info.outputPath("broker-accepted-and-latest-1440.png"),
+      fullPage: true,
+    });
+
+    const sources = await (await request.get(sourcesUrl)).json();
+    const xmlSources = sources.items.filter(
+      (item: { kind: string }) => item.kind === "mybroker_xml",
+    );
+    expect(xmlSources).toHaveLength(3);
+    expect(
+      xmlSources.find((item: { document_sha256: string }) => item.document_sha256 === nextHash),
+    ).toMatchObject({ reporting_month_id: null });
+    expect(await (await request.get(receiptUrl)).json()).toEqual(receiptsBefore);
+    const inventoryAfter = await (await request.get(inventoryUrl)).json();
+    const financialTables = (digests: Record<string, string>) =>
+      Object.fromEntries(
+        Object.entries(digests).filter(
+          // Source upload updates its journal and the dependency index, even without Apply.
+          ([name]) =>
+            !name.startsWith("source_intake_") && name !== "source_return_proof_dependencies",
+        ),
+      );
+    expect(financialTables(inventoryAfter.table_digests)).toEqual(
+      financialTables(inventory.table_digests),
+    );
+  });
 });
 
 async function openDisclosure(page: Page, name: string) {

@@ -56,20 +56,6 @@ def _minor(value):
     return kopecks(parsed)
 
 
-def _cover(extracted: ExtractedDocument) -> str:
-    return " ".join(" ".join(extracted.pages[0].lines).split()) if extracted.pages else ""
-
-
-def _cover_period(cover: str) -> re.Match[str] | None:
-    if cover.startswith("Инвестиционный отчёт "):
-        return re.search(r"Период [cс] (\d{2}\.\d{2}\.\d{4}) по (\d{2}\.\d{2}\.\d{4})", cover)
-    return None
-
-
-def is_investment_report(extracted: ExtractedDocument) -> bool:
-    return extracted.status == ExtractStatus.OK and _cover_period(_cover(extracted)) is not None
-
-
 def parse_investment_report(extracted: ExtractedDocument, accounts: set[str]) -> InvestmentReport:
     """Only explicit account/date/ISIN/net cells in actual Денежный поток tables.
 
@@ -78,8 +64,9 @@ def parse_investment_report(extracted: ExtractedDocument, accounts: set[str]) ->
     """
     if extracted.status != ExtractStatus.OK:
         raise MyBrokerError("investment_pdf_" + str(extracted.status))
-    period = _cover_period(_cover(extracted))
-    if period is None:
+    cover = " ".join(" ".join(extracted.pages[0].lines).split()) if extracted.pages else ""
+    period = re.search(r"Период [cс] (\d{2}\.\d{2}\.\d{4}) по (\d{2}\.\d{2}\.\d{4})", cover)
+    if not cover.startswith("Инвестиционный отчёт ") or period is None:
         raise MyBrokerError("investment_pdf_family_unsupported")
     try:
         start, end = _day(period[1]), _day(period[2])

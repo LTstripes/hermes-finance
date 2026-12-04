@@ -1,6 +1,7 @@
 """Per-file month intake; successful siblings retain their own Save receipt."""
 
 import hashlib
+import re
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
@@ -10,11 +11,22 @@ from hermes_finance.api.settings import session_for_request
 from hermes_finance.api.uploads import BoundedUploadRoute
 from hermes_finance.services import broker_sources, source_intake_pdf
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
+from hermes_finance.statement_import.dto import ExtractStatus
 from hermes_finance.statement_import.extract import extract_pdf_text_layer
-from hermes_finance.statement_import.investment_report import is_investment_report
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
 router = APIRouter(route_class=BoundedUploadRoute, prefix="/api/months", tags=["broker-sources"])
+
+
+def _has_investment_cover(document: bytes) -> bool:
+    """Choose the review screen using the cover only."""
+    extracted = extract_pdf_text_layer(document)
+    if extracted.status != ExtractStatus.OK or not extracted.pages:
+        return False
+    cover = " ".join(" ".join(extracted.pages[0].lines).split())
+    return cover.startswith("Инвестиционный отчёт ") and bool(
+        re.search(r"Период [cс] \d{2}\.\d{2}\.\d{4} по \d{2}\.\d{2}\.\d{4}", cover)
+    )
 
 
 @router.get("/{month_id}/broker-sources")
@@ -66,9 +78,7 @@ async def upload(
         except (MyBrokerError, HTTPException) as error:
             session.rollback()
             code = str(error) if isinstance(error, MyBrokerError) else str(error.detail)
-            if code == "broker_source_pdf_unsupported" and is_investment_report(
-                extract_pdf_text_layer(document)
-            ):
+            if code == "broker_source_pdf_unsupported" and _has_investment_cover(document):
                 code = "broker_source_investment_pdf"
             message = (
                 "Файл относится к другому периоду."

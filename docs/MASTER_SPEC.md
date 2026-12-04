@@ -210,9 +210,10 @@ The **Брокерские выписки** panel follows three steps.
    report offers a direct action to payment reconciliation. Each file keeps its
    own outcome and successful siblings survive a failed file.
 2. **Принятие выписок в месяц** groups monthly XML by account, shows a known
-   account name and leads with the latest upload. Earlier versions stay in a
-   disclosure and replaying an unchanged original keeps its place. Status
-   reflects saved acceptance and remaining operations. The review uses the
+   account name and leads with the latest upload. An earlier accepted version
+   stays visible with its own acceptance status and remaining operations.
+   Other earlier versions stay in a disclosure. Replaying an unchanged
+   original keeps its place. The review uses the
    existing account recognition, preview and explicit save. After Reload,
    **Выбрать файл XML для проверки** takes the exact original in the review.
    The depositary PDF keeps its saved descriptor and requires the original and

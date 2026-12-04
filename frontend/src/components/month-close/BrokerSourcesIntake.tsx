@@ -328,7 +328,7 @@ export function BrokerSourcesIntake({
     ),
   );
   const incomePdfs = items.filter((item) => item.kind === "income_pdf");
-  const fileCount = groups.size + incomePdfs.length;
+  const fileCount = items.length;
   function review(item: BrokerSource, autoPreview?: boolean) {
     if (blocked) return;
     if (item.intake_id !== null) {
@@ -344,21 +344,26 @@ export function BrokerSourcesIntake({
     setPdf({ file: original.file, key: Date.now() });
   }
 
-  function statementAction(item: BrokerSource) {
+  function statementState(item: BrokerSource) {
     const receipt = !batches.isError
       ? batches.data?.find((row) => row.accepted.document?.document_sha256 === item.document_sha256)
       : undefined;
-    const accepted = receipt !== undefined || item.state === "financial_data_accepted";
-    const incomplete = receipt && !receipt.bookkeeping_ready;
+    return {
+      accepted: receipt !== undefined || item.state === "financial_data_accepted",
+      incomplete: receipt?.bookkeeping_ready === false,
+    };
+  }
+
+  function statementAction(
+    item: BrokerSource,
+    { accepted, incomplete }: ReturnType<typeof statementState>,
+  ) {
     return (
       <>
-        <span>
-          {incomplete
-            ? "Нужен разбор операций"
-            : accepted
-              ? "Принято в месяц"
-              : "Не принято в месяц"}
-        </span>
+        <div>
+          <span>{accepted ? "Принято в месяц" : "Не принято в месяц"}</span>
+          {incomplete && <small className={styles.contractNumber}>Нужен разбор операций</small>}
+        </div>
         <Button
           type="button"
           variant="secondary"
@@ -493,32 +498,57 @@ export function BrokerSourcesIntake({
         {query.isSuccess && !items.length && <p>Здесь появятся выписки после загрузки.</p>}
         {groups.size > 0 && (
           <ul aria-label="Выписки по счетам" className={workspaceStyles.statementFiles}>
-            {[...groups.entries()].map(([key, [item, ...older]]) => (
-              <li key={key}>
-                <div className={workspaceStyles.statementIdentity}>
-                  <strong>{slotLabel(item)}</strong>
-                  {older.length > 0 && (
-                    <small className={styles.contractNumber}>Последняя версия</small>
-                  )}
-                </div>
-                {statementAction(item)}
-                {older.length > 0 && (
-                  <details>
-                    <summary>Предыдущие версии · {older.length}</summary>
-                    <ul className={workspaceStyles.statementFiles}>
-                      {older.map((previous) => (
-                        <li key={previous.intake_id}>
-                          <span>
-                            {formatDate(previous.covered_from)} — {formatDate(previous.covered_to)}
-                          </span>
-                          {statementAction(previous)}
+            {[...groups.entries()].map(([key, versions]) => {
+              const [latest, ...older] = versions.map((item, index) => ({
+                item,
+                number: versions.length - index,
+                state: statementState(item),
+              }));
+              const accepted = older.filter((version) => version.state.accepted);
+              const archived = older.filter((version) => !version.state.accepted);
+              return (
+                <li key={key}>
+                  <div className={workspaceStyles.statementIdentity}>
+                    <strong>{slotLabel(latest.item)}</strong>
+                    {older.length > 0 && (
+                      <small className={styles.contractNumber}>
+                        Последняя загрузка · версия {latest.number}
+                      </small>
+                    )}
+                  </div>
+                  {statementAction(latest.item, latest.state)}
+                  {accepted.length > 0 && (
+                    <ul
+                      aria-label="Принятые предыдущие версии"
+                      className={`${workspaceStyles.statementFiles} ${workspaceStyles.acceptedStatements}`}
+                    >
+                      {accepted.map((version) => (
+                        <li key={version.item.intake_id}>
+                          <strong>Принятая выписка · версия {version.number}</strong>
+                          {statementAction(version.item, version.state)}
                         </li>
                       ))}
                     </ul>
-                  </details>
-                )}
-              </li>
-            ))}
+                  )}
+                  {archived.length > 0 && (
+                    <details>
+                      <summary>Предыдущие версии · {archived.length}</summary>
+                      <ul className={workspaceStyles.statementFiles}>
+                        {archived.map((version) => (
+                          <li key={version.item.intake_id}>
+                            <span>
+                              Версия {version.number} · {formatDate(version.item.covered_from)} —{" "}
+                              {formatDate(version.item.covered_to)}
+                            </span>
+                            {statementAction(version.item, version.state)}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
         {incomePdfs.length > 0 && (
