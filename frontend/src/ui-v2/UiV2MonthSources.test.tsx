@@ -8,11 +8,20 @@ import { UiV2MonthSources } from "./UiV2MonthSources";
 
 // The unified uploader has its own mixed-file/recovery contract tests.
 vi.mock("../components/month-close/BrokerSourcesIntake", () => ({
-  BrokerSourcesIntake: ({ children }: { children?: import("react").ReactNode }) => (
-    <details>
-      <summary>Подробнее о разборе файлов</summary>
-      {children}
-    </details>
+  BrokerSourcesIntake: ({
+    children,
+    monthReview,
+  }: {
+    children?: import("react").ReactNode;
+    monthReview?: import("react").ReactNode;
+  }) => (
+    <>
+      {monthReview}
+      <details>
+        <summary>Подробнее о разборе файлов</summary>
+        {children}
+      </details>
+    </>
   ),
 }));
 
@@ -214,8 +223,6 @@ it("keeps technical source panels collapsed on ordinary entry", async () => {
   expect(screen.getByText("Подробнее о разборе файлов").closest("details")).not.toHaveAttribute(
     "open",
   );
-  expect(screen.getByText("Подробности разбора и сохранение месяца")).not.toBeVisible();
-  fireEvent.click(screen.getByText("Подробнее о разборе файлов"));
   expect(screen.getByText("Подробности разбора и сохранение месяца")).toBeVisible();
   expect(
     screen.getByText("Подробности разбора и сохранение месяца").closest("details"),

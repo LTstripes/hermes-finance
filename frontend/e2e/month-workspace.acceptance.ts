@@ -115,12 +115,9 @@ test("XML plus one Alfa PDF preview retains historical scope without a financial
     })),
   );
   await expect(page.getByText(/Брокерский 711490[12].*: Сохран[её]н$/)).toHaveCount(2);
-  await openDisclosure(page, "Подробнее о разборе файлов");
-  await page.getByText("Расшифровка купонов и дивидендов — PDF Альфы", { exact: true }).click();
-  await expect(page.locator('input[type="file"][accept=".xml"]')).toHaveCount(1);
   // Per-file Save labels precede the final list GET. Keyboard activation must
   // wait until the relocated PDF form is enabled, not merely present.
-  const pdfInput = page.getByLabel("Загрузить PDF Альфы");
+  const pdfInput = page.getByLabel("Выбрать файлы", { exact: true });
   await expect.poll(() => sourceReadHeld).toBe(true);
   await expect(pdfInput).toBeDisabled();
   expect(previews).toBe(0);
@@ -129,14 +126,18 @@ test("XML plus one Alfa PDF preview retains historical scope without a financial
   await pdfInput.setInputFiles({
     name: "synthetic-report.pdf",
     mimeType: "application/pdf",
-    buffer: Buffer.from("synthetic"),
+    buffer: await (
+      await request.get("/api/synthetic-broker-source/steps-historical-investment")
+    ).body(),
   });
-  const inspect = page.getByRole("button", { name: "Проверить XML и PDF", exact: true });
+  await page.getByRole("button", { name: "Перейти к сверке выплат" }).click();
+  const inspect = page.getByRole("button", { name: "Сверить выплаты", exact: true });
   await expect(inspect).toBeEnabled();
   await inspect.focus();
   await expect(inspect).toBeFocused();
   await page.keyboard.press("Enter");
   await expect.poll(() => previews).toBe(1);
+  await openDisclosure(page, "Подробности сверки");
   await expect(page.getByText(/Период PDF: 2039-01-01/)).toBeVisible();
   await expect(page.getByText(/Исторический период/)).toHaveCount(2);
   await expect(page.getByText(/Рублёвый результат счёта/).last()).toContainText("123.45");
@@ -151,6 +152,106 @@ test("XML plus one Alfa PDF preview retains historical scope without a financial
   await inspect.click();
   await expect.poll(() => previews).toBe(2);
   expect(writes).toEqual([]);
+});
+
+test("desktop broker steps route both PDFs, keep the latest XML and accept the original after reload", async ({
+  page,
+  request,
+}, info) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const created = await request.post("/api/months", {
+    data: { year: 2042, month: 8, snapshot_date: "2042-08-31", source: "manual" },
+  });
+  expect(created.ok()).toBe(true);
+  const month = await created.json();
+  const fixture = async (kind: string) =>
+    (await request.get(`/api/synthetic-broker-source/${kind}`)).body();
+  const xml = (await fixture("original-first"))
+    .toString()
+    .replaceAll("2030-08-", "2042-08-")
+    .replaceAll(".08.2030", ".08.2042")
+    .replaceAll("10000000848", "10000002848")
+    .replaceAll("2000000848", "2000002848")
+    .replaceAll("848-ROW-A", "8480000")
+    .replaceAll("848-ROW-B", "8480000");
+  const original = {
+    name: "Брокерский 8480000 (01.08.42-31.08.42).xml",
+    mimeType: "application/xml",
+    buffer: Buffer.from(xml),
+  };
+  // Different original with the same financial rows and exact account/period.
+  const updated = { ...original, buffer: Buffer.from(xml.replace("</", "<!-- revised --></")) };
+  const sourcesUrl = `/api/months/${month.id}/broker-sources`;
+  await page.goto(`/v2/close?month=${month.id}&panel=brokers`);
+  const step = page.getByRole("region", { name: "2. Принятие выписок в месяц" });
+  const rows = step.getByRole("list", { name: "Выписки по счетам" });
+  await expect(
+    page.getByText("Подробнее о разборе файлов", { exact: true }).locator(".."),
+  ).not.toHaveAttribute("open", "");
+  await uploadMonthFiles(page, [
+    original,
+    { name: "income.pdf", mimeType: "application/pdf", buffer: await fixture("steps-income") },
+    {
+      name: "investment.pdf",
+      mimeType: "application/pdf",
+      buffer: await fixture("steps-investment"),
+    },
+  ]);
+  await expect(rows.getByText("Synthetic original-first broker", { exact: true })).toBeVisible();
+  await step.getByRole("button", { name: "Проверить выплаты", exact: true }).click();
+  await expect(
+    step.getByText("Подробности и подтверждение выплат PDF", { exact: true }),
+  ).toBeVisible();
+  await step.getByRole("button", { name: "Закончить разбор PDF", exact: true }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Закончить разбор PDF", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Перейти к сверке выплат" }).click();
+  await page.getByRole("button", { name: "Сверить выплаты", exact: true }).click();
+  await expect(page.getByText("Подробности сверки", { exact: true })).toBeVisible();
+  await uploadMonthFiles(page, [updated]);
+  await uploadMonthFiles(page, [original]);
+  await expect(page.getByText("Этот файл уже загружен.", { exact: true })).toBeVisible();
+  await expect(rows.getByText("Последняя версия", { exact: true })).toBeVisible();
+  await expect(rows.getByText("Предыдущие версии · 1", { exact: true })).toBeVisible();
+  await expect(rows.getByRole("button", { name: "Проверить и принять", exact: true })).toHaveCount(
+    1,
+  );
+  const readBefore = await (await request.get(sourcesUrl)).json();
+  expect(
+    readBefore.items.filter((item: { kind: string }) => item.kind === "mybroker_xml"),
+  ).toHaveLength(2);
+  await fits(page);
+  await page.screenshot({ path: info.outputPath("broker-steps-1280.png"), fullPage: true });
+
+  await page.reload();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await rows.getByRole("button", { name: "Проверить и принять", exact: true }).click();
+  const originalPicker = step.getByLabel("Выбрать файл XML для проверки", { exact: true });
+  await expect(originalPicker).toBeVisible();
+  await originalPicker.setInputFiles(original);
+  await expect(step.getByRole("alert").filter({ hasText: "Этот XML отличается" })).toBeVisible();
+  await originalPicker.setInputFiles(updated);
+  const accept = step.getByRole("button", { name: "Сохранить данные месяца", exact: true });
+  await expect(accept).toBeEnabled();
+  const applied = page.waitForResponse((response) =>
+    response.url().endsWith("/api/broker-months/apply"),
+  );
+  await accept.click();
+  expect((await applied).ok()).toBe(true);
+  await expect(rows.getByText("Нужен разбор операций", { exact: true })).toBeVisible();
+  await expect(step.getByRole("button", { name: "Проверить операции", exact: true })).toBeVisible();
+  await expect(
+    step.getByText("Сохранённый результат подтверждён независимым чтением.", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    page
+      .getByRole("navigation", { name: "Разделы месяца" })
+      .getByRole("link", { name: /Брокерские выписки/ }),
+  ).toHaveAccessibleName(/Брокерские выписки.*требует решения/);
+  await fits(page);
+  await page.screenshot({ path: info.outputPath("broker-steps-1440.png"), fullPage: true });
 });
 
 async function openDisclosure(page: Page, name: string) {
@@ -362,7 +463,7 @@ test("Owner October workspace: one area, existing forms, two XML accounts, stric
       exact: true,
     }),
   ).toBeVisible();
-  const savedFiles = page.getByRole("list", { name: "Сохранённые файлы", exact: true });
+  const savedFiles = page.getByRole("list", { name: "Выписки по счетам", exact: true });
   await expect(savedFiles.getByRole("listitem")).toHaveCount(2);
   await openDisclosure(page, "Подробнее о разборе файлов");
   // Upload ACK also retires the pending-write history sentinel. Wait for its
@@ -387,10 +488,9 @@ test("Owner October workspace: one area, existing forms, two XML accounts, stric
         .toBeUndefined();
       const uploadedBRow = savedFiles
         .getByRole("listitem")
-        .filter({ hasText: "Договор: 7114002-000" });
-      await uploadedBRow.getByText("Подробнее о файле", { exact: true }).click();
+        .filter({ hasText: "Workspace synthetic 7114002" });
       const uploadedB = uploadedBRow.getByRole("button", {
-        name: "Просмотреть данные",
+        name: "Проверить и принять",
         exact: true,
       });
       await uploadedB.click();

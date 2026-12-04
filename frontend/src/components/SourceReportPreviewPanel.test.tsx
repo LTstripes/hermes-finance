@@ -167,7 +167,7 @@ it("requires explicit replacement and retains an unverified acknowledgement for 
   fireEvent.click(screen.getByRole("button", { name: "Проверить XML и PDF" }));
   const save = await screen.findByRole("button", { name: "Сохранить PDF-связи" });
   expect(save).toBeDisabled();
-  fireEvent.click(screen.getByLabelText(/Подтверждаю замену только source-proof/));
+  fireEvent.click(screen.getByLabelText(/Заменить сохранённую сверку/));
   fireEvent.click(save);
   await screen.findByText(/Сохранение требует проверки квитанции/);
   expect(sessionStorage.getItem("hermes-investment-proof-pending-v1")).not.toBeNull();

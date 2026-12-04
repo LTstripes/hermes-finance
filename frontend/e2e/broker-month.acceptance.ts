@@ -429,7 +429,7 @@ test("exact structural exceptions permit reviewed incomplete DRAFT and GET, whil
   });
   await expect(apply).toBeDisabled();
   await expect(page.getByText(/Можно сохранить неполный source-DRAFT/)).toBeVisible();
-  const aliases = page.getByRole("checkbox", { name: /Я подтверждаю, что все новые aliases/ });
+  const aliases = page.getByRole("checkbox", { name: /Я подтверждаю, что номера договоров/ });
   if (await aliases.count()) await aliases.check();
   await expect(apply).toBeEnabled();
   await page.evaluate(() => {
@@ -522,7 +522,7 @@ test("source-first original → reviewed atomic DRAFT → GET → global Close; 
   await expect(apply).toBeDisabled();
   expect(writes).toBe(0);
   const bindingReview = page.getByRole("checkbox", {
-    name: /Я подтверждаю, что все новые aliases/,
+    name: /Я подтверждаю, что номера договоров/,
   });
   await bindingReview.focus();
   await page.keyboard.press("Space");
@@ -692,7 +692,7 @@ test("source-first original → reviewed atomic DRAFT → GET → global Close; 
     "Существующая",
   );
   await expect(
-    page.getByRole("checkbox", { name: /Я подтверждаю, что все новые aliases/ }),
+    page.getByRole("checkbox", { name: /Я подтверждаю, что номера договоров/ }),
   ).toHaveCount(0);
   await expect(page.getByText(/Можно сохранить неполный source-DRAFT/)).toBeVisible();
   await page.getByText("Все денежные строки и секции источника").click();
@@ -1095,7 +1095,7 @@ test("exceptions-first known account needs only original plus explicit source-DR
   });
   await page.goto("/v2/close?month=8&step=final_review_close");
   await uploadOriginal(page, file, true);
-  await expect(page.getByText(/Период XML не совпадает с открытым DRAFT/)).toBeVisible();
+  await expect(page.getByText(/Выбери выписку за весь открытый месяц/)).toBeVisible();
   await expect(page.getByLabel("Брокерский счёт", { exact: true })).toHaveValue("");
   await page.screenshot({
     path: info.outputPath("original-first-wrong-month-1440.png"),
@@ -1145,7 +1145,7 @@ test("exceptions-first known account needs only original plus explicit source-DR
   ).toContainText("2 400,01");
   await expect(page.getByRole("table", { name: "Позиции по исходному отчёту" })).toHaveCount(0);
   await expect(
-    page.getByRole("checkbox", { name: /Я подтверждаю, что все новые aliases/ }),
+    page.getByRole("checkbox", { name: /Я подтверждаю, что номера договоров/ }),
   ).toHaveCount(0);
   await page.screenshot({
     path: info.outputPath("source-draft-summary-1440.png"),

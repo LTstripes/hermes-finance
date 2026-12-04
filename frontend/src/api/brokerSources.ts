@@ -18,6 +18,7 @@ export type BrokerSource = {
   receipt_seq?: number;
   document_sha256: string;
   filename_digest: string;
+  filename_account?: string;
   kind: "mybroker_xml" | "income_pdf";
   slot: string;
   source_accounts: string[];

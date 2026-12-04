@@ -10,6 +10,8 @@ from hermes_finance.api.settings import session_for_request
 from hermes_finance.api.uploads import BoundedUploadRoute
 from hermes_finance.services import broker_sources, source_intake_pdf
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
+from hermes_finance.statement_import.extract import extract_pdf_text_layer
+from hermes_finance.statement_import.investment_report import is_investment_report
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
 router = APIRouter(route_class=BoundedUploadRoute, prefix="/api/months", tags=["broker-sources"])
@@ -64,12 +66,18 @@ async def upload(
         except (MyBrokerError, HTTPException) as error:
             session.rollback()
             code = str(error) if isinstance(error, MyBrokerError) else str(error.detail)
+            if code == "broker_source_pdf_unsupported" and is_investment_report(
+                extract_pdf_text_layer(document)
+            ):
+                code = "broker_source_investment_pdf"
             message = (
                 "Файл относится к другому периоду."
                 if code == "broker_source_period_mismatch"
-                else "Нужна XML-выписка или PDF отчёта о выплатах выбранного месяца."
+                else "Выбери брокерскую выписку XML или один из отчётов Альфы в PDF."
                 if code == "broker_source_type_unsupported"
-                else "Не удалось прочитать PDF отчёта о выплатах."
+                else "Инвестиционный отчёт готов к сверке выплат."
+                if code == "broker_source_investment_pdf"
+                else "Не удалось распознать PDF. Выбери отчёт о выплатах или инвестиционный отчёт Альфы."
                 if code == "broker_source_pdf_unsupported"
                 else "Не удалось определить период выплат PDF."
                 if code == "broker_source_pdf_period_unknown"

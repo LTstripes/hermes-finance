@@ -191,6 +191,7 @@ export function BrokerMoneyReview({
   closed,
   stored,
   originalFile,
+  guided = false,
   sessionEpoch,
 }: {
   baseRequestId: string;
@@ -200,6 +201,7 @@ export function BrokerMoneyReview({
   closed: boolean;
   stored?: MoneyReadback | null;
   originalFile?: File;
+  guided?: boolean;
   sessionEpoch?: number;
 }) {
   const cache = useQueryClient();
@@ -646,8 +648,10 @@ export function BrokerMoneyReview({
         </Button>
       )}
       {!closed && (
-        <details>
-          <summary>Принять Money в этот черновик</summary>
+        <details open={guided || undefined}>
+          <summary>
+            {guided ? "Разобрать денежные операции" : "Принять Money в этот черновик"}
+          </summary>
           <div className={styles.stack}>
             <Button
               type="button"
@@ -656,11 +660,13 @@ export function BrokerMoneyReview({
             >
               Применить распознанные комиссии, промовыплаты, НКД и связанные переводы
             </Button>
-            <p>
-              Счёт #{accountId}. Точные даты и RUB суммы взяты из источника. Один batch дополняет
-              существующий черновик. НКД и комиссия требуют отдельной доказанной связи с покупкой и
-              basis. Неразобранные строки сохраняют ограничения.
-            </p>
+            {!guided && (
+              <p>
+                Счёт #{accountId}. Точные даты и RUB суммы взяты из источника. Один batch дополняет
+                существующий черновик. НКД и комиссия требуют отдельной доказанной связи с покупкой
+                и basis. Неразобранные строки сохраняют ограничения.
+              </p>
+            )}
             <label className={styles.field}>
               <input
                 type="checkbox"
@@ -674,10 +680,12 @@ export function BrokerMoneyReview({
                   invalidate();
                 }}
               />
-              Проверять также строгие net-дивиденды
+              {guided ? "Проверить зачисления дивидендов" : "Проверять также строгие net-дивиденды"}
             </label>
             <label className={styles.field}>
-              Оригинальные XML для Money, включая принятые пересекающиеся отчёты
+              {guided
+                ? "Оригиналы XML для проверки операций"
+                : "Оригинальные XML для Money, включая принятые пересекающиеся отчёты"}
               <input
                 type="file"
                 accept=".xml"
@@ -695,8 +703,9 @@ export function BrokerMoneyReview({
               />
             </label>
             <p>
-              Сохранённый оригинал — только начальный кандидат. Добавь все принятые пересекающиеся
-              отчёты; один файл не подтверждает полноту Money.
+              {guided
+                ? "Добавь все принятые выписки, в которых есть эти операции."
+                : "Сохранённый оригинал — только начальный кандидат. Добавь все принятые пересекающиеся отчёты; один файл не подтверждает полноту Money."}
             </p>
             <ul aria-label="Выбранные оригиналы Money">
               {files.map((file, index) => (
@@ -725,7 +734,7 @@ export function BrokerMoneyReview({
               disabled={busy || !files.length || pending != null}
               onClick={() => void inspect()}
             >
-              Проверить Money
+              {guided ? "Проверить операции" : "Проверить Money"}
             </Button>
             {preview && (
               <>

@@ -90,11 +90,8 @@ it("drops XML and PDF together, keeps successful siblings and retries only the P
   const second = source("second.xml", 2);
   const pdf = source("income.pdf", null);
   mount();
-  await screen.findByText("Загрузи файлы выбранного месяца.");
+  await screen.findByText("Здесь появятся выписки после загрузки.");
   expect(screen.getAllByLabelText("Выбрать файлы")).toHaveLength(1);
-  expect(
-    within(screen.getByRole("list", { name: "Места для файлов" })).getAllByRole("listitem"),
-  ).toHaveLength(3);
   api.read.mockResolvedValue(state([first, second]));
   api.upload.mockResolvedValueOnce({
     ...state([first, second]),
@@ -111,7 +108,7 @@ it("drops XML and PDF together, keeps successful siblings and retries only the P
   ];
   fireEvent.drop(
     screen.getByRole("group", {
-      name: "Перетащи сюда XML-выписки и PDF отчёта о выплатах",
+      name: "Перетащи сюда XML и PDF",
     }),
     { dataTransfer: { files } },
   );
@@ -123,7 +120,7 @@ it("drops XML and PDF together, keeps successful siblings and retries only the P
     results: [{ index: 0, item: pdf, error: null, duplicate: false }],
   });
   fireEvent.click(screen.getByRole("button", { name: "Повторить проблемные файлы" }));
-  await screen.findByText("Нужен разбор файлов: 3");
+  await screen.findByText("Выплаты ждут проверки");
   expect(api.upload.mock.calls[1][1]).toEqual([files[2]]);
   expect(api.upload.mock.calls[1][2]).toEqual(api.upload.mock.calls[0][2]);
   expect(screen.queryByText("synthetic")).not.toBeInTheDocument();
@@ -131,7 +128,7 @@ it("drops XML and PDF together, keeps successful siblings and retries only the P
 
 it("recovers a lost upload response through GET without replaying POST", async () => {
   mount();
-  await screen.findByText("Загрузи файлы выбранного месяца.");
+  await screen.findByText("Здесь появятся выписки после загрузки.");
   api.upload.mockRejectedValueOnce(new Error("lost ACK"));
   fireEvent.change(screen.getByLabelText("Выбрать файлы"), {
     target: { files: [new File(["a"], "first.xml")] },
@@ -146,13 +143,13 @@ it("recovers a lost upload response through GET without replaying POST", async (
 it("reads saved warnings after remount and opens existing decisions without dismissing a finding", async () => {
   api.read.mockResolvedValue(state([source("first.xml")]));
   const first = mount();
-  await screen.findByText("Нужен разбор файлов: 1");
+  await screen.findByText("Не принято в месяц");
   first.unmount();
   const second = mount();
-  await screen.findByText("Нужен разбор файлов: 1");
-  fireEvent.click(screen.getByRole("button", { name: "Разобрать операцию" }));
-  expect(second.onReview).toHaveBeenCalledWith(1);
-  expect(screen.getByText("Нужен разбор файлов: 1")).toBeInTheDocument();
+  await screen.findByText("Не принято в месяц");
+  fireEvent.click(screen.getByRole("button", { name: "Проверить и принять" }));
+  expect(second.onReview).toHaveBeenCalledWith(1, true);
+  expect(screen.getByText("Не принято в месяц")).toBeInTheDocument();
   expect(api.upload).not.toHaveBeenCalled();
 });
 
@@ -160,8 +157,8 @@ it("requires the original PDF after reload and reuses it in the existing selecte
   const pdf = source("income.pdf", null);
   api.read.mockResolvedValue(state([pdf]));
   mount();
-  await screen.findByText("Нужен разбор файлов: 1");
-  fireEvent.click(screen.getByRole("button", { name: "Разобрать операцию" }));
+  await screen.findByText("Выплаты ждут проверки");
+  fireEvent.click(screen.getByRole("button", { name: "Проверить выплаты" }));
   await screen.findByText(
     "Выбери исходный PDF в зоне загрузки, чтобы проверить и принять его выплаты.",
   );
@@ -173,7 +170,7 @@ it("requires the original PDF after reload and reuses it in the existing selecte
     target: { files: [new File(["c"], "income.pdf")] },
   });
   await screen.findByText("Этот файл уже загружен.");
-  fireEvent.click(screen.getByRole("button", { name: "Разобрать операцию" }));
+  fireEvent.click(screen.getByRole("button", { name: "Проверить выплаты" }));
   await screen.findByText("Разбор выбранного PDF: income.pdf");
   expect(screen.getAllByLabelText("Выбрать файлы")).toHaveLength(1);
 });
@@ -181,7 +178,7 @@ it("requires the original PDF after reload and reuses it in the existing selecte
 it("does not offer uploading in a closed month", async () => {
   api.read.mockResolvedValue(state([{ ...source("first.xml"), state: "financial_data_accepted" }]));
   mount(true);
-  await screen.findByText("Всё в порядке");
+  await screen.findByText("Принято в месяц");
   expect(screen.queryByLabelText("Выбрать файлы")).not.toBeInTheDocument();
   await waitFor(() => expect(api.upload).not.toHaveBeenCalled());
 });
@@ -196,11 +193,11 @@ it("keeps recognized structure information in details after remount without requ
   };
   api.read.mockResolvedValue(state([saved]));
   const first = mount();
-  await screen.findByText("Всё в порядке");
+  await screen.findByText("Не принято в месяц");
   first.unmount();
   mount();
-  await screen.findByText("Всё в порядке");
-  expect(screen.queryByRole("button", { name: "Разобрать операцию" })).not.toBeInTheDocument();
+  await screen.findByText("Не принято в месяц");
+  expect(screen.getByRole("button", { name: "Проверить и принять" })).toBeEnabled();
   expect(screen.queryByText(/Нужен разбор файлов/)).not.toBeInTheDocument();
   expect(api.upload).not.toHaveBeenCalled();
   expect(screen.getByText("4_Transfers_unsupported").closest("details")).not.toHaveAttribute(
@@ -208,7 +205,7 @@ it("keeps recognized structure information in details after remount without requ
   );
 });
 
-it("shows five file remarks in a closed month and expands the exact remaining count", async () => {
+it("keeps all closed-month file remarks under the details", async () => {
   const item = source("SYNTHETIC-CONTRACT");
   item.review_issues = Array.from({ length: 7 }, (_, index) => ({
     code: "source_intake_currency_conflict",
@@ -217,12 +214,9 @@ it("shows five file remarks in a closed month and expands the exact remaining co
   }));
   api.read.mockResolvedValue(state([item]));
   mount(true);
+  fireEvent.click(screen.getByText("Подробнее о разборе файлов"));
   const remarks = await screen.findByRole("region", { name: "Замечания к выпискам" });
   expect(within(remarks).getByRole("heading")).toHaveTextContent("7");
-  expect(within(remarks).getAllByRole("listitem")).toHaveLength(5);
-  expect(screen.getByText("1 счёт · 1 файл")).toBeVisible();
-  expect(screen.getAllByText(/SYNTHETIC-CONTRACT/)).toHaveLength(1);
-  fireEvent.click(within(remarks).getByRole("button", { name: "Показать все 7" }));
   expect(within(remarks).getAllByRole("listitem")).toHaveLength(7);
   expect(api.upload).not.toHaveBeenCalled();
 });
@@ -250,13 +244,15 @@ it("shows the witnessed operation and one review action while accepted siblings 
     ]),
   );
   const { onReview } = mount();
-  await screen.findByText("Нужен разбор файлов: 1");
+  await screen.findByText("Не принято в месяц");
+  expect(screen.getByText(/Synthetic bond/)).not.toBeVisible();
+  fireEvent.click(screen.getByText("Подробнее о разборе файлов"));
   expect(screen.getByText(/Synthetic bond/)).toBeVisible();
   expect(screen.getByText(/17.01.2030.*Сумма:/)).toBeVisible();
-  expect(screen.getAllByRole("button", { name: "Разобрать операцию" })).toHaveLength(1);
-  expect(screen.getByText(/Остальные данные сохранены/)).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Разобрать операцию" }));
-  expect(onReview).toHaveBeenCalledWith(1);
+  expect(screen.getAllByRole("button", { name: "Проверить и принять" })).toHaveLength(1);
+  expect(screen.getByText("Принято в месяц")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Проверить и принять" }));
+  expect(onReview).toHaveBeenCalledWith(1, true);
   expect(api.upload).not.toHaveBeenCalled();
 });
 
