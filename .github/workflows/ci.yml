@@ -709,8 +709,9 @@ jobs:
       needs.docs-only-classify.result != 'success' ||
       needs.docs-only-classify.outputs.release != 'false')))
     runs-on: windows-latest
-    # Native custody regressions complete on NTFS but exceed ten minutes on hosted runners.
-    timeout-minutes: 20
+    # Native custody regressions require NTFS. Hosted Windows runs vary in duration;
+    # allow enough time for the complete suite without reducing recovery coverage.
+    timeout-minutes: 30
 
     steps:
       - name: Check out repository
