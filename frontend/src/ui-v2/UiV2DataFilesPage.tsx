@@ -280,6 +280,7 @@ function MonthExportState({
 export default function UiV2DataFilesPage() {
   const [params, setParams] = useSearchParams();
   const queryClient = useQueryClient();
+  const [includeAiPurchases, setIncludeAiPurchases] = useState(false);
   const [downloadKind, setDownloadKind] = useState<DownloadKind | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [downloadSuccess, setDownloadSuccess] = useState<string | null>(null);
@@ -342,7 +343,7 @@ export default function UiV2DataFilesPage() {
     setDownloadError(null);
     setDownloadSuccess(null);
     try {
-      const file = await downloadAiFinancialReviewJson();
+      const file = await downloadAiFinancialReviewJson(includeAiPurchases);
       triggerDownload(file.blob, file.filename);
       setDownloadSuccess(`Файл ${file.filename} скачан.`);
     } catch (error) {
@@ -641,6 +642,15 @@ export default function UiV2DataFilesPage() {
                 <strong>Внимание:</strong> файл содержит финансовые данные. Приложение создаёт его
                 только локально — ничего не загружается и не отправляется автоматически.
               </div>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={includeAiPurchases}
+                  disabled={downloadKind !== null}
+                  onChange={(event) => setIncludeAiPurchases(event.target.checked)}
+                />{" "}
+                Включить историю покупок
+              </label>
               <div className={styles.buttonRow}>
                 <button
                   className={styles.primaryButton}

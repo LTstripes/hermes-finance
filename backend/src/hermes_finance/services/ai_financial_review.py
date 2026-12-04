@@ -84,7 +84,7 @@ from hermes_finance.services.risk_allocation import DEFAULT_TOP_N
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-SCHEMA_VERSION = "3.5.0"
+SCHEMA_VERSION = "3.6.0"
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -152,8 +152,10 @@ class AiFinancialReviewValidationError(RuntimeError):
 
 def _schema_path(version: str = SCHEMA_VERSION) -> Path:
     filename = (
-        "ai_financial_review.v3_5.schema.json"
+        "ai_financial_review.v3_6.schema.json"
         if version == SCHEMA_VERSION
+        else "ai_financial_review.v3_5.schema.json"
+        if version == "3.5.0"
         else "ai_financial_review.v3_4.schema.json"
         if version == "3.4.0"
         else "ai_financial_review.v3_3.schema.json"
@@ -1868,6 +1870,7 @@ def assemble_ai_financial_review(
     evaluated_on: date | None = None,
     forecast_version: str = DEFAULT_FORECAST_VERSION,
     top_n: int = DEFAULT_TOP_N,
+    include_purchases: bool = False,
 ) -> dict[str, object]:
     """Compose the canonical AI financial review from accepted read models."""
 
@@ -2181,6 +2184,8 @@ def assemble_ai_financial_review(
             session,
             read_clean_overview(
                 session,
+                # The accepted v27 reader uses this flag for more than lot output:
+                # it also selects evidence used by clean position calculations.
                 include_purchases=True,
                 include_position_rates=True,
                 include_position_results=True,
@@ -2188,6 +2193,7 @@ def assemble_ai_financial_review(
             clean_overall,
             account_names={row.id: row.name for row in list_accounts(session)},
             instrument_names={row.id: row.name for row in list_instruments(session)},
+            include_purchases=include_purchases,
         )
         sections["source_returns"] = _section(
             status="unavailable", reasons=("superseded_by_clean_returns",), data=None
@@ -2462,8 +2468,10 @@ def assemble_ai_financial_review(
         }
     )
     report["field_states"].sort(key=lambda item: str(item["path"]))
+    from hermes_finance.services.ai_review_presentation import present_clean_returns
     from hermes_finance.services.instrument_names import with_short_names
 
+    present_clean_returns(clean_data, include_purchases=include_purchases)
     report = with_short_names(session, report)
     validate_ai_financial_review(report)
     return report

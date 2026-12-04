@@ -15321,9 +15321,18 @@ It must:
 ### Financial review composition and consumer constraints
 
 **Current generation:** one read-only JSON download,
-`GET /api/export/ai-financial-review/json`, emitting only `3.5.0`.
+`GET /api/export/ai-financial-review/json`, emitting only `3.6.0`.
+`include_purchases=true` requests FIFO rows on the same report. In
+`sections.clean_returns.data`, `purchase_details=omitted` means the mode
+removed the detail fields, whereas `included` with a null instrument
+`purchases` means historical detail cannot be verified. Both modes retain
+account and instrument totals, periods, coverage, and unknowns. Position simple
+return, position and portfolio/account annual XIRR, and purchase-return
+fractions in the AI JSON are rounded half-up to at most six decimal places
+(1 = 100%); the saved/read-model values, kopecks, and quantities are unchanged.
+This presentation precision is not applied to percentage-point TWRR or to prices.
 The UI sends no `format_version`. That retired query parameter returns `422`
-(including an explicit `3.5.0`), with guidance that only `3.5.0` is generated and
+(including an explicit `3.6.0`), with guidance that only `3.6.0` is generated and
 the parameter must be omitted. Validation occurs before assembly. The unsuffixed
 `GET /api/export/ai-financial-review` is removed. `forecast_version` and
 `generated_at` retain their existing validation; responses retain attachment
@@ -15332,8 +15341,8 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Generated schema:** [`3.5.0`](schemas/ai_financial_review.v3_5.schema.json).
-Historical [`3.4.0`](schemas/ai_financial_review.v3_4.schema.json), [`3.3.0`](schemas/ai_financial_review.v3_3.schema.json), [`3.2.0`](schemas/ai_financial_review.v3_2.schema.json), [`3.1.0`](schemas/ai_financial_review.v3_1.schema.json),
+**Generated schema:** [`3.6.0`](schemas/ai_financial_review.v3_6.schema.json).
+Historical [`3.5.0`](schemas/ai_financial_review.v3_5.schema.json), [`3.4.0`](schemas/ai_financial_review.v3_4.schema.json), [`3.3.0`](schemas/ai_financial_review.v3_3.schema.json), [`3.2.0`](schemas/ai_financial_review.v3_2.schema.json), [`3.1.0`](schemas/ai_financial_review.v3_1.schema.json),
 [`v3`](schemas/ai_financial_review.v3.schema.json),
 [`v2`](schemas/ai_financial_review.v2.schema.json) and
 [`v1`](schemas/ai_financial_review.schema.json) schemas and synthetic fixtures

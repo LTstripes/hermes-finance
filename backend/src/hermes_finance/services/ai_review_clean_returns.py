@@ -199,7 +199,9 @@ def _isin_totals(rows, *, conflicts, legacy_detail):
     }
 
 
-def review_clean_returns(session, overview, overall, *, account_names, instrument_names):
+def review_clean_returns(
+    session, overview, overall, *, account_names, instrument_names, include_purchases=True
+):
     """Project names, dated receipts and existing guarded exact-ISIN summaries.
 
     Single-account summaries copy ready clean metrics with the card's result
@@ -219,7 +221,11 @@ def review_clean_returns(session, overview, overall, *, account_names, instrumen
                 "result": {
                     **a["result"],
                     "instruments": [
-                        {k: v for k, v in item.items() if k != "_position_inputs"}
+                        {
+                            k: v
+                            for k, v in item.items()
+                            if k != "_position_inputs" and (include_purchases or k != "purchases")
+                        }
                         for item in a["result"]["instruments"]
                     ],
                 },
@@ -228,7 +234,10 @@ def review_clean_returns(session, overview, overall, *, account_names, instrumen
         ],
     }
     data = clean_export_data(
-        public_overview, gold=overall["gold"], include_purchases=True, purchase_conflicts=conflicts
+        public_overview,
+        gold=overall["gold"],
+        include_purchases=include_purchases,
+        purchase_conflicts=conflicts,
     )
     data["schema_version"] = "1.2.0"
     data["units"].pop("modified_dietz")
