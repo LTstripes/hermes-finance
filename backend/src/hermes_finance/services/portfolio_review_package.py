@@ -38,6 +38,7 @@ from hermes_finance.services.ai_analysis_bundle import (
 from hermes_finance.services.ai_analysis_bundle import (
     _slug as _bundle_slug,
 )
+from hermes_finance.services.debts import list_debts
 from hermes_finance.services.deterministic_insights import (
     DETERMINISTIC_INSIGHTS_CONTRACT_VERSION,
     DETERMINISTIC_INSIGHTS_RULESET_VERSION,
@@ -50,6 +51,7 @@ from hermes_finance.services.freshness_provenance import (
 )
 from hermes_finance.services.instruments import list_instruments
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
+from hermes_finance.services.properties import total_mortgage_balance
 from hermes_finance.services.reporting_months import list_reporting_months
 from hermes_finance.services.risk_allocation import (
     DEFAULT_TOP_N,
@@ -820,7 +822,41 @@ def _position_data(current_portfolio: Mapping[str, object]) -> dict[str, object]
     }
 
 
-def _capital_data(current_point: Mapping[str, object]) -> dict[str, object]:
+def _capital_data(session, month, current_point: Mapping[str, object]) -> dict[str, object]:
+    liquid = current_point["liquid_capital_net"]
+    equity = current_point["property_equity"]
+    reasons = set(liquid["reason_codes"]) | set(equity["reason_codes"])
+    if liquid["value"] is None or equity["value"] is None:
+        reasons.add("net_worth_component_unavailable")
+    if (
+        not reasons
+        and total_mortgage_balance(session, month.id).kopecks
+        and any(
+            debt.reporting_month_id == month.id
+            and debt.debt_type == "other"
+            and debt.include_in_liquid_capital
+            and debt.current_balance_kopecks > 0
+            for debt in list_debts(session)
+        )
+    ):
+        reasons.add("mortgage_debt_overlap_unverified")
+    net_worth = (
+        _unavailable_money_metric(source="backend_derived", reason_codes=sorted(reasons))
+        if reasons
+        else {
+            "value": {
+                "amount": RubleAmount(
+                    RubleAmount.from_api(liquid["value"]["amount"]).kopecks
+                    + RubleAmount.from_api(equity["value"]["amount"]).kopecks
+                ).to_api(),
+                "currency": "RUB",
+            },
+            "availability": "available",
+            "precision": "exact",
+            "source": "backend_derived",
+            "reason_codes": [],
+        }
+    )
     return {
         "reporting_period": current_point["period"],
         "snapshot_date": current_point["snapshot_date"],
@@ -828,10 +864,7 @@ def _capital_data(current_point: Mapping[str, object]) -> dict[str, object]:
         "included_debts": current_point["included_debts"],
         "liquid_capital_net": current_point["liquid_capital_net"],
         "property_equity": current_point["property_equity"],
-        "total_net_worth": _unavailable_money_metric(
-            source="backend_derived",
-            reason_codes=["no_authoritative_aggregate"],
-        ),
+        "total_net_worth": net_worth,
     }
 
 
@@ -1722,7 +1755,9 @@ def assemble_portfolio_review_package(
     sections: dict[str, dict[str, object]] = {}
     section_reasons: dict[str, list[str]] = {}
     snapshot_missing = _history_point_snapshot_missing(current_point)
-    capital_reasons = ["total_net_worth_unavailable"]
+    capital_data = _capital_data(session, current_month, current_point)
+    net_worth = capital_data["total_net_worth"]
+    capital_reasons = ["total_net_worth_unavailable"] if net_worth["value"] is None else []
     current_capital_reasons = set()
     for metric_name in ("liquid_assets_total", "liquid_capital_net"):
         metric = current_point.get(metric_name)
@@ -1730,9 +1765,9 @@ def assemble_portfolio_review_package(
             current_capital_reasons.update(_reason_codes(metric.get("reason_codes")))
     capital_reasons = sorted(set(capital_reasons) | current_capital_reasons)
     sections["capital"] = _section(
-        status="partial",
+        status="partial" if capital_reasons else "included",
         reasons=capital_reasons,
-        data=_capital_data(current_point),
+        data=capital_data,
     )
     section_reasons["capital"] = capital_reasons
 
@@ -1806,12 +1841,6 @@ def assemble_portfolio_review_package(
 
     field_states = [
         _field_state(
-            "sections.capital.data.total_net_worth",
-            "unavailable",
-            ["no_authoritative_aggregate"],
-            "No accepted backend aggregate exists for total net worth.",
-        ),
-        _field_state(
             "sections.dynamics.data.history[].investment_return",
             "unavailable",
             ["cash_flow_adjusted_return_unavailable"],
@@ -1824,6 +1853,15 @@ def assemble_portfolio_review_package(
             "No accepted aggregate market-value-change read model exists.",
         ),
     ]
+    if net_worth["value"] is None:
+        field_states.append(
+            _field_state(
+                "sections.capital.data.total_net_worth",
+                "unavailable",
+                net_worth["reason_codes"],
+                "Net worth requires comparable liquid capital and property equity with no liability overlap.",
+            )
+        )
 
     if profile == "full":
         try:

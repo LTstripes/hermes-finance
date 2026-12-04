@@ -1371,7 +1371,7 @@ That field does not attest:
 
 `coverage.domains.portfolio` is the selected period's portfolio-source coverage. `coverage.domains.capital` is partial when any reporting-history point has `active_account_snapshot_missing`. `coverage.domains.history` on the financial review follows the same point coverage through historical dynamics.
 
-`total_net_worth` remains unavailable (`no_authoritative_aggregate` / `total_net_worth_unavailable`). That partial is a different claim. It can appear together with `active_account_snapshot_missing`. One reason does not stand in for the other.
+`total_net_worth` uses same-snapshot net liquid capital plus property equity. Missing inputs, partial snapshot coverage and unverified overlap between included liabilities and a property mortgage leave the aggregate unavailable. Net liquid capital retains its own coverage and available subtotal.
 
 
 <a id="c2-financial-completeness-contract-8-5-source--coverage-matrix"></a>
@@ -15342,12 +15342,46 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 **Schema name:** `hermes.finance.ai_financial_review`
 
 **Generated schema:** [`3.6.0`](schemas/ai_financial_review.v3_6.schema.json).
+The [synthetic 3.6.0 report](schemas/ai_financial_review.v3_6.synthetic.json) uses
+the compact mode.
 Historical [`3.5.0`](schemas/ai_financial_review.v3_5.schema.json), [`3.4.0`](schemas/ai_financial_review.v3_4.schema.json), [`3.3.0`](schemas/ai_financial_review.v3_3.schema.json), [`3.2.0`](schemas/ai_financial_review.v3_2.schema.json), [`3.1.0`](schemas/ai_financial_review.v3_1.schema.json),
 [`v3`](schemas/ai_financial_review.v3.schema.json),
 [`v2`](schemas/ai_financial_review.v2.schema.json) and
 [`v1`](schemas/ai_financial_review.schema.json) schemas and synthetic fixtures
 remain unchanged for reading and validating previously saved files. They do not
 advertise generation support. [C7](#c7) owns the current clean-return meaning.
+
+`monthly_capital_bridge` projects the Capital page's closed-report comparison.
+Its two breakdowns explain the same change on different bases. In the first,
+`other_changes` is the contribution of included debt movement. In the second,
+monthly flow, known market/valuation subtotals, physical gold and the residual
+reconcile to the same endpoints. Use each breakdown independently and read
+`passive_income_reference_only` alongside them. The reader supplies no separate
+stock/bond contribution split.
+
+`returns_summary` copies the Returns reader's per-account known clean-instrument
+result, portfolio inception annual XIRR (fraction), and the R08-03 selected closed
+window TWRR (percentage points). A null carries the applicable reason and each
+metric keeps its own dates. The clean subtotal is provisional and account-scoped.
+
+`trades_in_period` selects canonical MyBroker executions by inclusive execution
+date. The amount is the observed trade amount in RUB, with the actual settlement
+date present only when recorded and current. Pending executions are observations
+and contribute no financial settlement. `position_changes` reports quantities at
+consecutive month ends. It compares only same-source RUB stock/fund unit prices
+on the snapshot dates. Missing endpoints and unproved bond nominal or price
+bases leave the comparison null. Native position valuations may have neither a
+saved unit quote nor a proven FIFO basis for the exact closing quantity.
+
+`cross_account_concentration` groups by the canonical instrument identity using
+the eligible position inputs and gross liquid-assets denominator of the existing
+risk reader. It reports known issuer-unresolved exposure across eligible
+stock, bond and fund valuations. Issuer and borrower names remain display facts, and the current
+reference source supplies no stable issuer identity for a rollup. The reference
+section includes saved cards for reported or traded instruments, retains separate
+observation and financial dates, and treats a generic CALL as an observed offer
+with unverified exercise rights. It does not constitute evidence of payment.
+YTM is unavailable through the current reference source.
 
 
 <a id="c10-ai_financial_review-1-1-purpose-and-product-role"></a>
@@ -16041,8 +16075,8 @@ empty array or zero.
 
 When the selected history point is `partial` with `active_account_snapshot_missing`,
 the known liquid-capital subtotal stays `available` / `exact`. The capital
-section carries that reason beside `total_net_worth_unavailable`;
-`total_net_worth` stays unavailable with `no_authoritative_aggregate`.
+section carries that reason beside `total_net_worth_unavailable`.
+The net-worth field carries the missing or unsupported same-snapshot inputs.
 Historical-dynamics coverage follows the history point. A capital goal's
 current value and progress keep the subtotal and carry the same reason.
 Asset-class allocation, account allocation and top-position concentration

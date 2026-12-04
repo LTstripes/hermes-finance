@@ -1784,11 +1784,18 @@ def test_v32_preserves_saved_v3_validation(database, monkeypatch, version):
             )
         legacy.pop("annual_return", None)
         legacy["reading_guide"].pop("annual_return", None)
-    # Recreate the historic payload shape: v3.0-v3.2 predate this v3.4 section.
-    report["sections"].pop("instrument_reference_data")
-    report["coverage"]["domains"].pop("instrument_reference_data")
-    report["sections"].pop("capital_flow_twrr")
-    report["coverage"]["domains"].pop("capital_flow_twrr")
+    # Recreate the historic payload shape without any later sections.
+    for section in (
+        "instrument_reference_data",
+        "capital_flow_twrr",
+        "monthly_capital_bridge",
+        "trades_in_period",
+        "position_changes",
+        "cross_account_concentration",
+        "returns_summary",
+    ):
+        report["sections"].pop(section)
+        report["coverage"]["domains"].pop(section)
     report["field_states"] = [
         row for row in report["field_states"] if row["path"] != "sections.capital_flow_twrr"
     ]

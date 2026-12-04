@@ -915,6 +915,12 @@ def test_monthly_capital_bridge_api_keeps_unexplained_separate(client, end, resi
         else None
     )
     assert change["context_hints"] == []
+    export = client.get("/api/export/ai-financial-review/json")
+    assert export.status_code == 200, export.text
+    bridge = export.json()["sections"]["monthly_capital_bridge"]["data"]
+    assert bridge["breakdown"] == amounts
+    assert bridge["flow_breakdown"] == flow
+    assert "reporting_month_id" not in bridge
     dashboard = client.get(f"/api/months/{feb}/dashboard")
     assert dashboard.status_code == 200, dashboard.text
     assert dashboard.json()["summary"]["capital_change"] == change

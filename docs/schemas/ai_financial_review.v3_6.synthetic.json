@@ -1,0 +1,2209 @@
+{
+  "$schema": "https://hermes-finance.local/schema/ai-financial-review/3.6.0/schema.json",
+  "schema_name": "hermes.finance.ai_financial_review",
+  "schema_version": "3.6.0",
+  "metadata": {
+    "generated_at": "2038-03-01T09:00:00+00:00",
+    "as_of_date": "2038-02-28",
+    "base_currency": "RUB",
+    "application": {
+      "name": "Hermes Finance",
+      "version": "1.29.3"
+    },
+    "generation_mode": "read_only",
+    "source_contracts": [
+      {
+        "name": "hermes.finance.ai_analysis_bundle",
+        "version": "1.5.0",
+        "role": "financial_source"
+      },
+      {
+        "name": "hermes.finance.portfolio_review_package",
+        "version": "1.1.0",
+        "role": "envelope_source"
+      }
+    ],
+    "integrated_contracts": [
+      "#336 financial context contract"
+    ],
+    "calculation_versions": {
+      "monthly_summary": "v3",
+      "passive_income_forecast": "v1",
+      "goal_achievement": "goal_achievement_v1",
+      "freshness_provenance": "r07-07-v1",
+      "risk_allocation": "r07-06a-v1",
+      "deterministic_insights": "deterministic_insights_v1"
+    },
+    "ordering_contract": "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
+  },
+  "scope": {
+    "reporting_period": {
+      "year": 2038,
+      "month": 2
+    },
+    "reporting_status": "closed",
+    "selection_reason": "latest_closed",
+    "history_start_period": {
+      "year": 2038,
+      "month": 1
+    },
+    "history_end_period": {
+      "year": 2038,
+      "month": 2
+    },
+    "missing_calendar_periods": []
+  },
+  "coverage": {
+    "domains": {
+      "capital": {
+        "status": "complete",
+        "reason_codes": []
+      },
+      "history": {
+        "status": "partial",
+        "reason_codes": [
+          "active_account_snapshot_missing"
+        ]
+      },
+      "portfolio": {
+        "status": "complete",
+        "reason_codes": []
+      },
+      "passive_income": {
+        "status": "partial",
+        "reason_codes": [
+          "incomplete_12_month_window"
+        ]
+      },
+      "future_cash_flows": {
+        "status": "complete",
+        "reason_codes": []
+      },
+      "goals": {
+        "status": "complete",
+        "reason_codes": []
+      },
+      "debts_and_real_estate": {
+        "status": "partial",
+        "reason_codes": [
+          "mortgage_rate_unknown"
+        ]
+      },
+      "iis_and_tax": {
+        "status": "partial",
+        "reason_codes": [
+          "iis_tax_data_unconfigured",
+          "salary_tax_history_incomplete"
+        ]
+      },
+      "user_context": {
+        "status": "complete",
+        "reason_codes": []
+      },
+      "budget_and_saving": {
+        "status": "partial",
+        "reason_codes": [
+          "planned_budget_not_entered"
+        ]
+      },
+      "performance": {
+        "status": "unavailable",
+        "reason_codes": [
+          "clean_capital_return_unavailable"
+        ]
+      },
+      "instrument_reference_data": {
+        "status": "unavailable",
+        "reason_codes": [
+          "no_saved_reference_data"
+        ]
+      },
+      "capital_flow_twrr": {
+        "status": "unavailable",
+        "reason_codes": [
+          "not_computable_scope_coverage_incomplete",
+          "not_computable_scope_membership_history_missing"
+        ]
+      },
+      "clean_returns": {
+        "status": "partial",
+        "reason_codes": [
+          "source_only_not_financial_close"
+        ]
+      },
+      "monthly_capital_bridge": {
+        "status": "partial",
+        "reason_codes": [
+          "capital_endpoint_coverage_partial",
+          "capital_external_history_completeness_unproven",
+          "capital_investment_account_result_unavailable"
+        ]
+      },
+      "trades_in_period": {
+        "status": "partial",
+        "reason_codes": [
+          "trade_history_completeness_unknown"
+        ]
+      },
+      "position_changes": {
+        "status": "partial",
+        "reason_codes": [
+          "opening_position_snapshot_missing"
+        ]
+      },
+      "cross_account_concentration": {
+        "status": "partial",
+        "reason_codes": [
+          "stable_issuer_identity_unavailable"
+        ]
+      },
+      "returns_summary": {
+        "status": "partial",
+        "reason_codes": [
+          "not_computable_scope_coverage_incomplete",
+          "not_computable_scope_membership_history_missing",
+          "overall_account_mapping_unproven",
+          "overall_inception_unproven",
+          "overall_valuation_unavailable",
+          "simple_result_partially_covered"
+        ]
+      }
+    }
+  },
+  "provenance_summary": {
+    "financial_sources": [
+      "backend_derived",
+      "persisted_snapshot",
+      "linked_pair_read_model",
+      "persisted_actual",
+      "persisted_expected",
+      "merged_payout_calendar"
+    ],
+    "owner_context_sources": [
+      "persisted_user_note"
+    ],
+    "excluded_sources": [
+      "database_ids",
+      "provider_payloads",
+      "credentials",
+      "technical_paths"
+    ]
+  },
+  "sections": {
+    "current_capital": {
+      "status": "included",
+      "reason_codes": [],
+      "data": {
+        "reporting_period": {
+          "year": 2038,
+          "month": 2
+        },
+        "snapshot_date": "2038-02-28",
+        "liquid_assets_total": {
+          "value": {
+            "amount": "550.00",
+            "currency": "RUB"
+          },
+          "availability": "available",
+          "precision": "exact",
+          "source": "backend_derived",
+          "reason_codes": []
+        },
+        "included_debts": {
+          "value": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "availability": "available",
+          "precision": "exact",
+          "source": "backend_derived",
+          "reason_codes": []
+        },
+        "liquid_capital_net": {
+          "value": {
+            "amount": "550.00",
+            "currency": "RUB"
+          },
+          "availability": "available",
+          "precision": "exact",
+          "source": "backend_derived",
+          "reason_codes": []
+        },
+        "property_equity": {
+          "value": {
+            "amount": "8000.00",
+            "currency": "RUB"
+          },
+          "availability": "available",
+          "precision": "exact",
+          "source": "backend_derived",
+          "reason_codes": []
+        },
+        "total_net_worth": {
+          "value": {
+            "amount": "8550.00",
+            "currency": "RUB"
+          },
+          "availability": "available",
+          "precision": "exact",
+          "source": "backend_derived",
+          "reason_codes": []
+        },
+        "cash_flow_after_allocations": {
+          "value": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "availability": "available",
+          "precision": "exact",
+          "source": "backend_derived",
+          "reason_codes": []
+        },
+        "linked_pairs": []
+      }
+    },
+    "historical_dynamics": {
+      "status": "partial",
+      "reason_codes": [
+        "active_account_snapshot_missing"
+      ],
+      "data": {
+        "history": [
+          {
+            "period": {
+              "year": 2038,
+              "month": 1
+            },
+            "status": "closed",
+            "snapshot_date": "2038-01-31",
+            "coverage": {
+              "status": "partial",
+              "reason_codes": [
+                "active_account_snapshot_missing"
+              ]
+            },
+            "liquid_assets_total": {
+              "value": {
+                "amount": "200.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": [
+                "active_account_snapshot_missing"
+              ]
+            },
+            "included_debts": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": [
+                "active_account_snapshot_missing"
+              ]
+            },
+            "liquid_capital_net": {
+              "value": {
+                "amount": "200.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": [
+                "active_account_snapshot_missing"
+              ]
+            },
+            "passive_income_actual": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            },
+            "passive_income_actual_breakdown": {
+              "deposit_interest": {
+                "value": {
+                  "amount": "0.00",
+                  "currency": "RUB"
+                },
+                "availability": "available",
+                "precision": "exact",
+                "source": "backend_derived",
+                "reason_codes": []
+              },
+              "bond_coupons": {
+                "value": {
+                  "amount": "0.00",
+                  "currency": "RUB"
+                },
+                "availability": "available",
+                "precision": "exact",
+                "source": "backend_derived",
+                "reason_codes": []
+              },
+              "dividends": {
+                "value": {
+                  "amount": "0.00",
+                  "currency": "RUB"
+                },
+                "availability": "available",
+                "precision": "exact",
+                "source": "backend_derived",
+                "reason_codes": []
+              },
+              "other_capital_income": {
+                "value": {
+                  "amount": "0.00",
+                  "currency": "RUB"
+                },
+                "availability": "available",
+                "precision": "exact",
+                "source": "backend_derived",
+                "reason_codes": []
+              }
+            },
+            "active_income_net": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            },
+            "mandatory_expenses": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            },
+            "saving_allocations": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            },
+            "cash_flow_after_allocations": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            },
+            "property_equity": {
+              "value": null,
+              "availability": "unavailable",
+              "precision": "unknown",
+              "source": "backend_derived",
+              "reason_codes": [
+                "property_snapshot_missing"
+              ]
+            },
+            "market_value_change": {
+              "value": null,
+              "availability": "unavailable",
+              "precision": "unknown",
+              "source": "backend_derived",
+              "reason_codes": [
+                "authoritative_market_value_change_unavailable"
+              ]
+            },
+            "investment_return": {
+              "value_pct": null,
+              "availability": "unavailable",
+              "precision": "unknown",
+              "source": "backend_derived",
+              "reason_codes": [
+                "cash_flow_adjusted_return_unavailable"
+              ]
+            },
+            "warning_codes": [],
+            "linked_pairs": []
+          },
+          {
+            "period": {
+              "year": 2038,
+              "month": 2
+            },
+            "status": "closed",
+            "snapshot_date": "2038-02-28",
+            "coverage": {
+              "status": "complete",
+              "reason_codes": []
+            },
+            "liquid_assets_total": {
+              "value": {
+                "amount": "550.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            },
+            "included_debts": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            },
+            "liquid_capital_net": {
+              "value": {
+                "amount": "550.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            },
+            "passive_income_actual": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            },
+            "passive_income_actual_breakdown": {
+              "deposit_interest": {
+                "value": {
+                  "amount": "0.00",
+                  "currency": "RUB"
+                },
+                "availability": "available",
+                "precision": "exact",
+                "source": "backend_derived",
+                "reason_codes": []
+              },
+              "bond_coupons": {
+                "value": {
+                  "amount": "0.00",
+                  "currency": "RUB"
+                },
+                "availability": "available",
+                "precision": "exact",
+                "source": "backend_derived",
+                "reason_codes": []
+              },
+              "dividends": {
+                "value": {
+                  "amount": "0.00",
+                  "currency": "RUB"
+                },
+                "availability": "available",
+                "precision": "exact",
+                "source": "backend_derived",
+                "reason_codes": []
+              },
+              "other_capital_income": {
+                "value": {
+                  "amount": "0.00",
+                  "currency": "RUB"
+                },
+                "availability": "available",
+                "precision": "exact",
+                "source": "backend_derived",
+                "reason_codes": []
+              }
+            },
+            "active_income_net": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            },
+            "mandatory_expenses": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            },
+            "saving_allocations": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            },
+            "cash_flow_after_allocations": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            },
+            "property_equity": {
+              "value": {
+                "amount": "8000.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            },
+            "market_value_change": {
+              "value": null,
+              "availability": "unavailable",
+              "precision": "unknown",
+              "source": "backend_derived",
+              "reason_codes": [
+                "authoritative_market_value_change_unavailable"
+              ]
+            },
+            "investment_return": {
+              "value_pct": null,
+              "availability": "unavailable",
+              "precision": "unknown",
+              "source": "backend_derived",
+              "reason_codes": [
+                "cash_flow_adjusted_return_unavailable"
+              ]
+            },
+            "warning_codes": [],
+            "linked_pairs": []
+          }
+        ],
+        "missing_calendar_periods": []
+      }
+    },
+    "current_portfolio": {
+      "status": "included",
+      "reason_codes": [],
+      "data": {
+        "reporting_period": {
+          "year": 2038,
+          "month": 2
+        },
+        "snapshot_date": "2038-02-28",
+        "accounts": [
+          {
+            "ref": "acct-synthetic-brokerage",
+            "name": "Synthetic Brokerage",
+            "account_type": "brokerage",
+            "status": "active",
+            "include_in_capital": true,
+            "include_in_returns": true
+          },
+          {
+            "ref": "acct-synthetic-iis",
+            "name": "Synthetic IIS",
+            "account_type": "iis",
+            "status": "active",
+            "include_in_capital": true,
+            "include_in_returns": true
+          }
+        ],
+        "instruments": [
+          {
+            "ref": "inst-synthetic-stock",
+            "name": "Synthetic Stock",
+            "instrument_type": "stock",
+            "isin": null,
+            "ticker": null,
+            "currency": "RUB",
+            "short_name": "Synthetic Stock"
+          }
+        ],
+        "positions": [
+          {
+            "account_ref": "acct-synthetic-brokerage",
+            "instrument_ref": "inst-synthetic-stock",
+            "quantity": "3",
+            "average_acquisition_cost_per_unit": {
+              "value": {
+                "amount": "90.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_snapshot",
+              "reason_codes": []
+            },
+            "market_price_per_unit": {
+              "value": {
+                "amount": "110.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_snapshot",
+              "reason_codes": []
+            },
+            "market_value": {
+              "value": {
+                "amount": "330.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_snapshot",
+              "reason_codes": []
+            },
+            "cost_basis": {
+              "value": {
+                "amount": "270.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_snapshot",
+              "reason_codes": []
+            },
+            "cost_basis_state": "known",
+            "unrealized_result": {
+              "value": {
+                "amount": "60.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_snapshot",
+              "reason_codes": []
+            },
+            "accrued_interest": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_snapshot",
+              "reason_codes": []
+            },
+            "price_date": {
+              "value": "2038-02-28",
+              "availability": "available",
+              "reason_codes": []
+            },
+            "price_source": "manual",
+            "valuation_provenance": {
+              "source_kind": "manual",
+              "provider": null,
+              "observed_at": "2026-12-04T06:39:37Z"
+            },
+            "notes": null
+          },
+          {
+            "account_ref": "acct-synthetic-iis",
+            "instrument_ref": "inst-synthetic-stock",
+            "quantity": "2",
+            "average_acquisition_cost_per_unit": {
+              "value": {
+                "amount": "90.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_snapshot",
+              "reason_codes": []
+            },
+            "market_price_per_unit": {
+              "value": {
+                "amount": "110.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_snapshot",
+              "reason_codes": []
+            },
+            "market_value": {
+              "value": {
+                "amount": "220.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_snapshot",
+              "reason_codes": []
+            },
+            "cost_basis": {
+              "value": {
+                "amount": "180.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_snapshot",
+              "reason_codes": []
+            },
+            "cost_basis_state": "known",
+            "unrealized_result": {
+              "value": {
+                "amount": "40.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_snapshot",
+              "reason_codes": []
+            },
+            "accrued_interest": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_snapshot",
+              "reason_codes": []
+            },
+            "price_date": {
+              "value": "2038-02-28",
+              "availability": "available",
+              "reason_codes": []
+            },
+            "price_source": "manual",
+            "valuation_provenance": {
+              "source_kind": "manual",
+              "provider": null,
+              "observed_at": "2026-12-04T06:39:37Z"
+            },
+            "notes": null
+          }
+        ],
+        "deposits": [],
+        "cash_balances": [],
+        "missing_snapshot_account_refs": [],
+        "freshness": {
+          "evaluated_on": "2038-03-01",
+          "quote_valuation_target_date": "2038-02-28",
+          "families": [
+            {
+              "family_id": "alfa_statement_payouts",
+              "status": "missing",
+              "providers": [],
+              "coverage": {
+                "row_count": 0,
+                "current_count": 0,
+                "stale_count": 0,
+                "unavailable_count": 0,
+                "unknown_count": 0,
+                "missing_count": 0,
+                "manual_count": 0,
+                "provider_count": 0
+              },
+              "reason_codes": [
+                "statement_none_for_month"
+              ]
+            },
+            {
+              "family_id": "deposit_cash_snapshots",
+              "status": "missing",
+              "providers": [],
+              "coverage": {
+                "row_count": 0,
+                "current_count": 0,
+                "stale_count": 0,
+                "unavailable_count": 0,
+                "unknown_count": 0,
+                "missing_count": 0,
+                "manual_count": 0,
+                "provider_count": 0
+              },
+              "reason_codes": [
+                "deposit_cash_empty"
+              ]
+            },
+            {
+              "family_id": "manual_month_data",
+              "status": "not_applicable",
+              "providers": [],
+              "coverage": {
+                "row_count": 2,
+                "current_count": 0,
+                "stale_count": 0,
+                "unavailable_count": 0,
+                "unknown_count": 0,
+                "missing_count": 0,
+                "manual_count": 2,
+                "provider_count": 0
+              },
+              "reason_codes": [
+                "manual_month_data_present",
+                "manual_source_no_provider_timestamp"
+              ]
+            },
+            {
+              "family_id": "market_quotes",
+              "status": "not_applicable",
+              "providers": [],
+              "coverage": {
+                "row_count": 2,
+                "current_count": 0,
+                "stale_count": 0,
+                "unavailable_count": 0,
+                "unknown_count": 0,
+                "missing_count": 0,
+                "manual_count": 2,
+                "provider_count": 0
+              },
+              "reason_codes": [
+                "manual_source_no_provider_timestamp"
+              ]
+            },
+            {
+              "family_id": "t_invest_payouts",
+              "status": "missing",
+              "providers": [],
+              "coverage": {
+                "row_count": 0,
+                "current_count": 0,
+                "stale_count": 0,
+                "unavailable_count": 0,
+                "unknown_count": 0,
+                "missing_count": 0,
+                "manual_count": 0,
+                "provider_count": 0
+              },
+              "reason_codes": [
+                "payout_none_for_month"
+              ]
+            }
+          ],
+          "oldest_price_date": "2038-02-28",
+          "latest_price_date": "2038-02-28",
+          "stale_valuation_count": 0,
+          "position_count": 2,
+          "stale_valuation_share": {
+            "value_pct": "0.00",
+            "availability": "available",
+            "precision": "exact",
+            "source": "backend_derived",
+            "reason_codes": []
+          }
+        }
+      }
+    },
+    "allocation_and_concentration": {
+      "status": "included",
+      "reason_codes": [],
+      "data": {
+        "reporting_period": {
+          "year": 2038,
+          "month": 2
+        },
+        "as_of_date": "2038-02-28",
+        "allocation_by_asset_class": {
+          "support": {
+            "status": "complete",
+            "reason_codes": []
+          },
+          "denominator": {
+            "amount": "550.00",
+            "currency": "RUB"
+          },
+          "covered_amount": {
+            "amount": "550.00",
+            "currency": "RUB"
+          },
+          "unallocated_amount": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "coverage_pct": {
+            "value_pct": "100.00",
+            "availability": "available",
+            "precision": "exact",
+            "source": "backend_derived",
+            "reason_codes": []
+          },
+          "items": [
+            {
+              "key": "stock",
+              "label": "stock",
+              "amount": {
+                "amount": "550.00",
+                "currency": "RUB"
+              },
+              "share_pct": {
+                "value_pct": "100.00",
+                "availability": "available",
+                "precision": "exact",
+                "source": "backend_derived",
+                "reason_codes": []
+              },
+              "account_ref": null,
+              "instrument_ref": null,
+              "instrument_type": "stock"
+            }
+          ],
+          "excluded_reason_codes": []
+        },
+        "allocation_by_account": {
+          "support": {
+            "status": "complete",
+            "reason_codes": []
+          },
+          "denominator": {
+            "amount": "550.00",
+            "currency": "RUB"
+          },
+          "covered_amount": {
+            "amount": "550.00",
+            "currency": "RUB"
+          },
+          "unallocated_amount": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "coverage_pct": {
+            "value_pct": "100.00",
+            "availability": "available",
+            "precision": "exact",
+            "source": "backend_derived",
+            "reason_codes": []
+          },
+          "items": [
+            {
+              "key": "synthetic_brokerage",
+              "label": "Synthetic Brokerage",
+              "amount": {
+                "amount": "330.00",
+                "currency": "RUB"
+              },
+              "share_pct": {
+                "value_pct": "60.00",
+                "availability": "available",
+                "precision": "exact",
+                "source": "backend_derived",
+                "reason_codes": []
+              },
+              "account_ref": "acct-synthetic-brokerage",
+              "instrument_ref": null,
+              "instrument_type": null
+            },
+            {
+              "key": "synthetic_iis",
+              "label": "Synthetic IIS",
+              "amount": {
+                "amount": "220.00",
+                "currency": "RUB"
+              },
+              "share_pct": {
+                "value_pct": "40.00",
+                "availability": "available",
+                "precision": "exact",
+                "source": "backend_derived",
+                "reason_codes": []
+              },
+              "account_ref": "acct-synthetic-iis",
+              "instrument_ref": null,
+              "instrument_type": null
+            }
+          ],
+          "excluded_reason_codes": []
+        },
+        "top_positions": {
+          "support": {
+            "status": "complete",
+            "reason_codes": []
+          },
+          "denominator": {
+            "amount": "550.00",
+            "currency": "RUB"
+          },
+          "top_n": 5,
+          "top_amount": {
+            "amount": "550.00",
+            "currency": "RUB"
+          },
+          "top_share_pct": {
+            "value_pct": "100.00",
+            "availability": "available",
+            "precision": "exact",
+            "source": "backend_derived",
+            "reason_codes": []
+          },
+          "items": [
+            {
+              "key": "synthetic_stock",
+              "label": "Synthetic Stock",
+              "amount": {
+                "amount": "330.00",
+                "currency": "RUB"
+              },
+              "share_pct": {
+                "value_pct": "60.00",
+                "availability": "available",
+                "precision": "exact",
+                "source": "backend_derived",
+                "reason_codes": []
+              },
+              "account_ref": "acct-synthetic-brokerage",
+              "instrument_ref": "inst-synthetic-stock",
+              "instrument_type": "stock",
+              "event_count": null,
+              "is_approximate": false
+            },
+            {
+              "key": "synthetic_stock_2",
+              "label": "Synthetic Stock",
+              "amount": {
+                "amount": "220.00",
+                "currency": "RUB"
+              },
+              "share_pct": {
+                "value_pct": "40.00",
+                "availability": "available",
+                "precision": "exact",
+                "source": "backend_derived",
+                "reason_codes": []
+              },
+              "account_ref": "acct-synthetic-iis",
+              "instrument_ref": "inst-synthetic-stock",
+              "instrument_type": "stock",
+              "event_count": null,
+              "is_approximate": false
+            }
+          ],
+          "excluded_reason_codes": [],
+          "is_approximate": false
+        },
+        "payout_concentration": {
+          "support": {
+            "status": "complete",
+            "reason_codes": [
+              "no_dated_payouts"
+            ]
+          },
+          "denominator": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "top_n": 5,
+          "top_amount": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "top_share_pct": {
+            "value_pct": null,
+            "availability": "unavailable",
+            "precision": "unknown",
+            "source": "backend_derived",
+            "reason_codes": [
+              "zero_denominator"
+            ]
+          },
+          "items": [],
+          "excluded_reason_codes": [],
+          "is_approximate": false
+        },
+        "redemption_concentration": {
+          "support": {
+            "status": "complete",
+            "reason_codes": [
+              "no_dated_payouts"
+            ]
+          },
+          "denominator": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "top_n": 5,
+          "top_amount": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "top_share_pct": {
+            "value_pct": null,
+            "availability": "unavailable",
+            "precision": "unknown",
+            "source": "backend_derived",
+            "reason_codes": [
+              "zero_denominator"
+            ]
+          },
+          "items": [],
+          "excluded_reason_codes": [],
+          "is_approximate": false
+        }
+      }
+    },
+    "passive_income": {
+      "status": "partial",
+      "reason_codes": [
+        "incomplete_12_month_window"
+      ],
+      "data": {
+        "actual_history_metric_path": "sections.historical_dynamics.data.history[].passive_income_actual",
+        "current_month_breakdown": {
+          "deposit_interest": {
+            "value": {
+              "amount": "0.00",
+              "currency": "RUB"
+            },
+            "availability": "available",
+            "precision": "exact",
+            "source": "backend_derived",
+            "reason_codes": []
+          },
+          "bond_coupons": {
+            "value": {
+              "amount": "0.00",
+              "currency": "RUB"
+            },
+            "availability": "available",
+            "precision": "exact",
+            "source": "backend_derived",
+            "reason_codes": []
+          },
+          "dividends": {
+            "value": {
+              "amount": "0.00",
+              "currency": "RUB"
+            },
+            "availability": "available",
+            "precision": "exact",
+            "source": "backend_derived",
+            "reason_codes": []
+          },
+          "other_capital_income": {
+            "value": {
+              "amount": "0.00",
+              "currency": "RUB"
+            },
+            "availability": "available",
+            "precision": "exact",
+            "source": "backend_derived",
+            "reason_codes": []
+          }
+        },
+        "rolling_actual_average": {
+          "value": {
+            "value": {
+              "amount": "0.00",
+              "currency": "RUB"
+            },
+            "availability": "available",
+            "precision": "exact",
+            "source": "backend_derived",
+            "reason_codes": [
+              "incomplete_12_month_window"
+            ]
+          },
+          "eligible_month_count": 2,
+          "target_window_months": 12,
+          "is_complete_window": false,
+          "history_start_period": {
+            "year": 2038,
+            "month": 1
+          },
+          "periods_used": [
+            {
+              "year": 2038,
+              "month": 1
+            },
+            {
+              "year": 2038,
+              "month": 2
+            }
+          ],
+          "source": "eligible_closed_reporting_months"
+        },
+        "forecast": {
+          "forecast_version": "v1",
+          "as_of_date": "2038-02-28",
+          "annual_total": {
+            "value": {
+              "amount": "0.00",
+              "currency": "RUB"
+            },
+            "availability": "available",
+            "precision": "exact",
+            "source": "backend_derived",
+            "reason_codes": [
+              "incomplete_dividend_history"
+            ]
+          },
+          "monthly_total": {
+            "value": {
+              "amount": "0.00",
+              "currency": "RUB"
+            },
+            "availability": "available",
+            "precision": "exact",
+            "source": "backend_derived",
+            "reason_codes": [
+              "incomplete_dividend_history"
+            ]
+          },
+          "breakdown": {
+            "deposit_interest": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "approximate",
+              "source": "backend_derived",
+              "reason_codes": [
+                "deposit_projection_approximate"
+              ]
+            },
+            "bond_coupons": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            },
+            "dividends": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "approximate",
+              "source": "backend_derived",
+              "reason_codes": [
+                "incomplete_dividend_history"
+              ]
+            },
+            "other_capital_income": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "backend_derived",
+              "reason_codes": []
+            }
+          },
+          "dividend_component_source": "actual_closed_month_dividend_average_annualized",
+          "deposit_projection_method": "persisted_monthly_estimate_times_12_plus_expected_interest",
+          "warning_codes": [
+            "incomplete_dividend_history"
+          ]
+        }
+      }
+    },
+    "future_cash_flows": {
+      "status": "included",
+      "reason_codes": [],
+      "data": {
+        "window_start": "2038-02-28",
+        "window_end_exclusive": "2039-02-28",
+        "forecast_version": "v1",
+        "non_principal_calendar_amount_total": {
+          "value": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "availability": "available",
+          "precision": "exact",
+          "source": "merged_payout_calendar",
+          "reason_codes": []
+        },
+        "principal_total": {
+          "value": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "availability": "available",
+          "precision": "exact",
+          "source": "merged_payout_calendar",
+          "reason_codes": []
+        },
+        "calendar_total": {
+          "value": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "availability": "available",
+          "precision": "exact",
+          "source": "merged_payout_calendar",
+          "reason_codes": []
+        },
+        "items": [],
+        "warning_codes": []
+      }
+    },
+    "goals": {
+      "status": "included",
+      "reason_codes": [],
+      "data": {
+        "items": []
+      }
+    },
+    "debts_and_real_estate": {
+      "status": "partial",
+      "reason_codes": [
+        "mortgage_rate_unknown"
+      ],
+      "data": {
+        "reporting_period": {
+          "year": 2038,
+          "month": 2
+        },
+        "debts": [],
+        "real_estate": [
+          {
+            "ref": "property-synthetic-property",
+            "name": "Synthetic Property",
+            "estimated_value": {
+              "value": {
+                "amount": "10000.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_snapshot",
+              "reason_codes": []
+            },
+            "mortgage_balance": {
+              "value": {
+                "amount": "2000.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_snapshot",
+              "reason_codes": []
+            },
+            "monthly_payment": {
+              "value": {
+                "amount": "10.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_snapshot",
+              "reason_codes": []
+            },
+            "mortgage_annual_rate": {
+              "value_pct": null,
+              "availability": "unavailable",
+              "precision": "unknown",
+              "source": "persisted_snapshot",
+              "reason_codes": [
+                "mortgage_rate_unknown"
+              ]
+            },
+            "notes": null
+          }
+        ],
+        "property_equity": {
+          "value": {
+            "amount": "8000.00",
+            "currency": "RUB"
+          },
+          "availability": "available",
+          "precision": "exact",
+          "source": "backend_derived",
+          "reason_codes": []
+        },
+        "mortgage_coverage": {
+          "value_pct": "27.50",
+          "availability": "available",
+          "precision": "exact",
+          "source": "backend_derived",
+          "reason_codes": []
+        },
+        "liquidity_rule": "real_estate_and_mortgage_are_excluded_from_liquid_capital",
+        "property_data_quality": {
+          "warning_codes": [],
+          "structured_snapshot_authoritative": true
+        }
+      }
+    },
+    "iis_and_tax": {
+      "status": "partial",
+      "reason_codes": [
+        "iis_tax_data_unconfigured",
+        "salary_tax_history_incomplete"
+      ],
+      "data": {
+        "iis_coverage": {
+          "status": "partial",
+          "reason_codes": [
+            "iis_tax_data_unconfigured"
+          ]
+        },
+        "iis_accounts": [
+          {
+            "account_ref": "acct-synthetic-iis",
+            "iis_type": null,
+            "opened_at": null,
+            "eligible_close_at": null,
+            "contributions_by_tax_year": [],
+            "tax_benefits": {
+              "planned": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "submitted": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "received": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "rejected": {
+                "amount": "0.00",
+                "currency": "RUB"
+              }
+            },
+            "portfolio_result_without_tax_benefit": {
+              "value": null,
+              "availability": "unavailable",
+              "precision": "unknown",
+              "source": "backend_derived",
+              "reason_codes": [
+                "iis_tax_data_unconfigured"
+              ]
+            },
+            "portfolio_result_with_received_tax_benefit": {
+              "value": null,
+              "availability": "unavailable",
+              "precision": "unknown",
+              "source": "backend_derived",
+              "reason_codes": [
+                "iis_tax_data_unconfigured"
+              ]
+            },
+            "result_rule": "without_tax_benefit_plus_received_tax_benefits_only"
+          }
+        ],
+        "salary_tax_context": {
+          "tax_year": 2038,
+          "history_coverage": {
+            "status": "unavailable",
+            "reason_codes": [
+              "salary_tax_history_incomplete"
+            ]
+          },
+          "opening_context_available": false,
+          "taxable_gross_ytd": {
+            "value": null,
+            "availability": "unavailable",
+            "precision": "unknown",
+            "source": "backend_derived",
+            "reason_codes": [
+              "salary_tax_history_incomplete"
+            ]
+          },
+          "current_marginal_rate_pct": {
+            "value_pct": null,
+            "availability": "unavailable",
+            "precision": "unknown",
+            "source": "backend_derived",
+            "reason_codes": [
+              "salary_tax_history_incomplete"
+            ]
+          },
+          "warning_codes": [
+            "salary_tax_history_incomplete"
+          ],
+          "selected_month": {
+            "reporting_period": {
+              "year": 2038,
+              "month": 2
+            },
+            "gross": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_actual",
+              "reason_codes": [
+                "salary_tax_history_incomplete"
+              ]
+            },
+            "calculated_tax": {
+              "value": null,
+              "availability": "unavailable",
+              "precision": "unknown",
+              "source": "backend_derived",
+              "reason_codes": [
+                "salary_tax_history_incomplete"
+              ]
+            },
+            "calculated_net": {
+              "value": null,
+              "availability": "unavailable",
+              "precision": "unknown",
+              "source": "backend_derived",
+              "reason_codes": [
+                "salary_tax_history_incomplete"
+              ]
+            },
+            "actual_net": {
+              "value": {
+                "amount": "0.00",
+                "currency": "RUB"
+              },
+              "availability": "available",
+              "precision": "exact",
+              "source": "persisted_actual",
+              "reason_codes": [
+                "salary_tax_history_incomplete"
+              ]
+            },
+            "consistency": "unavailable",
+            "reason_codes": [
+              "salary_tax_history_incomplete"
+            ]
+          }
+        }
+      }
+    },
+    "user_context": {
+      "status": "included",
+      "reason_codes": [],
+      "data": {
+        "monthly_comments": [],
+        "entity_notes": [],
+        "text_policy": "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
+      }
+    },
+    "budget_and_saving": {
+      "status": "partial",
+      "reason_codes": [
+        "planned_budget_not_entered"
+      ],
+      "data": {
+        "saving_allocations": [],
+        "actual_expenses": [],
+        "planned_budget": {
+          "state": "not_entered",
+          "reason_codes": [
+            "planned_budget_not_entered"
+          ],
+          "lines": [],
+          "plan_vs_actual": []
+        }
+      }
+    },
+    "data_quality": {
+      "status": "partial",
+      "reason_codes": [
+        "not_computable_scope_coverage_incomplete",
+        "not_computable_scope_membership_history_missing",
+        "planned_budget_not_entered"
+      ],
+      "data": {
+        "deterministic_insights": [
+          {
+            "code": "portfolio_concentration",
+            "type": "concentration",
+            "severity": "warning",
+            "message": "Одна позиция составляет 60.00% сохранённой ликвидной стоимости портфеля: Synthetic Brokerage / Synthetic Stock. Это описательный сигнал концентрации, не рекомендация.",
+            "source": "risk_allocation",
+            "as_of": "2038-02-28",
+            "provenance": [
+              {
+                "source_kind": "backend_derived",
+                "provider": null,
+                "observed_at": null
+              }
+            ],
+            "reason": "top_share_pct_meets_or_exceeds_threshold"
+          },
+          {
+            "code": "salary_tax_history_incomplete",
+            "type": "coverage",
+            "severity": "warning",
+            "message": "История зарплатного НДФЛ за текущий налоговый год неполна; текущие налоговые пороги не оцениваются.",
+            "source": "tax_iis_planner.salary_tax",
+            "as_of": "2038-02-28",
+            "provenance": [
+              {
+                "source_kind": "backend_derived",
+                "provider": null,
+                "observed_at": null
+              }
+            ],
+            "reason": "tax_planner_reports_salary_tax_history_incomplete"
+          }
+        ]
+      }
+    },
+    "performance": {
+      "status": "unavailable",
+      "reason_codes": [
+        "clean_capital_return_unavailable"
+      ],
+      "data": null
+    },
+    "trades_in_period": {
+      "status": "partial",
+      "reason_codes": [
+        "trade_history_completeness_unknown"
+      ],
+      "data": {
+        "period_start": "2038-02-01",
+        "period_end": "2038-02-28",
+        "selection_basis": "execution_date_inclusive",
+        "source": "canonical_mybroker_execution",
+        "amount_basis": "native_trade_amount_observation",
+        "items": []
+      }
+    },
+    "instrument_reference_data": {
+      "status": "unavailable",
+      "reason_codes": [
+        "no_saved_reference_data"
+      ],
+      "data": null
+    },
+    "monthly_capital_bridge": {
+      "status": "partial",
+      "reason_codes": [
+        "capital_endpoint_coverage_partial",
+        "capital_external_history_completeness_unproven",
+        "capital_investment_account_result_unavailable"
+      ],
+      "data": {
+        "period_start": "2038-02-01",
+        "period_end": "2038-02-28",
+        "component_basis": "known_subtotals",
+        "breakdown": {
+          "start": {
+            "amount": "200.00",
+            "currency": "RUB"
+          },
+          "external_net": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "investment_result": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "other_changes": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "unexplained": {
+            "amount": "350.00",
+            "currency": "RUB"
+          },
+          "end": {
+            "amount": "550.00",
+            "currency": "RUB"
+          }
+        },
+        "flow_breakdown": {
+          "basis": "monthly_flow_v1",
+          "start": {
+            "amount": "200.00",
+            "currency": "RUB"
+          },
+          "monthly_flow": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "investment_market_change": {
+            "amount": null,
+            "known_subtotal": {
+              "amount": "0.00",
+              "currency": "RUB"
+            },
+            "items": [
+              {
+                "amount": null,
+                "reason_codes": [
+                  "capital_investment_account_result_unavailable"
+                ],
+                "unavailable_hint": "Проверьте однозначную связь счёта с его выписками в настройках источников.",
+                "source_reason_codes": [],
+                "account_ref": "acct-synthetic-brokerage",
+                "instrument_ref": null
+              },
+              {
+                "amount": null,
+                "reason_codes": [
+                  "capital_investment_account_result_unavailable"
+                ],
+                "unavailable_hint": "Проверьте однозначную связь счёта с его выписками в настройках источников.",
+                "source_reason_codes": [],
+                "account_ref": "acct-synthetic-iis",
+                "instrument_ref": null
+              }
+            ],
+            "reason_codes": [
+              "capital_investment_account_result_unavailable"
+            ]
+          },
+          "physical_gold_revaluation": {
+            "amount": {
+              "amount": "0.00",
+              "currency": "RUB"
+            },
+            "known_subtotal": {
+              "amount": "0.00",
+              "currency": "RUB"
+            },
+            "items": [],
+            "reason_codes": []
+          },
+          "investment_valuation_difference": {
+            "amount": null,
+            "known_subtotal": {
+              "amount": "0.00",
+              "currency": "RUB"
+            },
+            "items": [
+              {
+                "amount": null,
+                "reason_codes": [
+                  "capital_investment_account_result_unavailable"
+                ],
+                "unavailable_hint": "Проверьте однозначную связь счёта с его выписками в настройках источников.",
+                "source_reason_codes": [],
+                "account_ref": "acct-synthetic-brokerage",
+                "instrument_ref": null
+              },
+              {
+                "amount": null,
+                "reason_codes": [
+                  "capital_investment_account_result_unavailable"
+                ],
+                "unavailable_hint": "Проверьте однозначную связь счёта с его выписками в настройках источников.",
+                "source_reason_codes": [],
+                "account_ref": "acct-synthetic-iis",
+                "instrument_ref": null
+              }
+            ],
+            "reason_codes": [
+              "capital_investment_account_result_unavailable"
+            ]
+          },
+          "unexplained": {
+            "amount": "350.00",
+            "currency": "RUB"
+          },
+          "unexplained_hint": null,
+          "end": {
+            "amount": "550.00",
+            "currency": "RUB"
+          }
+        },
+        "context_hints": [],
+        "passive_income_reference_only": {
+          "value": {
+            "amount": "0.00",
+            "currency": "RUB"
+          },
+          "availability": "available",
+          "precision": "exact",
+          "source": "backend_derived",
+          "reason_codes": []
+        }
+      }
+    },
+    "position_changes": {
+      "status": "partial",
+      "reason_codes": [
+        "opening_position_snapshot_missing"
+      ],
+      "data": {
+        "opening_snapshot_date": "2038-01-31",
+        "closing_snapshot_date": "2038-02-28",
+        "quantity_basis": "difference_of_reported_snapshots",
+        "price_basis": "rub_per_unit_at_month_end_same_source",
+        "items": [
+          {
+            "account_ref": "acct-synthetic-brokerage",
+            "instrument_ref": "inst-synthetic-stock",
+            "opening_quantity": "2.000000",
+            "closing_quantity": "3.000000",
+            "quantity_change": "1.000000",
+            "opening_price_date": "2038-01-31",
+            "closing_price_date": "2038-02-28",
+            "opening_unit_price": {
+              "currency": "RUB",
+              "amount": "100.00"
+            },
+            "closing_unit_price": {
+              "currency": "RUB",
+              "amount": "110.00"
+            },
+            "unit_price_change": {
+              "currency": "RUB",
+              "amount": "10.00"
+            },
+            "reason_codes": []
+          },
+          {
+            "account_ref": "acct-synthetic-iis",
+            "instrument_ref": "inst-synthetic-stock",
+            "opening_quantity": null,
+            "closing_quantity": "2.000000",
+            "quantity_change": null,
+            "opening_price_date": null,
+            "closing_price_date": "2038-02-28",
+            "opening_unit_price": null,
+            "closing_unit_price": null,
+            "unit_price_change": null,
+            "reason_codes": [
+              "opening_position_snapshot_missing"
+            ]
+          }
+        ]
+      }
+    },
+    "cross_account_concentration": {
+      "status": "partial",
+      "reason_codes": [
+        "stable_issuer_identity_unavailable"
+      ],
+      "data": {
+        "denominator_basis": "liquid_assets_total_before_debts",
+        "denominator": {
+          "currency": "RUB",
+          "amount": "550.00"
+        },
+        "capital_coverage": "complete",
+        "top_instruments": [
+          {
+            "instrument_ref": "inst-synthetic-stock",
+            "value": {
+              "currency": "RUB",
+              "amount": "550.00"
+            },
+            "share_pct": "100.00",
+            "accounts": [
+              {
+                "account_ref": "acct-synthetic-brokerage",
+                "value": {
+                  "currency": "RUB",
+                  "amount": "330.00"
+                }
+              },
+              {
+                "account_ref": "acct-synthetic-iis",
+                "value": {
+                  "currency": "RUB",
+                  "amount": "220.00"
+                }
+              }
+            ]
+          }
+        ],
+        "issuer_unknown_known_valuation": {
+          "currency": "RUB",
+          "amount": "550.00"
+        }
+      }
+    },
+    "clean_returns": {
+      "status": "partial",
+      "reason_codes": [
+        "source_only_not_financial_close"
+      ],
+      "data": {
+        "contract": "hermes.finance.clean_returns",
+        "schema_version": "1.2.0",
+        "source_contract": "clean_returns_overview_v1",
+        "basis": "clean_principal_and_valuation_with_received_cash",
+        "authority": "provisional",
+        "currency": "RUB",
+        "units": {
+          "money": "integer_kopecks",
+          "period": "opening_eod_exclusive_closing_eod_inclusive"
+        },
+        "accounts": [],
+        "gold": [],
+        "reading_guide": {
+          "scope": "Current available history; every account keeps its own dates. Invested means observed-period purchases with NKD, excluding fees; it is not acquisition cost of opening holdings.",
+          "counting": "ISIN summaries, account rows, purchases and payments explain the same result; do not add them together. Redemption is principal, not coupon/dividend income.",
+          "rates": "Purchase return_fraction is simple price result on purchase cost, excludes payouts and is not annualized. Fractions use 1 = 100%, 0.1 = 10%. Position Modified Dietz is omitted; only account calendar-month totals may use it. Position simple_return is the whole position result on invested purchases, not annualized; position xirr is annualized and published only when the capital-weighted holding period is at least 365 days, otherwise null with a reason.",
+          "split": "Realized/unrealized values copy the backend FIFO decomposition, including received payouts; retain each unknown component and never infer missing cost or valuation.",
+          "gold": "Gold histories and saved snapshots can overlap; snapshots are not extra profit. Clean gold split remains unknown.",
+          "gold_decomposition": "The legacy gold guide and split_status describe the retained legacy split. Each gold history now adds clean_decomposition with backend FIFO realized_result and unrealized_result, in kopecks. When both are known they sum to clean total. Missing valuation withholds only unrealized_result; unknown separate fees remain an estimate. Do not add snapshots to this result.",
+          "annual_return": "Portfolio/account annual XIRR uses dated external flows (retained redemptions and coupons are internal), rate fractions and P&L in integer kopecks; it is provisional at 90–<365 capital-weighted days, unknown below 90 days, and ordinary from 365 days."
+        },
+        "annual_return": {
+          "portfolio": {
+            "rate": null,
+            "pnl": null,
+            "estimate": false,
+            "reason_codes": [
+              "overall_account_mapping_unproven",
+              "overall_inception_unproven",
+              "overall_valuation_unavailable"
+            ],
+            "first_operation_date": null,
+            "valuation_date": null,
+            "weighted_holding_days": null
+          },
+          "accounts": []
+        },
+        "isin_summary": [],
+        "gold_snapshots": [],
+        "purchase_details": "omitted"
+      }
+    },
+    "capital_flow_twrr": {
+      "status": "partial",
+      "reason_codes": [
+        "not_computable_scope_coverage_incomplete",
+        "not_computable_scope_membership_history_missing"
+      ],
+      "data": {
+        "calculation_window": {
+          "selection": "adjacent_closed_reporting_months",
+          "start_period": {
+            "year": 2038,
+            "month": 1
+          },
+          "end_period": {
+            "year": 2038,
+            "month": 2
+          },
+          "start_date": "2038-01-31",
+          "end_date": "2038-02-28"
+        },
+        "portfolio": {
+          "performance_currency": "RUB",
+          "value": null,
+          "value_unit": "percentage_points",
+          "annualized": false,
+          "availability": "not_computable",
+          "reason_codes": [
+            "not_computable_scope_membership_history_missing"
+          ],
+          "reason_messages": [
+            "История состава счетов не подтверждена."
+          ]
+        },
+        "accounts": [
+          {
+            "account_ref": "acct-synthetic-brokerage",
+            "twrr": {
+              "performance_currency": "RUB",
+              "value": null,
+              "value_unit": "percentage_points",
+              "annualized": false,
+              "availability": "not_computable",
+              "reason_codes": [
+                "not_computable_scope_coverage_incomplete",
+                "not_computable_scope_membership_history_missing"
+              ],
+              "reason_messages": [
+                "Компоненты выбранного охвата неполны.",
+                "История состава счетов не подтверждена."
+              ]
+            }
+          },
+          {
+            "account_ref": "acct-synthetic-iis",
+            "twrr": {
+              "performance_currency": "RUB",
+              "value": null,
+              "value_unit": "percentage_points",
+              "annualized": false,
+              "availability": "not_computable",
+              "reason_codes": [
+                "not_computable_scope_coverage_incomplete",
+                "not_computable_scope_membership_history_missing"
+              ],
+              "reason_messages": [
+                "Компоненты выбранного охвата неполны.",
+                "История состава счетов не подтверждена."
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "returns_summary": {
+      "status": "partial",
+      "reason_codes": [
+        "not_computable_scope_coverage_incomplete",
+        "not_computable_scope_membership_history_missing",
+        "overall_account_mapping_unproven",
+        "overall_inception_unproven",
+        "overall_valuation_unavailable",
+        "simple_result_partially_covered"
+      ],
+      "data": {
+        "currency": "RUB",
+        "simple_result": {
+          "method": "known_clean_instruments",
+          "coverage": "partial",
+          "accounts": []
+        },
+        "annual_xirr": {
+          "method": "portfolio_inception_xirr",
+          "unit": "fraction",
+          "annualized": true,
+          "rate": null,
+          "pnl": null,
+          "estimate": false,
+          "reason_codes": [
+            "overall_account_mapping_unproven",
+            "overall_inception_unproven",
+            "overall_valuation_unavailable"
+          ],
+          "first_operation_date": null,
+          "valuation_date": null,
+          "weighted_holding_days": null
+        },
+        "period_twrr": {
+          "method": "R08-03",
+          "calculation_window": {
+            "selection": "adjacent_closed_reporting_months",
+            "start_period": {
+              "year": 2038,
+              "month": 1
+            },
+            "end_period": {
+              "year": 2038,
+              "month": 2
+            },
+            "start_date": "2038-01-31",
+            "end_date": "2038-02-28"
+          },
+          "portfolio": {
+            "performance_currency": "RUB",
+            "value": null,
+            "value_unit": "percentage_points",
+            "annualized": false,
+            "availability": "not_computable",
+            "reason_codes": [
+              "not_computable_scope_membership_history_missing"
+            ],
+            "reason_messages": [
+              "История состава счетов не подтверждена."
+            ]
+          },
+          "reason_codes": [
+            "not_computable_scope_membership_history_missing"
+          ]
+        }
+      }
+    }
+  },
+  "field_states": [
+    {
+      "path": "sections.historical_dynamics.data.history[].investment_return",
+      "status": "unavailable",
+      "reason_codes": [
+        "cash_flow_adjusted_return_unavailable"
+      ],
+      "message": "Cash-flow-adjusted investment return is not an accepted v1 read model."
+    },
+    {
+      "path": "sections.historical_dynamics.data.history[].market_value_change",
+      "status": "unavailable",
+      "reason_codes": [
+        "authoritative_market_value_change_unavailable"
+      ],
+      "message": "No accepted aggregate market-value-change read model exists."
+    },
+    {
+      "path": "sections.performance",
+      "status": "unavailable",
+      "reason_codes": [
+        "clean_capital_return_unavailable"
+      ],
+      "message": "The cash-based Performance return is not a clean security return."
+    }
+  ],
+  "warnings": [
+    {
+      "code": "authoritative_market_value_change_unavailable",
+      "severity": "info",
+      "scope": "sections.historical_dynamics",
+      "message": "No accepted aggregate market-value-change read model exists; liquid-capital change is not substituted."
+    },
+    {
+      "code": "cash_flow_adjusted_return_unavailable",
+      "severity": "info",
+      "scope": "sections.historical_dynamics",
+      "message": "Cash-flow-adjusted investment return is unavailable and is not inferred from capital changes."
+    },
+    {
+      "code": "planned_budget_not_entered",
+      "severity": "info",
+      "scope": "sections.budget_and_saving",
+      "message": "No planned budget lines were entered; this is not a zero budget."
+    },
+    {
+      "code": "active_account_snapshot_missing",
+      "severity": "warning",
+      "scope": "sections.historical_dynamics",
+      "message": "One or more active capital-included accounts have no snapshot for the selected reporting month; their value is unavailable, not zero."
+    },
+    {
+      "code": "iis_tax_data_unconfigured",
+      "severity": "warning",
+      "scope": "sections.iis_and_tax",
+      "message": "An accepted backend read model reported a limited value."
+    },
+    {
+      "code": "incomplete_12_month_window",
+      "severity": "warning",
+      "scope": "sections.passive_income",
+      "message": "Fewer than 12 eligible closed months are available for the rolling actual average."
+    },
+    {
+      "code": "salary_tax_history_incomplete",
+      "severity": "warning",
+      "scope": "sections.iis_and_tax",
+      "message": "Salary-tax history is incomplete; current tax thresholds are not evaluated."
+    }
+  ],
+  "statement_top_ups": {
+    "source": "broker_money",
+    "scope": "investment_account",
+    "coverage": "unknown",
+    "portfolio_scope": "unknown",
+    "reason_codes": [
+      "statement_funding_history_completeness_unproven"
+    ],
+    "months": []
+  }
+}

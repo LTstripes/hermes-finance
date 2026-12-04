@@ -1359,8 +1359,11 @@ def test_two_account_snapshot_gap_propagates_across_review_goal_and_allocation(
     total_net_worth = package_capital["data"]["total_net_worth"]
     assert total_net_worth["value"] is None
     assert total_net_worth["availability"] == "unavailable"
-    assert total_net_worth["reason_codes"] == ["no_authoritative_aggregate"]
-    assert snapshot_reason not in total_net_worth["reason_codes"]
+    assert total_net_worth["reason_codes"] == [
+        snapshot_reason,
+        "net_worth_component_unavailable",
+        "property_snapshot_missing",
+    ]
     assert package["sections"]["dynamics"]["status"] == "partial"
     assert package["sections"]["dynamics"]["reason_codes"] == [snapshot_reason]
     assert package["sections"]["dynamics"]["data"]["history"][0]["coverage"] == point["coverage"]
@@ -1428,7 +1431,9 @@ def test_two_account_snapshot_gap_propagates_across_review_goal_and_allocation(
     assert review_net["precision"] == "exact"
     assert review_net["reason_codes"] == [snapshot_reason]
     assert review_capital["data"]["total_net_worth"]["reason_codes"] == [
-        "no_authoritative_aggregate"
+        snapshot_reason,
+        "net_worth_component_unavailable",
+        "property_snapshot_missing",
     ]
     assert review["coverage"]["domains"]["capital"]["reason_codes"] == [
         snapshot_reason,
@@ -1905,6 +1910,11 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
         "currency": "RUB",
     }
     assert reference_record["reference_data"]["borrower_name"] == "Synthetic Borrower"
+    assert reference_record["yield_to_maturity"] == {
+        "status": "unavailable",
+        "value": None,
+        "reason_codes": ["authoritative_yield_to_maturity_not_supported"],
+    }
     assert reference_record["reference_data"]["source_conflicts"][0]["field"] == "issue_form"
     source_coupon = next(event for event in reference_record["events"] if event["kind"] == "CPN")
     assert source_coupon["data"]["event_date"] == "2024-06-01"

@@ -1172,6 +1172,16 @@ portfolio and each catalogue account between the selected and previous closed sn
 Accounts frozen or closed later retain their historical period result.
 Each value includes its availability, dates via the shared window, currency and
 percentage-point unit. Missing evidence has its own explanation for each scope.
+The monthly capital bridge uses the same comparison as «Капитал». Actual
+passive income is shown for reference beside the bridge. The returns summary
+lists the known result per source account, annual XIRR and the selected
+closed-month TWRR with their own units and dates.
+The report lists observed executions by execution date, including securities
+fully sold during the month. Position changes compare consecutive month-end
+snapshots. The concentration ranking adds valuations of the exact same
+instrument across accounts and uses liquid assets before debt as its denominator.
+Total net worth adds supported property equity to net liquid capital for the
+same date, subject to evidence that mortgage and liquid liabilities are disjoint.
 Security names and account types (ИИС / Брокерский) accompany file-local refs;
 unmapped accounts are labelled explicitly without exposing account numbers.
 Closed positions, dated actual coupons/dividends/redemptions and gold histories

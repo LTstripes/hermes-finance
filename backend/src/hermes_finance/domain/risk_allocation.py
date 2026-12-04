@@ -112,6 +112,7 @@ class RiskAllocationResult:
     payout_concentration: ConcentrationMetric
     redemption_concentration: ConcentrationMetric
     support: dict[str, MetricSupport]
+    eligible_positions: tuple[RiskPositionInput, ...] = ()
 
 
 # ---- immutable input DTOs for pure canonical builder (R1) ----

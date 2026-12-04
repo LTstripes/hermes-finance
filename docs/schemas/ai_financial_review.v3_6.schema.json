@@ -3492,7 +3492,12 @@
             "performance",
             "clean_returns",
             "capital_flow_twrr",
-            "instrument_reference_data"
+            "instrument_reference_data",
+            "monthly_capital_bridge",
+            "trades_in_period",
+            "position_changes",
+            "cross_account_concentration",
+            "returns_summary"
           ],
           "properties": {
             "capital": {
@@ -3535,6 +3540,21 @@
               "$ref": "#/$defs/coverage_domain"
             },
             "instrument_reference_data": {
+              "$ref": "#/$defs/coverage_domain"
+            },
+            "monthly_capital_bridge": {
+              "$ref": "#/$defs/coverage_domain"
+            },
+            "trades_in_period": {
+              "$ref": "#/$defs/coverage_domain"
+            },
+            "position_changes": {
+              "$ref": "#/$defs/coverage_domain"
+            },
+            "cross_account_concentration": {
+              "$ref": "#/$defs/coverage_domain"
+            },
+            "returns_summary": {
               "$ref": "#/$defs/coverage_domain"
             }
           }
@@ -7045,7 +7065,12 @@
         "data_quality",
         "performance",
         "clean_returns",
-        "capital_flow_twrr"
+        "capital_flow_twrr",
+        "monthly_capital_bridge",
+        "trades_in_period",
+        "position_changes",
+        "cross_account_concentration",
+        "returns_summary"
       ],
       "properties": {
         "current_capital": {
@@ -7112,6 +7137,21 @@
         },
         "instrument_reference_data": {
           "$ref": "#/$defs/instrument_reference_section"
+        },
+        "monthly_capital_bridge": {
+          "$ref": "#/$defs/monthly_capital_bridge_section"
+        },
+        "trades_in_period": {
+          "$ref": "#/$defs/trades_in_period_section"
+        },
+        "position_changes": {
+          "$ref": "#/$defs/position_changes_section"
+        },
+        "cross_account_concentration": {
+          "$ref": "#/$defs/cross_account_concentration_section"
+        },
+        "returns_summary": {
+          "$ref": "#/$defs/returns_summary_section"
         }
       }
     },
@@ -9560,7 +9600,8 @@
         "reference_data",
         "events",
         "groups",
-        "field_freshness"
+        "field_freshness",
+        "yield_to_maturity"
       ],
       "properties": {
         "instrument_ref": {
@@ -9648,6 +9689,26 @@
         },
         "field_freshness": {
           "$ref": "#/$defs/instrument_reference_field_freshness"
+        },
+        "yield_to_maturity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "value",
+            "status",
+            "reason_codes"
+          ],
+          "properties": {
+            "value": {
+              "type": "null"
+            },
+            "status": {
+              "const": "unavailable"
+            },
+            "reason_codes": {
+              "$ref": "#/$defs/reason_codes"
+            }
+          }
         }
       }
     },
@@ -9709,8 +9770,17 @@
         "observed_in_latest_attempt": {
           "type": "boolean",
           "description": "Whether this whole source event was returned by the latest saved refresh attempt; false is not evidence of cancellation or payment."
+        },
+        "offer_right": {
+          "const": "unverified",
+          "description": "A provider CALL observation does not establish an investor put or an issuer call."
         }
-      }
+      },
+      "if": {
+        "properties": {"kind": {"const": "CALL"}}
+      },
+      "then": {"required": ["offer_right"]},
+      "else": {"not": {"required": ["offer_right"]}}
     },
     "instrument_reference_data": {
       "type": "object",
@@ -10281,6 +10351,939 @@
           "$ref": "#/$defs/instrument_reference_money"
         }
       }
+    },
+    "capital_bridge_component": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "amount",
+        "known_subtotal",
+        "items",
+        "reason_codes"
+      ],
+      "properties": {
+        "amount": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/money"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "known_subtotal": {
+          "$ref": "#/$defs/money"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "account_ref",
+              "instrument_ref",
+              "amount",
+              "reason_codes",
+              "unavailable_hint",
+              "source_reason_codes"
+            ],
+            "properties": {
+              "account_ref": {
+                "type": "string",
+                "pattern": "^acct-[a-z0-9-]+$"
+              },
+              "instrument_ref": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^inst-[a-z0-9-]+$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "amount": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/money"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reason_codes": {
+                "$ref": "#/$defs/reason_codes"
+              },
+              "unavailable_hint": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "source_reason_codes": {
+                "$ref": "#/$defs/reason_codes"
+              }
+            }
+          }
+        },
+        "reason_codes": {
+          "$ref": "#/$defs/reason_codes"
+        }
+      }
+    },
+    "monthly_capital_bridge_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "period_start",
+        "period_end",
+        "component_basis",
+        "breakdown",
+        "flow_breakdown",
+        "context_hints",
+        "passive_income_reference_only"
+      ],
+      "properties": {
+        "period_start": {
+          "type": "string",
+          "format": "date"
+        },
+        "period_end": {
+          "type": "string",
+          "format": "date"
+        },
+        "component_basis": {
+          "const": "known_subtotals"
+        },
+        "breakdown": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "start",
+                "end",
+                "external_net",
+                "investment_result",
+                "other_changes",
+                "unexplained"
+              ],
+              "properties": {
+                "start": {
+                  "$ref": "#/$defs/money"
+                },
+                "end": {
+                  "$ref": "#/$defs/money"
+                },
+                "external_net": {
+                  "$ref": "#/$defs/money"
+                },
+                "investment_result": {
+                  "$ref": "#/$defs/money"
+                },
+                "other_changes": {
+                  "$ref": "#/$defs/money"
+                },
+                "unexplained": {
+                  "$ref": "#/$defs/money"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "flow_breakdown": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "basis",
+                "start",
+                "end",
+                "monthly_flow",
+                "investment_market_change",
+                "physical_gold_revaluation",
+                "investment_valuation_difference",
+                "unexplained",
+                "unexplained_hint"
+              ],
+              "properties": {
+                "basis": {
+                  "const": "monthly_flow_v1"
+                },
+                "start": {
+                  "$ref": "#/$defs/money"
+                },
+                "end": {
+                  "$ref": "#/$defs/money"
+                },
+                "monthly_flow": {
+                  "$ref": "#/$defs/money"
+                },
+                "investment_market_change": {
+                  "$ref": "#/$defs/capital_bridge_component"
+                },
+                "physical_gold_revaluation": {
+                  "$ref": "#/$defs/capital_bridge_component"
+                },
+                "investment_valuation_difference": {
+                  "$ref": "#/$defs/capital_bridge_component"
+                },
+                "unexplained": {
+                  "$ref": "#/$defs/money"
+                },
+                "unexplained_hint": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "context_hints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "reason_code",
+              "card_debt_growth",
+              "recorded_expenses"
+            ],
+            "properties": {
+              "reason_code": {
+                "const": "card_debt_growth_exceeds_recorded_expenses"
+              },
+              "card_debt_growth": {
+                "$ref": "#/$defs/money"
+              },
+              "recorded_expenses": {
+                "$ref": "#/$defs/money"
+              }
+            }
+          }
+        },
+        "passive_income_reference_only": {
+          "$ref": "#/$defs/money_metric"
+        }
+      }
+    },
+    "trades_in_period_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "period_start",
+        "period_end",
+        "selection_basis",
+        "source",
+        "amount_basis",
+        "items"
+      ],
+      "properties": {
+        "period_start": {
+          "type": "string",
+          "format": "date"
+        },
+        "period_end": {
+          "type": "string",
+          "format": "date"
+        },
+        "selection_basis": {
+          "const": "execution_date_inclusive"
+        },
+        "source": {
+          "const": "canonical_mybroker_execution"
+        },
+        "amount_basis": {
+          "const": "native_trade_amount_observation"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "execution_date",
+              "settlement_date",
+              "account_ref",
+              "instrument_ref",
+              "side",
+              "quantity",
+              "observed_trade_amount",
+              "state",
+              "reason_codes"
+            ],
+            "properties": {
+              "execution_date": {
+                "type": "string",
+                "format": "date"
+              },
+              "settlement_date": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "account_ref": {
+                "type": "string",
+                "pattern": "^acct-[a-z0-9-]+$"
+              },
+              "instrument_ref": {
+                "type": "string",
+                "pattern": "^inst-[a-z0-9-]+$"
+              },
+              "side": {
+                "enum": [
+                  "buy",
+                  "sell"
+                ]
+              },
+              "quantity": {
+                "type": "string",
+                "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$"
+              },
+              "observed_trade_amount": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/money"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "enum": [
+                  "settled",
+                  "pending",
+                  "unavailable"
+                ]
+              },
+              "reason_codes": {
+                "$ref": "#/$defs/reason_codes"
+              }
+            }
+          }
+        }
+      }
+    },
+    "position_changes_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "opening_snapshot_date",
+        "closing_snapshot_date",
+        "quantity_basis",
+        "price_basis",
+        "items"
+      ],
+      "properties": {
+        "opening_snapshot_date": {
+          "type": "string",
+          "format": "date"
+        },
+        "closing_snapshot_date": {
+          "type": "string",
+          "format": "date"
+        },
+        "quantity_basis": {
+          "const": "difference_of_reported_snapshots"
+        },
+        "price_basis": {
+          "const": "rub_per_unit_at_month_end_same_source"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "account_ref",
+              "instrument_ref",
+              "opening_quantity",
+              "closing_quantity",
+              "quantity_change",
+              "opening_price_date",
+              "closing_price_date",
+              "opening_unit_price",
+              "closing_unit_price",
+              "unit_price_change",
+              "reason_codes"
+            ],
+            "properties": {
+              "account_ref": {
+                "type": "string",
+                "pattern": "^acct-[a-z0-9-]+$"
+              },
+              "instrument_ref": {
+                "type": "string",
+                "pattern": "^inst-[a-z0-9-]+$"
+              },
+              "opening_quantity": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "closing_quantity": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "quantity_change": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "opening_price_date": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "closing_price_date": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "opening_unit_price": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/money"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "closing_unit_price": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/money"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "unit_price_change": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/money"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reason_codes": {
+                "$ref": "#/$defs/reason_codes"
+              }
+            }
+          }
+        }
+      }
+    },
+    "cross_account_concentration_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "denominator_basis",
+        "denominator",
+        "capital_coverage",
+        "top_instruments",
+        "issuer_unknown_known_valuation"
+      ],
+      "properties": {
+        "denominator_basis": {
+          "const": "liquid_assets_total_before_debts"
+        },
+        "denominator": {
+          "$ref": "#/$defs/money"
+        },
+        "capital_coverage": {
+          "enum": [
+            "complete",
+            "partial"
+          ]
+        },
+        "top_instruments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "instrument_ref",
+              "value",
+              "share_pct",
+              "accounts"
+            ],
+            "properties": {
+              "instrument_ref": {
+                "type": "string",
+                "pattern": "^inst-[a-z0-9-]+$"
+              },
+              "value": {
+                "$ref": "#/$defs/money"
+              },
+              "share_pct": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "accounts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "account_ref",
+                    "value"
+                  ],
+                  "properties": {
+                    "account_ref": {
+                      "type": "string",
+                      "pattern": "^acct-[a-z0-9-]+$"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/money"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "issuer_unknown_known_valuation": {
+          "$ref": "#/$defs/money"
+        }
+      }
+    },
+    "returns_summary_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "currency",
+        "simple_result",
+        "annual_xirr",
+        "period_twrr"
+      ],
+      "properties": {
+        "currency": {
+          "const": "RUB"
+        },
+        "simple_result": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "method",
+            "coverage",
+            "accounts"
+          ],
+          "properties": {
+            "method": {
+              "const": "known_clean_instruments"
+            },
+            "coverage": {
+              "const": "partial"
+            },
+            "accounts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "account_ref",
+                  "period",
+                  "result_kopecks",
+                  "estimate",
+                  "reason_codes"
+                ],
+                "properties": {
+                  "account_ref": {
+                    "type": "string",
+                    "pattern": "^source-account-[1-9][0-9]*$"
+                  },
+                  "period": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/$defs/returns_period"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "result_kopecks": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^-?[0-9]+$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "estimate": {
+                    "type": "boolean"
+                  },
+                  "reason_codes": {
+                    "$ref": "#/$defs/reason_codes"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "annual_xirr": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "method",
+            "unit",
+            "annualized",
+            "rate",
+            "pnl",
+            "estimate",
+            "reason_codes",
+            "first_operation_date",
+            "valuation_date",
+            "weighted_holding_days"
+          ],
+          "properties": {
+            "method": {
+              "const": "portfolio_inception_xirr"
+            },
+            "unit": {
+              "const": "fraction"
+            },
+            "annualized": {
+              "const": true
+            },
+            "rate": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$"
+            },
+            "pnl": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^-?[0-9]+$"
+            },
+            "estimate": {
+              "type": "boolean"
+            },
+            "reason_codes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "first_operation_date": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date"
+            },
+            "valuation_date": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date"
+            },
+            "weighted_holding_days": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[0-9]+(?:\\.[0-9]+)?$"
+            }
+          }
+        },
+        "period_twrr": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "method",
+            "calculation_window",
+            "portfolio",
+            "reason_codes"
+          ],
+          "properties": {
+            "method": {
+              "const": "R08-03"
+            },
+            "calculation_window": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/performance_window"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "portfolio": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/capital_flow_twrr_metric"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason_codes": {
+              "$ref": "#/$defs/reason_codes"
+            }
+          }
+        }
+      }
+    },
+    "monthly_capital_bridge_section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason_codes",
+        "data"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "included",
+            "partial",
+            "unavailable"
+          ]
+        },
+        "reason_codes": {
+          "$ref": "#/$defs/reason_codes"
+        },
+        "data": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/monthly_capital_bridge_data"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/section_base"
+        }
+      ]
+    },
+    "trades_in_period_section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason_codes",
+        "data"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "included",
+            "partial",
+            "unavailable"
+          ]
+        },
+        "reason_codes": {
+          "$ref": "#/$defs/reason_codes"
+        },
+        "data": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/trades_in_period_data"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/section_base"
+        }
+      ]
+    },
+    "position_changes_section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason_codes",
+        "data"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "included",
+            "partial",
+            "unavailable"
+          ]
+        },
+        "reason_codes": {
+          "$ref": "#/$defs/reason_codes"
+        },
+        "data": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/position_changes_data"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/section_base"
+        }
+      ]
+    },
+    "cross_account_concentration_section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason_codes",
+        "data"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "included",
+            "partial",
+            "unavailable"
+          ]
+        },
+        "reason_codes": {
+          "$ref": "#/$defs/reason_codes"
+        },
+        "data": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/cross_account_concentration_data"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/section_base"
+        }
+      ]
+    },
+    "returns_summary_section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason_codes",
+        "data"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "included",
+            "partial",
+            "unavailable"
+          ]
+        },
+        "reason_codes": {
+          "$ref": "#/$defs/reason_codes"
+        },
+        "data": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/returns_summary_data"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/section_base"
+        }
+      ]
     }
   }
 }
