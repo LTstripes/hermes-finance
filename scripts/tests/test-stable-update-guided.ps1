@@ -41,6 +41,7 @@ Write-Selector $valid
 $realMain = ${function:Assert-HermesGuidedMain}
 $realPort = ${function:Assert-HermesGuidedPortFree}
 $realStableProcess = ${function:Get-HermesGuidedStableProcess}
+$realStableClose = ${function:Close-HermesGuidedStableWindow}
 $script:syntheticListenerOwner = 501
 $script:syntheticProcessTree = @(
     [pscustomobject]@{ ProcessId=501; ParentProcessId=500; Name='uv.exe'; CommandLine='uv run --locked hermes-finance-api' },
@@ -53,6 +54,15 @@ $script:syntheticProcessTree = @(
     Check ([int]$owned.ProcessId -eq 500) 'exact Stable Start parent chain proves ownership'
     $script:syntheticListenerOwner = 999
     Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
+    function Get-Process { param($Id,$ErrorAction) return $script:syntheticStopProcess }
+    $script:syntheticStopProcess = [pscustomobject]@{}
+    $script:syntheticStopProcess | Add-Member ScriptMethod CloseMainWindow { return $true }
+    $script:syntheticStopProcess | Add-Member ScriptMethod WaitForExit { param($Milliseconds) return ($Milliseconds -eq 30000) }
+    & $realStableClose -ProcessId 500 -TimeoutSeconds 30
+    $script:syntheticStopProcess = [pscustomobject]@{}
+    $script:syntheticStopProcess | Add-Member ScriptMethod CloseMainWindow { return $false }
+    $script:syntheticStopProcess | Add-Member ScriptMethod WaitForExit { param($Milliseconds) return $true }
+    Reject { & $realStableClose -ProcessId 500 -TimeoutSeconds 30 } '*did not accept a graceful close request*'
 }
 
 # Real git: successful commands that write stderr (as git pull does) must not

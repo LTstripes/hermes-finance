@@ -144,8 +144,7 @@ function Stop-HermesGuidedStable {
         throw "Stable process identity/version could not be verified; update is blocked (runtime_owner_unknown)."
     }
     try {
-        & taskkill.exe /PID ([string]$owner.ProcessId) /T /F *> $null
-        if ($LASTEXITCODE -ne 0) { throw 'stop failed' }
+        Close-HermesGuidedStableWindow -ProcessId ([int]$owner.ProcessId) -TimeoutSeconds 30
         $deadline = [DateTime]::UtcNow.AddSeconds(30)
         do {
             Start-Sleep -Milliseconds 250
@@ -155,6 +154,17 @@ function Stop-HermesGuidedStable {
         if ($null -ne $stillOwned) { throw 'stop timed out' }
     } catch { throw "The verified Stable runtime did not stop cleanly; update is blocked (runtime_stop_failed)." }
     Write-Host "Verified Stable runtime stopped."
+}
+
+function Close-HermesGuidedStableWindow {
+    param([int]$ProcessId, [int]$TimeoutSeconds)
+    $process = Get-Process -Id $ProcessId -ErrorAction Stop
+    if (-not $process.CloseMainWindow()) {
+        throw "Stable launcher did not accept a graceful close request."
+    }
+    if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+        throw "Stable launcher did not exit within the bounded stop window."
+    }
 }
 
 function Get-HermesGuidedPlan {
