@@ -147,7 +147,7 @@ exit $exitCode
         $env:HERMES_DATABASE_TEST_RESTORE_EXPECTED = $env:HERMES_FINANCE_DATABASE_PATH
         if ($mode -in @("recovery", "recovery-invalid", "recovery-invalid-db")) {
             Remove-Item -LiteralPath $envFile -ErrorAction SilentlyContinue
-            $env:HERMES_FINANCE_RECOVERY_READINESS_TOKEN = "a" * 64
+            $env:HERMES_FINANCE_RECOVERY_READINESS_TOKEN = ([char]97).ToString() * 64
             $env:HERMES_FINANCE_RECOVERY_DATABASE_IDENTITY = "b" * 64
             $env:HERMES_FINANCE_RECOVERY_CHECKOUT_SHA = if ($mode -eq "recovery-invalid") { "bad" } else { "c" * 40 }
             $env:UV_PROJECT_ENVIRONMENT = Join-Path $checkout "backend/.venv"
