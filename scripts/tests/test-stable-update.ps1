@@ -307,9 +307,16 @@ function New-TestWorld {
     $pythonExecutable = [string]$script:PythonExecutable
     $pythonUsesUv = [bool]$script:PythonUsesUv
     $powerShellExecutable = [string]$script:PowerShellExecutable
+    # The runner must resolve the test helper functions in this script's
+    # session state. GetNewClosure() creates a dynamic module where those
+    # functions are no longer visible, so retain the current synthetic state
+    # in script scope and use a normal scriptblock.
+    $script:ActiveTestWorldState = $state
 
     $runner = {
         param($Request)
+
+        $state = $script:ActiveTestWorldState
 
         $arguments = @($Request.Arguments)
         [void]$state.Calls.Add([pscustomobject]@{
@@ -322,7 +329,7 @@ function New-TestWorld {
             "gh" { return Invoke-TestGh -State $state -Arguments $arguments }
             "python" {
                 if ($state.BackupFailure) {
-                    return New-TestResult -ExitCode 23 -Stderr "synthetic backup failure"
+                    return script:New-TestResult -ExitCode 23 -Stderr "synthetic backup failure"
                 }
                 $saved = $ErrorActionPreference
                 try {
@@ -338,7 +345,7 @@ function New-TestWorld {
                 finally {
                     $ErrorActionPreference = $saved
                 }
-                return New-TestResult -ExitCode $code -Stdout $output
+                return script:New-TestResult -ExitCode $code -Stdout $output
             }
             "powershell.exe" {
                 $mode = if ($arguments -contains "-Prepare") { "Prepare" } else { "Validate" }
@@ -367,7 +374,7 @@ function New-TestWorld {
             }
             default { throw "Unexpected synthetic tool '$($Request.Name)'." }
         }
-    }.GetNewClosure()
+    }
 
     $resolver = {
         param([string]$Name)
@@ -570,7 +577,8 @@ function Invoke-TestUpdate {
         [Parameter(Mandatory = $true)]
         $World,
         [string]$TargetVersion = $World.State.TargetVersion,
-        [string]$ControlCheckout = $World.State.Control
+        [string]$ControlCheckout = $World.State.Control,
+        [switch]$PreflightOnly
     )
 
     return Invoke-HermesStableUpdate `
@@ -582,7 +590,8 @@ function Invoke-TestUpdate {
         -CommandRunner $World.Runner `
         -CommandResolver $World.Resolver `
         -PortProbe $World.PortProbe `
-        -ReleaseIdentityValidator $World.IdentityValidator
+        -ReleaseIdentityValidator $World.IdentityValidator `
+        -PreflightOnly:$PreflightOnly
 }
 
 function Invoke-TestExpectedFailure {
@@ -912,6 +921,12 @@ Invoke-TestCase "successful update proves order, target Prepare/Validate and unt
     $previewMarker = Join-Path $previewCheckout "preview marker"
     Write-Utf8NoBom -Path $previewMarker -Content "synthetic untouched marker`n"
     $beforePreview = Get-Content -Raw $previewMarker
+    $preflight = Invoke-TestUpdate -World $world -PreflightOnly
+    Assert-Equal -Expected "preflight-ready" -Actual $preflight.Status -Label "preflight-only status"
+    Assert-Equal -Expected 0 -Actual $world.State.PrepareCalls -Label "preflight-only Prepare count"
+    Assert-Equal -Expected 0 -Actual $world.State.ValidateCalls -Label "preflight-only Validate count"
+    Assert-True -Condition (-not (Test-Path -LiteralPath $world.State.Backup)) -Message "Preflight-only must not create a backup destination."
+    Assert-NoStableMutation -World $world -Label "preflight-only"
     $result = Invoke-TestUpdate -World $world
 
     Assert-Equal -Expected "updated" -Actual $result.Status -Label "successful update status"

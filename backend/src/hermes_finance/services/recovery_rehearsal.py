@@ -54,6 +54,25 @@ RECOVERY_READINESS_FAILURE_REASONS = frozenset(
         "readiness_timeout",
     }
 )
+RECOVERY_READINESS_FAILURE_SUBSTAGES = frozenset(
+    {
+        "listener-inspection",
+        "process-inspection",
+        "probe-classification",
+        "months-response-validation",
+        "dashboard-http-probe",
+        "listener-ownership",
+        "recovery-identity",
+        "api-http-probe",
+        "startup-http-probe",
+        "readiness-timeout",
+        "frontend-marker",
+        "runtime-cleanup",
+    }
+)
+RECOVERY_READINESS_EXCEPTION_TYPES = frozenset(
+    {"InvalidOperationException", "PowerShellError"}
+)
 _RECOVERY_READINESS_FAILURE_PREFIX = "HERMES_RECOVERY_READINESS_FAILURE="
 _FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
 _REPARSE_POINT = 0x400
@@ -81,12 +100,28 @@ class RecoveryRehearsalError(RuntimeError):
         *,
         target_mutated: bool = False,
         failure_reason: str | None = None,
+        failure_substage: str | None = None,
+        failure_exception_type: str | None = None,
+        failure_line: int | None = None,
     ) -> None:
         super().__init__(message)
         self.stage = stage
         self.target_mutated = target_mutated
         self.failure_reason = (
             failure_reason if failure_reason in RECOVERY_READINESS_FAILURE_REASONS else None
+        )
+        self.failure_substage = (
+            failure_substage
+            if failure_substage in RECOVERY_READINESS_FAILURE_SUBSTAGES
+            else None
+        )
+        self.failure_exception_type = (
+            failure_exception_type
+            if failure_exception_type in RECOVERY_READINESS_EXCEPTION_TYPES
+            else None
+        )
+        self.failure_line = (
+            failure_line if isinstance(failure_line, int) and 0 < failure_line < 10000 else None
         )
 
 
@@ -106,6 +141,36 @@ def _privacy_safe_readiness_failure_reason(
                 if candidate in RECOVERY_READINESS_FAILURE_REASONS:
                     return candidate
     return None
+
+
+def _privacy_safe_readiness_diagnostic(
+    stdout: str | bytes | None, stderr: str | bytes | None
+) -> tuple[str | None, str | None, int | None]:
+    values: dict[str, str] = {}
+    for captured in (stdout, stderr):
+        if isinstance(captured, bytes):
+            text = captured.decode("utf-8", errors="replace")
+        elif isinstance(captured, str):
+            text = captured
+        else:
+            continue
+        for line in text.splitlines():
+            for key, marker in (
+                ("substage", "HERMES_RECOVERY_READINESS_SUBSTAGE="),
+                ("exception", "HERMES_RECOVERY_READINESS_EXCEPTION="),
+                ("line", "HERMES_RECOVERY_READINESS_LINE="),
+            ):
+                if line.startswith(marker):
+                    values[key] = line[len(marker) :].strip()
+    substage = values.get("substage")
+    if substage not in RECOVERY_READINESS_FAILURE_SUBSTAGES:
+        return None, None, None
+    exception_type = values.get("exception")
+    if exception_type not in RECOVERY_READINESS_EXCEPTION_TYPES:
+        exception_type = None
+    raw_line = values.get("line", "")
+    line = int(raw_line) if raw_line.isdecimal() and 0 < int(raw_line) < 10000 else None
+    return substage, exception_type, line
 
 
 @dataclass(frozen=True, slots=True)
@@ -897,6 +962,7 @@ def _validate_recovery_checkout(
         recovery / "scripts" / "recovery-rehearsal.ps1",
         recovery / "scripts" / "recovery-bootstrap-boundary.ps1",
         recovery / "scripts" / "recovery-bootstrap-safety.ps1",
+        recovery / "scripts" / "recovery-source-stage.ps1",
         recovery / "scripts" / "recovery-runtime-boundary.ps1",
         recovery / "scripts" / "recovery-runtime-safety.ps1",
         recovery / "scripts" / "recovery-readiness.ps1",
@@ -1811,18 +1877,31 @@ def _run_runtime_script(
             failure_stage,
             "existing runtime operation could not complete safely",
             target_mutated=True,
+            failure_substage="runtime-cleanup" if failure_stage == "runtime-cleanup" else None,
+            failure_exception_type="PowerShellError" if failure_stage == "runtime-cleanup" else None,
         ) from error
     if completed.returncode != 0:
         failure_reason = None
+        failure_substage = None
+        failure_exception_type = None
+        failure_line = None
         if script_name == "start-local.ps1" and stage == "runtime-start":
             failure_reason = _privacy_safe_readiness_failure_reason(
                 completed.stdout, completed.stderr
             )
+            (
+                failure_substage,
+                failure_exception_type,
+                failure_line,
+            ) = _privacy_safe_readiness_diagnostic(completed.stdout, completed.stderr)
         raise RecoveryRehearsalError(
             stage,
             "existing runtime operation failed",
             target_mutated=True,
             failure_reason=failure_reason,
+            failure_substage=failure_substage,
+            failure_exception_type=failure_exception_type,
+            failure_line=failure_line,
         )
 
 

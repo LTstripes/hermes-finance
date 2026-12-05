@@ -10,6 +10,9 @@
 param(
     [Parameter(Mandatory = $true)][string]$TargetVersion,
     [string]$StableCheckout,
+    [string]$RecoveryReceiptPath,
+    [string]$RecoveryTargetProfilePath,
+    [string]$RecoveryArtifactSha256,
     [switch]$DryRun
 )
 Set-StrictMode -Version 2.0
@@ -186,25 +189,221 @@ function Get-HermesGuidedPlan {
 }
 
 function Format-HermesGuidedCommand {
-    param($Plan)
-    $values = @((Join-Path $Plan.Main 'scripts\update-stable.ps1'), $Plan.Stable, $Plan.Version, $Plan.Database, $Plan.Backup, $Plan.Main) |
+    param($Plan, [string]$ReceiptPath, [string]$TargetProfilePath, [string]$ArtifactSha256)
+    $values = @((Join-Path $Plan.Main 'scripts\update-stable-guided.ps1'), $Plan.Stable, $Plan.Version, $ReceiptPath, $TargetProfilePath, $ArtifactSha256) |
         ForEach-Object { "'" + $_.Replace("'", "''") + "'" }
-    return "& $($values[0]) -StableCheckout $($values[1]) -TargetVersion $($values[2]) -DatabasePath $($values[3]) -BackupDirectory $($values[4]) -ControlCheckout $($values[5])"
+    return "& $($values[0]) -StableCheckout $($values[1]) -TargetVersion $($values[2]) -RecoveryReceiptPath $($values[3]) -RecoveryTargetProfilePath $($values[4]) -RecoveryArtifactSha256 $($values[5])"
+}
+
+function Assert-HermesGuidedRecoveryReceipt {
+    param(
+        [Parameter(Mandatory = $true)]$Preflight,
+        [Parameter(Mandatory = $true)][string]$ReceiptPath,
+        [Parameter(Mandatory = $true)][string]$TargetProfilePath,
+        [Parameter(Mandatory = $true)][string]$ArtifactSha256
+    )
+
+    if ($ArtifactSha256 -notmatch '^[0-9a-fA-F]{64}$') {
+        throw 'O4 recovery receipt gate failed: expected artifact SHA256 is invalid; Stable remains running.'
+    }
+    if ([string]::IsNullOrWhiteSpace($ReceiptPath) -or -not [IO.Path]::IsPathRooted($ReceiptPath)) {
+        throw 'O4 recovery receipt gate failed: an explicit Owner-local receipt is required; Stable remains running.'
+    }
+    $receiptFullPath = [IO.Path]::GetFullPath($ReceiptPath)
+    if ($receiptFullPath.StartsWith('\\')) {
+        throw 'O4 recovery receipt gate failed: receipt must be on a local filesystem; Stable remains running.'
+    }
+    $current = $receiptFullPath
+    while (-not [string]::IsNullOrWhiteSpace($current)) {
+        if (Test-Path -LiteralPath $current) {
+            $component = Get-Item -LiteralPath $current -Force -ErrorAction Stop
+            if (($component.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw 'O4 recovery receipt gate failed: linked receipt path is refused; Stable remains running.'
+            }
+        }
+        $parent = [IO.Directory]::GetParent($current)
+        if ($null -eq $parent) { break }
+        $current = $parent.FullName
+    }
+    if (-not (Test-Path -LiteralPath $receiptFullPath -PathType Leaf)) {
+        throw 'O4 recovery receipt gate failed: receipt is missing; Stable remains running.'
+    }
+    $receiptFile = Get-Item -LiteralPath $receiptFullPath -Force -ErrorAction Stop
+    if ($receiptFile.Length -le 0 -or $receiptFile.Length -gt 262144) {
+        throw 'O4 recovery receipt gate failed: receipt size is invalid; Stable remains running.'
+    }
+    $beforeHash = (Get-FileHash -LiteralPath $receiptFullPath -Algorithm SHA256 -ErrorAction Stop).Hash
+    try { $receipt = Get-Content -LiteralPath $receiptFullPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
+    catch { throw 'O4 recovery receipt gate failed: receipt JSON is invalid; Stable remains running.' }
+    $afterFile = Get-Item -LiteralPath $receiptFullPath -Force -ErrorAction Stop
+    $afterHash = (Get-FileHash -LiteralPath $receiptFullPath -Algorithm SHA256 -ErrorAction Stop).Hash
+    if ($beforeHash -cne $afterHash -or $receiptFile.LastWriteTimeUtc -ne $afterFile.LastWriteTimeUtc) {
+        throw 'O4 recovery receipt gate failed: receipt changed during validation; Stable remains running.'
+    }
+
+    if ([string]::IsNullOrWhiteSpace($TargetProfilePath) -or -not [IO.Path]::IsPathRooted($TargetProfilePath)) {
+        throw 'O4 recovery receipt gate failed: an explicit unique target profile is required; Stable remains running.'
+    }
+    $targetProfile = [IO.Path]::GetFullPath($TargetProfilePath)
+    $profile = Get-Item -LiteralPath $targetProfile -Force -ErrorAction SilentlyContinue
+    if ($null -eq $profile -or -not $profile.PSIsContainer -or
+        ($profile.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw 'O4 recovery receipt gate failed: the isolated target profile is missing or linked; Stable remains running.'
+    }
+    if ($afterFile.LastWriteTimeUtc -lt $profile.CreationTimeUtc) {
+        throw 'O4 recovery receipt gate failed: receipt predates the isolated target; Stable remains running.'
+    }
+
+    $requiredTrue = @('source_verified', 'source_unchanged', 'restored', 'prepared', 'validated')
+    foreach ($field in $requiredTrue) {
+        if ($receipt.$field -isnot [bool] -or -not $receipt.$field) {
+            throw 'O4 recovery receipt gate failed: source/restore/prepare/validate proof is incomplete; Stable remains running.'
+        }
+    }
+    if (
+        [string]$receipt.status -cne 'rehearsed' -or
+        [string]$receipt.readiness -cne 'verified' -or
+        [string]$receipt.selected_recovery_sha -cne [string]$Preflight.TargetCommit -or
+        [string]$receipt.artifact_sha256 -cne $ArtifactSha256.ToLowerInvariant() -or
+        [string]$receipt.schema_relationship -cnotin @('same_revision', 'forward_upgrade')
+    ) {
+        throw 'O4 recovery receipt gate failed: candidate/source/schema proof is mismatched or incomplete; Stable remains running.'
+    }
+    $protectionPair = "$( [string]$receipt.protection_state )/$( [string]$receipt.protection_mode )"
+    if ($protectionPair -cnotin @(
+        'protected/external_encrypted_destination_v1',
+        'owner_accepted_plaintext/synced_filesystem_destination_v1'
+    )) {
+        throw 'O4 recovery receipt gate failed: protection pair is unsupported; Stable remains running.'
+    }
+    $sourceRevisions = @($receipt.source_alembic_revisions | ForEach-Object { [string]$_ })
+    $resultRevisions = @($receipt.resulting_alembic_revisions | ForEach-Object { [string]$_ })
+    if (
+        $sourceRevisions.Count -eq 0 -or $resultRevisions.Count -eq 0 -or
+        @($sourceRevisions | Where-Object { $_ -notmatch '^[0-9a-f]{4,40}$' }).Count -gt 0 -or
+        @($resultRevisions | Where-Object { $_ -notmatch '^[0-9a-f]{4,40}$' }).Count -gt 0
+    ) {
+        throw 'O4 recovery receipt gate failed: schema identity is incomplete; Stable remains running.'
+    }
+    if ($receipt.schema_relationship -ceq 'same_revision') {
+        $sourceKey = [string]::Join(',', @($sourceRevisions | Sort-Object -Unique))
+        $resultKey = [string]::Join(',', @($resultRevisions | Sort-Object -Unique))
+        if ($sourceKey -cne $resultKey) {
+            throw 'O4 recovery receipt gate failed: same-revision schema proof does not match; Stable remains running.'
+        }
+    }
+
+    $targetData = Join-Path $targetProfile 'data'
+    $targetDatabase = Join-Path $targetData 'finance.db'
+    $targetSidecarPath = Join-Path $targetData '.hermes-data-identity.json'
+    foreach ($path in @($targetData, $targetDatabase, $targetSidecarPath)) {
+        if (-not (Test-Path -LiteralPath $path)) {
+            throw 'O4 recovery receipt gate failed: isolated target evidence is incomplete; Stable remains running.'
+        }
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'O4 recovery receipt gate failed: isolated target evidence is linked; Stable remains running.'
+        }
+    }
+    $targetSidecar = Get-Item -LiteralPath $targetSidecarPath -Force -ErrorAction Stop
+    $sidecarHashBefore = (Get-FileHash -LiteralPath $targetSidecarPath -Algorithm SHA256 -ErrorAction Stop).Hash
+    if ($targetSidecar.LastWriteTimeUtc -lt $profile.CreationTimeUtc -or
+        $afterFile.LastWriteTimeUtc -lt $targetSidecar.LastWriteTimeUtc) {
+        throw 'O4 recovery receipt gate failed: target identity or receipt is stale; Stable remains running.'
+    }
+    try { $sidecar = Get-Content -LiteralPath $targetSidecarPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
+    catch { throw 'O4 recovery receipt gate failed: isolated target identity is invalid; Stable remains running.' }
+    if (
+        [string]$sidecar.kind -cne 'recovery_rehearsal' -or
+        [string]$sidecar.profile_id -cne 'isolated-recovery' -or
+        [string]$sidecar.source -cne 'managed_recovery_point' -or
+        [string]$sidecar.artifact_sha256 -cne $ArtifactSha256.ToLowerInvariant() -or
+        [string]$sidecar.selected_recovery_sha -cne [string]$Preflight.TargetCommit -or
+        [string]$sidecar.schema_relationship -cne [string]$receipt.schema_relationship -or
+        [string]::Join(',', @($sidecar.source_alembic_revisions | ForEach-Object { [string]$_ } | Sort-Object -Unique)) -cne
+        [string]::Join(',', @($sourceRevisions | Sort-Object -Unique))
+    ) {
+        throw 'O4 recovery receipt gate failed: target profile does not match the exact O4 receipt; Stable remains running.'
+    }
+
+    $receiptDirectory = Split-Path -Parent $receiptFullPath
+    $matchingReceipts = 0
+    foreach ($candidate in @(Get-ChildItem -LiteralPath $receiptDirectory -Filter '*.json' -File -ErrorAction Stop)) {
+        if ($candidate.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        if ($candidate.Length -le 0 -or $candidate.Length -gt 262144) { continue }
+        try { $candidateReceipt = Get-Content -LiteralPath $candidate.FullName -Raw | ConvertFrom-Json -ErrorAction Stop }
+        catch { continue }
+        if (
+            [string]$candidateReceipt.status -ceq 'rehearsed' -and
+            [string]$candidateReceipt.selected_recovery_sha -ceq [string]$Preflight.TargetCommit -and
+            [string]$candidateReceipt.artifact_sha256 -ceq $ArtifactSha256.ToLowerInvariant()
+        ) { $matchingReceipts++ }
+    }
+    if ($matchingReceipts -ne 1) {
+        throw 'O4 recovery receipt gate failed: matching candidate/source receipt is ambiguous; Stable remains running.'
+    }
+    $sidecarHashAfter = (Get-FileHash -LiteralPath $targetSidecarPath -Algorithm SHA256 -ErrorAction Stop).Hash
+    if ($sidecarHashBefore -cne $sidecarHashAfter) {
+        throw 'O4 recovery receipt gate failed: target identity changed during validation; Stable remains running.'
+    }
 }
 
 function Invoke-HermesGuidedUpdate {
-    param($Plan)
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Plan.Main 'scripts\update-stable.ps1') `
-        -StableCheckout $Plan.Stable -TargetVersion $Plan.Version -DatabasePath $Plan.Database `
-        -BackupDirectory $Plan.Backup -ControlCheckout $Plan.Main
-    if ($LASTEXITCODE -ne 0) { throw "OPS02 failed; Start was not offered. Inspect the existing operation receipt before retrying." }
+    param($Plan, [switch]$PreflightOnly)
+    $powerShell = (Get-Command powershell.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $arguments = @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Plan.Main 'scripts\update-stable.ps1'),
+        '-StableCheckout', $Plan.Stable, '-TargetVersion', $Plan.Version,
+        '-DatabasePath', $Plan.Database, '-BackupDirectory', $Plan.Backup, '-ControlCheckout', $Plan.Main
+    )
+    if ($PreflightOnly) { $arguments += '-PreflightOnly' }
+    $previousModulePath = $env:PSModulePath
+    try {
+        # Do not let a PowerShell 7 parent's module path shadow inbox Windows
+        # PowerShell modules in the OPS02 child.
+        $env:PSModulePath = Join-Path (Split-Path $powerShell -Parent) 'Modules'
+        if ($PreflightOnly) {
+            $savedPreference = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                $output = & $powerShell @arguments 2>&1 | Out-String
+                $exitCode = $LASTEXITCODE
+            }
+            finally { $ErrorActionPreference = $savedPreference }
+        }
+        else {
+            & $powerShell @arguments
+            $exitCode = $LASTEXITCODE
+        }
+    }
+    finally { $env:PSModulePath = $previousModulePath }
+    if ($exitCode -ne 0) {
+        if ($PreflightOnly) { throw 'OPS02 preflight failed; Stable remains running and unchanged.' }
+        throw "OPS02 failed; Start was not offered. Inspect the existing operation receipt before retrying."
+    }
+    if ($PreflightOnly) {
+        try { $result = $output.Trim() | ConvertFrom-Json -ErrorAction Stop }
+        catch { throw 'OPS02 preflight returned no exact target identity; Stable remains running and unchanged.' }
+        if ([string]$result.Status -cne 'preflight-ready' -or
+            [string]$result.TargetCommit -notmatch '^[0-9a-f]{40}$' -or
+            [string]$result.TargetVersion -cne [string]$Plan.Version) {
+            throw 'OPS02 preflight returned an invalid target identity; Stable remains running and unchanged.'
+        }
+        return $result
+    }
 }
 
 function Start-HermesGuidedPowerShell {
     param([string]$ScriptPath, [string]$WorkingDirectory, [string]$WindowStyle)
     if ($ScriptPath.Contains('"')) { throw "Invalid Stable script path." }
-    return Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $ScriptPath + '"')) `
-        -WorkingDirectory $WorkingDirectory -WindowStyle $WindowStyle -PassThru
+    $powerShell = (Get-Command powershell.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $previousModulePath = $env:PSModulePath
+    try {
+        $env:PSModulePath = Join-Path (Split-Path $powerShell -Parent) 'Modules'
+        return Start-Process -FilePath $powerShell -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $ScriptPath + '"')) `
+            -WorkingDirectory $WorkingDirectory -WindowStyle $WindowStyle -PassThru
+    }
+    finally { $env:PSModulePath = $previousModulePath }
 }
 
 function Assert-HermesGuidedStartEnvironment {
@@ -263,7 +462,15 @@ function Assert-HermesGuidedAlreadyCurrent {
 }
 
 function Invoke-HermesGuidedOperation {
-    param([string]$Main, [string]$Stable, [string]$Version, [switch]$DryRun)
+    param(
+        [string]$Main,
+        [string]$Stable,
+        [string]$Version,
+        [string]$RecoveryReceiptPath,
+        [string]$RecoveryTargetProfilePath,
+        [string]$RecoveryArtifactSha256,
+        [switch]$DryRun
+    )
     Assert-HermesGuidedMain $Main
     $plan = Get-HermesGuidedPlan $Main $Stable $Version
     Assert-HermesGuidedStartEnvironment $plan
@@ -273,12 +480,18 @@ function Invoke-HermesGuidedOperation {
     }
     # No implicit Main synchronization: candidate SHA and CI remain the explicit
     # release inputs verified by OPS02.
-    Write-Host (Format-HermesGuidedCommand $plan)
+    Write-Host (Format-HermesGuidedCommand $plan $RecoveryReceiptPath $RecoveryTargetProfilePath $RecoveryArtifactSha256)
     if ($DryRun) { return }
     Assert-HermesGuidedMain $Main
     $freshPlan = Get-HermesGuidedPlan $Main $Stable $Version
     if ($freshPlan.Database -cne $plan.Database) { throw "Database selector changed after confirmation; update blocked." }
     $null = Get-HermesGuidedStableProcess $plan.Stable
+    $preflight = Invoke-HermesGuidedUpdate $plan -PreflightOnly
+    Assert-HermesGuidedRecoveryReceipt `
+        -Preflight $preflight `
+        -ReceiptPath $RecoveryReceiptPath `
+        -TargetProfilePath $RecoveryTargetProfilePath `
+        -ArtifactSha256 $RecoveryArtifactSha256
     Stop-HermesGuidedStable $plan
     Invoke-HermesGuidedUpdate $plan
     Start-HermesGuidedStable $plan
@@ -286,7 +499,14 @@ function Invoke-HermesGuidedOperation {
 
 try {
     $main = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..')).TrimEnd('\', '/')
-    Invoke-HermesGuidedOperation -Main $main -Stable $StableCheckout -Version $TargetVersion -DryRun:$DryRun
+    Invoke-HermesGuidedOperation `
+        -Main $main `
+        -Stable $StableCheckout `
+        -Version $TargetVersion `
+        -RecoveryReceiptPath $RecoveryReceiptPath `
+        -RecoveryTargetProfilePath $RecoveryTargetProfilePath `
+        -RecoveryArtifactSha256 $RecoveryArtifactSha256 `
+        -DryRun:$DryRun
 }
 catch {
     Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red

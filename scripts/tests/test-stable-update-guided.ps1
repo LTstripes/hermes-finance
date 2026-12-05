@@ -29,6 +29,47 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ('hermes guided ' + [guid]::NewGuid
 $main = Join-Path $root 'main'
 $stable = Join-Path $root 'stable'
 foreach ($path in @($main, $stable)) { New-Item -ItemType Directory -Path $path | Out-Null }
+$script:expectedTargetCommit = 'a' * 40
+$script:expectedArtifactSha = 'b' * 64
+$script:receiptPath = Join-Path $root 'o4-receipt-synthetic.json'
+$script:targetProfilePath = Join-Path $root 'recovery-target-synthetic'
+$targetData = Join-Path $script:targetProfilePath 'data'
+New-Item -ItemType Directory -Path $targetData -Force | Out-Null
+[IO.File]::WriteAllBytes((Join-Path $targetData 'finance.db'), [byte[]](1, 2, 3))
+$sourceRevisions = @('0073abcd')
+$sidecar = @{
+    artifact_sha256 = $script:expectedArtifactSha
+    kind = 'recovery_rehearsal'
+    profile_id = 'isolated-recovery'
+    schema_relationship = 'same_revision'
+    selected_recovery_sha = $script:expectedTargetCommit
+    source = 'managed_recovery_point'
+    source_alembic_revisions = $sourceRevisions
+}
+$sidecarPath = Join-Path $targetData '.hermes-data-identity.json'
+[IO.File]::WriteAllText($sidecarPath, ($sidecar | ConvertTo-Json -Compress -Depth 4))
+$receipt = @{
+    status = 'rehearsed'; source_verified = $true; source_unchanged = $true
+    restored = $true; prepared = $true; validated = $true; readiness = 'verified'
+    artifact_sha256 = $script:expectedArtifactSha
+    selected_recovery_sha = $script:expectedTargetCommit
+    schema_relationship = 'same_revision'
+    source_alembic_revisions = $sourceRevisions
+    resulting_alembic_revisions = $sourceRevisions
+    protection_state = 'protected'
+    protection_mode = 'external_encrypted_destination_v1'
+}
+[IO.File]::WriteAllText($script:receiptPath, ($receipt | ConvertTo-Json -Compress -Depth 4))
+$script:realGuidedOperation = ${function:Invoke-HermesGuidedOperation}
+function Invoke-HermesGuidedOperation {
+    param([string]$Main, [string]$Stable, [string]$Version, [switch]$DryRun)
+    & $script:realGuidedOperation `
+        -Main $Main -Stable $Stable -Version $Version `
+        -RecoveryReceiptPath $script:receiptPath `
+        -RecoveryTargetProfilePath $script:targetProfilePath `
+        -RecoveryArtifactSha256 $script:expectedArtifactSha `
+        -DryRun:$DryRun
+}
 $probeDirectory = Join-Path $main 'scripts'
 New-Item -ItemType Directory -Path $probeDirectory | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../check-stable-start-environment.ps1') -Destination $probeDirectory
@@ -98,17 +139,28 @@ function Read-Host {
     $script:answers = @($script:answers | Select-Object -Skip 1)
     return $answer
 }
-$script:updates = 0; $script:starts = 0; $script:stops = 0; $script:failUpdate = $false; $script:runtimeRunning = $false
+$script:updates = 0; $script:preflights = 0; $script:starts = 0; $script:stops = 0
+$script:failUpdate = $false; $script:failPreflight = $false; $script:runtimeRunning = $false; $script:sequence = @()
 function Invoke-HermesGuidedUpdate {
-    param($Plan)
+    param($Plan, [switch]$PreflightOnly)
     Check ($Plan.Database -ceq $db -and $Plan.Backup -eq (Join-Path $root 'Backups/stable-1.2.3-update')) 'explicit updater arguments'
+    if ($PreflightOnly) {
+        $script:preflights++; $script:sequence += 'preflight'
+        if ($script:failPreflight) { throw 'OPS02 preflight failed; Stable remains running and unchanged.' }
+        return [pscustomobject]@{
+            Status = 'preflight-ready'
+            TargetCommit = $script:expectedTargetCommit
+            TargetVersion = $Plan.Version
+        }
+    }
     $script:updates++
+    $script:sequence += 'update'
     if ($script:failUpdate) { throw 'synthetic update failure' }
 }
-function Start-HermesGuidedStable { param($Plan) $script:starts++ }
+function Start-HermesGuidedStable { param($Plan) $script:starts++; $script:sequence += 'start' }
 function Get-HermesGuidedStableProcess { param($Stable) if ($script:runtimeRunning) { return [pscustomobject]@{ ProcessId=500 } }; return $null }
 function Invoke-RestMethod { param($Uri,$TimeoutSec) return [pscustomobject]@{ version='1.2.3' } }
-function Stop-HermesGuidedStable { param($Plan) $script:stops++ }
+function Stop-HermesGuidedStable { param($Plan) $script:stops++; $script:sequence += 'stop' }
 Push-Location $main
 try {
     & $realMain $main
@@ -143,14 +195,14 @@ try {
     function Assert-HermesGuidedPortFree { throw 'Port 8000 is occupied' }
     $script:gitCalls = @()
     $output = Invoke-HermesGuidedOperation $main '' '1.2.3' -DryRun 6>&1 | Out-String -Width 10000
-    Check ($output.Contains('-DatabasePath') -and $output.Contains($db) -and $output.Contains('-BackupDirectory')) 'DryRun shows explicit command'
+    Check ($output.Contains('-RecoveryReceiptPath') -and $output.Contains($script:receiptPath) -and $output.Contains('-RecoveryTargetProfilePath')) 'DryRun shows exact O4-gated guided command'
     Check (-not $output.Contains('synthetic-secret') -and -not $output.Contains('UNRELATED') -and -not $output.Contains('OTHER_KEY=')) 'no other dotenv keys or values printed'
     Check ($script:prompts -eq 0 -and $script:updates -eq 0 -and $script:starts -eq 0) 'DryRun has no prompts/update/start'
     Check (@($script:gitCalls | Where-Object { $_ -match 'pull|fetch' }).Count -eq 0) 'DryRun no network/ref mutation'
     Check ($before -ceq (@(Get-ChildItem $root -Recurse -Force | ForEach-Object { $_.FullName }) -join "`n")) 'DryRun creates no files'
     Check ((Get-FileHash $envFile).Hash -ceq $envHash -and (Get-FileHash $db).Hash -ceq $dbHash) 'DryRun leaves inputs unchanged'
-    # Shadow the utility module only in the child processes. The parent's
-    # already loaded Get-FileHash remains usable, as during the incident.
+    # The parent may be PowerShell 7 with an incompatible module path. Guided
+    # child Windows PowerShell must use only its own inbox modules.
     $modules = Join-Path $root 'synthetic modules'
     $utility = Join-Path $modules 'Microsoft.PowerShell.Utility'
     New-Item -ItemType Directory -Path $utility -Force | Out-Null
@@ -159,9 +211,9 @@ try {
     try {
         $env:PSModulePath = $modules + ';' + $priorModulePath
         Check ((Get-FileHash $db).Hash -ceq $dbHash) 'parent retains its loaded hash function'
-        Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' -DryRun } '*Get-FileHash*child Windows PowerShell*'
-        Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*Get-FileHash*child Windows PowerShell*'
-        Check ($script:prompts -eq 0 -and $script:updates -eq 0 -and $script:starts -eq 0) 'broken child stops before prompts, update or Start'
+        Invoke-HermesGuidedOperation $main $stable '1.2.3' -DryRun
+        Check ($script:preflights -eq 0 -and $script:updates -eq 0 -and $script:starts -eq 0) 'incompatible parent modules do not block safe child preflight'
+        Check ($script:prompts -eq 0 -and $script:updates -eq 0 -and $script:starts -eq 0) 'sanitized child preflight uses no prompts, update or Start'
         Check ((Get-FileHash $db).Hash -ceq $dbHash -and -not (Test-Path -LiteralPath $plan.Backup)) 'failed preflight leaves synthetic DB and backup destination unchanged'
     }
     finally { $env:PSModulePath = $priorModulePath }
@@ -193,8 +245,37 @@ exit $LASTEXITCODE
         Reject { Assert-HermesGuidedStartEnvironment $plan } '*Invoke-RestMethod*guided updater*'
     }
     function Assert-HermesGuidedStartEnvironment { param($Plan) }
+    $script:failPreflight = $true
+    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*OPS02 preflight failed; Stable remains running and unchanged*'
+    Check ($script:stops -eq 0 -and $script:updates -eq 0 -and $script:starts -eq 0) 'failed OPS02 target preflight keeps Stable running'
+    $script:failPreflight = $false
+    $receiptText = [IO.File]::ReadAllText($script:receiptPath)
+    $receipt.selected_recovery_sha = 'c' * 40
+    [IO.File]::WriteAllText($script:receiptPath, ($receipt | ConvertTo-Json -Compress -Depth 4))
+    $stopsBeforeReceiptFailure = $script:stops
+    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*O4 recovery receipt gate failed*'
+    Check ($script:stops -eq $stopsBeforeReceiptFailure -and $script:updates -eq 0) 'wrong candidate SHA blocks before Stop/update'
+    [IO.File]::WriteAllText($script:receiptPath, $receiptText)
+    $originalProfileCreation = [IO.Directory]::GetCreationTimeUtc($script:targetProfilePath)
+    [IO.Directory]::SetCreationTimeUtc($script:targetProfilePath, [DateTime]::UtcNow.AddMinutes(5))
+    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*receipt predates the isolated target*'
+    Check ($script:stops -eq $stopsBeforeReceiptFailure) 'stale O4 receipt/profile ordering leaves Stable untouched'
+    [IO.Directory]::SetCreationTimeUtc($script:targetProfilePath, $originalProfileCreation)
+    $missingReceipt = $script:receiptPath
+    $script:receiptPath = Join-Path $root 'missing-o4-receipt.json'
+    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*receipt is missing*Stable remains running*'
+    Check ($script:stops -eq $stopsBeforeReceiptFailure) 'missing O4 receipt leaves Stable untouched'
+    $script:receiptPath = $missingReceipt
+    $duplicateReceipt = Join-Path $root 'o4-receipt-duplicate.json'
+    [IO.File]::WriteAllText($duplicateReceipt, $receiptText)
+    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*receipt is ambiguous*Stable remains running*'
+    Check ($script:stops -eq $stopsBeforeReceiptFailure) 'ambiguous O4 receipt leaves Stable untouched'
+    Remove-Item -LiteralPath $duplicateReceipt -Force
+    $script:sequence = @()
+    $script:preflights = 0
     Invoke-HermesGuidedOperation $main $stable '1.2.3'
-    Check ($script:updates -eq 1 -and $script:starts -eq 1 -and $script:stops -eq 1) 'single authorized run stops, updates and starts'
+    Check ($script:preflights -eq 1 -and $script:updates -eq 1 -and $script:starts -eq 1 -and $script:stops -eq 1) 'single authorized run preflights, verifies exact O4, stops, updates and starts'
+    Check (($script:sequence -join ',') -ceq 'preflight,stop,update,start') 'OPS02 target preflight is ordered before Stable stop'
     Check (@($script:gitCalls | Where-Object { $_ -match 'pull|fetch' }).Count -eq 0) 'operation never synchronizes Main implicitly'
     New-Item -ItemType Directory -Path $plan.Backup | Out-Null
     $script:stableTag = 'v1.2.3'; $script:runtimeRunning = $true

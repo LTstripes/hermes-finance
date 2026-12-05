@@ -1287,10 +1287,14 @@ function Invoke-Case {
         }
     }
     catch {
+        $diagnostic = Get-HermesRecoveryReadinessDiagnostic -ErrorRecord $_
         return [pscustomobject]@{
             Name = $Name
             Status = "failed"
             Classification = Get-HermesRecoveryReadinessClassification -ErrorRecord $_
+            Substage = if ($null -ne $diagnostic) { $diagnostic.Substage } else { $null }
+            ExceptionType = if ($null -ne $diagnostic) { $diagnostic.ExceptionType } else { $null }
+            Line = if ($null -ne $diagnostic) { $diagnostic.Line } else { $null }
             Requests = @($script:Requests)
         }
     }
@@ -1339,6 +1343,9 @@ $results | ConvertTo-Json -Compress -Depth 4
     assert results["multiple"]["Requests"] == ["http://127.0.0.1:8000/api/months/23/dashboard"]
     assert results["malformed_root"]["Classification"] == "months_response_invalid"
     assert results["malformed_month"]["Classification"] == "months_response_invalid"
+    assert results["malformed_month"]["Substage"] == "months-response-validation"
+    assert results["malformed_month"]["ExceptionType"] == "InvalidOperationException"
+    assert isinstance(results["malformed_month"]["Line"], int)
     assert results["malformed_month"]["Requests"] == []
     assert results["dashboard_failure"]["Classification"] == "dashboard_http_status"
     assert results["wrong_token"]["Classification"] == "recovery_identity_mismatch"
@@ -1359,9 +1366,60 @@ def test_recovery_readiness_failure_output_is_allowlisted_and_privacy_safe() -> 
 
     assert safe == "months_response_invalid"
     assert unsafe is None
-    payload = _failure_payload("runtime-start", failure_reason=safe)
+    diagnostic = recovery_rehearsal._privacy_safe_readiness_diagnostic(
+        "HERMES_RECOVERY_READINESS_SUBSTAGE=months-response-validation\n"
+        "HERMES_RECOVERY_READINESS_EXCEPTION=InvalidOperationException\n"
+        "HERMES_RECOVERY_READINESS_LINE=123\n",
+        "",
+    )
+    unsafe_diagnostic = recovery_rehearsal._privacy_safe_readiness_diagnostic(
+        "HERMES_RECOVERY_READINESS_SUBSTAGE=C:\\private\\finance.db\n"
+        "HERMES_RECOVERY_READINESS_EXCEPTION=System.IO.FileNotFoundException: private path\n"
+        "HERMES_RECOVERY_READINESS_LINE=999999\n",
+        "",
+    )
+    assert diagnostic == ("months-response-validation", "InvalidOperationException", 123)
+    frontend_diagnostic = recovery_rehearsal._privacy_safe_readiness_diagnostic(
+        "HERMES_RECOVERY_READINESS_SUBSTAGE=frontend-marker\n"
+        "HERMES_RECOVERY_READINESS_EXCEPTION=InvalidOperationException\n"
+        "HERMES_RECOVERY_READINESS_LINE=456\n",
+        "",
+    )
+    assert unsafe_diagnostic == (None, None, None)
+    assert frontend_diagnostic == ("frontend-marker", "InvalidOperationException", 456)
+    payload = _failure_payload(
+        "runtime-start",
+        failure_reason=safe,
+        failure_substage=diagnostic[0],
+        failure_exception_type=diagnostic[1],
+        failure_line=diagnostic[2],
+    )
     assert payload["failure_reason"] == "months_response_invalid"
+    assert payload["failure_substage"] == "months-response-validation"
+    assert payload["failure_exception_type"] == "InvalidOperationException"
+    assert payload["failure_line"] == 123
     assert "C:\\private\\finance.db" not in json.dumps(payload)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows managed-source staging contract")
+def test_windows_managed_recovery_source_staging_contract() -> None:
+    repository = Path(__file__).resolve().parents[2]
+    script = repository / "scripts" / "tests" / "test-recovery-source-stage.ps1"
+    powershell = shutil.which("powershell.exe")
+    assert powershell is not None
+    environment = dict(os.environ)
+    environment["PSModulePath"] = str(Path(powershell).resolve().parent / "Modules")
+    completed = subprocess.run(
+        [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=environment,
+        timeout=30,
+    )
+    assert "Recovery source staging synthetic checks: 9 passed." in completed.stdout
+    assert "hardlinked source fails closed" in completed.stdout
 
 
 def test_runtime_script_uses_windows_powershell_inbox_modules(
@@ -1473,6 +1531,7 @@ def _synthetic_bootstrap_checkout(
         "recovery-rehearsal.ps1",
         "recovery-bootstrap-boundary.ps1",
         "recovery-bootstrap-safety.ps1",
+        "recovery-source-stage.ps1",
     ):
         shutil.copy2(REPOSITORY_ROOT / "scripts" / name, scripts)
     for path in (

@@ -929,7 +929,8 @@ function Invoke-HermesStableUpdate {
         [Parameter(Mandatory = $true)]
         [scriptblock]$CommandResolver,
         [scriptblock]$PortProbe,
-        [scriptblock]$ReleaseIdentityValidator
+        [scriptblock]$ReleaseIdentityValidator,
+        [switch]$PreflightOnly
     )
 
     $targetParts = $null
@@ -1028,6 +1029,19 @@ function Invoke-HermesStableUpdate {
             }
             return [pscustomobject]@{
                 Status        = "no-op"
+                CurrentTag    = $current.Tag
+                TargetTag     = $target.Tag
+                TargetVersion = $target.Version.Text
+                TargetCommit  = $target.CommitSha
+                BackupId      = $null
+                Prepared      = $false
+                Validated     = $false
+            }
+        }
+
+        if ($PreflightOnly) {
+            return [pscustomobject]@{
+                Status        = "preflight-ready"
                 CurrentTag    = $current.Tag
                 TargetTag     = $target.Tag
                 TargetVersion = $target.Version.Text

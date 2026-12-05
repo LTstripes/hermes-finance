@@ -53,7 +53,9 @@ param(
     [Alias("BackupDir")]
     [string]$BackupDirectory,
 
-    [string]$ControlCheckout
+    [string]$ControlCheckout,
+
+    [switch]$PreflightOnly
 )
 
 Set-StrictMode -Version 2.0
@@ -88,10 +90,19 @@ try {
         -DatabasePath $DatabasePath `
         -BackupDirectory $BackupDirectory `
         -ControlCheckout $controlRoot `
+        -PreflightOnly:$PreflightOnly `
         -CommandRunner (New-HermesDefaultCommandRunner) `
         -CommandResolver (New-HermesDefaultCommandResolver)
 
-    if ($result.Status -eq "no-op") {
+    if ($result.Status -eq "preflight-ready") {
+        if ($PreflightOnly) {
+            Write-Output ($result | ConvertTo-Json -Compress -Depth 4)
+        }
+        else {
+            Write-Host "Stable update preflight: $($result.TargetTag) ($($result.TargetCommit)) is ready; Stable was not stopped or changed." -ForegroundColor Green
+        }
+    }
+    elseif ($result.Status -eq "no-op") {
         Write-Host "Stable update: no-op; already at published $($result.TargetTag) ($($result.TargetCommit))." -ForegroundColor Green
     }
     else {
