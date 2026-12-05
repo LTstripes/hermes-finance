@@ -202,7 +202,8 @@ function New-RealGitFixture {
         (Join-Path $seed "docs"),
         (Join-Path $seed "scripts"),
         (Join-Path $seed "data"),
-        (Join-Path $control "scripts")
+        (Join-Path $control "scripts"),
+        (Join-Path $control "backend/src/hermes_finance/services")
     ) | Out-Null
     Write-Utf8NoBom -Path (Join-Path $seed ".gitignore") -Content @'
 data/*
@@ -258,6 +259,8 @@ frontend/local-runtime/
     Copy-Item `
         -LiteralPath (Join-Path $scriptRoot "launcher-production-backup.py") `
         -Destination (Join-Path $control "scripts/launcher-production-backup.py")
+    Copy-Item -LiteralPath (Join-Path $scriptRoot "../backend/src/hermes_finance/__init__.py") -Destination (Join-Path $control "backend/src/hermes_finance/__init__.py")
+    Copy-Item -LiteralPath (Join-Path $scriptRoot "../backend/src/hermes_finance/services/database_admission.py") -Destination (Join-Path $control "backend/src/hermes_finance/services/database_admission.py")
 
     if ($IgnoredCollision) {
         $collisionPath = Join-Path $stable "frontend/local-runtime/report.txt"

@@ -237,12 +237,15 @@ function New-TestWorld {
 
     New-Item -ItemType Directory -Force -Path @(
         (Join-Path $control "scripts"),
+        (Join-Path $control "backend/src/hermes_finance/services"),
         (Join-Path $stable "scripts"),
         $data,
         (Join-Path $stable "backend/src/hermes_finance"),
         (Join-Path $stable "docs")
     ) | Out-Null
     Copy-Item -LiteralPath (Join-Path $scriptRoot "launcher-production-backup.py") -Destination (Join-Path $control "scripts/launcher-production-backup.py")
+    Copy-Item -LiteralPath (Join-Path $scriptRoot "../backend/src/hermes_finance/__init__.py") -Destination (Join-Path $control "backend/src/hermes_finance/__init__.py")
+    Copy-Item -LiteralPath (Join-Path $scriptRoot "../backend/src/hermes_finance/services/database_admission.py") -Destination (Join-Path $control "backend/src/hermes_finance/services/database_admission.py")
     New-TestTargetPrepareScript -Path (Join-Path $stable "scripts/prepare-runtime.ps1")
     Write-Utf8NoBom `
         -Path (Join-Path $stable "backend/pyproject.toml") `

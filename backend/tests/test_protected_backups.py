@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from hermes_finance import protected_backup_cli
 from hermes_finance.database import create_database
 from hermes_finance.protected_backup_cli import main as protected_backup_main
 from hermes_finance.services import protected_backups
@@ -1053,6 +1054,43 @@ def test_cli_parser_failure_does_not_echo_private_argv(
     assert payload["protection_mode"] is None
     assert payload["destination_alias"] is None
     assert payload["action_required"] == "recovery-point publication was not completed"
+    assert payload["failure_stage"] == "preflight"
+    assert payload["failure_code"] == "invalid_arguments"
+
+
+@pytest.mark.parametrize(
+    ("admission_error", "code", "step"),
+    [
+        ("database_admission_busy", "busy", "Do not start another backup"),
+        ("database_recovery_fenced", "fenced", "existing O4 recovery procedure"),
+        ("database_admission_unavailable", "unavailable", "local runtime environment"),
+    ],
+)
+def test_cli_reports_safe_database_admission_cause(
+    monkeypatch, synthetic_database, tmp_path: Path, capsys,
+    admission_error: str, code: str, step: str,
+) -> None:
+    monkeypatch.setattr(
+        protected_backup_cli,
+        "publish_recovery_point",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            protected_backup_cli.AdmissionError(admission_error)
+        ),
+    )
+    exit_code = protected_backup_main([
+        "--destination", str(tmp_path / "accepted-destination"),
+        "--database", str(synthetic_database.database_path),
+        "--protection-state", PROTECTION_STATE,
+        "--protection-mode", PROTECTION_MODE,
+    ])
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 2
+    assert payload["status"] == "action_required"
+    assert payload["failure_stage"] == "database_admission"
+    assert payload["failure_code"] == code
+    assert step in payload["next_step"]
+    assert admission_error not in payload["next_step"]
+    assert str(tmp_path) not in json.dumps(payload)
 
 
 def _publish_series(

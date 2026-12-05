@@ -40,6 +40,20 @@ $valid = "UNRELATED=synthetic-secret`nOTHER_KEY=synthetic-secret-other-key`nHERM
 Write-Selector $valid
 $realMain = ${function:Assert-HermesGuidedMain}
 $realPort = ${function:Assert-HermesGuidedPortFree}
+$realStableProcess = ${function:Get-HermesGuidedStableProcess}
+$script:syntheticListenerOwner = 501
+$script:syntheticProcessTree = @(
+    [pscustomobject]@{ ProcessId=501; ParentProcessId=500; Name='uv.exe'; CommandLine='uv run --locked hermes-finance-api' },
+    [pscustomobject]@{ ProcessId=500; ParentProcessId=1; Name='powershell.exe'; CommandLine=('powershell.exe -File "' + (Join-Path $stable 'scripts/start-local.ps1') + '"') }
+)
+& {
+    function Get-NetTCPConnection { param($State,$LocalPort,$ErrorAction) @([pscustomobject]@{ OwningProcess=$script:syntheticListenerOwner }) }
+    function Get-CimInstance { param($ClassName,$ErrorAction) $script:syntheticProcessTree }
+    $owned = & $realStableProcess $stable
+    Check ([int]$owned.ProcessId -eq 500) 'exact Stable Start parent chain proves ownership'
+    $script:syntheticListenerOwner = 999
+    Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
+}
 
 # Real git: successful commands that write stderr (as git pull does) must not
 # throw under Stop in Windows PowerShell 5.1; a failing command still refuses.
@@ -73,7 +87,7 @@ function Read-Host {
     $script:answers = @($script:answers | Select-Object -Skip 1)
     return $answer
 }
-$script:updates = 0; $script:starts = 0; $script:failUpdate = $false
+$script:updates = 0; $script:starts = 0; $script:stops = 0; $script:failUpdate = $false
 function Invoke-HermesGuidedUpdate {
     param($Plan)
     Check ($Plan.Database -ceq $db -and $Plan.Backup -eq (Join-Path $root 'Backups/stable-1.2.3-update')) 'explicit updater arguments'
@@ -81,6 +95,8 @@ function Invoke-HermesGuidedUpdate {
     if ($script:failUpdate) { throw 'synthetic update failure' }
 }
 function Start-HermesGuidedStable { param($Plan) $script:starts++ }
+function Get-HermesGuidedStableProcess { param($Stable) return $null }
+function Stop-HermesGuidedStable { param($Plan) $script:stops++ }
 Push-Location $main
 try {
     & $realMain $main
@@ -165,20 +181,16 @@ exit $LASTEXITCODE
         Reject { Assert-HermesGuidedStartEnvironment $plan } '*Invoke-RestMethod*guided updater*'
     }
     function Assert-HermesGuidedStartEnvironment { param($Plan) }
-    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*Port 8000*'
-    function Assert-HermesGuidedPortFree { }
-    $script:answers = @('NO')
-    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*synchronization cancelled*'
-    Check (@($script:gitCalls | Where-Object { $_ -like 'pull*' }).Count -eq 0) 'no pull before consent'
-    $script:answers = @('PULL', 'wrong')
-    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*update cancelled*'
-    Check ($script:updates -eq 0) 'version confirmation required'
-    $script:answers = @('PULL', '1.2.3', 'START')
     Invoke-HermesGuidedOperation $main $stable '1.2.3'
-    Check ($script:updates -eq 1 -and $script:starts -eq 1) 'explicit update and separate start'
-    $script:failUpdate = $true; $script:answers = @('PULL', '1.2.3')
+    Check ($script:updates -eq 1 -and $script:starts -eq 1 -and $script:stops -eq 1) 'single authorized run stops, updates and starts'
+    Check (@($script:gitCalls | Where-Object { $_ -match 'pull|fetch' }).Count -eq 0) 'operation never synchronizes Main implicitly'
+    $script:failUpdate = $true
     Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*synthetic update failure*'
     Check ($script:starts -eq 1) 'failed update never starts'
+    $script:failUpdate = $false
+    function Get-HermesGuidedStableProcess { param($Stable) throw 'Port 8000 is owned by an unknown process; update is blocked (runtime_owner_unknown).' }
+    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*runtime_owner_unknown*'
+    Check ($script:updates -eq 2 -and $script:starts -eq 1) 'unknown owner blocks before update and Start'
 }
 finally { Pop-Location }
 Write-Output "Guided Stable update synthetic regression: PASS ($script:checks checks)"
