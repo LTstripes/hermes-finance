@@ -68,12 +68,18 @@ RECOVERY_READINESS_FAILURE_SUBSTAGES = frozenset(
         "readiness-timeout",
         "frontend-marker",
         "runtime-cleanup",
+        "readiness-unclassified",
+        "runtime-prepare",
+        "runtime-validate",
+        "runtime-start",
     }
 )
 RECOVERY_READINESS_EXCEPTION_TYPES = frozenset(
     {"InvalidOperationException", "PowerShellError"}
 )
 _RECOVERY_READINESS_FAILURE_PREFIX = "HERMES_RECOVERY_READINESS_FAILURE="
+_RECOVERY_RUNTIME_DIAGNOSTIC_PREFIX = "HERMES_RECOVERY_RUNTIME_"
+_SOURCE_STAGE_NAME_RE = re.compile(r"managed-source-[0-9a-f]{32}")
 _FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
 _REPARSE_POINT = 0x400
 _SIDECAR_NAME = ".hermes-data-identity.json"
@@ -168,6 +174,37 @@ def _privacy_safe_readiness_diagnostic(
     exception_type = values.get("exception")
     if exception_type not in RECOVERY_READINESS_EXCEPTION_TYPES:
         exception_type = None
+    raw_line = values.get("line", "")
+    line = int(raw_line) if raw_line.isdecimal() and 0 < int(raw_line) < 10000 else None
+    return substage, exception_type, line
+
+
+def _privacy_safe_runtime_diagnostic(
+    stdout: str | bytes | None, stderr: str | bytes | None, *, fallback: str
+) -> tuple[str, str, int | None]:
+    values: dict[str, str] = {}
+    markers = {
+        "substage": _RECOVERY_RUNTIME_DIAGNOSTIC_PREFIX + "SUBSTAGE=",
+        "exception": _RECOVERY_RUNTIME_DIAGNOSTIC_PREFIX + "EXCEPTION=",
+        "line": _RECOVERY_RUNTIME_DIAGNOSTIC_PREFIX + "LINE=",
+    }
+    for captured in (stdout, stderr):
+        if isinstance(captured, bytes):
+            text = captured.decode("utf-8", errors="replace")
+        elif isinstance(captured, str):
+            text = captured
+        else:
+            continue
+        for line in text.splitlines():
+            for key, marker in markers.items():
+                if line.startswith(marker):
+                    values[key] = line[len(marker) :].strip()
+    substage = values.get("substage")
+    if substage not in {"runtime-prepare", "runtime-validate"}:
+        substage = fallback if fallback in {"runtime-prepare", "runtime-validate"} else "runtime-prepare"
+    exception_type = values.get("exception")
+    if exception_type not in RECOVERY_READINESS_EXCEPTION_TYPES:
+        exception_type = "PowerShellError"
     raw_line = values.get("line", "")
     line = int(raw_line) if raw_line.isdecimal() and 0 < int(raw_line) < 10000 else None
     return substage, exception_type, line
@@ -856,6 +893,105 @@ def _verify_source(path: Path, *, protection_state: str, protection_mode: str) -
     except Exception:
         os.close(descriptor)
         raise
+
+
+def _source_link_count(descriptor: int) -> int:
+    return int(os.fstat(descriptor).st_nlink)
+
+
+def _stage_source_for_verification(path: Path) -> tuple[Path, Path | None]:
+    """Move zero-link-count managed files to a fresh owner-private NTFS child."""
+
+    source = _absolute_path(path, stage="source-stage")
+    try:
+        protected_backups._assert_no_reparse_components(source)
+        descriptor = _open_regular_read_only(source)
+    except (OSError, ProtectedBackupError) as error:
+        raise RecoveryRehearsalError(
+            "source-stage", "managed recovery point cannot be staged safely"
+        ) from error
+    try:
+        observed = os.fstat(descriptor)
+        link_count = _source_link_count(descriptor)
+        if not stat.S_ISREG(observed.st_mode) or link_count not in (0, 1):
+            raise RecoveryRehearsalError(
+                "source-stage", "managed recovery point has an unsupported file identity"
+            )
+        if link_count == 1:
+            return source, None
+        if sys.platform != "win32":
+            raise RecoveryRehearsalError(
+                "source-stage", "zero-link recovery source requires Windows owner staging"
+            )
+        before = _sha256_fd(descriptor)
+    finally:
+        os.close(descriptor)
+
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    powershell = shutil.which("powershell.exe")
+    if not local_app_data or not powershell:
+        raise RecoveryRehearsalError(
+            "source-stage", "owner recovery staging is unavailable"
+        )
+    owner_root = Path(local_app_data) / "HermesFinance" / "Owner"
+    runner = _executing_checkout() / "scripts" / "recovery-source-stage-runner.ps1"
+    environment = dict(os.environ)
+    environment["PSModulePath"] = str(Path(powershell).resolve().parent / "Modules")
+    try:
+        completed = subprocess.run(
+            [
+                powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(runner),
+                "-Action", "Create", "-SourcePath", str(source), "-ExpectedSha", before,
+                "-StageRoot", str(owner_root),
+            ],
+            cwd=runner.parent,
+            env=environment,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+            check=False,
+        )
+        payload = json.loads(completed.stdout) if completed.returncode == 0 else None
+        directory = Path(payload["Directory"]) if isinstance(payload, dict) else None
+        staged = Path(payload["RecoveryPoint"]) if isinstance(payload, dict) else None
+        if (
+            directory is None
+            or staged is None
+            or not _SOURCE_STAGE_NAME_RE.fullmatch(directory.name)
+            or directory.parent.resolve() != owner_root.resolve()
+            or staged.parent != directory
+            or staged.name != source.name
+            or payload.get("Sha256") != before
+        ):
+            raise ValueError("staging receipt mismatch")
+        return staged, directory
+    except Exception as error:
+        raise RecoveryRehearsalError(
+            "source-stage", "managed recovery point staging failed safely"
+        ) from error
+
+
+def _remove_recovery_source_stage(directory: Path) -> None:
+    powershell = shutil.which("powershell.exe")
+    if powershell is None:
+        raise RecoveryRehearsalError("source-stage", "owner recovery staging cleanup is unavailable")
+    runner = _executing_checkout() / "scripts" / "recovery-source-stage-runner.ps1"
+    environment = dict(os.environ)
+    environment["PSModulePath"] = str(Path(powershell).resolve().parent / "Modules")
+    completed = subprocess.run(
+        [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(runner),
+         "-Action", "Remove", "-Directory", str(directory)],
+        cwd=runner.parent,
+        env=environment,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise RecoveryRehearsalError("source-stage", "owner recovery staging cleanup failed")
 
 
 def _run_git(checkout: Path, arguments: list[str], *, stage: str) -> str:
@@ -1873,12 +2009,17 @@ def _run_runtime_script(
         )
     except ProcessTreeError as error:
         failure_stage = "runtime-cleanup" if error.reason.startswith("cleanup-") else stage
+        failure_substage = "runtime-cleanup" if failure_stage == "runtime-cleanup" else None
+        failure_exception_type = "PowerShellError" if failure_stage == "runtime-cleanup" else None
+        if stage in {"runtime-prepare", "runtime-validate"} and failure_stage != "runtime-cleanup":
+            failure_substage = stage
+            failure_exception_type = "PowerShellError"
         raise RecoveryRehearsalError(
             failure_stage,
             "existing runtime operation could not complete safely",
             target_mutated=True,
-            failure_substage="runtime-cleanup" if failure_stage == "runtime-cleanup" else None,
-            failure_exception_type="PowerShellError" if failure_stage == "runtime-cleanup" else None,
+            failure_substage=failure_substage,
+            failure_exception_type=failure_exception_type,
         ) from error
     if completed.returncode != 0:
         failure_reason = None
@@ -1894,6 +2035,12 @@ def _run_runtime_script(
                 failure_exception_type,
                 failure_line,
             ) = _privacy_safe_readiness_diagnostic(completed.stdout, completed.stderr)
+            if failure_substage is None:
+                failure_substage, failure_exception_type = "readiness-unclassified", "PowerShellError"
+        elif stage in {"runtime-prepare", "runtime-validate"}:
+            failure_substage, failure_exception_type, failure_line = _privacy_safe_runtime_diagnostic(
+                completed.stdout, completed.stderr, fallback=stage
+            )
         raise RecoveryRehearsalError(
             stage,
             "existing runtime operation failed",
@@ -1984,14 +2131,18 @@ def rehearse_recovery(
 ) -> RecoveryRehearsalResult:
     """Verify, restore, prepare, and readiness-test one isolated recovery profile."""
 
-    source = _verify_source(
-        recovery_point,
-        protection_state=protection_state,
-        protection_mode=protection_mode,
-    )
+    source: VerifiedSource | None = None
+    staged_source_directory: Path | None = None
     target_mutated = False
     target: TargetPlan | None = None
     try:
+        staged_source, staged_source_directory = _stage_source_for_verification(recovery_point)
+        source = _verify_source(
+            staged_source,
+            protection_state=protection_state,
+            protection_mode=protection_mode,
+        )
+        assert source is not None
         checkout = _validate_recovery_checkout(
             recovery_checkout, control_checkout, selected_recovery_sha
         )
@@ -2086,4 +2237,7 @@ def rehearse_recovery(
     finally:
         if target is not None:
             target.close()
-        source.close()
+        if source is not None:
+            source.close()
+        if staged_source_directory is not None:
+            _remove_recovery_source_stage(staged_source_directory)

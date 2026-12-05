@@ -39,6 +39,68 @@ function Assert-StageTest {
 }
 
 try {
+    Assert-HermesRecoveryStageAcl -Path $stageRoot -OwnerSid $ownerSid -RequireProtected
+    Assert-StageTest -Condition $true -Name 'approved owner-stage ACL fixture passes exact role check'
+
+    $broad = Join-Path $root 'broad-stage'
+    New-Item -ItemType Directory -Path $broad -ErrorAction Stop | Out-Null
+    $broadAcl = Get-Acl -LiteralPath $broad
+    $broadAcl.SetAccessRuleProtection($true, $false)
+    $everyone = New-Object Security.Principal.SecurityIdentifier('S-1-1-0')
+    $broadRule = [Security.AccessControl.FileSystemAccessRule]::new(
+        $everyone, [Security.AccessControl.FileSystemRights]::FullControl,
+        [Security.AccessControl.AccessControlType]::Allow
+    )
+    [void]$broadAcl.AddAccessRule($broadRule)
+    Set-Acl -LiteralPath $broad -AclObject $broadAcl
+    try {
+        Assert-HermesRecoveryStageAcl -Path $broad -OwnerSid $ownerSid -RequireProtected
+        throw 'Broad ACL unexpectedly passed.'
+    }
+    catch {
+        Assert-StageTest -Condition ($_.Exception.Message -eq 'Recovery source staging ACL contains an unexpected grant.') -Name 'broad stage grant fails closed'
+    }
+
+    $broadRoot = Join-Path $root 'broad-stage-root'
+    New-Item -ItemType Directory -Path $broadRoot -ErrorAction Stop | Out-Null
+    $broadRootAcl = Get-Acl -LiteralPath $broadRoot
+    $everyoneRootRule = [Security.AccessControl.FileSystemAccessRule]::new(
+        $everyone, [Security.AccessControl.FileSystemRights]::FullControl,
+        [Security.AccessControl.AccessControlType]::Allow
+    )
+    [void]$broadRootAcl.AddAccessRule($everyoneRootRule)
+    Set-Acl -LiteralPath $broadRoot -AclObject $broadRootAcl
+    try {
+        Assert-HermesRecoveryStageRoot -Path $broadRoot | Out-Null
+        throw 'Broad staging root unexpectedly passed.'
+    }
+    catch {
+        Assert-StageTest -Condition ($_.Exception.Message -eq 'Recovery source staging root has a broad write grant.') -Name 'broad root write grant fails closed'
+    }
+
+    $readonlyRoot = Join-Path $root 'readonly-owner-root'
+    New-Item -ItemType Directory -Path $readonlyRoot -ErrorAction Stop | Out-Null
+    $readonlyAcl = Get-Acl -LiteralPath $readonlyRoot
+    $readonlyAcl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @($ownerSid, $systemSid, $administratorsSid)) {
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+            $sid, [Security.AccessControl.FileSystemRights]::FullControl,
+            [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit,
+            [Security.AccessControl.PropagationFlags]::None,
+            [Security.AccessControl.AccessControlType]::Allow
+        )
+        [void]$readonlyAcl.AddAccessRule($rule)
+    }
+    $everyoneReadRule = [Security.AccessControl.FileSystemAccessRule]::new(
+        $everyone,
+        [Security.AccessControl.FileSystemRights]::ReadAndExecute,
+        [Security.AccessControl.AccessControlType]::Allow
+    )
+    [void]$readonlyAcl.AddAccessRule($everyoneReadRule)
+    Set-Acl -LiteralPath $readonlyRoot -AclObject $readonlyAcl
+    Assert-HermesRecoveryStageRoot -Path $readonlyRoot | Out-Null
+    Assert-StageTest -Condition $true -Name 'read-only non-role root grant is accepted'
+
     Assert-StageTest `
         -Condition ((Assert-HermesRecoverySourceLinkCount -ObservedLinkCount 0) -eq 0) `
         -Name 'managed st_nlink=0 source is accepted for fresh normal-FS staging'

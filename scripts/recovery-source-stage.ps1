@@ -43,7 +43,45 @@ function Assert-HermesRecoveryStageRoot {
     if ($drive.DriveFormat -ne 'NTFS') {
         throw 'Recovery source staging root must be on NTFS.'
     }
+    $rootAcl = Get-Acl -LiteralPath $fullPath -ErrorAction Stop
+    try {
+        $rootOwnerSid = ([Security.Principal.NTAccount]$rootAcl.Owner).Translate([Security.Principal.SecurityIdentifier]).Value
+    }
+    catch { throw 'Recovery source staging owner role is unavailable.' }
+    $trustedRootSids = @($rootOwnerSid, 'S-1-5-18', 'S-1-5-32-544')
+    $readOnlyGrants = @('ReadAndExecute, Synchronize', 'ReadAndExecute', 'Read, Synchronize', 'Read')
+    foreach ($rule in $rootAcl.Access) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) {
+            throw 'Recovery source staging root has an unexpected deny rule.'
+        }
+        $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+        $rights = ([string]$rule.FileSystemRights).Trim()
+        if ($trustedRootSids -notcontains $sid -and $readOnlyGrants -notcontains $rights) {
+            throw 'Recovery source staging root has a broad write grant.'
+        }
+    }
     return $fullPath.TrimEnd('\', '/')
+}
+
+function Assert-HermesRecoveryStageAcl {
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][string]$OwnerSid, [switch]$RequireProtected)
+
+    $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    $expected = @($OwnerSid, 'S-1-5-18', 'S-1-5-32-544') | Sort-Object -Unique
+    $actual = @()
+    foreach ($rule in $acl.Access) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) {
+            throw 'Recovery source staging ACL contains an unexpected deny rule.'
+        }
+        $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+        if ($expected -notcontains $sid -or $rule.FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl) {
+            throw 'Recovery source staging ACL contains an unexpected grant.'
+        }
+        $actual += $sid
+    }
+    if (($RequireProtected -and -not $acl.AreAccessRulesProtected) -or @($actual | Sort-Object -Unique) -join ',' -ne ($expected -join ',')) {
+        throw 'Recovery source staging ACL is not owner-private.'
+    }
 }
 
 function New-HermesRecoverySourceStage {
@@ -80,13 +118,32 @@ function New-HermesRecoverySourceStage {
     Assert-HermesRecoverySourceLinkCount -ObservedLinkCount $links | Out-Null
 
     $root = Assert-HermesRecoveryStageRoot -Path $StageRoot
+    $rootAcl = Get-Acl -LiteralPath $root -ErrorAction Stop
+    try {
+        $ownerSid = ([Security.Principal.NTAccount]$rootAcl.Owner).Translate([Security.Principal.SecurityIdentifier]).Value
+    }
+    catch { throw 'Recovery source staging owner role is unavailable.' }
     $sourceBefore = Get-HermesRecoverySourceHash -Path $source
     if ($sourceBefore -ne $ExpectedSha.ToLowerInvariant()) {
         throw 'Recovery source does not match its verified SHA256.'
     }
     $stageDirectory = Join-Path $root ('managed-source-' + [Guid]::NewGuid().ToString('N'))
     $stageFile = Join-Path $stageDirectory ([IO.Path]::GetFileName($source))
-    New-Item -ItemType Directory -Path $stageDirectory -ErrorAction Stop | Out-Null
+    $directorySecurity = New-Object Security.AccessControl.DirectorySecurity
+    $directorySecurity.SetOwner((New-Object Security.Principal.SecurityIdentifier($ownerSid)))
+    $directorySecurity.SetAccessRuleProtection($true, $false)
+    $inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
+    foreach ($sidText in @($ownerSid, 'S-1-5-18', 'S-1-5-32-544')) {
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+            (New-Object Security.Principal.SecurityIdentifier($sidText)),
+            [Security.AccessControl.FileSystemRights]::FullControl, $inherit,
+            [Security.AccessControl.PropagationFlags]::None,
+            [Security.AccessControl.AccessControlType]::Allow
+        )
+        [void]$directorySecurity.AddAccessRule($rule)
+    }
+    [IO.Directory]::CreateDirectory($stageDirectory, $directorySecurity) | Out-Null
+    Assert-HermesRecoveryStageAcl -Path $stageDirectory -OwnerSid $ownerSid -RequireProtected
     try {
         $sourceStream = [IO.FileStream]::new(
             $source,
@@ -129,6 +186,7 @@ function New-HermesRecoverySourceStage {
         if (($stagedItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw 'Recovery source staging produced a linked file.'
         }
+        Assert-HermesRecoveryStageAcl -Path $stageFile -OwnerSid $ownerSid
         return [pscustomobject]@{
             Directory = $stageDirectory
             RecoveryPoint = $stageFile

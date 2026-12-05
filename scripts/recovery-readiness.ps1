@@ -109,7 +109,15 @@ function Get-HermesRecoveryReadinessDiagnostic {
         }
         $exception = $exception.InnerException
     }
-    return $null
+    $line = $null
+    if ($null -ne $ErrorRecord.InvocationInfo -and $ErrorRecord.InvocationInfo.ScriptLineNumber -gt 0 -and $ErrorRecord.InvocationInfo.ScriptLineNumber -lt 10000) {
+        $line = [int]$ErrorRecord.InvocationInfo.ScriptLineNumber
+    }
+    return [pscustomobject]@{
+        Substage = 'readiness-unclassified'
+        ExceptionType = 'PowerShellError'
+        Line = $line
+    }
 }
 
 function Get-HermesRecoveryHttpStatusCode {

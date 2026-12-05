@@ -1387,6 +1387,20 @@ def test_recovery_readiness_failure_output_is_allowlisted_and_privacy_safe() -> 
     )
     assert unsafe_diagnostic == (None, None, None)
     assert frontend_diagnostic == ("frontend-marker", "InvalidOperationException", 456)
+    runtime_prepare = recovery_rehearsal._privacy_safe_runtime_diagnostic(
+        "HERMES_RECOVERY_RUNTIME_SUBSTAGE=runtime-prepare\n"
+        "HERMES_RECOVERY_RUNTIME_EXCEPTION=PowerShellError\n"
+        "HERMES_RECOVERY_RUNTIME_LINE=51\n",
+        "C:\\private\\payload",
+        fallback="runtime-validate",
+    )
+    runtime_validate_fallback = recovery_rehearsal._privacy_safe_runtime_diagnostic(
+        "C:\\private\\payload",
+        "",
+        fallback="runtime-validate",
+    )
+    assert runtime_prepare == ("runtime-prepare", "PowerShellError", 51)
+    assert runtime_validate_fallback == ("runtime-validate", "PowerShellError", None)
     payload = _failure_payload(
         "runtime-start",
         failure_reason=safe,
@@ -1399,6 +1413,37 @@ def test_recovery_readiness_failure_output_is_allowlisted_and_privacy_safe() -> 
     assert payload["failure_exception_type"] == "InvalidOperationException"
     assert payload["failure_line"] == 123
     assert "C:\\private\\finance.db" not in json.dumps(payload)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell readiness diagnostics are Windows-only")
+def test_unexpected_readiness_exception_has_bounded_fallback_diagnostic(tmp_path: Path) -> None:
+    repository = Path(__file__).resolve().parents[2]
+    readiness = repository / "scripts" / "recovery-readiness.ps1"
+    powershell = shutil.which("powershell.exe")
+    assert powershell is not None
+    probe = tmp_path / "readiness-fallback.ps1"
+    probe.write_text(
+        "$ErrorActionPreference='Stop'\n"
+        f". '{str(readiness).replace(chr(39), chr(39) * 2)}'\n"
+        "try { throw 'C:\\private\\payload' } catch {\n"
+        "  $d = Get-HermesRecoveryReadinessDiagnostic -ErrorRecord $_\n"
+        "  [pscustomobject]@{Substage=$d.Substage; ExceptionType=$d.ExceptionType; Line=$d.Line} | ConvertTo-Json -Compress\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    completed = subprocess.run(
+        [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(probe)],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    diagnostic = json.loads(completed.stdout)
+    assert diagnostic["Substage"] == "readiness-unclassified"
+    assert diagnostic["ExceptionType"] == "PowerShellError"
+    assert isinstance(diagnostic["Line"], int)
+    assert "private" not in completed.stdout
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows managed-source staging contract")
@@ -1418,8 +1463,67 @@ def test_windows_managed_recovery_source_staging_contract() -> None:
         env=environment,
         timeout=30,
     )
-    assert "Recovery source staging synthetic checks: 9 passed." in completed.stdout
+    assert "Recovery source staging synthetic checks: 13 passed." in completed.stdout
     assert "hardlinked source fails closed" in completed.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="production owner-private staging is Windows-only")
+def test_production_rehearsal_stages_zero_link_source_before_unchanged_verifier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    artifact = _managed_artifact(tmp_path)
+    original_bytes = artifact.read_bytes()
+    owner_root = tmp_path / "local-app-data" / "HermesFinance" / "Owner"
+    owner_root.mkdir(parents=True)
+    powershell = shutil.which("powershell.exe")
+    assert powershell is not None
+    environment = dict(os.environ)
+    environment["PSModulePath"] = str(Path(powershell).resolve().parent / "Modules")
+    acl_script = tmp_path / "protect-synthetic-owner-root.ps1"
+    acl_script.write_text(
+        "$p=$args[0]\n"
+        "$a=Get-Acl -LiteralPath $p\n"
+        "$a.SetAccessRuleProtection($true,$false)\n"
+        "$o=[Security.Principal.WindowsIdentity]::GetCurrent().User\n"
+        "$s=New-Object Security.Principal.SecurityIdentifier('S-1-5-18')\n"
+        "$m=New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')\n"
+        "$i=[Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit\n"
+        "foreach($x in @($o,$s,$m)){ $r=[Security.AccessControl.FileSystemAccessRule]::new($x,[Security.AccessControl.FileSystemRights]::FullControl,$i,[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow); [void]$a.AddAccessRule($r) }\n"
+        "Set-Acl -LiteralPath $p -AclObject $a\n",
+        encoding="utf-8",
+    )
+    protect_root = subprocess.run(
+        [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(acl_script), str(owner_root)],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=environment,
+        timeout=30,
+    )
+    assert protect_root.returncode == 0, "synthetic Owner-root ACL fixture setup failed"
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
+    monkeypatch.setattr(recovery_rehearsal, "_source_link_count", lambda _fd: 0)
+    verifier = recovery_rehearsal._verify_source
+    verified_paths: list[Path] = []
+
+    def capture_verified_path(path: Path, **kwargs: str) -> recovery_rehearsal.VerifiedSource:
+        verified_paths.append(path)
+        return verifier(path, **kwargs)
+
+    monkeypatch.setattr(recovery_rehearsal, "_verify_source", capture_verified_path)
+    _install_isolated_harness(monkeypatch, tmp_path)
+
+    result = _run_isolated(artifact, tmp_path)
+
+    assert result.status == "rehearsed"
+    assert len(verified_paths) == 1
+    staged = verified_paths[0]
+    assert staged != artifact
+    assert staged.name == artifact.name
+    assert staged.parent.parent == owner_root
+    assert not staged.parent.exists(), "production finally must remove the fresh stage"
+    assert artifact.read_bytes() == original_bytes
 
 
 def test_runtime_script_uses_windows_powershell_inbox_modules(
@@ -1467,6 +1571,48 @@ def test_runtime_script_uses_windows_powershell_inbox_modules(
     assert captured["command"][5] == str(
         REPOSITORY_ROOT / "scripts" / "recovery-runtime-boundary.ps1"
     )
+
+
+def test_runtime_prepare_validate_failure_uses_bounded_substage_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    powershell = tmp_path / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    powershell.parent.mkdir(parents=True)
+    powershell.write_bytes(b"synthetic")
+
+    def run_stub(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            command,
+            returncode=1,
+            stdout=(
+                "HERMES_RECOVERY_RUNTIME_SUBSTAGE=runtime-validate\n"
+                "HERMES_RECOVERY_RUNTIME_EXCEPTION=PowerShellError\n"
+                "HERMES_RECOVERY_RUNTIME_LINE=72\n"
+            ),
+            stderr="C:\\private\\finance.db: payload",
+        )
+
+    monkeypatch.setattr(recovery_rehearsal, "_powershell", lambda: str(powershell))
+    monkeypatch.setattr(recovery_rehearsal, "run_owned_process", run_stub)
+    with pytest.raises(RecoveryRehearsalError) as captured:
+        recovery_rehearsal._run_runtime_script(
+            _proof(),
+            script_name="prepare-runtime.ps1",
+            arguments=["-Validate"],
+            stage="runtime-validate",
+            timeout=1,
+        )
+    error = captured.value
+    assert error.failure_substage == "runtime-validate"
+    assert error.failure_exception_type == "PowerShellError"
+    assert error.failure_line == 72
+    assert "finance.db" not in str(error)
+    assert "finance.db" not in json.dumps(_failure_payload(
+        error.stage,
+        failure_substage=error.failure_substage,
+        failure_exception_type=error.failure_exception_type,
+        failure_line=error.failure_line,
+    ))
 
 
 def test_recovery_identity_headers_bind_every_readiness_response(tmp_path: Path) -> None:
