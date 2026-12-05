@@ -292,6 +292,16 @@ function Assert-HermesGuidedRecoveryReceipt {
             throw 'O4 recovery receipt gate failed: same-revision schema proof does not match; Stable remains running.'
         }
     }
+    if ([string]$Preflight.SchemaProof -ceq 'exact') {
+        $targetSchemaHeads = @($Preflight.TargetSchemaHeads | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+        $resultSchemaHeads = @($resultRevisions | Sort-Object -Unique)
+        if (
+            $targetSchemaHeads.Count -ne 1 -or
+            [string]::Join(',', $targetSchemaHeads) -cne [string]::Join(',', $resultSchemaHeads)
+        ) {
+            throw 'O4 recovery receipt gate failed: restore schema does not match exact OPS02 target heads; Stable remains running.'
+        }
+    }
 
     $targetData = Join-Path $targetProfile 'data'
     $targetDatabase = Join-Path $targetData 'finance.db'
@@ -386,8 +396,23 @@ function Invoke-HermesGuidedUpdate {
         catch { throw 'OPS02 preflight returned no exact target identity; Stable remains running and unchanged.' }
         if ([string]$result.Status -cne 'preflight-ready' -or
             [string]$result.TargetCommit -notmatch '^[0-9a-f]{40}$' -or
-            [string]$result.TargetVersion -cne [string]$Plan.Version) {
+            [string]$result.TargetVersion -cne [string]$Plan.Version -or
+            [string]$result.CurrentCommit -notmatch '^[0-9a-f]{40}$' -or
+            $result.SchemaTransitionRequired -isnot [bool] -or
+            [string]$result.SchemaProof -cnotin @('exact', 'unresolved') -or
+            $result.CurrentSchemaHeads -isnot [array] -or
+            $result.TargetSchemaHeads -isnot [array] -or
+            ([string]$result.SchemaProof -ceq 'unresolved' -and -not [bool]$result.SchemaTransitionRequired)) {
             throw 'OPS02 preflight returned an invalid target identity; Stable remains running and unchanged.'
+        }
+        if ([string]$result.SchemaProof -ceq 'exact') {
+            $currentHeads = @($result.CurrentSchemaHeads | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+            $targetHeads = @($result.TargetSchemaHeads | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+            $transition = [string]::Join(',', $currentHeads) -cne [string]::Join(',', $targetHeads)
+            if ($currentHeads.Count -ne 1 -or $targetHeads.Count -ne 1 -or
+                [bool]$result.SchemaTransitionRequired -ne $transition) {
+                throw 'OPS02 preflight returned an inconsistent schema transition; Stable remains running and unchanged.'
+            }
         }
         return $result
     }
@@ -487,11 +512,13 @@ function Invoke-HermesGuidedOperation {
     if ($freshPlan.Database -cne $plan.Database) { throw "Database selector changed after confirmation; update blocked." }
     $null = Get-HermesGuidedStableProcess $plan.Stable
     $preflight = Invoke-HermesGuidedUpdate $plan -PreflightOnly
-    Assert-HermesGuidedRecoveryReceipt `
-        -Preflight $preflight `
-        -ReceiptPath $RecoveryReceiptPath `
-        -TargetProfilePath $RecoveryTargetProfilePath `
-        -ArtifactSha256 $RecoveryArtifactSha256
+    if ([bool]$preflight.SchemaTransitionRequired) {
+        Assert-HermesGuidedRecoveryReceipt `
+            -Preflight $preflight `
+            -ReceiptPath $RecoveryReceiptPath `
+            -TargetProfilePath $RecoveryTargetProfilePath `
+            -ArtifactSha256 $RecoveryArtifactSha256
+    }
     Stop-HermesGuidedStable $plan
     Invoke-HermesGuidedUpdate $plan
     Start-HermesGuidedStable $plan

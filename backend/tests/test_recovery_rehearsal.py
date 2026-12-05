@@ -1526,6 +1526,177 @@ def test_production_rehearsal_stages_zero_link_source_before_unchanged_verifier(
     assert artifact.read_bytes() == original_bytes
 
 
+@pytest.mark.parametrize("case", ["invalid", "dirty", "wrong-sha"])
+def test_recovery_checkout_proof_precedes_any_source_stage_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    artifact = _managed_artifact(tmp_path)
+    control = tmp_path / "control-checkout"
+    control.mkdir()
+    subprocess.run(["git", "init", "-q", str(control)], check=True)
+    subprocess.run(
+        ["git", "-C", str(control), "remote", "add", "origin", "https://github.com/LTstripes/hermes-finance.git"],
+        check=True,
+    )
+    recovery_checkout = REPOSITORY_ROOT if case != "invalid" else tmp_path / "wrong-checkout"
+    selected_sha = _git_head() if case != "wrong-sha" else "d" * 40
+    if case == "dirty":
+        symbolic_head = recovery_rehearsal._symbolic_head_exists
+        monkeypatch.setattr(
+            recovery_rehearsal,
+            "_symbolic_head_exists",
+            lambda path: False if path == REPOSITORY_ROOT else symbolic_head(path),
+        )
+        run_git = recovery_rehearsal._run_git
+
+        def report_dirty(path: Path, arguments: list[str], *, stage: str) -> str:
+            if path == REPOSITORY_ROOT and arguments[:2] == ["status", "--porcelain=v1"]:
+                return " M synthetic-dirty-marker"
+            return run_git(path, arguments, stage=stage)
+
+        monkeypatch.setattr(recovery_rehearsal, "_run_git", report_dirty)
+    monkeypatch.setattr(recovery_rehearsal, "_source_link_count", lambda _fd: 0)
+    original_run = subprocess.run
+    stage_runner_calls: list[list[str]] = []
+
+    def trap_stage_runner(command: object, *args: object, **kwargs: object):
+        if isinstance(command, (list, tuple)) and any(
+            str(value).endswith("recovery-source-stage-runner.ps1") for value in command
+        ):
+            stage_runner_calls.append([str(value) for value in command])
+            return subprocess.CompletedProcess(command, 99, stdout="", stderr="")
+        return original_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(recovery_rehearsal.subprocess, "run", trap_stage_runner)
+    with pytest.raises(RecoveryRehearsalError) as captured:
+        rehearse_recovery(
+            artifact,
+            protection_state=PROTECTION_STATE,
+            protection_mode=PROTECTION_MODE,
+            selected_recovery_sha=selected_sha,
+            recovery_checkout=recovery_checkout,
+            control_checkout=control,
+            runtime_config=tmp_path / "runtime-config.json",
+            target_profile=tmp_path / "target-profile",
+            target_data=tmp_path / "target-profile" / "data",
+            target_database=tmp_path / "target-profile" / "data" / "finance.db",
+        )
+    assert captured.value.stage == "checkout-identity"
+    assert stage_runner_calls == []
+
+
+def test_ops02_schema_preflight_is_read_only_exact_and_fail_closed(tmp_path: Path) -> None:
+    repository = tmp_path / "schema-history"
+    versions = repository / "backend" / "migrations" / "versions"
+    versions.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repository)], check=True)
+    subprocess.run(["git", "-C", str(repository), "config", "user.name", "Synthetic"], check=True)
+    subprocess.run(["git", "-C", str(repository), "config", "user.email", "synthetic@example.invalid"], check=True)
+    (versions / "0075_initial.py").write_text(
+        "revision = '0075abcd'\ndown_revision = None\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repository), "add", "backend/migrations/versions"], check=True)
+    subprocess.run(["git", "-C", str(repository), "commit", "-qm", "schema 0075"], check=True)
+    current = subprocess.run(
+        ["git", "-C", str(repository), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    database = tmp_path / "stable.sqlite3"
+    connection = sqlite3.connect(database)
+    connection.execute("CREATE TABLE alembic_version (version_num TEXT NOT NULL)")
+    connection.execute("INSERT INTO alembic_version VALUES ('0075abcd')")
+    connection.commit()
+    connection.close()
+    helper = REPOSITORY_ROOT / "scripts" / "stable-schema-preflight.py"
+
+    def run(current_commit: str, target_commit: str) -> dict[str, object]:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(helper),
+                "--repository",
+                str(repository),
+                "--database",
+                str(database),
+                "--current-commit",
+                current_commit,
+                "--target-commit",
+                target_commit,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+        return json.loads(completed.stdout)
+
+    same_schema = run(current, current)
+    assert same_schema == {
+        "schema_transition_required": False,
+        "schema_proof": "exact",
+        "current_schema_heads": ["0075abcd"],
+        "target_schema_heads": ["0075abcd"],
+    }
+
+    (versions / "0075_initial.py").write_text(
+        "revision = '0075abcd'\ndown_revision = None\n# synthetic same-head metadata change\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repository), "add", "backend/migrations/versions"], check=True)
+    subprocess.run(["git", "-C", str(repository), "commit", "-qm", "same-head metadata change"], check=True)
+    metadata_changed_target = subprocess.run(
+        ["git", "-C", str(repository), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    metadata_changed = run(current, metadata_changed_target)
+    assert metadata_changed["schema_transition_required"] is True
+    assert metadata_changed["schema_proof"] == "exact"
+    assert metadata_changed["current_schema_heads"] == metadata_changed["target_schema_heads"] == ["0075abcd"]
+
+    (versions / "0076_next.py").write_text(
+        "revision = '0076abcd'\ndown_revision = '0075abcd'\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repository), "add", "backend/migrations/versions"], check=True)
+    subprocess.run(["git", "-C", str(repository), "commit", "-qm", "schema 0076"], check=True)
+    target = subprocess.run(
+        ["git", "-C", str(repository), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    transition = run(current, target)
+    assert transition == {
+        "schema_transition_required": True,
+        "schema_proof": "exact",
+        "current_schema_heads": ["0075abcd"],
+        "target_schema_heads": ["0076abcd"],
+    }
+
+    (versions / "0076_branch.py").write_text(
+        "revision = 'branchabcd'\ndown_revision = '0075abcd'\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repository), "add", "backend/migrations/versions"], check=True)
+    subprocess.run(["git", "-C", str(repository), "commit", "-qm", "ambiguous heads"], check=True)
+    ambiguous_target = subprocess.run(
+        ["git", "-C", str(repository), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    ambiguous = run(current, ambiguous_target)
+    assert ambiguous["schema_transition_required"] is True
+    assert ambiguous["schema_proof"] == "unresolved"
+    assert ambiguous["target_schema_heads"] == []
+
+
 def test_runtime_script_uses_windows_powershell_inbox_modules(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

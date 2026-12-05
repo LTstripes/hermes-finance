@@ -158,6 +158,49 @@ function Get-HermesStableGitText {
     return [string]$result.Stdout
 }
 
+function Get-HermesStableSchemaTransitionProof {
+    param(
+        [Parameter(Mandatory = $true)]$Context,
+        [Parameter(Mandatory = $true)][string]$ControlCheckout,
+        [Parameter(Mandatory = $true)][string]$DatabasePath,
+        [Parameter(Mandatory = $true)][string]$CurrentCommit,
+        [Parameter(Mandatory = $true)][string]$TargetCommit
+    )
+
+    $unresolved = [pscustomobject]@{
+        schema_transition_required = $true
+        schema_proof = 'unresolved'
+        current_schema_heads = @()
+        target_schema_heads = @()
+    }
+    $scriptPath = Join-Path $ControlCheckout 'scripts\stable-schema-preflight.py'
+    if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) { return $unresolved }
+    try {
+        $result = Invoke-HermesStableExternalCommand `
+            -Context $Context `
+            -Name 'python' `
+            -FilePath $Context.PythonPath `
+            -ArgumentList @(
+                '-I', $scriptPath,
+                '--repository', $ControlCheckout,
+                '--database', $DatabasePath,
+                '--current-commit', $CurrentCommit,
+                '--target-commit', $TargetCommit
+            )
+        if ([int]$result.ExitCode -ne 0) { return $unresolved }
+        $proof = [string]$result.Stdout | ConvertFrom-Json -ErrorAction Stop
+        if (
+            $proof.schema_transition_required -isnot [bool] -or
+            [string]$proof.schema_proof -cnotin @('exact', 'unresolved') -or
+            $proof.current_schema_heads -isnot [array] -or
+            $proof.target_schema_heads -isnot [array] -or
+            ([string]$proof.schema_proof -ceq 'unresolved' -and -not [bool]$proof.schema_transition_required)
+        ) { return $unresolved }
+        return $proof
+    }
+    catch { return $unresolved }
+}
+
 function Get-HermesStableNullSeparatedItems {
     param(
         [AllowEmptyString()]
@@ -1040,15 +1083,26 @@ function Invoke-HermesStableUpdate {
         }
 
         if ($PreflightOnly) {
+            $schemaProof = Get-HermesStableSchemaTransitionProof `
+                -Context $context `
+                -ControlCheckout $resolvedControl `
+                -DatabasePath $dataPaths.Database `
+                -CurrentCommit $current.CommitSha `
+                -TargetCommit $target.CommitSha
             return [pscustomobject]@{
-                Status        = "preflight-ready"
-                CurrentTag    = $current.Tag
-                TargetTag     = $target.Tag
-                TargetVersion = $target.Version.Text
-                TargetCommit  = $target.CommitSha
-                BackupId      = $null
-                Prepared      = $false
-                Validated     = $false
+                Status                  = "preflight-ready"
+                CurrentTag              = $current.Tag
+                CurrentCommit           = $current.CommitSha
+                TargetTag               = $target.Tag
+                TargetVersion           = $target.Version.Text
+                TargetCommit            = $target.CommitSha
+                SchemaTransitionRequired = [bool]$schemaProof.schema_transition_required
+                SchemaProof             = [string]$schemaProof.schema_proof
+                CurrentSchemaHeads      = @($schemaProof.current_schema_heads)
+                TargetSchemaHeads       = @($schemaProof.target_schema_heads)
+                BackupId                = $null
+                Prepared                = $false
+                Validated               = $false
             }
         }
 

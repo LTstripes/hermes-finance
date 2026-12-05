@@ -36,12 +36,13 @@ $script:targetProfilePath = Join-Path $root 'recovery-target-synthetic'
 $targetData = Join-Path $script:targetProfilePath 'data'
 New-Item -ItemType Directory -Path $targetData -Force | Out-Null
 [IO.File]::WriteAllBytes((Join-Path $targetData 'finance.db'), [byte[]](1, 2, 3))
-$sourceRevisions = @('0073abcd')
+$sourceRevisions = @('0072abcd')
+$targetSchemaHeads = @('0073abcd')
 $sidecar = @{
     artifact_sha256 = $script:expectedArtifactSha
     kind = 'recovery_rehearsal'
     profile_id = 'isolated-recovery'
-    schema_relationship = 'same_revision'
+    schema_relationship = 'forward_upgrade'
     selected_recovery_sha = $script:expectedTargetCommit
     source = 'managed_recovery_point'
     source_alembic_revisions = $sourceRevisions
@@ -53,9 +54,9 @@ $receipt = @{
     restored = $true; prepared = $true; validated = $true; readiness = 'verified'
     artifact_sha256 = $script:expectedArtifactSha
     selected_recovery_sha = $script:expectedTargetCommit
-    schema_relationship = 'same_revision'
+    schema_relationship = 'forward_upgrade'
     source_alembic_revisions = $sourceRevisions
-    resulting_alembic_revisions = $sourceRevisions
+    resulting_alembic_revisions = $targetSchemaHeads
     protection_state = 'protected'
     protection_mode = 'external_encrypted_destination_v1'
 }
@@ -141,6 +142,7 @@ function Read-Host {
 }
 $script:updates = 0; $script:preflights = 0; $script:starts = 0; $script:stops = 0
 $script:failUpdate = $false; $script:failPreflight = $false; $script:runtimeRunning = $false; $script:sequence = @()
+$script:schemaTransitionRequired = $true
 function Invoke-HermesGuidedUpdate {
     param($Plan, [switch]$PreflightOnly)
     Check ($Plan.Database -ceq $db -and $Plan.Backup -eq (Join-Path $root 'Backups/stable-1.2.3-update')) 'explicit updater arguments'
@@ -151,6 +153,11 @@ function Invoke-HermesGuidedUpdate {
             Status = 'preflight-ready'
             TargetCommit = $script:expectedTargetCommit
             TargetVersion = $Plan.Version
+            CurrentCommit = 'e' * 40
+            SchemaTransitionRequired = [bool]$script:schemaTransitionRequired
+            SchemaProof = 'exact'
+            CurrentSchemaHeads = if ($script:schemaTransitionRequired) { @('0072abcd') } else { $script:targetSchemaHeads }
+            TargetSchemaHeads = $script:targetSchemaHeads
         }
     }
     $script:updates++
@@ -249,6 +256,18 @@ exit $LASTEXITCODE
     Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*OPS02 preflight failed; Stable remains running and unchanged*'
     Check ($script:stops -eq 0 -and $script:updates -eq 0 -and $script:starts -eq 0) 'failed OPS02 target preflight keeps Stable running'
     $script:failPreflight = $false
+    $script:schemaTransitionRequired = $false
+    $originalReceiptPath = $script:receiptPath
+    $script:receiptPath = ''
+    $stopsBeforeNoMigration = $script:stops
+    $updatesBeforeNoMigration = $script:updates
+    $startsBeforeNoMigration = $script:starts
+    Invoke-HermesGuidedOperation $main $stable '1.2.3'
+    Check ($script:stops -eq ($stopsBeforeNoMigration + 1) -and $script:updates -eq ($updatesBeforeNoMigration + 1) -and $script:starts -eq ($startsBeforeNoMigration + 1)) 'exact same-schema preflight proceeds without an O4 receipt'
+    $script:stops = 0; $script:updates = 0; $script:starts = 0; $script:preflights = 0
+    $script:sequence = @()
+    $script:schemaTransitionRequired = $true
+    $script:receiptPath = $originalReceiptPath
     $receiptText = [IO.File]::ReadAllText($script:receiptPath)
     $receipt.selected_recovery_sha = 'c' * 40
     [IO.File]::WriteAllText($script:receiptPath, ($receipt | ConvertTo-Json -Compress -Depth 4))

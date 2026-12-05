@@ -2136,6 +2136,11 @@ def rehearse_recovery(
     target_mutated = False
     target: TargetPlan | None = None
     try:
+        # Prove the executing checkout is the exact clean detached candidate
+        # before any PowerShell process can access the managed source artifact.
+        checkout = _validate_recovery_checkout(
+            recovery_checkout, control_checkout, selected_recovery_sha
+        )
         staged_source, staged_source_directory = _stage_source_for_verification(recovery_point)
         source = _verify_source(
             staged_source,
@@ -2143,9 +2148,6 @@ def rehearse_recovery(
             protection_mode=protection_mode,
         )
         assert source is not None
-        checkout = _validate_recovery_checkout(
-            recovery_checkout, control_checkout, selected_recovery_sha
-        )
         runtime_boundaries = _runtime_inventory(runtime_config)
         worktree_boundaries = _worktree_inventory(control_checkout)
         forbidden = (*runtime_boundaries, *worktree_boundaries)
