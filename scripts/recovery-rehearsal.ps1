@@ -4,6 +4,7 @@ param(
     [string]$RecoveryCheckout,
     [string]$RecoveryPoint,
     [string]$RecoverySha,
+    [string]$RecoveryStageRoot,
     [string]$ControlCheckout,
     [string]$RuntimeConfig,
     [string]$TargetProfile,
@@ -22,14 +23,29 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
 
 . (Join-Path $PSScriptRoot "recovery-bootstrap-safety.ps1")
+. (Join-Path $PSScriptRoot "recovery-source-stage.ps1")
 
 function Write-PrivacySafeFailure {
-    param([string]$Stage = "bootstrap")
+    param(
+        [string]$Stage = "bootstrap",
+        [string]$Substage,
+        [int]$Line = 0
+    )
 
     $payload = [ordered]@{
         status = "action_required"
         failure_stage = $Stage
         action_required = "isolated recovery rehearsal was not completed; use a new target after resolving the failure"
+    }
+    if ($Substage -in @(
+        'source-stage', 'bootstrap-wrapper', 'bootstrap-timeout', 'bootstrap-cleanup',
+        'bootstrap-output', 'bootstrap-output-validation'
+    )) {
+        $payload.failure_substage = $Substage
+        $payload.failure_exception_type = 'PowerShellError'
+    }
+    if ($Line -gt 0 -and $Line -lt 10000) {
+        $payload.failure_line = $Line
     }
     Write-Output ($payload | ConvertTo-Json -Compress)
 }
@@ -383,7 +399,36 @@ function Enter-HermesRecoveryPrepareContainment {
     }
 }
 
+$sourceStage = $null
 if (-not $OwnedBootstrap) {
+    if ([string]::IsNullOrWhiteSpace($RecoveryPoint)) {
+        Write-PrivacySafeFailure -Stage 'source-stage' -Substage 'source-stage'
+        exit 2
+    }
+    try {
+        $sourceExists = Test-Path -LiteralPath $RecoveryPoint -PathType Leaf
+        if ($sourceExists) {
+            $sourceLinks = [int](Get-HermesRecoveryLinkCount -Path $RecoveryPoint)
+            if ($sourceLinks -gt 1 -or $sourceLinks -lt 0) {
+                throw 'Recovery source has an unsupported hard-link count.'
+            }
+            if ($sourceLinks -eq 0 -and [string]::IsNullOrWhiteSpace($RecoveryStageRoot)) {
+                throw 'A managed source with no reported link count requires an approved staging root.'
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($RecoveryStageRoot)) {
+            $sourceStage = New-HermesRecoverySourceStage `
+                -SourcePath $RecoveryPoint `
+                -ExpectedSha $RecoverySha `
+                -StageRoot $RecoveryStageRoot
+            $RecoveryPoint = [string]$sourceStage.RecoveryPoint
+        }
+    }
+    catch {
+        Write-PrivacySafeFailure -Stage 'source-stage' -Substage 'source-stage' -Line $_.InvocationInfo.ScriptLineNumber
+        exit 2
+    }
+
     $arguments = @(
         '-RecoveryCheckout', $RecoveryCheckout,
         '-RecoveryPoint', $RecoveryPoint,
@@ -410,6 +455,9 @@ if (-not $OwnedBootstrap) {
         if (-not [string]::IsNullOrWhiteSpace($result.StandardOutput)) {
             Write-Output $result.StandardOutput.Trim()
         }
+        if ($null -ne $sourceStage) {
+            Remove-HermesRecoverySourceStage -Directory $sourceStage.Directory
+        }
         exit $result.ExitCode
     }
     catch {
@@ -422,7 +470,15 @@ if (-not $OwnedBootstrap) {
         else {
             'bootstrap'
         }
-        Write-PrivacySafeFailure -Stage $stage
+        $substage = switch ($stage) {
+            'bootstrap-timeout' { 'bootstrap-timeout' }
+            'bootstrap-cleanup' { 'bootstrap-cleanup' }
+            default { 'bootstrap-wrapper' }
+        }
+        Write-PrivacySafeFailure -Stage $stage -Substage $substage -Line $_.InvocationInfo.ScriptLineNumber
+        if ($null -ne $sourceStage) {
+            try { Remove-HermesRecoverySourceStage -Directory $sourceStage.Directory } catch { }
+        }
         exit 2
     }
 }
@@ -466,7 +522,8 @@ try {
         (Join-Path $frontend 'package-lock.json'),
         (Join-Path $checkout 'scripts\prepare-runtime-dependencies.ps1'),
         (Join-Path $checkout 'scripts\recovery-bootstrap-boundary.ps1'),
-        (Join-Path $checkout 'scripts\recovery-bootstrap-safety.ps1')
+        (Join-Path $checkout 'scripts\recovery-bootstrap-safety.ps1'),
+        (Join-Path $checkout 'scripts\recovery-source-stage.ps1')
     )) {
         if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
             throw "Recovery bootstrap checkout is incomplete."
@@ -558,7 +615,7 @@ try {
         -Path (Join-Path $checkout '.hermes-runtime-prepared.json') `
         -Directory $false
     if ([string]::IsNullOrWhiteSpace($output)) {
-        Write-PrivacySafeFailure
+        Write-PrivacySafeFailure -Substage 'bootstrap-output'
         exit 2
     }
     try {
@@ -566,13 +623,13 @@ try {
         Write-Output $output.Trim()
     }
     catch {
-        Write-PrivacySafeFailure
+        Write-PrivacySafeFailure -Substage 'bootstrap-output-validation' -Line $_.InvocationInfo.ScriptLineNumber
         exit 2
     }
     exit $exitCode
 }
 catch {
-    Write-PrivacySafeFailure
+    Write-PrivacySafeFailure -Substage 'bootstrap-wrapper' -Line $_.InvocationInfo.ScriptLineNumber
     exit 2
 }
 finally {

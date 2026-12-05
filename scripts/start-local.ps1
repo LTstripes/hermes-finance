@@ -420,7 +420,7 @@ function Wait-ForProductionStack {
                 Throw-HermesRecoveryReadinessFailure -Classification "api_http_status"
             }
             if ($RequireRecoverySurfaces -and $frontend.Content -notmatch "<title>Finance</title>") {
-                Throw-HermesRecoveryReadinessFailure -Classification "readiness_probe_defect"
+                Throw-HermesRecoveryReadinessFailure -Classification "readiness_probe_defect" -Substage "frontend-marker"
             }
             if ($baseReady -and -not $RequireRecoverySurfaces) {
                 return
@@ -707,7 +707,15 @@ catch {
         if ([string]::IsNullOrWhiteSpace($classification)) {
             $classification = "readiness_probe_defect"
         }
+        $diagnostic = Get-HermesRecoveryReadinessDiagnostic -ErrorRecord $_
         Write-Output ("HERMES_RECOVERY_READINESS_FAILURE=" + $classification)
+        if ($null -ne $diagnostic) {
+            Write-Output ("HERMES_RECOVERY_READINESS_SUBSTAGE=" + $diagnostic.Substage)
+            Write-Output ("HERMES_RECOVERY_READINESS_EXCEPTION=" + $diagnostic.ExceptionType)
+            if ($null -ne $diagnostic.Line) {
+                Write-Output ("HERMES_RECOVERY_READINESS_LINE=" + $diagnostic.Line)
+            }
+        }
         Write-Host "ERROR: Recovery readiness failed ($classification)." -ForegroundColor Red
     }
     elseif ($ScratchPreflight) {

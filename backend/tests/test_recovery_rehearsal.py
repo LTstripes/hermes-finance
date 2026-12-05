@@ -1287,10 +1287,14 @@ function Invoke-Case {
         }
     }
     catch {
+        $diagnostic = Get-HermesRecoveryReadinessDiagnostic -ErrorRecord $_
         return [pscustomobject]@{
             Name = $Name
             Status = "failed"
             Classification = Get-HermesRecoveryReadinessClassification -ErrorRecord $_
+            Substage = if ($null -ne $diagnostic) { $diagnostic.Substage } else { $null }
+            ExceptionType = if ($null -ne $diagnostic) { $diagnostic.ExceptionType } else { $null }
+            Line = if ($null -ne $diagnostic) { $diagnostic.Line } else { $null }
             Requests = @($script:Requests)
         }
     }
@@ -1339,6 +1343,9 @@ $results | ConvertTo-Json -Compress -Depth 4
     assert results["multiple"]["Requests"] == ["http://127.0.0.1:8000/api/months/23/dashboard"]
     assert results["malformed_root"]["Classification"] == "months_response_invalid"
     assert results["malformed_month"]["Classification"] == "months_response_invalid"
+    assert results["malformed_month"]["Substage"] == "months-response-validation"
+    assert results["malformed_month"]["ExceptionType"] == "InvalidOperationException"
+    assert isinstance(results["malformed_month"]["Line"], int)
     assert results["malformed_month"]["Requests"] == []
     assert results["dashboard_failure"]["Classification"] == "dashboard_http_status"
     assert results["wrong_token"]["Classification"] == "recovery_identity_mismatch"
@@ -1359,9 +1366,382 @@ def test_recovery_readiness_failure_output_is_allowlisted_and_privacy_safe() -> 
 
     assert safe == "months_response_invalid"
     assert unsafe is None
-    payload = _failure_payload("runtime-start", failure_reason=safe)
+    diagnostic = recovery_rehearsal._privacy_safe_readiness_diagnostic(
+        "HERMES_RECOVERY_READINESS_SUBSTAGE=months-response-validation\n"
+        "HERMES_RECOVERY_READINESS_EXCEPTION=InvalidOperationException\n"
+        "HERMES_RECOVERY_READINESS_LINE=123\n",
+        "",
+    )
+    unsafe_diagnostic = recovery_rehearsal._privacy_safe_readiness_diagnostic(
+        "HERMES_RECOVERY_READINESS_SUBSTAGE=C:\\private\\finance.db\n"
+        "HERMES_RECOVERY_READINESS_EXCEPTION=System.IO.FileNotFoundException: private path\n"
+        "HERMES_RECOVERY_READINESS_LINE=999999\n",
+        "",
+    )
+    assert diagnostic == ("months-response-validation", "InvalidOperationException", 123)
+    frontend_diagnostic = recovery_rehearsal._privacy_safe_readiness_diagnostic(
+        "HERMES_RECOVERY_READINESS_SUBSTAGE=frontend-marker\n"
+        "HERMES_RECOVERY_READINESS_EXCEPTION=InvalidOperationException\n"
+        "HERMES_RECOVERY_READINESS_LINE=456\n",
+        "",
+    )
+    assert unsafe_diagnostic == (None, None, None)
+    assert frontend_diagnostic == ("frontend-marker", "InvalidOperationException", 456)
+    runtime_prepare = recovery_rehearsal._privacy_safe_runtime_diagnostic(
+        "HERMES_RECOVERY_RUNTIME_SUBSTAGE=runtime-prepare\n"
+        "HERMES_RECOVERY_RUNTIME_EXCEPTION=PowerShellError\n"
+        "HERMES_RECOVERY_RUNTIME_LINE=51\n",
+        "C:\\private\\payload",
+        fallback="runtime-validate",
+    )
+    runtime_validate_fallback = recovery_rehearsal._privacy_safe_runtime_diagnostic(
+        "C:\\private\\payload",
+        "",
+        fallback="runtime-validate",
+    )
+    assert runtime_prepare == ("runtime-prepare", "PowerShellError", 51)
+    assert runtime_validate_fallback == ("runtime-validate", "PowerShellError", None)
+    payload = _failure_payload(
+        "runtime-start",
+        failure_reason=safe,
+        failure_substage=diagnostic[0],
+        failure_exception_type=diagnostic[1],
+        failure_line=diagnostic[2],
+    )
     assert payload["failure_reason"] == "months_response_invalid"
+    assert payload["failure_substage"] == "months-response-validation"
+    assert payload["failure_exception_type"] == "InvalidOperationException"
+    assert payload["failure_line"] == 123
     assert "C:\\private\\finance.db" not in json.dumps(payload)
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="PowerShell readiness diagnostics are Windows-only"
+)
+def test_unexpected_readiness_exception_has_bounded_fallback_diagnostic(tmp_path: Path) -> None:
+    repository = Path(__file__).resolve().parents[2]
+    readiness = repository / "scripts" / "recovery-readiness.ps1"
+    powershell = shutil.which("powershell.exe")
+    assert powershell is not None
+    probe = tmp_path / "readiness-fallback.ps1"
+    probe.write_text(
+        "$ErrorActionPreference='Stop'\n"
+        f". '{str(readiness).replace(chr(39), chr(39) * 2)}'\n"
+        "try { throw 'C:\\private\\payload' } catch {\n"
+        "  $d = Get-HermesRecoveryReadinessDiagnostic -ErrorRecord $_\n"
+        "  [pscustomobject]@{Substage=$d.Substage; ExceptionType=$d.ExceptionType; Line=$d.Line} | ConvertTo-Json -Compress\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    completed = subprocess.run(
+        [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(probe)],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    diagnostic = json.loads(completed.stdout)
+    assert diagnostic["Substage"] == "readiness-unclassified"
+    assert diagnostic["ExceptionType"] == "PowerShellError"
+    assert isinstance(diagnostic["Line"], int)
+    assert "private" not in completed.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows managed-source staging contract")
+def test_windows_managed_recovery_source_staging_contract() -> None:
+    repository = Path(__file__).resolve().parents[2]
+    script = repository / "scripts" / "tests" / "test-recovery-source-stage.ps1"
+    powershell = shutil.which("powershell.exe")
+    assert powershell is not None
+    environment = dict(os.environ)
+    environment["PSModulePath"] = str(Path(powershell).resolve().parent / "Modules")
+    completed = subprocess.run(
+        [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=environment,
+        timeout=30,
+    )
+    stderr_summary = next(
+        (line.strip() for line in completed.stderr.splitlines() if line.strip()), ""
+    )
+    if any(marker in stderr_summary for marker in ("\\", "/", ":\\")):
+        stderr_summary = "PowerShell emitted a path-bearing error; details redacted."
+    assert completed.returncode == 0, (
+        f"synthetic PowerShell staging fixture failed ({completed.returncode}); "
+        f"stdout:\n{completed.stdout}\nstderr: {stderr_summary}"
+    )
+    assert "Recovery source staging synthetic checks: 14 passed." in completed.stdout
+    assert "hardlinked source fails closed" in completed.stdout
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="production owner-private staging is Windows-only"
+)
+def test_production_rehearsal_stages_zero_link_source_before_unchanged_verifier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    artifact = _managed_artifact(tmp_path)
+    original_bytes = artifact.read_bytes()
+    owner_root = tmp_path / "local-app-data" / "HermesFinance" / "Owner"
+    owner_root.mkdir(parents=True)
+    powershell = shutil.which("powershell.exe")
+    assert powershell is not None
+    environment = dict(os.environ)
+    environment["PSModulePath"] = str(Path(powershell).resolve().parent / "Modules")
+    acl_script = tmp_path / "protect-synthetic-owner-root.ps1"
+    acl_script.write_text(
+        "$p=$args[0]\n"
+        "$a=Get-Acl -LiteralPath $p\n"
+        "$a.SetAccessRuleProtection($true,$false)\n"
+        "$o=[Security.Principal.WindowsIdentity]::GetCurrent().User\n"
+        "$a.SetOwner($o)\n"
+        "$s=New-Object Security.Principal.SecurityIdentifier('S-1-5-18')\n"
+        "$m=New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')\n"
+        "$i=[Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit\n"
+        "foreach($x in @($o,$s,$m)){ $r=[Security.AccessControl.FileSystemAccessRule]::new($x,[Security.AccessControl.FileSystemRights]::FullControl,$i,[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow); [void]$a.AddAccessRule($r) }\n"
+        "Set-Acl -LiteralPath $p -AclObject $a\n",
+        encoding="utf-8",
+    )
+    protect_root = subprocess.run(
+        [
+            powershell,
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(acl_script),
+            str(owner_root),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=environment,
+        timeout=30,
+    )
+    assert protect_root.returncode == 0, "synthetic Owner-root ACL fixture setup failed"
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
+    monkeypatch.setattr(recovery_rehearsal, "_source_link_count", lambda _fd: 0)
+    verifier = recovery_rehearsal._verify_source
+    verified_paths: list[Path] = []
+
+    def capture_verified_path(path: Path, **kwargs: str) -> recovery_rehearsal.VerifiedSource:
+        verified_paths.append(path)
+        return verifier(path, **kwargs)
+
+    monkeypatch.setattr(recovery_rehearsal, "_verify_source", capture_verified_path)
+    _install_isolated_harness(monkeypatch, tmp_path)
+
+    result = _run_isolated(artifact, tmp_path)
+
+    assert result.status == "rehearsed"
+    assert len(verified_paths) == 1
+    staged = verified_paths[0]
+    assert staged != artifact
+    assert staged.name == artifact.name
+    assert staged.parent.parent == owner_root
+    assert not staged.parent.exists(), "production finally must remove the fresh stage"
+    assert artifact.read_bytes() == original_bytes
+
+
+@pytest.mark.parametrize("case", ["invalid", "dirty", "wrong-sha"])
+def test_recovery_checkout_proof_precedes_any_source_stage_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    artifact = _managed_artifact(tmp_path)
+    control = tmp_path / "control-checkout"
+    control.mkdir()
+    subprocess.run(["git", "init", "-q", str(control)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(control),
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/LTstripes/hermes-finance.git",
+        ],
+        check=True,
+    )
+    recovery_checkout = REPOSITORY_ROOT if case != "invalid" else tmp_path / "wrong-checkout"
+    selected_sha = _git_head() if case != "wrong-sha" else "d" * 40
+    if case == "dirty":
+        symbolic_head = recovery_rehearsal._symbolic_head_exists
+        monkeypatch.setattr(
+            recovery_rehearsal,
+            "_symbolic_head_exists",
+            lambda path: False if path == REPOSITORY_ROOT else symbolic_head(path),
+        )
+        run_git = recovery_rehearsal._run_git
+
+        def report_dirty(path: Path, arguments: list[str], *, stage: str) -> str:
+            if path == REPOSITORY_ROOT and arguments[:2] == ["status", "--porcelain=v1"]:
+                return " M synthetic-dirty-marker"
+            return run_git(path, arguments, stage=stage)
+
+        monkeypatch.setattr(recovery_rehearsal, "_run_git", report_dirty)
+    monkeypatch.setattr(recovery_rehearsal, "_source_link_count", lambda _fd: 0)
+    original_run = subprocess.run
+    stage_runner_calls: list[list[str]] = []
+
+    def trap_stage_runner(command: object, *args: object, **kwargs: object):
+        if isinstance(command, (list, tuple)) and any(
+            str(value).endswith("recovery-source-stage-runner.ps1") for value in command
+        ):
+            stage_runner_calls.append([str(value) for value in command])
+            return subprocess.CompletedProcess(command, 99, stdout="", stderr="")
+        return original_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(recovery_rehearsal.subprocess, "run", trap_stage_runner)
+    with pytest.raises(RecoveryRehearsalError) as captured:
+        rehearse_recovery(
+            artifact,
+            protection_state=PROTECTION_STATE,
+            protection_mode=PROTECTION_MODE,
+            selected_recovery_sha=selected_sha,
+            recovery_checkout=recovery_checkout,
+            control_checkout=control,
+            runtime_config=tmp_path / "runtime-config.json",
+            target_profile=tmp_path / "target-profile",
+            target_data=tmp_path / "target-profile" / "data",
+            target_database=tmp_path / "target-profile" / "data" / "finance.db",
+        )
+    assert captured.value.stage == "checkout-identity"
+    assert stage_runner_calls == []
+
+
+def test_ops02_schema_preflight_is_read_only_exact_and_fail_closed(tmp_path: Path) -> None:
+    repository = tmp_path / "schema-history"
+    versions = repository / "backend" / "migrations" / "versions"
+    versions.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repository)], check=True)
+    subprocess.run(["git", "-C", str(repository), "config", "user.name", "Synthetic"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repository), "config", "user.email", "synthetic-email-disabled"],
+        check=True,
+    )
+    (versions / "0075_initial.py").write_text(
+        "revision = '0075abcd'\ndown_revision = None\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repository), "add", "backend/migrations/versions"], check=True)
+    subprocess.run(["git", "-C", str(repository), "commit", "-qm", "schema 0075"], check=True)
+    current = subprocess.run(
+        ["git", "-C", str(repository), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    database = tmp_path / "stable.sqlite3"
+    connection = sqlite3.connect(database)
+    connection.execute("CREATE TABLE alembic_version (version_num TEXT NOT NULL)")
+    connection.execute("INSERT INTO alembic_version VALUES ('0075abcd')")
+    connection.commit()
+    connection.close()
+    helper = REPOSITORY_ROOT / "scripts" / "stable-schema-preflight.py"
+
+    def run(current_commit: str, target_commit: str) -> dict[str, object]:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(helper),
+                "--repository",
+                str(repository),
+                "--database",
+                str(database),
+                "--current-commit",
+                current_commit,
+                "--target-commit",
+                target_commit,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+        return json.loads(completed.stdout)
+
+    same_schema = run(current, current)
+    assert same_schema == {
+        "schema_transition_required": False,
+        "schema_proof": "exact",
+        "schema_transition_reason": None,
+        "migration_metadata_unchanged": True,
+        "current_schema_heads": ["0075abcd"],
+        "target_schema_heads": ["0075abcd"],
+    }
+
+    (versions / "0075_initial.py").write_text(
+        "revision = '0075abcd'\ndown_revision = None\nbranch_labels = None\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repository), "add", "backend/migrations/versions"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repository), "commit", "-qm", "same-head metadata change"], check=True
+    )
+    metadata_changed_target = subprocess.run(
+        ["git", "-C", str(repository), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    metadata_changed = run(current, metadata_changed_target)
+    assert metadata_changed["schema_transition_required"] is True
+    assert metadata_changed["schema_proof"] == "exact"
+    assert metadata_changed["schema_transition_reason"] == "migration_metadata_changed"
+    assert metadata_changed["migration_metadata_unchanged"] is False
+    assert (
+        metadata_changed["current_schema_heads"]
+        == metadata_changed["target_schema_heads"]
+        == ["0075abcd"]
+    )
+
+    (versions / "0076_next.py").write_text(
+        "revision = '0076abcd'\ndown_revision = '0075abcd'\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repository), "add", "backend/migrations/versions"], check=True)
+    subprocess.run(["git", "-C", str(repository), "commit", "-qm", "schema 0076"], check=True)
+    target = subprocess.run(
+        ["git", "-C", str(repository), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    transition = run(current, target)
+    assert transition == {
+        "schema_transition_required": True,
+        "schema_proof": "exact",
+        "schema_transition_reason": "revision_heads_differ",
+        "migration_metadata_unchanged": False,
+        "current_schema_heads": ["0075abcd"],
+        "target_schema_heads": ["0076abcd"],
+    }
+
+    (versions / "0076_branch.py").write_text(
+        "revision = 'branchabcd'\ndown_revision = '0075abcd'\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repository), "add", "backend/migrations/versions"], check=True)
+    subprocess.run(["git", "-C", str(repository), "commit", "-qm", "ambiguous heads"], check=True)
+    ambiguous_target = subprocess.run(
+        ["git", "-C", str(repository), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    ambiguous = run(current, ambiguous_target)
+    assert ambiguous["schema_transition_required"] is True
+    assert ambiguous["schema_proof"] == "unresolved"
+    assert ambiguous["schema_transition_reason"] == "unresolved"
+    assert ambiguous["migration_metadata_unchanged"] is False
+    assert ambiguous["target_schema_heads"] == []
 
 
 def test_runtime_script_uses_windows_powershell_inbox_modules(
@@ -1408,6 +1788,50 @@ def test_runtime_script_uses_windows_powershell_inbox_modules(
     assert environment["UV_LINK_MODE"] == "copy"
     assert captured["command"][5] == str(
         REPOSITORY_ROOT / "scripts" / "recovery-runtime-boundary.ps1"
+    )
+
+
+def test_runtime_prepare_validate_failure_uses_bounded_substage_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    powershell = tmp_path / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    powershell.parent.mkdir(parents=True)
+    powershell.write_bytes(b"synthetic")
+
+    def run_stub(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            command,
+            returncode=1,
+            stdout=(
+                "HERMES_RECOVERY_RUNTIME_SUBSTAGE=runtime-validate\n"
+                "HERMES_RECOVERY_RUNTIME_EXCEPTION=PowerShellError\n"
+                "HERMES_RECOVERY_RUNTIME_LINE=72\n"
+            ),
+            stderr="C:\\private\\finance.db: payload",
+        )
+
+    monkeypatch.setattr(recovery_rehearsal, "_powershell", lambda: str(powershell))
+    monkeypatch.setattr(recovery_rehearsal, "run_owned_process", run_stub)
+    with pytest.raises(RecoveryRehearsalError) as captured:
+        recovery_rehearsal._run_runtime_script(
+            _proof(),
+            script_name="prepare-runtime.ps1",
+            arguments=["-Validate"],
+            stage="runtime-validate",
+            timeout=1,
+        )
+    error = captured.value
+    assert error.failure_substage == "runtime-validate"
+    assert error.failure_exception_type == "PowerShellError"
+    assert error.failure_line == 72
+    assert "finance.db" not in str(error)
+    assert "finance.db" not in json.dumps(
+        _failure_payload(
+            error.stage,
+            failure_substage=error.failure_substage,
+            failure_exception_type=error.failure_exception_type,
+            failure_line=error.failure_line,
+        )
     )
 
 
@@ -1473,6 +1897,7 @@ def _synthetic_bootstrap_checkout(
         "recovery-rehearsal.ps1",
         "recovery-bootstrap-boundary.ps1",
         "recovery-bootstrap-safety.ps1",
+        "recovery-source-stage.ps1",
     ):
         shutil.copy2(REPOSITORY_ROOT / "scripts" / name, scripts)
     for path in (

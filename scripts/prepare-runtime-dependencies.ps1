@@ -203,6 +203,11 @@ try {
     }
 }
 catch {
+    Write-Output "HERMES_RECOVERY_RUNTIME_SUBSTAGE=runtime-prepare"
+    Write-Output "HERMES_RECOVERY_RUNTIME_EXCEPTION=PowerShellError"
+    if ($_.InvocationInfo.ScriptLineNumber -gt 0 -and $_.InvocationInfo.ScriptLineNumber -lt 10000) {
+        Write-Output "HERMES_RECOVERY_RUNTIME_LINE=$($_.InvocationInfo.ScriptLineNumber)"
+    }
     Write-Error $_.Exception.Message
     exit 1
 }

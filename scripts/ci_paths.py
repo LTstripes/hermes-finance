@@ -9,6 +9,7 @@ base advance cannot hide a changed input. Missing/ambiguous evidence is full.
 from __future__ import annotations
 
 import argparse
+import re
 from pathlib import Path
 
 from docs_only_ci import (
@@ -75,6 +76,9 @@ BROWSER_TEST_PREFIXES = (
     "test_scratch_",
     "test_source_",
     "test_statement_import_",
+)
+RELEASE_NOTES_PATH = re.compile(
+    r"docs/release-notes-((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))\.md\Z"
 )
 
 
@@ -175,6 +179,50 @@ def classify_repo(repo: Path, base: str, head: str) -> frozenset[str]:
         return full
 
 
+def release_notes_only_path(repo: Path, base: str, head: str) -> str | None:
+    """Return the one safe release-notes path, including PR-owned history.
+
+    This is intentionally narrower than docs-only: only one regular text note
+    may change. Missing Git evidence, renames, deletions, mode changes, binary
+    content, or a second path keep the ordinary full classifier in charge.
+    """
+    try:
+        current = _load_records(repo, base, head)
+        if not current:
+            return None
+        code, raw_base, _stderr = _git(repo, "merge-base", "--all", base, head)
+        bases = raw_base.decode("ascii").splitlines()
+        if code != 0 or len(bases) != 1:
+            return None
+        owned = _load_records(repo, bases[0], head)
+        if not owned:
+            return None
+        records = current + owned
+        paths: set[str] = set()
+        for record in records:
+            match = RELEASE_NOTES_PATH.fullmatch(record.new_path)
+            if (
+                match is None
+                or record.binary
+                or record.status not in {"A", "M"}
+                or record.new_mode != REGULAR_FILE
+                or record.old_mode
+                != (ABSENT_MODE if record.status == "A" else REGULAR_FILE)
+                or record.old_path not in {None, record.new_path}
+                or not _plain_relative_path(record.new_path)
+            ):
+                return None
+            code, blob, _stderr = _git(
+                repo, "cat-file", "blob", f"{head}:{record.new_path}"
+            )
+            if code != 0 or b"\0" in blob:
+                return None
+            paths.add(record.new_path)
+        return next(iter(paths)) if len(paths) == 1 else None
+    except (OSError, UnicodeError):
+        return None
+
+
 def status_section_boundary(content: bytes) -> tuple[str, str] | None:
     """Compare everything outside the existing release/installation section."""
     text = content.decode("utf-8")
@@ -219,6 +267,13 @@ def main() -> int:
     args = parser.parse_args()
     if args.main_push:
         print(f"mode={main_push_mode(args.repo, args.base, args.head)}")
+        return 0
+    notes_path = release_notes_only_path(args.repo, args.base, args.head)
+    if notes_path is not None:
+        print("mode=release-notes-only")
+        print(f"release_notes_path={notes_path}")
+        for area in AREAS:
+            print(f"{area}=false")
         return 0
     selected = classify_repo(args.repo, args.base, args.head)
     print("mode=full" if selected else "mode=docs-only")
