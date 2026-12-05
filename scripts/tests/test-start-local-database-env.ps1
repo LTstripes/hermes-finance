@@ -36,7 +36,7 @@ $envFile = Join-Path $checkout ".env"
 $database = Join-Path $root "Synthetic Data/finance.db"
 $inherited = $database
 $encoding = New-Object Text.UTF8Encoding($true)
-$names = @("HERMES_FINANCE_DATABASE_PATH", "HERMES_SYNTHETIC_DATABASE_ROOT", "HERMES_DATABASE_TEST_MODE", "HERMES_DATABASE_TEST_LOG", "HERMES_DATABASE_TEST_PYTHON", "HERMES_DATABASE_TEST_EXPECTED", "HERMES_FINANCE_RECOVERY_READINESS_TOKEN", "HERMES_FINANCE_RECOVERY_DATABASE_IDENTITY", "HERMES_FINANCE_RECOVERY_CHECKOUT_SHA")
+$names = @("HERMES_FINANCE_DATABASE_PATH", "HERMES_SYNTHETIC_DATABASE_ROOT", "HERMES_DATABASE_TEST_MODE", "HERMES_DATABASE_TEST_LOG", "HERMES_DATABASE_TEST_PYTHON", "HERMES_DATABASE_TEST_EXPECTED", "HERMES_DATABASE_TEST_RESTORE_EXPECTED", "HERMES_FINANCE_RECOVERY_READINESS_TOKEN", "HERMES_FINANCE_RECOVERY_DATABASE_IDENTITY", "HERMES_FINANCE_RECOVERY_CHECKOUT_SHA", "UV_PROJECT_ENVIRONMENT")
 $saved = @{}
 foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, "Process") }
 try {
@@ -96,8 +96,14 @@ function Get-HermesPreviewStartBinding { param($Checkout) return [pscustomobject
 function Assert-HermesPreviewPinnedRuntimeBoundary { param($Checkout) if ($env:HERMES_DATABASE_TEST_MODE -eq "pinned") { return $env:HERMES_DATABASE_TEST_EXPECTED }; return $null }
 function Start-Process {
     param($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle, [switch]$NoNewWindow, [switch]$PassThru)
-    if ($env:HERMES_DATABASE_TEST_MODE -in @("preview", "pinned")) {
+    if ($env:HERMES_DATABASE_TEST_MODE -in @("preview", "pinned", "recovery")) {
         if ($env:HERMES_FINANCE_DATABASE_PATH -cne $env:HERMES_DATABASE_TEST_EXPECTED) { throw "Wrong pinned child environment" }
+        if ($env:HERMES_DATABASE_TEST_MODE -eq "recovery" -and
+            ($env:HERMES_FINANCE_RECOVERY_READINESS_TOKEN -cne ("a" * 64) -or
+             $env:HERMES_FINANCE_RECOVERY_DATABASE_IDENTITY -cne ("b" * 64) -or
+             $env:HERMES_FINANCE_RECOVERY_CHECKOUT_SHA -cne ("c" * 40))) {
+            throw "Recovery identity was not preserved for the readiness child"
+        }
     }
     elseif ($null -ne $env:HERMES_FINANCE_DATABASE_PATH) { throw "Child override was not cleared" }
     Add-Content -LiteralPath $env:HERMES_DATABASE_TEST_LOG -Value "spawn"
@@ -106,7 +112,14 @@ function Start-Process {
 }
 function Get-HermesPreviewProcessIdentity { param($Backend) return [pscustomobject]@{ ProcessId=$Backend.Id } }
 function Wait-ForPreviewStack { param($Backend, $Identity, $Binding, $Port) }
-function Wait-ForProductionStack { param($Backend, $RequireRecoverySurfaces, $ExpectedRecoveryToken, $ExpectedDatabaseIdentity, $ExpectedCheckoutSha) }
+function Wait-ForProductionStack {
+    param($Backend, $RequireRecoverySurfaces, $ExpectedRecoveryToken, $ExpectedDatabaseIdentity, $ExpectedCheckoutSha)
+    if ($env:HERMES_DATABASE_TEST_MODE -eq "recovery" -and
+        (-not $RequireRecoverySurfaces -or $ExpectedRecoveryToken -cne ("a" * 64) -or
+         $ExpectedDatabaseIdentity -cne ("b" * 64) -or $ExpectedCheckoutSha -cne ("c" * 40))) {
+        throw "Recovery readiness did not retain the verified identity"
+    }
+}
 function Stop-ProcessTree { param($Process, $Name) }
 '@
     foreach ($name in @("prepare-preview-lib.ps1", "recovery-runtime-safety.ps1", "recovery-readiness.ps1")) { Copy-Item -LiteralPath (Join-Path $repo "scripts/$name") -Destination "$checkout/scripts/$name" }
@@ -117,7 +130,7 @@ function Stop-ProcessTree { param($Process, $Name) }
     Check ($at -gt 0) "stock main located"
     $source = $source.Insert($at, $injection + [char]10)
     $source = $source.Replace('exit $exitCode', @'
-if ($env:HERMES_FINANCE_DATABASE_PATH -cne $env:HERMES_DATABASE_TEST_EXPECTED) { throw "Caller environment was not restored" }
+if ($env:HERMES_FINANCE_DATABASE_PATH -cne $env:HERMES_DATABASE_TEST_RESTORE_EXPECTED) { throw "Caller environment was not restored" }
 Add-Content -LiteralPath $env:HERMES_DATABASE_TEST_LOG -Value "restored"
 exit $exitCode
 '@)
@@ -126,21 +139,35 @@ exit $exitCode
     $env:HERMES_DATABASE_TEST_PYTHON = $python
     $env:HERMES_DATABASE_TEST_EXPECTED = $database
     foreach ($name in @("HERMES_FINANCE_RECOVERY_READINESS_TOKEN", "HERMES_FINANCE_RECOVERY_DATABASE_IDENTITY", "HERMES_FINANCE_RECOVERY_CHECKOUT_SHA")) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
-    foreach ($mode in @("equal", "relative", "different", "missing", "launch-failure", "pinned", "preview")) {
+    foreach ($mode in @("equal", "relative", "different", "missing", "launch-failure", "pinned", "preview", "recovery", "recovery-invalid", "recovery-invalid-db")) {
         $env:HERMES_DATABASE_TEST_MODE = $mode
         $env:HERMES_DATABASE_TEST_LOG = Join-Path $root "$mode.log"
         $env:HERMES_FINANCE_DATABASE_PATH = $database
+        if ($mode -eq "recovery-invalid-db") { $env:HERMES_FINANCE_DATABASE_PATH = "relative.db" }
+        $env:HERMES_DATABASE_TEST_RESTORE_EXPECTED = $env:HERMES_FINANCE_DATABASE_PATH
+        if ($mode -in @("recovery", "recovery-invalid", "recovery-invalid-db")) {
+            Remove-Item -LiteralPath $envFile -ErrorAction SilentlyContinue
+            $env:HERMES_FINANCE_RECOVERY_READINESS_TOKEN = "a" * 64
+            $env:HERMES_FINANCE_RECOVERY_DATABASE_IDENTITY = "b" * 64
+            $env:HERMES_FINANCE_RECOVERY_CHECKOUT_SHA = if ($mode -eq "recovery-invalid") { "bad" } else { "c" * 40 }
+            $env:UV_PROJECT_ENVIRONMENT = Join-Path $checkout "backend/.venv"
+        }
+        else {
+            foreach ($name in @("HERMES_FINANCE_RECOVERY_READINESS_TOKEN", "HERMES_FINANCE_RECOVERY_DATABASE_IDENTITY", "HERMES_FINANCE_RECOVERY_CHECKOUT_SHA")) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+            Remove-Item Env:UV_PROJECT_ENVIRONMENT -ErrorAction SilentlyContinue
+        }
         $content = if ($mode -eq "relative") { "HERMES_FINANCE_DATABASE_PATH='../../Synthetic Data/finance.db'" } elseif ($mode -eq "different") { "HERMES_FINANCE_DATABASE_PATH=other.db" } elseif ($mode -eq "missing") { "UNRELATED=synthetic-private-value" } else { "HERMES_FINANCE_DATABASE_PATH='$database'" }
-        [IO.File]::WriteAllText($envFile, $content, $encoding)
+        if ($mode -notin @("recovery", "recovery-invalid", "recovery-invalid-db")) { [IO.File]::WriteAllText($envFile, $content, $encoding) }
         $arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "$checkout/scripts/start-local.ps1", "-ExitAfterReady")
         if ($mode -eq "preview") { $arguments += @("-PreviewPort", "18869") }
+        if ($mode -in @("recovery", "recovery-invalid", "recovery-invalid-db")) { $arguments += "-RecoveryReadiness" }
         $output = & $powerShell @arguments 2>&1 | Out-String
-        $expectedCode = if ($mode -in @("different", "missing", "launch-failure")) { 1 } else { 0 }
+        $expectedCode = if ($mode -in @("different", "missing", "launch-failure", "recovery-invalid", "recovery-invalid-db")) { 1 } else { 0 }
         Check ($LASTEXITCODE -eq $expectedCode) "stock main expected exit: $mode"
         $log = @(Get-Content -LiteralPath $env:HERMES_DATABASE_TEST_LOG)
         Check ($log -contains "restored") "stock main caller restored: $mode"
-        Check (($log -contains "spawn") -eq ($mode -notin @("different", "missing"))) "refusal before process creation: $mode"
-        Check (($log -contains "guard") -eq ($mode -notin @("preview", "pinned"))) "pinned starts preserve existing admission: $mode"
+        Check (($log -contains "spawn") -eq ($mode -notin @("different", "missing", "recovery-invalid", "recovery-invalid-db"))) "refusal before process creation: $mode"
+        Check (($log -contains "guard") -eq ($mode -notin @("preview", "pinned", "recovery", "recovery-invalid", "recovery-invalid-db"))) "pinned/recovery starts preserve existing admission: $mode"
         Check (-not $output.Contains($database) -and -not $output.Contains("synthetic-private-value")) "stock output contains no paths or dotenv values: $mode"
     }
 }
