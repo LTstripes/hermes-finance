@@ -49,14 +49,23 @@ function Assert-HermesRecoveryStageRoot {
     }
     catch { throw 'Recovery source staging owner role is unavailable.' }
     $trustedRootSids = @($rootOwnerSid, 'S-1-5-18', 'S-1-5-32-544')
-    $readOnlyGrants = @('ReadAndExecute, Synchronize', 'ReadAndExecute', 'Read, Synchronize', 'Read')
+    $readOnlyMask = [int](
+        [Security.AccessControl.FileSystemRights]::ReadData -bor
+        [Security.AccessControl.FileSystemRights]::ListDirectory -bor
+        [Security.AccessControl.FileSystemRights]::ReadExtendedAttributes -bor
+        [Security.AccessControl.FileSystemRights]::ReadAttributes -bor
+        [Security.AccessControl.FileSystemRights]::ReadPermissions -bor
+        [Security.AccessControl.FileSystemRights]::Synchronize -bor
+        [Security.AccessControl.FileSystemRights]::Traverse -bor
+        [Security.AccessControl.FileSystemRights]::ExecuteFile
+    )
     foreach ($rule in $rootAcl.Access) {
         if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) {
             throw 'Recovery source staging root has an unexpected deny rule.'
         }
         $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
-        $rights = ([string]$rule.FileSystemRights).Trim()
-        if ($trustedRootSids -notcontains $sid -and $readOnlyGrants -notcontains $rights) {
+        $rights = [int]$rule.FileSystemRights
+        if ($trustedRootSids -notcontains $sid -and ($rights -band (-bnot $readOnlyMask)) -ne 0) {
             throw 'Recovery source staging root has a broad write grant.'
         }
     }
