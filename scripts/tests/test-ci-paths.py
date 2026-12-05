@@ -28,6 +28,7 @@ from ci_paths import (
     FRONTEND_AREAS,
     classify_repo,
     main_push_mode,
+    release_notes_only_path,
     selected_areas,
 )
 from ci_run_receipt import inherited_verdict, timing_summary
@@ -426,6 +427,68 @@ class GitTests(unittest.TestCase):
         # Endpoint diff is docs-only; PR-owned history still contains scripts.
         self.assertEqual(classify_repo(self.repo, advanced, head), FULL)
 
+    def test_release_notes_only_is_exact_and_rejects_every_other_input(self) -> None:
+        path = "docs/release-notes-1.30.0.md"
+        head = self.commit(path, b"# Finance 1.30.0\n\n## Changes\n\nSynthetic.\n")
+        self.assertEqual(release_notes_only_path(self.repo, self.base, head), path)
+        self.assertIsNone(release_notes_only_path(self.repo, "not-a-sha", head))
+        output = subprocess.check_output(
+            [
+                sys.executable,
+                "-B",
+                str(ROOT / "scripts/ci_paths.py"),
+                "--repo",
+                str(self.repo),
+                "--base",
+                self.base,
+                "--head",
+                head,
+            ],
+            text=True,
+        )
+        self.assertEqual(
+            output.splitlines(),
+            ["mode=release-notes-only", f"release_notes_path={path}"]
+            + [f"{area}=false" for area in AREAS],
+        )
+
+        self.git("checkout", "-b", "advanced-base", self.base)
+        advanced = self.commit("scripts/shared.py", b"synthetic shared input\n")
+        self.assertIsNone(release_notes_only_path(self.repo, advanced, head))
+        self.assertEqual(classify_repo(self.repo, advanced, head), FULL)
+
+    def test_release_notes_candidate_fails_closed_on_binary_rename_and_mixed_diff(self) -> None:
+        note = "docs/release-notes-1.30.0.md"
+        base = self.commit(note, b"# Finance 1.30.0\n")
+        binary = self.commit(note, b"# Finance 1.30.0\n\0hidden")
+        self.assertIsNone(release_notes_only_path(self.repo, base, binary))
+        self.git("mv", note, "docs/release-notes-1.30.1.md")
+        self.git("commit", "-m", "synthetic rename")
+        renamed = self.git("rev-parse", "HEAD")
+        self.assertIsNone(release_notes_only_path(self.repo, binary, renamed))
+
+        self.git("checkout", "main")
+        package = self.commit(note, b"# Finance 1.30.0\n")
+        mixed = self.commit("CHANGELOG.md", b"Synthetic package summary\n")
+        self.assertIsNone(release_notes_only_path(self.repo, self.base, mixed))
+        self.assertEqual(classify_repo(self.repo, self.base, mixed), FULL)
+
+    def test_four_slice_aggregate_uses_union_and_main_push_stays_full(self) -> None:
+        base = self.base
+        self.git("checkout", "-b", "integration/package", base)
+        frontend = self.commit("frontend/src/money.test.ts", b"synthetic ui test\n")
+        self.assertEqual(classify_repo(self.repo, base, frontend), frozenset({"frontend"}))
+        backend = self.commit("backend/tests/test_accounts.py", b"synthetic reader test\n")
+        self.assertEqual(classify_repo(self.repo, frontend, backend), frozenset({"backend"}))
+        prose = self.commit("docs/DEVELOPMENT.md", b"Synthetic D4 prose\n")
+        self.assertEqual(classify_repo(self.repo, backend, prose), frozenset())
+        notes = self.commit(
+            "docs/release-notes-1.30.0.md", b"# Finance 1.30.0\n\nSynthetic notes\n"
+        )
+        self.assertIsNone(release_notes_only_path(self.repo, base, notes))
+        self.assertEqual(classify_repo(self.repo, base, notes), FULL)
+        self.assertEqual(main_push_mode(self.repo, base, notes), "full")
+
     def test_prose_blobs_and_disconnected_history_fail_closed(self) -> None:
         prose = self.commit("README.md", b"ordinary prose\n")
         self.assertEqual(classify_repo(self.repo, self.base, prose), frozenset())
@@ -482,7 +545,28 @@ class WorkflowTests(unittest.TestCase):
         action: str = "synchronize",
         label: str = "",
     ) -> bool:
-        expr = self.condition(job)
+        return self.expression_runs(
+            self.condition(job), event=event, result=result, mode=mode,
+            areas=areas, labels=labels, visual_run=visual_run,
+            visual_result=visual_result, cancelled=cancelled,
+            action=action, label=label,
+        )
+
+    def expression_runs(
+        self,
+        expr: str,
+        *,
+        event: str = "pull_request",
+        result: str = "success",
+        mode: str = "full",
+        areas: dict[str, str] | None = None,
+        labels: tuple[str, ...] = (),
+        visual_run: str = "false",
+        visual_result: str = "success",
+        cancelled: bool = False,
+        action: str = "synchronize",
+        label: str = "",
+    ) -> bool:
         for control_label in ("ci:full", "ci:windows"):
             expr = expr.replace(
                 f"contains(github.event.pull_request.labels.*.name, '{control_label}')",
@@ -799,8 +883,9 @@ class WorkflowTests(unittest.TestCase):
         final = self.job("ci-ok").split("- name: Verify full main push coverage", 1)[1]
         self.assertIn("if: github.event_name == 'push' && needs.docs-only-classify.outputs.mode == 'full'", final)
         script = textwrap.dedent(final.split("python3 - <<'PY'\n", 1)[1].split("          PY", 1)[0])
+        self.assertIn('"release-notes-verification"', script)
         outcomes = {job: {"result": "success"} for job in (*OWNERS, "visual-audit", "privacy", "docs-only-classify")}
-        outcomes.update({job: {"result": "skipped"} for job in ("docs-fast-path", "visual-audit-paths")})
+        outcomes.update({job: {"result": "skipped"} for job in ("docs-fast-path", "visual-audit-paths", "release-notes-verification")})
 
         def verify(results):
             return subprocess.run([sys.executable, "-c", script], capture_output=True,
@@ -809,6 +894,34 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(verify(outcomes), 0)
         for job in (*OWNERS, "visual-audit", "privacy", "docs-only-classify"):
             self.assertNotEqual(verify({**outcomes, job: {"result": "skipped"}}), 0, job)
+
+    def test_release_notes_fast_path_requires_classifier_and_matching_terminal_verdict(self) -> None:
+        classifier = self.job("docs-only-classify")
+        self.assertIn("release_notes_path:", classifier)
+        verifier = self.job("release-notes-verification")
+        self.assertIn("release-notes-only", verifier)
+        self.assertNotIn("github.event.pull_request.labels", verifier)
+        self.assertTrue(self.runs("release-notes-verification", mode="release-notes-only", labels=("ci:windows",)))
+        self.assertTrue(self.runs("release-notes-verification", mode="release-notes-only", labels=("ci:full",)))
+        self.assertFalse(self.runs("release-notes-verification", mode="full"))
+        self.assertIn("release-notes-only", self.job("docs-fast-path"))
+        self.assertIn("scripts/release_notes_ci.py", self.job("docs-fast-path"))
+        terminal = self.job("ci-ok")
+        self.assertIn("Require the matching prose fast-path verdict", terminal)
+        self.assertIn("needs.docs-fast-path.result", terminal)
+        step_condition = terminal.split("- name: Require the matching prose fast-path verdict\n        if:", 1)[1].split("        env:", 1)[0].strip()
+        self.assertIn("(!(github.event.action == 'labeled') || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:windows')", step_condition)
+        step_condition = step_condition.removeprefix(">-").removeprefix("|-").strip()
+        self.assertTrue(self.expression_runs(step_condition, mode="release-notes-only"))
+        for action, label in (("labeled", "triage"), ("labeled", "ci:full"), ("labeled", "ci:windows")):
+            self.assertFalse(
+                self.expression_runs(
+                    step_condition, mode="release-notes-only", action=action,
+                    label=label, labels=(label,),
+                ),
+                (action, label),
+            )
+        self.assertIn("test-release-notes-ci.py", self.job("privacy"))
 
     def test_full_label_bypasses_docs_area_and_visual_filters(self) -> None:
         for job in (*OWNERS, "visual-audit"):
