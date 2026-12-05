@@ -98,6 +98,11 @@ try {
     )
     [void]$readonlyAcl.AddAccessRule($everyoneReadRule)
     Set-Acl -LiteralPath $readonlyRoot -AclObject $readonlyAcl
+    foreach ($rule in (Get-Acl -LiteralPath $readonlyRoot).Access) {
+        $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+        $role = if (@($ownerSid.Value, 'S-1-5-18', 'S-1-5-32-544') -contains $sid) { 'trusted' } else { 'non-role' }
+        Write-Output ("Synthetic root ACE: role={0}; type={1}; rights=0x{2:X8}" -f $role, $rule.AccessControlType, [int]$rule.FileSystemRights)
+    }
     Assert-HermesRecoveryStageRoot -Path $readonlyRoot | Out-Null
     Assert-StageTest -Condition $true -Name 'read-only non-role root grant is accepted'
 
