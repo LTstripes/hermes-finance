@@ -27,17 +27,20 @@ _UNSUPPORTED_PUBLICATION_ACTION = "recovery-point publication was not completed"
 
 _FAILURE_GUIDANCE = {
     "database_admission_busy": (
-        "database_admission", "busy",
+        "database_admission",
+        "busy",
         "An active or unknown operation holds database admission. Do not start another backup; "
-        "verify process ownership first and use O4 if ownership remains ambiguous."
+        "verify process ownership first and use O4 if ownership remains ambiguous.",
     ),
     "database_recovery_fenced": (
-        "database_admission", "fenced",
-        "Recovery fence is active. Follow the existing O4 recovery procedure; do not clear it or retry publication."
+        "database_admission",
+        "fenced",
+        "Recovery fence is active. Follow the existing O4 recovery procedure; do not clear it or retry publication.",
     ),
     "database_admission_unavailable": (
-        "database_admission", "unavailable",
-        "Database admission could not be acquired. Check the local runtime environment, then retry."
+        "database_admission",
+        "unavailable",
+        "Database admission could not be acquired. Check the local runtime environment, then retry.",
     ),
 }
 
@@ -124,7 +127,8 @@ def _failure_payload(
         "action_required": action_required,
         "failure_stage": failure_stage,
         "failure_code": failure_code,
-        "next_step": next_step or "Inspect the local operation receipt and follow the existing O4 recovery procedure.",
+        "next_step": next_step
+        or "Inspect the local operation receipt and follow the existing O4 recovery procedure.",
     }
 
 
@@ -136,8 +140,11 @@ def _classify_failure(error: Exception) -> tuple[str, str, str]:
         causes.append(current)
         current = current.__cause__ or current.__context__
     if any(isinstance(cause, _ArgumentFailure) for cause in causes):
-        return ("preflight", "invalid_arguments",
-                "Check the required explicit destination and protection pair, then retry.")
+        return (
+            "preflight",
+            "invalid_arguments",
+            "Check the required explicit destination and protection pair, then retry.",
+        )
     for cause in causes:
         if isinstance(cause, AdmissionError):
             code = str(cause)
@@ -146,22 +153,48 @@ def _classify_failure(error: Exception) -> tuple[str, str, str]:
     for cause in causes:
         message = str(cause)
         if "reparse path" in message or "reparse" in message:
-            return ("destination_preflight", "destination_reparse",
-                    "Choose the already Owner-accepted non-reparse destination and retry.")
+            return (
+                "destination_preflight",
+                "destination_reparse",
+                "Choose the already Owner-accepted non-reparse destination and retry.",
+            )
         if "not readable and writable" in message or isinstance(cause, PermissionError):
-            return ("destination_preflight", "destination_access",
-                    "Restore the current user's access to the existing accepted destination and retry.")
+            return (
+                "destination_preflight",
+                "destination_access",
+                "Restore the current user's access to the existing accepted destination and retry.",
+            )
         if "destination lock is contended or stale" in message:
-            return ("destination_lock", "destination_busy",
-                    "Do not create a parallel recovery point. Verify no publisher owns the destination lock, then follow O4 if uncertain.")
-        if "SQLite" in message or "schema" in message or "foreign key" in message or "integrity" in message:
-            return ("verification", "verification_failed",
-                    "Preserve prior verified points and evidence. Do not use the failed artifact; follow O4 before retrying.")
-        if "read-back verification failed" in message or "full hash changed on read-back" in message:
-            return ("read_back", "verification_failed",
-                    "Preserve the prior verified point and evidence. Follow O4 before any retry.")
-    return ("publication", "publication_failed",
-            "Preserve prior verified points and the local receipt. Follow O4 before retrying.")
+            return (
+                "destination_lock",
+                "destination_busy",
+                "Do not create a parallel recovery point. Verify no publisher owns the destination lock, then follow O4 if uncertain.",
+            )
+        if (
+            "SQLite" in message
+            or "schema" in message
+            or "foreign key" in message
+            or "integrity" in message
+        ):
+            return (
+                "verification",
+                "verification_failed",
+                "Preserve prior verified points and evidence. Do not use the failed artifact; follow O4 before retrying.",
+            )
+        if (
+            "read-back verification failed" in message
+            or "full hash changed on read-back" in message
+        ):
+            return (
+                "read_back",
+                "verification_failed",
+                "Preserve the prior verified point and evidence. Follow O4 before any retry.",
+            )
+    return (
+        "publication",
+        "publication_failed",
+        "Preserve prior verified points and the local receipt. Follow O4 before retrying.",
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -1067,8 +1067,13 @@ def test_cli_parser_failure_does_not_echo_private_argv(
     ],
 )
 def test_cli_reports_safe_database_admission_cause(
-    monkeypatch, synthetic_database, tmp_path: Path, capsys,
-    admission_error: str, code: str, step: str,
+    monkeypatch,
+    synthetic_database,
+    tmp_path: Path,
+    capsys,
+    admission_error: str,
+    code: str,
+    step: str,
 ) -> None:
     monkeypatch.setattr(
         protected_backup_cli,
@@ -1077,12 +1082,18 @@ def test_cli_reports_safe_database_admission_cause(
             protected_backup_cli.AdmissionError(admission_error)
         ),
     )
-    exit_code = protected_backup_main([
-        "--destination", str(tmp_path / "accepted-destination"),
-        "--database", str(synthetic_database.database_path),
-        "--protection-state", PROTECTION_STATE,
-        "--protection-mode", PROTECTION_MODE,
-    ])
+    exit_code = protected_backup_main(
+        [
+            "--destination",
+            str(tmp_path / "accepted-destination"),
+            "--database",
+            str(synthetic_database.database_path),
+            "--protection-state",
+            PROTECTION_STATE,
+            "--protection-mode",
+            PROTECTION_MODE,
+        ]
+    )
     payload = json.loads(capsys.readouterr().out)
     assert exit_code == 2
     assert payload["status"] == "action_required"
