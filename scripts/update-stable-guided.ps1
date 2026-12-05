@@ -1,10 +1,10 @@
 ﻿<#
 .SYNOPSIS
-    Guide the Owner through an explicit backup-first OPS02 and optional Start.
+    Perform a preflighted, backup-first Stable update and verified Start.
 .DESCRIPTION
-    Run from canonical Main. DryRun performs local reads only (no Git fetch/pull,
-    prompts, backup, update or Start). Only a literal absolute database selector
-    is accepted from Stable/.env; interpolation and duplicate selectors refuse.
+    Run from canonical Main. DryRun performs local reads only. An explicit
+    TargetVersion authorizes one update; the script does not pull Main or prompt
+    between stages. Only Stable's proven start-local process tree may be stopped.
 #>
 [CmdletBinding()]
 param(
@@ -93,11 +93,77 @@ function Get-HermesGuidedListeners {
     return [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
 }
 
-function Assert-HermesGuidedPortFree {
-    try { $listeners = @(Get-HermesGuidedListeners) }
-    catch { throw "Cannot inspect runtime port 8000; update is blocked." }
-    if (@($listeners | Where-Object { $_.Port -eq 8000 }).Count) {
-        throw "Port 8000 is occupied; stop the owned runtime before updating."
+function Get-HermesGuidedStableProcess {
+    param([string]$Stable)
+    $stableStart = [IO.Path]::GetFullPath((Join-Path $Stable 'scripts\start-local.ps1'))
+    try {
+        $listeners = @(Get-NetTCPConnection -State Listen -LocalPort 8000 -ErrorAction Stop)
+    } catch { throw "Cannot inspect runtime port 8000; update is blocked (runtime_owner_unknown)." }
+    if (-not $listeners.Count) { return $null }
+    $ids = @($listeners | ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique)
+    if ($ids.Count -ne 1) { throw "Port 8000 has multiple owners; update is blocked (runtime_owner_unknown)." }
+    try { $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop) }
+    catch { throw "Cannot verify port 8000 process ownership; update is blocked (runtime_owner_unknown)." }
+    $byId = @{}
+    foreach ($process in $processes) { $byId[[int]$process.ProcessId] = $process }
+    $listener = $byId[$ids[0]]
+    if ($null -eq $listener) { throw "Port 8000 owner disappeared during preflight (runtime_owner_unknown)." }
+    $cursor = $listener
+    $seen = @{}
+    while ($null -ne $cursor -and -not $seen.ContainsKey([int]$cursor.ProcessId)) {
+        $seen[[int]$cursor.ProcessId] = $true
+        if ([string]$cursor.Name -match '^(?i:uv)(\.exe)?$' -and
+            [string]$cursor.CommandLine -match '(?i)(^|\s)run(\s|$)' -and
+            [string]$cursor.CommandLine -match '(?i)hermes-finance-api') {
+            $parent = $byId[[int]$cursor.ParentProcessId]
+            while ($null -ne $parent -and -not $seen.ContainsKey([int]$parent.ProcessId)) {
+                $seen[[int]$parent.ProcessId] = $true
+                if ([string]$parent.Name -match '^(?i:powershell|pwsh)(\.exe)?$' -and
+                    [string]$parent.CommandLine -match '(?i)(?:-file\s+|&\s*["'']?)' -and
+                    [string]$parent.CommandLine.IndexOf($stableStart, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    return $parent
+                }
+                $parent = $byId[[int]$parent.ParentProcessId]
+            }
+            break
+        }
+        $cursor = $byId[[int]$cursor.ParentProcessId]
+    }
+    throw "Port 8000 is owned by an unknown process; update is blocked (runtime_owner_unknown)."
+}
+
+function Stop-HermesGuidedStable {
+    param($Plan)
+    $owner = Get-HermesGuidedStableProcess $Plan.Stable
+    if ($null -eq $owner) { Write-Host "Stable is already stopped."; return }
+    $currentTag = Invoke-HermesGuidedGit $Plan.Stable @('describe','--tags','--exact-match','HEAD')
+    $currentHealth = $null
+    try { $currentHealth = Invoke-RestMethod -Uri 'http://127.0.0.1:8000/api/health' -TimeoutSec 3 } catch { }
+    if ($currentTag -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
+        $null -eq $currentHealth -or [string]$currentHealth.version -cne $currentTag.Substring(1)) {
+        throw "Stable process identity/version could not be verified; update is blocked (runtime_owner_unknown)."
+    }
+    try {
+        Close-HermesGuidedStableWindow -ProcessId ([int]$owner.ProcessId) -TimeoutSeconds 30
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        do {
+            Start-Sleep -Milliseconds 250
+            $stillOwned = Get-HermesGuidedStableProcess $Plan.Stable
+            if ($null -eq $stillOwned) { break }
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if ($null -ne $stillOwned) { throw 'stop timed out' }
+    } catch { throw "The verified Stable runtime did not stop cleanly; update is blocked (runtime_stop_failed)." }
+    Write-Host "Verified Stable runtime stopped."
+}
+
+function Close-HermesGuidedStableWindow {
+    param([int]$ProcessId, [int]$TimeoutSeconds)
+    $process = Get-Process -Id $ProcessId -ErrorAction Stop
+    if (-not $process.CloseMainWindow()) {
+        throw "Stable launcher did not accept a graceful close request."
+    }
+    if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+        throw "Stable launcher did not exit within the bounded stop window."
     }
 }
 
@@ -109,9 +175,14 @@ function Get-HermesGuidedPlan {
     $Stable = [IO.Path]::GetFullPath($Stable)
     if ($Stable.TrimEnd('\', '/') -ieq $Main) { throw "Stable and Main must be separate checkouts." }
     $database = Get-HermesGuidedDatabase $Stable
+    $currentTag = Invoke-HermesGuidedGit $Stable @('describe','--tags','--exact-match','HEAD')
+    if ($currentTag -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+        throw "Stable is not pinned to an exact immutable release tag."
+    }
+    $alreadyCurrent = $currentTag.Substring(1) -ceq $versionNumber
     $backup = Join-Path (Split-Path $Main -Parent) "Backups\stable-$versionNumber-update"
-    if (Test-Path -LiteralPath $backup) { throw "Proposed backup directory already exists; refusing reuse." }
-    return [pscustomobject]@{ Main=$Main; Stable=$Stable; Version=$versionNumber; Database=$database; Backup=$backup }
+    if ((Test-Path -LiteralPath $backup) -and -not $alreadyCurrent) { throw "Proposed backup directory already exists; refusing reuse." }
+    return [pscustomobject]@{ Main=$Main; Stable=$Stable; Version=$versionNumber; Database=$database; Backup=$backup; AlreadyCurrent=$alreadyCurrent }
 }
 
 function Format-HermesGuidedCommand {
@@ -157,7 +228,8 @@ function Assert-HermesGuidedStartEnvironment {
 
 function Start-HermesGuidedStable {
     param($Plan)
-    Assert-HermesGuidedPortFree
+    $owner = Get-HermesGuidedStableProcess $Plan.Stable
+    if ($null -ne $owner) { throw "Port 8000 remains occupied after update; Start is blocked (runtime_busy)." }
     $start = Join-Path $Plan.Stable 'scripts\start-local.ps1'
     $process = Start-HermesGuidedPowerShell $start $Plan.Stable Normal
     $deadline = [DateTime]::UtcNow.AddSeconds(90)
@@ -176,28 +248,40 @@ function Start-HermesGuidedStable {
     throw "Stable health readback timed out; inspect runtime state before retrying."
 }
 
+function Assert-HermesGuidedAlreadyCurrent {
+    param($Plan)
+    $owner = Get-HermesGuidedStableProcess $Plan.Stable
+    if ($null -eq $owner) {
+        throw "Stable is already at the requested tag but stopped; inspect the prior operation receipt before any Start (already_current_stopped)."
+    }
+    $health = $null
+    try { $health = Invoke-RestMethod -Uri 'http://127.0.0.1:8000/api/health' -TimeoutSec 3 } catch { }
+    if ($null -eq $health -or [string]$health.version -cne $Plan.Version) {
+        throw "Stable is already at the requested tag but health/version does not verify; inspect the prior operation receipt (already_current_unverified)."
+    }
+    Write-Host "Stable already runs the requested immutable version; no backup, update or Start repeated."
+}
+
 function Invoke-HermesGuidedOperation {
     param([string]$Main, [string]$Stable, [string]$Version, [switch]$DryRun)
     Assert-HermesGuidedMain $Main
     $plan = Get-HermesGuidedPlan $Main $Stable $Version
     Assert-HermesGuidedStartEnvironment $plan
-    if (-not $DryRun) {
-        Assert-HermesGuidedPortFree
-        Write-Host "Main synchronization: git pull --ff-only origin main"
-        if ((Read-Host 'Type PULL to confirm fetching and fast-forwarding Main') -cne 'PULL') { throw "Main synchronization cancelled." }
-        $null = Invoke-HermesGuidedGit $Main @('pull', '--ff-only', 'origin', 'main')
-        Assert-HermesGuidedMain $Main
-        $plan = Get-HermesGuidedPlan $Main $Stable $Version
+    if ($plan.AlreadyCurrent) {
+        Assert-HermesGuidedAlreadyCurrent $plan
+        return
     }
+    # No implicit Main synchronization: candidate SHA and CI remain the explicit
+    # release inputs verified by OPS02.
     Write-Host (Format-HermesGuidedCommand $plan)
     if ($DryRun) { return }
-    if ((Read-Host "Verify the proposed accepted production database and backup path; type $($plan.Version) to authorize OPS02") -cne $plan.Version) { throw "Stable update cancelled." }
     Assert-HermesGuidedMain $Main
-    Assert-HermesGuidedPortFree
     $freshPlan = Get-HermesGuidedPlan $Main $Stable $Version
     if ($freshPlan.Database -cne $plan.Database) { throw "Database selector changed after confirmation; update blocked." }
+    $null = Get-HermesGuidedStableProcess $plan.Stable
+    Stop-HermesGuidedStable $plan
     Invoke-HermesGuidedUpdate $plan
-    if ((Read-Host 'Type START to authorize the separate Stable Start') -ceq 'START') { Start-HermesGuidedStable $plan }
+    Start-HermesGuidedStable $plan
 }
 
 try {
