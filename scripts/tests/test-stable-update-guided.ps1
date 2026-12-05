@@ -1,4 +1,4 @@
-﻿# Synthetic guided OPS02 boundaries: no real checkout, dotenv, DB or listener.
+# Synthetic guided OPS02 boundaries: no real checkout, dotenv, DB or listener.
 [CmdletBinding()]
 param()
 Set-StrictMode -Version 2.0
@@ -81,19 +81,66 @@ function Write-Selector([string]$Text) { [IO.File]::WriteAllText($envFile, $Text
 $valid = "UNRELATED=synthetic-secret`nOTHER_KEY=synthetic-secret-other-key`nHERMES_FINANCE_DATABASE_PATH='$db' # path only`nOTHER=synthetic-secret-other"
 Write-Selector $valid
 $realMain = ${function:Assert-HermesGuidedMain}
-$realPort = ${function:Assert-HermesGuidedPortFree}
 $realStableProcess = ${function:Get-HermesGuidedStableProcess}
 $realStableClose = ${function:Close-HermesGuidedStableWindow}
 $script:syntheticListenerOwner = 501
+$script:syntheticListeners = @()
+$script:syntheticTcpProbeCalls = 0
+$script:syntheticCimCalls = 0
+$script:failListenerInspection = $false
+$script:failTcpProbe = $false
+$script:failCim = $false
+$script:multipleSyntheticOwners = $false
 $script:syntheticProcessTree = @(
     [pscustomobject]@{ ProcessId=501; ParentProcessId=500; Name='uv.exe'; CommandLine='uv run --locked hermes-finance-api' },
     [pscustomobject]@{ ProcessId=500; ParentProcessId=1; Name='powershell.exe'; CommandLine=('powershell.exe -File "' + (Join-Path $stable 'scripts/start-local.ps1') + '"') }
 )
 & {
-    function Get-NetTCPConnection { param($State,$LocalPort,$ErrorAction) @([pscustomobject]@{ OwningProcess=$script:syntheticListenerOwner }) }
-    function Get-CimInstance { param($ClassName,$ErrorAction) $script:syntheticProcessTree }
+    function Get-HermesGuidedListeners {
+        if ($script:failListenerInspection) { throw 'synthetic listener inspection failure' }
+        return $script:syntheticListeners
+    }
+    function Get-NetTCPConnection {
+        param($State,$LocalPort,$ErrorAction)
+        $script:syntheticTcpProbeCalls++
+        if ($script:failTcpProbe) { throw 'synthetic connection inspection failure' }
+        if ($script:multipleSyntheticOwners) {
+            return @(
+                [pscustomobject]@{ OwningProcess=501 },
+                [pscustomobject]@{ OwningProcess=999 }
+            )
+        }
+        @([pscustomobject]@{ OwningProcess=$script:syntheticListenerOwner })
+    }
+    function Get-CimInstance {
+        param($ClassName,$ErrorAction)
+        $script:syntheticCimCalls++
+        if ($script:failCim) { throw 'synthetic CIM failure' }
+        $script:syntheticProcessTree
+    }
+    $script:failCim = $true; $script:failTcpProbe = $true
+    $free = & $realStableProcess $stable
+    Check ($null -eq $free -and $script:syntheticTcpProbeCalls -eq 0 -and $script:syntheticCimCalls -eq 0) 'a verified free port bypasses TCP owner lookup and CIM'
+    $script:failCim = $false; $script:failTcpProbe = $false
+    $script:syntheticListeners = @([pscustomobject]@{ Port=9000 }, [pscustomobject]@{ Port=8000 })
     $owned = & $realStableProcess $stable
-    Check ([int]$owned.ProcessId -eq 500) 'exact Stable Start parent chain proves ownership'
+    Check ([int]$owned.ProcessId -eq 500 -and $script:syntheticTcpProbeCalls -eq 1 -and $script:syntheticCimCalls -eq 1) 'occupied port still proves the exact Stable Start parent chain'
+    $script:failCim = $true
+    Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
+    Check ($script:syntheticTcpProbeCalls -eq 2 -and $script:syntheticCimCalls -eq 2) 'CIM failure for an occupied port fails closed'
+    $script:failCim = $false
+    $script:failTcpProbe = $true
+    Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
+    Check ($script:syntheticCimCalls -eq 2) 'unavailable PID inspection does not proceed to process ownership'
+    $script:failTcpProbe = $false
+    $script:failListenerInspection = $true
+    Reject { & $realStableProcess $stable } '*runtime_inspection_unavailable*'
+    Check ($script:syntheticTcpProbeCalls -eq 3 -and $script:syntheticCimCalls -eq 2) 'unavailable listener inspection fails before PID/CIM lookup'
+    $script:failListenerInspection = $false
+    $script:multipleSyntheticOwners = $true
+    Reject { & $realStableProcess $stable } '*multiple owners*'
+    Check ($script:syntheticCimCalls -eq 2) 'ambiguous occupied-port owners fail before CIM ownership checks'
+    $script:multipleSyntheticOwners = $false
     $script:syntheticListenerOwner = 999
     Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
     function Get-Process { param($Id,$ErrorAction) return $script:syntheticStopProcess }
@@ -203,7 +250,6 @@ try {
     $envHash = (Get-FileHash $envFile).Hash; $dbHash = (Get-FileHash $db).Hash
     # DryRun exercises the real nested child Windows PowerShell even while the
     # old synthetic runtime occupies its port. No actual listener is needed.
-    function Assert-HermesGuidedPortFree { throw 'Port 8000 is occupied' }
     $script:gitCalls = @()
     $output = Invoke-HermesGuidedOperation $main '' '1.2.3' -DryRun 6>&1 | Out-String -Width 10000
     Check ($output.Contains('-RecoveryReceiptPath') -and $output.Contains($script:receiptPath) -and $output.Contains('-RecoveryTargetProfilePath')) 'DryRun shows exact O4-gated guided command'
