@@ -98,10 +98,24 @@ try {
     )
     [void]$readonlyAcl.AddAccessRule($everyoneReadRule)
     Set-Acl -LiteralPath $readonlyRoot -AclObject $readonlyAcl
+    $readOnlyMask = [int](
+        [Security.AccessControl.FileSystemRights]::ReadData -bor
+        [Security.AccessControl.FileSystemRights]::ListDirectory -bor
+        [Security.AccessControl.FileSystemRights]::ReadExtendedAttributes -bor
+        [Security.AccessControl.FileSystemRights]::ReadAttributes -bor
+        [Security.AccessControl.FileSystemRights]::ReadPermissions -bor
+        [Security.AccessControl.FileSystemRights]::Synchronize -bor
+        [Security.AccessControl.FileSystemRights]::Traverse -bor
+        [Security.AccessControl.FileSystemRights]::ExecuteFile
+    )
+    $aclOwnerSid = ([Security.Principal.NTAccount](Get-Acl -LiteralPath $readonlyRoot).Owner).Translate([Security.Principal.SecurityIdentifier]).Value
+    Write-Output ("Synthetic root owner matches current user: {0}" -f ($aclOwnerSid -eq $ownerSid.Value))
     foreach ($rule in (Get-Acl -LiteralPath $readonlyRoot).Access) {
         $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
         $role = if (@($ownerSid.Value, 'S-1-5-18', 'S-1-5-32-544') -contains $sid) { 'trusted' } else { 'non-role' }
-        Write-Output ("Synthetic root ACE: role={0}; type={1}; rights=0x{2:X8}" -f $role, $rule.AccessControlType, [int]$rule.FileSystemRights)
+        $rights = [int]$rule.FileSystemRights
+        $unexpected = $rights -band (-bnot $readOnlyMask)
+        Write-Output ("Synthetic root ACE: role={0}; type={1}; rights=0x{2:X8}; unexpected=0x{3:X8}" -f $role, $rule.AccessControlType, $rights, $unexpected)
     }
     Assert-HermesRecoveryStageRoot -Path $readonlyRoot | Out-Null
     Assert-StageTest -Condition $true -Name 'read-only non-role root grant is accepted'

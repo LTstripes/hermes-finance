@@ -1458,12 +1458,16 @@ def test_windows_managed_recovery_source_staging_contract() -> None:
     environment["PSModulePath"] = str(Path(powershell).resolve().parent / "Modules")
     completed = subprocess.run(
         [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
         encoding="utf-8",
         env=environment,
         timeout=30,
+    )
+    assert completed.returncode == 0, (
+        f"synthetic PowerShell staging fixture failed ({completed.returncode}); "
+        f"stdout:\n{completed.stdout}"
     )
     assert "Recovery source staging synthetic checks: 13 passed." in completed.stdout
     assert "hardlinked source fails closed" in completed.stdout
