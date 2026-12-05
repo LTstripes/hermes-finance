@@ -64,7 +64,7 @@ $null = Invoke-HermesGuidedGit $probe @('checkout', '-b', 'stderr-probe')
 Check ((Invoke-HermesGuidedGit $probe @('symbolic-ref', '--short', 'HEAD')) -ceq 'stderr-probe') 'stderr on success is not an error'
 Reject { Invoke-HermesGuidedGit $probe @('rev-parse', '--verify', 'refs/heads/missing-probe') } 'Main Git operation failed*'
 
-$script:dirty = $false; $script:branch = 'main'; $script:origin = 'https://github.com/LTstripes/hermes-finance.git'
+$script:dirty = $false; $script:branch = 'main'; $script:origin = 'https://github.com/LTstripes/hermes-finance.git'; $script:stableTag = 'v1.1.0'
 $script:ahead = $false; $script:gitCalls = @(); $script:answers = @(); $script:prompts = 0
 function Invoke-HermesGuidedGit {
     param($Main, $Arguments)
@@ -72,6 +72,7 @@ function Invoke-HermesGuidedGit {
     switch ($Arguments[0]) {
         'rev-parse' { if ($Arguments[1] -eq '--show-toplevel') { return $Main }; return ('a' * 40) }
         'branch' { return $script:branch }
+        'describe' { return $script:stableTag }
         'remote' { return $script:origin }
         'status' { if ($script:dirty) { return ' M tracked.txt' }; return '' }
         'merge-base' { if ($script:ahead) { return ('b' * 40) }; return ('a' * 40) }
@@ -87,7 +88,7 @@ function Read-Host {
     $script:answers = @($script:answers | Select-Object -Skip 1)
     return $answer
 }
-$script:updates = 0; $script:starts = 0; $script:stops = 0; $script:failUpdate = $false
+$script:updates = 0; $script:starts = 0; $script:stops = 0; $script:failUpdate = $false; $script:runtimeRunning = $false
 function Invoke-HermesGuidedUpdate {
     param($Plan)
     Check ($Plan.Database -ceq $db -and $Plan.Backup -eq (Join-Path $root 'Backups/stable-1.2.3-update')) 'explicit updater arguments'
@@ -95,7 +96,8 @@ function Invoke-HermesGuidedUpdate {
     if ($script:failUpdate) { throw 'synthetic update failure' }
 }
 function Start-HermesGuidedStable { param($Plan) $script:starts++ }
-function Get-HermesGuidedStableProcess { param($Stable) return $null }
+function Get-HermesGuidedStableProcess { param($Stable) if ($script:runtimeRunning) { return [pscustomobject]@{ ProcessId=500 } }; return $null }
+function Invoke-RestMethod { param($Uri,$TimeoutSec) return [pscustomobject]@{ version='1.2.3' } }
 function Stop-HermesGuidedStable { param($Plan) $script:stops++ }
 Push-Location $main
 try {
@@ -184,6 +186,12 @@ exit $LASTEXITCODE
     Invoke-HermesGuidedOperation $main $stable '1.2.3'
     Check ($script:updates -eq 1 -and $script:starts -eq 1 -and $script:stops -eq 1) 'single authorized run stops, updates and starts'
     Check (@($script:gitCalls | Where-Object { $_ -match 'pull|fetch' }).Count -eq 0) 'operation never synchronizes Main implicitly'
+    New-Item -ItemType Directory -Path $plan.Backup | Out-Null
+    $script:stableTag = 'v1.2.3'; $script:runtimeRunning = $true
+    Invoke-HermesGuidedOperation $main $stable '1.2.3'
+    Check ($script:updates -eq 1 -and $script:starts -eq 1 -and $script:stops -eq 1) 'healthy target retry is a no-op and preserves the existing verified backup'
+    $script:stableTag = 'v1.1.0'; $script:runtimeRunning = $false
+    [IO.Directory]::Delete($plan.Backup)
     $script:failUpdate = $true
     Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*synthetic update failure*'
     Check ($script:starts -eq 1) 'failed update never starts'

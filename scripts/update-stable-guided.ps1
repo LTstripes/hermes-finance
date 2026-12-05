@@ -165,9 +165,14 @@ function Get-HermesGuidedPlan {
     $Stable = [IO.Path]::GetFullPath($Stable)
     if ($Stable.TrimEnd('\', '/') -ieq $Main) { throw "Stable and Main must be separate checkouts." }
     $database = Get-HermesGuidedDatabase $Stable
+    $currentTag = Invoke-HermesGuidedGit $Stable @('describe','--tags','--exact-match','HEAD')
+    if ($currentTag -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+        throw "Stable is not pinned to an exact immutable release tag."
+    }
+    $alreadyCurrent = $currentTag.Substring(1) -ceq $versionNumber
     $backup = Join-Path (Split-Path $Main -Parent) "Backups\stable-$versionNumber-update"
-    if (Test-Path -LiteralPath $backup) { throw "Proposed backup directory already exists; refusing reuse." }
-    return [pscustomobject]@{ Main=$Main; Stable=$Stable; Version=$versionNumber; Database=$database; Backup=$backup }
+    if ((Test-Path -LiteralPath $backup) -and -not $alreadyCurrent) { throw "Proposed backup directory already exists; refusing reuse." }
+    return [pscustomobject]@{ Main=$Main; Stable=$Stable; Version=$versionNumber; Database=$database; Backup=$backup; AlreadyCurrent=$alreadyCurrent }
 }
 
 function Format-HermesGuidedCommand {
@@ -233,11 +238,29 @@ function Start-HermesGuidedStable {
     throw "Stable health readback timed out; inspect runtime state before retrying."
 }
 
+function Assert-HermesGuidedAlreadyCurrent {
+    param($Plan)
+    $owner = Get-HermesGuidedStableProcess $Plan.Stable
+    if ($null -eq $owner) {
+        throw "Stable is already at the requested tag but stopped; inspect the prior operation receipt before any Start (already_current_stopped)."
+    }
+    $health = $null
+    try { $health = Invoke-RestMethod -Uri 'http://127.0.0.1:8000/api/health' -TimeoutSec 3 } catch { }
+    if ($null -eq $health -or [string]$health.version -cne $Plan.Version) {
+        throw "Stable is already at the requested tag but health/version does not verify; inspect the prior operation receipt (already_current_unverified)."
+    }
+    Write-Host "Stable already runs the requested immutable version; no backup, update or Start repeated."
+}
+
 function Invoke-HermesGuidedOperation {
     param([string]$Main, [string]$Stable, [string]$Version, [switch]$DryRun)
     Assert-HermesGuidedMain $Main
     $plan = Get-HermesGuidedPlan $Main $Stable $Version
     Assert-HermesGuidedStartEnvironment $plan
+    if ($plan.AlreadyCurrent) {
+        Assert-HermesGuidedAlreadyCurrent $plan
+        return
+    }
     # No implicit Main synchronization: candidate SHA and CI remain the explicit
     # release inputs verified by OPS02.
     Write-Host (Format-HermesGuidedCommand $plan)
