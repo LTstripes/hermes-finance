@@ -169,7 +169,9 @@ try {
             throw 'Reparse source unexpectedly passed.'
         }
         catch {
-            Assert-StageTest -Condition ($_.Exception.Message -eq 'Recovery source is linked.') -Name 'reparse source fails closed'
+            Assert-StageTest `
+                -Condition ($_.Exception.Message -in @('Recovery source is linked.', 'Recovery source path contains a linked component.')) `
+                -Name 'reparse source fails closed'
         }
     }
     catch [System.UnauthorizedAccessException] {
