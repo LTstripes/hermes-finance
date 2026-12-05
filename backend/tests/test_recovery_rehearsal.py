@@ -1465,9 +1465,14 @@ def test_windows_managed_recovery_source_staging_contract() -> None:
         env=environment,
         timeout=30,
     )
+    stderr_summary = next(
+        (line.strip() for line in completed.stderr.splitlines() if line.strip()), ""
+    )
+    if any(marker in stderr_summary for marker in ("\\", "/", ":\\")):
+        stderr_summary = "PowerShell emitted a path-bearing error; details redacted."
     assert completed.returncode == 0, (
         f"synthetic PowerShell staging fixture failed ({completed.returncode}); "
-        f"stdout:\n{completed.stdout}"
+        f"stdout:\n{completed.stdout}\nstderr: {stderr_summary}"
     )
     assert "Recovery source staging synthetic checks: 13 passed." in completed.stdout
     assert "hardlinked source fails closed" in completed.stdout
@@ -1493,6 +1498,7 @@ def test_production_rehearsal_stages_zero_link_source_before_unchanged_verifier(
         "$a=Get-Acl -LiteralPath $p\n"
         "$a.SetAccessRuleProtection($true,$false)\n"
         "$o=[Security.Principal.WindowsIdentity]::GetCurrent().User\n"
+        "$a.SetOwner($o)\n"
         "$s=New-Object Security.Principal.SecurityIdentifier('S-1-5-18')\n"
         "$m=New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')\n"
         "$i=[Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit\n"

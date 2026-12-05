@@ -12,6 +12,7 @@ New-Item -ItemType Directory -Path $stageRoot -ErrorAction Stop | Out-Null
 $acl = Get-Acl -LiteralPath $stageRoot
 $acl.SetAccessRuleProtection($true, $false)
 $ownerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl.SetOwner($ownerSid)
 $systemSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
 $administratorsSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
 foreach ($sid in @($ownerSid, $systemSid, $administratorsSid)) {
@@ -82,6 +83,7 @@ try {
     New-Item -ItemType Directory -Path $readonlyRoot -ErrorAction Stop | Out-Null
     $readonlyAcl = Get-Acl -LiteralPath $readonlyRoot
     $readonlyAcl.SetAccessRuleProtection($true, $false)
+    $readonlyAcl.SetOwner($ownerSid)
     foreach ($sid in @($ownerSid, $systemSid, $administratorsSid)) {
         $rule = [Security.AccessControl.FileSystemAccessRule]::new(
             $sid, [Security.AccessControl.FileSystemRights]::FullControl,
