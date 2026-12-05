@@ -1415,7 +1415,9 @@ def test_recovery_readiness_failure_output_is_allowlisted_and_privacy_safe() -> 
     assert "C:\\private\\finance.db" not in json.dumps(payload)
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell readiness diagnostics are Windows-only")
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="PowerShell readiness diagnostics are Windows-only"
+)
 def test_unexpected_readiness_exception_has_bounded_fallback_diagnostic(tmp_path: Path) -> None:
     repository = Path(__file__).resolve().parents[2]
     readiness = repository / "scripts" / "recovery-readiness.ps1"
@@ -1467,7 +1469,9 @@ def test_windows_managed_recovery_source_staging_contract() -> None:
     assert "hardlinked source fails closed" in completed.stdout
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="production owner-private staging is Windows-only")
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="production owner-private staging is Windows-only"
+)
 def test_production_rehearsal_stages_zero_link_source_before_unchanged_verifier(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1493,7 +1497,15 @@ def test_production_rehearsal_stages_zero_link_source_before_unchanged_verifier(
         encoding="utf-8",
     )
     protect_root = subprocess.run(
-        [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(acl_script), str(owner_root)],
+        [
+            powershell,
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(acl_script),
+            str(owner_root),
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -1535,7 +1547,15 @@ def test_recovery_checkout_proof_precedes_any_source_stage_runner(
     control.mkdir()
     subprocess.run(["git", "init", "-q", str(control)], check=True)
     subprocess.run(
-        ["git", "-C", str(control), "remote", "add", "origin", "https://github.com/LTstripes/hermes-finance.git"],
+        [
+            "git",
+            "-C",
+            str(control),
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/LTstripes/hermes-finance.git",
+        ],
         check=True,
     )
     recovery_checkout = REPOSITORY_ROOT if case != "invalid" else tmp_path / "wrong-checkout"
@@ -1591,7 +1611,10 @@ def test_ops02_schema_preflight_is_read_only_exact_and_fail_closed(tmp_path: Pat
     versions.mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(repository)], check=True)
     subprocess.run(["git", "-C", str(repository), "config", "user.name", "Synthetic"], check=True)
-    subprocess.run(["git", "-C", str(repository), "config", "user.email", "synthetic@example.invalid"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repository), "config", "user.email", "synthetic-email-disabled"],
+        check=True,
+    )
     (versions / "0075_initial.py").write_text(
         "revision = '0075abcd'\ndown_revision = None\n",
         encoding="utf-8",
@@ -1649,7 +1672,9 @@ def test_ops02_schema_preflight_is_read_only_exact_and_fail_closed(tmp_path: Pat
         encoding="utf-8",
     )
     subprocess.run(["git", "-C", str(repository), "add", "backend/migrations/versions"], check=True)
-    subprocess.run(["git", "-C", str(repository), "commit", "-qm", "same-head metadata change"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repository), "commit", "-qm", "same-head metadata change"], check=True
+    )
     metadata_changed_target = subprocess.run(
         ["git", "-C", str(repository), "rev-parse", "HEAD"],
         check=True,
@@ -1661,7 +1686,11 @@ def test_ops02_schema_preflight_is_read_only_exact_and_fail_closed(tmp_path: Pat
     assert metadata_changed["schema_proof"] == "exact"
     assert metadata_changed["schema_transition_reason"] == "migration_metadata_changed"
     assert metadata_changed["migration_metadata_unchanged"] is False
-    assert metadata_changed["current_schema_heads"] == metadata_changed["target_schema_heads"] == ["0075abcd"]
+    assert (
+        metadata_changed["current_schema_heads"]
+        == metadata_changed["target_schema_heads"]
+        == ["0075abcd"]
+    )
 
     (versions / "0076_next.py").write_text(
         "revision = '0076abcd'\ndown_revision = '0075abcd'\n",
@@ -1786,12 +1815,14 @@ def test_runtime_prepare_validate_failure_uses_bounded_substage_diagnostic(
     assert error.failure_exception_type == "PowerShellError"
     assert error.failure_line == 72
     assert "finance.db" not in str(error)
-    assert "finance.db" not in json.dumps(_failure_payload(
-        error.stage,
-        failure_substage=error.failure_substage,
-        failure_exception_type=error.failure_exception_type,
-        failure_line=error.failure_line,
-    ))
+    assert "finance.db" not in json.dumps(
+        _failure_payload(
+            error.stage,
+            failure_substage=error.failure_substage,
+            failure_exception_type=error.failure_exception_type,
+            failure_line=error.failure_line,
+        )
+    )
 
 
 def test_recovery_identity_headers_bind_every_readiness_response(tmp_path: Path) -> None:
