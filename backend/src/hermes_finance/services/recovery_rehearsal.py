@@ -897,6 +897,20 @@ def _source_link_count(descriptor: int) -> int:
     return int(os.fstat(descriptor).st_nlink)
 
 
+def _source_requires_owner_staging(path: Path) -> bool:
+    """Detect only readable regular zero-link sources; leave other errors to verifier."""
+    source = _absolute_path(path, stage="source-verification")
+    try:
+        protected_backups._assert_no_reparse_components(source.parent)
+        descriptor = _open_regular_read_only(source)
+    except (OSError, ProtectedBackupError):
+        return False
+    try:
+        return _source_link_count(descriptor) == 0
+    finally:
+        os.close(descriptor)
+
+
 def _stage_source_for_verification(path: Path) -> tuple[Path, Path | None]:
     """Move zero-link-count managed files to a fresh owner-private NTFS child."""
 
@@ -2158,17 +2172,31 @@ def rehearse_recovery(
     target_mutated = False
     target: TargetPlan | None = None
     try:
+        try:
+            protection_destination_alias(protection_state, protection_mode)
+        except ProtectedBackupError as error:
+            raise RecoveryRehearsalError(
+                "protection", "protected recovery boundary attestation is invalid"
+            ) from error
+        source_needs_staging = _source_requires_owner_staging(recovery_point)
+        if not source_needs_staging:
+            source = _verify_source(
+                recovery_point,
+                protection_state=protection_state,
+                protection_mode=protection_mode,
+            )
         # Prove the executing checkout is the exact clean detached candidate
         # before any PowerShell process can access the managed source artifact.
         checkout = _validate_recovery_checkout(
             recovery_checkout, control_checkout, selected_recovery_sha
         )
-        staged_source, staged_source_directory = _stage_source_for_verification(recovery_point)
-        source = _verify_source(
-            staged_source,
-            protection_state=protection_state,
-            protection_mode=protection_mode,
-        )
+        if source is None:
+            staged_source, staged_source_directory = _stage_source_for_verification(recovery_point)
+            source = _verify_source(
+                staged_source,
+                protection_state=protection_state,
+                protection_mode=protection_mode,
+            )
         assert source is not None
         runtime_boundaries = _runtime_inventory(runtime_config)
         worktree_boundaries = _worktree_inventory(control_checkout)
