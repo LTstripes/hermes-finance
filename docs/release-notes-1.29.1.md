@@ -8,10 +8,16 @@
 
 ## Проверки
 
-- [PR #1299](https://github.com/LTstripes/hermes-finance/pull/1299) принят и включён в main коммитом `66a486f9b7509c357db2f029983aa934c5503fb1`. CI точного кандидата `bc10a37b221921db9a9a786843d91557ae142772` завершился успешно ([run 47077065067](https://github.com/LTstripes/hermes-finance/actions/runs/47077065067)); интегратор подтвердил независимое ревью.
+- [PR #1299](https://github.com/LTstripes/hermes-finance/pull/1299) принят и включён в main. CI точного кандидата `bc10a37b221921db9a9a786843d91557ae142772` завершился успешно ([run 47077065067](https://github.com/LTstripes/hermes-finance/actions/runs/47077065067)); интегратор подтвердил независимое ревью.
 - Кандидат 1.29.1 подготовлен от этого main штатным `scripts/prepare_release_version.py`; release identity suite завершился с результатом 25 passed, 1 skipped (Windows недоступны symlinks).
-- Полный push CI коммита main `66a486f9b7509c357db2f029983aa934c5503fb1` завершился успешно ([run 47080906468](https://github.com/LTstripes/hermes-finance/actions/runs/47080906468)). Проверки PR кандидата 1.29.1 и полный CI его точного SHA остаются отдельными воротами выпуска.
+- Подготовка версии принята через [PR #1300](https://github.com/LTstripes/hermes-finance/pull/1300). Его полный CI и UI comparison прошли на точном кандидате `a7baabdea8169dc55dccf3715af27591855f923b` ([CI 47084164801](https://github.com/LTstripes/hermes-finance/actions/runs/47084164801), [UI 47084164910](https://github.com/LTstripes/hermes-finance/actions/runs/47084164910)). Полный push CI итогового main `8c8aa3119d15be47f5819d2b01dd30791298be1d` завершился успешно ([run 47086881934](https://github.com/LTstripes/hermes-finance/actions/runs/47086881934)).
 
-## Границы проверки
+## OPS02 installation
 
-Изолированный synthetic preflight, Apply, повтор и GET по обоим брокерским пакетам не изменяли суммы остатков, позиции, сделки, выплаты и исходные S1; отдельное банковское зачисление осталось заблокировано с `owner_cash_claims_missing`, месяц — DRAFT. Эти проверки относятся к принятому PR #1299. В рамках подготовки версии финансовые данные, Stable, миграции и закрытие месяца не затрагивались; пользовательская UAT не проводилась.
+3 декабря опубликованный тег 1.29.1 проверен интегратором и установлен в Stable штатным OPS02. Backup-first update подготовил и проверил commit `8c8aa3119d15be47f5819d2b01dd30791298be1d`; backup `finance_backup_20261203T112026143091Z.sqlite3` создан до обновления. После отдельного Start `/api/health` подтвердил `status=ok`, `version=1.29.1`. Новая миграция не запускалась.
+
+## Границы пользовательской сверки
+
+На момент установки 1.29.1 ноябрь 2026 оставался DRAFT. Live `can_close=false`: готово 9 из 10 шагов; две причины — сверки брокерского счёта и ИИС не завершены. Денежный взнос не применён, а прогноз Т‑Инвест не обновлён: кнопка обновления отключена до сохранения позиций из брокерских выписок. Закрытие месяца не выполнялось. Последующее состояние после установки 1.29.2 отражено в [CURRENT_STATUS](CURRENT_STATUS.md).
+
+Изолированный synthetic preflight, Apply, повтор и GET по обоим брокерским пакетам не изменяли суммы остатков, позиции, сделки, выплаты и исходные S1; отдельное банковское зачисление на тесте осталось заблокировано с `owner_cash_claims_missing`. Эти проверки относятся к CI/synthetic проверке PR #1299 и не доказывают live acceptance. Личные XML, суммы и банковские реквизиты не включены в release notes.
