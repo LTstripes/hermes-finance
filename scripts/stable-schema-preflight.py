@@ -112,14 +112,21 @@ def _proof(repository: Path, database: Path, current: str, target: str) -> dict[
         database_heads = _database_revisions(database)
         if len(database_heads) != 1 or not database_heads.issubset(current_heads):
             raise ValueError("current database revision is not a single current-code head")
-        no_transition = (
-            current_files == target_files
-            and current_heads == target_heads
-            and database_heads == target_heads
+        metadata_unchanged = current_files == target_files
+        heads_differ = database_heads != target_heads
+        transition_required = heads_differ or not metadata_unchanged
+        reason = (
+            "revision_heads_differ"
+            if heads_differ
+            else "migration_metadata_changed"
+            if not metadata_unchanged
+            else None
         )
         return {
-            "schema_transition_required": not no_transition,
+            "schema_transition_required": transition_required,
             "schema_proof": "exact",
+            "schema_transition_reason": reason,
+            "migration_metadata_unchanged": metadata_unchanged,
             "current_schema_heads": sorted(database_heads),
             "target_schema_heads": sorted(target_heads),
         }
@@ -127,6 +134,8 @@ def _proof(repository: Path, database: Path, current: str, target: str) -> dict[
         return {
             "schema_transition_required": True,
             "schema_proof": "unresolved",
+            "schema_transition_reason": "unresolved",
+            "migration_metadata_unchanged": False,
             "current_schema_heads": [],
             "target_schema_heads": [],
         }
@@ -146,6 +155,8 @@ def main(argv: list[str] | None = None) -> int:
         result = {
             "schema_transition_required": True,
             "schema_proof": "unresolved",
+            "schema_transition_reason": "unresolved",
+            "migration_metadata_unchanged": False,
             "current_schema_heads": [],
             "target_schema_heads": [],
         }

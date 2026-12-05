@@ -143,6 +143,8 @@ function Read-Host {
 $script:updates = 0; $script:preflights = 0; $script:starts = 0; $script:stops = 0
 $script:failUpdate = $false; $script:failPreflight = $false; $script:runtimeRunning = $false; $script:sequence = @()
 $script:schemaTransitionRequired = $true
+$script:schemaTransitionReason = 'revision_heads_differ'
+$script:migrationMetadataUnchanged = $true
 function Invoke-HermesGuidedUpdate {
     param($Plan, [switch]$PreflightOnly)
     Check ($Plan.Database -ceq $db -and $Plan.Backup -eq (Join-Path $root 'Backups/stable-1.2.3-update')) 'explicit updater arguments'
@@ -156,7 +158,9 @@ function Invoke-HermesGuidedUpdate {
             CurrentCommit = 'e' * 40
             SchemaTransitionRequired = [bool]$script:schemaTransitionRequired
             SchemaProof = 'exact'
-            CurrentSchemaHeads = if ($script:schemaTransitionRequired) { @('0072abcd') } else { $script:targetSchemaHeads }
+            SchemaTransitionReason = $script:schemaTransitionReason
+            MigrationMetadataUnchanged = [bool]$script:migrationMetadataUnchanged
+            CurrentSchemaHeads = if ($script:schemaTransitionRequired -and $script:schemaTransitionReason -ceq 'revision_heads_differ') { @('0072abcd') } else { $script:targetSchemaHeads }
             TargetSchemaHeads = $script:targetSchemaHeads
         }
     }
@@ -257,6 +261,8 @@ exit $LASTEXITCODE
     Check ($script:stops -eq 0 -and $script:updates -eq 0 -and $script:starts -eq 0) 'failed OPS02 target preflight keeps Stable running'
     $script:failPreflight = $false
     $script:schemaTransitionRequired = $false
+    $script:schemaTransitionReason = $null
+    $script:migrationMetadataUnchanged = $true
     $originalReceiptPath = $script:receiptPath
     $script:receiptPath = ''
     $stopsBeforeNoMigration = $script:stops
@@ -267,6 +273,13 @@ exit $LASTEXITCODE
     $script:stops = 0; $script:updates = 0; $script:starts = 0; $script:preflights = 0
     $script:sequence = @()
     $script:schemaTransitionRequired = $true
+    $script:schemaTransitionReason = 'migration_metadata_changed'
+    $script:migrationMetadataUnchanged = $false
+    $script:receiptPath = Join-Path $root 'missing-metadata-transition-receipt.json'
+    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*O4 recovery receipt gate failed: receipt is missing*'
+    Check ($script:stops -eq 0 -and $script:updates -eq 0 -and $script:starts -eq 0) 'equal heads with changed migration metadata require O4 before Stop'
+    $script:schemaTransitionReason = 'revision_heads_differ'
+    $script:migrationMetadataUnchanged = $true
     $script:receiptPath = $originalReceiptPath
     $receiptText = [IO.File]::ReadAllText($script:receiptPath)
     $receipt.selected_recovery_sha = 'c' * 40

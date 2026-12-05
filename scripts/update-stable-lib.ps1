@@ -170,6 +170,8 @@ function Get-HermesStableSchemaTransitionProof {
     $unresolved = [pscustomobject]@{
         schema_transition_required = $true
         schema_proof = 'unresolved'
+        schema_transition_reason = 'unresolved'
+        migration_metadata_unchanged = $false
         current_schema_heads = @()
         target_schema_heads = @()
     }
@@ -192,10 +194,35 @@ function Get-HermesStableSchemaTransitionProof {
         if (
             $proof.schema_transition_required -isnot [bool] -or
             [string]$proof.schema_proof -cnotin @('exact', 'unresolved') -or
+            $proof.migration_metadata_unchanged -isnot [bool] -or
             $proof.current_schema_heads -isnot [array] -or
             $proof.target_schema_heads -isnot [array] -or
-            ([string]$proof.schema_proof -ceq 'unresolved' -and -not [bool]$proof.schema_transition_required)
+            ([string]$proof.schema_proof -ceq 'unresolved' -and (
+                -not [bool]$proof.schema_transition_required -or
+                [string]$proof.schema_transition_reason -cne 'unresolved' -or
+                [bool]$proof.migration_metadata_unchanged
+            ))
         ) { return $unresolved }
+        if ([string]$proof.schema_proof -ceq 'exact') {
+            $currentHeads = @($proof.current_schema_heads | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+            $targetHeads = @($proof.target_schema_heads | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+            if ($currentHeads.Count -ne 1 -or $targetHeads.Count -ne 1) { return $unresolved }
+            $headsDiffer = [string]::Join(',', $currentHeads) -cne [string]::Join(',', $targetHeads)
+            if ([bool]$proof.schema_transition_required) {
+                if ([string]$proof.schema_transition_reason -ceq 'revision_heads_differ') {
+                    if (-not $headsDiffer) { return $unresolved }
+                }
+                elseif ([string]$proof.schema_transition_reason -ceq 'migration_metadata_changed') {
+                    if ($headsDiffer -or [bool]$proof.migration_metadata_unchanged) { return $unresolved }
+                }
+                else { return $unresolved }
+            }
+            elseif (
+                $headsDiffer -or
+                -not [bool]$proof.migration_metadata_unchanged -or
+                $null -ne $proof.schema_transition_reason
+            ) { return $unresolved }
+        }
         return $proof
     }
     catch { return $unresolved }
@@ -1098,6 +1125,8 @@ function Invoke-HermesStableUpdate {
                 TargetCommit            = $target.CommitSha
                 SchemaTransitionRequired = [bool]$schemaProof.schema_transition_required
                 SchemaProof             = [string]$schemaProof.schema_proof
+                SchemaTransitionReason  = $schemaProof.schema_transition_reason
+                MigrationMetadataUnchanged = [bool]$schemaProof.migration_metadata_unchanged
                 CurrentSchemaHeads      = @($schemaProof.current_schema_heads)
                 TargetSchemaHeads       = @($schemaProof.target_schema_heads)
                 BackupId                = $null

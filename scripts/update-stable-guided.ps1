@@ -400,17 +400,37 @@ function Invoke-HermesGuidedUpdate {
             [string]$result.CurrentCommit -notmatch '^[0-9a-f]{40}$' -or
             $result.SchemaTransitionRequired -isnot [bool] -or
             [string]$result.SchemaProof -cnotin @('exact', 'unresolved') -or
+            $result.MigrationMetadataUnchanged -isnot [bool] -or
             $result.CurrentSchemaHeads -isnot [array] -or
             $result.TargetSchemaHeads -isnot [array] -or
-            ([string]$result.SchemaProof -ceq 'unresolved' -and -not [bool]$result.SchemaTransitionRequired)) {
+            ([string]$result.SchemaProof -ceq 'unresolved' -and (
+                -not [bool]$result.SchemaTransitionRequired -or
+                [string]$result.SchemaTransitionReason -cne 'unresolved' -or
+                [bool]$result.MigrationMetadataUnchanged
+            ))) {
             throw 'OPS02 preflight returned an invalid target identity; Stable remains running and unchanged.'
         }
         if ([string]$result.SchemaProof -ceq 'exact') {
             $currentHeads = @($result.CurrentSchemaHeads | ForEach-Object { [string]$_ } | Sort-Object -Unique)
             $targetHeads = @($result.TargetSchemaHeads | ForEach-Object { [string]$_ } | Sort-Object -Unique)
-            $transition = [string]::Join(',', $currentHeads) -cne [string]::Join(',', $targetHeads)
-            if ($currentHeads.Count -ne 1 -or $targetHeads.Count -ne 1 -or
-                [bool]$result.SchemaTransitionRequired -ne $transition) {
+            if ($currentHeads.Count -ne 1 -or $targetHeads.Count -ne 1) {
+                throw 'OPS02 preflight returned an inconsistent schema transition; Stable remains running and unchanged.'
+            }
+            $headsDiffer = [string]::Join(',', $currentHeads) -cne [string]::Join(',', $targetHeads)
+            $reason = [string]$result.SchemaTransitionReason
+            if ([bool]$result.SchemaTransitionRequired) {
+                $reasonValid =
+                    ($reason -ceq 'revision_heads_differ' -and $headsDiffer) -or
+                    ($reason -ceq 'migration_metadata_changed' -and -not $headsDiffer -and -not [bool]$result.MigrationMetadataUnchanged)
+                if (-not $reasonValid) {
+                    throw 'OPS02 preflight returned an inconsistent schema transition; Stable remains running and unchanged.'
+                }
+            }
+            elseif (
+                $headsDiffer -or
+                -not [bool]$result.MigrationMetadataUnchanged -or
+                $null -ne $result.SchemaTransitionReason
+            ) {
                 throw 'OPS02 preflight returned an inconsistent schema transition; Stable remains running and unchanged.'
             }
         }

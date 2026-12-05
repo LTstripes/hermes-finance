@@ -1638,12 +1638,14 @@ def test_ops02_schema_preflight_is_read_only_exact_and_fail_closed(tmp_path: Pat
     assert same_schema == {
         "schema_transition_required": False,
         "schema_proof": "exact",
+        "schema_transition_reason": None,
+        "migration_metadata_unchanged": True,
         "current_schema_heads": ["0075abcd"],
         "target_schema_heads": ["0075abcd"],
     }
 
     (versions / "0075_initial.py").write_text(
-        "revision = '0075abcd'\ndown_revision = None\n# synthetic same-head metadata change\n",
+        "revision = '0075abcd'\ndown_revision = None\nbranch_labels = None\n",
         encoding="utf-8",
     )
     subprocess.run(["git", "-C", str(repository), "add", "backend/migrations/versions"], check=True)
@@ -1657,6 +1659,8 @@ def test_ops02_schema_preflight_is_read_only_exact_and_fail_closed(tmp_path: Pat
     metadata_changed = run(current, metadata_changed_target)
     assert metadata_changed["schema_transition_required"] is True
     assert metadata_changed["schema_proof"] == "exact"
+    assert metadata_changed["schema_transition_reason"] == "migration_metadata_changed"
+    assert metadata_changed["migration_metadata_unchanged"] is False
     assert metadata_changed["current_schema_heads"] == metadata_changed["target_schema_heads"] == ["0075abcd"]
 
     (versions / "0076_next.py").write_text(
@@ -1675,6 +1679,8 @@ def test_ops02_schema_preflight_is_read_only_exact_and_fail_closed(tmp_path: Pat
     assert transition == {
         "schema_transition_required": True,
         "schema_proof": "exact",
+        "schema_transition_reason": "revision_heads_differ",
+        "migration_metadata_unchanged": False,
         "current_schema_heads": ["0075abcd"],
         "target_schema_heads": ["0076abcd"],
     }
@@ -1694,6 +1700,8 @@ def test_ops02_schema_preflight_is_read_only_exact_and_fail_closed(tmp_path: Pat
     ambiguous = run(current, ambiguous_target)
     assert ambiguous["schema_transition_required"] is True
     assert ambiguous["schema_proof"] == "unresolved"
+    assert ambiguous["schema_transition_reason"] == "unresolved"
+    assert ambiguous["migration_metadata_unchanged"] is False
     assert ambiguous["target_schema_heads"] == []
 
 
