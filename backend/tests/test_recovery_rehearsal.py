@@ -1474,7 +1474,7 @@ def test_windows_managed_recovery_source_staging_contract() -> None:
         f"synthetic PowerShell staging fixture failed ({completed.returncode}); "
         f"stdout:\n{completed.stdout}\nstderr: {stderr_summary}"
     )
-    assert "Recovery source staging synthetic checks: 13 passed." in completed.stdout
+    assert "Recovery source staging synthetic checks: 14 passed." in completed.stdout
     assert "hardlinked source fails closed" in completed.stdout
 
 
