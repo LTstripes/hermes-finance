@@ -619,6 +619,18 @@ try {
             if ($null -ne $pinnedDatabase) {
                 $env:HERMES_FINANCE_DATABASE_PATH = $pinnedDatabase
             }
+            elseif ($RecoveryReadiness) {
+                # The O4 wrapper supplies this isolated target binding only after
+                # proving target file identity and exact checkout SHA. This
+                # launcher also requires recovery identity fields above and the
+                # bounded readiness probe checks them against backend health.
+                # O4 checkouts intentionally contain no .env, so keep the
+                # wrapper's bound database path for this smoke only.
+                if ([string]::IsNullOrWhiteSpace($env:HERMES_FINANCE_DATABASE_PATH) -or
+                    -not [IO.Path]::IsPathRooted($env:HERMES_FINANCE_DATABASE_PATH)) {
+                    throw "Recovery target database binding is missing or invalid."
+                }
+            }
             else {
                 Clear-HermesUnpinnedDatabaseOverride -Checkout $repoRoot
             }
