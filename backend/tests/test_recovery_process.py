@@ -453,6 +453,8 @@ def test_real_competing_runtime_cannot_satisfy_recovery_readiness_or_be_terminat
     )
 
     checkout = tmp_path / "synthetic-recovery-checkout"
+    target_database = tmp_path / "synthetic-finance.db"
+    target_database.write_bytes(b"synthetic recovery target")
     scripts = checkout / "scripts"
     backend = checkout / "backend"
     frontend = checkout / "frontend"
@@ -511,6 +513,7 @@ def test_real_competing_runtime_cannot_satisfy_recovery_readiness_or_be_terminat
                 script_name="start-local.ps1",
                 arguments=["-ExitAfterReady", "-RecoveryReadiness"],
                 stage="runtime-start",
+                database=target_database,
                 environment_overrides={
                     "HERMES_FINANCE_RECOVERY_READINESS_TOKEN": token,
                     "HERMES_FINANCE_RECOVERY_DATABASE_IDENTITY": database_identity,
@@ -558,6 +561,8 @@ def test_real_owned_runtime_passes_recovery_readiness_through_job(
             pytest.fail("port 8000 is unavailable for the owned-runtime regression")
 
     token, database_identity, checkout_sha = "a" * 64, "b" * 64, "c" * 40
+    target_database = tmp_path / "synthetic-finance.db"
+    target_database.write_bytes(b"synthetic recovery target")
     checkout = tmp_path / "synthetic-recovery-checkout"
     scripts, backend, frontend = (checkout / name for name in ("scripts", "backend", "frontend"))
     for directory in (scripts, backend, frontend):
@@ -607,6 +612,7 @@ def test_real_owned_runtime_passes_recovery_readiness_through_job(
         script_name="start-local.ps1",
         arguments=["-ExitAfterReady", "-RecoveryReadiness"],
         stage="runtime-start",
+        database=target_database,
         environment_overrides={
             "HERMES_FINANCE_RECOVERY_READINESS_TOKEN": token,
             "HERMES_FINANCE_RECOVERY_DATABASE_IDENTITY": database_identity,
