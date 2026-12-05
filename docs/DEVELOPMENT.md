@@ -317,6 +317,39 @@ them or weaken runtime protections to force cosmetic delivery.
 
 Обязательный протокол. Проверяем изменённое поведение и реальные риски, а не повторяем одни и те же действия при каждой передаче задачи.
 
+#### CI diff-to-job routing
+
+`scripts/ci_paths.py` classifies both the current base/head diff and all
+PR-owned changes since the unique merge base. A base advance cannot erase an
+earlier shared input. Unknown, malformed, binary, renamed, deleted, mode-changed
+or unreadable evidence selects the full PR lanes. These are routing rules, not
+claims that an omitted suite passed:
+
+| Diff | PR coverage |
+| --- | --- |
+| Explicit ordinary prose | Privacy, CI/path assertions and the exact documentation verdict; product suites are omitted only when every retained job succeeds. |
+| One versioned release-notes file | Privacy, CI/path assertions and the release-notes verifier, which checks all current backend/frontend identities, exact note path/heading, whitespace and every omitted-job result. It cannot publish or authorize a release. |
+| Frontend unit test only | Frontend; browser, visual and Windows lanes are omitted only for the recognized test path. Frontend product files retain browser/visual/Windows consumers. |
+| Audited standalone backend test only | Backend tests. Other backend tests/helpers retain their audited release/Windows and browser consumers. |
+| Backend reader/source, financial semantics, migration or persistence contract | Backend, browser, release and Windows lanes unless a specifically audited test-only path proves a narrower consumer set. |
+| Runtime, backup, recovery, security, workflow, dependency, build, packaging, shared or unknown input | Full PR lanes. |
+| Aggregate PR | Classification uses the union of current base/head and PR-owned diffs; all included task slices are classified together. |
+| Canonical main push | Full lanes, except the existing exact S1 status-only case. S1 is not release eligible. |
+
+`ci:full` keeps the full PR path. `ci:windows` keeps its Windows safety
+coverage. A fast-path verdict must fail if required retained checks are missing,
+failed, cancelled, unexpectedly skipped or if any job it omits did not actually
+skip. `ci-ok` remains the required aggregate status; branch protection and
+required check settings are not changed by this routing.
+
+For an ordinary package of independent small tasks, run each slice's targeted
+checks on its exact head, then classify the aggregate tree and review task
+interactions. The aggregate PR must contain every accepted slice and already
+prepared version/release notes. Keep the full canonical main push on its exact
+final SHA; it is not replaced by a successful aggregate PR run. Compare job
+counts and critical path only from recorded runs with the same job graph and
+comparable inputs; do not claim savings from skipped jobs as test passes.
+
 
 <a id="d4-verification_policy-1-1-общий-принцип"></a>
 #### 1. Общий принцип
@@ -927,6 +960,27 @@ publish a release, merge, update Stable or perform UAT.
 Worker may commit/push the assigned branch and open the authorized PR. Return baseline/target, exact candidate SHA, branch/workspace, changed files/stat, actual checks/limits and final HEAD/remote/working-tree readback. Use one linked issue/PR receipt; no new process ledger. When required, independent review and Owner UAT remain separate gates.
 
 Integrator inspects exact diff/privacy/contracts and applicable review/UAT, then uses expected-head guarded integration when authorized. Current required PR checks must pass on the accepted candidate; the final canonical main push CI must pass on the exact release SHA. A full CI per small task is not a policy requirement, but configured required jobs remain binding until safely changed. Only main is canonical/releasable; integration/* is staging. Changed semantics return for review; proven nonsemantic edits may reuse applicable evidence with original scope. Worker cannot merge, force-push, delete branches/tags, publish or change repository settings without separate authority.
+
+For a release containing multiple independent tasks, the Integrator pins one
+main baseline, target version and shared package contract before work begins.
+Each Worker uses one isolated checkout and may propose only its assigned slice;
+independent slices may be reviewed in parallel, without sharing writers or
+checkouts. The Integrator accepts the checked slices in dependency order onto
+one temporary `integration/<package>` staging branch. Slice PRs target that
+staging branch; do not merge slices into main or publish intermediate versions.
+The Integrator then opens one aggregate PR from the staging tree to main. That
+PR contains all accepted slices, version/lock identities, release notes and any
+necessary CURRENT_STATUS edits before the final diff is frozen. Review the
+aggregate interactions and exact merged candidate there. The exact canonical
+main push CI remains the final full gate. If one small change can safely be a
+single PR, omit the staging branch.
+
+Reuse valid exact-head checks for unchanged slices. If a candidate changes,
+rerun only the affected targeted checks plus any required aggregate checks; a
+new SHA never inherits a claim of full CI success. Do not repeat a successful
+full run merely to change roles, update a routine status note or produce a new
+receipt. If a full gate fails, diagnose its cause and rerun only a failed job
+when the same SHA and an established transient/infrastructure cause justify it.
 
 #### One canonical home per rule
 
