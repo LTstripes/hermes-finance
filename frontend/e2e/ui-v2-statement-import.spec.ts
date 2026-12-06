@@ -394,11 +394,8 @@ for (const viewport of [{ name: "desktop", width: 1366, height: 900 }]) {
       // No file or provider action happens on mount.
       expect(api.posts).toEqual([]);
       await openMonthPdf(page);
-      // Upload stores the descriptor and inspects the PDF, but does not accept payouts.
-      expect(api.posts).toEqual([
-        "POST /api/months/12/broker-sources",
-        "POST /api/statement-import/inspect",
-      ]);
+      // A PDF without accepted XML is stored, but not inspected for payout writes.
+      expect(api.posts).toEqual(["POST /api/months/12/broker-sources"]);
       await assertNoPageOverflow(page);
       await page.screenshot({
         path: testInfo.outputPath(`${viewport.name}-statement-mount.png`),
@@ -410,7 +407,6 @@ for (const viewport of [{ name: "desktop", width: 1366, height: 900 }]) {
 
       await prepareStatement(page);
       expect(api.posts.filter((call) => !call.endsWith("/broker-sources"))).toEqual([
-        "POST /api/statement-import/inspect",
         "POST /api/statement-import/inspect",
         "POST /api/statement-import/prepare",
       ]);
@@ -483,7 +479,7 @@ for (const viewport of [{ name: "desktop", width: 1366, height: 900 }]) {
     await openMonthPdf(page);
 
     await prepareStatement(page);
-    expect(api.posts.filter((call) => !call.endsWith("/broker-sources"))).toHaveLength(3);
+    expect(api.posts.filter((call) => !call.endsWith("/broker-sources"))).toHaveLength(2);
 
     // Switching the explicit month retires the prepared document.
     await page.goto("/v2/close?month=91&panel=brokers");
