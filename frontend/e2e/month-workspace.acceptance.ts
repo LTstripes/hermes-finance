@@ -102,7 +102,7 @@ test("one selection applies two XML files and an exact depository payout PDF", a
 }) => {
   test.setTimeout(120000);
   const created = await request.post("/api/months", {
-    data: { year: 2041, month: 10, snapshot_date: "2041-10-31", source: "manual" },
+    data: { year: 2042, month: 10, snapshot_date: "2042-10-31", source: "manual" },
   });
   expect(created.status()).toBe(201);
   const month = await created.json();
@@ -134,27 +134,27 @@ test("one selection applies two XML files and an exact depository payout PDF", a
   ]);
   const files = [
     {
-      name: "Брокерский 7413171 (01.10.41-31.10.41).xml",
+      name: "Брокерский 7413171 (01.10.42-31.10.42).xml",
       mimeType: "application/xml",
       buffer: Buffer.from(
         (await sourceA.body())
           .toString("utf8")
           .replaceAll("7313171", "7413171")
-          .replaceAll("2040", "2041"),
+          .replaceAll("2040", "2042"),
       ),
     },
     {
-      name: "Брокерский 7413172 (01.10.41-31.10.41).xml",
+      name: "Брокерский 7413172 (01.10.42-31.10.42).xml",
       mimeType: "application/xml",
       buffer: Buffer.from(
         (await sourceB.body())
           .toString("utf8")
           .replaceAll("7313172", "7413172")
-          .replaceAll("2040", "2041"),
+          .replaceAll("2040", "2042"),
       ),
     },
     {
-      name: "Выплаты депозитария 2041-10.pdf",
+      name: "Выплаты депозитария 2042-10.pdf",
       mimeType: "application/pdf",
       buffer: await pdf.body(),
     },

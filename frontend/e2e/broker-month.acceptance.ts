@@ -1119,7 +1119,10 @@ test("exceptions-first known account needs only original plus explicit source-DR
     r.url().endsWith("/api/mybroker-preflight/preview"),
   );
   const ordinary = page.waitForResponse((r) => r.url().endsWith("/api/broker-months/preview"));
-  await uploadOriginal(page, file);
+  // Keep this exceptional, bookkeeping-incomplete draft on the reviewed
+  // saved-source route. The ordinary multi-file intake is covered separately
+  // and applies every fully resolved operation automatically.
+  await uploadOriginal(page, file, true);
   const preflight = await (await discovery).json();
   const auto = await (await ordinary).json();
   expect(["blocked", "ready"]).toContain(preflight.documents[0].mappings.state); // fixture mappings may already exist after prior browser scenarios

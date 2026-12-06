@@ -371,11 +371,11 @@ def main():
                     document = build_income_report_pdf(
                         [
                             _row(
-                                depo_account="7413171-000",
+                                depo_account="7413171",
                                 payment_kind="погашение купона",
                                 isin="RU000A000001",
                                 security_name="Synthetic bond",
-                                record_date="15.10.2041",
+                                record_date="15.10.2042",
                                 quantity="10",
                                 per_unit="10,00",
                                 gross="100,00",
@@ -383,7 +383,7 @@ def main():
                                 tax="13,00",
                                 net="87,00",
                                 net_currency="RUB",
-                                payment_date="20.10.2041",
+                                payment_date="20.10.2042",
                             )
                         ]
                     )
