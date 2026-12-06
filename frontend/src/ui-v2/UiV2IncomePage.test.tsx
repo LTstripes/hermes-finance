@@ -219,6 +219,10 @@ function setup(path = "/v2/income") {
       if (url.pathname === "/api/months") {
         data = state.months;
         failed = state.monthsError;
+      } else if (url.pathname === "/api/months/91/income-plan-overview") {
+        expect(url.searchParams.get("forecast_version")).toBe("v1");
+        data = { summary: state.summary, ladder: state.ladder };
+        failed = state.summaryError || state.ladderError;
       } else if (url.pathname === "/api/months/91/income-plan-summary") {
         expect(url.searchParams.get("forecast_version")).toBe("v1");
         data = state.summary;
@@ -477,10 +481,10 @@ describe("UI v2 Income and plans", () => {
     expect(screen.getByRole("option", { name: /Апрель\s2031/ })).toBeVisible();
     await screen.findByTestId("income-average");
     expect(screen.getByTestId("income-average")).toHaveTextContent("15 300 ₽");
-    expect(reads.filter((read) => read.includes("/api/months/91/income-plan-summary")).length).toBe(
-      1,
-    );
-    expect(reads.filter((read) => read.includes("/api/months/91/cash-flow-ladder")).length).toBe(1);
+    expect(
+      reads.filter((read) => read.includes("/api/months/91/income-plan-overview")).length,
+    ).toBe(1);
+    expect(reads.some((read) => /income-plan-summary|cash-flow-ladder/.test(read))).toBe(false);
     expect(reads.some((read) => read.includes("reporting_month_id=90"))).toBe(true);
   });
 
@@ -526,6 +530,7 @@ describe("UI v2 Income and plans", () => {
     const planningUnavailable = setup();
     planningUnavailable.state.summaryError = true;
     planningUnavailable.mount();
+    expect(await screen.findByTestId("income-upcoming-passive")).toBeVisible();
     expect(await screen.findByTestId("income-average")).toHaveTextContent("15 300 ₽");
     expect(
       within(screen.getByTestId("income-plan-panel")).getByText("Данные временно недоступны"),
@@ -537,6 +542,7 @@ describe("UI v2 Income and plans", () => {
     partial.state.ladderError = true;
     partial.state.budgetError = true;
     partial.mount();
+    expect(await screen.findByTestId("income-coverage")).toBeVisible();
     expect(await screen.findByTestId("income-average")).toHaveTextContent("15 300 ₽");
     expect(
       within(screen.getByTestId("income-ladder-panel")).getByText("Данные временно недоступны"),

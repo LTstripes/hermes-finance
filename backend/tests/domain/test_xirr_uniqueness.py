@@ -14,6 +14,27 @@ def flows(amounts):
     ]
 
 
+@pytest.mark.parametrize("root", [Decimal("-127.9"), Decimal("0"), Decimal("32.25")])
+def test_certified_single_crossing_keeps_adjacent_grid_points_with_logarithmic_work(root):
+    from hermes_finance.domain.xirr import _scan_root_candidates
+
+    calls = []
+
+    def npv(point):
+        calls.append(point)
+        return point - root
+
+    exact, brackets = _scan_root_candidates(npv)
+    if root == 0:
+        assert exact == (root,) and not brackets
+    else:
+        left, right, left_value, right_value = brackets[0]
+        assert not exact and left < root < right
+        assert right - left == Decimal("0.5") and left % Decimal("0.5") == 0
+        assert left_value == left - root and right_value == right - root
+    assert len(calls) <= 11
+
+
 @pytest.mark.parametrize(
     "amounts,expected",
     [

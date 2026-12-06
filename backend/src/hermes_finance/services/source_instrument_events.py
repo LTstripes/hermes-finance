@@ -26,7 +26,6 @@ from hermes_finance.domain.instrument_return import (
 )
 from hermes_finance.domain.money_security import parse_money_security
 from hermes_finance.services import broker_trade_money
-from hermes_finance.services.money_instrument_links import MoneyInstrumentResolver
 from hermes_finance.services.source_money_classifications import (
     _is_nkd,
     _linked_purchase_nkd,
@@ -462,6 +461,7 @@ def read_events(
     *,
     historical_evidence=None,
     analytical_payouts=None,
+    payout_inputs=None,
 ):
     from hermes_finance.services.source_instrument_returns import (
         InstrumentReturnGap,
@@ -473,8 +473,11 @@ def read_events(
         _trade_cash_total,
         _trade_core,
     )
+    from hermes_finance.services.source_return_evidence import PayoutReadInputs
 
-    resolver = MoneyInstrumentResolver(session)
+    if payout_inputs is None:
+        payout_inputs = PayoutReadInputs(session, views)
+    resolver = payout_inputs.resolver
     attribute_reader = _attribute_reader(identities)
     dependencies = _fingerprint(
         {
@@ -499,18 +502,13 @@ def read_events(
         )
         for v in views
     )
-    from hermes_finance.services.source_return_evidence import (
-        canonical_payout_groups,
-        overlapping_payout_index,
-    )
-
-    payout_groups = canonical_payout_groups(session, views, resolver)
-    overlap_index = overlapping_payout_index(views)
+    payout_groups = payout_inputs.groups
+    overlap_index = payout_inputs.overlap
     occurrences = defaultdict(list)
     invalid_events = []
     for view in views:
         saved = {r["source_reference"]: r for r in view["money_classifications"]}
-        raw = {source_reference(view["id"], r): r for r in view["document"].get("money", [])}
+        raw = payout_inputs.raw[id(view)]
         native_issues = (
             _native_trade_issue_scopes(view)
             if any(r["operation"].casefold().strip() == "нкд по сделке" for r in saved.values())
@@ -686,10 +684,19 @@ def read_events(
             )
             trades[key].append((view, trade))
     primary_owners = defaultdict(set)
+    purchases_by_settlement = defaultdict(list)
     for key, observations in trades.items():
         for _, trade in observations:
             if trade.get("ids"):
                 primary_owners[trade["ids"][0]].add(key)
+            if (
+                trade.get("identity")
+                and trade["state"] == "settled"
+                and not trade.get("repo_observed")
+            ):
+                settlement = trade["core"]["source_account"], trade.get("settlement_date")
+                purchases_by_settlement[settlement].append((key, trade))
+    money_by_trade = defaultdict(list)
     for m in money:
         m["trade_keys"] = primary_owners.get(m["raw"].get("primary_id"), set())
         repo_reference = re.fullmatch(
@@ -723,16 +730,16 @@ def read_events(
         if not m["trade_keys"] and _is_nkd(text):
             with localcontext() as context:
                 context.prec = 200
+                settlement = m["raw"]["source_account"], m["raw"]["date"]
                 m["trade_keys"] = {
                     key
-                    for key, observations in trades.items()
-                    if any(
-                        _linked_purchase_nkd(
-                            m["raw"], m["saved"]["operation"], m["saved"]["narrative"], [t]
-                        )
-                        for _, t in observations
+                    for key, trade in purchases_by_settlement.get(settlement, ())
+                    if _linked_purchase_nkd(
+                        m["raw"], m["saved"]["operation"], m["saved"]["narrative"], [trade]
                     )
                 }
+        for key in m["trade_keys"]:
+            money_by_trade[key].append(m)
     events = invalid_events
     for key, observations in trades.items():
         settled = [(v, t) for v, t in observations if t["state"] == "settled"]
@@ -862,7 +869,7 @@ def read_events(
             for v in views
         ):
             reasons.add("overlap_trade_occurrence_missing")
-        linked = [m for m in money if key in m["trade_keys"]]
+        linked = money_by_trade.get(key, ())
         legs = []
         sign = -1 if qty is not None and qty > 0 else 1
         groups = defaultdict(list)

@@ -1072,6 +1072,15 @@ def test_current_closed_forecast_isolated_and_visible_to_planning(database):
     assert update()["unchanged"] == 2
     provider.events = lambda event: ()
     assert update()["unchanged"] == 2
+    overview = client.get(f"/api/months/{month}/income-plan-overview")
+    assert overview.status_code == 200, overview.text
+    current_summary = client.get(f"/api/months/{month}/income-plan-summary?current=true").json()
+    current_ladder = client.get(f"/api/months/{month}/cash-flow-ladder?current=true").json()
+    assert overview.json() == {"summary": current_summary, "ladder": current_ladder}
+    assert (
+        overview.json()["summary"]["forecast"]["breakdown"]["expected_coupon_announced"]["amount"]
+        == "30.00"
+    )
     response = client.get(
         f"/api/payouts/calendar?month_id={month}&forecast_version=v1&current=true"
     )

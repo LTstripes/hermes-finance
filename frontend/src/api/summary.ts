@@ -1,5 +1,5 @@
 import { ApiClientError, apiRequest } from "./client";
-import type { IncomePlanSummary, MoneyValue, MonthSummary } from "./types";
+import type { CashFlowLadder, IncomePlanSummary, MonthSummary, MoneyValue } from "./types";
 
 const UNAVAILABLE_MONEY: MoneyValue = { amount: "", currency: "RUB" };
 
@@ -59,5 +59,13 @@ export function getIncomePlanSummary(
       method: "GET",
       signal,
     },
+  );
+}
+
+/** Shared calendar and planning summary from one database snapshot. */
+export function getIncomePlanOverview(monthId: number, signal?: AbortSignal) {
+  return apiRequest<{ summary: IncomePlanSummary; ladder: CashFlowLadder }>(
+    `/api/months/${monthId}/income-plan-overview?forecast_version=v1`,
+    { signal },
   );
 }
