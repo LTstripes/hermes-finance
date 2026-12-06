@@ -202,27 +202,32 @@ existing explicit preview and selected-row Apply. Closed month step marks use
 **✓** as a presentation of the closed lifecycle, while the separate remarks keep
 their authoritative checklist state. Month figures use whole-ruble display with
 exact amounts in tooltips, preserving the shared sub-ruble and UNKNOWN rules.
-The **Брокерские выписки** panel follows three steps.
+The **Брокерские выписки** panel accepts monthly XML, the depositary
+income-payment PDF and the Alfa investment-report PDF in one file selection.
+After the source receipt is reread, the existing BrokerMonth, Money,
+Statement Import and investment-report contracts automatically process every
+known, unambiguous operation for an open DRAFT month. No second confirmation is
+needed for those operations. A first-seen account alias is staged only after an
+exact effective identity or native account code identifies its target; a clean
+Preview by itself does not identify the account. Ambiguous mappings and rows
+remain visible as partial results.
 
-1. **Загрузка файлов** accepts monthly XML, the depositary income-payment PDF and
-   the Alfa investment-report PDF in one drop zone. The report readers recognize
-   the PDF type. The depositary report goes to payment review and the investment
-   report offers a direct action to payment reconciliation. Each file keeps its
-   own outcome and successful siblings survive a failed file.
-2. **Принятие выписок в месяц** groups monthly XML by account, shows a known
-   account name and leads with the latest upload. An earlier accepted version
-   stays visible with its own acceptance status and remaining operations.
-   Other earlier versions stay in a disclosure. Replaying an unchanged
-   original keeps its place. The review uses the
-   existing account recognition, preview and explicit save. After Reload,
-   **Выбрать файл XML для проверки** takes the exact original in the review.
-   The depositary PDF keeps its saved descriptor and requires the original and
-   explicit selection of payments before acceptance.
-3. **Сверка выплат с инвестиционным PDF** is optional. It shows the saved
-   reconciliation status by account and uses the selected XML originals and
-   one investment report. The full results and diagnostics are expandable.
-   Replacing existing evidence requires explicit confirmation. Saved evidence
-   is rechecked after Reload. Stale results require a fresh review.
+The depositary PDF is applied only for accounts with a matching XML accepted
+and reread for the selected month. A PDF without that XML, or paired with an
+XML that failed or belongs to another account, remains partial and does not
+write payouts for that account. Exact existing payout matches may be linked
+automatically. Each file keeps its own outcome, so verified XML siblings remain
+accepted when another file needs review. The investment report is reconciled
+against the selected XML through the existing proof flow; it does not grant
+financial authority or close the month.
+
+After Reload, selecting the same original reconciles the saved receipt and
+financial readbacks before it considers another write. When a write may have
+committed but its exact result cannot be reread, the result says that the write
+is unconfirmed and preserves any phase already verified. Re-selecting the same
+original lets the existing idempotent readers resolve that state without a
+blind replay. The detailed source and reconciliation diagnostics remain
+expandable; replacing existing evidence still requires explicit confirmation.
 
 The source and readiness findings, historical XML intake, account filter and
 read-only source estimates remain under **Подробнее о разборе файлов**. The

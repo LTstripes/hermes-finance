@@ -96,6 +96,130 @@ test("one selection processes two XML accounts and reconciles the investment PDF
   expect(after.digest).not.toBe(before.digest);
 });
 
+test("one clean Preview cannot assign a first-seen contract without account evidence", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(90000);
+  const year = 2043;
+  const created = await request.post("/api/months", {
+    data: { year, month: 10, snapshot_date: `${year}-10-31`, source: "manual" },
+  });
+  expect(created.status()).toBe(201);
+  const month = await created.json();
+  let createdAccountId: number | null = null;
+  try {
+    const accountResponse = await request.post("/api/accounts", {
+      data: { name: "Synthetic unanchored broker", account_type: "brokerage" },
+    });
+    expect(accountResponse.status()).toBe(201);
+    const account = await accountResponse.json();
+    createdAccountId = account.id;
+    const source = await (
+      await request.get("/api/synthetic-broker-source/issue1317-october-a")
+    ).text();
+    const alias = "9513171";
+    const xml = source.replaceAll("7313171", alias).replaceAll("2040", String(year));
+    const file = {
+      name: `Брокерский ${alias} (01.10.43-31.10.43).xml`,
+      mimeType: "application/xml",
+      buffer: Buffer.from(xml),
+    };
+    const previewResponse = await request.post("/api/broker-months/preview", {
+      multipart: {
+        file,
+        intent: JSON.stringify({ reporting_month_id: month.id, account_id: account.id }),
+      },
+    });
+    expect(previewResponse.ok()).toBe(true);
+    const preview = await previewResponse.json();
+    expect(preview.can_apply).toBe(true);
+    expect(preview.account_aliases).toContainEqual(
+      expect.objectContaining({ identity: alias, action: "stage_create", hermes_id: account.id }),
+    );
+
+    const writes: string[] = [];
+    page.on("request", (sent) => {
+      if (sent.method() === "POST") writes.push(new URL(sent.url()).pathname);
+    });
+    await page.goto(`/v2/close?month=${month.id}&panel=brokers`);
+    await expect(page.getByLabel("Выбрать файлы", { exact: true })).toBeEnabled();
+    await page.getByLabel("Выбрать файлы", { exact: true }).setInputFiles(file);
+    const result = page.getByRole("region", { name: "Итог обработки выписок" });
+    await expect(result).toBeVisible();
+    await expect(result).toContainText("точный идентификатор не определяет счёт");
+    expect(writes.filter((path) => path.endsWith("/broker-months/preview"))).toHaveLength(0);
+    expect(writes.filter((path) => path.endsWith("/broker-months/apply"))).toHaveLength(0);
+    expect(
+      await (await request.get(`/api/broker-months?reporting_month_id=${month.id}`)).json(),
+    ).toEqual([]);
+    const mappings = await (
+      await request.get("/api/broker-identity-mappings?provider=alfa_mybroker")
+    ).json();
+    expect(
+      mappings.filter((row: { subject_kind: string }) => row.subject_kind === "account"),
+    ).not.toContainEqual(expect.objectContaining({ provider_identity: alias }));
+  } finally {
+    if (createdAccountId !== null) await request.delete(`/api/accounts/${createdAccountId}`);
+  }
+});
+
+test("an exact native account code enables one-action acceptance of a first-seen alias", async ({
+  page,
+  request,
+}) => {
+  const year = 2044;
+  const created = await request.post("/api/months", {
+    data: { year, month: 10, snapshot_date: `${year}-10-31`, source: "manual" },
+  });
+  expect(created.status()).toBe(201);
+  const month = await created.json();
+  const alias = "9613171";
+  const accountResponse = await request.post("/api/accounts", {
+    data: {
+      name: "Synthetic exact-code broker",
+      account_type: "brokerage",
+      external_code: alias,
+    },
+  });
+  expect(accountResponse.status()).toBe(201);
+  const account = await accountResponse.json();
+  const source = await (
+    await request.get("/api/synthetic-broker-source/issue1317-october-a")
+  ).text();
+  const file = {
+    name: `Брокерский ${alias} (01.10.44-31.10.44).xml`,
+    mimeType: "application/xml",
+    buffer: Buffer.from(source.replaceAll("7313171", alias).replaceAll("2040", String(year))),
+  };
+  const previewResponse = await request.post("/api/broker-months/preview", {
+    multipart: {
+      file,
+      intent: JSON.stringify({ reporting_month_id: month.id, account_id: account.id }),
+    },
+  });
+  expect(previewResponse.ok()).toBe(true);
+  expect((await previewResponse.json()).can_apply).toBe(true);
+  const writes: string[] = [];
+  page.on("request", (sent) => {
+    if (sent.method() === "POST") writes.push(new URL(sent.url()).pathname);
+  });
+  await page.goto(`/v2/close?month=${month.id}&panel=brokers`);
+  const input = page.getByLabel("Выбрать файлы", { exact: true });
+  await expect(input).toBeEnabled();
+  await input.setInputFiles(file);
+  const result = page.getByRole("region", { name: "Итог обработки выписок" });
+  await expect(result).toContainText("Выписки успешно обработаны");
+  await expect(result.locator("li")).toHaveCount(1);
+  expect(writes.filter((path) => path.endsWith("/broker-months/apply"))).toHaveLength(1);
+  const batches = await (
+    await request.get(`/api/broker-months?reporting_month_id=${month.id}`)
+  ).json();
+  expect(batches).toHaveLength(1);
+  expect(batches[0]).toMatchObject({ account_id: account.id, status: "draft" });
+  expect(batches[0].accepted.document.document_sha256).toEqual(expect.any(String));
+});
+
 test("one selection applies two XML files and an exact depository payout PDF", async ({
   page,
   request,

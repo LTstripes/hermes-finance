@@ -237,12 +237,13 @@ export function BrokerSourcesIntake({
         );
       } catch (error) {
         setWorkflow({
-          status: "partial",
-          title: "Выписки обработаны частично",
-          summary: "Оригиналы сохранены; финансовое чтение результата не завершилось.",
+          status: "unconfirmed",
+          title: "Результат записи не подтверждён",
+          summary: "Оригиналы сохранены; точное чтение финансового результата не завершилось.",
           files: attempt.originals.map(({ file }) => ({
             name: file.name,
-            status: "partial",
+            status: "unconfirmed",
+            unconfirmed: "финансовые записи",
             summary: error instanceof Error ? error.message : copy.readFailed,
           })),
         });
@@ -485,6 +486,15 @@ export function BrokerSourcesIntake({
                 // biome-ignore lint/suspicious/noArrayIndexKey: File batch order is the upload request identity.
                 <li key={`${index}:${item.name}`}>
                   <strong>{item.name}</strong> — {item.summary}
+                  {!!item.confirmed?.length && (
+                    <p>Подтверждено чтением: {item.confirmed.join("; ")}.</p>
+                  )}
+                  {item.unconfirmed && (
+                    <p role="status">
+                      Не подтверждено чтением: {item.unconfirmed}. Обнови месяц и выбери те же
+                      исходные файлы снова, чтобы сверить сохранённый результат.
+                    </p>
+                  )}
                   {!!item.details?.length && (
                     <details>
                       <summary>Что требует разбора</summary>

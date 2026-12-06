@@ -187,6 +187,42 @@ it("returns one result after selecting two XML originals and one investment PDF"
   expect(screen.queryByRole("button", { name: "Сохранить данные месяца" })).not.toBeInTheDocument();
 });
 
+it("shows confirmed XML facts separately from an unconfirmed Money write", async () => {
+  const file = new File(["a"], "first.xml");
+  const saved = source("first.xml");
+  api.read.mockResolvedValue(state([saved]));
+  api.upload.mockResolvedValue({
+    ...state([saved]),
+    results: [{ index: 0, item: saved, error: null }],
+  });
+  api.workflow.mockResolvedValue({
+    status: "unconfirmed",
+    title: "Результат записи не подтверждён",
+    summary:
+      "0/1 файлов получили проверенный финансовый результат; 1 результат записи не подтверждён чтением.",
+    files: [
+      {
+        name: file.name,
+        status: "unconfirmed",
+        summary: "Позиции, остаток и сделки XML записаны и перечитаны.",
+        confirmed: ["Позиции, остаток и сделки XML"],
+        unconfirmed: "Money",
+      },
+    ],
+  });
+  mount();
+  await screen.findByLabelText("Выбрать файлы");
+  fireEvent.change(screen.getByLabelText("Выбрать файлы"), {
+    target: { files: [file] },
+  });
+
+  expect(await screen.findByText("Результат записи не подтверждён")).toBeInTheDocument();
+  expect(
+    screen.getByText(/Подтверждено чтением: Позиции, остаток и сделки XML/),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/Не подтверждено чтением: Money/)).toBeInTheDocument();
+});
+
 it("recovers a lost upload response through GET without replaying POST", async () => {
   mount();
   await screen.findByText("Здесь появятся выписки после загрузки.");
