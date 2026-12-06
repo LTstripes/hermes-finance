@@ -658,8 +658,13 @@ def get_income_plan_overview(
 ) -> IncomePlanOverviewOut:
     """Read both planning panels against the same committed payout calendar."""
     with coherent_read_snapshot(session):
-        summary = income_plan_summary(session, month_id, forecast_version=forecast_version)
-        ladder = build_cash_flow_ladder(session, month_id, forecast_version=forecast_version)
+        current = True
+        summary = income_plan_summary(
+            session, month_id, forecast_version=forecast_version, current=current
+        )
+        ladder = build_cash_flow_ladder(
+            session, month_id, forecast_version=forecast_version, current=current
+        )
         return IncomePlanOverviewOut(
             summary=_income_plan_summary_out(summary),
             ladder=with_event_short_names(session, cash_flow_ladder_to_out(ladder)),

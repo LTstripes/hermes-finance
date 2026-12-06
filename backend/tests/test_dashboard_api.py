@@ -542,8 +542,8 @@ def test_income_plan_overview_builds_one_calendar_and_matches_both_panels(
 
     month_id, _ = _seed_two_months(client)
     url = f"/api/months/{month_id}"
-    summary = client.get(f"{url}/income-plan-summary").json()
-    ladder = client.get(f"{url}/cash-flow-ladder").json()
+    summary = client.get(f"{url}/income-plan-summary?current=true").json()
+    ladder = client.get(f"{url}/cash-flow-ladder?current=true").json()
     calendar_builder = Mock(wraps=payout_calendar._merged_payout_calendar)
     forecast_builder = Mock(wraps=forecast_passive_income.calculate_forecast_passive_income)
     monkeypatch.setattr(payout_calendar, "_merged_payout_calendar", calendar_builder)
