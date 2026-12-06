@@ -39,11 +39,15 @@ function instrumentReferenceFixture(isin: string) {
   };
 }
 
-async function fulfillReturnsNeighbour(route: Route, overall = overallFixture()) {
+async function fulfillReturnsNeighbour(
+  route: Route,
+  overall = overallFixture(),
+  homeSummary = homeSummaryFixture(overall),
+) {
   const url = new URL(route.request().url());
   if (url.pathname === "/api/returns/home-summary") {
     expect(route.request().method()).toBe("GET");
-    await route.fulfill({ json: homeSummaryFixture(overall) });
+    await route.fulfill({ json: homeSummary });
     return true;
   }
   if (url.pathname === "/api/returns/context") {
@@ -644,6 +648,8 @@ test("ui-v2 returns leaders: long names and exact amounts stay aligned @viewport
     name,
     accounts: [{ ...original.accounts[0], pnl: { ...original.accounts[0].pnl, value } }],
   }));
+  const earlySummary = homeSummaryFixture(body);
+  earlySummary.result.amount = { ...earlySummary.result.amount, value: "5000" };
   const calls: string[] = [];
   let releaseOverview!: () => void;
   let overviewHeld = true;
@@ -654,7 +660,7 @@ test("ui-v2 returns leaders: long names and exact amounts stay aligned @viewport
       const request = route.request();
       calls.push(`${request.method()} ${new URL(request.url()).pathname}`);
       expect(request.method()).toBe("GET");
-      if (await fulfillReturnsNeighbour(route, body)) return;
+      if (await fulfillReturnsNeighbour(route, body, earlySummary)) return;
       expect(new URL(request.url()).pathname).toBe("/api/returns/overall");
       if (overviewHeld) {
         overviewHeld = false;
@@ -671,7 +677,7 @@ test("ui-v2 returns leaders: long names and exact amounts stay aligned @viewport
     if (width === 1440) {
       const result = page.getByRole("region", { name: "Результат" });
       await expect(result.locator("strong")).toHaveText(
-        displayWhole(homeSummaryFixture(body).result.amount, true),
+        displayWhole(earlySummary.result.amount, true),
       );
       await expect(page.getByRole("table")).toHaveCount(0);
       releaseOverview();
