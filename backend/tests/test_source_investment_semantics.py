@@ -66,6 +66,8 @@ SEMANTIC_MODULES = (
 # Pin the revision alongside the digest so bumping either alone fails the guard.
 # V27 adjusts account analytical closing operands without writing balances.
 # Historical XML/PDF proofs retain their exact prior account calculations.
+# Current file-list names and PDF proof retirement change evidence display only;
+# positions, cash flows, parser output, and account calculations stay unchanged.
 # V26 opts into existing pending-trade captions for month DRAFT only.
 # V25 accepts signed second trade IDs with a numeric-only v24 receipt compatibility edge.
 # Investment proof derivation and inputs are unchanged from V23.
@@ -77,7 +79,7 @@ SEMANTIC_MODULES = (
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
     "source_investment_semantics_v27",
-    "4bdfd5e1ba71dafbe13c31e17c61ef20f26d6ec146093c020f0c68671516cef9",
+    "228509a41b3893065ae0c31a06bb9f726497c9ef123b05443a5dbf31ccb53c13",
 )
 
 
