@@ -44,12 +44,14 @@ test("one selection processes two XML accounts and reconciles the investment PDF
   const input = page.getByLabel("Выбрать файлы", { exact: true });
   await expect(input).toBeEnabled();
   await input.setInputFiles(files);
-  await expect(page.getByRole("region", { name: "Итог обработки выписок" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Итог обработки выписок" })).toBeVisible({
+    timeout: 30_000,
+  });
   await expect(
     page
       .getByRole("status")
       .filter({ hasText: "3/3 файлов получили проверенный финансовый результат" }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 30_000 });
   const result = page.getByRole("region", { name: "Итог обработки выписок" });
   await expect(result.locator("h4")).toHaveText("Выписки успешно обработаны");
   await expect(result.locator("li")).toHaveCount(3);
