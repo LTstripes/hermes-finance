@@ -35,6 +35,8 @@ TRANSITION = (
     "0074_deposit_return_evidence",
     "0075_instrument_reference_data",
     "0076_current_payout_forecasts",
+    "0077_broker_source_display_names",
+    "0078_investment_proof_display_names",
 )
 
 
