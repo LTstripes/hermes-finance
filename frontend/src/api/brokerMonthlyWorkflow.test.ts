@@ -205,7 +205,7 @@ beforeEach(() => {
       available: true,
       reason_codes: [],
       preview_digest: "proof-digest",
-        form_token: "synthetic-form-token",
+      form_token: "synthetic-form-token",
       replacements: [],
     },
   });
