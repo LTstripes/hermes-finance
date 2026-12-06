@@ -122,16 +122,14 @@ def _financially_owned(session, item):
         return True
     imports = list(
         session.scalars(
-            select(MyBrokerImport).where(
-                MyBrokerImport.document_sha256 == original.document_sha256
-            )
+            select(MyBrokerImport).where(MyBrokerImport.document_sha256 == original.document_sha256)
         )
     )
     return any(
         session.scalar(
-            select(BrokerMonthApply.request_id).where(
-                BrokerMonthApply.import_id == source.id
-            ).limit(1)
+            select(BrokerMonthApply.request_id)
+            .where(BrokerMonthApply.import_id == source.id)
+            .limit(1)
         )
         is not None
         for source in imports
@@ -149,9 +147,7 @@ def retire_source_file(session, *, month_id, intake_id):
         ):
             raise MyBrokerError("broker_source_not_found")
         view = source_intake._view(session, original)
-        if view["finance_link"] or _financially_owned(
-            session, {"intake_id": intake_id}
-        ):
+        if view["finance_link"] or _financially_owned(session, {"intake_id": intake_id}):
             raise MyBrokerError("broker_source_financial_facts_still_owned")
         if intake_id in _retired_source_ids(session):
             session.rollback()
@@ -231,7 +227,11 @@ def _item(view, filename_digest=None, money_classifications=None):
                 "status": row["status"],
             }
             for row in (money_classifications or [])
-            if (match := re.fullmatch(r"money:[0-9]+:money:([0-9]+):[0-9a-f]{64}", row["source_reference"]))
+            if (
+                match := re.fullmatch(
+                    r"money:[0-9]+:money:([0-9]+):[0-9a-f]{64}", row["source_reference"]
+                )
+            )
             and row["origin"] == "user_choice"
         ],
         "information_codes": sorted(information),
@@ -280,7 +280,10 @@ def read_sources(session, month_id):
             investment_by_hash.setdefault(report["pdf_sha256"], []).append(report)
         for sha, scoped in sorted(investment_by_hash.items()):
             intervals = [report.get("interval") for report in scoped]
-            current = all(report["status"] == "current" and interval for report, interval in zip(scoped, intervals, strict=True))
+            current = all(
+                report["status"] == "current" and interval
+                for report, interval in zip(scoped, intervals, strict=True)
+            )
             xml_count = sum(
                 interval["reconciliation"]["xml_payout_occurrences"]
                 for interval in intervals
@@ -317,13 +320,7 @@ def read_sources(session, month_id):
                     "proof_state": "current" if current and linked_count == xml_count else "stale",
                     "exceptions": []
                     if current and linked_count == xml_count
-                    else sorted(
-                        {
-                            code
-                            for report in scoped
-                            for code in report["reason_codes"]
-                        }
-                    )
+                    else sorted({code for report in scoped for code in report["reason_codes"]})
                     or ["investment_report_reconciliation_incomplete"],
                     "review_issues": [],
                     "information_codes": [],

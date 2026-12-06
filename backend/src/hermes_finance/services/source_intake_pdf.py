@@ -264,7 +264,10 @@ def save_descriptor(session, month_id, document, filename, request_id):
         )
         slot = "pdf:" + digest(descriptor["source_accounts"])
         for old_row, old_descriptor in old_receipts:
-            if old_row.seq == receipt.seq or "pdf:" + digest(old_descriptor["source_accounts"]) != slot:
+            if (
+                old_row.seq == receipt.seq
+                or "pdf:" + digest(old_descriptor["source_accounts"]) != slot
+            ):
                 continue
             _append_retirement(
                 session,

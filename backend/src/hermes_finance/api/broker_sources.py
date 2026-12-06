@@ -64,9 +64,7 @@ def retire_xml_source(
     session: Session = Depends(session_for_request),
 ):
     try:
-        return broker_sources.retire_source_file(
-            session, month_id=month_id, intake_id=intake_id
-        )
+        return broker_sources.retire_source_file(session, month_id=month_id, intake_id=intake_id)
     except MyBrokerError as error:
         raise HTTPException(409, str(error)) from None
 

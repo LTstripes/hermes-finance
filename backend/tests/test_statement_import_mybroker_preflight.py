@@ -1869,9 +1869,10 @@ def test_draft_investment_pdf_retirement_is_append_only_and_has_no_financial_eff
             display_filename="owner-original.pdf",
         )
         assert named == {"saved_proofs": 1, "financial_effects": 0}
-        assert proofs.read_reports(session, source_account=report["source_account"])[0][
-            "filename"
-        ] == "owner-original.pdf"
+        assert (
+            proofs.read_reports(session, source_account=report["source_account"])[0]["filename"]
+            == "owner-original.pdf"
+        )
         result = proofs.retire_month_report(
             session, month_id=month_id, pdf_sha256=report["pdf_sha256"]
         )
@@ -1887,9 +1888,7 @@ def test_draft_investment_pdf_retirement_is_append_only_and_has_no_financial_eff
         month.status = "closed"
         session.commit()
         with pytest.raises(proofs.ProofError, match="reporting_month_closed"):
-            proofs.retire_month_report(
-                session, month_id=month_id, pdf_sha256=report["pdf_sha256"]
-            )
+            proofs.retire_month_report(session, month_id=month_id, pdf_sha256=report["pdf_sha256"])
 
 
 def signed_id_investment_original():

@@ -369,11 +369,17 @@ test("one selection applies two XML files and an exact depository payout PDF", a
   const writesBeforeRepeat = writes.length;
   await page.getByLabel("Выбрать файлы", { exact: true }).setInputFiles(files);
   await expect(
-    page.getByRole("status").filter({ hasText: "3/3 файлов получили проверенный финансовый результат" }),
+    page
+      .getByRole("status")
+      .filter({ hasText: "3/3 файлов получили проверенный финансовый результат" }),
   ).toBeVisible({ timeout: 30000 });
-  expect(writes.slice(writesBeforeRepeat).filter((path) => path.endsWith("/apply"))).toHaveLength(0);
+  expect(writes.slice(writesBeforeRepeat).filter((path) => path.endsWith("/apply"))).toHaveLength(
+    0,
+  );
   expect((await request.get(`/api/investment-flows?month_id=${month.id}`)).ok()).toBe(true);
-  expect(await (await request.get(`/api/investment-flows?month_id=${month.id}`)).json()).toHaveLength(1);
+  expect(
+    await (await request.get(`/api/investment-flows?month_id=${month.id}`)).json(),
+  ).toHaveLength(1);
 });
 
 async function openDisclosure(page: Page, name: string) {

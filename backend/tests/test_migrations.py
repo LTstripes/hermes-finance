@@ -472,9 +472,7 @@ def test_money_instrument_links_additive_populated_upgrade_downgrade(tmp_path):
                 if rows:
                     assert [row[: len(rows[0])] for row in migrated_rows] == rows
                     assert all(
-                        value is None
-                        for row in migrated_rows
-                        for value in row[len(rows[0]) :]
+                        value is None for row in migrated_rows for value in row[len(rows[0]) :]
                     )
                 else:
                     assert migrated_rows == []
