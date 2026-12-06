@@ -181,12 +181,14 @@ export function readBrokerMoney(requestId: string) {
   return apiRequest<MoneyReadback>(`/api/broker-months/${encodeURIComponent(requestId)}`);
 }
 
+export type StatementMoneyPreview = Pick<MoneyPreview, "can_apply"> & {
+  confirmation_digest: string;
+  existing_request_id?: string;
+  intent: { base_request_id: string; reporting_month_id: number; account_id: number };
+};
+
 export function previewStatementMoney(file: File, baseRequestId: string) {
-  return apiMultipart<{
-    confirmation_digest: string;
-    existing_request_id?: string;
-    intent: { base_request_id: string; reporting_month_id: number; account_id: number };
-  }>(
+  return apiMultipart<StatementMoneyPreview>(
     "/api/broker-months/statement-evidence/preview",
     form([file], { base_request_id: baseRequestId }, "intent"),
   );

@@ -359,6 +359,12 @@ async function openMonthPdf(page: Page) {
     mimeType: "application/pdf",
     buffer: SYNTHETIC_PDF,
   });
+  const details = page.getByText("Подробности источников и исправление сопоставлений", {
+    exact: true,
+  });
+  await expect(details).toBeVisible();
+  if (!(await details.evaluate((element) => element.closest("details")?.open)))
+    await details.click();
   await page.getByRole("button", { name: "Проверить выплаты", exact: true }).click();
   await expect(page.getByRole("button", { name: "Проверить отчёт" })).toBeVisible();
 }
@@ -388,7 +394,7 @@ for (const viewport of [{ name: "desktop", width: 1366, height: 900 }]) {
       // No file or provider action happens on mount.
       expect(api.posts).toEqual([]);
       await openMonthPdf(page);
-      // Explicit source upload saves a descriptor; it does not accept payouts.
+      // A PDF without accepted XML is stored, but not inspected for payout writes.
       expect(api.posts).toEqual(["POST /api/months/12/broker-sources"]);
       await assertNoPageOverflow(page);
       await page.screenshot({
@@ -557,6 +563,8 @@ test("legacy payout PDF entry expands the old importer and retains the Month fil
   await expect(page).toHaveURL(/\/v2\/close\?month=12&panel=brokers$/);
   await openMonthPdf(page);
   await expect(page.getByRole("button", { name: "Проверить отчёт" })).toBeVisible();
+  // The legacy route still retains its explicit importer, but a PDF uploaded
+  // without an accepted XML must not inspect or prepare payout writes here.
   expect(api.posts).toEqual(["POST /api/months/12/broker-sources"]);
   expect(api.errors).toEqual([]);
 });

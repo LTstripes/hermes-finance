@@ -40,15 +40,18 @@ async function openBrokerReview(page: Page, accountId: number) {
   await expect(
     page.getByRole("region", { name: "Рабочая область: Брокерские выписки", exact: true }),
   ).toBeVisible();
-  const parsing = page.getByText("Подробнее о разборе файлов", { exact: true });
-  await expect(parsing).toBeVisible();
-  if (!(await parsing.evaluate((element) => element.closest("details")?.open)))
-    await parsing.click();
-  const summary = page.getByText("Подробности разбора и сохранение месяца", { exact: true });
+  const summary = page.getByText("Подробности источников и исправление сопоставлений", {
+    exact: true,
+  });
   await expect(summary).toBeVisible();
   if (!(await summary.evaluate((element) => element.closest("details")?.open)))
     await summary.click();
   await expect(summary.locator("..")).toHaveAttribute("open", "");
+  const accountReview = page.getByText("Подробности разбора и сохранение месяца", { exact: true });
+  await expect(accountReview).toBeVisible();
+  if (!(await accountReview.evaluate((element) => element.closest("details")?.open)))
+    await accountReview.click();
+  await expect(accountReview.locator("..")).toHaveAttribute("open", "");
   const account = page.getByLabel("Брокерский счёт", { exact: true });
   // The label can exist before the accounts query has populated the options.
   await expect(account.locator(`option[value="${accountId}"]`)).toHaveCount(1);
