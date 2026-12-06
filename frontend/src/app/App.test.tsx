@@ -125,7 +125,7 @@ describe("App", () => {
   it.each([
     ["/v2/data/overview?month=2", "Настройки"],
     ["/v2/data?month=2", "Источники и актуальность"],
-    ["/v2/data/app?month=2#diagnostics", "Настройки"],
+    ["/v2/data/app?month=2#diagnostics", "Приложение"],
   ])("keeps settings addresses available at %s", async (path, title) => {
     window.history.pushState({}, "", path);
     vi.stubGlobal("fetch", mockFetchRouter({}));

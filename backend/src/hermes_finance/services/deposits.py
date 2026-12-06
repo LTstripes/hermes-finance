@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from hermes_finance.domain import DepositType, PercentageRate, RubleAmount
-from hermes_finance.persistence import Account, DepositSnapshot
+from hermes_finance.persistence import Account, DepositReturnEvidence, DepositSnapshot
 from hermes_finance.services._guard import (
     require_editable_child_month,
     require_editable_reporting_month,
@@ -93,6 +93,7 @@ def create_deposit_snapshot(
     annual_rate: PercentageRate | str,
     actual_interest_received: RubleAmount | str = "0.00",
     notes: str | None = None,
+    _confirmed_schedule: str | None = None,
 ) -> DepositSnapshot:
     require_editable_reporting_month(session, reporting_month_id)
     _require_account(session, account_id)
@@ -112,6 +113,11 @@ def create_deposit_snapshot(
         notes=notes,
     )
     session.add(snapshot)
+    if _confirmed_schedule is not None:
+        session.flush()
+        session.add(
+            DepositReturnEvidence(snapshot_id=snapshot.id, schedule_json=_confirmed_schedule)
+        )
     session.commit()
     session.refresh(snapshot)
     return snapshot
@@ -128,6 +134,8 @@ def update_deposit_snapshot(
     actual_interest_received: RubleAmount | str | None = None,
     notes: str | None = None,
     expected_updated_at: datetime | None = None,
+    _invalidate_schedule: bool = False,
+    _confirmed_schedule: str | None = None,
 ) -> DepositSnapshot:
     snapshot = get_deposit_snapshot(session, snapshot_id)
     require_editable_child_month(session, snapshot)
@@ -151,6 +159,11 @@ def update_deposit_snapshot(
         else snapshot.actual_interest_received_kopecks
     )
     next_notes = notes if notes is not None else snapshot.notes
+    changed_return_facts = (next_deposit_type, next_balance, next_actual_interest) != (
+        snapshot.deposit_type,
+        snapshot.balance_kopecks,
+        snapshot.actual_interest_received_kopecks,
+    )
     values = {
         "name": next_name,
         "deposit_type": next_deposit_type,
@@ -175,6 +188,16 @@ def update_deposit_snapshot(
     else:
         for field, value in values.items():
             setattr(snapshot, field, value)
+    evidence = session.get(DepositReturnEvidence, snapshot_id)
+    if _confirmed_schedule is not None:
+        if evidence:
+            evidence.schedule_json = _confirmed_schedule
+        else:
+            session.add(
+                DepositReturnEvidence(snapshot_id=snapshot_id, schedule_json=_confirmed_schedule)
+            )
+    elif evidence and (changed_return_facts or _invalidate_schedule):
+        session.delete(evidence)
     session.commit()
     if expected_updated_at is None:
         session.refresh(snapshot)

@@ -19,6 +19,8 @@ export const GOAL_STATUS_LABELS: Record<string, string> = {
   achieved: "Достигнута",
   not_projectable: "Без прогноза",
   inactive: "Неактивна",
+  partial: "Расчёт по известной части капитала",
+  unavailable: "Недостаточно данных о капитале",
   unsupported: "Без расчёта",
 };
 

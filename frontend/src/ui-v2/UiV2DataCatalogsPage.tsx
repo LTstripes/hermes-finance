@@ -870,8 +870,7 @@ export default function UiV2DataCatalogsPage() {
       active="catalogs"
       busy={accountsLoading || instrumentsLoading || monthsQuery.isFetching}
       monthId={monthId}
-      subtitle="Счета, инструменты и постоянные сопоставления — с явными изменениями и защитными проверками."
-      title="Справочники и сопоставления"
+      title="Счета и инструменты"
     >
       <div className={styles.catalogs} data-testid="catalogs-page">
         {monthContent}
@@ -900,9 +899,6 @@ export default function UiV2DataCatalogsPage() {
           </div>
         ) : null}
         <div className={styles.toolbar}>
-          <span className={styles.toolbarNote}>
-            Справочники не запускают импорт и не применяют данные месяца.
-          </span>
           {tab === "accounts" ? (
             <Button onClick={openCreateAccount} variant="primary">
               Создать счёт

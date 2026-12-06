@@ -325,7 +325,7 @@ test("ui-v2 Home Returns: ranking and charts fit desktop zoom @viewport-owned", 
   await expect(panel.getByRole("listitem")).toHaveCount(6);
   await expect(panel.getByRole("link", { name: "Все бумаги →" })).toHaveAttribute(
     "href",
-    "/v2/returns",
+    "/v2/returns?view=overview",
   );
   for (const width of [1024, 1280, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 });
@@ -1942,7 +1942,7 @@ test("ui-v2 salary tax in month and closed report fits desktop and mobile @viewp
       const block = page.getByRole("region", { name: "Налог на зарплату" });
       await expect(block).toBeVisible();
       await expect(block).toContainText("До налога 100 000 ₽");
-      await expect(block).toContainText("Налог (13% + 15%) 14 000,01 ₽");
+      await expect(block).toContainText("Расчётный налог (13% + 15%) 14 000,01 ₽");
       await expect(block).toContainText("На руки 87 500 ₽");
       await expect(block.getByText(/Выплата отличается/)).toHaveCount(1);
       const bounded = await block.evaluate((element) => {
@@ -1964,5 +1964,41 @@ test("ui-v2 salary tax in month and closed report fits desktop and mobile @viewp
         ),
       });
     }
+  }
+});
+
+test("ui-v2 mobile month rows keep amounts and actions together @viewport-owned", async ({
+  page,
+}) => {
+  await installReportsApi(page);
+  await page.goto("/v2/data/months");
+  const row = page.getByTestId("reports-row-91");
+  const amount = row.getByText("2 803 900 ₽", { exact: true });
+  const actions = row.getByRole("button", { name: /Действия месяца/ });
+  for (const width of [360, 390]) {
+    await page.setViewportSize({ width, height: 812 });
+    await expect(amount).toBeVisible();
+    await expect(row.getByText("Ликвидный капитал", { exact: true })).toBeVisible();
+    const name = row.getByRole("rowheader").locator("span").first();
+    for (const value of [name, amount]) {
+      expect(
+        await value.evaluate((el) => {
+          const text = document.createRange();
+          text.selectNodeContents(el);
+          return text.getClientRects().length;
+        }),
+      ).toBe(1);
+    }
+    const open = await row.getByRole("link", { name: "Открыть" }).boundingBox();
+    const menu = await actions.boundingBox();
+    if (!open || !menu) throw new Error("Month actions are missing");
+    expect(menu.x).toBeGreaterThanOrEqual(open.x + open.width);
+    expect(menu.x + menu.width).toBeLessThanOrEqual(width);
+    await actions.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("menuitem", { name: "Редактор" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(actions).toBeFocused();
+    await assertBounded(page);
   }
 });

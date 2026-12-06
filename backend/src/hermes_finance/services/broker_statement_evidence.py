@@ -8,7 +8,10 @@ from hermes_finance.database import coherent_read_snapshot
 from hermes_finance.persistence import BrokerMonthApply, ReportingMonth
 from hermes_finance.services import broker_money
 from hermes_finance.services import broker_month_journal as journal
-from hermes_finance.services.broker_statement_money import plan_statement_money
+from hermes_finance.services.broker_statement_money import (
+    plan_statement_money,
+    statement_proof_blockers,
+)
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
 
@@ -24,9 +27,38 @@ def _plan(session, base_request_id, original, broker_bonuses=()):
     intent, plan = plan_statement_money(
         session, base, original, payouts=[], broker_bonuses=broker_bonuses
     )
-    if not plan["decisions"]:
-        raise MyBrokerError("statement_trade_or_account_fee_required")
+    if existing := _current_statement_receipt(session, base, plan):
+        return base, intent, {**plan, "existing_request_id": existing.request_id}
+    typed = plan["statement_evidence"]["typed_evidence"]
+    if not plan["decisions"] and not typed["ignored_money"] and not typed.get("internal_funding"):
+        raise MyBrokerError("statement_trade_or_ignored_money_required")
     return base, intent, plan
+
+
+def _current_statement_receipt(session, base, plan):
+    if any(decision["candidate"]["action"] != "noop" for decision in plan["decisions"]):
+        return None
+    statement = plan["statement_evidence"]
+    latest = broker_money.latest_proofs(session)
+    for receipt, proof in broker_money.receipts(session):
+        accepted = proof.get("statement_evidence", {})
+        if (
+            proof["contract_version"] == broker_money.CONTRACT_V3
+            and proof["base_request_id"] == base.request_id
+            and proof["operation"] != "retire"
+            and proof.get("physical_incarnation") == plan["physical_incarnation"]
+            and accepted.get("typed_evidence") == statement["typed_evidence"]
+            and accepted.get("trade_only_bindings") == statement.get("trade_only_bindings")
+            and not statement_proof_blockers(session, receipt, proof)
+            and all(
+                (head := latest.get(broker_money.target_key(target))) is not None
+                and head[0].request_id == receipt.request_id
+                and not broker_money.proof_blockers(session, *head)
+                for target in proof["targets"]
+            )
+        ):
+            return receipt
+    return None
 
 
 def preview_statement_evidence(session, base_request_id, original, *, broker_bonuses=()):
@@ -73,6 +105,8 @@ def apply_statement_evidence(
             session.rollback()
         else:
             base, intent, plan = _plan(session, base_request_id, original, reviews)
+            if plan.get("existing_request_id"):
+                raise MyBrokerError("statement_evidence_already_applied")
             if confirmation_digest != plan["confirmation_digest"]:
                 raise MyBrokerError("statement_evidence_preview_stale")
             broker_money.stage_money(

@@ -773,6 +773,19 @@ export function syntheticApiResponse(
   if (path === "/api/goals/summary") return { json: [] };
   if (path === "/api/goals" && method === "GET") return { json: [] };
   if (path === "/api/positions") return { json: [] };
+  if (method === "GET" && path === "/api/months/12/draft-payouts") {
+    return {
+      json: {
+        reporting_month_id: syntheticMonths[0].id,
+        snapshot_date: syntheticMonths[0].snapshot_date,
+        status: "draft",
+        context_digest: "a".repeat(64),
+        view_digest: "b".repeat(64),
+        eligible_positions: 0,
+        items: [],
+      },
+    };
+  }
   if (path === "/api/payouts/calendar") return { json: [] };
   if (/^\/api\/months\/\d+\/payout-refresh-status$/.test(path)) {
     return { json: { reporting_month_id: syntheticMonths[0].id, positions_changed: 0, items: [] } };

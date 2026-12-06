@@ -105,7 +105,7 @@ def test_empty_month_assembles(tmp_path: Path) -> None:
 
         assert summary.year == 2031
         assert summary.month == 1
-        assert summary.calculation_version == "v3"
+        assert summary.calculation_version == "v4"
         assert summary.iis == ()
         assert summary.liquid_capital.liquid_capital_net == RubleAmount(0)
         assert summary.passive_income_actual == RubleAmount(0)
@@ -210,7 +210,7 @@ def test_forecast_version_passthrough(tmp_path: Path) -> None:
         # Default v1: the v2 flow is excluded from the forecast.
         v1_summary = monthly_summary(session, month_id)
         assert v1_summary.forecast.annual_total == RubleAmount(0)
-        assert v1_summary.calculation_version == "v3"
+        assert v1_summary.calculation_version == "v4"
     finally:
         session.close()
         database.engine.dispose()
@@ -600,6 +600,10 @@ def test_capital_flow_gold_revaluation_preserves_unknown(capital_flow_months, ca
             price_date=feb.snapshot_date,
         )
     flow = monthly_summary(session, feb.id).capital_change.flow_breakdown
+    if case == "future":
+        assert flow is None
+        return
+    assert flow is not None
     gold = flow.physical_gold_revaluation
     if case == "same":
         assert gold.amount.to_api() == "-20.00"
@@ -614,7 +618,6 @@ def test_capital_flow_gold_revaluation_preserves_unknown(capital_flow_months, ca
             == {
                 "changed": "70.00",
                 "missing": "180.00",
-                "future": "-20.00",
                 "partial": "50.00",
             }[case]
         )

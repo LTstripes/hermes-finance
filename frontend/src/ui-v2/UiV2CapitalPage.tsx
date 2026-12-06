@@ -1,3 +1,4 @@
+import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type Ref, useMemo, useState } from "react";
 import { useNearViewport } from "./useNearViewport";
@@ -160,13 +161,13 @@ function Hero({
   retry: () => void;
 }) {
   const current = ready ? (comparison?.current ?? null) : null;
-  const unavailable = current?.portfolio_source_coverage?.status === "unavailable";
+  const unavailable = capitalUnavailable(current?.portfolio_source_coverage);
   const delta = ready ? (comparison?.liquid_capital_net_delta ?? null) : null;
   const deltaKnown =
     delta !== null &&
     comparison?.previous != null &&
     !unavailable &&
-    comparison.liquid_capital_net_delta_coverage?.status !== "unavailable";
+    !capitalUnavailable(comparison.liquid_capital_net_delta_coverage);
   const tone = moneyTone(delta);
   // The change also depends on the previous report. Its incompleteness is said once,
   // naming both reports when both are incomplete.
@@ -495,12 +496,14 @@ function CapitalFlowChange({
 }
 
 function PropertyBlock({
+  capitalCoverage,
   mortgage,
   properties,
   ready,
   retry,
 }: {
   mortgage: DashboardMortgage | null;
+  capitalCoverage?: PortfolioSourceCoverage;
   properties: PropertySnapshot[];
   ready: boolean;
   retry: () => void;
@@ -548,7 +551,8 @@ function PropertyBlock({
                 ? "ипотека закрыта"
                 : formatPercent(mortgage?.coverage_pct, { digits: 1 })}
             </strong>
-            {mortgage && !isZeroAmount(mortgage.mortgage_balance.amount) ? (
+            <PortfolioCoverageNote coverage={capitalCoverage} />
+            {mortgage?.gap && !isZeroAmount(mortgage.mortgage_balance.amount) ? (
               <small>
                 <span>Разница: капитал − ипотека</span>{" "}
                 <span data-tone={moneyTone(mortgage.gap)}>{wholeDelta(mortgage.gap)}</span>
@@ -1054,6 +1058,9 @@ export default function UiV2CapitalPage() {
         {propertiesQuery.isError || (propertiesReady && (propertiesQuery.data?.length ?? 0) > 0) ? (
           <PropertyBlock
             mortgage={mortgage}
+            capitalCoverage={
+              dashboardReady ? dashboardQuery.data?.kpis?.portfolio_source_coverage : undefined
+            }
             properties={propertiesReady ? (propertiesQuery.data ?? []) : []}
             ready={propertiesReady}
             retry={() => void propertiesQuery.refetch()}

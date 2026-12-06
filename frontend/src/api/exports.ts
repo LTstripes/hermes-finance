@@ -31,8 +31,12 @@ export function downloadAiAnalysisBundleMarkdown(signal?: AbortSignal): Promise<
   });
 }
 
-export function downloadAiFinancialReviewJson(signal?: AbortSignal): Promise<ApiDownload> {
-  return apiDownload("/api/export/ai-financial-review/json", {
+export function downloadAiFinancialReviewJson(
+  includePurchases = false,
+  signal?: AbortSignal,
+): Promise<ApiDownload> {
+  const query = includePurchases ? "?include_purchases=true" : "";
+  return apiDownload(`/api/export/ai-financial-review/json${query}`, {
     method: "GET",
     signal,
   });

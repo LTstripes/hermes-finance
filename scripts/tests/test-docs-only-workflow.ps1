@@ -176,6 +176,23 @@ Invoke-Case "docs-only success cannot be a skipped or failed retained check" {
     Assert-True -Condition ($evidence -notmatch '"docs/') -Message "UI evidence must not be fabricated for documentation."
 }
 
+Invoke-Case "release-notes-only keeps identity, privacy and exact verdict gates" {
+    $classify = Get-Job "docs-only-classify"
+    Assert-True -Condition ($classify.Contains('release_notes_path: ${{ steps.classify.outputs.release_notes_path }}')) -Message "The exact versioned notes path must come from the classifier."
+    $verify = Get-Job "release-notes-verification"
+    Assert-True -Condition ($verify.Contains("needs.docs-only-classify.outputs.mode == 'release-notes-only'")) -Message "Release-note identity must run only for the exact classified mode."
+    Assert-True -Condition ($verify.Contains('--verify-only')) -Message "The exact note identity must be checked."
+    Assert-True -Condition ($verify -notmatch 'github.event.pull_request.labels') -Message "ci:windows and ci:full may not skip note identity verification."
+    $fast = Get-Job "docs-fast-path"
+    Assert-True -Condition ($fast.Contains("needs.docs-only-classify.outputs.mode == 'release-notes-only'")) -Message "The release-notes-only mode must use the narrow retained-check path."
+    Assert-True -Condition ($fast.Contains('scripts/release_notes_ci.py')) -Message "Release notes must retain identity and path verification."
+    Assert-True -Condition ($fast.Contains('--job "privacy=${{ needs.privacy.result }}"')) -Message "Release notes must retain the privacy guard."
+    Assert-True -Condition ($fast.Contains('--job "release-safety=${{ needs.release-safety.result }}"')) -Message "The verdict must require omitted safety jobs to have skipped."
+    $ciOk = Get-Job "ci-ok"
+    Assert-True -Condition ($ciOk.Contains('Require the matching prose fast-path verdict')) -Message "A skipped fast-path verdict cannot become green."
+    Assert-True -Condition ($ciOk.Contains('Require release-notes identity verification')) -Message "ci-ok must require the verifier even under a label override."
+}
+
 Write-Host "Docs-only workflow contract tests: $($script:Passed) passed, $($script:Failed) failed."
 if ($script:Failed -ne 0) {
     exit 1

@@ -239,6 +239,25 @@ def _prepare(
             or effective[0].observed_isin not in (None, isin)
         ):
             row_conflicts.add("instrument_mapping_conflict")
+        trade_only = (
+            source_intake
+            and target is not None
+            and target.isin == isin
+            and target.instrument_type in {"stock", "fund"}
+            and len(effective) == 1
+            and not row_conflicts
+            and all(row["section"] == "completed" for row in observed["observations"])
+        )
+        if trade_only:
+            observed = {
+                **observed,
+                "instrument_type": target.instrument_type,
+                "source_name": target.name,
+                "evidence_gaps": sorted(
+                    set(observed["evidence_gaps"])
+                    - {"instrument_type_unproven", "instrument_name_unproven"}
+                ),
+            }
         if target and (
             target.isin != isin
             or target.instrument_type != observed["instrument_type"]
@@ -424,6 +443,7 @@ def stage_identity(
     confirmation_digest: str,
     incomplete_draft: bool = False,
     repeated_occurrences: bool = False,
+    allow_pending_trade_captions: bool = False,
     instrument_decisions: list[dict] | None = None,
 ) -> dict:
     """Stage one batch inside the caller's SQLite transaction, never commit it.
@@ -444,6 +464,7 @@ def stage_identity(
         filename,
         incomplete_draft=incomplete_draft,
         repeated_occurrences=repeated_occurrences,
+        allow_pending_trade_captions=allow_pending_trade_captions,
     )
     session.execute(
         update(MyBrokerImport).where(MyBrokerImport.id == -1).values(id=MyBrokerImport.id)

@@ -7,7 +7,7 @@ import socket
 from calendar import monthrange
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -28,6 +28,10 @@ from hermes_finance.persistence import (
     Debt,
     DepositSnapshot,
     Goal,
+    Instrument,
+    InstrumentMarketMapping,
+    InstrumentReferenceData,
+    InstrumentReferenceEvent,
     MonthlyComment,
     PositionSnapshot,
     SavingAllocation,
@@ -42,7 +46,7 @@ from hermes_finance.services.total_income import total_income
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = REPO_ROOT / "docs" / "schemas" / "ai_analysis_bundle.schema.json"
 FINANCIAL_REVIEW_SCHEMA_PATH = (
-    REPO_ROOT / "docs" / "schemas" / "ai_financial_review.v3_3.schema.json"
+    REPO_ROOT / "docs" / "schemas" / "ai_financial_review.v3_6.schema.json"
 )
 PORTFOLIO_REVIEW_SCHEMA_PATH = (
     REPO_ROOT / "docs" / "schemas" / "portfolio_review_package.schema.json"
@@ -100,7 +104,10 @@ def app_context(tmp_path: Path) -> Generator[tuple[TestClient, Database], None, 
     database = create_database(tmp_path / "ai_analysis_bundle.db")
     Base.metadata.create_all(database.engine)
     try:
-        with TestClient(create_app(database)) as client:
+        # Keep API tests independent of a frontend/dist build left by local CI
+        # or a previous UI check; the catch-all route is only installed when
+        # a static build exists.
+        with TestClient(create_app(database, static_dir=tmp_path / "no-frontend-build")) as client:
             yield client, database
     finally:
         database.engine.dispose()
@@ -541,6 +548,105 @@ def test_bundle_export_is_schema_valid_full_history_and_read_only(
 ) -> None:
     client, database = app_context
     _seed_history(client)
+    with database.session_factory() as session:
+        instrument = session.scalar(select(Instrument).where(Instrument.isin == "RU000A0JXNU8"))
+        assert instrument is not None
+        stamped = datetime(2026, 5, 2, 12, 0, tzinfo=UTC)
+        session.add(
+            InstrumentMarketMapping(
+                instrument_id=instrument.id,
+                provider="t_invest",
+                provider_instrument_id="00000000-0000-4000-8000-000000000113",
+                provider_venue_id=None,
+                excluded=False,
+            )
+        )
+        session.add(
+            InstrumentReferenceData(
+                instrument_id=instrument.id,
+                provider="t_invest",
+                provider_uid="00000000-0000-4000-8000-000000000113",
+                generation=1,
+                status="partial",
+                last_checked_at=stamped,
+                last_success_at=stamped,
+                source_as_of="2026-05-01",
+                data_json=json.dumps(
+                    {
+                        "catalog": {"name": "Synthetic Bond", "type": "bond"},
+                        "isin": "RU000A0JXNU8",
+                        "provider_instrument_type": "bond",
+                        "ticker": "SYNTH",
+                        "currency": "RUB",
+                        "maturity_date": "2027-12-31",
+                        "nominal_current": {"amount": "950", "currency": "RUB"},
+                        "floating_coupon": False,
+                        "source": "T-Invest",
+                        "source_as_of": "2026-05-01",
+                    }
+                ),
+                groups_json=json.dumps(
+                    {
+                        name: {
+                            "status": status,
+                            "last_attempt_at": stamped.isoformat(),
+                            "last_success_at": stamped.isoformat(),
+                            "last_complete_success_at": (
+                                stamped.isoformat() if status == "current" else None
+                            ),
+                            "last_changed_at": stamped.isoformat(),
+                            "preserved_omitted_fields": [],
+                        }
+                        for name, status in (
+                            ("identity", "current"),
+                            ("bond_terms", "current"),
+                            ("asset_details", "current"),
+                            ("events", "coverage_unverified"),
+                        )
+                    }
+                ),
+                field_freshness_json=json.dumps(
+                    {
+                        "nominal_current": stamped.isoformat(),
+                        "maturity_date": stamped.isoformat(),
+                    }
+                ),
+                coverage_json=json.dumps(
+                    {
+                        "events": {
+                            "status": "response_received_unverified",
+                            "requested_from": "2024-01-01",
+                            "requested_to": "2032-12-31",
+                            "types": {},
+                        }
+                    }
+                ),
+                reason_codes_json=json.dumps(["event_range_partial"]),
+            )
+        )
+        session.add(
+            InstrumentReferenceEvent(
+                instrument_id=instrument.id,
+                provider="t_invest",
+                event_kind="CALL",
+                event_key="number:17",
+                data_json=json.dumps(
+                    {
+                        "kind": "CALL",
+                        "event_date": "2026-06-01",
+                        "event_number": 17,
+                        "status": "ANNOUNCED",
+                        "executed": False,
+                    }
+                ),
+                previous_data_json=None,
+                first_seen_at=stamped,
+                last_seen_at=stamped,
+                last_confirmed_at=stamped,
+                # Returned by the latest attempt.
+            )
+        )
+        session.commit()
     before = _table_counts(database)
     install_network_guard()
     with pytest.raises(AssertionError, match=NETWORK_FORBIDDEN):
@@ -823,6 +929,18 @@ def test_excluded_debt_does_not_make_missing_portfolio_snapshot_available(
             },
         )
     )
+    _ok(
+        client.post(
+            "/api/properties",
+            json={
+                "reporting_month_id": month_id,
+                "name": "Home",
+                "estimated_value": _money("2000.00"),
+                "mortgage_balance": _money("1000.00"),
+                "monthly_payment": _money("10.00"),
+            },
+        )
+    )
     _close(client, month_id)
 
     owner_history_response = client.get("/api/analytics/capital-composition")
@@ -840,6 +958,9 @@ def test_excluded_debt_does_not_make_missing_portfolio_snapshot_available(
     assert bundle_response.status_code == 200, bundle_response.text
     bundle = bundle_response.json()
     _validator().validate(bundle)
+    mortgage = bundle["debts_and_real_estate"]["mortgage_coverage"]
+    assert mortgage["availability"] == "unavailable" and mortgage["value_pct"] is None
+    assert mortgage["reason_codes"] == ["portfolio_snapshot_missing"]
     point = bundle["reporting_history"][-1]
     assert "portfolio_snapshot_missing" in point["coverage"]["reason_codes"]
     assert "active_account_snapshot_missing" not in point["coverage"]["reason_codes"]
@@ -1211,8 +1332,8 @@ def test_two_account_snapshot_gap_propagates_across_review_goal_and_allocation(
     assert point["coverage"]["reason_codes"] == [snapshot_reason]
     bundle_goal = next(item for item in bundle["goals"] if item["goal_type"] == "capital")
     assert bundle_goal["current_value"]["value"]["amount"] == subtotal
-    assert snapshot_reason not in bundle_goal["current_value"]["reason_codes"]
-    assert snapshot_reason not in bundle_goal["progress"]["reason_codes"]
+    assert snapshot_reason in bundle_goal["current_value"]["reason_codes"]
+    assert snapshot_reason in bundle_goal["progress"]["reason_codes"]
     missing_ref = next(
         item["ref"]
         for item in bundle["current_portfolio"]["accounts"]
@@ -1238,8 +1359,11 @@ def test_two_account_snapshot_gap_propagates_across_review_goal_and_allocation(
     total_net_worth = package_capital["data"]["total_net_worth"]
     assert total_net_worth["value"] is None
     assert total_net_worth["availability"] == "unavailable"
-    assert total_net_worth["reason_codes"] == ["no_authoritative_aggregate"]
-    assert snapshot_reason not in total_net_worth["reason_codes"]
+    assert total_net_worth["reason_codes"] == [
+        snapshot_reason,
+        "net_worth_component_unavailable",
+        "property_snapshot_missing",
+    ]
     assert package["sections"]["dynamics"]["status"] == "partial"
     assert package["sections"]["dynamics"]["reason_codes"] == [snapshot_reason]
     assert package["sections"]["dynamics"]["data"]["history"][0]["coverage"] == point["coverage"]
@@ -1277,7 +1401,7 @@ def test_two_account_snapshot_gap_propagates_across_review_goal_and_allocation(
         assert exported["denominator"]["amount"] == subtotal
         assert source["denominator"]["amount"] == subtotal
         assert source["support"]["status"] == "supported"
-        assert snapshot_reason not in source["support"]["reason_codes"]
+        assert snapshot_reason in source["support"]["reason_codes"]
         assert _share_pairs(exported["items"], nested=True) == _share_pairs(
             source["items"], nested=False
         )
@@ -1307,7 +1431,9 @@ def test_two_account_snapshot_gap_propagates_across_review_goal_and_allocation(
     assert review_net["precision"] == "exact"
     assert review_net["reason_codes"] == [snapshot_reason]
     assert review_capital["data"]["total_net_worth"]["reason_codes"] == [
-        "no_authoritative_aggregate"
+        snapshot_reason,
+        "net_worth_component_unavailable",
+        "property_snapshot_missing",
     ]
     assert review["coverage"]["domains"]["capital"]["reason_codes"] == [
         snapshot_reason,
@@ -1588,6 +1714,154 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
 ) -> None:
     client, database = app_context
     _seed_history(client)
+    with database.session_factory() as session:
+        instrument = session.scalar(select(Instrument).where(Instrument.isin == "RU000A0JXNU8"))
+        assert instrument is not None
+        stamped = datetime(2026, 5, 2, 12, 0, tzinfo=UTC)
+        session.add(
+            InstrumentMarketMapping(
+                instrument_id=instrument.id,
+                provider="t_invest",
+                provider_instrument_id="00000000-0000-4000-8000-000000000113",
+                provider_venue_id=None,
+                excluded=False,
+            )
+        )
+        session.add(
+            InstrumentReferenceData(
+                instrument_id=instrument.id,
+                provider="t_invest",
+                provider_uid="00000000-0000-4000-8000-000000000113",
+                generation=1,
+                status="partial",
+                last_checked_at=stamped,
+                last_success_at=stamped,
+                source_as_of="2026-05-01",
+                data_json=json.dumps(
+                    {
+                        "catalog": {"name": "Synthetic Bond", "type": "bond"},
+                        "isin": "RU000A0JXNU8",
+                        "ticker": "SYNTH",
+                        "figi": "SYNTH-FIGI-PRIVATE",
+                        "asset_uid": "SYNTH-ASSET-PRIVATE",
+                        "currency": "RUB",
+                        "provider_instrument_type": "bond",
+                        "maturity_date": "2027-12-31",
+                        "nominal_current": {"amount": "950", "currency": "RUB"},
+                        "issuer_name": "Synthetic Issuer",
+                        "borrower_name": "Synthetic Borrower",
+                        "source": "T-Invest",
+                        "source_as_of": "2026-05-01",
+                        "field_sources": {"borrower_name": "GetAssetBy"},
+                        "source_conflicts": [
+                            {
+                                "field": "issue_form",
+                                "chosen_source": "BondBy",
+                                "candidates": [
+                                    {"source": "BondBy", "value": "PAPER"},
+                                    {"source": "GetAssetBy", "value": "BOOK_ENTRY"},
+                                ],
+                            }
+                        ],
+                    }
+                ),
+                groups_json=json.dumps(
+                    {
+                        name: {
+                            "status": status,
+                            "last_attempt_at": stamped.isoformat(),
+                            "last_success_at": stamped.isoformat(),
+                            "last_complete_success_at": (
+                                stamped.isoformat() if status == "current" else None
+                            ),
+                            "last_changed_at": stamped.isoformat(),
+                            "preserved_omitted_fields": [],
+                        }
+                        for name, status in (
+                            ("identity", "current"),
+                            ("bond_terms", "current"),
+                            ("asset_details", "current"),
+                            ("events", "partial"),
+                        )
+                    }
+                ),
+                field_freshness_json=json.dumps(
+                    {
+                        "maturity_date": stamped.isoformat(),
+                        "nominal_current": stamped.isoformat(),
+                    }
+                ),
+                coverage_json=json.dumps(
+                    {
+                        "events": {
+                            "status": "partial",
+                            "requested_from": "2024-01-01",
+                            "requested_to": "2032-12-31",
+                            "types": {},
+                        }
+                    }
+                ),
+                reason_codes_json=json.dumps(["event_range_partial"]),
+            )
+        )
+        # This source event predates the first owner position; it is reference history only.
+        session.add(
+            InstrumentReferenceEvent(
+                instrument_id=instrument.id,
+                provider="t_invest",
+                event_kind="CPN",
+                event_key="number:1",
+                data_json=json.dumps(
+                    {
+                        "kind": "CPN",
+                        "event_date": "2024-06-01",
+                        "event_number": 1,
+                        "amount": {"amount": "1500", "currency": "RUB"},
+                        "status": "EXECUTED",
+                        "executed": True,
+                    }
+                ),
+                field_freshness_json=json.dumps(
+                    {
+                        "kind": stamped.isoformat(),
+                        "event_date": stamped.isoformat(),
+                        "event_number": stamped.isoformat(),
+                        "amount": datetime(2026, 5, 1, 12, 0, tzinfo=UTC).isoformat(),
+                        "status": stamped.isoformat(),
+                        "executed": stamped.isoformat(),
+                    }
+                ),
+                previous_data_json=None,
+                first_seen_at=stamped,
+                last_seen_at=stamped,
+                last_confirmed_at=stamped,
+            )
+        )
+        session.add(
+            InstrumentReferenceEvent(
+                instrument_id=instrument.id,
+                provider="t_invest",
+                event_kind="CALL",
+                event_key="number:17",
+                data_json=json.dumps(
+                    {
+                        "kind": "CALL",
+                        "event_date": "2026-06-01",
+                        "event_number": 17,
+                        "status": "ANNOUNCED",
+                        "executed": False,
+                        "event_note": "Synthetic source condition note.",
+                        "provider_event_id": "SYNTH-EVENT-PRIVATE",
+                        "conversion_target_provider_id": "SYNTH-TARGET-PRIVATE",
+                    }
+                ),
+                previous_data_json=json.dumps({"provider_event_id": "SYNTH-OLD-EVENT-PRIVATE"}),
+                first_seen_at=stamped,
+                last_seen_at=datetime(2026, 4, 30, tzinfo=UTC),
+                last_confirmed_at=stamped,
+            )
+        )
+        session.commit()
     before = _table_counts(database)
     baseline_bundle = _export(client).content
     baseline_package = client.get(
@@ -1609,7 +1883,7 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
     payload = json.loads(response.content.decode("utf-8"))
     _financial_review_validator().validate(payload)
     assert payload["schema_name"] == "hermes.finance.ai_financial_review"
-    assert payload["schema_version"] == "3.3.0"
+    assert payload["schema_version"] == "3.6.0"
     assert response.headers["content-type"] == "application/json; charset=utf-8"
     assert payload["metadata"]["generation_mode"] == "read_only"
     assert payload["metadata"]["source_contracts"] == [
@@ -1626,6 +1900,49 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
     ]
 
     sections = payload["sections"]
+    reference = sections["instrument_reference_data"]
+    reference_record = reference["data"]["instruments"][0]
+    assert reference["status"] == "partial"
+    assert reference_record["financial_period_end"] == "2026-04-30"
+    assert reference_record["reference_as_of"]["source_as_of"] == "2026-05-01"
+    assert reference_record["reference_data"]["nominal_current"] == {
+        "amount": "950",
+        "currency": "RUB",
+    }
+    assert reference_record["reference_data"]["borrower_name"] == "Synthetic Borrower"
+    assert reference_record["yield_to_maturity"] == {
+        "status": "unavailable",
+        "value": None,
+        "reason_codes": ["authoritative_yield_to_maturity_not_supported"],
+    }
+    assert reference_record["reference_data"]["source_conflicts"][0]["field"] == "issue_form"
+    source_coupon = next(event for event in reference_record["events"] if event["kind"] == "CPN")
+    assert source_coupon["data"]["event_date"] == "2024-06-01"
+    assert source_coupon["data"]["amount"] == {"amount": "1500", "currency": "RUB"}
+    assert source_coupon["preserved_omitted_fields"] == ["amount"]
+    assert source_coupon["observed_in_latest_attempt"] is True
+    assert source_coupon["observed_in_latest_attempt"] is True
+    assert source_coupon["field_freshness"]["amount"] == "2026-05-01T12:00:00+00:00"
+    assert source_coupon["event_ref"].endswith("-cpn-0001")
+    assert not any(
+        item.get("expected_date") == "2024-06-01"
+        for item in payload["sections"]["future_cash_flows"]["data"]["items"]
+    )
+    assert any(event["kind"] == "CALL" for event in reference_record["events"])
+    source_call = next(event for event in reference_record["events"] if event["kind"] == "CALL")
+    assert source_call["observed_in_latest_attempt"] is False
+    assert source_call["observed_in_latest_attempt"] is False
+    serialized_reference = json.dumps(reference, ensure_ascii=False)
+    for private_value in (
+        "00000000-0000-4000-8000-000000000113",
+        "SYNTH-FIGI-PRIVATE",
+        "SYNTH-ASSET-PRIVATE",
+        "SYNTH-EVENT-PRIVATE",
+        "SYNTH-OLD-EVENT-PRIVATE",
+        "SYNTH-TARGET-PRIVATE",
+    ):
+        assert private_value not in serialized_reference
+    assert "provider_instrument_id" not in serialized_reference
     history = sections["historical_dynamics"]["data"]["history"]
     assert "linked_pairs" in sections["current_capital"]["data"]
     assert history
@@ -2715,7 +3032,7 @@ def test_financial_review_rejects_retired_version_selector_before_assembly(
             "/api/export/ai-financial-review/json", params={"format_version": version}
         )
     assert response.status_code == 422, response.text
-    assert "only 3.3.0; omit format_version" in response.json()["error"]["message"]
+    assert "only 3.6.0; omit format_version" in response.json()["error"]["message"]
     assert "content-disposition" not in response.headers
     assert _table_counts(database) == before
 
@@ -2752,9 +3069,9 @@ def test_openapi_exposes_only_current_ai_export_routes_and_parameters(app_contex
         ("/api/export/ai-analysis-bundle", "post"),
         ("/api/export/ai-analysis-bundle/markdown", "post"),
     ]:
-        assert {p["name"] for p in paths[path][method].get("parameters", [])} == {
-            "forecast_version",
-            "generated_at",
-        }
+        expected = {"forecast_version", "generated_at"}
+        if path == "/api/export/ai-financial-review/json":
+            expected.add("include_purchases")
+        assert {p["name"] for p in paths[path][method].get("parameters", [])} == expected
     assert client.get("/api/export/ai-financial-review").status_code == 404
     assert client.post("/api/export/ai-analysis-bundle/json").status_code == 404

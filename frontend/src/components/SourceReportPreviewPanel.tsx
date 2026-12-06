@@ -1,5 +1,5 @@
 import { reasonCopy } from "../lib/reasonCopy";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ApiClientError, formatApiError } from "../api/client";
 import {
   confirmInvestmentReport,
@@ -17,13 +17,17 @@ export function SourceReportPreviewPanel({
   xmlFiles,
   onPendingChange,
   onSaved,
+  monthPdf,
 }: {
   xmlFiles: File[];
   onPendingChange?: (pending: boolean) => void;
   onSaved?: () => void;
+  monthPdf?: File | null;
 }) {
   const xml = xmlFiles;
-  const [pdf, setPdf] = useState<File | null>(null);
+  const [selectedPdf, setPdf] = useState<File | null>(null);
+  const monthly = monthPdf !== undefined;
+  const pdf = monthly ? monthPdf : selectedPdf;
   const [fromZero, setFromZero] = useState(false);
   const [result, setResult] = useState<SourceReportPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -168,6 +172,7 @@ export function SourceReportPreviewPanel({
   useEffect(() => {
     // The shared XML input may select A -> B -> A while an earlier request resolves.
     void xmlFiles;
+    void pdf;
     generation.current++;
     request.current?.abort();
     setBusy(false);
@@ -175,7 +180,7 @@ export function SourceReportPreviewPanel({
     setError(null);
     setReplaceExisting(false);
     setSaved(false);
-  }, [xmlFiles]);
+  }, [xmlFiles, pdf]);
 
   function invalidate() {
     generation.current++;
@@ -197,59 +202,84 @@ export function SourceReportPreviewPanel({
       const next = await previewSourceReports(xml, pdf, fromZero, controller.signal);
       if (current === generation.current) setResult(next);
     } catch (cause) {
-      if (current === generation.current) setError(formatApiError(cause));
+      if (current === generation.current)
+        setError(
+          monthly
+            ? "Не удалось сверить выплаты. Проверь, что в инвестиционном отчёте Альфы есть счета из XML и совпадает дата окончания. Исправленный файл можно добавить в шаге 1."
+            : formatApiError(cause),
+        );
     } finally {
       if (current === generation.current) setBusy(false);
     }
   }
-  return (
+  const reportDetails = (content: ReactNode) => (
     <details>
-      <summary>Расшифровка купонов и дивидендов — PDF Альфы</summary>
-      <p>
-        Выбери XML нужных счетов и один общий инвестиционный PDF. Для всей истории нужны длинные
-        XML; для месяца — XML месяца и PDF с той же датой окончания. Остальные счета PDF
-        пропускаются.
-      </p>
-      <p>
-        Используются последние выбранные XML:{" "}
-        {xml.map((file) => file.name).join(", ") || "выбери их выше"}.
-      </p>
-      <Field htmlFor="source-return-pdf" label="Загрузить PDF Альфы">
-        <input
-          id="source-return-pdf"
-          type="file"
-          accept=".pdf,application/pdf"
-          disabled={pending !== null}
-          onChange={(e) => {
-            invalidate();
-            setPdf(e.target.files?.[0] ?? null);
-          }}
-        />
-      </Field>
-      <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <input
-          type="checkbox"
-          style={{ width: "auto", margin: 0 }}
-          checked={fromZero}
-          disabled={pending !== null}
-          onChange={(e) => {
-            invalidate();
-            setFromZero(e.target.checked);
-          }}
-        />{" "}
-        XML содержит всю историю счёта с нулевых остатков до первых операций
-      </label>
-      <p>
-        Preview сравнит историю с сохранёнными источниками. Выплаты повторно не создаются, CLOSED не
-        меняются; закрывать старые месяцы для проверки истории не требуется. Результат этой проверки
-        пока не сохраняется в финансовые данные.
-      </p>
-      <Button
-        disabled={!pdf || !xml.length || xml.length > 8 || busy || pending !== null}
-        onClick={() => void inspect()}
-      >
-        {busy ? "Проверяем…" : "Проверить XML и PDF"}
-      </Button>
+      <summary>Подробности сверки</summary>
+      {content}
+    </details>
+  );
+  const content = (
+    <>
+      {monthly ? (
+        pdf ? (
+          <p>
+            {pdf.name}
+            {!xml.length && " · Добавь XML этих счетов в шаге 1."}
+          </p>
+        ) : !pending ? (
+          <p>Добавь инвестиционный отчёт Альфы в шаге 1, чтобы сверить купоны и дивиденды.</p>
+        ) : null
+      ) : (
+        <>
+          <p>
+            Выбери XML нужных счетов и один общий инвестиционный PDF. Для всей истории нужны длинные
+            XML; для месяца — XML месяца и PDF с той же датой окончания. Остальные счета PDF
+            пропускаются.
+          </p>
+          <p>
+            Используются последние выбранные XML:{" "}
+            {xml.map((file) => file.name).join(", ") || "выбери их выше"}.
+          </p>
+          <Field htmlFor="source-return-pdf" label="Загрузить PDF Альфы">
+            <input
+              id="source-return-pdf"
+              type="file"
+              accept=".pdf,application/pdf"
+              disabled={pending !== null}
+              onChange={(e) => {
+                invalidate();
+                setPdf(e.target.files?.[0] ?? null);
+              }}
+            />
+          </Field>
+          <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input
+              type="checkbox"
+              style={{ width: "auto", margin: 0 }}
+              checked={fromZero}
+              disabled={pending !== null}
+              onChange={(e) => {
+                invalidate();
+                setFromZero(e.target.checked);
+              }}
+            />{" "}
+            XML содержит всю историю счёта с нулевых остатков до первых операций
+          </label>
+          <p>
+            Preview сравнит историю с сохранёнными источниками. Выплаты повторно не создаются,
+            CLOSED не меняются; закрывать старые месяцы для проверки истории не требуется. Результат
+            этой проверки пока не сохраняется в финансовые данные.
+          </p>
+        </>
+      )}
+      {(!monthly || pdf) && !saved && (
+        <Button
+          disabled={!pdf || !xml.length || xml.length > 8 || busy || pending !== null}
+          onClick={() => void inspect()}
+        >
+          {busy ? "Проверяем…" : monthly ? "Сверить выплаты" : "Проверить XML и PDF"}
+        </Button>
+      )}
       {error && <p role="alert">{error}</p>}
       {pending && (
         <p role="status">
@@ -259,11 +289,17 @@ export function SourceReportPreviewPanel({
       )}
       {saved && (
         <p role="status">
-          PDF-связи сохранены и перечитаны. Доходность доступна после Reload, без повторных выплат и
-          изменения CLOSED.
+          {monthly
+            ? "Сверка сохранена."
+            : "PDF-связи сохранены и перечитаны. Доходность доступна после Reload, без повторных выплат и изменения CLOSED."}
         </p>
       )}
-      {result && <SourceReportResults result={result} />}
+      {result &&
+        (monthly ? (
+          reportDetails(<SourceReportResults result={result} />)
+        ) : (
+          <SourceReportResults result={result} />
+        ))}
       {result?.persistence && (
         <>
           {result.persistence.replacements.length > 0 && (
@@ -274,11 +310,9 @@ export function SourceReportPreviewPanel({
                 disabled={pending !== null}
                 onChange={(e) => setReplaceExisting(e.target.checked)}
               />
-              Подтверждаю замену только source-proof для показанных счетов и периодов:{" "}
+              Заменить сохранённую сверку для следующих счетов и периодов.{" "}
               {result.persistence.replacements
-                .map(
-                  (p) => `${p.source_account}: ${p.covered_from} — ${p.covered_to}, #${p.proof_id}`,
-                )
+                .map((p) => `${p.source_account} · ${p.covered_from} — ${p.covered_to}`)
                 .join("; ")}
               . Предыдущая запись останется в истории.
             </label>
@@ -296,7 +330,7 @@ export function SourceReportPreviewPanel({
               }
               onClick={() => void save()}
             >
-              Сохранить PDF-связи
+              {monthly ? "Сохранить сверку" : "Сохранить PDF-связи"}
             </Button>
           ) : (
             <p>
@@ -307,6 +341,14 @@ export function SourceReportPreviewPanel({
           )}
         </>
       )}
+    </>
+  );
+  return monthly ? (
+    content
+  ) : (
+    <details>
+      <summary>Расшифровка купонов и дивидендов — PDF Альфы</summary>
+      {content}
     </details>
   );
 }

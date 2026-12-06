@@ -61,8 +61,8 @@ export function Limits({ metric, title }: { metric: RiskAllocationMetric; title:
   const shownAsRow = metric.items.some(
     (item) =>
       item.key === UNASSIGNED_CASH_KEY &&
-      item.amount.amount === metric.unallocated_amount.amount &&
-      item.amount.currency === metric.unallocated_amount.currency,
+      item.amount.amount === metric.unallocated_amount?.amount &&
+      item.amount.currency === metric.unallocated_amount?.currency,
   );
   const unallocated =
     metric.coverage_pct !== null && metric.coverage_pct !== "100.00" && !shownAsRow;

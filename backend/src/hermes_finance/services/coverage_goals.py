@@ -62,6 +62,8 @@ def coverage_and_goals(
     session: Session,
     reporting_month_id: int,
     forecast_version: str,
+    *,
+    current: bool = False,
 ) -> CoverageGoalsResult:
     """Calculate expense coverage and goal progress for a reporting month.
 
@@ -72,7 +74,9 @@ def coverage_and_goals(
     4. Main passive-income goal from the ``goals`` table (B19-R2 source of
        truth, seeded from app settings).
     """
-    forecast = forecast_passive_income(session, reporting_month_id, forecast_version)
+    forecast = forecast_passive_income(
+        session, reporting_month_id, forecast_version, current=current
+    )
     return coverage_from_forecast(
         session, reporting_month_id, forecast, passive_income_average(session).average
     )

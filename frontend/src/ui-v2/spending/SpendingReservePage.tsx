@@ -314,7 +314,13 @@ export default function SpendingReservePage() {
   const [candidate, setCandidate] = useState<(Purchase & { ruleId: number }) | null>(null);
   const query = useQuery({ queryKey, queryFn: ({ signal }) => getReserve(signal) });
   const data = query.data;
-  const settingsOpen = settingsChoice ?? !data?.plan.sources.length;
+  const hasPlan =
+    !!data &&
+    (data.plan.sources.length > 0 ||
+      data.plan.categories.length > 0 ||
+      data.rules.length > 0 ||
+      data.payment_candidates.length > 0);
+  const settingsOpen = settingsChoice ?? (hasPlan && !data?.plan.sources.length);
   const targetAmount = Number(data?.target?.amount);
   const calendarPeak = Math.max(
     0,
@@ -347,6 +353,9 @@ export default function SpendingReservePage() {
           <UiV2Loading label="Загружаем подушку" />
         ) : (
           <>
+            {!hasPlan && !settingsOpen && (
+              <p>Выберите счета для резерва и укажите обязательные расходы в настройках подушки.</p>
+            )}
             <div
               id="reserve-settings"
               hidden={!settingsOpen}
@@ -354,6 +363,10 @@ export default function SpendingReservePage() {
             >
               <ReserveSettings data={data} />
             </div>
+          </>
+        )}
+        {data && !query.isError && hasPlan && (
+          <>
             <section className={sheet.section}>
               <div className={sheet.figures}>
                 <div className={sheet.figure}>
@@ -583,47 +596,51 @@ export default function SpendingReservePage() {
                 )}
               </Section>
             )}
-            <Section title="Календарь обязательных расходов">
-              <p>
-                В неполном месяце переменная часть пропорциональна числу дней. Продления приходятся
-                на даты оплаты.
-              </p>
-              <Table>
-                <thead>
-                  <tr>
-                    <Th>Месяц</Th>
-                    <Th numeric>Переменные</Th>
-                    <Th>Платежи</Th>
-                    <Th numeric>Всего</Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.calendar.map((m) => (
-                    <tr key={m.month}>
-                      <Td>{formatMonthKey(m.month)}</Td>
-                      <Td numeric>
-                        <Money value={m.variable} />
-                      </Td>
-                      <Td>
-                        {m.payments.map((p) => (
-                          <div className={styles.payment} key={`${p.date}-${p.rule_id}`}>
-                            <span className="num">{shortDate(p.date)}</span>
-                            <span>{p.title}</span>
-                            <strong className="num">
-                              <Money value={p.amount} empty="сумма неизвестна" />
-                            </strong>
-                          </div>
-                        ))}
-                      </Td>
-                      <Td numeric>
-                        <Money value={m.total} />
-                        <ShareBar value={m.total} max={calendarPeak} />
-                      </Td>
+            {data.calendar.some(
+              (m) => m.total !== null || m.variable !== null || m.payments.length > 0,
+            ) && (
+              <Section title="Календарь обязательных расходов">
+                <p>
+                  В неполном месяце переменная часть пропорциональна числу дней. Продления
+                  приходятся на даты оплаты.
+                </p>
+                <Table>
+                  <thead>
+                    <tr>
+                      <Th>Месяц</Th>
+                      <Th numeric>Переменные</Th>
+                      <Th>Платежи</Th>
+                      <Th numeric>Всего</Th>
                     </tr>
-                  ))}
-                </tbody>
-              </Table>
-            </Section>
+                  </thead>
+                  <tbody>
+                    {data.calendar.map((m) => (
+                      <tr key={m.month}>
+                        <Td>{formatMonthKey(m.month)}</Td>
+                        <Td numeric>
+                          <Money value={m.variable} />
+                        </Td>
+                        <Td>
+                          {m.payments.map((p) => (
+                            <div className={styles.payment} key={`${p.date}-${p.rule_id}`}>
+                              <span className="num">{shortDate(p.date)}</span>
+                              <span>{p.title}</span>
+                              <strong className="num">
+                                <Money value={p.amount} empty="сумма неизвестна" />
+                              </strong>
+                            </div>
+                          ))}
+                        </Td>
+                        <Td numeric>
+                          <Money value={m.total} />
+                          <ShareBar value={m.total} max={calendarPeak} />
+                        </Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </Table>
+              </Section>
+            )}
           </>
         )}
       </div>

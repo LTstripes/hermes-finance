@@ -29,6 +29,8 @@ Reporting month and snapshot date are separate identities. A month may contain a
 
 ### Расходы и единая лента операций (#1227, #1233)
 
+В разделе «Категории» выбор типа расходов меняет состав операций, суммы категорий и итог. Если в одной категории есть обязательные и комфортные покупки, каждый фильтр показывает свою часть. На графике истории возвраты могут опустить расходы ниже нуля.
+
 График категорий сравнивает выбранные категории по месяцам в рублях и учитывает фильтр источника. Таблица под графиком показывает точные суммы, пропуски и частичные периоды. Если после применения файла пропал ответ, кнопка «Проверить сохранение ещё раз» повторяет чтение результата загрузки.
 
 В карточке покупки из выписки, Markdown или записи отчёта доступны заметка, индивидуальная обязательность для бюджета и параметры будущего повтора. Первоначальная обязательность берётся из категории или записи отчёта; личный выбор имеет приоритет в планировании. Годовой платёж отражается в фактических расходах один раз. Средний месячный ориентир для продления равен ожидаемой сумме, делённой на интервал в месяцах. Отключение повтора сохраняет факт и заметку. Последующую покупку можно вручную отметить как оплату по существующему графику или самостоятельную трату относительно него. Решение можно отменить. Обе покупки остаются в фактическом отчёте, а подтверждённая оплата графика исключается из среднего по категории. При неоднозначном импорте пометка видна в «Пометки без покупки» и может быть явно привязана к покупке того же месяца.
@@ -118,9 +120,9 @@ recovery before another explicit click. Coupons/dividends and principal repaymen
 are separate, labelled announced/forecast with personal tax/net unknown. Source
 previews and actual payout reconciliation retain their existing authority.
 
-В деталях ожидаемого дивиденда объявленная сумма сравнивается со стоимостью покупки оставшихся акций по FIFO и с последней сопоставимой рыночной оценкой на дату снимка. Для каждой базы нужны тот же счёт и количество. Проценты относятся к одной выплате. Дата оценки и дата количества показаны отдельно. Для свежих данных выберите «Проверить в Т-Инвестициях».
+В деталях ожидаемого дивиденда объявленная сумма сравнивается со стоимостью покупки оставшихся акций по FIFO и с последней сопоставимой рыночной оценкой на дату снимка. Для каждой базы нужны тот же счёт и количество. Проценты относятся к одной выплате. Дата оценки и дата количества показаны отдельно. Для свежих данных выберите «Проверить в Т-Инвестициях». Для купона и полученной выплаты также можно посмотреть долю к подтверждённой стоимости покупки и долю к рыночной оценке на указанную дату. Сравниваются позиции на одном счёте в одной валюте. Отдельная комиссия исключена. Учёт НКД в покупке и рыночной оценке показывается раздельно. При недоказанном составе суммы покупки процент относится к подтверждённой сумме сделки с пометкой о неизвестном учёте НКД. У каждой выплаты видны её статус и доступность данных для расчёта.
 
-The payout forecast page leads with a 12-month saved-calendar summary: coupon/dividend income and principal repayment are separate. An amber forecast chart uses the existing calendar month totals, followed by one list of month disclosures with dated payments; the nearest month is expanded. The approximate mark stays on amounts and one shared caveat states the forecast date and unknown personal tax. Without an explicit month, the page selects the latest CLOSED report; invalid explicit month parameters never fall back silently. **Требует внимания** lists missing mappings, conflicts, incomplete or unavailable forecasts; the last forecast date comes from backend evidence and stays explicitly unknown when absent. Failed reloads retain the previously loaded calendar and its date in the same month/version. The primary actions are **Перечитать календарь** (local reread) and **Подробности**; provider preview, explicit selected-row Apply, diagnostics and manual editing live in the one-click disclosure. Payout PDF upload is available in the Month workspace's **Брокерские выписки** file intake. The forecast page also retains the original statement importer in a collapsed **Импорт выписок (старый)** block with `id="statement-import"`; legacy `#statement-import` links expand it automatically. The importer preserves explicit month scope, selected-row Apply and CLOSED protection.
+The payout forecast page leads with a 12-month saved-calendar summary: coupon/dividend income and principal repayment are separate. An amber forecast chart uses the existing calendar month totals, followed by one list of month disclosures with dated payments; the nearest month is expanded. The approximate mark stays on amounts and one shared caveat states the forecast date and unknown personal tax. Without an explicit month, the page selects the latest CLOSED report; invalid explicit month parameters never fall back silently. **Требует внимания** lists missing mappings, conflicts, incomplete or unavailable forecasts; the last forecast date comes from backend evidence and stays explicitly unknown when absent. Failed reloads retain the previously loaded calendar and its date in the same month/version. **Обновить прогноз Т-Инвест** uses eligible saved positions from the latest CLOSED snapshot or the selected DRAFT. It shows the quantity date, last successful check and position-specific issues. A verified calendar with no events is a valid result. The latest CLOSED page opens the current reference forecast by default and links to the forecast saved at Close. Current Income planning and the cash-flow ladder use the reference schedule. **Перечитать календарь** reloads saved data locally; provider preview, explicit selected-row Apply, diagnostics and manual editing live in the one-click disclosure. Payout PDF upload is available in the Month workspace's **Брокерские выписки** file intake. The forecast page also retains the original statement importer in a collapsed **Импорт выписок (старый)** block with `id="statement-import"`; legacy `#statement-import` links expand it automatically. The importer preserves explicit month scope, selected-row Apply and CLOSED protection.
 
 Start with the selected reporting month and its snapshot date. Manual facts, full source documents and provider observations have different authority. The supported source flow is: unchanged original → zero-write Preview → explicit identity/mapping review or durable non-economic journal → strict financial DRAFT Apply → ACK → independent GET → readiness review → explicit Close. A journal Save preserves observations and decisions; it creates no financial positions, cash, income, flows or accepted financial receipt.
 
@@ -200,46 +202,34 @@ existing explicit preview and selected-row Apply. Closed month step marks use
 **✓** as a presentation of the closed lifecycle, while the separate remarks keep
 their authoritative checklist state. Month figures use whole-ruble display with
 exact amounts in tooltips, preserving the shared sub-ruble and UNKNOWN rules.
-The statements tile provides one multi-file XML/PDF intake with account-statement
-slots and an income-payment PDF slot. Three files are a typical example, not a
-required set. Type, account and payment period are detected by the existing readers.
-The statement panel header counts accounts and files from the displayed saved-file
-read. Rows show mapped account names, the contract once, period and saved state.
-File and source-readiness remarks are visible in plain language (five initially, with explicit expansion);
-technical parsing tools share one **Подробнее о разборе файлов** disclosure.
-Successful files survive a failed sibling; only problematic files need retry.
-The ordinary view shows **Всё в порядке**, a partial upload result or **Нужен разбор файлов: N**.
-Only unresolved findings offer one **Разобрать операцию** action opening the existing
-durable review. Known affected instruments/operations show their source name, account,
-date and exact known quantity/amount; unrelated diagnostics stay in file details.
-Recognized non-economic section flags do not request another confirmation. Original
-findings and saved decisions remain available; unknown structures and changed evidence
-still require review. Reopening unchanged sources never appends a confirmation.
-Findings are warnings and never create a new Close blocker. Technical source,
-Money, positions, estimates and journal tables stay in collapsed **Подробности**.
-The payout PDF descriptor survives Reload; financial acceptance still needs the exact
-original and explicit selected-row Prepare/Apply. It is separate from the optional
-investment-report PDF below. The details retain the existing XML intake for
-historical/partial originals and exact-original reselection, plus saved originals
-for the selected period/account, exceptions, recognized instruments and quantities,
-corrections and the available preliminary result. The statements tile retains read-only
-dated quantities but no T-Invest request button; the forecast action stays in **Выплаты**.
-Source-only Save and strict financial Preview/Apply remain distinct internal
-stages. Verified saved uploads can supply the same in-memory original to strict
-review; a fresh exact original is required again after Reload.
-Under the same XML upload, **Расшифровка купонов и дивидендов — PDF Альфы** accepts
-one investment-report PDF for the last selected XML account set. It previews the
-file's actual range, matched actual payouts, saved-history repeats/conflicts and
-source account/instrument RUB results with period and annual percentage labels.
-Long originals explicitly show a historical interval; new monthly originals use
-their own matching closing date. The PDF supplies identity/control, never another
-payment. Account-wide costs/taxes and unresolved links remain separate. This slice
-allows explicit source-only Save of verified PDF links after XML Save, with
-conflict preview and explicit replacement confirmation. Saved evidence is
-rechecked and results recomputed after Reload in the ordinary returns readers;
-stale evidence hides numbers and requires fresh Preview. Neither Save financially
-applies history nor rewrites CLOSED; no old month needs Close. The ordinary **Выплаты** step keeps actual records and its existing
-explicit future T-Invest action without another broker-document upload form.
+The **Брокерские выписки** panel follows three steps.
+
+1. **Загрузка файлов** accepts monthly XML, the depositary income-payment PDF and
+   the Alfa investment-report PDF in one drop zone. The report readers recognize
+   the PDF type. The depositary report goes to payment review and the investment
+   report offers a direct action to payment reconciliation. Each file keeps its
+   own outcome and successful siblings survive a failed file.
+2. **Принятие выписок в месяц** groups monthly XML by account, shows a known
+   account name and leads with the latest upload. An earlier accepted version
+   stays visible with its own acceptance status and remaining operations.
+   Other earlier versions stay in a disclosure. Replaying an unchanged
+   original keeps its place. The review uses the
+   existing account recognition, preview and explicit save. After Reload,
+   **Выбрать файл XML для проверки** takes the exact original in the review.
+   The depositary PDF keeps its saved descriptor and requires the original and
+   explicit selection of payments before acceptance.
+3. **Сверка выплат с инвестиционным PDF** is optional. It shows the saved
+   reconciliation status by account and uses the selected XML originals and
+   one investment report. The full results and diagnostics are expandable.
+   Replacing existing evidence requires explicit confirmation. Saved evidence
+   is rechecked after Reload. Stale results require a fresh review.
+
+The source and readiness findings, historical XML intake, account filter and
+read-only source estimates remain under **Подробнее о разборе файлов**. The
+**Выплаты** panel retains the provider forecast action. Saving a source and
+accepting a financial month use their existing separate writers and readbacks.
+The Close checklist keeps its backend-owned readiness.
+
 Full calendar originals and historical/partial overlaps are counted separately;
 historical/partial overlaps are collapsed separately. Both the month list and
 saved-review selector include bound sources or unbound calendar overlaps, not
@@ -367,6 +357,8 @@ backend-результат на дату снимка и ведёт к инст�
 изменения капитала и пассивного дохода. Неполный итог подписан «известная часть»,
 оценка — «оценка по выпискам», отсутствие данных — прочерк с одной причиной.
 
+Если для включённой позиции известна только цена после даты снимка, история оставляет пропуск. Покрытие ипотеки, прогресс цели по капиталу и сценарии показывают, когда для расчёта не хватает оценки на нужную дату.
+
 «Капитал» и отчёт закрытого месяца ведут по ссылке «Доходность за месяц →» к
 точному календарному периоду общего портфеля. Пока единый инвестиционный результат
 портфеля не поддержан, вкладка показывает одну причину его отсутствия и позволяет
@@ -465,7 +457,7 @@ backend-результат на дату снимка и ведёт к инст�
 - дата выплаты.
 
 В обзоре месяца рядом с «Зарплата и другие доходы» и в закрытом историческом
-отчёте налог виден без открытия редактора: до налога → налог с применёнными
+отчёте налог виден без открытия редактора: до налога → расчётный налог с применёнными
 ставками → фактически на руки. Используются существующие данные API;
 неизвестный налог не показывается как ноль. Если фактический net отличается
 от расчётного больше чем на 1 000 ₽, расхождение объясняется одной строкой с
@@ -641,6 +633,12 @@ Exact historical performance uses historical membership, dated cash/in-kind cove
 
 <a id="returns-workspace"></a>
 ### Returns workspace
+
+**Портфель** на экране «Доходность» показывает известный результат выбранных классов в рублях. Можно оставить все счета или выбрать один счёт, всю историю либо две даты оценок. Вклад каждого класса раскрывается до конкретной бумаги, записи вклада или позиции в физическом золоте. При переходе в карточку бумаги ссылка назад восстанавливает состав, счёт и период. Пустой выбор предлагает включить класс активов. Брокерский обзор и история по месяцам сохраняют собственный охват.
+
+Карточка доходности предлагает «Брокерские счета», «Весь портфель» и «Свой состав». В пользовательском составе доступны фильтры по классам, счёту и датам. Выбор сохраняется на этом устройстве, а явная ссылка открывает свой состав. XIRR показывает годовую ставку, TWRR — доходность за указанный период. Рядом с процентами видны даты оценок. По умолчанию для полного и пользовательского портфелей берутся крайние закрытые оценки. Если для одной из ставок не хватает данных, рядом указана причина. Подтверждённые суммы по позициям остаются доступны в разбивке.
+
+В карточке бумаги можно открыть сохранённые сведения Т‑Инвест и явно обновить их; для новой привязки сначала выбирают кандидата с точным ISIN и типом. Пакетное обновление действует на видимый список бумаг. Условия, рейтинги, статусы групп, даты наблюдения и купоны/оферты/погашения/конвертации сохраняются отдельно от денежных потоков. Открытие карточки и AI-выгрузки читает только сохранённые сведения: опубликованное событие не доказывает личную выплату и не меняет доходность или финансовые записи.
 
 An instrument may show a supported later-start period when its earliest history
 has no reliable opening valuation. Overview, standalone card and AI keep the
@@ -1145,16 +1143,33 @@ initially and omits supported-status badges while retaining material limitations
 
 Scenario Lab freezes its base and supports only the accepted single-shock families and explicit applicability evidence. Currency tags alone do not authorize FX translation; issuer exposure cannot be guessed from names. Account WHAT-IF uses finite named assumptions under C7. Instrument WHAT-IF is the supported fixed-holding stock scenario; editing prose does not enable bonds or changing-quantity total return.
 
-The recommended AI JSON is one full-history financial review in format `3.3.0`,
-served only by `GET /api/export/ai-financial-review/json`. It includes the same
-source-scoped clean returns and FIFO purchase details as the current Returns UI,
-with each account's own dates, units, coverage and limitations. It has no version
-or concise/full selector and introduces no second financial calculation.
+The recommended AI JSON is one full-history financial review in format `3.6.0`,
+served by `GET /api/export/ai-financial-review/json`. The default keeps every
+account and instrument with the same finance totals, dates, units and coverage,
+without the FIFO purchase rows. Select «Включить историю покупок» for the same
+report with FIFO details. Compactness does not guarantee that the file fits any
+model's context. The option changes presentation, not financial calculations.
+Its optional `instrument_reference_data` section reuses saved reference cards
+for instruments found in the report's historical position snapshots, including
+sold instruments. It carries provider observation and save dates separately
+from the financial period, preserves per-group, per-field and whole-event
+freshness, event coverage and limitations, and omits provider UIDs. It never
+refreshes T‑Invest. Previous v3.4.0 files remain valid under their unchanged schema.
 The separate `capital_flow_twrr` section provides the existing exact period return for the
 portfolio and each catalogue account between the selected and previous closed snapshots.
 Accounts frozen or closed later retain their historical period result.
 Each value includes its availability, dates via the shared window, currency and
 percentage-point unit. Missing evidence has its own explanation for each scope.
+The monthly capital bridge uses the same comparison as «Капитал». Actual
+passive income is shown for reference beside the bridge. The returns summary
+lists the known result per source account, annual XIRR and the selected
+closed-month TWRR with their own units and dates.
+The report lists observed executions by execution date, including securities
+fully sold during the month. Position changes compare consecutive month-end
+snapshots. The concentration ranking adds valuations of the exact same
+instrument across accounts and uses liquid assets before debt as its denominator.
+Total net worth adds supported property equity to net liquid capital for the
+same date, subject to evidence that mortgage and liquid liabilities are disjoint.
 Security names and account types (ИИС / Брокерский) accompany file-local refs;
 unmapped accounts are labelled explicitly without exposing account numbers.
 Closed positions, dated actual coupons/dividends/redemptions and gold histories

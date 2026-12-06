@@ -36,18 +36,12 @@ export default function UiV2SourceIntakePage() {
   } else if (intakes.length === 0) {
     content = (
       <UiV2Notice title="Сохранённых разборов нет">
-        Журнал источника пока пуст. Сохранённый разбор можно подготовить в закрытии отчётного
-        месяца; эта страница ничего не создаёт и не применяет.
+        Сохрани разбор в разделе «Брокерские выписки» нужного месяца.
       </UiV2Notice>
     );
   } else {
     content = (
       <>
-        <p>
-          Только чтение. Страница выбирает уже сохранённый журнал и заново прикладывает его точный
-          оригинал. Она не создаёт счёт, отчётный месяц, инструмент или финансовую привязку и не
-          выполняет финансовый Apply.
-        </p>
         <label>
           Сохранённый разбор
           <select
@@ -88,8 +82,7 @@ export default function UiV2SourceIntakePage() {
                 ? "без привязки к счёту в приложении или отчётному месяцу"
                 : `привязан к отчётному месяцу #${selected.state.reporting_month_id}`}{" "}
               · наблюдений: {selected.observations.length} · исключений:{" "}
-              {selected.exceptions.length} · финансовая власть:{" "}
-              {selected.financial_authority === "none" ? "нет" : selected.financial_authority}
+              {selected.exceptions.length}
             </p>
             <label>
               Точный оригинал XML
@@ -100,10 +93,6 @@ export default function UiV2SourceIntakePage() {
                 onChange={(event) => setFile(event.target.files?.[0] ?? null)}
               />
             </label>
-            <p>
-              Файл остаётся только в памяти страницы. После перезагрузки журнал хранит наблюдения,
-              но не сами байты; выбери тот же неизменённый оригинал.
-            </p>
             <BrokerProvisionalEstimate
               key={`${selected.id}:${selected.head_seq}:${selected.manifest_digest}`}
               intake={selected}
@@ -118,7 +107,11 @@ export default function UiV2SourceIntakePage() {
   return (
     <UiV2DataFrame
       active="source-intake"
-      subtitle="Сохранённый источник, его точный оригинал и read-only предварительная оценка без финансового Apply."
+      subtitle={
+        intakes.length > 0
+          ? "Выбери сохранённый разбор и приложи исходную выписку, чтобы посмотреть предварительную оценку."
+          : undefined
+      }
       title="Разбор источника"
     >
       {content}

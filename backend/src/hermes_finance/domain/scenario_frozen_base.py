@@ -18,6 +18,9 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+from hermes_finance.domain.forecast_passive_income import ExpectedFlow
+from hermes_finance.domain.portfolio_source_coverage import PortfolioSourceCoverage
+
 
 @dataclass(frozen=True, slots=True)
 class FrozenCash:
@@ -56,6 +59,7 @@ class FrozenPosition:
     instrument_type: str | None
     market_value_kopecks: int
     include_in_capital: bool
+    future_valuation: bool
     currency: str | None = None
 
 
@@ -75,13 +79,8 @@ class FrozenGoal:
     calculation_mode: str
 
 
-@dataclass(frozen=True, slots=True)
-class FrozenExpectedFlow:
-    """Canonical forecast expected-flow row (12-month calendar window)."""
-
-    flow_type: str
-    net_amount_kopecks: int
-    is_approximate: bool
+# Forecast rows already have an immutable canonical representation.
+FrozenExpectedFlow = ExpectedFlow
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +177,7 @@ class FrozenScenarioBase:
     forecast: FrozenForecastInputs
     ladder: FrozenLadder
     base_fingerprint: str
+    capital_coverage: PortfolioSourceCoverage
     payout_warnings: tuple[str, ...] = ()
 
     def deposit_by_id(self, deposit_id: int) -> FrozenDeposit | None:
@@ -205,6 +205,7 @@ def compute_frozen_base_fingerprint(
     goals: list[dict[str, Any]],
     forecast: dict[str, Any],
     ladder_months: list[dict[str, Any]],
+    capital_coverage: dict | None = None,
 ) -> str:
     """Deterministic semantic fingerprint of the frozen base.
 
@@ -224,4 +225,6 @@ def compute_frozen_base_fingerprint(
         "forecast": forecast,
         "ladder_months": ladder_months,
     }
+    if capital_coverage:
+        payload["capital_coverage"] = capital_coverage
     return canonical_json_hash(payload)

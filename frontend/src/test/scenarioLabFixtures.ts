@@ -54,8 +54,8 @@ function positionImpact(
 
 export function equityEnvelope(month: typeof MONTH_MAY = MONTH_MAY) {
   return {
-    contract_version: "r07-09-v1",
-    calculation_version: "r07-09-v1",
+    contract_version: "r07-09-v3",
+    calculation_version: "r07-09-v3",
     shock_schema_version: "v1",
     reporting_month: month,
     base_fingerprint: "fp-base-equity",
@@ -130,8 +130,8 @@ export function equityEnvelope(month: typeof MONTH_MAY = MONTH_MAY) {
 
 export function depositEnvelope(month: typeof MONTH_MAY = MONTH_MAY) {
   return {
-    contract_version: "r07-09-v1",
-    calculation_version: "r07-09-v1",
+    contract_version: "r07-09-v3",
+    calculation_version: "r07-09-v3",
     shock_schema_version: "v1",
     reporting_month: month,
     base_fingerprint: "fp-base-deposit",
@@ -303,8 +303,8 @@ export function inflationEnvelope(month: typeof MONTH_MAY = MONTH_MAY) {
     total_cash_flow_delta_kopecks: -6221,
   };
   return {
-    contract_version: "r07-09-v1",
-    calculation_version: "r07-09-v1",
+    contract_version: "r07-09-v3",
+    calculation_version: "r07-09-v3",
     shock_schema_version: "v1",
     reporting_month: month,
     base_fingerprint: "fp-base-inflation",
@@ -414,8 +414,8 @@ export function fxEnvelope(month: typeof MONTH_MAY = MONTH_MAY) {
     },
   };
   return {
-    contract_version: "r07-09-v1",
-    calculation_version: "r07-09-v1",
+    contract_version: "r07-09-v3",
+    calculation_version: "r07-09-v3",
     shock_schema_version: "v1",
     reporting_month: month,
     base_fingerprint: "fp-base-fx",
@@ -497,8 +497,8 @@ export function fxEmptyScopeEnvelope(month: typeof MONTH_MAY = MONTH_MAY) {
     },
   };
   return {
-    contract_version: "r07-09-v1",
-    calculation_version: "r07-09-v1",
+    contract_version: "r07-09-v3",
+    calculation_version: "r07-09-v3",
     shock_schema_version: "v1",
     reporting_month: month,
     base_fingerprint: "fp-base-fx-empty",
@@ -570,8 +570,8 @@ export function fxUnknownEnvelope(month: typeof MONTH_MAY = MONTH_MAY) {
     },
   };
   return {
-    contract_version: "r07-09-v1",
-    calculation_version: "r07-09-v1",
+    contract_version: "r07-09-v3",
+    calculation_version: "r07-09-v3",
     shock_schema_version: "v1",
     reporting_month: month,
     base_fingerprint: "fp-base-fx-unknown",

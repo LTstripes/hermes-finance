@@ -83,6 +83,19 @@ function isConfirmedRestoreFailure(error: unknown): error is ApiClientError {
   return error instanceof ApiClientError && CONFIRMED_RESTORE_FAILURE_CODES.has(error.code);
 }
 
+const sizeNumber = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
+
+function formatBackupSize(bytes: number) {
+  const units = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1000;
+    unit += 1;
+  }
+  return `${sizeNumber.format(value)} ${units[unit]}`;
+}
+
 function BackupMetadataList({ backup }: { backup: BackupMetadata }) {
   return (
     <dl className={styles.metadataGrid}>
@@ -94,7 +107,7 @@ function BackupMetadataList({ backup }: { backup: BackupMetadata }) {
       </div>
       <div>
         <dt>Размер</dt>
-        <dd>{backup.size_bytes} Б</dd>
+        <dd title={`${backup.size_bytes} Б`}>{formatBackupSize(backup.size_bytes)}</dd>
       </div>
       <div>
         <dt>Исходная база</dt>
@@ -267,6 +280,7 @@ function MonthExportState({
 export default function UiV2DataFilesPage() {
   const [params, setParams] = useSearchParams();
   const queryClient = useQueryClient();
+  const [includeAiPurchases, setIncludeAiPurchases] = useState(false);
   const [downloadKind, setDownloadKind] = useState<DownloadKind | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [downloadSuccess, setDownloadSuccess] = useState<string | null>(null);
@@ -329,7 +343,7 @@ export default function UiV2DataFilesPage() {
     setDownloadError(null);
     setDownloadSuccess(null);
     try {
-      const file = await downloadAiFinancialReviewJson();
+      const file = await downloadAiFinancialReviewJson(includeAiPurchases);
       triggerDownload(file.blob, file.filename);
       setDownloadSuccess(`Файл ${file.filename} скачан.`);
     } catch (error) {
@@ -443,6 +457,44 @@ export default function UiV2DataFilesPage() {
   const backupList = [...(backupsQuery.data ?? [])].sort(
     (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at),
   );
+  function backupActions(backup: BackupMetadata) {
+    return (
+      <div
+        onFocusCapture={(event) => {
+          if (
+            event.target instanceof HTMLButtonElement &&
+            event.target.getAttribute("aria-haspopup") === "menu"
+          ) {
+            restoreTriggerRef.current = event.target;
+          }
+        }}
+      >
+        <OverflowMenu label={`Действия с копией ${backup.name}`}>
+          <OverflowMenuItem
+            danger
+            aria-label={`Восстановить резервную копию ${backup.name}`}
+            disabled={creatingBackup || restoringBackupId !== null}
+            onClick={() => {
+              if (
+                mutationInFlightRef.current !== null ||
+                creatingBackup ||
+                restoringBackupId !== null
+              ) {
+                return;
+              }
+              setRestoreError(null);
+              setRestoreErrorKind(null);
+              setRestoreSuccess(null);
+              setRestoreCandidate(backup);
+            }}
+          >
+            Восстановить…
+          </OverflowMenuItem>
+        </OverflowMenu>
+      </div>
+    );
+  }
+  const [latestBackup, ...olderBackups] = backupList;
   const noBackups = isQueryReady(backupsQuery) && backupList.length === 0;
   const filesBusy = !isQueryReady(monthsQuery) || !isQueryReady(backupsQuery);
 
@@ -467,16 +519,29 @@ export default function UiV2DataFilesPage() {
                 <p data-testid="files-no-backups">
                   Резервных копий пока нет. Создай первую, чтобы сохранить данные.
                 </p>
-              ) : isQueryReady(backupsQuery) && backupList[0] ? (
-                <p className={styles.latestBackup}>
-                  Последняя —{" "}
-                  <time dateTime={backupList[0].created_at}>
-                    {formatDate(backupList[0].created_at)}
-                  </time>
-                </p>
+              ) : isQueryReady(backupsQuery) && latestBackup ? (
+                <>
+                  <p className={styles.latestBackup}>
+                    Последняя —{" "}
+                    <time dateTime={latestBackup.created_at}>
+                      {formatDate(latestBackup.created_at)}
+                    </time>
+                    {" · "}
+                    <span title={`${latestBackup.size_bytes} Б`}>
+                      {formatBackupSize(latestBackup.size_bytes)}
+                    </span>
+                  </p>
+                  <p
+                    className={styles.backupName}
+                    title={`Исходная база: ${latestBackup.source_database.name}`}
+                  >
+                    {latestBackup.name}
+                  </p>
+                </>
               ) : null}
             </div>
             <div className={styles.backupHeaderAction}>
+              {isQueryReady(backupsQuery) && latestBackup ? backupActions(latestBackup) : null}
               <button
                 className={noBackups ? styles.primaryButton : styles.secondaryButton}
                 disabled={creatingBackup || restoringBackupId !== null}
@@ -521,70 +586,43 @@ export default function UiV2DataFilesPage() {
             </UiV2Notice>
           ) : !isQueryReady(backupsQuery) ? (
             <UiV2Loading label="Загружаем список резервных копий…" />
-          ) : backupList.length === 0 ? null : (
-            <table className={styles.backupTable} aria-label="Резервные копии">
-              <thead>
-                <tr>
-                  <th scope="col">Создана</th>
-                  <th scope="col">Копия</th>
-                  <th scope="col" className={styles.size}>
-                    Размер
-                  </th>
-                  <th scope="col">
-                    <span className={styles.muted}>Действия</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {backupList.map((backup) => (
-                  <tr key={backup.id}>
-                    <td>
-                      <time dateTime={backup.created_at}>{formatDate(backup.created_at)}</time>
-                    </td>
-                    <td
-                      className={styles.backupName}
-                      title={`Исходная база: ${backup.source_database.name}`}
-                    >
-                      {backup.name}
-                    </td>
-                    <td className={styles.size}>{backup.size_bytes} Б</td>
-                    <td
-                      onFocusCapture={(event) => {
-                        if (
-                          event.target instanceof HTMLButtonElement &&
-                          event.target.getAttribute("aria-haspopup") === "menu"
-                        ) {
-                          restoreTriggerRef.current = event.target;
-                        }
-                      }}
-                    >
-                      <OverflowMenu label={`Действия с копией ${backup.name}`}>
-                        <OverflowMenuItem
-                          danger
-                          aria-label={`Восстановить резервную копию ${backup.name}`}
-                          disabled={creatingBackup || restoringBackupId !== null}
-                          onClick={() => {
-                            if (
-                              mutationInFlightRef.current !== null ||
-                              creatingBackup ||
-                              restoringBackupId !== null
-                            ) {
-                              return;
-                            }
-                            setRestoreError(null);
-                            setRestoreErrorKind(null);
-                            setRestoreSuccess(null);
-                            setRestoreCandidate(backup);
-                          }}
-                        >
-                          Восстановить…
-                        </OverflowMenuItem>
-                      </OverflowMenu>
-                    </td>
+          ) : olderBackups.length === 0 ? null : (
+            <details className={styles.backupHistory}>
+              <summary>Предыдущие копии ({olderBackups.length})</summary>
+              <table className={styles.backupTable} aria-label="Резервные копии">
+                <thead>
+                  <tr>
+                    <th scope="col">Создана</th>
+                    <th scope="col">Копия</th>
+                    <th scope="col" className={styles.size}>
+                      Размер
+                    </th>
+                    <th scope="col">
+                      <span className={styles.muted}>Действия</span>
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {olderBackups.map((backup) => (
+                    <tr key={backup.id}>
+                      <td>
+                        <time dateTime={backup.created_at}>{formatDate(backup.created_at)}</time>
+                      </td>
+                      <td
+                        className={styles.backupName}
+                        title={`Исходная база: ${backup.source_database.name}`}
+                      >
+                        {backup.name}
+                      </td>
+                      <td className={styles.size} title={`${backup.size_bytes} Б`}>
+                        {formatBackupSize(backup.size_bytes)}
+                      </td>
+                      <td>{backupActions(backup)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
           )}
         </section>
 
@@ -604,6 +642,15 @@ export default function UiV2DataFilesPage() {
                 <strong>Внимание:</strong> файл содержит финансовые данные. Приложение создаёт его
                 только локально — ничего не загружается и не отправляется автоматически.
               </div>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={includeAiPurchases}
+                  disabled={downloadKind !== null}
+                  onChange={(event) => setIncludeAiPurchases(event.target.checked)}
+                />{" "}
+                Включить историю покупок
+              </label>
               <div className={styles.buttonRow}>
                 <button
                   className={styles.primaryButton}

@@ -902,3 +902,129 @@ test("income cells preserve a known zero and separate payment kinds without a co
   expect(income).toHaveTextContent(/^0$/);
   expect(income).not.toHaveTextContent("див.");
 });
+
+test("portfolio composition preserves scope, period and return link while revealing a security", async () => {
+  const path =
+    "/v2/returns?view=portfolio&asset_class=stock&scope=source%3Aexample&start=2026-01-31&end=2026-02-28";
+  const period = { start: "2026-01-31", end: "2026-02-28" };
+  const calls = install(overallFixture(), (url) =>
+    url.pathname.endsWith("/asset-result")
+      ? Promise.resolve(
+          response({
+            amount_kopecks: "12345",
+            partial: true,
+            rate: null,
+            period,
+            scopes: [{ id: "source:example", label: "Учебный счёт" }],
+            classes: [
+              {
+                id: "stock",
+                partial: true,
+                amount_kopecks: "12345",
+                items: [
+                  {
+                    id: "example",
+                    scope: "source:example",
+                    account_label: "Учебный счёт",
+                    isin: "RU0007775219",
+                    label: "Учебная акция",
+                    period,
+                    partial: true,
+                    amount_kopecks: "12345",
+                    components: [{ kind: "dividend", amount_kopecks: "12345" }],
+                  },
+                ],
+              },
+            ],
+          }),
+        )
+      : undefined,
+  );
+  setup(path);
+  expect(await screen.findByText("Известная часть результата")).toBeVisible();
+  expect(screen.getByLabelText("Акции")).toBeChecked();
+  expect(screen.getByLabelText("Золото")).not.toBeChecked();
+  expect(screen.getByLabelText("Счёт")).toHaveValue(JSON.stringify(["source:example"]));
+  const details = screen.getByText("Акции", { selector: "summary span" }).closest("details")!;
+  fireEvent.click(details.querySelector("summary")!);
+  const href = new URL(
+    within(details)
+      .getByRole("link", { name: /Карточка бумаги/ })
+      .getAttribute("href")!,
+    "http://localhost",
+  );
+  expect(href.searchParams.get("back")).toEqual(path);
+  expect(href.searchParams.get("detail_scope")).toEqual("source:example");
+  expect(href.searchParams.get("detail_start")).toEqual(period.start);
+  expect(
+    calls.some((s) =>
+      s.startsWith("/api/returns/asset-result?asset_class=stock&scope=source%3Aexample&start="),
+    ),
+  ).toBe(true);
+  fireEvent.click(screen.getByLabelText("Акции"));
+  expect(await screen.findByText("Выберите хотя бы один класс активов.")).toBeVisible();
+  expect(screen.queryByText("Известная часть результата")).not.toBeInTheDocument();
+  const n = calls.filter((s) => s.startsWith("/api/returns/asset-result")).length;
+  fireEvent.click(screen.getByLabelText("Вклады"));
+  await waitFor(() =>
+    expect(calls.filter((s) => s.startsWith("/api/returns/asset-result")).length).toBeGreaterThan(
+      n,
+    ),
+  );
+  expect(calls.some((s) => s.includes("asset_class=deposit&scope=source%3Aexample"))).toBe(true);
+});
+test("composition remembers the mode and scope, and keeps independent zero and unavailable rates", async () => {
+  const path =
+    "/v2/returns?view=portfolio&mode=custom&asset_class=deposit&start=2030-01-31&end=2031-01-31";
+  const period = { start: "2030-01-31", end: "2031-01-31" };
+  const calls = install(overallFixture(), (url) =>
+    url.pathname.endsWith("/asset-result")
+      ? Promise.resolve(
+          response({
+            amount_kopecks: "0",
+            partial: true,
+            period,
+            rate: null,
+            scopes: [],
+            classes: [],
+            performance: {
+              period,
+              pnl_kopecks: "0",
+              xirr: { value: "0", reason: null },
+              twrr: { value: null, reason: "flow_valuations" },
+              estimate: false,
+            },
+          }),
+        )
+      : undefined,
+  );
+  const first = setup(path);
+  const panel = await screen.findByRole("region", { name: "Доходность выбранного состава" });
+  expect(panel).toHaveTextContent(/XIRR годовых0/);
+  expect(panel).toHaveTextContent(/TWRR за период—/);
+  expect(panel).toHaveTextContent("в момент ввода или вывода");
+  fireEvent.click(screen.getByRole("button", { name: "Брокерские счета" }));
+  await waitFor(() => expect(calls.some((s) => s.includes("mode=broker"))).toBe(true));
+  fireEvent.click(screen.getByRole("button", { name: "Весь портфель" }));
+  expect(screen.getByTestId("location")).toHaveTextContent("mode=all");
+  fireEvent.click(screen.getByRole("button", { name: "Свой состав" }));
+  expect(screen.getByLabelText("Вклады")).toBeChecked();
+  expect(screen.getByLabelText("Золото")).not.toBeChecked();
+  first.unmount();
+  setup();
+  expect(await screen.findByLabelText("Вклады")).toBeChecked();
+  expect(screen.getByTestId("location")).toHaveTextContent("asset_class=deposit");
+  fireEvent.click(screen.getByRole("link", { name: "Обзор" }));
+  const custom = await screen.findByRole("link", { name: "Свой состав" });
+  expect(custom.getAttribute("href")).toContain("asset_class=deposit");
+  fireEvent.click(custom);
+  expect(await screen.findByLabelText("Вклады")).toBeChecked();
+  expect(screen.getByLabelText("Золото")).not.toBeChecked();
+});
+
+test("does not fetch portfolio history for a malformed requested interval", async () => {
+  const calls = install();
+  setup("/v2/returns?view=portfolio&start=2026-02-31&end=2026-04-01");
+  expect(await screen.findByText(/Проверьте границы периода/)).toBeVisible();
+  expect(calls.some((s) => s.startsWith("/api/returns/asset-result"))).toBe(false);
+});

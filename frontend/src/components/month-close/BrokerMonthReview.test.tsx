@@ -237,7 +237,7 @@ it("one explicit summary button saves partial source-DRAFT and confirms only aft
   await screen.findByText(/Сохранённый результат подтверждён независимым чтением/);
   expect(applyBrokerMonth).toHaveBeenCalledTimes(1);
   expect(readBrokerMonth).toHaveBeenCalledTimes(1);
-  expect(screen.getByText(/Черновик неполный; замечания сохранены/)).toBeVisible();
+  expect(screen.getByText(/Проверь оставшиеся операции перед закрытием месяца/)).toBeVisible();
 });
 
 it("discloses every new alias and sends the exact batch decision only after explicit confirmation", async () => {
@@ -273,10 +273,45 @@ it("discloses every new alias and sends the exact batch decision only after expl
   });
   expect(apply).toBeDisabled();
   expect(applyBrokerMonth).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("checkbox", { name: /Я подтверждаю, что все новые aliases/ }));
+  await user.click(screen.getByRole("checkbox", { name: /Я подтверждаю, что номера договоров/ }));
   await user.click(apply);
   await screen.findByText(/Сохранённый результат подтверждён независимым чтением/);
   expect(vi.mocked(applyBrokerMonth).mock.calls[0][4]).toEqual(decisions);
+});
+
+it("shows both cash amounts and requires a fresh confirmation before saving", async () => {
+  const cash_reconciliation = {
+    balance_id: 13,
+    recorded_amount: "0.00",
+    statement_amount: "400.00",
+  };
+  const result = (requestId: string) => {
+    const saved = persisted(requestId);
+    return { ...saved, accepted: { ...saved.accepted, cash_reconciliation } };
+  };
+  vi.mocked(previewBrokerMonth).mockResolvedValue({ ...preview, cash_reconciliation });
+  vi.mocked(applyBrokerMonth).mockImplementation(async (_file, _intent, _digest, id) => result(id));
+  vi.mocked(readBrokerMonth).mockImplementation(async (id) => {
+    const saved = result(id);
+    vi.mocked(listBrokerMonths).mockResolvedValue([saved]);
+    return saved;
+  });
+  const user = show();
+  await inspect(user);
+  const confirmation = { name: /Заменить денежный остаток 0\s*₽ на 400\s*₽ по выписке/ };
+  const save = () => screen.getByRole("button", { name: "Сохранить данные месяца" });
+  expect(save()).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", confirmation));
+  expect(save()).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "Проверить изменения" }));
+  const fresh = await screen.findByRole("checkbox", confirmation);
+  expect(fresh).not.toBeChecked();
+  expect(save()).toBeDisabled();
+  expect(applyBrokerMonth).not.toHaveBeenCalled();
+  await user.click(fresh);
+  await user.click(save());
+  await screen.findByText(/Сохранённый результат подтверждён независимым чтением/);
+  expect(vi.mocked(applyBrokerMonth).mock.calls[0][5]).toBe(13);
 });
 
 it("reinspection invalidates alias confirmation and stale Apply cannot claim success", async () => {
@@ -288,14 +323,14 @@ it("reinspection invalidates alias confirmation and stale Apply cannot claim suc
   vi.mocked(applyBrokerMonth).mockRejectedValue(new Error("broker_month_preview_stale"));
   const user = show();
   await inspect(user);
-  await user.click(screen.getByRole("checkbox", { name: /Я подтверждаю, что все новые aliases/ }));
+  await user.click(screen.getByRole("checkbox", { name: /Я подтверждаю, что номера договоров/ }));
   await user.click(screen.getByRole("button", { name: "Сохранить данные месяца" }));
   await screen.findByText(/Источник или привязки изменились/);
   expect(readBrokerMonth).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Проверить изменения" }));
-  await screen.findByRole("checkbox", { name: /Я подтверждаю, что все новые aliases/ });
+  await screen.findByRole("checkbox", { name: /Я подтверждаю, что номера договоров/ });
   expect(
-    screen.getByRole("checkbox", { name: /Я подтверждаю, что все новые aliases/ }),
+    screen.getByRole("checkbox", { name: /Я подтверждаю, что номера договоров/ }),
   ).not.toBeChecked();
   expect(screen.getByRole("button", { name: "Сохранить данные месяца" })).toBeDisabled();
 });
@@ -357,7 +392,7 @@ it("new original file invalidates the previous review", async () => {
 it("CLOSED renders every persisted covered account and offers no writer", async () => {
   vi.mocked(listBrokerMonths).mockResolvedValue([persisted("a"), persisted("b", 8)]);
   show(true);
-  await screen.findByText(/Счёт #7/);
+  await screen.findByText(/^Synthetic broker .*Сохранённый источник месяца/);
   expect(screen.getByText(/Счёт #8/)).toBeVisible();
   expect(screen.queryByLabelText("Оригинальный XML MyBroker")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Проверить изменения" })).not.toBeInTheDocument();
@@ -396,8 +431,8 @@ it("a refreshed source GET overrides earlier ready Apply readback", async () => 
   await screen.findByRole("button", { name: "Сохранить данные месяца" });
 
   await user.click(screen.getByRole("button", { name: "Сохранить данные месяца" }));
-  await screen.findByText(/Черновик неполный; замечания сохранены/);
-  expect(screen.queryByText(/Брокерский компонент готов к общей проверке/)).not.toBeInTheDocument();
+  await screen.findByText(/Проверь оставшиеся операции перед закрытием месяца/);
+  expect(screen.queryByText(/Выписка принята в месяц/)).not.toBeInTheDocument();
 });
 
 it.each([true, false])(
@@ -441,10 +476,8 @@ it.each([true, false])(
 
     await user.click(screen.getByRole("button", { name: "Сохранить данные месяца" }));
     await screen.findByText(/Сохранённый источник месяца/);
-    expect(screen.getByText(/Черновик неполный; замечания сохранены/)).toBeVisible();
-    expect(
-      screen.queryByText(/Брокерский компонент готов к общей проверке/),
-    ).not.toBeInTheDocument();
+    expect(screen.getByText(/Проверь оставшиеся операции перед закрытием месяца/)).toBeVisible();
+    expect(screen.queryByText(/Выписка принята в месяц/)).not.toBeInTheDocument();
   },
 );
 
@@ -587,8 +620,8 @@ it.each(["wrong", "partial", "wide", "snapshot", "closed", "inactive", "empty"])
     await user.click(screen.getByRole("button", { name: "Проверить изменения" }));
     await screen.findByText(
       kind === "inactive" || kind === "empty"
-        ? /Точная привязка оригинала не подтверждена/
-        : /Период XML не совпадает с открытым DRAFT/,
+        ? /Выбери брокерский счёт для этой выписки/
+        : /Выбери выписку за весь открытый месяц/,
     );
     expect(previewBrokerMonth).not.toHaveBeenCalled();
     expect(screen.getByLabelText("Брокерский счёт")).toHaveValue("");

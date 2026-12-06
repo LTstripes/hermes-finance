@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
-import { spendingApi, type SpendingMonth } from "../../api/spending";
+import { spendingApi, type ExpenseType, type SpendingMonth } from "../../api/spending";
 import { Button, HelpTip, Select, Table, Td } from "../../components/ui";
 import { formatMonthKey, formatPercent, pluralRu } from "../../lib/format";
 import sheet from "../ReportSheet.module.css";
@@ -179,15 +179,17 @@ function MonthFigures({ data }: { data: SpendingMonth }) {
 function CategoryDetail({
   month,
   category,
+  expenseType,
   selectMonth,
 }: {
   month: string;
   category: number;
+  expenseType?: ExpenseType;
   selectMonth: (month: string) => void;
 }) {
   const history = useQuery({
-    queryKey: ["spending", "category-history", category, month],
-    queryFn: ({ signal }) => spendingApi.history(month, 12, category, signal),
+    queryKey: ["spending", "category-history", category, month, expenseType],
+    queryFn: ({ signal }) => spendingApi.history(month, 12, category, signal, expenseType),
   });
   return (
     <div className={styles.categoryDetail}>
@@ -198,7 +200,7 @@ function CategoryDetail({
       ) : (
         <UiV2Loading label="Загружаем историю категории" />
       )}
-      <Operations month={month} category={category} inline />
+      <Operations month={month} category={category} expenseType={expenseType} inline />
       {category > 0 && (
         <Link
           className={styles.sectionLink}
@@ -226,10 +228,24 @@ function MonthCategories({
   const type = types.find((item) => params.get("type") === item);
   const selected = params.get("category");
   const comparison = data.comparison != null && !data.partial;
-  const categories = data.positive_categories.filter((category) => !type || category.type === type);
-  const max = coordinate(data.positive_categories[0]?.amount) ?? 1;
-  const refunds = data.categories.filter(
-    (category) => (!type || category.type === type) && category.amount.amount.startsWith("-"),
+  const rows = type ? data.categories_by_type[type] : data.categories;
+  const categories = rows.filter((category) => !category.amount.amount.startsWith("-"));
+  const max = Math.max(coordinate(categories[0]?.amount) ?? 0, 0.01);
+  const refunds = rows.filter((category) => category.amount.amount.startsWith("-"));
+  const total = type && data.total !== null ? data.by_type[type] : data.total;
+  const selectedRefund = refunds.find((category) => String(category.id) === selected);
+  const details = (id: number) => (
+    <>
+      <CategoryDetail
+        month={data.month}
+        category={id}
+        expenseType={type}
+        selectMonth={selectMonth}
+      />
+      <Button variant="ghost" onClick={() => update({ category: null })}>
+        Свернуть
+      </Button>
+    </>
   );
   return (
     <Section
@@ -252,7 +268,7 @@ function MonthCategories({
         </div>
       }
     >
-      {!categories.length && !refunds.length && (
+      {rows.length === 0 && (
         <UiV2WidgetState title={type ? "Трат этого типа нет" : "Трат в этом месяце нет"} />
       )}
       <div className={styles.categories}>
@@ -269,7 +285,12 @@ function MonthCategories({
                 onClick={() => update({ category: open ? null : String(category.id) })}
               >
                 <span className={styles.categoryName}>
-                  <i className={sheet.dot} style={{ background: typeColors[category.type] }} />
+                  <i
+                    className={sheet.dot}
+                    style={{
+                      background: category.mixed_types ? "var(--muted)" : typeColors[category.type],
+                    }}
+                  />
                   {category.name}
                 </span>
                 <span className={styles.categoryTrack} aria-hidden="true">
@@ -286,18 +307,7 @@ function MonthCategories({
                   </span>
                 )}
               </button>
-              {open && (
-                <>
-                  <CategoryDetail
-                    month={data.month}
-                    category={category.id}
-                    selectMonth={selectMonth}
-                  />
-                  <Button variant="ghost" onClick={() => update({ category: null })}>
-                    Свернуть
-                  </Button>
-                </>
-              )}
+              {open && details(category.id)}
             </div>
           );
         })}
@@ -307,18 +317,30 @@ function MonthCategories({
           <span>Возвраты</span>
           <span>
             {refunds.map((category) => (
-              <span className={styles.refundItem} key={category.id}>
+              <Button
+                key={category.id}
+                className={styles.refundItem}
+                variant="ghost"
+                size="sm"
+                aria-expanded={selectedRefund?.id === category.id}
+                onClick={() =>
+                  update({
+                    category: selectedRefund?.id === category.id ? null : String(category.id),
+                  })
+                }
+              >
                 <Money value={category.amount} /> {category.name}
-              </span>
+              </Button>
             ))}
           </span>
         </div>
       )}
-      {(categories.length > 0 || refunds.length > 0) && (
+      {selectedRefund && details(selectedRefund.id)}
+      {rows.length > 0 && (
         <div className={styles.summaryLine}>
           <strong>Итого</strong>
           <strong>
-            <Money value={data.total} empty="Недоступно" />
+            <Money value={total} empty="Недоступно" />
           </strong>
         </div>
       )}
@@ -385,6 +407,7 @@ export default function SpendingPage() {
       ? Number(categoryParam)
       : undefined;
   const source = sources.find((item) => item === params.get("source"));
+  const categoryType = types.find((item) => item === params.get("type"));
   const result = data.data;
   const monthName = formatMonthKey(month);
   const status = (
@@ -603,10 +626,11 @@ export default function SpendingPage() {
                         </label>
                       </div>
                       <Operations
-                        key={`${month}:${category}:${source}`}
+                        key={`${month}:${category}:${source}:${categoryType}`}
                         month={month}
                         category={category}
                         source={source}
+                        expenseType={categoryType}
                       />
                     </Section>
                   </>

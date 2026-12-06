@@ -420,7 +420,7 @@ function Wait-ForProductionStack {
                 Throw-HermesRecoveryReadinessFailure -Classification "api_http_status"
             }
             if ($RequireRecoverySurfaces -and $frontend.Content -notmatch "<title>Finance</title>") {
-                Throw-HermesRecoveryReadinessFailure -Classification "readiness_probe_defect"
+                Throw-HermesRecoveryReadinessFailure -Classification "readiness_probe_defect" -Substage "frontend-marker"
             }
             if ($baseReady -and -not $RequireRecoverySurfaces) {
                 return
@@ -619,6 +619,18 @@ try {
             if ($null -ne $pinnedDatabase) {
                 $env:HERMES_FINANCE_DATABASE_PATH = $pinnedDatabase
             }
+            elseif ($RecoveryReadiness) {
+                # The O4 wrapper supplies this isolated target binding only after
+                # proving target file identity and exact checkout SHA. This
+                # launcher also requires recovery identity fields above and the
+                # bounded readiness probe checks them against backend health.
+                # O4 checkouts intentionally contain no .env, so keep the
+                # wrapper's bound database path for this smoke only.
+                if ([string]::IsNullOrWhiteSpace($env:HERMES_FINANCE_DATABASE_PATH) -or
+                    -not [IO.Path]::IsPathRooted($env:HERMES_FINANCE_DATABASE_PATH)) {
+                    throw "Recovery target database binding is missing or invalid."
+                }
+            }
             else {
                 Clear-HermesUnpinnedDatabaseOverride -Checkout $repoRoot
             }
@@ -695,7 +707,15 @@ catch {
         if ([string]::IsNullOrWhiteSpace($classification)) {
             $classification = "readiness_probe_defect"
         }
+        $diagnostic = Get-HermesRecoveryReadinessDiagnostic -ErrorRecord $_
         Write-Output ("HERMES_RECOVERY_READINESS_FAILURE=" + $classification)
+        if ($null -ne $diagnostic) {
+            Write-Output ("HERMES_RECOVERY_READINESS_SUBSTAGE=" + $diagnostic.Substage)
+            Write-Output ("HERMES_RECOVERY_READINESS_EXCEPTION=" + $diagnostic.ExceptionType)
+            if ($null -ne $diagnostic.Line) {
+                Write-Output ("HERMES_RECOVERY_READINESS_LINE=" + $diagnostic.Line)
+            }
+        }
         Write-Host "ERROR: Recovery readiness failed ($classification)." -ForegroundColor Red
     }
     elseif ($ScratchPreflight) {

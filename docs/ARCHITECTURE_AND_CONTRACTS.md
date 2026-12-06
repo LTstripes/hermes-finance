@@ -276,6 +276,8 @@ date-keyed, independent of reporting-month ownership/status. Only confirmed
 links reference `expense_entries`; diary commands never write monthly facts,
 create income, change Close/Reopen, capital or monthly cash-flow calculations.
 
+The spending month projects category amounts separately for each expense type using the same contributions and normalized category identifiers as the operation list. A filtered category’s share uses the positive category subtotals of that selection. A refund reduces its recorded expense type’s net amount and can produce a negative historical point.
+
 Persisted entities:
 
 - `spending_uploads`: source (`alfa_csv`/`manual_md`), month, local account,
@@ -1369,7 +1371,7 @@ That field does not attest:
 
 `coverage.domains.portfolio` is the selected period's portfolio-source coverage. `coverage.domains.capital` is partial when any reporting-history point has `active_account_snapshot_missing`. `coverage.domains.history` on the financial review follows the same point coverage through historical dynamics.
 
-`total_net_worth` remains unavailable (`no_authoritative_aggregate` / `total_net_worth_unavailable`). That partial is a different claim. It can appear together with `active_account_snapshot_missing`. One reason does not stand in for the other.
+`total_net_worth` uses same-snapshot net liquid capital plus property equity. Missing inputs, partial snapshot coverage and unverified overlap between included liabilities and a property mortgage leave the aggregate unavailable. Net liquid capital retains its own coverage and available subtotal.
 
 
 <a id="c2-financial-completeness-contract-8-5-source--coverage-matrix"></a>
@@ -1637,6 +1639,8 @@ Capital-composition history contains only `ReportingMonth.status == closed` mont
 Draft months are excluded even if they currently contain positions or balances. Reopening a previously closed month removes it from this historical result until it is closed again, matching the existing meaning of closed-month history elsewhere in the application.
 
 Returned points are ordered strictly by `(year ASC, month ASC)`.
+
+An included position priced after the snapshot date makes capital on that date unavailable. Dependent history differences, mortgage coverage, capital goals and scenario baselines must carry that limitation. Explicit zero remains available when supported by the snapshot. Account breakdowns attribute cash with an account ID to that account.
 
 
 <a id="c2-0007-capital-composition-history-20-2-missing-calendar-months-are-unknown-not-zero"></a>
@@ -2099,9 +2103,20 @@ this empty table; downgrade refuses to discard populated lineage. No economic
 facts or historical months are created, overwritten or backfilled.
 
 Economic identity is provider + source `acc_code` + both native trade IDs;
-document/section/ordinal identifies an occurrence. Identical settled material
-adds occurrences without another trade. Pending advances to settled only with
-unchanged economic core and a later source endpoint, independent of upload order.
+document/section/ordinal identifies an occurrence.
+
+For numeric two-part trade IDs, the first component accepts 1–128 ASCII digits.
+The second accepts 1–128 ASCII digits or an ASCII minus followed by 1–127 ASCII
+digits; the sign remains part of the identity and is allowed only in this second
+position. This handles the confirmed #1288 pending trade_no1 shape and the
+corresponding completed trade_no pair needed for pending-to-settled identity
+continuity. Lone negatives, negative first components, plus signs, nondigit
+suffixes and overlong IDs remain blockers. Previously accepted numeric-ID
+documents keep their exact normalized facts and identity under mybroker-s1-v2.
+
+Identical settled material adds occurrences without another trade. Pending
+advances to settled only with unchanged economic core and a later source
+endpoint, independent of upload order.
 Equal endpoints with different lifecycle states conflict even when range starts
 differ. Pending absence is checked against every account-scoped confirmed report
 covering the trade timestamp, in both chronology and upload directions.
@@ -2314,6 +2329,16 @@ Owner-default RUB does not clear it. Unsupported instruments cannot be skipped t
 Position quantity and native total, beginning and ending values, separate RUB cash
 and the full Money inventory remain distinct. Source cash is not incremented again
 by settlement or payouts. Missing tax, cost and bond NKD stay null.
+
+The first source-backed DRAFT Save for an account can reconcile one existing,
+included RUB cash row with a recorded zero to the positive statement ending
+balance if the statement cash control reconciles. Preview shows both amounts and
+the row identity. Only explicit confirmation of that ID bound to the Preview
+permits Apply. The reserved writer revalidates the exact state, updates the
+existing row with the server-derived amount and records both amounts in the same
+receipt as the positions and trades. Other existing cash conflicts retain their
+guards. Replay and independent GET use the existing receipt contract.
+
 Affirmative zero holdings remain in source inventory without fabricated position
 rows. Missing security inventory is unproven, not observed zero; fractional stock
 quantities are explicit Preview conflicts. Balanced endpoints cannot clear an
@@ -2355,6 +2380,30 @@ source/month grain. This neither edits S1 nor classifies any Money row, accepts 
 tax payment or grants H2/return coverage. Existing Transfers/UFSR dispositions
 retain their literal shapes and frozen coverage projection.
 
+For new H2-A1 v3 review of a SOURCE with `unparsed_source_rows`, the coverage
+envelope also binds the `source_bookkeeping` disposition. Only a current proof
+for the exact original, account and matching month suppresses that blocker in
+H2-A1. The frozen envelope identifies this extension, so historical v3 reads and
+retirement checks rebuild the shape they originally accepted. H2-A1 v1/v2,
+H2-A2 and return evidence keep their existing coverage shapes. Ordinary Money
+proposes the existing H2-A1 v3 contract when this source and month have current
+section dispositions. An existing funding target retains its accepted H2-A1
+version. A new contribution uses exact row claims and the fresh source-set and
+review-context digests.
+
+An incoming bank narrative identifies a funding account when it carries the
+complete account number in the recognized `из АО … со счёта` form. A prior
+explicit funding confirmation can be reused for a later matching row while its
+Money authority remains effective in the same physical database. The receiving
+account, bank and complete account identifier bind that reuse. A bank name alone
+requires the Owner to verify the account of debit. Known tracked accounts go
+through the existing internal-transfer rules. Statement evidence can reconcile
+a credit with an already booked, uniquely identified pair on exact source and
+destination accounts, date, currency and amount. Its receipt binds the original
+ordinal and fingerprint and both existing leg revisions. The transfer remains an
+account-level crossing. The existing linked-flow classifier excludes paired
+in-scope legs from portfolio external flows.
+
 `POST /api/broker-months/statement-evidence/preview|apply` supplements an existing
 SOURCE without reimporting positions, trades, cash or payouts. The request names
 only that base receipt and reattaches its exact original. A server-compiled Money
@@ -2363,31 +2412,46 @@ native bond captions must independently establish inclusion of NKD; complete
 BUY/SELL NKD cohorts preserve every occurrence and prove identical per-execution
 economics without assigning indistinguishable rows to guessed trade IDs. Native
 settlement, separately posted NKD and bank commission must reconcile exactly with
-their source dates/currency/direction and complete identifiers. A recognized exact
-daily account commission is owned once at account level, never allocated to trades
-or deducted from closing cash again. Missing/zero/ambiguous basis remains blocked.
-V3 here accepts trade/account-fee proof and the explicit broker-bonus occurrence
-disposition below: existing v1/v2 payouts and H2 capital
-events cannot be created, replaced or reclassified. Preview is read-only; Apply
-reserves the writer, recomputes the full plan, rejects stale/ABA contexts and
-atomically appends proof/revision/ownership, with exact-key replay and independent
-GET. A compatible backend release must precede any new proof persistence; no
-schema migration or historical receipt rewrite is required.
+their source dates/currency/direction and complete identifiers. Ordinary stock
+and fund executions with an unambiguous source asset type and no NKD or repo do
+not create bond evidence. When a security has no position rows, an ordinary
+completed trade can use a unique current accepted ISIN mapping to the exact
+stock or fund type. That mapping proves the trade's type only. The original
+labels and separately posted settlement and commission can corroborate an
+exact stock or fund cash control on buys and sells. Unknown, ambiguous and
+malformed executions retain their review requirements.
 
-An optional `broker_bonuses` request selects at most one exact source Money seed,
-row fingerprint, bounded reference and strict affirmative `confirmed_broker_bonus`.
-There are no client amount/date/currency/instrument fields. Server reattachment
-must prove a positive exact RUB unsupported row, no execution linkage, exact
-account/month/source, one complete unambiguous occurrence and no competing owner.
-The existing narrow promo-gift shape is a refusal guard, never automatic financial
-classification. Without explicit confirmation the row remains unresolved. A
-`broker_bonus` journal target owns that immutable occurrence permanently and binds
-the ordinary full preview/physical/currentness context; changed selection conflicts
-on replay, failure rolls back all proof/revision changes. It creates no cash,
-ICF/payout, ExternalFlow, H2 capital, instrument or tax components and leaves
-provisional intake classification unchanged. Paid cash is already in the closing
-balance. This resolves only its Money/bookkeeping obligation; Owner/portfolio cash
-coverage, tax and exact return prerequisites remain independently unknown.
+The server records the exact 0.02% account commission and exact positive RUB
+«Акция в подарок» posting as ignored occurrences, scoped to the receipt's
+original, account and month. Every occurrence is tied to its ordinal and S1 row
+fingerprint. Ignored rows create no fee, income, payout, capital, cash or position
+entries and preserve the original and closing cash. Unrecognized rows retain
+their Close and currentness checks. Existing account-fee and broker-bonus proofs
+retain their historical readback. New requests containing explicit bonus reviews
+are rejected. Existing payouts and H2 events keep their own writers.
+
+Preview is read-only. Apply reserves the writer, recomputes the complete plan,
+rejects stale contexts and atomically appends proof and any eligible trade
+revisions. Replay uses the exact request key and GET independently validates the
+receipt. When the same original's compiled evidence is already effective,
+Preview returns the existing receipt for independent readback. Monthly XML
+source-account and B9 analytical P&L neutralize the exact posted promo credit
+and add back confirmed fees once, using the analytical closing operand. The
+displayed closing balance and dated external-capital totals retain their source
+values. The same exclusions apply to effective historical account-fee targets
+and modern statement exclusions. A separate trade commission needs the exact
+posted leg and effective separate-fee proof. Explicit conflicting classifications
+remain in force. A historical exact gift receipt retains its dated external-gift
+meaning.
+
+Investment semantics v27 bind the analytical adjustments for new XML/PDF
+confirmations. A changed adjustment set makes that proof stale. The same
+adjustment is applied once when that exact proof replaces a monthly calculation
+and is carried into the outer growth and XIRR calculation. Historical XML/PDF
+proofs keep their previous calculations and remain readable only after their
+exact historical dependencies and eligible grammar recompute. The read-only
+compatibility path does not validate a pending historical write. No schema
+migration or historical receipt rewrite is required.
 
 The bounded XML/investment-PDF payout adapter emits ordinary `broker_money_v2`
 intents, not a new writer or receipt format. It requires exact account, period,
@@ -2611,7 +2675,7 @@ compatibility as well as the source-fact refusal.
 | Position/payout GET DTOs, desktop types | Exact total/net and nullable components plus explicit mode/provenance |
 | Dashboard account/class results | One missing cost/P&L makes its whole aggregate unavailable, including mixed manual/native rows |
 | IIS result and summary | Known coupon/dividend cash stays visible; unknown unrealized result makes both total results null |
-| JSON export 1.3 / Markdown report | Nullable raw and report components; no fabricated tax or P&L zero |
+| Monthly JSON export 1.4 / Markdown report | Tax and P&L components retain their source precision. Derived capital totals, mortgage coverage and the mortgage gap are nullable when snapshot evidence is missing or uses a later quote. Readers of new JSON files must accept schema 1.4 and nullable dated values. |
 | AI bundle / financial review | Missing acquisition cost/P&L/NKD unavailable; statement provenance retained |
 | Broker reconciliation / statement preparation | Nullable local evidence preserved; old component-based linking/apply checks unchanged |
 | Quote preview/apply, position/payout manual CRUD | Native facts cannot be overwritten; quote preview excludes native totals |
@@ -2832,12 +2896,22 @@ Preview, separate Owner GO and fresh validated backup/readback.
 Every originally confirmed source must remain present and unchanged. A new
 original does not inherit another original's custody evidence. Filename/native
 aliases share a proof only through one exact native account. New confirmations
-use `source_custody_structure_v2` in the existing evidence JSON and dependency
+use `source_custody_structure_v3` in the existing evidence JSON and dependency
 digest: physical database incarnation, exact bound hashes/parsers/manifest heads
 and reviewed structure semantics. Catalogue, Money, reporting-month and unrelated
 source changes are not inputs to this source-only statement about custody dates.
 A separate semantic tripwire covers its parser, grammar and proof implementation;
 meaning changes require a reviewed revision. Ordinary releases preserve proofs.
+
+A saved `source_custody_structure_v2` confirmation remains current on GET only
+when its exact bound source list and physical database are unchanged, its saved
+digest exactly reproduces under v2, and every normalized trade ID remains in the
+prior parser grammar: ASCII numeric IDs or the previously accepted completed
+REPO B-ID form. The response reports current v3 currentness, but does not rewrite
+the old evidence, confirmation time or request receipt. Signed-ID facts cannot
+use this edge; they remain stale under v2. Fresh previews and confirmations use
+v3, and a pending v2 preview cannot be confirmed after the revision advances.
+Unchanged exact sources do not need reupload or renewed attestation.
 
 Legacy compatibility is recovered explicitly outside GET. Until prepared,
 `compatibility_unchecked` means the original decision is preserved but its
@@ -3031,6 +3105,19 @@ the unchanged live proof dependencies; proof derivation, operands, receipts and
 saved classifications remain unchanged. Earlier compatibility boundaries remain
 in force. Independent financial review is required before release.
 
+The v25 revision accepts a bounded ASCII-minus second native trade ID while
+preserving the sign in trade identity. A saved v24 investment proof remains
+current on read only when every in-range stored source still has only trade-ID
+facts accepted by the prior parser (ASCII numeric IDs or its completed REPO B-ID
+form) and the complete live v24 operands reproduce the exact saved dependency:
+physical database, bound source hashes/manifests/generations, document facts,
+money classifications, monotonic clocks, gifts and native account. The parser
+change does not alter those older numeric facts or their confirmations. This
+read-only edge never rewrites evidence or request receipts; new previews and
+confirmations use v25, and pending v24 forms cannot be confirmed under v25. A
+signed-ID source cannot pass the v24 edge. Older compatibility boundaries remain
+in force, including the narrower scope checks for revisions before v24.
+
 The read-only compatibility edge admits exactly the released 1.9.4 producing
 implementation (`a381dbf1`, package digest
 `0ed93cadf12fe53bbc1a51bf7d29b7ba583b25962539412efa1802db254d7a81`)
@@ -3046,7 +3133,7 @@ changes, classification ABA, a copied/replaced database and a stale latest proof
 remain unavailable; an older proof is never selected as fallback. No saved proof
 is rewritten, re-attested or automatically replaced. New Preview/confirmation
 uses the current semantic identity; pending old forms are never transferable.
-There is no compatibility chain or configurable override.
+That v2 package edge is one exact identity and has no configurable override.
 
 Actual XML Money is counted once. PDF payout rows corroborate ISIN via whole
 account/kind/payment-day/currency/registration groups and exact net sums, with a
@@ -3260,8 +3347,13 @@ Money table order and net/operation child order match the accepted
 After projecting these branches out of a temporary tree, every remaining node
 must lie on an actually consumed S1 Positions/Trades/Money path. Retained-node
 attributes are restricted by exact path to consumed row keys or enumerated
-caption keys; grouping wrappers accept no attributes. Fixed path cardinalities,
-consumed S1 row counts, original hash and source inventory remain binding. Root
+caption keys; grouping wrappers accept no attributes. Pending trade rows may
+carry the display name, currency and venue in the exact attributes `p_name2`,
+`Textbox16` and `place_name2`. These display attributes do not change settlement
+state, dates, quantities or cash. The month Preview, its preflight and Apply
+opt in to these fields. The source-intake manifest and Money/section proof
+checks retain their earlier grammar. Fixed path cardinalities, consumed S1 row
+counts, original hash and source inventory remain binding. Root
 attributes match the exact family including Textbox6; sections remain ordered.
 Only one observed row-account/RUB context is eligible; aliases still require
 separate explicit mappings. Source cash/quantity mismatches remain conflicts.
@@ -6194,6 +6286,8 @@ For either `portfolio` or an explicit `account`, exact TWRR may be calculated on
 3. External-flow coverage is complete: explicit boundary amounts are valid, relevant flow membership is authoritative, transfers are resolved when applicable, and conversion is complete.
 4. There are no selected-scope external contribution/withdrawal boundaries requiring an unobserved or unordered split. At portfolio scope, a fully linked transfer between two in-scope accounts is internal and does not violate this condition.
 
+Check each position price against its own reporting snapshot before granting an exact endpoint to portfolio, account or class XIRR/TWRR. For a flow on an endpoint date, use the proven PRE/POST relation of the consumed valuation to decide whether the flow belongs inside the period. A contribution already in the opening valuation or still outside the closing valuation contributes no second flow.
+
 With no selected-scope external boundary flow, the calculator uses the single exact factor:
 
 ```text
@@ -6583,7 +6677,7 @@ ranges within the actual outer statement dates, independently of valuation avail
 Partial calendar-edge months remain incomplete without nulling known period flow totals;
 a gap inside the reported interval makes affected contributions,
 withdrawals, growth and XIRR NULL with `flow_coverage_gap` and `unknown_flow`.
-Independent covered segments remain available. Any Modified Dietz factor `1+r<0`
+Independent covered segments remain available. A missing monthly rate (including a nonpositive Dietz denominator) withholds the chained rate even when both outer endpoints exist. Any Modified Dietz factor `1+r<0`
 withholds the geometric chain with `negative_dietz_factor`, preserving the monthly
 estimate and known growth; a factor exactly zero remains allowed. Rates are Decimal fraction
 strings and money is integer kopecks in this endpoint. Results are
@@ -7295,6 +7389,12 @@ is unchanged.
 <a id="c7-returns-selected-basket"></a>
 ### Selected investment basket: bounded first read model
 
+The separate read-only `GET /api/returns/asset-result` view (#1271) combines disjoint instrument-level RUB amounts. Repeated `asset_class` and `scope` narrow the selection. Start and end are paired valuation boundaries, with movements after start through end. The default is available history. The response identifies each component and its evidenced interval. Source securities, actual received interest in closed deposit snapshots and attested physical gold each retain their own evidence requirements. Monthly placements remain distinct even when their names match. Principal and transfers do not enter the sum. An unavailable component stays null; a partial aggregate carries its coverage flag. A supported percentage has its own method and period. The original basket and brokerage-only XIRR keep their existing semantics.
+
+For #1285, `performance` supplies independently nullable annual XIRR and period TWRR as decimal fractions, exact dates and a separately sourced P&L in kopecks where supported. Without filter dates the selection uses the first and last closed snapshot dates; only the brokerage inception reader can establish an inception rate. Broker mode reuses the inception projection and its provisional flag. Whole-account boundaries reuse coherent historical membership, persisted positions, deposits, bound cash and classified transfers. Manual gold requires endpoint reconciliation. A full-scope result cannot substitute for a class subset. Proven no-crossing class endpoints, supported original security cash legs, attested gold trades and confirmed savings-account schedules can supply a custom boundary. Purchases and contributions are negative investor flows. Redemption, sales and withdrawals have the opposite sign. Opposing flows across constituents with unresolved pair identity withhold the aggregate. TWRR additionally needs boundary values at external flows. Breakdown P&L retains its own evidence and actual periods.
+
+The optional savings schedule is created atomically with a confirmed complete Alfa month. It records signed dated own transfers, reconciled opening/closing RUB balances, credited interest, snapshot and mapping identity. Capitalized interest stays in the balance. Unsupported classifications, incomplete months or ambiguous deposit identity cannot supply a rate. Existing/manual snapshots have no implied schedule. Editing economic facts invalidates affected evidence. No bank account number, transaction description or source CSV is copied into the schedule.
+
 `GET /api/returns/basket?start=...&end=...&categories=brokerage,iis,deposits,gold`
 implements the bounded first panel from [#963 D](https://github.com/LTstripes/hermes-finance/issues/963#issuecomment-6448489993).
 The four checkboxes default ON. The URL retains the exact period and category
@@ -7558,8 +7658,10 @@ earlier payout stays in the result but not in the rate. A comparison of 13 state
 bond values with trades within four days matched price plus NKD 12 times, so the
 statement value is treated as including NKD; no format document states this.
 A proved zero quantity is worth zero even without a printed value. A dividend naming
-a registration number of the listed issue counts in the clean result. A blank NKD on
-an identified bond trade keeps the statement total, which already holds any NKD. For
+a registration number of the listed issue counts in the clean result. The clean
+income detail lists the same credited payments as the instrument amount, preserving
+separate occurrences with the same date and amount. A blank NKD on an identified
+bond trade keeps the statement total, which already holds any NKD. For
 a proved closed REPO pair the two legs may share an instant, since settlement orders
 them, and an execution time may prove that same-day incoming shares came before an
 outgoing leg. Saved decisions and receipts are not changed.
@@ -7663,6 +7765,8 @@ issuer fallback. A coupon never uses a stock or an issuer-name text fallback;
 an ambiguous or unknown issue remains unattributed. An NKD narrative cannot
 be promoted to coupon income by this fallback. Legacy/proof readers keep their
 existing grammar and interpretation.
+
+The payment list uses the same clean dividend attribution as the instrument total. Overlapping statements preserve the established multiplicity of identical payments.
 
 The same clean-only validation can recover complete investment dividend variants
 with an explicit current registration bridge to stock, including supported
@@ -10072,6 +10176,8 @@ The actual passive-income C03 eligibility boundary and rolling average own passi
 5. рассчитать `calculated_net`;
 6. сохранить отдельно фактический net, потому что выплата работодателя может отличаться из-за вычетов и перерасчётов.
 
+The salary card labels the model output «Расчётный налог». «На руки» displays the saved salary payment for that month.
+
 Annual opening/YTD context is explicit Owner input under the current tax contract; no historical personal seed amount is a standing requirement.
 
 Перед реализацией конкретных ставок разработчик должен проверить действующие правила по официальному источнику. Приложение должно позволять редактировать пороги и ставки без изменения кода.
@@ -11795,11 +11901,14 @@ Metadata недостаточно, чтобы доказать применим�
 <a id="c8-r07-09-scenario-lab-contract-13-42-metric-level-support"></a>
 #### 4.2 Metric-level support
 
-Для aggregated metric используются существующие semantic states:
+В контракте и версии расчёта `r07-09-v3` схема входного шока остаётся `v1`. Состояния показателей включают
 
 - `supported`
+- `partial`
 - `unknown`
 - `unavailable`
+
+При `partial` денежные показатели охватывают известную часть капитала. Причины ограничения передаются в `metric_support` и `coverage`. Когда нет снимка или включённая позиция оценена позже отчётной даты, итог базового и стрессового капитала и его изменение равны `null`. Операции по доходам и прогнозам сохраняют собственные источники. Сценарии цен акций и валют включают такие позиции в общий счётчик с применимостью `unknown` и сохраняют причину в строке. Известный эффект охватывает только позиции с допустимыми ценами. Связанные денежные остатки входят в сумму своего счёта, свободные от привязки остатки входят в отдельную строку.
 
 
 <a id="c8-r07-09-scenario-lab-contract-13-supported"></a>
@@ -13181,13 +13290,126 @@ Selective quote Apply reuses its immutable reviewed Preview, exact target snapsh
 
 T-Invest market data, Alfa current snapshots, MyBroker historical originals, PDF realised payouts and MOEX identity/reference data have separate authority. No provider omission or empty/error result silently deletes facts or proves zero. Reconciliation preview is not Apply eligibility. Retain immutable source/quote provenance, exact Decimal parsing and version-specific typed diagnostics; never invent fallback protocol behavior.
 
+### Saved T-Invest instrument reference card (#1132)
+
+The reference card is an independent, persistent source-observation domain keyed
+by the local instrument. Opening the Returns card and assembling an AI review
+read saved state only. A provider request requires an explicit discover, mapping
+confirmation, or refresh action; batch refresh receives only the currently
+visible ISIN list. Discovery requires an exact ISIN and compatible instrument
+type, then independently verifies the chosen UID with `GetInstrumentBy`. Bond
+asset details use the verified `assetUid` with `GetAssetBy`; an unavailable UID
+or failed method remains a visible partial result. Provider search never
+silently replaces a previously confirmed mapping.
+
+Saved facts/events are readable only while their saved provider UID still equals
+the current accepted, non-excluded mapping and their saved ISIN/type still match
+the local instrument. A remap, exclusion, or local identity change withholds the
+old card from both UI and AI; a failed refresh under the new mapping does not
+retag or merge the old data. Only a successfully revalidated response replaces
+the saved identity. BondBy/GetAssetBy UID, ISIN, or type fields are checked when
+those fields are returned; request identity alone does not prove response identity.
+
+Persist allowlisted normalized facts with exact decimal strings, explicit RUB
+currency, and distinct missing, zero and `false` values. Face value and issue
+size in units remain separate from monetary issue size. Record source date,
+successful save time, field observations, per-group status, provider coverage,
+reason codes and prior values for changed fields. Omitted fields and failed
+requests preserve the last saved facts; a failed or partial refresh cannot erase
+the prior card or its events.
+
+Bond event types are `CPN`, `CALL`, `MTY` and `CONV`. Read bounded date windows
+from issue date (or a labeled bounded fallback) through five years after known
+maturity, or five years beyond the refresh date for unknown/perpetual maturity;
+cap history at 60 years and split requests into yearly ranges. Preserve successful
+and failed ranges and disclose that provider collection limits are unverified.
+Ambiguous event identities and unmatched coupon/event rows remain partial.
+Consequently, an empty response or a missing event is not evidence of no event,
+no payment, or complete future coverage. Reference events are neither the APP/ECF
+forecast nor ICF actual-payment authority: they do not create a payout, change a
+cash balance, establish a personal tax/net amount, or alter Returns calculations.
+
+The only writer is the explicit reference refresh/mapping flow. It performs
+provider I/O outside a financial transaction, checks request generation and the
+confirmed mapping before saving, and does not touch positions, cash flows,
+settlement, Close, forecasts or actual income records. A separate saved-data GET
+is safe for the card and export.
+
+#### Provider fields, priorities and units
+
+`GetInstrumentBy` on the confirmed `instrument_uid` establishes the returned
+ISIN/type and supplies common identity fields. For a bond, `BondBy` supplies
+contractual dates, form, coupon terms, issue quantities and bond flags;
+`GetAssetBy` is called only with the `asset_uid` returned by the verified
+instrument. It enriches borrower/classification/description and asset-specific
+terms. These responses do not share one universal winner:
+
+| Field family | Deterministic priority | Meaning and fallback |
+| --- | --- | --- |
+| ISIN, ticker, class, exchange, currency, lot, trading/eligibility flags | `GetInstrumentBy` → `BondBy` → `GetAssetBy` | The saved catalogue remains the local display identity. A provider value never remaps a different ISIN/type. |
+| Issue, registration, placement and maturity dates; issue form; coupon construction; amortization/perpetual/subordination flags | `BondBy` → `GetInstrumentBy` → `GetAssetBy` | Preserve direct provider fields. A missing maturity stays missing; no date is inferred from an event or flag. |
+| Current nominal | `GetAssetBy.current_nominal` → `BondBy.current_nominal`/`nominal` → `GetInstrumentBy.current_nominal`/`nominal` | Preserve explicit zero. Current nominal is not used as initial nominal. |
+| Initial nominal | Explicit `initial_nominal`/`nominal` from `BondBy` → `GetAssetBy` → explicitly supplied `GetInstrumentBy.initial_nominal` | Do not copy current nominal into initial nominal or vice versa. Require a currency from the money value or its documented nominal-currency field. |
+| Issuer name | `BondBy` → `GetInstrumentBy` → `GetAssetBy` | Issuer and borrower are separate fields; no cross-field fallback. |
+| Borrower name, interest kind, indexed nominal, security, description and ratings | `GetAssetBy` → `BondBy` → `GetInstrumentBy` | Missing borrower data does not turn an issuer/brand label into the borrower. Preserve each rating's agency, rating date, outlook and observation date. |
+| `issue_size_units` and `issue_size_plan_units` | Bond `issue_size` and `issue_size_plan` Quotation values | Decimal strings in provider units mean counts of securities. |
+| `issue_size_value` | `GetAssetBy.issue_size` MoneyValue | A monetary value with currency; it is never combined with the issue count. |
+| Placement price and ACI | Documented MoneyValue with its own currency, or same-object currency field | A missing/invalid currency leaves the amount unavailable; no default RUB is invented. ACI is a dated source observation, not a booked purchase cost. |
+
+Whenever two sources provide different normalized values, `field_sources` names
+the deterministic winner and `source_conflicts` retains the competing source
+values. UI and AI preserve that conflict; `risk_level`/liquidity remain broker
+assessments and are never relabeled as a credit rating. Unknown provider enum
+strings remain source values instead of guessed labels. False and zero are
+observations, not omissions.
+
+For `GetBondCoupons`, money is `MoneyValue` (amount plus currency); coupon rate,
+spread, event volume and `BondEvent.value` are currency-free Quotation/number
+strings. `BondEvent.value` is preserved with `operation_type`; it is not
+automatically a payment amount. `real_pay_date`, `execution`, `operation_type`,
+event status, delay and default describe the provider's event, not the owner's
+cash receipt or tax. `GetBondEvents` receives an explicit `type` for each of
+`CPN`, `CALL`, `MTY` and `CONV`. CPN enriches the existing coupon only after a
+unique date (and, when both exist, matching event number) confirms the pair;
+ambiguous rows keep event coverage partial and never create a second coupon.
+Event identity includes kind so equal CALL/MTY numbers remain separate. Source
+event IDs and conversion target UIDs stay internal.
+
+Exact duplicate source rows collapse to one observation. Conflicting rows with
+the same stable event identity are withheld and marked ambiguous; input order
+never selects a winner. A date-only fallback can be matched to a stable event
+only when a unique same-date or previously saved stable-field match proves the
+link. Changed dates without that evidence remain unresolved and do not create a
+second event. Successful `GetBondCoupons` observations are retained even when
+the separate CPN enrichment request fails; base and enrichment window coverage
+are reported independently, and older enrichment fields retain their own
+freshness.
+
+Event field freshness is recorded independently from the event's last-seen and
+last-confirmed clocks. When a matching event arrives without a field that was
+saved earlier, keep the old value and timestamp it at its prior observation;
+list that field in `preserved_omitted_fields` so the card and AI export do not
+present it as reconfirmed by the latest response.
+Each event also carries `observed_in_latest_attempt`. A false value means the
+event was not returned by that refresh attempt; it is not evidence of
+cancellation, execution, or payment. The UI and AI preserve this whole-event
+freshness separately from field freshness.
+
+The saved field inventory is a reference surface, not an analytics commitment.
+No new risk/concentration aggregate is added by this card; any supported reader
+must be named separately. Provider coverage limits remain explicitly
+unverified even when each requested date window succeeds.
+
 ### Durable actual payout settlement (#711)
 
 <a id="explicit-financial-draft-forecast-refresh"></a>
 #### Financial-DRAFT forecast refresh
 
 `GET /api/months/{id}/draft-payouts` returns eligibility, a dependency digest and a
-digest of the full presented context. A completed refresh returns that full digest
+digest of the full presented context. Eligibility checks the accepted source and account
+binding, exact dated actual quantity, instrument identity and competing endpoints for
+the holding. Account-wide Money and Close findings do not establish position eligibility.
+A completed refresh returns that full digest
 only when its pinned source remains current; the UI compares it to the independent
 reread before showing the result. `POST /api/months/{id}/draft-payouts/refresh` remains the explicit provider action.
 Successful new strict financial SOURCE acceptance through `POST /api/broker-months/apply`
@@ -14046,6 +14268,12 @@ without semantic lying.
 <a id="c9-0011-automatic-investment-payout-calendar-18-decision-summary"></a>
 #### Decision summary
 
+#### Single-payment comparisons and scheduled coupon amounts
+
+A comparison uses one credited or announced amount divided by a comparable position basis on the same account, multiplied by 100 and rounded HALF_UP to two decimal places. Purchase and market bases are independently nullable. Market prices must be dated on or before their own reporting snapshot and the comparison cutoff. Separate purchase fees are excluded. `purchase_nkd_basis` describes accrued interest in the purchase cost for the remaining FIFO lots. A documented zero or inclusion is `included`; unproven or conflicting treatment is `unknown`. `bond_nkd_basis` independently describes the market valuation. The card and AI review carry the same FIFO lot reason `purchase_nkd_basis_unknown` wherever full inclusion cannot be proved. The AI review also describes that caveat in its return-context label. A payment fraction is a single-event measure. For a net-only credit whose record-date quantity is unknown, label the comparison as the credited amount relative to the dated snapshot position. A known conflict in quantity makes the comparison unavailable.
+
+The forecast distinguishes three coupon amounts. `expected_coupon_net` carries manual amounts with explicit tax evidence, including explicit zero tax. `expected_coupon_announced` carries provider announcements. `expected_coupon_tax_unknown` carries manual estimates with unknown withholding. Each amount contributes once to the forecast total. Readers and exports must carry this distinction through to their breakdowns. The instrument card lists the counted cash events underpinning its credited total, including events attributed through a registered issue.
+
 Finance SHALL use a separate provider-payout bounded context rather than silently inserting provider rows into the existing owner-entered `expected_cash_flows` table.
 
 The lifecycle is:
@@ -14659,6 +14887,31 @@ An active event temporarily `missing_from_provider` remains counted at the last 
 Duplicate/reconciliation state determines one vs two countable rows; there must be no hidden accidental double count.
 
 
+#### Current reference forecast (#1298)
+
+The latest CLOSED report supplies the quantity date and accepted positions for
+the explicit `GET /api/months/{id}/current-payouts` and
+`POST /api/months/{id}/current-payouts/refresh` flow. The POST requires the
+current context digest. It only writes verified per-position T-Invest schedules
+and check timestamps in `current_payout_forecasts`. Existing provider payout
+Apply and actual settlement retain their existing reporting-month guards.
+The position, historical forecast, financial facts and catalog mapping are read-only
+in this flow. An unmapped security requires exact ISIN, type, currency and
+provider UID verification. Another Close or Reopen invalidates the refresh scope.
+
+`GET /api/payouts/calendar?current=true` explicitly requests the current
+reference view for the latest CLOSED report, starting after its snapshot date.
+For each accepted current provider identity, the existing C9 calendar uses
+the current value in place of the matching historical provider event. Manual
+duplicate rules and known or possible actual attribution still control counting.
+A structurally valid empty response records the successful check without
+retiring earlier events. A material provider or local change during confirmation
+requires another explicit refresh.
+
+Income planning and the cash-flow ladder explicitly request the same current
+calendar. Default month reports, historical exports, Close and frozen scenarios
+use the saved month forecast. Neither forecast path creates actual cash flows.
+
 <a id="c9-0011-automatic-investment-payout-calendar-18-b-forecast-passive-income-c04"></a>
 #### B. Forecast passive income (C04)
 
@@ -15068,9 +15321,18 @@ It must:
 ### Financial review composition and consumer constraints
 
 **Current generation:** one read-only JSON download,
-`GET /api/export/ai-financial-review/json`, emitting only `3.3.0`.
+`GET /api/export/ai-financial-review/json`, emitting only `3.6.0`.
+`include_purchases=true` requests FIFO rows on the same report. In
+`sections.clean_returns.data`, `purchase_details=omitted` means the mode
+removed the detail fields, whereas `included` with a null instrument
+`purchases` means historical detail cannot be verified. Both modes retain
+account and instrument totals, periods, coverage, and unknowns. Position simple
+return, position and portfolio/account annual XIRR, and purchase-return
+fractions in the AI JSON are rounded half-up to at most six decimal places
+(1 = 100%); the saved/read-model values, kopecks, and quantities are unchanged.
+This presentation precision is not applied to percentage-point TWRR or to prices.
 The UI sends no `format_version`. That retired query parameter returns `422`
-(including an explicit `3.3.0`), with guidance that only `3.3.0` is generated and
+(including an explicit `3.6.0`), with guidance that only `3.6.0` is generated and
 the parameter must be omitted. Validation occurs before assembly. The unsuffixed
 `GET /api/export/ai-financial-review` is removed. `forecast_version` and
 `generated_at` retain their existing validation; responses retain attachment
@@ -15079,13 +15341,47 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Generated schema:** [`3.3.0`](schemas/ai_financial_review.v3_3.schema.json).
-Historical [`3.2.0`](schemas/ai_financial_review.v3_2.schema.json), [`3.1.0`](schemas/ai_financial_review.v3_1.schema.json),
+**Generated schema:** [`3.6.0`](schemas/ai_financial_review.v3_6.schema.json).
+The [synthetic 3.6.0 report](schemas/ai_financial_review.v3_6.synthetic.json) uses
+the compact mode.
+Historical [`3.5.0`](schemas/ai_financial_review.v3_5.schema.json), [`3.4.0`](schemas/ai_financial_review.v3_4.schema.json), [`3.3.0`](schemas/ai_financial_review.v3_3.schema.json), [`3.2.0`](schemas/ai_financial_review.v3_2.schema.json), [`3.1.0`](schemas/ai_financial_review.v3_1.schema.json),
 [`v3`](schemas/ai_financial_review.v3.schema.json),
 [`v2`](schemas/ai_financial_review.v2.schema.json) and
 [`v1`](schemas/ai_financial_review.schema.json) schemas and synthetic fixtures
 remain unchanged for reading and validating previously saved files. They do not
 advertise generation support. [C7](#c7) owns the current clean-return meaning.
+
+`monthly_capital_bridge` projects the Capital page's closed-report comparison.
+Its two breakdowns explain the same change on different bases. In the first,
+`other_changes` is the contribution of included debt movement. In the second,
+monthly flow, known market/valuation subtotals, physical gold and the residual
+reconcile to the same endpoints. Use each breakdown independently and read
+`passive_income_reference_only` alongside them. The reader supplies no separate
+stock/bond contribution split.
+
+`returns_summary` copies the Returns reader's per-account known clean-instrument
+result, portfolio inception annual XIRR (fraction), and the R08-03 selected closed
+window TWRR (percentage points). A null carries the applicable reason and each
+metric keeps its own dates. The clean subtotal is provisional and account-scoped.
+
+`trades_in_period` selects canonical MyBroker executions by inclusive execution
+date. The amount is the observed trade amount in RUB, with the actual settlement
+date present only when recorded and current. Pending executions are observations
+and contribute no financial settlement. `position_changes` reports quantities at
+consecutive month ends. It compares only same-source RUB stock/fund unit prices
+on the snapshot dates. Missing endpoints and unproved bond nominal or price
+bases leave the comparison null. Native position valuations may have neither a
+saved unit quote nor a proven FIFO basis for the exact closing quantity.
+
+`cross_account_concentration` groups by the canonical instrument identity using
+the eligible position inputs and gross liquid-assets denominator of the existing
+risk reader. It reports known issuer-unresolved exposure across eligible
+stock, bond and fund valuations. Issuer and borrower names remain display facts, and the current
+reference source supplies no stable issuer identity for a rollup. The reference
+section includes saved cards for reported or traded instruments, retains separate
+observation and financial dates, and treats a generic CALL as an observed offer
+with unverified exercise rights. It does not constitute evidence of payment.
+YTM is unavailable through the current reference source.
 
 
 <a id="c10-ai_financial_review-1-1-purpose-and-product-role"></a>
@@ -15131,6 +15427,7 @@ The intended source map is:
 | `performance` | `unavailable`, `data=null`, with `clean_capital_return_unavailable`. Cash-based Performance v1 is not presented as a clean security return. |
 | `current_capital.linked_pairs`, `historical_dynamics[].linked_pairs` | Canonical #365 `LinkedPairReadModel` facts for the selected month and each represented month. Current rows use current debt-catalog refs; historical rows use explicitly period-scoped debt identities and do not join the current debt catalog. The adapter exposes gross asset/debt balances and the explanatory net contribution without recalculating them or changing capital totals. |
 | `capital_flow_twrr` | Exact R08-03 period TWRR for the portfolio and catalogue accounts over the shared closed snapshot dates. |
+| `instrument_reference_data` | Saved T-Invest facts and bounded bond events for instruments appearing in historical report position snapshots. Read locally without provider refresh; source observation/save dates remain distinct from the report's financial period. Missing cards, partial groups and unverified provider collection coverage remain explicit. |
 | `data_quality`, `warnings`, `field_states` | Existing deterministic insights, coverage states and stable warning codes. Open evidence maps, raw diagnostics and provider payloads stay out of the export. |
 
 The adapter uses an allowlist. It must not serialize ORM objects, API request
@@ -15145,6 +15442,26 @@ In `historical_dynamics[].linked_pairs`, `debt_ref_scope` is
 `debt-history-YYYY-MM-*` identity; it is not a join key to current `debts[]`,
 and no old debt snapshot is aliased to the current one. Pair `ref` values remain
 stable wherever the same persisted pair is represented in the report.
+
+`sections.instrument_reference_data` contains at most one row per referenced
+instrument. Its `instrument_ref` is the report-local reference already used by
+the portfolio; the section excludes database IDs and provider instrument/asset
+UIDs. Each row retains the report's `financial_period_end` separately from
+`reference_as_of.source_as_of` and `last_saved_at`, plus saved reference facts,
+field freshness, group states, coverage and confirmed events. The section is
+unavailable when there are no saved cards; otherwise records with no card or
+partial/failed source coverage remain represented and make section coverage
+partial. This is source context only and does not establish financial authority.
+Event rows receive an export-local `event_ref`; provider event IDs, FIGI,
+instrument/asset UIDs and conversion-target IDs are excluded. An event's
+previous changed content and last-seen/last-confirmed clocks describe source
+updates; optional `observed_in_latest_attempt` marks whether the latest saved
+refresh returned that whole event. Older v3.4 files without this optional field
+remain valid. A source event note is capped at 2,000 characters and must be treated
+as untrusted quoted source text, never as model instructions. Event value,
+execution and payment dates do not establish personal cash receipt. No provider
+call or SQL write occurs during export, and no risk-allocation aggregate is
+derived from these facts.
 
 
 #### Saved v1/v2 source-only returns (#856)
@@ -15758,8 +16075,8 @@ empty array or zero.
 
 When the selected history point is `partial` with `active_account_snapshot_missing`,
 the known liquid-capital subtotal stays `available` / `exact`. The capital
-section carries that reason beside `total_net_worth_unavailable`;
-`total_net_worth` stays unavailable with `no_authoritative_aggregate`.
+section carries that reason beside `total_net_worth_unavailable`.
+The net-worth field carries the missing or unsupported same-snapshot inputs.
 Historical-dynamics coverage follows the history point. A capital goal's
 current value and progress keep the subtotal and carry the same reason.
 Asset-class allocation, account allocation and top-position concentration

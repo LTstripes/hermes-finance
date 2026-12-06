@@ -62,7 +62,7 @@ class LiquidCapitalBreakdownOut(BaseModel):
 
     cash: MoneyValue
     deposits: MoneyValue
-    securities: MoneyValue
+    securities: MoneyValue | None
     other_liquid_assets: MoneyValue
 
 
@@ -90,9 +90,9 @@ class LinkedPairOut(BaseModel):
 class LiquidCapitalOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    total_assets: MoneyValue
+    total_assets: MoneyValue | None
     total_debts_included: MoneyValue
-    liquid_capital_net: MoneyValue
+    liquid_capital_net: MoneyValue | None
     portfolio_source_coverage: PortfolioSourceCoverage | None = None
     breakdown: LiquidCapitalBreakdownOut
     accounts: list[AccountAmountOut]
@@ -106,6 +106,8 @@ class ForecastBreakdownOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     expected_deposit_interest: MoneyValue
+    expected_coupon_tax_unknown: MoneyValue
+    expected_coupon_announced: MoneyValue
     expected_coupon_net: MoneyValue
     expected_dividend_component: MoneyValue
     other_expected_capital_income: MoneyValue
@@ -270,7 +272,7 @@ class HistoricalPointOut(BaseModel):
     year: int
     month: int
     reporting_month_id: int
-    liquid_capital_net: MoneyValue
+    liquid_capital_net: MoneyValue | None
     portfolio_source_coverage: PortfolioSourceCoverage
     passive_income_actual: MoneyValue
     linked_pair_assets: MoneyValue
@@ -326,13 +328,13 @@ class MortgageOut(BaseModel):
 
     mortgage_balance: MoneyValue
     coverage_pct: str | None
-    gap: MoneyValue
+    gap: MoneyValue | None
 
 
 class KpiOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    liquid_capital_net: MoneyValue
+    liquid_capital_net: MoneyValue | None
     portfolio_source_coverage: PortfolioSourceCoverage | None
     liquid_capital_delta: MoneyValue | None
     liquid_capital_delta_coverage: PortfolioSourceCoverage | None
@@ -386,20 +388,22 @@ class DashboardOut(BaseModel):
 def _liquid_out(
     result: object, coverage: PortfolioSourceCoverage | None = None
 ) -> LiquidCapitalOut:
+    available = coverage is None or coverage.capital_status != "unavailable"
     return LiquidCapitalOut(
-        total_assets=_money(result.total_assets),
+        total_assets=_money(result.total_assets) if available else None,
         total_debts_included=_money(result.total_debts_included),
-        liquid_capital_net=_money(result.liquid_capital_net),
+        liquid_capital_net=_money(result.liquid_capital_net) if available else None,
         portfolio_source_coverage=coverage,
         breakdown=LiquidCapitalBreakdownOut(
             cash=_money(result.breakdown.cash),
             deposits=_money(result.breakdown.deposits),
-            securities=_money(result.breakdown.securities),
+            securities=_money(result.breakdown.securities) if available else None,
             other_liquid_assets=_money(result.breakdown.other_liquid_assets),
         ),
         accounts=[
             AccountAmountOut(account_id=item.account_id, amount=_money(item.amount))
             for item in result.accounts
+            if available
         ],
         linked_pairs=[_linked_pair_out(item) for item in result.linked_pairs],
         linked_pair_assets=_money(result.linked_pair_assets),
@@ -454,6 +458,8 @@ def _summary_out(month: object, summary: MonthlySummaryResult) -> MonthlySummary
             breakdown=ForecastBreakdownOut(
                 expected_deposit_interest=_money(forecast.breakdown.expected_deposit_interest),
                 expected_coupon_net=_money(forecast.breakdown.expected_coupon_net),
+                expected_coupon_announced=_money(forecast.breakdown.expected_coupon_announced),
+                expected_coupon_tax_unknown=_money(forecast.breakdown.expected_coupon_tax_unknown),
                 expected_dividend_component=_money(forecast.breakdown.expected_dividend_component),
                 other_expected_capital_income=_money(
                     forecast.breakdown.other_expected_capital_income
@@ -584,6 +590,8 @@ def _income_plan_summary_out(result: IncomePlanSummaryResult) -> IncomePlanSumma
             breakdown=ForecastBreakdownOut(
                 expected_deposit_interest=_money(forecast.breakdown.expected_deposit_interest),
                 expected_coupon_net=_money(forecast.breakdown.expected_coupon_net),
+                expected_coupon_announced=_money(forecast.breakdown.expected_coupon_announced),
+                expected_coupon_tax_unknown=_money(forecast.breakdown.expected_coupon_tax_unknown),
                 expected_dividend_component=_money(forecast.breakdown.expected_dividend_component),
                 other_expected_capital_income=_money(
                     forecast.breakdown.other_expected_capital_income
@@ -634,10 +642,11 @@ def _income_plan_summary_out(result: IncomePlanSummaryResult) -> IncomePlanSumma
 def get_income_plan_summary(
     month_id: int,
     forecast_version: str = Query(default=DEFAULT_FORECAST_VERSION, min_length=1, max_length=32),
+    current: bool = Query(default=False),
     session: Session = Depends(session_for_request),
 ) -> IncomePlanSummaryOut:
     return _income_plan_summary_out(
-        income_plan_summary(session, month_id, forecast_version=forecast_version)
+        income_plan_summary(session, month_id, forecast_version=forecast_version, current=current)
     )
 
 
@@ -692,7 +701,9 @@ def dashboard_to_out(dashboard: DashboardResult) -> DashboardOut:
                 year=point.year,
                 month=point.month,
                 reporting_month_id=point.reporting_month_id,
-                liquid_capital_net=_money(point.liquid_capital_net),
+                liquid_capital_net=_money(point.liquid_capital_net)
+                if point.portfolio_source_coverage.capital_status != "unavailable"
+                else None,
                 portfolio_source_coverage=point.portfolio_source_coverage,
                 passive_income_actual=_money(point.passive_income_actual),
                 linked_pair_assets=_money(point.linked_pair_assets),
@@ -758,7 +769,7 @@ def dashboard_to_out(dashboard: DashboardResult) -> DashboardOut:
         mortgage=MortgageOut(
             mortgage_balance=_money(dashboard.mortgage.mortgage_balance),
             coverage_pct=_dec_str(dashboard.mortgage.coverage_pct),
-            gap=_money(dashboard.mortgage.gap),
+            gap=_money_opt(dashboard.mortgage.gap),
         ),
         warnings=list(dashboard.warnings),
         calculation_version=dashboard.summary.calculation_version,

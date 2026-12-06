@@ -873,7 +873,7 @@ def assemble_ai_analysis_bundle(
             coverage_reasons.append("draft_month_incomplete")
             point_warnings.append("draft_month_incomplete")
             draft_codes.append("draft_value")
-        capital_codes = [*draft_codes, *portfolio_coverage.reason_codes]
+        capital_codes = [*draft_codes, *portfolio_coverage.capital_reason_codes]
         if future_dated_positions:
             capital_codes.append(FUTURE_DATED_VALUATION)
         passive_codes = draft_codes.copy()
@@ -1082,6 +1082,9 @@ def assemble_ai_analysis_bundle(
     if not average.is_complete_12m:
         forecast_reasons.append("incomplete_dividend_history")
     breakdown = forecast.breakdown
+    uncertain_coupons = (
+        breakdown.expected_coupon_announced.kopecks + breakdown.expected_coupon_tax_unknown.kopecks
+    )
     forecast_block = {
         "forecast_version": forecast_version,
         "as_of_date": current.snapshot_date.isoformat(),
@@ -1105,7 +1108,10 @@ def assemble_ai_analysis_bundle(
                 reason_codes=["deposit_projection_approximate"],
             ),
             "expected_coupon_component": _metric(
-                breakdown.expected_coupon_net.kopecks, source="backend_derived"
+                breakdown.expected_coupon_net.kopecks + uncertain_coupons,
+                source="backend_derived",
+                precision="approximate" if uncertain_coupons else "exact",
+                reason_codes=["personal_tax_unknown"] if uncertain_coupons else (),
             ),
             "expected_dividend_component": _metric(
                 breakdown.expected_dividend_component.kopecks,
@@ -1384,6 +1390,10 @@ def assemble_ai_analysis_bundle(
         "cash_balances": cash_out,
     }
 
+    capital_coverage = portfolio_coverage_by_month[current.id]
+    capital_reasons = list(capital_coverage.capital_reason_codes)
+    if FUTURE_DATED_VALUATION in capital_reasons:
+        capital_reasons = [FUTURE_DATED_VALUATION]
     goal_items = build_goal_achievement_summary(session, current.id, include_inactive=True)
     goals_out = []
     for item in sorted(goal_items, key=lambda entry: (entry.goal.name, entry.goal.id)):
@@ -1391,11 +1401,10 @@ def assemble_ai_analysis_bundle(
         codes = []
         if average.count_months < 12 and item.goal.goal_type == "passive_income":
             codes.append("incomplete_12_month_window")
-        valuation_ineligible = item.goal.goal_type == "capital" and bool(
-            future_dated_selected_included_positions
-        )
-        if valuation_ineligible:
-            codes.append(FUTURE_DATED_VALUATION)
+        capital_goal = item.goal.goal_type == "capital"
+        valuation_ineligible = capital_goal and capital_coverage.capital_status == "unavailable"
+        if capital_goal:
+            codes.extend(capital_reasons)
         if forecast_item.status == "not_projectable" and not valuation_ineligible:
             codes.append("no_trajectory_model")
         source_path = (
@@ -1429,15 +1438,15 @@ def assemble_ai_analysis_bundle(
                     if forecast_item.remaining_amount is not None and not valuation_ineligible
                     else None,
                     source="backend_derived",
-                    reason_codes=[FUTURE_DATED_VALUATION] if valuation_ineligible else (),
+                    reason_codes=capital_reasons if capital_goal else (),
                     available=forecast_item.remaining_amount is not None
                     and not valuation_ineligible,
                 ),
                 "progress": _ratio(
                     None if valuation_ineligible else forecast_item.progress_pct,
                     reason_codes=(
-                        [FUTURE_DATED_VALUATION]
-                        if valuation_ineligible
+                        capital_reasons
+                        if capital_goal
                         else (codes if forecast_item.progress_pct is None else ())
                     ),
                     available=forecast_item.progress_pct is not None and not valuation_ineligible,
@@ -1467,16 +1476,14 @@ def assemble_ai_analysis_bundle(
     equity = property_equity(session, current.id)
     current_property_reasons = sorted(property_quality_by_month.get(current.id, set()))
     property_aggregate_available = not current_property_reasons
-    mortgage_valuation_ineligible = bool(
-        future_dated_selected_included_positions and mortgage.kopecks
-    )
+    mortgage_valuation_ineligible = capital_coverage.capital_status == "unavailable"
     if mortgage_valuation_ineligible:
         coverage_pct = None
     else:
         coverage_pct, _gap = mortgage_coverage(
             session,
             current.id,
-            capital_for := liquid_capital_for_month(session, current.id).liquid_capital_net,
+            liquid_capital_for_month(session, current.id).liquid_capital_net,
         )
     payment_total = int(
         session.scalar(
@@ -1522,14 +1529,9 @@ def assemble_ai_analysis_bundle(
         "mortgage_coverage": _ratio(
             coverage_pct,
             available=coverage_pct is not None and property_aggregate_available,
-            reason_codes=(
-                [*current_property_reasons, FUTURE_DATED_VALUATION]
-                if mortgage_valuation_ineligible
-                else (
-                    current_property_reasons
-                    if current_property_reasons
-                    else ([] if coverage_pct is not None else ["no_mortgage"])
-                )
+            reason_codes=sorted(
+                set(current_property_reasons)
+                | (set(capital_reasons) if mortgage.kopecks else {"no_mortgage"})
             ),
         ),
         "liquidity_rule": LIQUIDITY_RULE,

@@ -7,6 +7,7 @@ from fastapi.encoders import jsonable_encoder
 
 from hermes_finance.services import returns_view
 from hermes_finance.services.clean_instrument_return import clean_export_data
+from hermes_finance.services.clean_purchase_returns import purchase_cost_nkd_basis
 from hermes_finance.services.returns_overall import (
     _account_result_notes,
     _accounts_have_full_result,
@@ -198,7 +199,9 @@ def _isin_totals(rows, *, conflicts, legacy_detail):
     }
 
 
-def review_clean_returns(session, overview, overall, *, account_names, instrument_names):
+def review_clean_returns(
+    session, overview, overall, *, account_names, instrument_names, include_purchases=True
+):
     """Project names, dated receipts and existing guarded exact-ISIN summaries.
 
     Single-account summaries copy ready clean metrics with the card's result
@@ -218,7 +221,11 @@ def review_clean_returns(session, overview, overall, *, account_names, instrumen
                 "result": {
                     **a["result"],
                     "instruments": [
-                        {k: v for k, v in item.items() if k != "_position_inputs"}
+                        {
+                            k: v
+                            for k, v in item.items()
+                            if k != "_position_inputs" and (include_purchases or k != "purchases")
+                        }
                         for item in a["result"]["instruments"]
                     ],
                 },
@@ -227,7 +234,10 @@ def review_clean_returns(session, overview, overall, *, account_names, instrumen
         ],
     }
     data = clean_export_data(
-        public_overview, gold=overall["gold"], include_purchases=True, purchase_conflicts=conflicts
+        public_overview,
+        gold=overall["gold"],
+        include_purchases=include_purchases,
+        purchase_conflicts=conflicts,
     )
     data["schema_version"] = "1.2.0"
     data["units"].pop("modified_dietz")
@@ -331,9 +341,16 @@ def review_clean_returns(session, overview, overall, *, account_names, instrumen
                 else ["instrument_history_detail_unavailable"],
             }
             for purchase in item.get("purchases") or []:
+                # The versioned export carries purchase basis details in its context label.
+                basis = purchase_cost_nkd_basis(purchase, item.get("instrument_type"))
+                label = "Простой результат цены на сумму покупки, без выплат"
+                if basis == "included":
+                    label += ". НКД учтён в стоимости покупки."
+                elif basis == "unknown":
+                    label += ". Полный учёт НКД в стоимости покупки неизвестен."
                 purchase["return_context"] = {
                     "method": "simple_on_invested",
-                    "label": "Простой результат цены на сумму покупки, без выплат",
+                    "label": label,
                     "basis": "sale_proceeds_plus_remaining_value_minus_purchase_cost_over_purchase_cost",
                     "base_kopecks": purchase["cost_kopecks"],
                     "start_date": purchase["date"],

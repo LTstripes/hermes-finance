@@ -7,7 +7,7 @@ sets are retained; an indistinguishable cohort never invents individual edges.
 import re
 from collections import defaultdict
 from copy import deepcopy
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from xml.etree import ElementTree as ET
 
 from hermes_finance.statement_import.mybroker import NS, digest, parse_mybroker
@@ -21,6 +21,12 @@ _FEE = re.compile(
 )
 
 
+_PROMO_GIFT = (
+    "Выплата по поручению клиента в рамках Акция в подарок "
+    "в соответствии с Правилами проведения акции."
+)
+
+
 def _text(value):
     return " ".join((value or "").split())
 
@@ -28,13 +34,15 @@ def _text(value):
 def _minor(value):
     if value is None:
         return None
-    amount = Decimal(value) * 100
+    with localcontext() as context:
+        context.prec = 100
+        amount = Decimal(value) * 100
     if not amount.is_finite() or amount != amount.to_integral_value() or abs(amount) > 2**63 - 1:
         return None
     return int(amount)
 
 
-def read_intake_evidence(document, filename, *, source=None):
+def read_intake_evidence(document, filename, *, source=None, mapped_non_bond=()):
     source = deepcopy(source) if source is not None else parse_mybroker(document, filename)
     if any("cash_legs" not in t for t in source["trades"]):
         from hermes_finance.services.mybroker_import import _attach_cash
@@ -43,7 +51,9 @@ def read_intake_evidence(document, filename, *, source=None):
     if source["document_sha256"] != __import__("hashlib").sha256(document).hexdigest():
         raise ValueError("source_original_mismatch")
     root = ET.fromstring(document.decode("utf-8-sig"))
-    structural = draft_structure_exceptions(document, source, repeated_occurrences=True)
+    structural = draft_structure_exceptions(
+        document, source, repeated_occurrences=True, allow_pending_trade_captions=True
+    )
     sections = parse_section_metadata(document, filename)["sections"]
     table = root.find("m:Trades/m:Report/m:Tablix2", NS)
     basis = bool(
@@ -81,9 +91,19 @@ def read_intake_evidence(document, filename, *, source=None):
         for n in root.findall(".//m:Positions//m:Details", NS)
         if n.get("active_type") == "Облигации"
     }
+    position_types = defaultdict(set)
+    for node in root.findall(".//m:Positions//m:Details", NS):
+        if isin := node.get("ISIN1"):
+            position_types[isin].add(node.get("active_type"))
+    non_bond_isins = {
+        isin for isin, kinds in position_types.items() if kinds in ({"Акции"}, {"Фонды"})
+    }
     fees = []
+    ignored_money = []
+
     for item in money:
         row = item["row"]
+        amount_minor = _minor(row["amount"])
         if row["kind"] != "unsupported":
             continue
         if item["operation"] == "НКД по сделке":
@@ -97,9 +117,13 @@ def read_intake_evidence(document, filename, *, source=None):
             candidates[key].append(item)
         elif item["operation"] == "Комиссия":
             match = _FEE.fullmatch(_text(item["description"]))
-            if match and _minor(row["amount"]) is not None and _minor(row["amount"]) < 0:
+            if match and amount_minor is not None and amount_minor < 0:
                 day = ".".join(reversed(row["date"].split("-")))
-                if row["currency"] == "RUB" and match["day"] == day:
+                if (
+                    row["currency"] == "RUB"
+                    and match["day"] == day
+                    and source["covered_from"] <= row["date"] <= source["covered_to"]
+                ):
                     fees.append(
                         {
                             "ordinal": row["ordinal"],
@@ -109,7 +133,54 @@ def read_intake_evidence(document, filename, *, source=None):
                             "row_fingerprint": item["row_fingerprint"],
                         }
                     )
+                    ignored_money.append(
+                        {
+                            "ordinal": row["ordinal"],
+                            "reason": "broker_fee_excluded",
+                            "row_fingerprint": item["row_fingerprint"],
+                        }
+                    )
+        elif (
+            item["operation"] == "Перевод"
+            and row["currency"] == "RUB"
+            and amount_minor is not None
+            and amount_minor > 0
+            and source["covered_from"] <= row["date"] <= source["covered_to"]
+            and "\r" not in item["description"]
+            and "\n" not in item["description"]
+            and _text(item["description"]) == _PROMO_GIFT
+        ):
+            ignored_money.append(
+                {
+                    "ordinal": row["ordinal"],
+                    "reason": "broker_promo_gift_excluded",
+                    "row_fingerprint": item["row_fingerprint"],
+                }
+            )
+    non_bond_fee_trades = []
     for trade, node in zip(settled, raw_trades, strict=True):
+        if (
+            (
+                trade["core"]["isin"] in non_bond_isins
+                or (
+                    trade["core"]["isin"] not in position_types
+                    and trade["identity"] in mapped_non_bond
+                )
+            )
+            and trade["accrued_interest"] is None
+            and node.get("summ_nkd") is None
+            and not trade["repo_observed"]
+            and trade["identity"]
+            and trade["state"] == "settled"
+            and trade["depo_settlement_date"]
+        ):
+            if (
+                basis
+                and trade["bank_commission"] is not None
+                and Decimal(trade["bank_commission"]) > 0
+            ):
+                non_bond_fee_trades.append(trade["identity"])
+            continue
         qty = Decimal(trade["core"]["quantity"])
         nkd = _minor(trade["accrued_interest"])
         fee = _minor(trade["bank_commission"])
@@ -217,6 +288,8 @@ def read_intake_evidence(document, filename, *, source=None):
         "metadata_sections": sections,
         "explicit_bond_basis": basis,
         "nkd_cohorts": cohorts,
+        **({"non_bond_fee_trades": sorted(non_bond_fee_trades)} if non_bond_fee_trades else {}),
         "account_fees": fees,
+        "ignored_money": sorted(ignored_money, key=lambda item: item["ordinal"]),
         "issues": issues,
     }

@@ -344,7 +344,7 @@ it("renders a typed blocked unbound context without a false mismatch", async () 
   );
   await user.click(screen.getByRole("button", { name: "Рассчитать наблюдаемые величины" }));
   expect(await screen.findByText("provisional_source_scope_ambiguous")).toBeVisible();
-  expect(screen.getByText(/нативный счёт строк —/)).toBeVisible();
+  expect(screen.getByText(/Счёт для расчёта: — по выписке/)).toBeVisible();
   expect(screen.queryByText(/2,01%/)).not.toBeInTheDocument();
   expect(
     screen.getByRole("button", { name: "Рассчитать предварительный сценарий" }),
@@ -385,7 +385,7 @@ it("calculates the source-native scope without any local account binding", async
       file={new File(["<synthetic/>"], "synthetic.xml", { type: "application/xml" })}
     />,
   );
-  expect(screen.getByText(/source-native гипотетической области/)).toBeVisible();
+  expect(screen.getByText(/только счёт из этой выписки/)).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Рассчитать наблюдаемые величины" }));
   await screen.findByText("Наблюдаемые величины брокера");
   for (const requirement of unboundContext.required_assumptions) {
@@ -397,5 +397,5 @@ it("calculates the source-native scope without any local account binding", async
   await user.selectOptions(screen.getByLabelText("Режим графика"), "dated");
   await user.click(screen.getByRole("button", { name: "Рассчитать предварительный сценарий" }));
   expect(await screen.findByText(/2,01%/)).toBeVisible();
-  expect(screen.getByText(/нативный счёт строк synthetic-native/)).toBeVisible();
+  expect(screen.getByText(/Счёт для расчёта: synthetic-native по выписке/)).toBeVisible();
 });

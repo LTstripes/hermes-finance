@@ -1408,7 +1408,10 @@ def _account_result_notes(accounts):
 
 def read_clean_income(session, *, kind):
     """Expose actual paid income from the same scoped source observations as clean returns."""
-    from hermes_finance.services.clean_instrument_return import read_clean_overview
+    from hermes_finance.services.clean_instrument_return import (
+        credited_payout_legs,
+        read_clean_overview,
+    )
     from hermes_finance.services.source_instrument_returns import read_instrument_returns
 
     if kind not in {"coupon", "dividend"}:
@@ -1457,30 +1460,22 @@ def read_clean_income(session, *, kind):
                 clean_projection=True,
             )
             for row in source.instruments:
-                for event in row.analysis.events:
-                    if (
-                        event.isin != row.isin
-                        or event.kind != kind.upper()
-                        or not event.current
-                        or not event.counted
-                    ):
-                        continue
-                    for leg in event.cash_legs:
-                        if period["start"] < leg.date <= period["end"]:
-                            events.append(
-                                {
-                                    "scope": scope,
-                                    "label": account["label"],
-                                    "isin": row.isin,
-                                    "name": row.source_name,
-                                    "date": leg.date,
-                                    "amount": returns_view.metric(
-                                        leg.account_cash_kopecks,
-                                        method="credited_payments",
-                                        estimate=bool(event.assumptions),
-                                    ),
-                                }
-                            )
+                for event, _, leg in credited_payout_legs(row.analysis, row.isin):
+                    if event.kind == kind.upper():
+                        events.append(
+                            {
+                                "scope": scope,
+                                "label": account["label"],
+                                "isin": row.isin,
+                                "name": row.source_name,
+                                "date": leg.date,
+                                "amount": returns_view.metric(
+                                    leg.account_cash_kopecks,
+                                    method="credited_payments",
+                                    estimate=bool(event.assumptions),
+                                ),
+                            }
+                        )
         for item in items.values():
             periods = {(a["period"]["start"], a["period"]["end"]) for a in item["accounts"]}
             amounts = [a["amount"] for a in item["accounts"]]

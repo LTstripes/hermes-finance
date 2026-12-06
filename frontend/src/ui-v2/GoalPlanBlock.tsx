@@ -83,7 +83,7 @@ export function GoalPlanBlock({
       {visiblePlan ? (
         visiblePlan.status === "base_unavailable" ? (
           <>
-            <p>Нет базы для расчёта.</p>
+            <p>{visiblePlan.warning ?? "Нет базы для расчёта."}</p>
             <details className="goal-plan-more">
               <summary>Подробнее</summary>
               {details}
@@ -110,10 +110,12 @@ export function GoalPlanBlock({
                 {details}
                 <p>
                   База на {formatDate(visiblePlan.as_of_date)}: ликвидные активы{" "}
-                  {money(visiblePlan.components.liquid_assets)} минус включённые долги{" "}
-                  {money(visiblePlan.components.included_debts)}. Недвижимость исключена;
-                  сохранённые снимки выбранного месяца. Покрытие не подтверждает актуальность каждой
-                  оценки.
+                  {visiblePlan.components.liquid_assets === null
+                    ? "—"
+                    : money(visiblePlan.components.liquid_assets)}{" "}
+                  минус включённые долги {money(visiblePlan.components.included_debts)}.
+                  Недвижимость исключена; сохранённые снимки выбранного месяца. Покрытие не
+                  подтверждает актуальность каждой оценки.
                 </p>
                 {passive ? (
                   <>

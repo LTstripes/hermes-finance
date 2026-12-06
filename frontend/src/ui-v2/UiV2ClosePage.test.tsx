@@ -223,18 +223,16 @@ describe("native Monthly Close work mode", () => {
       },
     ];
     mount();
+    const details = await screen.findByText("Подробнее о разборе файлов");
+    expect(details.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(details);
     const remarks = await screen.findByRole("region", { name: "Замечания к выпискам" });
     expect(within(remarks).getByRole("heading")).toHaveTextContent("7");
-    expect(within(remarks).getAllByRole("listitem")).toHaveLength(5);
     expect(remarks).toHaveTextContent("Synthetic account 0");
     expect(remarks).toHaveTextContent("Учёт комиссии не подтверждён");
     expect(remarks).not.toHaveTextContent("Проверь подробности");
     expect(screen.queryByText("Synthetic position-only finding")).toBeNull();
     expect(screen.queryByText("Synthetic salary-only finding")).toBeNull();
-    expect(screen.getByText("Подробнее о разборе файлов").closest("details")).not.toHaveAttribute(
-      "open",
-    );
-    fireEvent.click(within(remarks).getByRole("button", { name: "Показать все 7" }));
     expect(within(remarks).getAllByRole("listitem")).toHaveLength(7);
     expect(state.writes).toEqual([]);
   });

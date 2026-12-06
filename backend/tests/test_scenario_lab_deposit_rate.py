@@ -459,9 +459,10 @@ def test_15_coupon_component_unchanged(session):
     res = evaluate_scenario_lab(
         session, month.id, {"deposit_rate_assumption": {**RATE_ALL, "all_eligible_deposits": True}}
     )
-    base = res.base["forecast_passive_income"]["breakdown"]["expected_coupon_net_kopecks"]
-    stressed = res.stressed["forecast_passive_income"]["breakdown"]["expected_coupon_net_kopecks"]
-    assert base == stressed == 10_000
+    for projection in (res.base, res.stressed):
+        breakdown = projection["forecast_passive_income"]["breakdown"]
+        assert breakdown["expected_coupon_tax_unknown_kopecks"] == 10_000
+        assert breakdown["expected_coupon_net_kopecks"] == 0
 
 
 def test_16_dividend_component_unchanged(session):

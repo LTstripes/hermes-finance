@@ -4,7 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   applyBrokerMoney,
+  applyStatementMoney,
   previewBrokerMoney,
+  previewStatementMoney,
   readBrokerMoney,
   type MoneyPreview,
   type MoneyReadback,
@@ -32,6 +34,8 @@ vi.mock("../../api/instruments", () => ({
 vi.mock("../../api/brokerMoney", () => ({
   previewBrokerMoney: vi.fn(),
   applyBrokerMoney: vi.fn(),
+  previewStatementMoney: vi.fn(),
+  applyStatementMoney: vi.fn(),
   readBrokerMoney: vi.fn(),
 }));
 const inventory: MoneyPreview["inventory"] = [
@@ -246,6 +250,44 @@ function show(closed = false, originalFile?: File) {
     </QueryClientProvider>,
   );
 }
+
+it("applies recognized original evidence and reopens the existing receipt on repeat", async () => {
+  const original = new File(["synthetic"], "synthetic.xml", { type: "application/xml" });
+  let requestId = "";
+  const plan = {
+    intent: { base_request_id: "base", account_id: 1, reporting_month_id: 1 },
+    confirmation_digest: "b".repeat(64),
+  };
+  vi.mocked(previewStatementMoney).mockResolvedValueOnce(plan);
+  vi.mocked(applyStatementMoney).mockImplementation(async (_file, _base, _digest, id) => {
+    requestId = id;
+    return { ...readback(id), contract_version: "broker_money_v3" };
+  });
+  vi.mocked(readBrokerMoney).mockImplementation(async (id) => ({
+    ...readback(id),
+    contract_version: "broker_money_v3",
+  }));
+  show(false, original);
+  const user = userEvent.setup();
+  await user.click(screen.getByText("Принять Money в этот черновик"));
+  const action = screen.getByRole("button", { name: /Применить распознанные комиссии/ });
+  await user.click(action);
+  await screen.findByRole("table", { name: "Сохранённые Money и доказательства покупки" });
+  expect(applyStatementMoney).toHaveBeenCalledWith(
+    original,
+    "base",
+    plan.confirmation_digest,
+    requestId,
+  );
+  expect(readBrokerMoney).toHaveBeenCalledWith(requestId);
+  vi.mocked(previewStatementMoney).mockResolvedValueOnce({
+    ...plan,
+    existing_request_id: requestId,
+  });
+  await user.click(action);
+  await waitFor(() => expect(readBrokerMoney).toHaveBeenCalledTimes(2));
+  expect(applyStatementMoney).toHaveBeenCalledTimes(1);
+});
 async function prepare() {
   const user = userEvent.setup();
   await user.click(screen.getByText("Принять Money в этот черновик"));

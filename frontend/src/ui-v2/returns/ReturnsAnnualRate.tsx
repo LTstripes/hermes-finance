@@ -1,9 +1,15 @@
 import sheet from "../ReportSheet.module.css";
-import type { AnnualReturn } from "./overall";
 import { dateLabel, displayCompactRate, tone } from "./model";
+import type { AnnualReturn } from "./overall";
 
 function unavailableReason(value: AnnualReturn) {
   const reasons = value.rate.reason_codes;
+  if (reasons.includes("not_computable_xirr_root_ambiguity"))
+    return "Для этих денежных потоков у XIRR несколько возможных ставок.";
+  if (reasons.includes("not_computable_xirr_no_valid_root"))
+    return "У XIRR для этих денежных потоков нет подходящей ставки.";
+  if (reasons.includes("not_computable_xirr_convergence_failed"))
+    return "Не удалось надёжно вычислить ставку XIRR.";
   if (reasons.includes("overall_source_proof_stale"))
     return "Годовая доходность пока неизвестна: подтверждение истории счёта требует проверки.";
   if (reasons.includes("overall_internal_transfer_unproven"))

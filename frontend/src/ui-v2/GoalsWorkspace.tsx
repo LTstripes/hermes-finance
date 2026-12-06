@@ -688,12 +688,21 @@ function GoalMetrics({
           {loading ? "…" : progress != null ? formatPercent(progress, { digits: 1 }) : "—"}
         </strong>
       </div>
-      <progress
-        aria-label={`Прогресс цели «${goal.name}»`}
-        className="goal-card__progress"
-        max={100}
-        value={progress ?? 0}
-      />
+      {progress !== null ? (
+        <progress
+          aria-label={`Прогресс цели «${goal.name}»`}
+          className="goal-card__progress"
+          max={100}
+          value={progress}
+        />
+      ) : null}
+      {goal.calculation_mode === "liquid_capital_net" &&
+        !loading &&
+        forecast?.warnings.map((warning) => (
+          <p className="muted" key={warning}>
+            {warning}
+          </p>
+        ))}
       <div className="goal-card__values">
         <DataValue label="Сейчас" value={loading ? "…" : current != null ? money(current) : "—"} />
         <DataValue label="Цель" value={money(goal.target_value.amount)} />

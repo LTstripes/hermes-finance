@@ -102,6 +102,7 @@ def _item(view, filename_digest=None):
         "intake_id": view["id"],
         "document_sha256": view["document_sha256"],
         "filename_digest": filename_digest,
+        "filename_account": document["filename_account"],
         "source_accounts": accounts,
         "account_id": view["state"]["account_id"],
         "reporting_month_id": view["state"]["reporting_month_id"],

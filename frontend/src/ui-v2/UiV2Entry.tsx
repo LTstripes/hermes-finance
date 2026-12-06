@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { incomeMonths, incomeOverview, incomeTotal } from "./incomeQueries";
 import { latestClosedMonth } from "./monthSelection";
 import { Navigate, useLocation, useSearchParams, useParams } from "react-router";
+import { savedPortfolioSelection } from "./returns/portfolioSelection";
 import { ReturnsMonthRedirect } from "./returns/ReturnsMonthRedirect";
 import { validIsin } from "./returns/navigation";
 import { readDisplayNames } from "./returns/dashboard";
@@ -128,9 +129,21 @@ export function UiV2ReturnsAccountEntry() {
   );
 }
 
+const AssetResult = lazy(() => import("./returns/AssetResult"));
+
 export function UiV2ReturnsEntry() {
   const location = useLocation();
   const [params] = useSearchParams();
+  if (!location.search && !location.hash) {
+    const saved = savedPortfolioSelection();
+    if (saved) return <Navigate replace to={"/v2/returns?" + saved} />;
+  }
+  if (params.get("view") === "portfolio")
+    return (
+      <SuspenseFrame>
+        <AssetResult />
+      </SuspenseFrame>
+    );
   if (params.has("month") && !params.has("start") && !params.has("end"))
     return <ReturnsMonthRedirect />;
   if (["scope", "start", "end", "period", "month", "categories"].some((key) => params.has(key)))

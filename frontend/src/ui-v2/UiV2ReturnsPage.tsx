@@ -37,12 +37,14 @@ import {
 import styles from "./returns/Returns.module.css";
 import { ReturnsCouponIncome } from "./returns/ReturnsCouponIncome";
 import { ReturnsAnnualRate } from "./returns/ReturnsAnnualRate";
+import { InstrumentReferenceBatchAction } from "./returns/InstrumentReferenceBatchAction";
 import { useAccountName } from "./returns/useAccountName";
 import { getHomeSummary } from "./returns/homeSummary";
 import { useReturnsInvalidated } from "./returns/useReturnsInvalidated";
 import { useReturnsPrefetch } from "./returns/useReturnsPrefetch";
 import { UiV2Shell } from "./UiV2Shell";
 import { UiV2Skeleton } from "./UiV2StateBlocks";
+import { portfolioLink } from "./returns/portfolioSelection";
 import { UiV2Tabs } from "./UiV2Tabs";
 
 const ReturnsGoldHistory = lazy(() =>
@@ -267,6 +269,9 @@ export default function UiV2ReturnsPage() {
       ) * (sort.endsWith("-asc") ? 1 : -1) || a.name.localeCompare(b.name, "ru")
     );
   });
+  const referenceIsins = (showAllInstruments ? tableRows : tableRows.slice(0, 10)).map(
+    (row) => row.isin,
+  );
   const annualReasons = new Map<string, number>();
   for (const row of tableRows.flatMap((row) => row.accountRows)) {
     if (row.annual.value !== null) continue;
@@ -381,7 +386,8 @@ export default function UiV2ReturnsPage() {
           label="Разделы доходности"
           onNavigate={guardLink}
           tabs={[
-            { label: "Обзор", to: "/v2/returns", active: true },
+            { label: "Обзор", to: "/v2/returns?view=overview", active: true },
+            { label: "Портфель", to: portfolioLink(), active: false },
             { label: "По месяцам", to: "/v2/returns/account", active: false },
           ]}
         />
@@ -474,6 +480,7 @@ export default function UiV2ReturnsPage() {
                   </select>
                 </label>
               )}
+              <InstrumentReferenceBatchAction isins={referenceIsins} />
             </div>
             {accounts.length === 0 ? (
               <p role="alert">Выбранный счёт недоступен. Выберите другой счёт.</p>
@@ -481,6 +488,11 @@ export default function UiV2ReturnsPage() {
               <>
                 <div className={layout.lead}>
                   <div className={layout.leadMain}>
+                    <nav className={sheet.segmented} aria-label="Состав портфеля">
+                      <Link to="/v2/returns?view=portfolio&mode=broker">Брокерские счета</Link>
+                      <Link to="/v2/returns?view=portfolio&mode=all">Весь портфель</Link>
+                      <Link to={portfolioLink(true)}>Свой состав</Link>
+                    </nav>
                     {result && result.amount.value !== null && (
                       <section className={layout.total} aria-label="Результат">
                         <h2 className={sheet.eyebrow}>Результат по бумагам</h2>

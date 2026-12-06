@@ -94,7 +94,7 @@ describe("UI v2 Data/App", () => {
   it("loads settings, tax metadata and local runtime diagnostics without a competing goal editor", async () => {
     renderPage();
 
-    expect(await screen.findByRole("heading", { name: "Настройки" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Приложение" })).toBeInTheDocument();
     expect(await screen.findByDisplayValue("ru-RU")).toBeInTheDocument();
     expect(await screen.findByText("Официальная шкала")).toBeInTheDocument();
     expect(await screen.findByText("0.9.0-dev")).toBeInTheDocument();
@@ -107,13 +107,12 @@ describe("UI v2 Data/App", () => {
       "href",
       "/v2/income/goals",
     );
-    expect(
-      screen.getByText(/не редактируется в разделе «Данные и приложение»/i),
-    ).toBeInTheDocument();
     expect(screen.getByText("Российский рубль")).toBeInTheDocument();
     expect(screen.getAllByText("Только локально").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("Только чтение").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText("Изменяет данные")).toHaveLength(1);
+    expect(
+      within(screen.getByTestId("data-app-diagnostics")).getByText("Только чтение"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Изменяет данные")).not.toBeInTheDocument();
     expect(within(screen.getByTestId("data-app-tax")).queryByText("Изменяет данные")).toBeNull();
   });
 

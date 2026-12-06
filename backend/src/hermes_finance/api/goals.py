@@ -74,7 +74,9 @@ class GoalAchievementForecastResponse(BaseModel):
     as_of_date: date
     method_version: Literal["goal_achievement_v1"]
     source_forecast_version: str | None
-    status: Literal["achieved", "not_projectable", "inactive", "unsupported"]
+    status: Literal[
+        "achieved", "not_projectable", "inactive", "unsupported", "partial", "unavailable"
+    ]
     reason_code: str | None
     current_value: MoneyValue | None
     target_value: MoneyValue

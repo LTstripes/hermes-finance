@@ -1,6 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { spendingApi, type SpendingOperation, type SpendingSource } from "../../api/spending";
+import {
+  spendingApi,
+  type ExpenseType,
+  type SpendingOperation,
+  type SpendingSource,
+} from "../../api/spending";
 import { paymentApi, type PaymentRule } from "../../api/spendingPayments";
 import { PaymentRuleDialog } from "./PaymentRuleDialog";
 import { Badge, Button, HelpTip, Table, Td, Th } from "../../components/ui";
@@ -94,11 +99,13 @@ export function Operations({
   month,
   category,
   source,
+  expenseType,
   inline = false,
 }: {
   month: string;
   category?: number;
   source?: SpendingSource;
+  expenseType?: ExpenseType;
   inline?: boolean;
 }) {
   const [limit, setLimit] = useState(50);
@@ -122,8 +129,9 @@ export function Operations({
   });
   const detached = rules.data?.filter((r) => r.needs_review) ?? [];
   const query = useQuery({
-    queryKey: ["spending", "operations", month, category, source, limit],
-    queryFn: ({ signal }) => spendingApi.operations(month, category, source, limit, signal),
+    queryKey: ["spending", "operations", month, category, source, limit, expenseType],
+    queryFn: ({ signal }) =>
+      spendingApi.operations(month, category, source, limit, signal, expenseType),
   });
   if (query.isError) return <UiV2WidgetState retry={() => void query.refetch()} />;
   if (!query.data) return <UiV2Loading label="Загружаем операции" />;

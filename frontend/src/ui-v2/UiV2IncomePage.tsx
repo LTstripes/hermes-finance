@@ -28,9 +28,9 @@ import { formatDate, formatMonth, formatPercent } from "../lib/format";
 import { queryKeys } from "../queryClient";
 import { ClosedReportTitle } from "./ClosedReportTitle";
 import { IncomeFactBars } from "./IncomeFactBars";
+import { IncomeTabs } from "./IncomeTabs";
 import { sortReportingMonths } from "./monthSelection";
 import sheet from "./ReportSheet.module.css";
-import { IncomeTabs } from "./IncomeTabs";
 import { TotalIncomeWidget } from "./TotalIncome";
 import incomeStyles from "./UiV2Income.module.css";
 import { UiV2Shell } from "./UiV2Shell";
@@ -845,7 +845,7 @@ export default function UiV2IncomePage() {
   const summaryFallback = useQuery({
     enabled: planningId !== null && overview.isError,
     queryKey: queryKeys.incomePlanSummary(planningId),
-    queryFn: ({ signal }) => getIncomePlanSummary(planningId as number, signal),
+    queryFn: ({ signal }) => getIncomePlanSummary(planningId as number, signal, true),
   });
   const headlineHistoryQuery = useQuery({
     enabled: planningId !== null,
@@ -860,7 +860,7 @@ export default function UiV2IncomePage() {
   const ladderFallback = useQuery({
     enabled: planningId !== null && overview.isError,
     queryKey: queryKeys.cashFlowLadder(planningId),
-    queryFn: ({ signal }) => getCashFlowLadder(planningId as number, signal),
+    queryFn: ({ signal }) => getCashFlowLadder(planningId as number, signal, true),
   });
   const budgetQuery = useQuery({
     enabled: planningId !== null,

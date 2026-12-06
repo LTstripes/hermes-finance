@@ -37,6 +37,7 @@ def effective_proof(session, identity):
 
 
 STOCK_FEE = "stock_buy_separate_fee_v1"
+STATEMENT_NON_BOND_FEE = "statement_non_bond_separate_fee_v1"
 
 
 def is_stock_proof(proof):
@@ -109,6 +110,8 @@ def cash_reasons(source, groups, proof):
         return ["paid_nkd_basis_unresolved"]
     if proof.get("proof_variant") == "bond_source_caption_v1":
         return caption_bond_cash_reasons(source, groups, proof)
+    if proof.get("proof_variant") == STATEMENT_NON_BOND_FEE:
+        return statement_non_bond_cash_reasons(source, groups, proof)
     if is_stock_proof(proof):
         return stock_cash_reasons(source, groups, proof)
     if "proof_variant" in proof or not isinstance(proof.get("claims"), dict):
@@ -162,6 +165,40 @@ def cash_reasons(source, groups, proof):
         "native_total": str(t),
     }:
         return ["trade_cash_material_changed"]
+    return []
+
+
+def statement_non_bond_cash_reasons(source, groups, proof):
+    if (
+        proof.get("native_ids") != source["ids"]
+        or len(source["ids"]) != 2
+        or proof.get("source_identity") != source["identity"]
+        or source["state"] != "settled"
+        or source["repo_observed"]
+        or source["accrued_interest"] is not None
+        or source["core"]["currency"] != "RUB"
+        or not source["depo_settlement_date"]
+        or groups.get("paid_nkd")
+    ):
+        return ["statement_non_bond_identity_conflict"]
+    legs = [groups.get(role, []) for role in ("settlement", "commission")]
+    if any(len(rows) != 1 for rows in legs):
+        return ["trade_cash_missing_or_ambiguous"]
+    rows = [leg[0] for leg in legs]
+    if any(row["currency"] != "RUB" or row["date"] != source["settlement_date"] for row in rows):
+        return ["trade_cash_date_currency_conflict"]
+    qty = Decimal(source["core"]["quantity"])
+    total = exact_minor(source["core"]["trade_amount"])
+    fee = exact_minor(source["bank_commission"])
+    if (
+        not qty
+        or total is None
+        or total <= 0
+        or fee is None
+        or fee <= 0
+        or [exact_minor(row["amount"]) for row in rows] != [(-total if qty > 0 else total), -fee]
+    ):
+        return ["statement_non_bond_cash_control_mismatch"]
     return []
 
 

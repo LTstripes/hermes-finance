@@ -30,7 +30,7 @@ test("G04 smoke: retired v1 entry redirects to the native UI", async ({ page }) 
   await expect(page.getByRole("heading", { level: 2, name: "Резервная копия" })).toBeVisible();
   await page.getByRole("link", { name: "Приложение", exact: true }).click();
   await expect(page).toHaveURL(/\/v2\/data\/app$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Настройки" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Приложение" })).toBeVisible();
   const { response, data } = await settings;
   expect(response.ok()).toBe(true);
   await expect(page.getByLabel("Локаль", { exact: true })).toHaveValue(data.locale);

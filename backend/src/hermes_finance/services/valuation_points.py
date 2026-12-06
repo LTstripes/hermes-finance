@@ -273,6 +273,7 @@ def valuation_point_for_month(
         for row in positions
         if not _valid_amount(row.market_value_kopecks)
         or row.price_source == "broker_statement_native"
+        or (row.price_date and month.snapshot_date and row.price_date > month.snapshot_date)
     ]
     if positions:
         components.append(
@@ -302,9 +303,7 @@ def valuation_point_for_month(
                 "position_snapshot",
                 position_ids,
                 month.snapshot_date,
-                ValuationQuality.UNKNOWN
-                if any(row.price_source == "broker_statement_native" for row in positions)
-                else ValuationQuality.EXACT,
+                ValuationQuality.UNKNOWN if invalid_positions else ValuationQuality.EXACT,
             )
         )
 

@@ -18,7 +18,9 @@ from hermes_finance.services.protected_backups import (
 )
 from hermes_finance.services.recovery_rehearsal import (
     RECOVERY_ACTION_REQUIRED,
+    RECOVERY_READINESS_EXCEPTION_TYPES,
     RECOVERY_READINESS_FAILURE_REASONS,
+    RECOVERY_READINESS_FAILURE_SUBSTAGES,
     RecoveryRehearsalError,
     rehearse_recovery,
 )
@@ -59,6 +61,9 @@ def _failure_payload(
     stage: str,
     *,
     failure_reason: str | None = None,
+    failure_substage: str | None = None,
+    failure_exception_type: str | None = None,
+    failure_line: int | None = None,
     protection_state: str | None = None,
     protection_mode: str | None = None,
     destination_alias: str | None = None,
@@ -90,6 +95,12 @@ def _failure_payload(
     }
     if failure_reason in RECOVERY_READINESS_FAILURE_REASONS:
         payload["failure_reason"] = failure_reason
+    if failure_substage in RECOVERY_READINESS_FAILURE_SUBSTAGES:
+        payload["failure_substage"] = failure_substage
+    if failure_exception_type in RECOVERY_READINESS_EXCEPTION_TYPES:
+        payload["failure_exception_type"] = failure_exception_type
+    if isinstance(failure_line, int) and 0 < failure_line < 10000:
+        payload["failure_line"] = failure_line
     return payload
 
 
@@ -128,6 +139,9 @@ def main(argv: list[str] | None = None) -> int:
                 _failure_payload(
                     error.stage,
                     failure_reason=error.failure_reason,
+                    failure_substage=error.failure_substage,
+                    failure_exception_type=error.failure_exception_type,
+                    failure_line=error.failure_line,
                     **failure_identity,
                 ),
                 ensure_ascii=True,

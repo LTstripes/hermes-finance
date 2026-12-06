@@ -2,6 +2,7 @@
 
 Usage:
     uv run python -m hermes_finance.market_data.t_invest_payout_probe --live
+    uv run python -m hermes_finance.market_data.t_invest_payout_probe --live --instrument-reference
     uv run python -m hermes_finance.market_data.t_invest_payout_probe --live --write-fixture
 
 Does not implement the payout calendar, persist mappings, or call account/trading APIs.
@@ -45,6 +46,7 @@ ALLOWED_METHODS: Final = frozenset(
         "InstrumentsService/BondBy",
         "InstrumentsService/GetBondCoupons",
         "InstrumentsService/GetBondEvents",
+        "InstrumentsService/GetAssetBy",
         "InstrumentsService/GetDividends",
     }
 )
@@ -846,6 +848,259 @@ def _capture(
     captured.setdefault(section, {})[_short_method(method)] = cleaned
 
 
+def _safe_reference_call(client: TInvestClient, method: str, body: dict[str, object]):
+    try:
+        payload = client.request_reference_method(method, body)
+    except _AuthUnavailable:
+        return {"ok": False, "error_kind": "auth", "payload": None}
+    except _NetworkFailure:
+        return {"ok": False, "error_kind": "network", "payload": None}
+    except _NotFound:
+        return {"ok": False, "error_kind": "not_found", "payload": None}
+    except _Malformed:
+        return {"ok": False, "error_kind": "malformed", "payload": None}
+    except ValueError:
+        return {"ok": False, "error_kind": "rejected_method", "payload": None}
+    if not isinstance(payload, dict):
+        return {"ok": False, "error_kind": "malformed", "payload": None}
+    return {"ok": True, "error_kind": None, "payload": payload}
+
+
+def _reference_date(value: object) -> date | None:
+    observation = _timestamp_observation(value)
+    rendered = observation.get("moscow_date")
+    return date.fromisoformat(rendered) if isinstance(rendered, str) else None
+
+
+def _reference_range(
+    instrument_detail: dict[str, object], bond: dict[str, object], today: date
+) -> tuple[date, date, list[str]]:
+    issue = _reference_date(_field(bond, "issueDate", "issue_date")) or _reference_date(
+        _field(instrument_detail, "issueDate", "issue_date")
+    )
+    maturity = _reference_date(_field(bond, "maturityDate", "maturity_date")) or _reference_date(
+        _field(instrument_detail, "maturityDate", "maturity_date")
+    )
+    reasons: list[str] = []
+    start = issue or (today - timedelta(days=365 * 30))
+    if issue is None:
+        reasons.append("issue_date_unknown_range_bounded")
+    if start < today - timedelta(days=365 * 60):
+        start = today - timedelta(days=365 * 60)
+        reasons.append("history_range_truncated")
+    end = maturity + timedelta(days=365 * 5) if maturity else today + timedelta(days=365 * 5)
+    if maturity is None:
+        reasons.append("future_range_bounded")
+    if end < today:
+        end = today
+    if (end - start).days > 365 * 60:
+        start = end - timedelta(days=365 * 60)
+        reasons.append("history_range_truncated")
+    return start, end, reasons
+
+
+def _reference_windows(start: date, end: date):
+    cursor = start
+    while cursor <= end:
+        last = min(end, cursor + timedelta(days=365))
+        yield {
+            "from": f"{cursor.isoformat()}T00:00:00Z",
+            "to": f"{last.isoformat()}T23:59:59Z",
+        }
+        cursor = last + timedelta(days=1)
+
+
+def _reference_event_summary(rows: list[object]) -> dict[str, object]:
+    dates: list[str] = []
+    types: list[str] = []
+    executions: list[str] = []
+    fields: set[str] = set()
+    identities: set[tuple[str, str]] = set()
+    duplicate_identity_count = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        fields.update(str(key) for key in row)
+        raw_date = _field(row, "eventDate", "event_date", "couponDate", "coupon_date")
+        if isinstance(raw_date, str):
+            parsed = _reference_date(raw_date)
+            if parsed:
+                dates.append(parsed.isoformat())
+        raw_type = _text(row, "eventType", "event_type", "couponType", "coupon_type")
+        if raw_type:
+            types.append(raw_type)
+        execution = _text(row, "execution")
+        if execution:
+            executions.append(execution)
+        event_number = _text(row, "eventNumber", "event_number", "couponNumber", "coupon_number")
+        event_type = _text(row, "eventType", "event_type") or "CPN"
+        if event_number:
+            identity = (event_type, event_number)
+            if identity in identities:
+                duplicate_identity_count += 1
+            identities.add(identity)
+    return {
+        "count": len(rows),
+        "oldest_event_date": min(dates) if dates else None,
+        "newest_event_date": max(dates) if dates else None,
+        "event_type_codes": sorted(set(types)),
+        "execution_codes": sorted(set(executions)),
+        "field_names": sorted(fields),
+        "duplicate_type_number_count": duplicate_identity_count,
+    }
+
+
+def _run_instrument_reference_checks(
+    client: TInvestClient,
+    *,
+    bond_query: str,
+    extra_bond_queries: tuple[str, ...],
+    today: date,
+) -> dict[str, object]:
+    ordinary = _resolve_public_instrument(client, bond_query, wanted=InstrumentType.BOND)
+    extras = [
+        resolved
+        for query in extra_bond_queries
+        if (resolved := _resolve_public_instrument(client, query, wanted=InstrumentType.BOND))
+        and resolved.get("uid")
+    ]
+    candidates = ([ordinary] if ordinary and ordinary.get("uid") else []) + extras
+    result: dict[str, object] = {
+        "ok": False,
+        "today_moscow": today.isoformat(),
+        "methods_called": [],
+        "public_instruments": {},
+        "reference_checks": {},
+        "forbidden_methods_called": [],
+    }
+    if not candidates:
+        result["message"] = "no public bond query resolved to a provider UID"
+        return result
+
+    classifications: dict[str, object] = {}
+    for candidate in candidates:
+        assert candidate is not None
+        uid = str(candidate["uid"])
+        key = str(candidate.get("query") or "bond")
+        detail_result = _safe_reference_call(
+            client, "GetInstrumentBy", {"idType": "INSTRUMENT_ID_TYPE_UID", "id": uid}
+        )
+        detail_payload = detail_result.get("payload") if detail_result["ok"] else None
+        detail = _field(detail_payload, "instrument") if isinstance(detail_payload, dict) else None
+        if not isinstance(detail, dict):
+            detail = {}
+            detail_result["ok"] = False
+            detail_result["error_kind"] = detail_result.get("error_kind") or "missing_instrument"
+        returned_isin = _text(detail, "isin")
+        isin_matches = bool(returned_isin and returned_isin == candidate.get("isin"))
+        bond_result = _safe_reference_call(
+            client, "BondBy", {"idType": "INSTRUMENT_ID_TYPE_UID", "id": uid}
+        )
+        bond_payload = bond_result.get("payload") if bond_result["ok"] else None
+        bond = _field(bond_payload, "instrument") if isinstance(bond_payload, dict) else None
+        if not isinstance(bond, dict):
+            bond = {}
+        asset_uid = _text(detail, "assetUid", "asset_uid")
+        asset_result = (
+            _safe_reference_call(client, "GetAssetBy", {"id": asset_uid})
+            if asset_uid
+            else {"ok": False, "error_kind": "asset_uid_unavailable", "payload": None}
+        )
+        asset_payload = asset_result.get("payload") if asset_result["ok"] else None
+        asset = _field(asset_payload, "asset") if isinstance(asset_payload, dict) else None
+        if not isinstance(asset, dict):
+            asset = {}
+        full_start, full_end, range_reasons = _reference_range(detail, bond, today)
+        if candidate is ordinary:
+            start, end = full_start, full_end
+        else:
+            maturity = _reference_date(_field(bond, "maturityDate", "maturity_date"))
+            center = maturity or today
+            start = center - timedelta(days=180)
+            end = center + timedelta(days=180)
+            range_reasons.append("variant_type_event_probe_is_a_bounded_sample")
+        type_results: dict[str, object] = {}
+        for kind in ("CPN", "CALL", "MTY", "CONV"):
+            successful_windows: list[dict[str, str]] = []
+            failed_windows: list[dict[str, str]] = []
+            rows_for_type: list[object] = []
+            for query in _reference_windows(start, end):
+                if kind == "CPN":
+                    coupon = _safe_reference_call(
+                        client, "GetBondCoupons", {"instrumentId": uid, **query}
+                    )
+                    event = _safe_reference_call(
+                        client,
+                        "GetBondEvents",
+                        {"instrumentId": uid, "type": "EVENT_TYPE_CPN", **query},
+                    )
+                    current_results = (coupon, event)
+                    for response in current_results:
+                        payload = response.get("payload") if response["ok"] else None
+                        rows_for_type.extend(
+                            _as_list(payload if isinstance(payload, dict) else None, "events")
+                        )
+                    window_ok = all(response["ok"] for response in current_results)
+                else:
+                    response = _safe_reference_call(
+                        client,
+                        "GetBondEvents",
+                        {"instrumentId": uid, "type": f"EVENT_TYPE_{kind}", **query},
+                    )
+                    payload = response.get("payload") if response["ok"] else None
+                    rows_for_type.extend(
+                        _as_list(payload if isinstance(payload, dict) else None, "events")
+                    )
+                    window_ok = response["ok"]
+                rendered_window = {
+                    "from": query["from"][:10],
+                    "to": query["to"][:10],
+                }
+                (successful_windows if window_ok else failed_windows).append(rendered_window)
+            summary = _reference_event_summary(rows_for_type)
+            type_results[kind] = {
+                "successful_window_count": len(successful_windows),
+                "failed_windows": failed_windows,
+                **summary,
+            }
+        flags = _bond_flags(bond)
+        classifications[key] = {
+            "resolved": True,
+            "isin_matches_get_instrument_by": isin_matches,
+            "get_instrument_by_fields": sorted(detail),
+            "bond_by_ok": bond_result["ok"],
+            "bond_by_fields": sorted(bond),
+            "asset_uid_present": bool(asset_uid),
+            "get_asset_by_ok": asset_result["ok"],
+            "get_asset_by_fields": sorted(asset),
+            "flags": flags,
+            "requested_event_range": {"from": start.isoformat(), "to": end.isoformat()},
+            "range_reasons": range_reasons,
+            "event_types": type_results,
+        }
+    result["public_instruments"] = {
+        "resolved_queries": [str(candidate.get("query")) for candidate in candidates],
+        "floating_bond_queries": [
+            key
+            for key, value in classifications.items()
+            if isinstance(value, dict) and value.get("flags", {}).get("floating_coupon_flag")
+        ],
+        "amortizing_bond_queries": [
+            key
+            for key, value in classifications.items()
+            if isinstance(value, dict) and value.get("flags", {}).get("amortization_flag")
+        ],
+    }
+    result["reference_checks"] = classifications
+    result["ok"] = any(
+        isinstance(value, dict)
+        and value.get("resolved")
+        and value.get("isin_matches_get_instrument_by")
+        for value in classifications.values()
+    )
+    return result
+
+
 def _run_live_checks(
     client: TInvestClient,
     *,
@@ -1375,6 +1630,11 @@ def main(argv: list[str] | None = None) -> int:
         help="additional public bond ticker/query used only to inspect flags",
     )
     parser.add_argument(
+        "--instrument-reference",
+        action="store_true",
+        help="inspect public GetInstrumentBy/BondBy/GetAssetBy and full typed event schedule",
+    )
+    parser.add_argument(
         "--write-fixture",
         nargs="?",
         const=str(DEFAULT_FIXTURE_PATH),
@@ -1388,6 +1648,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.live:
         print("refusing to run without --live")
         return 2
+    if args.instrument_reference and args.write_fixture:
+        parser.error("--write-fixture cannot be combined with --instrument-reference")
 
     token = read_t_invest_token(Settings())
     if token is None:
@@ -1416,14 +1678,22 @@ def main(argv: list[str] | None = None) -> int:
     captured: dict[str, dict[str, object]] = {}
     try:
         with TInvestClient(token=token, client=http, clock=lambda: today) as client:
-            summary = _run_live_checks(
-                client,
-                stock_query=args.stock_query,
-                bond_query=args.bond_query,
-                extra_bond_queries=tuple(args.extra_bond_query or ("SU29006", "SU29014")),
-                today=today,
-                captured=captured,
-            )
+            if args.instrument_reference:
+                summary = _run_instrument_reference_checks(
+                    client,
+                    bond_query=args.bond_query,
+                    extra_bond_queries=tuple(args.extra_bond_query or ("SU29006", "SU29014")),
+                    today=today,
+                )
+            else:
+                summary = _run_live_checks(
+                    client,
+                    stock_query=args.stock_query,
+                    bond_query=args.bond_query,
+                    extra_bond_queries=tuple(args.extra_bond_query or ("SU29006", "SU29014")),
+                    today=today,
+                    captured=captured,
+                )
     finally:
         http.close()
 

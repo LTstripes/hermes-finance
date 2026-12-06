@@ -106,6 +106,18 @@ def _boundaries_from_availability(
             reasons.add(AvailabilityReasonCode.VALUATION_BOUNDARY_MISSING.value)
             continue
 
+        # The availability gate matched the consumed endpoint to exactly one observed side.
+        # Opening POST and closing PRE place the flow outside this return interval.
+        endpoint = None
+        if evidence.event_date == result.start_date:
+            endpoint = result.opening_valuation.point
+            excluded_value = evidence.post_external_flow.total_value
+        elif evidence.event_date == result.end_date:
+            endpoint = result.closing_valuation.point
+            excluded_value = evidence.pre_external_flow.total_value
+        if endpoint is not None and endpoint.total_value == excluded_value:
+            continue
+
         signed_flow = 0
         for flow_id in evidence.flow_ids:
             flow = flow_by_id.get(flow_id)

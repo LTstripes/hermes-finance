@@ -28,17 +28,16 @@ def build_goal_plan(session: Session, goal_id: int, reporting_month_id: int, **p
         return {"method_version": "goal_plan_v1", "status": "unsupported"}
     capital = liquid_capital_for_month(session, reporting_month_id)
     coverage = portfolio_source_coverage_for_month(session, reporting_month_id)
-    source = coverage.source_account_financial_coverage
-    coverage_status = coverage.status
-    if source and source["status"] != "complete" and coverage_status == "complete":
-        coverage_status = "partial"
+    coverage_status = coverage.capital_status
     base = {
         "reporting_month_id": month.id,
         "as_of_date": month.snapshot_date.isoformat(),
         "base_capital": money(capital.liquid_capital_net.kopecks),
         "coverage": coverage_status,
         "components": {
-            "liquid_assets": money(capital.total_assets.kopecks),
+            "liquid_assets": None
+            if coverage_status == "unavailable"
+            else money(capital.total_assets.kopecks),
             "included_debts": money(capital.total_debts_included.kopecks),
         },
     }
@@ -46,6 +45,7 @@ def build_goal_plan(session: Session, goal_id: int, reporting_month_id: int, **p
         return {
             **base,
             "base_capital": None,
+            "warning": coverage.capital_warning,
             "method_version": "goal_plan_v1",
             "status": "base_unavailable",
         }

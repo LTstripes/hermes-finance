@@ -44,6 +44,9 @@ jobs:
       - name: Check docs-only classification regressions
         run: python3 scripts/tests/test-docs-only-ci.py
 
+      - name: Check release-notes fast-path regressions
+        run: python3 scripts/tests/test-release-notes-ci.py
+
   # PR area selection and a separate, narrowly scoped main push decision.
   # Skipped product jobs are an omission, not a passed suite.
   # ui-v2-evidence.yml keeps its own path filter and does not run for these docs.
@@ -59,6 +62,7 @@ jobs:
       visual: ${{ steps.classify.outputs.visual }}
       release: ${{ steps.classify.outputs.release }}
       windows: ${{ steps.classify.outputs.windows }}
+      release_notes_path: ${{ steps.classify.outputs.release_notes_path }}
 
     steps:
       - name: Check out repository history
@@ -91,6 +95,35 @@ jobs:
       - name: Report installation status update
         if: github.event_name == 'push' && steps.classify.outputs.mode == 'status-only'
         run: echo "Installation status update only. Product suites were omitted. This push is ineligible for publication." >> "$GITHUB_STEP_SUMMARY"
+
+  release-notes-verification:
+    name: Release-notes identity
+    needs: docs-only-classify
+    if: >-
+      always() &&
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      needs.docs-only-classify.result == 'success' &&
+      needs.docs-only-classify.outputs.mode == 'release-notes-only'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out the exact candidate head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Verify note identity and exact one-file diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RELEASE_NOTES_PATH: ${{ needs.docs-only-classify.outputs.release_notes_path }}
+        run: >-
+          python3 scripts/release_notes_ci.py --verify-only
+          --base "$BASE_SHA" --head "$HEAD_SHA"
+          --notes-path "$RELEASE_NOTES_PATH"
 
   backend-quality:
     name: Backend quality
@@ -709,7 +742,9 @@ jobs:
       needs.docs-only-classify.result != 'success' ||
       needs.docs-only-classify.outputs.release != 'false')))
     runs-on: windows-latest
-    timeout-minutes: 10
+    # Native custody regressions require NTFS. Hosted Windows runs vary in duration;
+    # allow enough time for the complete suite without reducing recovery coverage.
+    timeout-minutes: 30
 
     steps:
       - name: Check out repository
@@ -726,16 +761,27 @@ jobs:
       - name: Run release runtime and recovery regressions
         working-directory: backend
         shell: pwsh
-        run: >-
-          uv run --locked python -I -m pytest -q
-          tests/test_recovery_rehearsal.py
-          tests/test_recovery_process.py
-          tests/test_forward_recovery.py
-          tests/test_settings.py
-          tests/test_startup.py
-          tests/test_scratch_preflight_runtime.py
-          tests/test_instrument_uat_runtime.py
-          --basetemp "$env:RUNNER_TEMP/hermes-recovery-pytest"
+        run: |
+          # The hosted runner workspace and RUNNER_TEMP can be on ReFS.
+          # Run native custody fixtures on the same filesystem required in production.
+          $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+          $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($localAppData))
+          if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.DriveFormat -ne 'NTFS') {
+            throw 'Release recovery tests require a fixed local NTFS volume.'
+          }
+          $testRoot = Join-Path $localAppData ('hermes-recovery-pytest-' + [guid]::NewGuid().ToString('N'))
+          Write-Host "Recovery fixture volume: $($drive.Name) ($($drive.DriveFormat))"
+          $testFiles = @(
+            'tests/test_recovery_rehearsal.py'
+            'tests/test_recovery_process.py'
+            'tests/test_forward_recovery.py'
+            'tests/test_settings.py'
+            'tests/test_startup.py'
+            'tests/test_scratch_preflight_runtime.py'
+            'tests/test_instrument_uat_runtime.py'
+          )
+          uv run --locked python -I -m pytest -q @testFiles --basetemp $testRoot
+          exit $LASTEXITCODE
 
   windows-production-smoke:
     name: Windows production smoke
@@ -827,6 +873,7 @@ jobs:
     name: Documentation fast path
     needs:
       - docs-only-classify
+      - release-notes-verification
       - privacy
       - visual-audit-paths
       - backend-quality
@@ -844,7 +891,8 @@ jobs:
       (!(github.event.action == 'labeled') || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:windows') &&
       github.event_name == 'pull_request' &&
       needs.docs-only-classify.result == 'success' &&
-      needs.docs-only-classify.outputs.mode == 'docs-only' &&
+      (needs.docs-only-classify.outputs.mode == 'docs-only' ||
+      needs.docs-only-classify.outputs.mode == 'release-notes-only') &&
       !contains(github.event.pull_request.labels.*.name, 'ci:full') &&
       !contains(github.event.pull_request.labels.*.name, 'ci:windows')
     runs-on: ubuntu-latest
@@ -861,25 +909,50 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MODE: ${{ needs.docs-only-classify.outputs.mode }}
+          RELEASE_NOTES_PATH: ${{ needs.docs-only-classify.outputs.release_notes_path }}
         run: |
           set -euo pipefail
-          python3 scripts/docs_only_ci.py verdict \
-            --base "$BASE_SHA" \
-            --head "$HEAD_SHA" \
-            --job "privacy=${{ needs.privacy.result }}" \
-            --job "visual-audit-paths=${{ needs.visual-audit-paths.result }}" \
-            --job "backend-quality=${{ needs.backend-quality.result }}" \
-            --job "backend-tests=${{ needs.backend-tests.result }}" \
-            --job "backend-timezone-windows=${{ needs.backend-timezone-windows.result }}" \
-            --job "frontend=${{ needs.frontend.result }}" \
-            --job "g04-browser=${{ needs.g04-browser.result }}" \
-            --job "visual-audit=${{ needs.visual-audit.result }}" \
-            --job "release-safety=${{ needs.release-safety.result }}" \
-            --job "release-runtime-safety=${{ needs.release-runtime-safety.result }}" \
-            --job "windows-production-smoke=${{ needs.windows-production-smoke.result }}"
+          if [[ "$MODE" == "release-notes-only" ]]; then
+            python3 scripts/release_notes_ci.py \
+              --base "$BASE_SHA" \
+              --head "$HEAD_SHA" \
+              --notes-path "$RELEASE_NOTES_PATH" \
+              --job "privacy=${{ needs.privacy.result }}" \
+              --job "visual-audit-paths=${{ needs.visual-audit-paths.result }}" \
+              --job "release-notes-verification=${{ needs.release-notes-verification.result }}" \
+              --job "backend-quality=${{ needs.backend-quality.result }}" \
+              --job "backend-tests=${{ needs.backend-tests.result }}" \
+              --job "backend-timezone-windows=${{ needs.backend-timezone-windows.result }}" \
+              --job "frontend=${{ needs.frontend.result }}" \
+              --job "g04-browser=${{ needs.g04-browser.result }}" \
+              --job "visual-audit=${{ needs.visual-audit.result }}" \
+              --job "release-safety=${{ needs.release-safety.result }}" \
+              --job "release-runtime-safety=${{ needs.release-runtime-safety.result }}" \
+              --job "windows-production-smoke=${{ needs.windows-production-smoke.result }}"
+          else
+            python3 scripts/docs_only_ci.py verdict \
+              --base "$BASE_SHA" \
+              --head "$HEAD_SHA" \
+              --job "privacy=${{ needs.privacy.result }}" \
+              --job "visual-audit-paths=${{ needs.visual-audit-paths.result }}" \
+              --job "backend-quality=${{ needs.backend-quality.result }}" \
+              --job "backend-tests=${{ needs.backend-tests.result }}" \
+              --job "backend-timezone-windows=${{ needs.backend-timezone-windows.result }}" \
+              --job "frontend=${{ needs.frontend.result }}" \
+              --job "g04-browser=${{ needs.g04-browser.result }}" \
+              --job "visual-audit=${{ needs.visual-audit.result }}" \
+              --job "release-safety=${{ needs.release-safety.result }}" \
+              --job "release-runtime-safety=${{ needs.release-runtime-safety.result }}" \
+              --job "windows-production-smoke=${{ needs.windows-production-smoke.result }}"
+          fi
           {
             echo "## Documentation fast path"
-            echo "This candidate was classified as safe docs-only and the retained documentation/privacy/diff checks succeeded."
+            if [[ "$MODE" == "docs-only" ]]; then
+              echo "This candidate was classified as safe docs-only and the retained documentation/privacy/diff checks succeeded."
+            else
+              echo "Release-notes identity, privacy, exact-diff and retained job checks succeeded."
+            fi
             echo "Backend, frontend, browser and Windows product suites were intentionally omitted."
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -888,6 +961,7 @@ jobs:
     needs:
       - privacy
       - docs-only-classify
+      - release-notes-verification
       - backend-quality
       - backend-tests
       - backend-timezone-windows
@@ -932,6 +1006,38 @@ jobs:
               sys.exit(1)
           PY
 
+      - name: Require the matching prose fast-path verdict
+        if: >-
+          always() &&
+          github.event_name == 'pull_request' &&
+          needs.docs-only-classify.result == 'success' &&
+          (needs.docs-only-classify.outputs.mode == 'docs-only' ||
+          needs.docs-only-classify.outputs.mode == 'release-notes-only') &&
+          (!(github.event.action == 'labeled') || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:windows') &&
+          !contains(github.event.pull_request.labels.*.name, 'ci:full') &&
+          !contains(github.event.pull_request.labels.*.name, 'ci:windows')
+        env:
+          FAST_PATH_RESULT: ${{ needs.docs-fast-path.result }}
+        run: |
+          if [ "$FAST_PATH_RESULT" != "success" ]; then
+            echo "The classified prose-only candidate lacks its successful exact verdict." >&2
+            exit 1
+          fi
+
+      - name: Require release-notes identity verification
+        if: >-
+          always() &&
+          github.event_name == 'pull_request' &&
+          needs.docs-only-classify.result == 'success' &&
+          needs.docs-only-classify.outputs.mode == 'release-notes-only'
+        env:
+          VERIFICATION_RESULT: ${{ needs.release-notes-verification.result }}
+        run: |
+          if [ "$VERIFICATION_RESULT" != "success" ]; then
+            echo "Release-notes-only candidate lacks exact identity verification." >&2
+            exit 1
+          fi
+
       - name: Verify full main push coverage
         if: github.event_name == 'push' && needs.docs-only-classify.outputs.mode == 'full'
         env:
@@ -941,7 +1047,7 @@ jobs:
           import json
           import os
           results = json.loads(os.environ["NEEDS_JSON"])
-          pr_only = {"docs-fast-path", "visual-audit-paths"}
+          pr_only = {"docs-fast-path", "visual-audit-paths", "release-notes-verification"}
           missing = [name for name, job in results.items()
                      if name not in pr_only and job["result"] != "success"]
           if missing:

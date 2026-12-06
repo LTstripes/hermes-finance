@@ -61,6 +61,8 @@ def forecast_passive_income(
     session: Session,
     reporting_month_id: int,
     forecast_version: str,
+    *,
+    current: bool = False,
 ) -> ForecastPassiveIncomeResult:
     """Assemble forecast passive-income input from the database and calculate.
 
@@ -90,6 +92,7 @@ def forecast_passive_income(
         session,
         reporting_month_id=reporting_month_id,
         forecast_version=forecast_version,
+        current=current,
     )
 
     expected_flows: list[ExpectedFlow] = []
@@ -99,13 +102,7 @@ def forecast_passive_income(
             # Keep dividend rows so the calculator's ignore-branch is tested.
             if ExpectedCashFlowType(flow.flow_type) is ExpectedCashFlowType.REDEMPTION:
                 continue
-            expected_flows.append(
-                ExpectedFlow(
-                    flow_type=flow.flow_type,
-                    net_amount_kopecks=flow.expected_net_amount.kopecks,
-                    is_approximate=flow.is_approximate,
-                )
-            )
+            expected_flows.append(flow.forecast_flow())
 
     # 3. Automatic deposit projection from the selected month's persisted
     # snapshot values.  This is a read-only analytical query: no snapshots or

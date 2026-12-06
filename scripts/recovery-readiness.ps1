@@ -15,11 +15,34 @@ function Throw-HermesRecoveryReadinessFailure {
             "startup_http_unavailable",
             "readiness_timeout"
         )]
-        [string]$Classification
+        [string]$Classification,
+        [ValidateSet(
+            "listener-inspection", "process-inspection", "probe-classification",
+            "months-response-validation", "dashboard-http-probe", "listener-ownership",
+            "recovery-identity", "api-http-probe", "startup-http-probe", "readiness-timeout",
+            "frontend-marker"
+        )]
+        [string]$Substage
     )
 
     $exception = New-Object System.InvalidOperationException("Recovery readiness failed.")
     $exception.Data["HermesRecoveryReadinessClassification"] = $Classification
+    $substageByClassification = @{
+        port_conflict = "listener-inspection"
+        backend_exit = "process-inspection"
+        readiness_probe_defect = "probe-classification"
+        months_response_invalid = "months-response-validation"
+        dashboard_http_status = "dashboard-http-probe"
+        listener_not_owned = "listener-ownership"
+        recovery_identity_mismatch = "recovery-identity"
+        api_http_status = "api-http-probe"
+        startup_http_unavailable = "startup-http-probe"
+        readiness_timeout = "readiness-timeout"
+    }
+    $resolvedSubstage = if ([string]::IsNullOrWhiteSpace($Substage)) { $substageByClassification[$Classification] } else { $Substage }
+    $exception.Data["HermesRecoveryReadinessSubstage"] = $resolvedSubstage
+    $exception.Data["HermesRecoveryReadinessExceptionType"] = "InvalidOperationException"
+    $exception.Data["HermesRecoveryReadinessLine"] = [int]$MyInvocation.ScriptLineNumber
     throw $exception
 }
 
@@ -58,6 +81,43 @@ function Get-HermesRecoveryReadinessClassification {
     }
 
     return $null
+}
+
+function Get-HermesRecoveryReadinessDiagnostic {
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Management.Automation.ErrorRecord]$ErrorRecord
+    )
+
+    $allowedSubstages = @(
+        "listener-inspection", "process-inspection", "probe-classification",
+        "months-response-validation", "dashboard-http-probe", "listener-ownership",
+        "recovery-identity", "api-http-probe", "startup-http-probe", "readiness-timeout",
+        "frontend-marker"
+    )
+    $exception = $ErrorRecord.Exception
+    while ($null -ne $exception) {
+        $substage = [string]$exception.Data["HermesRecoveryReadinessSubstage"]
+        $exceptionType = [string]$exception.Data["HermesRecoveryReadinessExceptionType"]
+        $line = $exception.Data["HermesRecoveryReadinessLine"]
+        if ($allowedSubstages -contains $substage) {
+            return [pscustomobject]@{
+                Substage = $substage
+                ExceptionType = if ($exceptionType -eq "InvalidOperationException") { $exceptionType } else { "PowerShellError" }
+                Line = if ($line -is [int] -and $line -gt 0 -and $line -lt 10000) { $line } else { $null }
+            }
+        }
+        $exception = $exception.InnerException
+    }
+    $line = $null
+    if ($null -ne $ErrorRecord.InvocationInfo -and $ErrorRecord.InvocationInfo.ScriptLineNumber -gt 0 -and $ErrorRecord.InvocationInfo.ScriptLineNumber -lt 10000) {
+        $line = [int]$ErrorRecord.InvocationInfo.ScriptLineNumber
+    }
+    return [pscustomobject]@{
+        Substage = 'readiness-unclassified'
+        ExceptionType = 'PowerShellError'
+        Line = $line
+    }
 }
 
 function Get-HermesRecoveryHttpStatusCode {

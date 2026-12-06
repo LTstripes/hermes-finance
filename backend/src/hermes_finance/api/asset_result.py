@@ -1,0 +1,109 @@
+"""Clean amounts for the interactive portfolio composition selector."""
+
+from datetime import date
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from sqlalchemy.orm import Session
+
+from hermes_finance.api.read_cache import cached_read_endpoint
+from hermes_finance.api.returns_view import DTO, Period, no_store
+from hermes_finance.api.settings import session_for_request
+from hermes_finance.services.asset_result import read_asset_result
+
+router = APIRouter(prefix="/api/returns", tags=["returns"])
+AssetClass = Literal["stock", "bond", "deposit", "gold", "other"]
+
+
+class Scope(DTO):
+    id: str
+    label: str
+
+
+class AccountScope(Scope):
+    account_id: int | None
+
+
+class Component(DTO):
+    kind: Literal["price", "coupon", "dividend", "interest", "realized", "unrealized"]
+    amount_kopecks: str | None
+
+
+class Item(Scope):
+    scope: str
+    account_label: str
+    isin: str | None
+    amount_kopecks: str | None
+    period: Period | None
+    partial: bool
+    components: list[Component]
+
+
+class Group(DTO):
+    id: AssetClass
+    amount_kopecks: str | None
+    partial: bool
+    items: list[Item]
+
+
+class SelectedMetric(DTO):
+    value: str | None
+    reason: str | None
+
+
+class SelectedRates(DTO):
+    estimate: bool = False
+    period: Period | None
+    pnl_kopecks: str | None
+    xirr: SelectedMetric
+    twrr: SelectedMetric
+
+
+class AssetResult(DTO):
+    performance: SelectedRates
+    period: Period | None
+    scopes: list[AccountScope]
+    amount_kopecks: str | None
+    partial: bool
+    rate: str | None
+    rate_method: Literal["modified_dietz"] | None
+    rate_period: Period | None
+    classes: list[Group]
+
+
+@router.get("/asset-result", response_model=AssetResult)
+@cached_read_endpoint
+def asset_result(
+    request: Request,
+    response: Response,
+    asset_class: Annotated[list[AssetClass] | None, Query()] = None,
+    scope: Annotated[list[str] | None, Query()] = None,
+    mode: Literal["broker", "selection"] = "selection",
+    start: date | None = None,
+    end: date | None = None,
+    session: Session = Depends(session_for_request),
+):
+    no_store(response)
+    if (
+        (start is None) != (end is None)
+        or (start and end and start >= end)
+        or any(len(request.query_params.getlist(key)) > 1 for key in ("start", "end", "mode"))
+        or (mode == "broker" and (scope or asset_class))
+        or set(request.query_params) - {"asset_class", "scope", "start", "end", "mode"}
+    ):
+        raise HTTPException(422, "returns_selection_invalid", headers={"Cache-Control": "no-store"})
+    try:
+        return read_asset_result(
+            session,
+            asset_classes=asset_class,
+            selected_scopes=scope,
+            start=start,
+            end=end,
+            broker=mode == "broker",
+        )
+    except ValueError as exc:
+        if str(exc) != "unknown account selection":
+            raise
+        raise HTTPException(
+            422, "returns_selection_invalid", headers={"Cache-Control": "no-store"}
+        ) from None

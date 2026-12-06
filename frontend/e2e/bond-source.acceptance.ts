@@ -145,9 +145,9 @@ test("source structure proof survives Back/Reload and unrelated financial ABA", 
   ).json();
   if (initialOverview.all_history?.pnl.value != null) {
     await expect(history).toBeVisible();
-    await expect(history).toHaveAttribute("href", "/v2/returns");
+    await expect(history).toHaveAttribute("href", "/v2/returns?view=overview");
     await expect(history).not.toContainText("%");
-  } else await expect(history).toHaveAttribute("href", "/v2/returns");
+  } else await expect(history).toHaveAttribute("href", "/v2/returns?view=overview");
   const knownMonths = initialOverview.history.some(
     (row: { pnl: { value: string | null }; rate: { value: string | null } }) =>
       row.pnl.value !== null || row.rate.value !== null,
@@ -199,8 +199,8 @@ test("source structure proof survives Back/Reload and unrelated financial ABA", 
   if (cleanOverview.all_history?.pnl.value != null) {
     await expect(history).toContainText(displayMetric(cleanOverview.all_history.pnl, true));
     await expect(history).toBeVisible();
-    await expect(history).toHaveAttribute("href", "/v2/returns");
-  } else await expect(history).toHaveAttribute("href", "/v2/returns");
+    await expect(history).toHaveAttribute("href", "/v2/returns?view=overview");
+  } else await expect(history).toHaveAttribute("href", "/v2/returns?view=overview");
   await page.goBack();
   await openDisclosure(page, "Подробнее о разборе файлов");
   await expect(summary).toContainText("600 ₽");

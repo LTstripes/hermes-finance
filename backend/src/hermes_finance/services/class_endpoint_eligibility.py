@@ -249,7 +249,10 @@ def _facts(session: Session, asset_class: str, start: date, end: date) -> dict:
                 reasons.add("class_endpoint_empty")
             if any(p.price_source == "broker_statement_native" for p in component_rows):
                 reasons.add("source_native_exact_basis_unproven")
-            values[index] = sum(p.market_value_kopecks for p in component_rows)
+            if any(p.price_date and p.price_date > group[0].snapshot_date for p in component_rows):
+                reasons.add("future_dated_valuation")
+            else:
+                values[index] = sum(p.market_value_kopecks for p in component_rows)
     # Current catalogue labels/flags/quotes/metadata are deliberately absent.
     material = {
         "class": asset_class,

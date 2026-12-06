@@ -114,13 +114,13 @@ export type FinalMonthReview = {
     available: boolean;
     reason_code: string | null;
     liquid_capital: {
-      total_assets: MoneyValue;
+      total_assets: MoneyValue | null;
       total_debts_included: MoneyValue;
-      liquid_capital_net: MoneyValue;
+      liquid_capital_net: MoneyValue | null;
       breakdown: {
         cash: MoneyValue;
         deposits: MoneyValue;
-        securities: MoneyValue;
+        securities: MoneyValue | null;
         other_liquid_assets: MoneyValue;
       };
       accounts: Array<{ account_id: number; amount: MoneyValue }>;

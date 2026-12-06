@@ -21,8 +21,12 @@ SEMANTIC_MODULES = (
     "domain/source_money_classifications.py",
     "domain/xirr.py",
     "domain/xirr_roots.py",
+    "services/broker_internal_funding.py",
+    "services/broker_money.py",
     "services/broker_money_ownership.py",
+    "services/broker_statement_money.py",
     "services/broker_trade_money.py",
+    "services/executed_trades.py",
     "services/clean_closed_position.py",
     "services/clean_instrument_return.py",
     "services/clean_gold_returns.py",
@@ -49,6 +53,7 @@ SEMANTIC_MODULES = (
     "services/source_report_preview.py",
     "services/source_return_evidence.py",
     "services/source_return_proofs.py",
+    "statement_import/broker_intake_evidence.py",
     "statement_import/investment_money.py",
     "statement_import/investment_report.py",
     "statement_import/money.py",
@@ -60,7 +65,12 @@ SEMANTIC_MODULES = (
 )
 
 # Pin the revision alongside the digest so bumping either alone fails the guard.
-# The overview uses the same V23 inputs and eligibility after batching.
+# V27 adjusts account analytical closing operands without writing balances.
+# Historical XML/PDF proofs retain their exact prior account calculations.
+# V26 opts into existing pending-trade captions for month DRAFT only.
+# V25 accepts signed second trade IDs with a numeric-only v24 receipt compatibility edge.
+# Investment proof derivation and inputs are unchanged from V23.
+# The overview uses the same pinned inputs and eligibility after batching.
 # The XIRR shortcut reaches the original bracket after certifying a unique root.
 # V23 adds clean gold FIFO decomposition. Source operands and receipt
 # dependencies stay unchanged; V22 retains exact-dependency compatibility.
@@ -69,8 +79,8 @@ SEMANTIC_MODULES = (
 # compatibility with older proofs
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v23",
-    "5850d7ccb7c50ba0c5a176cd7937f47d8ffa042d7163d42610791fec1b6e4e31",
+    "source_investment_semantics_v27",
+    "4bdfd5e1ba71dafbe13c31e17c61ef20f26d6ec146093c020f0c68671516cef9",
 )
 
 
@@ -105,8 +115,8 @@ CUSTODY_MODULES = (
     "statement_import/mybroker_metadata.py",
 )
 CUSTODY_PIN = (
-    "source_custody_structure_v2",
-    "722f7f91e3edeaa5431657cdbe083709abe37f393c48d9856b0afe20e297da1a",
+    "source_custody_structure_v4",
+    "dcaeeaf845640ca814d3eaf07e8b66621fd5865081b4366e5d5826951418f6a2",
 )
 
 

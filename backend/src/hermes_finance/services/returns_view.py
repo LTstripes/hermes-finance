@@ -879,7 +879,18 @@ def apply_clean_detail(detail, clean):
             estimate=raw["status"] != "supported",
         )
 
+    from hermes_finance.services.clean_instrument_return import credited_payout_legs
+
     analysis = detail["analysis"]
+    detail["credited_payouts"] = [
+        dict(
+            event_key=f"{event.event_key}/{index}",
+            kind=event.kind,
+            event_date=leg.date,
+            net_payout_kopecks=str(leg.account_cash_kopecks),
+        )
+        for event, index, leg in credited_payout_legs(analysis, detail["isin"])
+    ]
     unavailable = DomainMetric(None, "unavailable", ("legacy_cash_economics_omitted",))
     unavailable_rate = replace(
         analysis.modified_dietz,

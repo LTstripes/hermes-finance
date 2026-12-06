@@ -206,6 +206,7 @@ def _read_native_history(session, native, selected, native_scope):
         reasons.add("overall_valuation_unavailable")
     redemptions = _redemptions(session, native, start, end) if cancellations else {}
     resolved_cancellations, flows = set(), []
+    closing_adjustment = 0
     for observations in groups.values():
         confirmed = [f for f in observations if f.status == "confirmed"]
         chosen = confirmed or observations
@@ -261,8 +262,10 @@ def _read_native_history(session, native, selected, native_scope):
                 estimates.add("overall_small_unknown_assumed_internal")
             else:
                 reasons.add("overall_external_flows_incomplete")
-        elif classification == "internal_transfer":
+        elif classification in {"internal_transfer", "linked_internal_transfer"}:
             reasons.add("overall_internal_transfer_unproven")
+        elif classification in {"broker_fee_excluded", "broker_promo_gift_excluded"}:
+            closing_adjustment -= flow.amount_kopecks
         elif classification in {"external_deposit", "external_withdrawal", "external_gift"}:
             if (
                 not flow.included
@@ -286,4 +289,11 @@ def _read_native_history(session, native, selected, native_scope):
     pending = {(key, month) for key, months in cancellations.items() for month in months}
     if pending - resolved_cancellations:
         reasons.add("overall_external_flows_incomplete")
-    return first, end, closing, tuple(flows), reasons, estimates
+    return (
+        first,
+        end,
+        closing + closing_adjustment if closing is not None else None,
+        tuple(flows),
+        reasons,
+        estimates,
+    )

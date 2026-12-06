@@ -1,7 +1,8 @@
 import { Link } from "react-router";
-import type { DividendComparison, PayoutCalendarMonth } from "../api/payouts";
+import type { PayoutCalendarMonth } from "../api/payouts";
 import type { Instrument, MoneyValue } from "../api/types";
-import { formatDate, formatMoney, formatMonth, formatPercent, formatQuantity } from "../lib/format";
+import { formatDate, formatMoney, formatMonth } from "../lib/format";
+import { ComparisonDetails } from "./PayoutComparison";
 import styles from "./UiV2PayoutForecast.module.css";
 import { wholeMoneyText } from "./wholeMoney";
 
@@ -34,33 +35,6 @@ function payoutKindLabel(kind: string): string {
     other: "Другая выплата",
   };
   return labels[kind] ?? "Другая выплата";
-}
-
-function DividendDetails({ data }: { data: DividendComparison }) {
-  return (
-    <details>
-      <summary>Доли дивиденда</summary>
-      {data.quantity !== null && data.quantity_date ? (
-        <>
-          <small>
-            Расчётное количество по снимку на {formatDate(data.quantity_date)} ·{" "}
-            {formatQuantity(data.quantity)} акций.
-          </small>
-          <small>Ожидаемая объявленная выплата. Личный налог неизвестен.</small>
-          <small>
-            К стоимости покупки ·{" "}
-            {formatPercent(data.purchase_percent, { digits: 2, empty: "нет данных" })}
-          </small>
-          <small>
-            К рыночной оценке{data.market_date ? ` на ${formatDate(data.market_date)}` : ""} ·{" "}
-            {formatPercent(data.market_percent, { digits: 2, empty: "нет данных" })}
-          </small>
-        </>
-      ) : (
-        <small>Количество акций для этой выплаты не подтверждено.</small>
-      )}
-    </details>
-  );
 }
 
 export function PayoutCalendar({
@@ -158,10 +132,15 @@ export function PayoutCalendar({
                             className={styles.paymentAmount}
                             title={calendarTotal([item.expected_net_amount])}
                           >
-                            {item.is_approximate ? "≈ " : ""}
-                            {wholeMoneyText(item.expected_net_amount)}
+                            <span className={styles.amount}>
+                              {item.is_approximate ? "≈ " : ""}
+                              {wholeMoneyText(item.expected_net_amount)}
+                            </span>
+                            {item.payout_comparison && (
+                              <ComparisonDetails data={item.payout_comparison} kind="coupon" />
+                            )}
                             {item.dividend_comparison && (
-                              <DividendDetails data={item.dividend_comparison} />
+                              <ComparisonDetails data={item.dividend_comparison} kind="dividend" />
                             )}
                           </td>
                         </tr>

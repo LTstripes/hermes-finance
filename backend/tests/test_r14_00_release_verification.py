@@ -32,6 +32,9 @@ TRANSITION = (
     "0071_spending_payment_rules",
     "0072_spending_reserve",
     "0073_alfa_savings_links",
+    "0074_deposit_return_evidence",
+    "0075_instrument_reference_data",
+    "0076_current_payout_forecasts",
 )
 
 
@@ -107,9 +110,37 @@ def test_published_0058_upgrade_preserves_every_existing_row_and_recovery_pair(t
         assert _snapshot(connection) == after
 
 
+def test_deposit_evidence_downgrade_requires_empty_schedules(tmp_path):
+    path = tmp_path / "synthetic-deposit.db"
+    previous, current = "0073_alfa_savings_links", "0074_deposit_return_evidence"
+    _upgrade(path, current)
+    with sqlite3.connect(path) as c:
+        c.execute("INSERT INTO accounts(id,name,account_type) VALUES(1,'Synthetic','savings')")
+        c.execute(
+            "INSERT INTO reporting_months(id,year,month,period_start,period_end,snapshot_date,status) VALUES(1,2030,1,'2030-01-01','2030-01-31','2030-01-31','draft')"
+        )
+        c.execute(
+            "INSERT INTO deposit_snapshots(id,reporting_month_id,account_id,name,deposit_type,balance_kopecks,annual_rate_basis_points,expected_monthly_interest_kopecks) VALUES(1,1,1,'Synthetic','savings',0,0,0)"
+        )
+        c.execute("INSERT INTO deposit_return_evidence VALUES(1,'{}')")
+    failed = run_alembic(path, "downgrade", previous)
+    assert (
+        failed.returncode
+        and "Saved deposit return evidence requires forward recovery" in failed.stderr
+    )
+    assert revision_rows(path) == [current]
+    with sqlite3.connect(path) as c:
+        assert c.execute("SELECT schedule_json FROM deposit_return_evidence").fetchone() == ("{}",)
+        c.execute("DELETE FROM deposit_return_evidence")
+    assert run_alembic(path, "downgrade", previous).returncode == 0
+    _upgrade(path, current)
+    with sqlite3.connect(path) as c:
+        _integrity(c)
+
+
 def test_alfa_savings_link_downgrade_requires_empty_mapping(tmp_path):
     path = tmp_path / "synthetic-alfa.db"
-    previous, current = TRANSITION[-2:]
+    previous, current = "0072_spending_reserve", "0073_alfa_savings_links"
     _upgrade(path, previous)
     with sqlite3.connect(path) as c:
         c.execute("INSERT INTO accounts(id,name,account_type) VALUES(1,'Synthetic','savings')")

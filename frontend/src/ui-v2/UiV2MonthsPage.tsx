@@ -1,3 +1,4 @@
+import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
@@ -280,17 +281,23 @@ export default function UiV2MonthsPage() {
     const partial =
       coverage?.status === "partial" ||
       coverage?.source_account_financial_coverage?.status === "partial";
-    const capital = coverage?.status === "unavailable" ? null : point?.liquid_capital_net;
+    const capital = capitalUnavailable(coverage) ? null : point?.liquid_capital_net;
     return (
       <tr key={month.id} data-testid={`reports-row-${month.id}`}>
         <th scope="row">{monthName(month)}</th>
         <td>{month.status === "closed" ? "Закрыт" : "Черновик"}</td>
         <td className={styles.money} title={moneyText(capital, "—")}>
-          {moneyWholeText(capital, "—")}
+          <span className={styles.mobileLabel} aria-hidden="true">
+            Ликвидный капитал
+          </span>
+          <span className={styles.amount}>{moneyWholeText(capital, "—")}</span>
           {partial && capital ? <small className={styles.hint}>неполный</small> : null}
         </td>
         <td className={styles.money} title={moneyText(income, "—")}>
-          {moneyWholeText(income, "—")}
+          <span className={styles.mobileLabel} aria-hidden="true">
+            Пассивный доход
+          </span>
+          <span className={styles.amount}>{moneyWholeText(income, "—")}</span>
         </td>
         <td>{monthActions(month)}</td>
       </tr>

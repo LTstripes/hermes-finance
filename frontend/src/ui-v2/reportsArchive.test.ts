@@ -94,8 +94,8 @@ describe("buildArchive", () => {
     const may = model.groups[0].rows.find((row) => row.kind === "report" && row.month.id === 90);
     if (may?.kind !== "report") throw new Error("May 2031 row is missing");
 
-    expect(may.point?.liquid_capital_net.amount).toBe("2761300.00");
-    expect(may.point?.liquid_assets_total.amount).toBe("3151300.00");
+    expect(may.point?.liquid_capital_net?.amount).toBe("2761300.00");
+    expect(may.point?.liquid_assets_total?.amount).toBe("3151300.00");
     expect(may.point?.included_debts.amount).toBe("390000.00");
   });
 

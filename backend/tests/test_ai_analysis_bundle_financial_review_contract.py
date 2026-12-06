@@ -46,6 +46,17 @@ def _at(document: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any]:
     return value
 
 
+def test_current_compact_example_validates_and_keeps_new_sections_strict():
+    example = _load(SCHEMAS / "ai_financial_review.v3_6.synthetic.json")
+    validate_ai_financial_review(example)
+    assert example["sections"]["clean_returns"]["data"]["purchase_details"] == "omitted"
+    example["sections"]["cross_account_concentration"]["data"]["top_instruments"][0][
+        "instrument_id"
+    ] = 42
+    with pytest.raises(AiFinancialReviewValidationError):
+        validate_ai_financial_review(example)
+
+
 def test_capital_flow_twrr_example_rejects_unknown_as_zero_and_extra_identifiers():
     schema = _load(SCHEMAS / "ai_financial_review.v3_3.schema.json")
     example = _load(SCHEMAS / "ai_financial_review.v3_3.twrr.synthetic.json")
@@ -60,6 +71,55 @@ def test_capital_flow_twrr_example_rejects_unknown_as_zero_and_extra_identifiers
         modified["data"]["accounts"][1]["twrr"][key] = value
         assert not validator.is_valid(modified)
     assert missing["value"] is None
+
+
+def test_instrument_reference_v3_4_example_is_strict_and_keeps_unknown_amount_absent() -> None:
+    schema = _load(SCHEMAS / "ai_financial_review.v3_4.schema.json")
+    example = _load(SCHEMAS / "ai_financial_review.v3_4.instrument_reference.synthetic.json")
+    validator = Draft202012Validator(
+        {"$defs": schema["$defs"], "$ref": "#/$defs/instrument_reference_section"},
+        format_checker=FormatChecker(),
+    )
+    validator.validate(example)
+    coupon = example["data"]["instruments"][0]["events"][0]["data"]
+    assert "amount" not in coupon
+    assert example["data"]["instruments"][0]["reference_data"]["nominal_current"] == {
+        "amount": "950",
+        "currency": "RUB",
+    }
+
+    leaked = deepcopy(example)
+    leaked["data"]["instruments"][0]["reference_data"]["provider_uid"] = "internal-id"
+    assert not validator.is_valid(leaked)
+
+
+def test_historical_instrument_review_v3_3_schema_is_preserved() -> None:
+    historical = _load(SCHEMAS / "ai_financial_review.v3_3.schema.json")
+    v3_4 = _load(SCHEMAS / "ai_financial_review.v3_4.schema.json")
+    current = _load(SCHEMAS / "ai_financial_review.v3_5.schema.json")
+    assert historical["properties"]["schema_version"]["const"] == "3.3.0"
+    assert v3_4["properties"]["schema_version"]["const"] == "3.4.0"
+    assert current["properties"]["schema_version"]["const"] == "3.5.0"
+    assert "instrument_reference_data" not in historical["$defs"]["sections"]["properties"]
+    assert (
+        "observed_in_latest_attempt"
+        not in v3_4["$defs"]["instrument_reference_event"]["properties"]
+    )
+    assert (
+        "observed_in_latest_attempt" in current["$defs"]["instrument_reference_event"]["properties"]
+    )
+
+
+def test_instrument_reference_v3_5_example_marks_whole_event_observation() -> None:
+    schema = _load(SCHEMAS / "ai_financial_review.v3_5.schema.json")
+    example = _load(SCHEMAS / "ai_financial_review.v3_5.instrument_reference.synthetic.json")
+    validator = Draft202012Validator(
+        {"$defs": schema["$defs"], "$ref": "#/$defs/instrument_reference_section"},
+        format_checker=FormatChecker(),
+    )
+    validator.validate(example)
+    events = example["data"]["instruments"][0]["events"]
+    assert all(event["observed_in_latest_attempt"] is True for event in events)
 
 
 def test_synthetic_fixture_validates_and_explicit_zero_is_available() -> None:

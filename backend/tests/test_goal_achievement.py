@@ -12,6 +12,7 @@ from hermes_finance.domain.goal_achievement import (
 )
 from hermes_finance.domain.goal_plan import calculate_goal_plan, contribution_date
 from hermes_finance.persistence import Base
+from hermes_finance.services.cash import create_cash_balance
 from hermes_finance.services.goal_achievement import build_goal_achievement_summary
 from hermes_finance.services.goals import create_goal
 from hermes_finance.services.reporting_months import create_reporting_month
@@ -140,6 +141,9 @@ def test_summary_reuses_each_supported_source_metric_once_and_skips_inactive_and
             goal_type=GoalType.EXPENSE_COVERAGE,
             target_value=RubleAmount(1),
             calculation_mode="anything",
+        )
+        create_cash_balance(
+            session, reporting_month_id=month.id, name="Observed capital", amount="60000.00"
         )
         passive_calls = 0
         capital_calls = 0

@@ -99,6 +99,7 @@ CI_PERSISTENCE_SHARD_WEIGHTS = {
 
 # Append new suites without moving accepted shard anchors.
 CI_CORE_ADDITIONAL_FILES = (
+    "test_selected_portfolio_rates.py",
     "test_alfa_savings_api.py",
     "test_spending_payment_rules.py",
     "test_spending_diary.py",
@@ -228,6 +229,7 @@ CI_CORE_SHARD_WEIGHTS = {
 # Summed setup/call/teardown seconds per file, with a 0.01s floor. Only the
 # original core-a group is subdivided; the accepted A/B membership stays fixed.
 CI_CORE_A_SHARD_WEIGHTS = {
+    "test_selected_portfolio_rates.py": 2.0,
     "test_alfa_savings_api.py": 4.0,
     "test_spending_diary.py": 48.77,
     "test_spending_reserve.py": 1.0,
@@ -423,7 +425,9 @@ CI_INTEGRATIONS_A_SHARD_WEIGHTS = {
     "test_statement_import_mybroker_endpoints.py::test_broker_month_close_refreshes_loaded_financial_facts_after_reservation": 0.53,
     "test_statement_import_mybroker_endpoints.py::test_broker_month_conflicting_later_source_blocks_close_without_rewriting_rows": 0.59,
     "test_statement_import_mybroker_endpoints.py::test_broker_month_currency_manual_and_optional_evidence_fail_closed": 0.49,
+    "test_statement_import_mybroker_endpoints.py::test_broker_month_reconciles_zero_cash_only_after_reviewed_preview": 2.20,
     "test_statement_import_mybroker_endpoints.py::test_broker_month_draft_retained_attributes_block_preview_apply_without_writes": 5.47,
+    "test_statement_import_mybroker_endpoints.py::test_broker_month_accepts_pending_trade_display_fields_without_settling": 2.20,
     "test_statement_import_mybroker_endpoints.py::test_broker_month_draft_structural_exceptions_preserve_s1_get_replay_close": 10.67,
     "test_statement_import_mybroker_endpoints.py::test_broker_month_draft_structural_stale_and_late_failure_rollback": 2.20,
     "test_statement_import_mybroker_endpoints.py::test_broker_month_fractional_stock_is_a_preview_conflict": 0.45,
@@ -679,6 +683,7 @@ _CI_LANE_OVERRIDES = {
     "test_r02_27_passive_goal_current_value.py": "ci_core",
     "test_r08_01c_performance_availability.py": "ci_core",
     "test_performance_readiness.py": "ci_core",
+    "test_selected_portfolio_rates.py": "ci_core",
     "test_historical_membership.py": "ci_core",
     "test_historical_source_xirr.py": "ci_core",
     "test_performance_preparation.py": "ci_core",

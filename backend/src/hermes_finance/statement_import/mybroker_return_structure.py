@@ -23,6 +23,7 @@ from hermes_finance.statement_import.mybroker_draft_structure import (
     DAILY,
     DEBT,
     FOOTER,
+    PENDING_TRADE_CAPTIONS,
     SUMMARIES,
     TOTAL,
     N,
@@ -266,14 +267,7 @@ def _recognized(root, source, references, *, cancellation_tree=None):
                 keys.update({"face_value", "nominal", "nominal_value"})
                 if path.endswith("/Details2"):
                     keys.update(
-                        {
-                            "face_value2",
-                            "nominal2",
-                            "nominal_value2",
-                            "p_name2",
-                            "Textbox16",
-                            "place_name2",
-                        }
+                        PENDING_TRADE_CAPTIONS | {"face_value2", "nominal2", "nominal_value2"}
                     )
         if not _visited(report, "Report", allowed, attrs):
             return False

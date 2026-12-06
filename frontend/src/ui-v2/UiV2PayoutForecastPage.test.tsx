@@ -11,6 +11,7 @@ import { listInstruments } from "../api/instruments";
 import { getCloseReadiness, getMonth, listMonths } from "../api/months";
 import {
   applyPayouts,
+  getDraftPayoutContext,
   getPayoutRefreshStatus,
   listPayoutCalendar,
   type PayoutApplyItem,
@@ -35,6 +36,7 @@ vi.mock("../api/months", () => ({
 vi.mock("../api/positions", () => ({ listPositions: vi.fn() }));
 vi.mock("../api/expectedFlows", () => ({ listExpectedFlows: vi.fn() }));
 vi.mock("../api/payouts", () => ({
+  getDraftPayoutContext: vi.fn(),
   previewPayouts: vi.fn(),
   previewPayoutsBatch: vi.fn(),
   applyPayouts: vi.fn(),
@@ -187,6 +189,16 @@ const previewFixture: PayoutPreview = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(getDraftPayoutContext).mockImplementation(async (monthId) => ({
+    reporting_month_id: monthId,
+    snapshot_date:
+      monthId === closedMonth.id ? closedMonth.snapshot_date : draftMonth.snapshot_date,
+    status: monthId === closedMonth.id ? "closed" : "draft",
+    context_digest: "a".repeat(64),
+    view_digest: "b".repeat(64),
+    eligible_positions: 0,
+    items: [],
+  }));
   vi.mocked(listMonths).mockResolvedValue([draftMonth, closedMonth]);
   vi.mocked(getMonth).mockImplementation(async (id: number) =>
     id === 8 ? closedMonth : draftMonth,
@@ -1329,7 +1341,7 @@ it("collapsed warnings remain visible and manual duplicates require explicit row
   await screen.findByText(/Сохранение не подтверждено/);
 });
 
-it("keeps the ordinary desktop view to two actions and separates 12-month income from principal", async () => {
+it("offers a forecast refresh and separates 12-month income from principal", async () => {
   show("?month=7");
   const main = await screen.findByRole("region", { name: "Основной прогноз" });
   expect(within(main).getByRole("heading", { name: "Прогноз на 12 месяцев" })).toBeVisible();
@@ -1337,7 +1349,7 @@ it("keeps the ordinary desktop view to two actions and separates 12-month income
     within(main)
       .getAllByRole("button")
       .map((button) => button.textContent),
-  ).toEqual(["Перечитать календарь", "Подробности"]);
+  ).toEqual(["Перечитать календарь", "Подробности", "Обновить прогноз Т-Инвест"]);
   expect(main).toHaveTextContent("Прогноз дохода · купоны и дивиденды≈ 300");
   expect(main).toHaveTextContent("Возврат номинала · не доход1 000");
   expect(within(main).getAllByRole("definition")[0]).not.toHaveTextContent("1 300");
@@ -1389,7 +1401,9 @@ it.each(["?month=8", "?month=8&from=monthly-close-v2&monthId=8&step=future_payou
     expect(calendar).toHaveTextContent("Прогноз дохода · купоны и дивиденды≈ 0");
     expect(calendar).toHaveTextContent("≈ 0 ₽");
     expect(calendar).not.toHaveTextContent("999");
-    expect(listPayoutCalendar).toHaveBeenCalledWith(closedMonth.id, "v1");
+    if (query.includes("from="))
+      expect(listPayoutCalendar).toHaveBeenCalledWith(closedMonth.id, "v1");
+    else expect(listPayoutCalendar).toHaveBeenCalledWith(closedMonth.id, "v1", undefined, true);
     expect(screen.getByRole("button", { name: "Подробности" })).toHaveAttribute(
       "aria-expanded",
       "false",
@@ -1451,7 +1465,7 @@ it("shows partial coverage, unmapped papers and conflicts in plain language", as
   expect(main).not.toHaveTextContent(
     /mapping_ambiguous|possible_manual_duplicate|draft_changed|technical_payload/,
   );
-  expect(within(main).getAllByRole("button")).toHaveLength(2);
+  expect(within(main).getAllByRole("button")).toHaveLength(3);
 });
 
 it("keeps the previous calendar and its backend date after an offline reload without a provider request", async () => {

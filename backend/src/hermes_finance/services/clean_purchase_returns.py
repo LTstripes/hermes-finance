@@ -13,6 +13,30 @@ from hermes_finance.domain.clean_instrument_return import (
     trade_amount_with_nkd,
 )
 
+UNKNOWN_PURCHASE_NKD = "purchase_nkd_basis_unknown"
+
+
+def purchase_cost_nkd_basis(lot, instrument_type):
+    if instrument_type != "bond" or lot.get("cost_kopecks") is None:
+        return None
+    reasons = lot.get("reason_codes")
+    return "included" if reasons is not None and UNKNOWN_PURCHASE_NKD not in reasons else "unknown"
+
+
+def _purchase_nkd_basis(event, instrument_type):
+    if instrument_type != "bond":
+        return None
+    if "source_nkd_conflict" in clean_trade_assumptions(event):
+        return "unknown"
+    if event.native_total_basis == "includes_paid_nkd":
+        return "included"
+    if event.native_total_basis == "excludes_paid_nkd":
+        accrued = event.accrued_interest_kopecks
+        return "included" if accrued is not None and accrued >= 0 else "unknown"
+    # An independently supported statement total can remain comparable even
+    # when the source does not identify the portion attributable to NKD.
+    return "unknown"
+
 
 def _allocate(amount, weights, keys):
     """Assign integer kopecks proportionally, preserving the exact total."""
@@ -128,6 +152,9 @@ def _observed_purchase_facts(analysis, isin, *, instrument_type):
             or day > event.depository_settlement_date
         ):
             continue
+        reasons = ["purchase_allocation_unproven", *clean_trade_assumptions(event)]
+        if _purchase_nkd_basis(event, instrument_type) == "unknown":
+            reasons.append(UNKNOWN_PURCHASE_NKD)
         rows.append(
             {
                 "id": hashlib.sha256(event.event_key.encode("utf-8")).hexdigest()[:24],
@@ -141,7 +168,7 @@ def _observed_purchase_facts(analysis, isin, *, instrument_type):
                 "price_result_kopecks": None,
                 "return_fraction": None,
                 "status": "partial",
-                "reason_codes": ["purchase_allocation_unproven", *clean_trade_assumptions(event)],
+                "reason_codes": reasons,
             }
         )
     return sorted(rows, key=lambda row: (row["date"], row["id"])) or None
@@ -406,6 +433,7 @@ def _fifo_purchase_price_contributions(
                             "quantity": q,
                             "remaining": q if untouched else None,
                             "cost": amount,
+                            "cost_nkd_basis": _purchase_nkd_basis(event, instrument_type),
                             "proceeds": 0 if untouched else None,
                             "assumptions": set(clean_trade_assumptions(event)),
                         }
@@ -421,6 +449,7 @@ def _fifo_purchase_price_contributions(
                         "remaining": q,
                         "quantity_days": Decimal(0),
                         "cost": amount,
+                        "cost_nkd_basis": _purchase_nkd_basis(event, instrument_type),
                         "proceeds": 0,
                         "assumptions": set(clean_trade_assumptions(event)),
                     }
@@ -525,6 +554,8 @@ def _fifo_purchase_price_contributions(
             if value is None:
                 reasons.append("closing_value_unknown")
             reasons.extend(sorted(lot["assumptions"]))
+            if lot["cost_nkd_basis"] == "unknown":
+                reasons.append(UNKNOWN_PURCHASE_NKD)
             results.append(
                 {
                     "id": hashlib.sha256(lot["key"].encode("utf-8")).hexdigest()[:24],

@@ -7,11 +7,14 @@ import {
   getDraftPayoutContext,
   getPayoutRefreshStatus,
   listPayoutCalendar,
+  type PayoutCalendarMonth,
+  type PayoutRefreshStatus,
   refreshDraftPayouts,
 } from "../api/payouts";
 import { Button } from "../components/ui";
 import { formatDate } from "../lib/format";
 import { reasonCopy } from "../lib/reasonCopy";
+import { queryKeys } from "../queryClient";
 import styles from "./UiV2MonthWorkspace.module.css";
 import { UiV2Panel } from "./UiV2Panel";
 
@@ -30,11 +33,17 @@ export function MonthDraftPayouts({
   closed,
   disabled = false,
   sourceVersion,
+  current = false,
+  onCalendarRead,
+  onBusyChange,
 }: {
   monthId: number;
   closed: boolean;
   disabled?: boolean;
   sourceVersion?: string;
+  current?: boolean;
+  onCalendarRead?: (rows: PayoutCalendarMonth[], refreshStatus?: PayoutRefreshStatus) => void;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const client = useQueryClient();
   const location = useLocation();
@@ -44,27 +53,38 @@ export function MonthDraftPayouts({
   sourceParams.delete("section");
   sourceParams.delete("step");
   const context = useQuery({
-    queryKey: ["draft-payouts", monthId, sourceVersion],
-    queryFn: ({ signal }) => getDraftPayoutContext(monthId, signal),
+    queryKey: ["draft-payouts", monthId, sourceVersion, ...(current ? ["current"] : [])],
+    queryFn: ({ signal }) =>
+      current
+        ? getDraftPayoutContext(monthId, signal, true)
+        : getDraftPayoutContext(monthId, signal),
     retry: false,
   });
   const refreshStatus = useQuery({
     queryKey: ["payout-refresh-status", monthId],
     queryFn: () => getPayoutRefreshStatus(monthId),
+    enabled: !current && !onCalendarRead,
     retry: false,
   });
   const calendar = useQuery({
-    queryKey: ["draft-payout-calendar", monthId],
+    queryKey: ["draft-payout-calendar", monthId, ...(current ? ["current"] : [])],
     queryFn: async ({ signal }) => {
-      const value = await listPayoutCalendar(monthId, "v1", signal);
+      const value = await (current
+        ? listPayoutCalendar(monthId, "v1", signal, true)
+        : listPayoutCalendar(monthId, "v1", signal));
       if (!Array.isArray(value) || value.some((month) => !Array.isArray(month.items)))
         throw new Error("Сохранённый календарь не подтверждён.");
       return value;
     },
     retry: false,
+    enabled: !onCalendarRead,
   });
-  const operationKey = ["draft-payout-operation", monthId] as const;
-  const storageKey = `draft-payout-unconfirmed:${monthId}`;
+  const operationKey = [
+    "draft-payout-operation",
+    monthId,
+    ...(current ? ["current"] : []),
+  ] as const;
+  const storageKey = `draft-payout-unconfirmed:${monthId}${current ? ":current" : ""}`;
   const wasUnconfirmed = (() => {
     try {
       return sessionStorage.getItem(storageKey);
@@ -200,24 +220,27 @@ export function MonthDraftPayouts({
   }, [client, monthId]);
 
   async function readSaved() {
-    const [currentContext] = await Promise.all([
+    const [currentContext, currentCalendar, currentStatus] = await Promise.all([
       context.refetch({ throwOnError: true }),
       calendar.refetch({ throwOnError: true }),
-      refreshStatus.refetch(),
+      current ? Promise.resolve() : refreshStatus.refetch(),
     ]);
-    if (!currentContext.data) throw new Error("Сохранённые данные не подтверждены.");
+    if (!currentContext.data || !currentCalendar.data)
+      throw new Error("Сохранённые данные не подтверждены.");
+    onCalendarRead?.(currentCalendar.data, currentStatus?.data);
     return currentContext.data;
   }
 
   async function recover() {
-    const current = generation.current;
+    const operationGeneration = generation.current;
     try {
       await readSaved();
-      if (current === generation.current) {
+      if (operationGeneration === generation.current) {
         setOperation({ unconfirmed: false, notice: null });
       }
     } catch (error) {
-      if (current === generation.current) setOperation({ notice: formatApiError(error) });
+      if (operationGeneration === generation.current)
+        setOperation({ notice: formatApiError(error) });
     }
   }
 
@@ -240,6 +263,7 @@ export function MonthDraftPayouts({
       return;
     const priorUnknown = Boolean(currentOperation?.unknownResult);
     inFlight.current = true;
+    onBusyChange?.(true);
     setOperation({
       busy: true,
       result: null,
@@ -253,9 +277,15 @@ export function MonthDraftPayouts({
     };
     window.addEventListener("beforeunload", guardUnload);
     try {
-      const saved = await refreshDraftPayouts(monthId, context.data.context_digest);
+      const saved = await (current
+        ? refreshDraftPayouts(monthId, context.data.context_digest, true)
+        : refreshDraftPayouts(monthId, context.data.context_digest));
       setOperation({ unknownResult: priorUnknown });
       const readback = await readSaved();
+      if (current) {
+        void client.invalidateQueries({ queryKey: queryKeys.incomePlanSummary(monthId) });
+        void client.invalidateQueries({ queryKey: queryKeys.cashFlowLadder(monthId) });
+      }
       if (
         !saved.readback_digest ||
         readback.view_digest !== saved.readback_digest ||
@@ -282,21 +312,21 @@ export function MonthDraftPayouts({
     } finally {
       window.removeEventListener("beforeunload", guardUnload);
       inFlight.current = false;
+      onBusyChange?.(false);
       setOperation({ busy: false });
     }
   }
 
   const reading = context.isFetching || calendar.isFetching;
   const ready =
-    !closed &&
+    (current ? context.data?.status === "closed" : !closed && context.data?.status === "draft") &&
     !disabled &&
     !busy &&
     !unconfirmed &&
     !reading &&
     !context.isError &&
     !calendar.isError &&
-    context.data?.status === "draft" &&
-    context.data.eligible_positions > 0;
+    (context.data?.eligible_positions ?? 0) > 0;
   const canResolveReason =
     !closed &&
     !disabled &&
@@ -310,22 +340,28 @@ export function MonthDraftPayouts({
     result?.items.filter((item) => item.reason_codes.length) ??
     context.data?.items.filter((item) => item.reason_codes.length) ??
     [];
+  const checkedAt = current ? context.data?.forecast_as_of : refreshStatus.data?.forecast_as_of;
   return (
     <UiV2Panel
       id="month-draft-payouts"
       testIdPrefix="month"
-      title="Будущие выплаты"
+      title={current ? "Текущий прогноз" : "Будущие выплаты"}
       eyebrow=""
       wide
     >
       <div className={styles.forecastContent}>
-        <p>
-          {refreshStatus.data?.forecast_as_of
-            ? `Дата сохранённого прогноза: ${formatDate(refreshStatus.data.forecast_as_of.slice(0, 10))}`
-            : "Дата сохранённого прогноза неизвестна."}
-        </p>
+        {(current || !onCalendarRead) && (
+          <p>
+            {current && context.data
+              ? `Количество на ${formatDate(context.data.snapshot_date)}. `
+              : ""}
+            {checkedAt
+              ? `${current ? "Дата обновления прогноза" : "Дата сохранённого прогноза"}: ${formatDate(checkedAt.slice(0, 10))}`
+              : "Дата сохранённого прогноза неизвестна."}
+          </p>
+        )}
         <div className={styles.forecastActions}>
-          {!closed && context.data?.status !== "closed" ? (
+          {current || (!closed && context.data?.status !== "closed") ? (
             <Button
               variant="primary"
               type="button"
@@ -335,7 +371,9 @@ export function MonthDraftPayouts({
               {busy ? "Обновляем прогноз…" : "Обновить прогноз Т-Инвест"}
             </Button>
           ) : null}
-          <Link to={`/v2/data/payouts?month=${monthId}`}>Календарь выплат</Link>
+          {!onCalendarRead && (
+            <Link to={`/v2/data/payouts?month=${monthId}`}>Календарь выплат</Link>
+          )}
         </div>
         {unconfirmed && !busy && (
           <Button type="button" disabled={reading} onClick={() => void recover()}>
@@ -345,12 +383,15 @@ export function MonthDraftPayouts({
         {!closed &&
         context.data?.status !== "closed" &&
         context.data &&
-        !context.data.eligible_positions ? (
+        context.data.items.length === 0 ? (
           <p>
             Сначала сохрани позиции из брокерских выписок:{" "}
             <Link to={`/v2/close?${sourceParams}#month-source-review`}>Брокерские выписки</Link>.
           </p>
         ) : null}
+        {current && context.data?.items.length === 0 && (
+          <p>В снимке нет подтверждённых брокерских позиций для прогноза.</p>
+        )}
         {reading && <p role="status">Читаем сохранённые данные…</p>}
         {(context.isError || calendar.isError) && (
           <div role="alert">

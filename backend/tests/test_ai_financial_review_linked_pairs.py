@@ -21,12 +21,15 @@ from hermes_finance.persistence import Account, Base, Debt
 from hermes_finance.services.accounts import create_account
 from hermes_finance.services.cash import create_cash_balance
 from hermes_finance.services.debts import create_debt, link_debt_to_account
+from hermes_finance.services.instruments import create_instrument
+from hermes_finance.services.positions import create_position_snapshot
+from hermes_finance.services.properties import create_property_snapshot
 from hermes_finance.services.reporting_months import close_reporting_month, create_reporting_month
 
 pytestmark = [pytest.mark.import_export, pytest.mark.ci_integrations]
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCHEMA_PATH = REPO_ROOT / "docs" / "schemas" / "ai_financial_review.v3_3.schema.json"
+SCHEMA_PATH = REPO_ROOT / "docs" / "schemas" / "ai_financial_review.v3_6.schema.json"
 GENERATED_AT = "2038-06-01T12:00:00+03:00"
 LINKED_PAIR_ERROR_CODE = "linked_pair_read_model_unavailable"
 
@@ -151,6 +154,74 @@ def _assert_report_privacy(payload: dict[str, Any]) -> None:
     assert not any(isinstance(value, float) for value in _walk(payload))
 
 
+@pytest.mark.parametrize("separate_unclassified_debt", [False, True])
+def test_monthly_concentration_and_total_net_worth(app_context, separate_unclassified_debt):
+    client, database = app_context
+    with database.session_factory() as session:
+        january = create_reporting_month(
+            session, year=2038, month=1, snapshot_date=date(2038, 1, 31)
+        )
+        february = create_reporting_month(
+            session, year=2038, month=2, snapshot_date=date(2038, 2, 28)
+        )
+        security = create_instrument(session, name="Synthetic stock", instrument_type="stock")
+        account_a = create_account(session, name="Synthetic A", account_type=AccountType.BROKERAGE)
+        account_b = create_account(session, name="Synthetic B", account_type=AccountType.IIS)
+        for month, account, quantity, unit_price in (
+            (january, account_a, "2", "100.00"),
+            (february, account_a, "3", "110.00"),
+            (february, account_b, "2", "110.00"),
+        ):
+            create_position_snapshot(
+                session,
+                reporting_month_id=month.id,
+                account_id=account.id,
+                instrument_id=security.id,
+                quantity=quantity,
+                average_cost_per_unit="90.00",
+                market_price_per_unit=unit_price,
+                price_date=month.snapshot_date,
+            )
+        create_property_snapshot(
+            session,
+            reporting_month_id=february.id,
+            name="Synthetic property",
+            estimated_value="10000.00",
+            mortgage_balance="2000.00",
+            monthly_payment="10.00",
+        )
+        if separate_unclassified_debt:
+            create_debt(
+                session,
+                reporting_month_id=february.id,
+                debt_type=DebtType.OTHER,
+                name="Synthetic unclassified liability",
+                current_balance="700.00",
+            )
+        january.status = february.status = "closed"
+        session.commit()
+
+    sections = _report(client)["sections"]
+    concentration = sections["cross_account_concentration"]["data"]
+    assert concentration["denominator"]["amount"] == "550.00"
+    (top,) = concentration["top_instruments"]
+    assert top["value"]["amount"] == "550.00"
+    assert Decimal(top["share_pct"]) == 100
+    assert [row["value"]["amount"] for row in top["accounts"]] == ["330.00", "220.00"]
+    assert concentration["issuer_unknown_known_valuation"]["amount"] == "550.00"
+    existing, new = sections["position_changes"]["data"]["items"]
+    assert existing["unit_price_change"]["amount"] == "10.00"
+    assert Decimal(existing["quantity_change"]) == 1
+    assert new["opening_quantity"] is new["quantity_change"] is None
+    assert new["reason_codes"] == ["opening_position_snapshot_missing"]
+    net_worth = sections["current_capital"]["data"]["total_net_worth"]
+    if separate_unclassified_debt:
+        assert net_worth["value"] is None
+        assert net_worth["reason_codes"] == ["mortgage_debt_overlap_unverified"]
+    else:
+        assert _metric_amount(net_worth) == "8550.00"
+
+
 def test_linked_pairs_surface_canonical_balances_and_counting_semantics(
     app_context: tuple[TestClient, Database],
 ) -> None:
@@ -180,7 +251,7 @@ def test_linked_pairs_surface_canonical_balances_and_counting_semantics(
     payload = _report(client)
     current = payload["sections"]["current_capital"]["data"]
     linked_pairs = current["linked_pairs"]
-    assert payload["schema_version"] == "3.3.0"
+    assert payload["schema_version"] == "3.6.0"
     assert "linked_pair_read_model" in payload["provenance_summary"]["financial_sources"]
     assert len(linked_pairs) == len(specs)
     assert [item["ref"] for item in linked_pairs] == sorted(item["ref"] for item in linked_pairs)

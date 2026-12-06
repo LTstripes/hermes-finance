@@ -59,16 +59,18 @@ test("synthetic zero-metadata desktop: unbound intake → 211 RUB / 2.01%", asyn
 
   await page.goto("/v2/data/source-intake");
   await expect(page.getByRole("heading", { name: "Разбор источника" })).toBeVisible();
-  await expect(page.getByText(/Страница выбирает уже сохранённый журнал/)).toBeVisible();
+  await expect(
+    page.getByText(/Выбери сохранённый разбор и приложи исходную выписку/),
+  ).toBeVisible();
   const picker = page.getByLabel("Сохранённый разбор");
   await picker.selectOption(String(intake.id));
   await expect(
     page.getByText(/без привязки к счёту в приложении или отчётному месяцу/),
   ).toBeVisible();
-  await expect(page.getByText(/финансовая власть: нет/)).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "наблюдений:" })).toBeVisible();
 
   const panel = page.getByRole("region", {
-    name: "Предварительная доходность по source-intake",
+    name: "Предварительная доходность по выписке",
   });
   await page.getByLabel("Точный оригинал XML").setInputFiles({
     name: "Брокерский 1234567 (01.04.30-30.04.30).xml",
@@ -87,7 +89,7 @@ test("synthetic zero-metadata desktop: unbound intake → 211 RUB / 2.01%", asyn
   expect(context.hard_blockers).toEqual([]);
   expect(context.observed.total_opening_kopecks).toBe("1000000");
   expect(context.observed.total_closing_kopecks).toBe("1121100");
-  await expect(panel.getByText(/нативный счёт строк/)).toBeVisible();
+  await expect(panel.getByText(/Счёт для расчёта:.*по выписке/)).toBeVisible();
   await expect(panel.getByText(/Изменение стоимости по отчёту брокера: 1.211,00/)).toBeVisible();
 
   await panel.getByRole("button", { name: "Рассчитать предварительный сценарий" }).click();
@@ -174,7 +176,7 @@ test("renamed XML and second account upload, reload and blocked provisional resu
     mimeType: "application/xml",
     buffer: Buffer.from(first),
   });
-  const panel = page.getByRole("region", { name: "Предварительная доходность по source-intake" });
+  const panel = page.getByRole("region", { name: "Предварительная доходность по выписке" });
   const pending = page.waitForResponse((response) =>
     response.url().endsWith("/broker-statement-provisional/context"),
   );

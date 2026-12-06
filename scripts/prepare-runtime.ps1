@@ -563,6 +563,12 @@ try {
     Write-Output "runtime=prepared"
 }
 catch {
+    $diagnosticSubstage = if ($Validate) { "runtime-validate" } else { "runtime-prepare" }
+    Write-Output ("HERMES_RECOVERY_RUNTIME_SUBSTAGE=" + $diagnosticSubstage)
+    Write-Output "HERMES_RECOVERY_RUNTIME_EXCEPTION=PowerShellError"
+    if ($_.InvocationInfo.ScriptLineNumber -gt 0 -and $_.InvocationInfo.ScriptLineNumber -lt 10000) {
+        Write-Output "HERMES_RECOVERY_RUNTIME_LINE=$($_.InvocationInfo.ScriptLineNumber)"
+    }
     Write-Error $_.Exception.Message
     exit 1
 }

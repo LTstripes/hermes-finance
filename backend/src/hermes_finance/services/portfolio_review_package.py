@@ -21,6 +21,9 @@ from sqlalchemy.orm import Session
 from hermes_finance import __version__
 from hermes_finance.database import coherent_read_operation
 from hermes_finance.domain.goal_achievement import GOAL_ACHIEVEMENT_METHOD_VERSION
+from hermes_finance.domain.monthly_summary import (
+    CALCULATION_VERSION as MONTHLY_SUMMARY_CALCULATION_VERSION,
+)
 from hermes_finance.domain.risk_allocation import RiskSupportStatus
 from hermes_finance.domain.values import RubleAmount
 from hermes_finance.services.accounts import list_accounts
@@ -35,6 +38,7 @@ from hermes_finance.services.ai_analysis_bundle import (
 from hermes_finance.services.ai_analysis_bundle import (
     _slug as _bundle_slug,
 )
+from hermes_finance.services.debts import list_debts
 from hermes_finance.services.deterministic_insights import (
     DETERMINISTIC_INSIGHTS_CONTRACT_VERSION,
     DETERMINISTIC_INSIGHTS_RULESET_VERSION,
@@ -47,6 +51,7 @@ from hermes_finance.services.freshness_provenance import (
 )
 from hermes_finance.services.instruments import list_instruments
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
+from hermes_finance.services.properties import total_mortgage_balance
 from hermes_finance.services.reporting_months import list_reporting_months
 from hermes_finance.services.risk_allocation import (
     DEFAULT_TOP_N,
@@ -817,7 +822,41 @@ def _position_data(current_portfolio: Mapping[str, object]) -> dict[str, object]
     }
 
 
-def _capital_data(current_point: Mapping[str, object]) -> dict[str, object]:
+def _capital_data(session, month, current_point: Mapping[str, object]) -> dict[str, object]:
+    liquid = current_point["liquid_capital_net"]
+    equity = current_point["property_equity"]
+    reasons = set(liquid["reason_codes"]) | set(equity["reason_codes"])
+    if liquid["value"] is None or equity["value"] is None:
+        reasons.add("net_worth_component_unavailable")
+    if (
+        not reasons
+        and total_mortgage_balance(session, month.id).kopecks
+        and any(
+            debt.reporting_month_id == month.id
+            and debt.debt_type == "other"
+            and debt.include_in_liquid_capital
+            and debt.current_balance_kopecks > 0
+            for debt in list_debts(session)
+        )
+    ):
+        reasons.add("mortgage_debt_overlap_unverified")
+    net_worth = (
+        _unavailable_money_metric(source="backend_derived", reason_codes=sorted(reasons))
+        if reasons
+        else {
+            "value": {
+                "amount": RubleAmount(
+                    RubleAmount.from_api(liquid["value"]["amount"]).kopecks
+                    + RubleAmount.from_api(equity["value"]["amount"]).kopecks
+                ).to_api(),
+                "currency": "RUB",
+            },
+            "availability": "available",
+            "precision": "exact",
+            "source": "backend_derived",
+            "reason_codes": [],
+        }
+    )
     return {
         "reporting_period": current_point["period"],
         "snapshot_date": current_point["snapshot_date"],
@@ -825,10 +864,7 @@ def _capital_data(current_point: Mapping[str, object]) -> dict[str, object]:
         "included_debts": current_point["included_debts"],
         "liquid_capital_net": current_point["liquid_capital_net"],
         "property_equity": current_point["property_equity"],
-        "total_net_worth": _unavailable_money_metric(
-            source="backend_derived",
-            reason_codes=["no_authoritative_aggregate"],
-        ),
+        "total_net_worth": net_worth,
     }
 
 
@@ -1090,7 +1126,6 @@ def _risk_allocation_data(
     instrument_ref_by_id: Mapping[int, str],
     reporting_period: Mapping[str, int],
     valuation_eligible: bool = True,
-    portfolio_source_partial: bool = False,
 ) -> dict[str, object]:
     # The source DTO carries numeric IDs while the package carries only the
     # export-local refs.  Name-based maps are used only as a display fallback;
@@ -1238,10 +1273,15 @@ def _risk_allocation_data(
             "is_approximate": metric.is_approximate,
         }
 
-    if not valuation_eligible:
+    if not valuation_eligible or result.portfolio_source_coverage.capital_status == "unavailable":
+        reasons = (
+            [FUTURE_DATED_VALUATION]
+            if not valuation_eligible
+            else list(result.portfolio_source_coverage.reason_codes)
+        )
         unavailable_support = {
             "status": "unavailable",
-            "reason_codes": [FUTURE_DATED_VALUATION],
+            "reason_codes": reasons,
         }
         unavailable_money = None
         unavailable_ratio = {
@@ -1249,7 +1289,7 @@ def _risk_allocation_data(
             "availability": "unavailable",
             "precision": "unknown",
             "source": "backend_derived",
-            "reason_codes": [FUTURE_DATED_VALUATION],
+            "reason_codes": reasons,
         }
 
         def unavailable_allocation_metric() -> dict[str, object]:
@@ -1260,7 +1300,7 @@ def _risk_allocation_data(
                 "unallocated_amount": unavailable_money,
                 "coverage_pct": unavailable_ratio,
                 "items": [],
-                "excluded_reason_codes": [FUTURE_DATED_VALUATION],
+                "excluded_reason_codes": reasons,
             }
 
         def unavailable_concentration_metric() -> dict[str, object]:
@@ -1271,7 +1311,7 @@ def _risk_allocation_data(
                 "top_amount": unavailable_money,
                 "top_share_pct": unavailable_ratio,
                 "items": [],
-                "excluded_reason_codes": [FUTURE_DATED_VALUATION],
+                "excluded_reason_codes": reasons,
                 "is_approximate": False,
             }
 
@@ -1282,11 +1322,11 @@ def _risk_allocation_data(
         allocation_by_asset_class = allocation_metric(result.allocation_by_asset_class)
         allocation_by_account = allocation_metric(result.allocation_by_account)
         top_positions = concentration_metric(result.top_positions)
-        if portfolio_source_partial:
+        coverage = result.portfolio_source_coverage
+        if coverage.capital_status == "partial":
             for metric in (allocation_by_asset_class, allocation_by_account, top_positions):
-                metric["support"] = _mark_partial_support(
-                    metric["support"], ACTIVE_ACCOUNT_SNAPSHOT_MISSING
-                )
+                for reason in coverage.capital_reason_codes:
+                    metric["support"] = _mark_partial_support(metric["support"], reason)
 
     return {
         "reporting_period": dict(reporting_period),
@@ -1715,20 +1755,19 @@ def assemble_portfolio_review_package(
     sections: dict[str, dict[str, object]] = {}
     section_reasons: dict[str, list[str]] = {}
     snapshot_missing = _history_point_snapshot_missing(current_point)
-    capital_reasons = ["total_net_worth_unavailable"]
+    capital_data = _capital_data(session, current_month, current_point)
+    net_worth = capital_data["total_net_worth"]
+    capital_reasons = ["total_net_worth_unavailable"] if net_worth["value"] is None else []
     current_capital_reasons = set()
     for metric_name in ("liquid_assets_total", "liquid_capital_net"):
         metric = current_point.get(metric_name)
         if isinstance(metric, Mapping):
             current_capital_reasons.update(_reason_codes(metric.get("reason_codes")))
-    if FUTURE_DATED_VALUATION in current_capital_reasons:
-        capital_reasons.append(FUTURE_DATED_VALUATION)
-    if snapshot_missing:
-        capital_reasons.append(ACTIVE_ACCOUNT_SNAPSHOT_MISSING)
+    capital_reasons = sorted(set(capital_reasons) | current_capital_reasons)
     sections["capital"] = _section(
-        status="partial",
+        status="partial" if capital_reasons else "included",
         reasons=capital_reasons,
-        data=_capital_data(current_point),
+        data=capital_data,
     )
     section_reasons["capital"] = capital_reasons
 
@@ -1802,12 +1841,6 @@ def assemble_portfolio_review_package(
 
     field_states = [
         _field_state(
-            "sections.capital.data.total_net_worth",
-            "unavailable",
-            ["no_authoritative_aggregate"],
-            "No accepted backend aggregate exists for total net worth.",
-        ),
-        _field_state(
             "sections.dynamics.data.history[].investment_return",
             "unavailable",
             ["cash_flow_adjusted_return_unavailable"],
@@ -1820,6 +1853,15 @@ def assemble_portfolio_review_package(
             "No accepted aggregate market-value-change read model exists.",
         ),
     ]
+    if net_worth["value"] is None:
+        field_states.append(
+            _field_state(
+                "sections.capital.data.total_net_worth",
+                "unavailable",
+                net_worth["reason_codes"],
+                "Net worth requires comparable liquid capital and property equity with no liability overlap.",
+            )
+        )
 
     if profile == "full":
         try:
@@ -1849,9 +1891,11 @@ def assemble_portfolio_review_package(
             )
             section_reasons["allocation"] = allocation_reasons
         else:
-            allocation_reasons = [FUTURE_DATED_VALUATION] if future_dated_valuation else []
-            if snapshot_missing and not future_dated_valuation:
-                allocation_reasons.append(ACTIVE_ACCOUNT_SNAPSHOT_MISSING)
+            allocation_reasons = (
+                [FUTURE_DATED_VALUATION]
+                if future_dated_valuation
+                else list(risk_result.portfolio_source_coverage.capital_reason_codes)
+            )
             sections["allocation"] = _section(
                 status="partial" if allocation_reasons else "included",
                 reasons=allocation_reasons,
@@ -1862,7 +1906,6 @@ def assemble_portfolio_review_package(
                     instrument_ref_by_id=instrument_ref_by_id,
                     reporting_period=current_period,
                     valuation_eligible=not future_dated_valuation,
-                    portfolio_source_partial=snapshot_missing and not future_dated_valuation,
                 ),
             )
             section_reasons["allocation"] = allocation_reasons
@@ -1947,7 +1990,9 @@ def assemble_portfolio_review_package(
         "source_contract_name": "hermes.finance.ai_analysis_bundle",
         "source_contract_version": BUNDLE_SCHEMA_VERSION,
         "calculation_versions": {
-            "monthly_summary": str(calculation_versions.get("monthly_summary", "v3")),
+            "monthly_summary": str(
+                calculation_versions.get("monthly_summary", MONTHLY_SUMMARY_CALCULATION_VERSION)
+            ),
             "passive_income_forecast": str(
                 calculation_versions.get("passive_income_forecast", version)
             ),

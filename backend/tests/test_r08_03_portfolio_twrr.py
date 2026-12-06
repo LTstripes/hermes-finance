@@ -1178,6 +1178,14 @@ def test_downloaded_capital_flow_twrr_respects_each_scope(tmp_path: Path, missin
         twrr = sections["capital_flow_twrr"]
         assert twrr["status"] == ("included" if missing is None else "partial")
         data = twrr["data"]
+        summary = sections["returns_summary"]["data"]
+        assert summary["period_twrr"]["portfolio"] == data["portfolio"]
+        assert summary["period_twrr"]["calculation_window"] == data["calculation_window"]
+        assert (
+            summary["annual_xirr"]["rate"]
+            == (sections["clean_returns"]["data"]["annual_return"]["portfolio"]["rate"])
+        )
+        assert summary["annual_xirr"]["unit"] == "fraction"
         assert data["calculation_window"]["start_date"] == START.isoformat()
         assert data["calculation_window"]["end_date"] == END.isoformat()
         refs = {a["name"]: a["ref"] for a in sections["current_portfolio"]["data"]["accounts"]}

@@ -1,6 +1,7 @@
 """Synthetic-only H2-A1 financial, identity, concurrency and lifecycle matrix."""
 
 import copy
+import json
 from datetime import date, datetime
 from xml.etree import ElementTree as ET
 
@@ -60,6 +61,81 @@ def section_cash_setup(database, **kwargs):
         seed={"import_id": section["import_id"], "ordinal": 0},
     )
     return client, section, raw, intent
+
+
+def test_money_v3_funding_uses_current_source_bookkeeping(database):
+    from test_statement_import_mybroker import FILENAME
+    from test_statement_import_mybroker_endpoints import draft_structure_xml
+    from test_statement_import_mybroker_metadata import _section_accept, section_setup
+
+    root = ET.fromstring(section_cash_xml())
+    root.set("Textbox6", "Уполномоченное лицо")
+    root.find(".//{MyBroker}Details[@active_name='RUB']").set("income_rest", "387.66")
+    footer = ET.fromstring(draft_structure_xml(money=False)).find(
+        "{MyBroker}Positions/{MyBroker}Report/{MyBroker}Tablix3"
+    )
+    root.find("{MyBroker}Positions/{MyBroker}Report").append(footer)
+    client, section, raw = section_setup(database, raw=ET.tostring(root))
+    section["sections"].append({"section": "source_bookkeeping"})
+    seed = {"import_id": section["import_id"], "ordinal": 0, "section": "money"}
+    flow = OwnerFlowIntent(evidence_version=V3, account_id=section["account_id"], seed=seed)
+    with database.session_factory() as session:
+        assert "unparsed_source_rows" in preview_historical_owner_flow(session, flow)["blockers"]
+    _section_accept(client, section, raw, "funding-sections")
+    with database.session_factory() as session:
+        old = flow.model_copy(update={"evidence_version": "h2-a1-owner-rub-v2"})
+        assert "unparsed_source_rows" in preview_historical_owner_flow(session, old)["blockers"]
+    money = {
+        "contract_version": "broker_money_v2",
+        **{k: section[k] for k in ("base_request_id", "reporting_month_id", "account_id")},
+        "money_decisions": [
+            {
+                "role": "account_funding",
+                "seed": seed,
+            }
+        ],
+    }
+    files = {"file": (FILENAME, raw, "application/xml")}
+    inspected = client.post(
+        "/api/broker-months/preview", files=files, data={"intent": json.dumps(money)}
+    )
+    assert inspected.status_code == 200, inspected.text
+    (proposal,) = inspected.json()["decisions"]
+    assert proposal["blockers"] == ["owner_cash_claims_missing"]
+    assert proposal["owner_flow_intent"]["evidence_version"] == V3
+    proposed_flow = OwnerFlowIntent.model_validate(proposal["owner_flow_intent"])
+    with database.session_factory() as session:
+        reviewed = attest(session, proposed_flow)
+    money["money_decisions"][0]["owner_flow_intent"] = reviewed.model_dump(mode="json")
+    preview = client.post(
+        "/api/broker-months/preview", files=files, data={"intent": json.dumps(money)}
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["can_apply"], preview.json()["blockers"]
+    confirmation = {
+        **money,
+        "request_id": "funding-with-bookkeeping",
+        "confirmation_digest": preview.json()["confirmation_digest"],
+    }
+    data = {"confirmation": json.dumps(confirmation)}
+    result = client.post("/api/broker-months/apply", files=files, data=data)
+    assert result.status_code == 200, result.text
+    receipt = client.get("/api/broker-months/funding-with-bookkeeping").json()
+    (target,) = receipt["targets"]
+    assert target["role"] == "account_funding" and target["effective"]
+    assert client.post("/api/broker-months/apply", files=files, data=data).json()["duplicate"]
+    readiness = client.get(f"/api/months/{section['reporting_month_id']}/close-readiness").json()
+    assert readiness["can_close"], readiness["items"]
+    with database.session_factory() as session:
+        assert count(session, HistoricalOwnerFlow) == 1
+        assert count(session, InvestmentCashFlow) == 0
+        month = session.get(ReportingMonth, section["reporting_month_id"])
+        month.snapshot_date = date(2030, 1, 30)
+        session.commit()
+        assert "unparsed_source_rows" in preview_historical_owner_flow(session, flow)["blockers"]
+        assert (
+            read_historical_owner_flow(session, target["target_id"])["effective_state"] == "retired"
+        )
 
 
 @pytest.mark.parametrize(

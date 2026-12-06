@@ -42,6 +42,9 @@ from hermes_finance.services.reporting_months import create_reporting_month
 from hermes_finance.services.source_instrument_returns import read_instrument_returns
 from hermes_finance.services.source_monthly_returns import read_monthly_result, read_monthly_returns
 
+# One posted account commission and two separate native trade commissions.
+POSTED_FEES = 125 + 2 * 245
+
 
 @pytest.fixture
 def db(tmp_path, source_returns_database_factory):
@@ -65,29 +68,60 @@ def test_outside_period_old_overlap_preserves_custody_and_does_not_block_october
 
 
 def _accept_money(client, source, raw, *, confirmed):
-    request = {"base_request_id": "synthetic-batch"}
-    if confirmed:
-        request["broker_bonuses"] = [bonus_review(source)]
-    files = {"file": (FILENAME, raw, "application/xml")}
-    preview = client.post(
-        "/api/broker-months/statement-evidence/preview",
-        files=files,
-        data={"intent": json.dumps(request)},
-    )
-    assert preview.status_code == 200, preview.text
-    saved = client.post(
-        "/api/broker-months/statement-evidence/apply",
-        files=files,
-        data={
-            "confirmation": json.dumps(
+    """Seed a synthetic historical receipt for the legacy read-path assertions."""
+    from hermes_finance.domain.broker_money import AccountFeeDecision, BrokerBonusDecision
+    from hermes_finance.persistence import BrokerMonthApply
+    from hermes_finance.services import broker_money, broker_statement_money
+    from hermes_finance.statement_import.mybroker import digest
+
+    with client.app.state.database.session_factory() as session:
+        base = session.get(BrokerMonthApply, "synthetic-batch")
+        intent, plan = broker_statement_money.plan_statement_money(
+            session, base, (FILENAME, raw), payouts=[]
+        )
+        statement = plan["statement_evidence"]
+        statement["contract_version"] = broker_statement_money.LEGACY_CONTRACT
+        typed = statement["typed_evidence"]
+        typed.pop("ignored_money")
+
+        def add_target(model, row_fingerprint):
+            ref = {**model.seed.model_dump(), "row_fingerprint": row_fingerprint}
+            intent.money_decisions.append(model)
+            plan["decisions"].append(
                 {
-                    **request,
-                    "request_id": "returns-money",
-                    "confirmation_digest": preview.json()["confirmation_digest"],
+                    "decision": model.model_dump(mode="json"),
+                    "target_id": f"{model.seed.import_id}:{model.seed.ordinal}",
+                    "occurrences": [ref],
                 }
             )
-        },
-    )
+
+        for fee in typed["account_fees"]:
+            add_target(
+                AccountFeeDecision(
+                    role="account_fee",
+                    seed={
+                        "import_id": base.import_id,
+                        "section": "money",
+                        "ordinal": fee["ordinal"],
+                    },
+                ),
+                fee["row_fingerprint"],
+            )
+        if confirmed:
+            review = BrokerBonusDecision.model_validate(bonus_review(source))
+            add_target(review, review.row_fingerprint)
+        synthetic_digest = digest(["synthetic-legacy-statement", plan])
+        broker_money.stage_money(
+            session,
+            intent,
+            plan,
+            base,
+            request_id="returns-money",
+            fingerprint=synthetic_digest,
+            confirmation_digest=synthetic_digest,
+        )
+        session.commit()
+    saved = client.get("/api/broker-months/returns-money")
     assert saved.status_code == 200, saved.text
     assert all(t["effective"] for t in saved.json()["targets"])
 
@@ -350,7 +384,7 @@ def test_cash_gift_keeps_account_flow_without_blocking_instrument_evidence(datab
         assert monthly.flows[0].amount_kopecks == 1723
         row = monthly.months[0].result
         assert row.contributions_kopecks == 1723
-        assert row.growth_kopecks == row.closing_kopecks - row.opening_kopecks - 1723
+        assert row.growth_kopecks == row.closing_kopecks - row.opening_kopecks + POSTED_FEES - 1723
         assert "broker_gift_external_flow" in {gap.code for gap in monthly.gaps}
         assert "broker_gift_external_flow" not in {gap.code for gap in result.gaps}
         assert "broker_gift_external_flow" not in analysis.reason_codes
@@ -447,7 +481,7 @@ def test_only_current_exact_cash_gift_is_external_without_new_cash(database, con
         assert (gift.event_date, gift.amount_kopecks) == (date(2030, 1, 23), 1723)
         assert row.result.contributions_kopecks == 1723
         assert row.result.growth_kopecks == (
-            row.result.closing_kopecks - row.result.opening_kopecks - 1723
+            row.result.closing_kopecks - row.result.opening_kopecks + POSTED_FEES - 1723
         )
         # Gift on January23 has eight days' weight; real sale settlements in
         # this fixture are cash conversion, not additional contributions.
@@ -476,6 +510,7 @@ def test_only_current_exact_cash_gift_is_external_without_new_cash(database, con
                 "status": "confirmed",
             }
         ]
+        assert Decimal(value["amount"]) == Decimal(expected) / 100
     assert snapshot(database) == before
     if eligible:
         from hermes_finance.persistence import MyBrokerImport
@@ -561,7 +596,7 @@ def test_cash_gift_resolves_unknown_but_preserves_other_economic_choices(
     elif user_choice == "fee":
         assert monthly.flows == ()
         assert row.contributions_kopecks == 0
-        assert row.growth_kopecks == row.closing_kopecks - row.opening_kopecks
+        assert row.growth_kopecks == row.closing_kopecks - row.opening_kopecks + POSTED_FEES
     else:
         assert len(monthly.flows) == 1
         assert monthly.flows[0].amount_kopecks == 1723
@@ -569,7 +604,7 @@ def test_cash_gift_resolves_unknown_but_preserves_other_economic_choices(
         assert monthly.flows[0].classification == (
             "external_gift" if eligible else "external_deposit"
         )
-        assert row.growth_kopecks == row.closing_kopecks - row.opening_kopecks - 1723
+        assert row.growth_kopecks == row.closing_kopecks - row.opening_kopecks + POSTED_FEES - 1723
     assert snapshot(database) == before
 
 
@@ -622,16 +657,33 @@ def test_in_kind_gift_without_cash_or_valuation_stays_unresolved(db):
     assert snapshot(db) == before
 
 
-@pytest.mark.parametrize("change", ["dependency", "withdrawn"])
-def test_saved_investment_gift_proof_currentness_and_ai(database, monkeypatch, change):
+@pytest.mark.parametrize("change", ["dependency", "withdrawn", "fee-withdrawn"])
+@pytest.mark.parametrize("historical", [False, True])
+def test_saved_investment_gift_proof_currentness_and_ai(database, monkeypatch, change, historical):
     from test_statement_import_mybroker_preflight import investment_case
 
+    from hermes_finance.domain.xirr import XirrCashFlow, calculate_xirr
     from hermes_finance.services import broker_money, mybroker_preflight, source_report_preview
 
     client, scope, raw, source = existing_statement(database, gift=True)
     with database.session_factory() as session:
         saved = source_intake.save_intake(
             session, document=raw, filename=FILENAME, request_id="gift-investment-source"
+        )
+        statement = source["accepted"]["document"]
+        position = statement["positions"][0]
+        cash = statement["rub_money"][0]["ending_amount"]
+        filename, following = original(
+            2,
+            opening=position["actual_quantity"],
+            closing=position["actual_quantity"],
+            opening_value=position["ending_value"],
+            closing_value="1100",
+            cash_open=cash,
+            cash_close=cash,
+        )
+        source_intake.save_intake(
+            session, document=following, filename=filename, request_id="following-month"
         )
         bonus = session.scalar(
             select(SourceMoneyClassification).where(
@@ -646,18 +698,21 @@ def test_saved_investment_gift_proof_currentness_and_ai(database, monkeypatch, c
     _, _, _, report, _ = investment_case()
     monkeypatch.setattr(source_report_preview, "extract_pdf_text_layer", lambda _: None)
     monkeypatch.setattr(source_report_preview, "parse_investment_report", lambda *_: report)
-    with database.session_factory() as session:
-        result = mybroker_preflight.preview_batch(
-            session, originals=[(FILENAME, raw)], income_report=b"synthetic pdf"
-        )["source_return_preview"]
-        persistence = result["persistence"]
-        assert persistence["available"], persistence
-        proofs.confirm(
-            session,
-            form_token=persistence["form_token"],
-            preview_digest=persistence["preview_digest"],
-            request_id="gift-investment-proof",
-        )
+    with monkeypatch.context() as version:
+        if historical:
+            version.setattr(proofs, "SEMANTICS_REVISION", "source_investment_semantics_v26")
+        with database.session_factory() as session:
+            result = mybroker_preflight.preview_batch(
+                session, originals=[(FILENAME, raw)], income_report=b"synthetic pdf"
+            )["source_return_preview"]
+            persistence = result["persistence"]
+            assert persistence["available"], persistence
+            proofs.confirm(
+                session,
+                form_token=persistence["form_token"],
+                preview_digest=persistence["preview_digest"],
+                request_id="gift-investment-proof",
+            )
     before = snapshot(database)
     with database.session_factory() as session:
         saved_proof = proofs.read_reports(session, source_account=ACCOUNT)[0]
@@ -671,7 +726,25 @@ def test_saved_investment_gift_proof_currentness_and_ai(database, monkeypatch, c
     assert saved_proof["status"] == "current"
     interval = saved_proof["interval"]
     assert interval["contributions_kopecks"] == "1723"
-    assert interval["pnl"]["value"] is not None
+    adjustment = 0 if historical else POSTED_FEES
+    assert int(interval.get("analytical_closing_adjustment_kopecks", 0)) == adjustment
+    assert int(interval["pnl"]["value"]) == (
+        int(interval["closing_kopecks"]) - int(interval["opening_kopecks"]) - 1723 + adjustment
+    )
+    final = monthly.months[-1].result
+    assert final.closing_date == date(2030, 2, 28)
+    assert final.opening_kopecks == int(interval["closing_kopecks"])
+    assert monthly.period.growth_kopecks == int(interval["pnl"]["value"]) + final.growth_kopecks
+    assert (
+        monthly.period.xirr_annualized_return
+        == calculate_xirr(
+            [
+                XirrCashFlow(date(2029, 12, 31), -int(interval["opening_kopecks"])),
+                XirrCashFlow(date(2030, 1, 23), -1723),
+                XirrCashFlow(final.closing_date, final.closing_kopecks + adjustment),
+            ]
+        ).annualized_rate
+    )
     assert monthly.months[0].result.growth_kopecks == int(interval["pnl"]["value"])
     assert ordinary["selected"]["pnl"]["value"] == interval["pnl"]["value"]
     selected = export["data"]["accounts"][0]["intervals"][0]["account"]
@@ -685,16 +758,30 @@ def test_saved_investment_gift_proof_currentness_and_ai(database, monkeypatch, c
         with database.session_factory() as session:
             session.get(Instrument, 1).name = "Changed synthetic gift proof dependency"
             session.commit()
-    else:
+    elif change == "withdrawn":
         # Model absence of the previously present exact proof head without
         # changing any receipt or financial row.
         monkeypatch.setattr(broker_money, "latest_proofs", lambda session: {})
+    else:
+        original_heads = broker_money.latest_proofs
+        monkeypatch.setattr(
+            broker_money,
+            "latest_proofs",
+            lambda session: {
+                identity: head
+                for identity, head in original_heads(session).items()
+                if identity[0] != "account_fee"
+            },
+        )
     with database.session_factory() as session:
         stale = proofs.read_reports(session, source_account=ACCOUNT)[0]
         monthly = read_monthly_returns(session, source_account=ACCOUNT)
         stale_export = ai_source_returns.source_returns_section(
             session, as_of_date=date(2030, 1, 31), reporting_period=(2030, 1)
         )
+    if historical and change == "fee-withdrawn":
+        assert stale == saved_proof
+        return
     assert stale["status"] == "stale"
     assert "investment_proof_dependencies_changed" in stale["reason_codes"]
     assert monthly.months[0].result.growth_kopecks is None

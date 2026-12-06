@@ -112,7 +112,7 @@ class ExpectedPaymentItem:
 class MortgageCoverageSlice:
     mortgage_balance: RubleAmount
     coverage_pct: Decimal | None
-    gap: RubleAmount
+    gap: RubleAmount | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,7 +198,7 @@ def _asset_allocation_delta(
 
 
 def _instrument_class_results(
-    session: Session, reporting_month_id: int
+    session: Session, reporting_month_id: int, snapshot_date: date
 ) -> tuple[InstrumentClassResult, ...]:
     """Return position results plus classes with known cash income only.
 
@@ -210,6 +210,7 @@ def _instrument_class_results(
         select(
             Instrument.instrument_type,
             PositionSnapshot.market_value_kopecks,
+            PositionSnapshot.price_date,
             PositionSnapshot.cost_basis_kopecks,
             PositionSnapshot.unrealized_result_kopecks,
         )
@@ -217,11 +218,17 @@ def _instrument_class_results(
         .where(PositionSnapshot.reporting_month_id == reporting_month_id)
     ).all()
     aggregated: dict[str, list[int | None]] = {}
-    for instrument_type, market, cost, unrealized in rows:
+    for instrument_type, market, price_date, cost, unrealized in rows:
         bucket = aggregated.setdefault(instrument_type, [0, 0, 0])
-        bucket[0] += int(market)
+        bucket[0] = (
+            None if price_date > snapshot_date or bucket[0] is None else bucket[0] + int(market)
+        )
         bucket[1] = None if cost is None or bucket[1] is None else bucket[1] + int(cost)
-        bucket[2] = None if unrealized is None or bucket[2] is None else bucket[2] + int(unrealized)
+        bucket[2] = (
+            None
+            if price_date > snapshot_date or unrealized is None or bucket[2] is None
+            else bucket[2] + int(unrealized)
+        )
 
     realized_by_type = _cash_income_by_class(session, reporting_month_id)
     instrument_types = sorted({*aggregated, *realized_by_type})
@@ -229,7 +236,7 @@ def _instrument_class_results(
         InstrumentClassResult(
             instrument_type=instrument_type,
             market_value=RubleAmount(aggregated[instrument_type][0])
-            if instrument_type in aggregated
+            if instrument_type in aggregated and aggregated[instrument_type][0] is not None
             else None,
             cost_basis=RubleAmount(aggregated[instrument_type][1])
             if instrument_type in aggregated and aggregated[instrument_type][1] is not None
@@ -260,7 +267,9 @@ def _cash_income_by_class(session: Session, reporting_month_id: int) -> dict[str
     return {instrument_type: int(total or 0) for instrument_type, total in rows}
 
 
-def _account_results(session: Session, reporting_month_id: int) -> tuple[AccountResultSlice, ...]:
+def _account_results(
+    session: Session, reporting_month_id: int, snapshot_date: date
+) -> tuple[AccountResultSlice, ...]:
     """Monetary result per account: realized cash income and unrealized result.
 
     Cash income follows the owner-fixed IIS semantics (WIKI p.12): net amounts
@@ -287,7 +296,8 @@ def _account_results(session: Session, reporting_month_id: int) -> tuple[Account
             Account.account_type,
             func.sum(PositionSnapshot.unrealized_result_kopecks),
             func.count(PositionSnapshot.id)
-            - func.count(PositionSnapshot.unrealized_result_kopecks),
+            - func.count(PositionSnapshot.unrealized_result_kopecks)
+            + func.count(PositionSnapshot.id).filter(PositionSnapshot.price_date > snapshot_date),
         )
         .join(PositionSnapshot, PositionSnapshot.account_id == Account.id)
         .where(PositionSnapshot.reporting_month_id == reporting_month_id)
@@ -383,18 +393,33 @@ def build_dashboard(
         include_capital_change=include_capital_change,
     )
     liquid = summary.liquid_capital
-    allocation = asset_allocation_for_month(session, reporting_month_id, liquid)
-    allocation_delta = _asset_allocation_delta(session, month=month, allocation=allocation)
-    by_account = _account_results(session, reporting_month_id)
+    capital_coverage = summary.portfolio_source_coverage
+    available = capital_coverage is not None and capital_coverage.capital_status != "unavailable"
+    allocation = (
+        asset_allocation_for_month(session, reporting_month_id, liquid) if available else ()
+    )
+    comparable = summary.liquid_capital_delta_coverage
+    allocation_delta = (
+        _asset_allocation_delta(session, month=month, allocation=allocation)
+        if available and comparable and comparable.capital_status != "unavailable"
+        else ()
+    )
+    by_account = _account_results(session, reporting_month_id, month.snapshot_date)
     mortgage_balance = total_mortgage_balance(session, reporting_month_id)
-    coverage_pct, gap = mortgage_coverage(session, reporting_month_id, liquid.liquid_capital_net)
+    coverage_pct, gap = (
+        mortgage_coverage(session, reporting_month_id, liquid.liquid_capital_net)
+        if available
+        else (None, None)
+    )
     return DashboardResult(
         month=month,
         summary=summary,
         historical_series=_historical_series(session),
         asset_allocation=allocation,
         result_by_account=by_account,
-        result_by_instrument_class=_instrument_class_results(session, reporting_month_id),
+        result_by_instrument_class=_instrument_class_results(
+            session, reporting_month_id, month.snapshot_date
+        ),
         expected_payments=_expected_payments(
             session,
             reporting_month_id=reporting_month_id,

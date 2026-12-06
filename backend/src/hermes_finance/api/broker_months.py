@@ -145,6 +145,7 @@ class Confirmation(Intent):
     confirmation_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     reviewed_account_bindings: list[AccountBindingDecision] = Field(default_factory=list)
+    reviewed_cash_balance_id: int | None = Field(default=None, gt=0, strict=True)
 
 
 class StatementEvidenceIntent(BaseModel):

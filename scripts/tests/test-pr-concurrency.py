@@ -415,8 +415,8 @@ class PullRequestConcurrencyTests(unittest.TestCase):
             self.ui,
         )
         self.assertNotIn("\n  push:\n", self.ui)
-        self.assertEqual(self.ci.count("uses: actions/checkout@"), 14)
-        self.assertEqual(self.ci.count(CHECKOUT_PIN), 14)
+        self.assertEqual(self.ci.count("uses: actions/checkout@"), 15)
+        self.assertEqual(self.ci.count(CHECKOUT_PIN), 15)
         self.assertEqual(self.ui.count(CHECKOUT_PIN), 2)
         self.assertEqual(self.ui.count("ref: ${{ github.event.pull_request.head.sha }}"), 2)
         self.assertIn("needs: privacy", self.ui)

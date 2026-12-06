@@ -327,18 +327,22 @@ def _valid_current(session, row, p):
         return False
 
 
+def _disposition_blocker(section):
+    return "unparsed_source_rows" if section == "source_bookkeeping" else f"{section}_unsupported"
+
+
 def disposition(session, source, account_id, month_id, codes):
     """Called at source grain BEFORE blocker union. No other code is removed."""
     heads, errors = _heads(session, source.id, account_id, month_id)
     removed = {
-        "unparsed_source_rows" if section == "source_bookkeeping" else f"{section}_unsupported"
+        _disposition_blocker(section)
         for section, (row, p) in heads.items()
         if _valid_current(session, row, p)
     }
     return (set(codes) - removed) | set(errors)
 
 
-def coverage_disposition(session, source, account_id, codes):
+def coverage_disposition(session, source, account_id, codes, *, include_bookkeeping=False):
     """Read-only H2 provenance at exact source/month grain, never period coverage.
 
     Bind absence and the complete scoped journal, including malformed/forked
@@ -356,6 +360,8 @@ def coverage_disposition(session, source, account_id, codes):
             .execution_options(populate_existing=True)
         )
     )
+    # The legacy envelope is part of accepted H2/A2 proof signatures.
+    section_names = (*SHAPES, "source_bookkeeping") if include_bookkeeping else SHAPES
     scopes, removed, errors = [], set(), set()
     for month_id in sorted({r.reporting_month_id for r in rows}):
         month = session.get(ReportingMonth, month_id, populate_existing=True)
@@ -383,7 +389,7 @@ def coverage_disposition(session, source, account_id, codes):
         heads, refusals = _heads(session, source.id, account_id, month_id)
         errors.update(refusals)
         sections = []
-        for section in SHAPES:
+        for section in section_names:
             head = heads.get(section)
             current = False
             dependency = None
@@ -402,7 +408,7 @@ def coverage_disposition(session, source, account_id, codes):
                         dependency = {"unavailable": True}
                 current = matching and _valid_current(session, row, proof)
             if current:
-                removed.add(f"{section}_unsupported")
+                removed.add(_disposition_blocker(section))
             sections.append(
                 {
                     "section": section,
@@ -453,6 +459,7 @@ def coverage_disposition(session, source, account_id, codes):
         "original_sha256": source.document_sha256,
         "source_digest": _source_digest(source),
         "period_scope": "unknown",
+        **({"includes_source_bookkeeping": True} if include_bookkeeping else {}),
         "absent_sections": sorted(
             section
             for section in SHAPES
@@ -526,8 +533,15 @@ def _plan(session, intent, document, filename):
         blockers.add("source_disposition_changed")
     identity = mybroker_identity._prepare(
         session,
-        parse_identity(document, filename, incomplete_draft=True, repeated_occurrences=True),
+        parse_identity(
+            document,
+            filename,
+            incomplete_draft=True,
+            repeated_occurrences=True,
+            allow_pending_trade_captions=True,
+        ),
         [],
+        source_intake=True,
     )
     blockers.update(identity["conflicts"])
     if not identity["can_stage"] or any(
@@ -546,7 +560,9 @@ def _plan(session, intent, document, filename):
                 draft_structure_exceptions,
             )
 
-            structure = draft_structure_exceptions(document, stored, repeated_occurrences=True)
+            structure = draft_structure_exceptions(
+                document, stored, repeated_occurrences=True, allow_pending_trade_captions=True
+            )
             if not structure or not set(structure) <= {
                 "positions_tax_footer_unresolved",
                 "money_controls_unresolved",

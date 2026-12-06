@@ -19,14 +19,18 @@ from hermes_finance.database import coherent_read_snapshot
 from hermes_finance.domain import RubleAmount
 from hermes_finance.domain.broker_money import MoneyIntent
 from hermes_finance.domain.historical_owner_flows import (
+    CLAIMS,
     COMPATIBLE_FLOW_CONTRACT,
+    SECTION_FLOW_CONTRACT,
     SOURCE_CASH_FLOW_CONTRACTS,
+    OwnerCashClaims,
     OwnerFlowIntent,
 )
 from hermes_finance.persistence import (
     Account,
     AppliedStatementEvent,
     AppliedStatementEventRevision,
+    BrokerIdentityMapping,
     BrokerMoneyOccurrenceOwner,
     BrokerMonthApply,
     ExecutedTrade,
@@ -48,11 +52,13 @@ from hermes_finance.services.mybroker_dispositions import accepted_account_bindi
 from hermes_finance.services.mybroker_money_candidates import (
     ADAPTER,
     ADAPTER_V2,
+    FUNDING_ACCOUNT,
     _narratives,
     _read_money_candidates,
 )
 from hermes_finance.services.source_native import stage_native_payout
 from hermes_finance.statement_import.mybroker import (
+    PROVIDER,
     MyBrokerError,
     canonical,
     digest,
@@ -553,7 +559,52 @@ def _coupon(session, intent, decision, observation, occurrences, context, blocke
     }
 
 
-def _funding(session, intent, decision, occurrences, blockers):
+def _funding_source(session, intent, observation, blockers):
+    match = FUNDING_ACCOUNT.fullmatch(observation["description"])
+    if observation["candidate_kind"] != "account_cash_in_candidate" or match is None:
+        return None
+    number = match["account"]
+    if session.scalar(
+        select(Account.id).where(Account.external_code == number).limit(1)
+    ) or session.scalar(
+        select(BrokerIdentityMapping.id)
+        .where(
+            BrokerIdentityMapping.provider == PROVIDER,
+            BrokerIdentityMapping.subject_kind == "account",
+            BrokerIdentityMapping.provider_identity == number,
+            BrokerIdentityMapping.status == "effective",
+        )
+        .limit(1)
+    ):
+        blockers.add("tracked_funding_source_requires_transfer")
+        return None
+    return {
+        "fingerprint": digest([intent.account_id, "income_from_account", match["bank"], number]),
+        "last_four": number[-4:],
+    }
+
+
+def _confirmed_funding_source(session, intent, observation, source):
+    from hermes_finance.services.actual_payouts import _physical
+
+    physical = _physical(session)
+    for (role, target_id), (receipt, proof, target) in latest_proofs(session).items():
+        if (
+            role == "account_funding"
+            and receipt.account_id == intent.account_id
+            and (target.get("facts") or {}).get("event_date", "9999") < observation["date"]
+            and proof.get("funding_source_physical_incarnation") == physical
+            and any(
+                row["target_id"] == target_id and row["fingerprint"] == source["fingerprint"]
+                for row in proof.get("confirmed_funding_sources", [])
+            )
+            and not proof_blockers(session, receipt, proof, target)
+        ):
+            return receipt.request_id
+    return None
+
+
+def _funding(session, intent, decision, observation, occurrences, blockers):
     found = owners(session, occurrences)
     ids = {o["target_id"] for o in found if o["role"] == "account_funding"}
     requested = decision.owner_flow_intent
@@ -583,9 +634,29 @@ def _funding(session, intent, decision, occurrences, blockers):
             expected_revision=read["revision"],
             operation=decision.operation,
         )
-    requested = requested or OwnerFlowIntent(
-        evidence_version="h2-a1-owner-rub-v2", account_id=intent.account_id, seed=decision.seed
-    )
+    if requested is None:
+        from hermes_finance.services.broker_sections import coverage_disposition
+
+        source = session.get(MyBrokerImport, decision.seed.import_id)
+        codes = json.loads(source.normalized_json)["syntax_blockers"]
+        authority = coverage_disposition(
+            session,
+            source,
+            intent.account_id,
+            codes,
+            include_bookkeeping="unparsed_source_rows" in codes,
+        )
+        section_aware = any(
+            section["state"] == "effective"
+            for scope in authority["scopes"]
+            if scope["reporting_month_id"] == intent.reporting_month_id
+            for section in scope["sections"]
+        )
+        requested = OwnerFlowIntent(
+            evidence_version=SECTION_FLOW_CONTRACT if section_aware else COMPATIBLE_FLOW_CONTRACT,
+            account_id=intent.account_id,
+            seed=decision.seed,
+        )
     if (
         requested.operation == "revoke"
         or requested.account_id != intent.account_id
@@ -593,7 +664,27 @@ def _funding(session, intent, decision, occurrences, blockers):
     ):
         blockers.add("owner_flow_intent_scope_mismatch")
         return {"target_id": None, "action": "blocked", "h2_plan": None}
+    source = _funding_source(session, intent, observation, blockers)
     plan = h2._plan(session, requested)
+    prior_source_review = (
+        source
+        and decision.owner_flow_intent is None
+        and requested.flow_id is None
+        and not blockers
+        and plan["blockers"] == ["owner_cash_claims_missing"]
+        and _confirmed_funding_source(session, intent, observation, source)
+    )
+    if prior_source_review:
+        claims = OwnerCashClaims(
+            provenance_kind="owner_attested_source_row",
+            reference=prior_source_review,
+            direction="contribution",
+            source_set_fingerprint=plan["source_set_fingerprint"],
+            review_context_digest=plan["review_context_digest"],
+            **dict.fromkeys(CLAIMS, True),
+        )
+        requested = requested.model_copy(update={"claims": claims})
+        plan = h2._plan(session, requested)
     blockers.update(plan["blockers"])
     if set(map(key, plan["evidence"].get("occurrences", []))) != set(map(key, occurrences)):
         blockers.add("owner_flow_occurrence_set_conflict")
@@ -606,6 +697,11 @@ def _funding(session, intent, decision, occurrences, blockers):
         "action": plan["candidate_action"],
         "owner_flow_intent": requested.model_dump(mode="json"),
         "h2_plan": plan,
+        **(
+            {"funding_source": source, "funding_source_automatic": bool(prior_source_review)}
+            if source
+            else {}
+        ),
     }
 
 
@@ -739,7 +835,7 @@ def _plan(session, intent, originals):
             if dividend_evidence is not None:
                 target_plan.update(dividend_evidence)
         else:
-            target_plan = _funding(session, intent, decision, occurrences, reasons)
+            target_plan = _funding(session, intent, decision, observation, occurrences, reasons)
         target_identity = (decision.role, target_plan["target_id"])
         if target_plan["target_id"] is not None:
             if target_identity in selected_targets:
@@ -821,6 +917,12 @@ def _plan(session, intent, originals):
         "coverage_state": "unknown",
         "exact_return_ready": False,
     }
+    for observation in inventory:
+        if observation["candidate_kind"] == "account_cash_in_candidate":
+            funding_blockers = set()
+            _funding_source(session, intent, observation, funding_blockers)
+            if funding_blockers:
+                observation["funding_source_tracked"] = True
     if intent.contract_version == CONTRACT_V2:
         plan["expected_effects"]["new_dividend_facts"] = sum(
             p["decision"]["role"] == "dividend" and p["target_id"] is None for p in plans
@@ -1184,6 +1286,19 @@ def stage_money(session, intent, plan, base, *, request_id, fingerprint, confirm
         "targets": [_target(session, role, target_id) for role, target_id in target_refs],
         "decisions": [d.model_dump(mode="json") for d in intent.money_decisions],
     }
+    confirmed_funding_sources = [
+        {"target_id": target_id, "fingerprint": decision["funding_source"]["fingerprint"]}
+        for (role, target_id), decision in zip(target_refs, plan["decisions"], strict=True)
+        if role == "account_funding"
+        and decision.get("funding_source")
+        and not decision["funding_source_automatic"]
+        and decision["action"] == "created"
+    ]
+    if confirmed_funding_sources:
+        from hermes_finance.services.actual_payouts import _physical
+
+        proof["confirmed_funding_sources"] = confirmed_funding_sources
+        proof["funding_source_physical_incarnation"] = _physical(session)
     if intent.contract_version == CONTRACT_V3:
         proof["statement_evidence"] = plan["statement_evidence"]
         proof["statement_groups"] = plan["statement_groups"]

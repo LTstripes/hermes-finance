@@ -109,7 +109,13 @@ def settlement_principal_reasons(
     core: dict, settlements: list[dict], *, cash_proof=None
 ) -> list[str]:
     """Accepted native principal check, shared by S2 and zero-write S2b review."""
-    if cash_proof and len(settlements) == 1:
+    from hermes_finance.services.broker_trade_money import STATEMENT_NON_BOND_FEE
+
+    if (
+        cash_proof
+        and cash_proof.get("proof_variant") != STATEMENT_NON_BOND_FEE
+        and len(settlements) == 1
+    ):
         with localcontext() as ctx:
             ctx.prec = 100
             posted = Decimal(settlements[0]["amount"])

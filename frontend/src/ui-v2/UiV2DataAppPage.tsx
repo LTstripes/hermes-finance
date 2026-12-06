@@ -129,15 +129,10 @@ function SettingsPanel() {
 
   return (
     <UiV2Panel
-      action={
-        <span className={`${dataStyles.modeBadge} ${dataStyles.modeBadgeMutate}`}>
-          Изменяет данные
-        </span>
-      }
-      eyebrow="Локальная конфигурация"
+      eyebrow=""
       id="data-app-settings-title"
       testIdPrefix="data-app"
-      title="Параметры приложения"
+      title="Язык, время и история дохода"
       wide
     >
       {loading ? (
@@ -220,10 +215,6 @@ function SettingsPanel() {
             ) : null}
           </div>
 
-          <div className={dataStyles.badgeRow}>
-            <span className={dataStyles.readOnlyBadge}>Только чтение</span>
-            <span className={styles.note}>Валютный контекст не редактируется на этом экране.</span>
-          </div>
           <dl className={styles.readOnlyGrid} aria-label="Контекст расчётов">
             <div className={styles.readOnlyItem}>
               <dt>Базовая валюта</dt>
@@ -243,10 +234,6 @@ function SettingsPanel() {
             <strong>
               Цель пассивного дохода: {formatMoney(settings.passive_income_goal.amount)}
             </strong>
-            <span className={styles.note}>
-              Цель не редактируется в разделе «Данные и приложение», чтобы не создавать второй
-              редактор.
-            </span>
             <div className={styles.goalActions}>
               <Link to="/v2/income">Открыть «Доход и планы» →</Link>
               <Link to="/v2/income/goals">Открыть цели →</Link>
@@ -265,9 +252,6 @@ function SettingsPanel() {
           ) : null}
 
           <div className={styles.actions}>
-            <p className={styles.note}>
-              Без облака, авторизации и телеметрии. Сохраняются только изменённые поля.
-            </p>
             <button className={styles.primaryButton} disabled={!dirty || saving} type="submit">
               {saving ? "Сохраняем…" : "Сохранить настройки"}
             </button>
@@ -288,11 +272,7 @@ export default function UiV2DataAppPage() {
     target?.focus({ preventScroll: true });
   }, [diagnostics, location.hash]);
   return (
-    <UiV2DataFrame
-      active="app"
-      subtitle="Локальные настройки, налоговые правила и сведения о текущей среде исполнения."
-      title="Настройки"
-    >
+    <UiV2DataFrame active="app" title="Приложение">
       <nav aria-label="Настройки и диагностика" className={dataStyles.chips}>
         <Link
           aria-current={!diagnostics ? "location" : undefined}
@@ -310,11 +290,13 @@ export default function UiV2DataAppPage() {
         </Link>
       </nav>
       <div className={styles.stack}>
-        <section aria-labelledby="settings" hidden={diagnostics}>
+        <section
+          aria-labelledby="data-app-settings-title"
+          id="settings"
+          tabIndex={-1}
+          hidden={diagnostics}
+        >
           <div className={styles.stack}>
-            <h2 id="settings" tabIndex={-1}>
-              Настройки приложения
-            </h2>
             <SettingsPanel />
 
             <div className={styles.compatPanel} data-testid="data-app-tax">
@@ -327,9 +309,6 @@ export default function UiV2DataAppPage() {
           <div className={styles.compatPanel} data-testid="data-app-diagnostics">
             <div className={dataStyles.badgeRow}>
               <span className={dataStyles.readOnlyBadge}>Только чтение</span>
-              <span className={styles.note}>
-                Проверка не изменяет настройки или финансовые данные.
-              </span>
             </div>
             <div className={styles.diagnosticsAnchor} id="diagnostics" tabIndex={-1}>
               <h2 tabIndex={-1}>Диагностика</h2>
