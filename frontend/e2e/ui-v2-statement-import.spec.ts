@@ -567,9 +567,8 @@ test("legacy payout PDF entry expands the old importer and retains the Month fil
   await expect(page).toHaveURL(/\/v2\/close\?month=12&panel=brokers$/);
   await openMonthPdf(page);
   await expect(page.getByRole("button", { name: "Проверить отчёт" })).toBeVisible();
-  expect(api.posts).toEqual([
-    "POST /api/months/12/broker-sources",
-    "POST /api/statement-import/inspect",
-  ]);
+  // The legacy route still retains its explicit importer, but a PDF uploaded
+  // without an accepted XML must not inspect or prepare payout writes here.
+  expect(api.posts).toEqual(["POST /api/months/12/broker-sources"]);
   expect(api.errors).toEqual([]);
 });
