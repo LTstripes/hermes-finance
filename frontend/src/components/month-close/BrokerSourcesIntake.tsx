@@ -853,7 +853,7 @@ export function BrokerSourcesIntake({
           ) : query.isError ? (
             <p role="status">{copy.readFailed}</p>
           ) : currentFiles.length ? (
-            <ul>
+            <ul aria-label="Текущие файлы месяца">
               {currentFiles.map((item) => (
                 <li key={`${item.kind}:${item.document_sha256}`}>
                   <strong>{item.filename || slotLabel(item)}</strong>

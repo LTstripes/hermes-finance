@@ -1839,9 +1839,9 @@ test("closed statement remarks and file counts stay explicit at desktop zoom @vi
     await expect(page.locator("#month-panel-total")).toHaveText("2 счёта · 3 файла");
     const accounts = page.getByRole("list", { name: "Выписки по счетам" });
     await expect(accounts.getByRole("listitem")).toHaveCount(2);
-    await expect(
-      page.getByRole("list", { name: "Депозитарные отчёты о выплатах" }).getByRole("listitem"),
-    ).toHaveCount(1);
+    const currentFiles = page.getByRole("list", { name: "Текущие файлы месяца" });
+    await expect(currentFiles.getByRole("listitem")).toHaveCount(3);
+    await expect(currentFiles.getByText("Отчёт о доходах (PDF)", { exact: true })).toHaveCount(1);
     for (const account of ["SYNTHETIC-A", "SYNTHETIC-B"])
       await expect(accounts.getByText(account, { exact: true })).toHaveCount(1);
     const details = page.getByText("Подробнее о разборе файлов", { exact: true });
