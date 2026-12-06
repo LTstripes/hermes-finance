@@ -28,6 +28,8 @@ export type BrokerSource = {
   exceptions: string[];
   review_issues?: BrokerSourceIssue[];
   information_codes?: string[];
+  row_count?: number;
+  accepted_count?: number;
   head_seq: number;
   request_ids: string[];
 };

@@ -277,6 +277,18 @@ The normal presentation is one month workspace with a useful instrument detail. 
 
 This target changes neither journal Save into financial Apply nor a forecast into confirmed income. Implement the missing statement → identity/position → forecast connection through the accepted contracts, preserving provenance, deduplication, currentness and manual facts. Do not introduce another finance ledger to hide a disconnected workflow.
 
+The month workspace accepts XML and Alfa investment PDFs in one file selection.
+After the existing source-intake write and independent reread, it reuses the
+effective account mappings and the existing BrokerMonth Apply, Money evidence,
+and investment-report proof contracts automatically for an open DRAFT month.
+Known, unambiguous facts complete without a second confirmation; exact trade
+settlements stay with their accepted trade cash legs and are not posted again
+through Money. Unsupported or ambiguous mappings and operations remain visible
+as partial results. A single per-file summary follows independent financial
+readbacks. PDF proof reconciliation does not create financial authority or
+close the month. This composes existing parsers and financial mechanisms; it
+does not create a parallel importer or journal.
+
 The backend [saved-statement payout preview](ARCHITECTURE_AND_CONTRACTS.md#c9-source-payout-preview)
 exposes dated source-observed quantity and actual-vs-schedule candidates to typed consumers.
 It is provisional and read-only; an ambiguous paid match needs review and cannot count

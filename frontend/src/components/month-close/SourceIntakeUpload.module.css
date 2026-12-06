@@ -24,6 +24,22 @@
   margin: 0;
 }
 
+.workflowResult {
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 12px 14px;
+  min-width: 0;
+}
+.workflowResult h4,
+.workflowResult p {
+  margin: 0 0 8px;
+}
+.workflowResult ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
+
 .contractNumber {
   display: block;
   color: var(--muted);

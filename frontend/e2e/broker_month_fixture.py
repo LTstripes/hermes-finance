@@ -44,20 +44,29 @@ def main():
             create_account(session, name="Synthetic broker", account_type="brokerage")
             create_account(session, name="Unrelated synthetic deposit", account_type="deposit")
             create_account(session, name="Synthetic structural broker", account_type="brokerage")
-            create_instrument(
+            synthetic_stock = create_instrument(
                 session,
                 name="Synthetic stock",
                 instrument_type="stock",
                 isin="RU000A000000",
                 currency="RUB",
             )
-            create_instrument(
+            synthetic_bond = create_instrument(
                 session,
                 name="Synthetic bond",
                 instrument_type="bond",
                 isin="RU000A000001",
                 currency="RUB",
             )
+            for instrument in (synthetic_stock, synthetic_bond):
+                confirm_mapping(
+                    session,
+                    provider="alfa_mybroker",
+                    subject_kind="instrument",
+                    provider_identity=instrument.isin,
+                    hermes_target_id=instrument.id,
+                    observed_isin=instrument.isin,
+                )
             for number, end in (
                 (1, 31),
                 (2, 28),
@@ -199,7 +208,13 @@ def main():
                 account = create_account(
                     session, name=f"Workspace synthetic {alias}", account_type=kind
                 )
-                for identity in (alias, alias + "-000"):
+                acceptance_alias = "7313171" if alias == "7114001" else "7313172"
+                for identity in (
+                    alias,
+                    alias + "-000",
+                    acceptance_alias,
+                    acceptance_alias + "-000",
+                ):
                     confirm_mapping(
                         session,
                         provider="alfa_mybroker",
@@ -340,7 +355,13 @@ def main():
 
         @app.get("/api/synthetic-broker-source/{kind}")
         def source(kind: str):
-            if kind in {"steps-income", "steps-investment", "steps-historical-investment"}:
+            if kind in {
+                "steps-income",
+                "steps-investment",
+                "steps-historical-investment",
+                "steps-investment-october",
+                "issue1317-investment",
+            }:
                 from _statement_pdf import build_income_report_pdf, build_text_pdf
 
                 if kind == "steps-income":
@@ -358,11 +379,29 @@ def main():
                     period = (
                         "01.01.2039 по 31.10.2039"
                         if kind == "steps-historical-investment"
+                        else "01.10.2040 по 31.10.2040"
+                        if kind in {"steps-investment-october", "issue1317-investment"}
                         else "01.08.2042 по 31.08.2042"
                     )
-                    document = build_text_pdf(
-                        [[(40.0, 800.0, "Инвестиционный отчёт"), (40.0, 760.0, f"Период с {period}")]]
+                    fragments = [
+                        (40.0, 800.0, "Инвестиционный отчёт"),
+                        (40.0, 760.0, f"Период с {period}"),
+                    ]
+                if kind == "steps-investment-october":
+                    fragments.extend(
+                        [
+                            (40.0, 720.0, "Счёт 7114001 за период с 01.10.2040 по 31.10.2040"),
+                            (40.0, 690.0, "Счёт 7114002 за период с 01.10.2040 по 31.10.2040"),
+                        ]
                     )
+                elif kind == "issue1317-investment":
+                    fragments.extend(
+                        [
+                            (40.0, 720.0, "Счёт 7313171 за период с 01.10.2040 по 31.10.2040"),
+                            (40.0, 690.0, "Счёт 7313172 за период с 01.10.2040 по 31.10.2040"),
+                        ]
+                    )
+                    document = build_text_pdf([fragments])
                 return Response(document, media_type="application/pdf")
             if kind == "dividend-settlement":
                 from test_statement_import_payout_reconciliation import (
@@ -382,6 +421,16 @@ def main():
                 )
             if kind in {"workspace-october-a", "workspace-october-b"}:
                 alias = b"7114001" if kind.endswith("a") else b"7114002"
+                raw = (
+                    broker_month_xml(bond=True, unsupported=False)
+                    .replace(b"1234567", alias)
+                    .replace(b"31.12.2029", b"30.09.2040")
+                    .replace(b".01.2030", b".10.2040")
+                    .replace(b"2030-01-", b"2040-10-")
+                )
+                return Response(raw, media_type="application/xml")
+            if kind in {"issue1317-october-a", "issue1317-october-b"}:
+                alias = b"7313171" if kind.endswith("a") else b"7313172"
                 raw = (
                     broker_month_xml(bond=True, unsupported=False)
                     .replace(b"1234567", alias)
