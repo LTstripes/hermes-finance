@@ -27,13 +27,7 @@ import {
   unavailable,
 } from "./returns/model";
 import { capitalGoldTarget, goldTargets } from "./returns/navigation";
-import {
-  accountHref,
-  type GoldTarget,
-  hasHomeHeadline,
-  headlineKey,
-  overviewQuery,
-} from "./returns/overall";
+import { accountHref, type GoldTarget, headlineKey, overviewQuery } from "./returns/overall";
 import styles from "./returns/Returns.module.css";
 import { ReturnsCouponIncome } from "./returns/ReturnsCouponIncome";
 import { ReturnsAnnualRate } from "./returns/ReturnsAnnualRate";
@@ -112,9 +106,7 @@ export default function UiV2ReturnsPage() {
   // A direct visit starts one overview read. Navigation from Home can reuse
   // its securities subtotal or revalidate it if a write retired both reads.
   const needsHeadline =
-    !params.size &&
-    (invalidated || !queryClient.getQueryData(overviewQuery.queryKey)) &&
-    hasHomeHeadline(queryClient);
+    !params.size && (invalidated || !queryClient.getQueryData(overviewQuery.queryKey));
   const headline = useQuery({
     queryKey: headlineKey,
     queryFn: ({ signal }) => getHomeSummary(signal),

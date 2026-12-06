@@ -5,8 +5,8 @@ import { afterEach, expect, test, vi } from "vitest";
 import { notifyApiWrite } from "../api/client";
 import type { Overall } from "./returns/overall";
 import { homeSummaryFixture, incomeFixture, overallFixture } from "./returns/overallFixtures";
-import UiV2ReturnsPage from "./UiV2ReturnsPage";
 import { UiV2ReturnsEntry } from "./UiV2Entry";
+import UiV2ReturnsPage from "./UiV2ReturnsPage";
 
 const response = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -51,7 +51,7 @@ function Location() {
 function setup(
   path = "/v2/returns",
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-  page = <UiV2ReturnsPage />,
+  page = <UiV2ReturnsEntry />,
 ) {
   return render(
     <QueryClientProvider client={client}>
@@ -325,23 +325,40 @@ test("sorts and displays a native instrument period despite stale account proof"
   expect(within(rows[2]).getAllByRole("cell")[0]).toHaveTextContent("—");
 });
 
-test("a direct route starts one overview read before the page chunk finishes mounting", async () => {
+test("a direct route shows the current headline before loading the full overview", async () => {
   const data = overallFixture();
-  let finish!: (r: Response) => void;
-  const calls = install(data, (url) =>
-    url.pathname.endsWith("/overall")
-      ? new Promise((resolve) => {
-          finish = resolve;
-        })
-      : undefined,
-  );
+  const headline = homeSummaryFixture(data);
+  headline.result.amount = { ...headline.result.amount, value: "5000" };
+  let finishHeadline!: (r: Response) => void;
+  let finishOverview!: (r: Response) => void;
+  const calls = install(data, (url) => {
+    if (url.pathname.endsWith("/home-summary"))
+      return new Promise((resolve) => {
+        finishHeadline = resolve;
+      });
+    if (url.pathname.endsWith("/overall"))
+      return new Promise((resolve) => {
+        finishOverview = resolve;
+      });
+    return undefined;
+  });
   setup("/v2/returns", undefined, <UiV2ReturnsEntry />);
   expect(calls.filter((url) => url.includes("/api/returns/"))).toEqual([
+    "/api/returns/home-summary",
+  ]);
+  await act(async () => finishHeadline(response(headline)));
+  expect(await screen.findByRole("region", { name: "Результат" })).toHaveTextContent(
+    "Результат по бумагам",
+  );
+  await waitFor(() =>
+    expect(calls).toContain("/api/returns/overall?include_instrument_summaries=true"),
+  );
+  await act(async () => finishOverview(response(data)));
+  await screen.findByRole("table");
+  expect(calls.filter((url) => url.includes("/api/returns/"))).toEqual([
+    "/api/returns/home-summary",
     "/api/returns/overall?include_instrument_summaries=true",
   ]);
-  await act(async () => finish(response(data)));
-  await screen.findByRole("table");
-  expect(calls.filter((url) => url.includes("/api/returns/"))).toHaveLength(1);
 });
 
 test("different account periods stay separate and preserve the instrument list", async () => {
@@ -357,7 +374,10 @@ test("different account periods stay separate and preserve the instrument list",
   expect(screen.queryByRole("region", { name: "Депозиты" })).toBeNull();
   expect(screen.queryByText("Счета и периоды")).toBeNull();
   expect(screen.queryByText("Фактически полученные выплаты")).toBeNull();
-  expect(calls).toEqual(["/api/returns/overall?include_instrument_summaries=true"]);
+  expect(calls).toEqual([
+    "/api/returns/home-summary",
+    "/api/returns/overall?include_instrument_summaries=true",
+  ]);
   expect(screen.queryByRole("region", { name: "Доходность периода" })).toBeNull();
 });
 
@@ -459,7 +479,10 @@ test("one account selection keeps its own period without inventing an aggregate 
   );
   expect(screen.getByRole("region", { name: "Результат" })).toHaveTextContent("−4 ₽");
   expect(screen.queryByRole("region", { name: "Доходность периода" })).toBeNull();
-  expect(calls).toHaveLength(1);
+  expect(calls).toEqual([
+    "/api/returns/home-summary",
+    "/api/returns/overall?include_instrument_summaries=true",
+  ]);
 });
 test("exact native account eligibility excludes conflicts, keeps source provisional numbers and known zero", async () => {
   const data = overallFixture();
@@ -554,7 +577,7 @@ test("paid income loads on disclosure, filters selected accounts and retains rep
   setup();
   const coupon = await screen.findByRole("region", { name: "Полученные купоны" });
   expect(coupon).toHaveTextContent("35 ₽");
-  expect(calls).toHaveLength(1);
+  expect(calls).toHaveLength(2);
   fireEvent.click(within(coupon).getByText("По инструментам", { exact: true }));
   await waitFor(() =>
     expect(calls.filter((c) => c.includes("income?kind=coupon"))).toHaveLength(1),
@@ -619,7 +642,11 @@ test("backend account labels replace browser aliases and gold quantities stay co
 
 test("gold exact target opens only its source and never dispatches a financial write", async () => {
   const calls = install();
-  setup("/v2/returns?capital_account=10&gold_instrument=20#returns-gold");
+  setup(
+    "/v2/returns?capital_account=10&gold_instrument=20#returns-gold",
+    undefined,
+    <UiV2ReturnsPage />,
+  );
   await screen.findByRole("button", { name: "Предпросмотр истории" });
   await waitFor(() =>
     expect(calls.filter((c) => c.includes("owner-manual-gold-history"))).toHaveLength(1),
@@ -667,7 +694,10 @@ test("instrument results retain each account's money, rate and own dates, includ
   expect(a).toHaveTextContent("—");
   expect(b).toHaveTextContent("−4 ₽");
   expect(table.querySelector("details")).toBeNull();
-  expect(calls).toEqual(["/api/returns/overall?include_instrument_summaries=true"]);
+  expect(calls).toEqual([
+    "/api/returns/home-summary",
+    "/api/returns/overall?include_instrument_summaries=true",
+  ]);
 });
 
 test("partial account and income subtotals are marked once, also for screen readers", async () => {

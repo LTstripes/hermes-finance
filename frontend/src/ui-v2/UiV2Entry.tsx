@@ -7,7 +7,8 @@ import { savedPortfolioSelection } from "./returns/portfolioSelection";
 import { ReturnsMonthRedirect } from "./returns/ReturnsMonthRedirect";
 import { validIsin } from "./returns/navigation";
 import { readDisplayNames } from "./returns/dashboard";
-import { hasHomeHeadline, overviewQuery } from "./returns/overall";
+import { getHomeSummary } from "./returns/homeSummary";
+import { headlineKey, overviewQuery } from "./returns/overall";
 
 import { UiV2Shell } from "./UiV2Shell";
 import { UiV2Skeleton } from "./UiV2StateBlocks";
@@ -161,11 +162,16 @@ export function UiV2ReturnsEntry() {
 
 function ReturnsOverviewEntry({ filtered }: { filtered: boolean }) {
   const client = useQueryClient();
-  // Start the direct read alongside the page chunk. A cached/ongoing Home
-  // headline is handled by the page so it can revalidate it before details.
+  // Start the light, current Home result alongside the page chunk. The page
+  // shows it first, then loads the full instrument overview for the table.
   useQuery({
-    ...overviewQuery,
-    enabled: !client.getQueryData(overviewQuery.queryKey) && (filtered || !hasHomeHeadline(client)),
+    queryKey: headlineKey,
+    queryFn: ({ signal }) => getHomeSummary(signal),
+    staleTime: 5 * 60 * 1000,
+    enabled:
+      !filtered &&
+      !client.getQueryData(overviewQuery.queryKey) &&
+      !client.getQueryData(headlineKey),
   });
   return (
     <SuspenseFrame>
