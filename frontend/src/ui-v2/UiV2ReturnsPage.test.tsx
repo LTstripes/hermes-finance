@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { notifyApiWrite } from "../api/client";
+import { displayWhole } from "./returns/model";
 import type { Overall } from "./returns/overall";
 import { homeSummaryFixture, incomeFixture, overallFixture } from "./returns/overallFixtures";
 import { UiV2ReturnsEntry } from "./UiV2Entry";
@@ -347,12 +348,15 @@ test("a direct route shows the current headline before loading the full overview
     "/api/returns/home-summary",
   ]);
   await act(async () => finishHeadline(response(headline)));
-  expect(await screen.findByRole("region", { name: "Результат" })).toHaveTextContent(
-    "Результат по бумагам",
+  const result = await screen.findByRole("region", { name: "Результат" });
+  expect(within(result).getByText("Результат по бумагам")).toBeVisible();
+  expect(result.querySelector("strong")?.textContent?.replace(/\s/g, "")).toBe(
+    displayWhole(headline.result.amount, true).replace(/\s/g, ""),
   );
   await waitFor(() =>
     expect(calls).toContain("/api/returns/overall?include_instrument_summaries=true"),
   );
+  expect(screen.queryByRole("table")).toBeNull();
   await act(async () => finishOverview(response(data)));
   await screen.findByRole("table");
   expect(calls.filter((url) => url.includes("/api/returns/"))).toEqual([
