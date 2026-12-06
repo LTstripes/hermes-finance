@@ -1438,12 +1438,15 @@ test("ui-v2 Month payout entry source actual forecast historical date Back Reloa
   await expect(page.getByRole("region", { name: "Будущие кандидаты (future)" })).toHaveCount(0);
   expect(previewBodies).toHaveLength(0);
   await nav.getByRole("link", { name: /Брокерские выписки/ }).click();
-  {
-    const parsing = page.getByText("Подробнее о разборе файлов", { exact: true });
-    if (!(await parsing.evaluate((element) => element.closest("details")?.open)))
-      await parsing.click();
-  }
-  await page.getByText("Подробности разбора и сохранение месяца", { exact: true }).click();
+  const sourceDetails = page.getByText("Подробности источников и исправление сопоставлений", {
+    exact: true,
+  });
+  if (!(await sourceDetails.evaluate((element) => element.closest("details")?.open)))
+    await sourceDetails.click();
+  const accountDetails = page.getByText("Подробности разбора и сохранение месяца", {
+    exact: true,
+  });
+  await accountDetails.click();
   await page.getByLabel("Сохранённый разбор").selectOption("1");
   await page.getByLabel("Валюта предложения счёта").fill("RUB");
   await nav.getByRole("link", { name: /^Выплаты/ }).click();
@@ -1454,12 +1457,9 @@ test("ui-v2 Month payout entry source actual forecast historical date Back Reloa
   await expect(page).toHaveURL(/panel=payouts/);
   await page.goBack();
   await expect(page).toHaveURL(/panel=brokers/);
-  {
-    const parsing = page.getByText("Подробнее о разборе файлов", { exact: true });
-    if (!(await parsing.evaluate((element) => element.closest("details")?.open)))
-      await parsing.click();
-  }
-  await page.getByText("Подробности разбора и сохранение месяца", { exact: true }).click();
+  if (!(await sourceDetails.evaluate((element) => element.closest("details")?.open)))
+    await sourceDetails.click();
+  await accountDetails.click();
   await expect(page.getByLabel("Валюта предложения счёта")).toHaveValue("");
   await nav.getByRole("link", { name: /^Выплаты/ }).click();
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
