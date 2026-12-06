@@ -652,7 +652,13 @@ test("ui-v2 returns leaders: long names and exact amounts stay aligned @viewport
   earlySummary.result.amount = { ...earlySummary.result.amount, value: "5000" };
   const calls: string[] = [];
   let releaseOverview!: () => void;
-  let overviewHeld = true;
+  let overviewReleased = false;
+  const overviewGate = new Promise<void>((resolve) => {
+    releaseOverview = () => {
+      overviewReleased = true;
+      resolve();
+    };
+  });
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     async (route) => {
@@ -662,12 +668,7 @@ test("ui-v2 returns leaders: long names and exact amounts stay aligned @viewport
       expect(request.method()).toBe("GET");
       if (await fulfillReturnsNeighbour(route, body, earlySummary)) return;
       expect(new URL(request.url()).pathname).toBe("/api/returns/overall");
-      if (overviewHeld) {
-        overviewHeld = false;
-        await new Promise<void>((resolve) => {
-          releaseOverview = resolve;
-        });
-      }
+      if (!overviewReleased) await overviewGate;
       await route.fulfill({ json: body });
     },
   );
