@@ -749,6 +749,7 @@ export function BrokerSourcesIntake({
                 return (
                   // biome-ignore lint/suspicious/noArrayIndexKey: File batch order is the upload request identity.
                   <li key={`${index}:${item.name}`}>
+                    <strong>{item.name}</strong>
                     <p>{item.summary}</p>
                     {item.unconfirmed && (
                       <small>
