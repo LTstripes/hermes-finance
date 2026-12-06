@@ -359,6 +359,12 @@ async function openMonthPdf(page: Page) {
     mimeType: "application/pdf",
     buffer: SYNTHETIC_PDF,
   });
+  const details = page.getByText("Подробности источников и исправление сопоставлений", {
+    exact: true,
+  });
+  await expect(details).toBeVisible();
+  if (!(await details.evaluate((element) => element.closest("details")?.open)))
+    await details.click();
   await page.getByRole("button", { name: "Проверить выплаты", exact: true }).click();
   await expect(page.getByRole("button", { name: "Проверить отчёт" })).toBeVisible();
 }
