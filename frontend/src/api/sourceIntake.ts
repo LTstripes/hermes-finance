@@ -45,6 +45,12 @@ export type SourceIntake = {
   exceptions: string[];
   financial_authority: "none";
   finance_link: { request_id: string; blockers: string[] } | null;
+  money_classifications?: {
+    source_reference: string;
+    classification: string;
+    origin: "default_rule" | "user_choice";
+    status: "assumed" | "confirmed";
+  }[];
   history: { seq: number; operation: string; request_id: string; reviewer: string }[];
 };
 export type IntakeAck = {

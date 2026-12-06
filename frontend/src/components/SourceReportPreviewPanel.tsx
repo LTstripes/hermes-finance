@@ -141,6 +141,7 @@ export function SourceReportPreviewPanel({
           ...intent,
           form_token: p.form_token,
           replace_existing: replaceExisting,
+          ...(monthPdf?.name ? { display_filename: monthPdf.name } : {}),
         }),
         intent,
       );

@@ -50,6 +50,11 @@ def _rows(session, model):
     return list(session.scalars(select(model).order_by(*model.__table__.primary_key)))
 
 
+def _display_filename(filename):
+    name = str(filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    return "".join(character for character in name if character.isprintable()).strip()[:255]
+
+
 def _events(session, original_id):
     rows = list(
         session.scalars(
@@ -333,6 +338,7 @@ def save_intake(
                     document_sha256=material["source"]["document_sha256"],
                     byte_length=len(document),
                     filename_digest=digest(filename),
+                    filename=_display_filename(filename),
                     provider=evidence["provider"],
                     covered_from=date.fromisoformat(evidence["covered_from"]),
                     covered_to=date.fromisoformat(evidence["covered_to"]),
@@ -863,6 +869,7 @@ def _view(session, original, *, include_money_classifications=True):
         "contract_version": CONTRACT,
         "id": original.id,
         "document_sha256": original.document_sha256,
+        "filename": original.filename,
         "generation": manifest["generation"],
         "head_seq": events[-1].seq,
         "manifest_digest": digest(manifest),

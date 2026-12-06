@@ -1654,6 +1654,61 @@ def test_month_broker_sources_xml_partial_success_and_get_recovery(database, nat
     assert rejected.status_code == 409
 
 
+def test_month_broker_sources_safely_retires_unapplied_xml_and_accepts_replacement(database):
+    scope = _broker_month_setup(database)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{scope['reporting_month_id']}/broker-sources"
+    xml = broker_month_xml()
+    saved = client.post(
+        path,
+        files={"files": (FILENAME, xml, "application/xml")},
+        data={"request_id": "retireable-source"},
+    )
+    assert saved.status_code == 200, saved.text
+    item = saved.json()["items"][0]
+    assert item["deletable"] is True
+    before = _all_month_tables(database)
+    removed = client.delete(f"{path}/xml/{item['intake_id']}")
+    assert removed.status_code == 200, removed.text
+    assert removed.json() == {"retired_files": 1, "financial_effects": 0}
+    assert client.get(path).json()["items"] == []
+    assert _all_month_tables(database) == before
+    # A valid replacement becomes current only after its own save succeeds.
+    replacement = b"\n" + xml
+    replaced = client.post(
+        path,
+        files={"files": ("replacement.xml", replacement, "application/xml")},
+        data={"request_id": "replacement-source"},
+    )
+    assert replaced.status_code == 200, replaced.text
+    assert len(replaced.json()["items"]) == 1
+    assert replaced.json()["items"][0]["document_sha256"] != item["document_sha256"]
+    assert client.get(path).json()["items"][0]["filename"] == "replacement.xml"
+
+
+def test_month_broker_source_delete_refuses_xml_with_applied_financial_facts(database):
+    scope = _broker_month_setup(database)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{scope['reporting_month_id']}/broker-sources"
+    xml = broker_month_xml()
+    saved = client.post(
+        path,
+        files={"files": (FILENAME, xml, "application/xml")},
+        data={"request_id": "owned-source"},
+    )
+    item = saved.json()["items"][0]
+    preview = _broker_month_preview(client, scope, xml)
+    applied = _broker_month_apply(client, scope, preview, xml)
+    assert applied.status_code == 200, applied.text
+    current = client.get(path).json()["items"][0]
+    assert current["deletable"] is False
+    before = _all_month_tables(database)
+    rejected = client.delete(f"{path}/xml/{item['intake_id']}")
+    assert rejected.status_code == 409
+    assert rejected.json()["error"]["code"] == "conflict"
+    assert _all_month_tables(database) == before
+
+
 def test_month_broker_sources_recognized_structure_keeps_saved_decisions_without_new_prompt(
     database,
 ):
@@ -1878,6 +1933,7 @@ def test_month_broker_pdf_identity_period_privacy_and_explicit_apply(database):
     assert item["state"] == "needs_decision"
     assert item["accepted_count"] == 0
     assert item["covered_from"] == "2026-01-20"
+    assert item["filename"] == "synthetic-private-name.pdf"
     after = _tables(database)
     assert (
         post(filename="renamed.pdf", key="renamed").json()["results"][0]["error"]["code"]
@@ -1887,7 +1943,6 @@ def test_month_broker_pdf_identity_period_privacy_and_explicit_apply(database):
     serialized = json.dumps(after, default=str, ensure_ascii=False)
     for private in (
         "%PDF",
-        "synthetic-private-name.pdf",
         "SYNTHETIC BANK",
         "40817810100000000000",
         "Synthetic Equity One",
@@ -1966,6 +2021,41 @@ def test_month_broker_pdf_partial_apply_keeps_confirmation(database):
     assert item["state"] == "needs_decision"
     assert item["accepted_count"] == 1
     assert item["row_count"] == 2
+
+
+def test_month_broker_pdf_replacement_and_deletion_change_only_source_evidence(database):
+    from _statement_pdf import build_income_report_pdf
+    from test_statement_import_apply import build_env
+
+    with database.session_factory() as session:
+        month_id, _, _ = build_env(session)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{month_id}/broker-sources"
+    original = build_income_report_pdf()
+    first = client.post(
+        path,
+        files={"files": ("first.pdf", original, "application/pdf")},
+        data={"request_id": "pdf-first-revision"},
+    )
+    assert first.status_code == 200, first.text
+    assert len(first.json()["items"]) == 1
+    before = _all_month_tables(database)
+    replacement = build_income_report_pdf([{"payment_date": "22.01.2026"}])
+    second = client.post(
+        path,
+        files={"files": ("replacement.pdf", replacement, "application/pdf")},
+        data={"request_id": "pdf-second-revision"},
+    )
+    assert second.status_code == 200, second.text
+    assert len(second.json()["items"]) == 1
+    assert second.json()["items"][0]["filename"] == "replacement.pdf"
+    assert _all_month_tables(database) == before
+    sha = second.json()["items"][0]["document_sha256"]
+    removed = client.delete(f"{path}/income/{sha}")
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["financial_effects"] == 0
+    assert client.get(path).json()["items"] == []
+    assert _all_month_tables(database) == before
 
 
 @pytest.mark.parametrize("mode", ["default", "unknown", "selected", "official", "conflict"])
@@ -2098,3 +2188,25 @@ def test_review_summary_policy_aba_keeps_distinct_assumption_revision(database):
     assert source_intake.PENDING in view["exceptions"]
     plan = _broker_month_preview(client, scope, xml)
     assert not plan["can_apply"] and not plan["identity"]["can_stage"]
+
+
+def test_explicitly_declined_money_row_survives_source_reload_without_financial_write(database):
+    scope = _broker_month_setup(database)
+    client = TestClient(create_app(database=database))
+    view = save(client, broker_month_xml(unsupported=True), scope)
+    money = next(row for row in view["money_classifications"] if row["classification"] == "unknown")
+    before = _all_month_tables(database)
+
+    response = client.put(
+        f"/api/source-intakes/{view['id']}/money-classifications/{money['source_reference']}",
+        json={"classification": "unknown"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["origin"] == "user_choice"
+    assert response.json()["status"] == "confirmed"
+
+    current = client.get(f"/api/months/{scope['reporting_month_id']}/broker-sources").json()
+    item = current["items"][0]
+    choice = next(row for row in item["money_decisions"] if row["classification"] == "unknown")
+    assert choice == {"ordinal": 0, "classification": "unknown", "status": "confirmed"}
+    assert _all_month_tables(database) == before

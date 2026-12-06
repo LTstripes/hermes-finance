@@ -246,6 +246,7 @@ class SourceIntakeOriginal(Base):
     document_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     byte_length: Mapped[int] = mapped_column(Integer, nullable=False)
     filename_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    filename: Mapped[str | None] = mapped_column(Text, nullable=True)
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     covered_from: Mapped[date] = mapped_column(Date, nullable=False)
     covered_to: Mapped[date] = mapped_column(Date, nullable=False)
@@ -419,6 +420,8 @@ class SourceReturnProof(Base):
     request_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     proof_version: Mapped[str] = mapped_column(String(32), nullable=False)
     dependency_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    # A safe display basename only. The original PDF stays with the Owner.
+    display_filename: Mapped[str | None] = mapped_column(Text, nullable=True)
     evidence_json: Mapped[str] = mapped_column(Text, nullable=False)
     confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 

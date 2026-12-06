@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
   applyMonth: vi.fn(),
   readMonth: vi.fn(),
   previewMoney: vi.fn(),
+  prepareMoney: vi.fn(),
   applyMoney: vi.fn(),
   readMoney: vi.fn(),
   previewProof: vi.fn(),
@@ -18,11 +19,13 @@ const api = vi.hoisted(() => ({
   readProof: vi.fn(),
   reports: vi.fn(),
   readSources: vi.fn(),
+  saveProofName: vi.fn(),
   instruments: vi.fn(),
   inspectStatement: vi.fn(),
   prepareStatement: vi.fn(),
   applyStatement: vi.fn(),
   verifyStatement: vi.fn(),
+  flows: vi.fn(),
 }));
 const readbacks = new Map<string, BrokerMonthReadback>();
 const accountByRequest = new Map<string, number>();
@@ -39,6 +42,7 @@ vi.mock("./brokerMonths", () => ({
 }));
 vi.mock("./brokerMoney", () => ({
   previewStatementMoney: api.previewMoney,
+  previewBrokerMoney: api.prepareMoney,
   applyStatementMoney: api.applyMoney,
   readBrokerMoney: api.readMoney,
 }));
@@ -48,8 +52,13 @@ vi.mock("./sourceReportPreview", () => ({
   getInvestmentProofRequest: api.readProof,
   getInvestmentReports: api.reports,
 }));
-vi.mock("./brokerSources", () => ({ readBrokerSources: api.readSources }));
+vi.mock("./brokerSources", () => ({
+  readBrokerSources: api.readSources,
+  brokerFileIdentity: async () => ({ document_sha256: "PDF-SHA" }),
+  saveInvestmentProofDisplayName: api.saveProofName,
+}));
 vi.mock("./instruments", () => ({ listInstruments: api.instruments }));
+vi.mock("./investmentFlows", () => ({ listInvestmentFlows: api.flows }));
 vi.mock("./statementImport", () => ({
   inspectStatement: api.inspectStatement,
   prepareStatement: api.prepareStatement,
@@ -164,7 +173,7 @@ beforeEach(() => {
   });
   api.readMonth.mockImplementation(async (id: string) => readbacks.get(id));
   api.previewMoney.mockImplementation(async (_file: File, baseId: string) => ({
-    confirmation_digest: `money-${baseId}`,
+    confirmation_digest: "a".repeat(64),
     can_apply: true,
     blockers: [],
     intent: {
@@ -173,6 +182,19 @@ beforeEach(() => {
       account_id: accountByRequest.get(baseId),
     },
   }));
+  api.prepareMoney.mockResolvedValue({
+    inventory: [
+      {
+        occurrence: { import_id: 41, ordinal: 3, section: "money" },
+        candidate_kind: "unsupported",
+        description: "Спорная операция",
+        date: "2030-01-15",
+        signed_amount: "10.00",
+        currency: "RUB",
+        reasons: ["specific_money_review_required"],
+      },
+    ],
+  });
   api.applyMoney.mockImplementation(async (_file, baseId, digest, requestId) => {
     const accountId = accountByRequest.get(baseId);
     const accepted = {
@@ -194,6 +216,7 @@ beforeEach(() => {
       account_id: accountId,
       reporting_month_id: 12,
       targets: [],
+      current_targets: [],
       accepted: {},
       exceptions: [],
       bookkeeping_ready: true,
@@ -240,6 +263,8 @@ beforeEach(() => {
   }));
   api.reports.mockResolvedValue({ reports: [{ proof_id: 8, status: "current", interval: {} }] });
   api.instruments.mockResolvedValue([{ id: 91, isin: "RU000A0TEST1", is_active: true }]);
+  api.flows.mockResolvedValue([]);
+  api.saveProofName.mockResolvedValue({ saved_proofs: 1, financial_effects: 0 });
   api.inspectStatement.mockResolvedValue({
     status: "applicable",
     rows: [{ status: "matched", provider_account_ref: "A", isin: "RU000A0TEST1" }],
@@ -367,7 +392,8 @@ it("does not apply standalone Money rows when preview withholds Apply", async ()
   ]);
   expect(output.status).toBe("partial");
   expect(api.applyMoney).not.toHaveBeenCalled();
-  expect(output.files[0].summary).toContain("спорные строки или требуют решения");
+  expect(output.files[0].operationIssues).toHaveLength(1);
+  expect(output.files[0].summary).toContain("позиции 1");
 });
 
 it("does not treat a clean caller-supplied Preview as account identity evidence", async () => {
@@ -842,7 +868,7 @@ it("marks unknown Money outcome separately and reconciles it after reselect with
   const acceptedMoneyRequest = api.applyMoney.mock.calls[0][3];
 
   api.previewMoney.mockResolvedValueOnce({
-    confirmation_digest: `money-${readbacks.keys().next().value}`,
+    confirmation_digest: "b".repeat(64),
     existing_request_id: acceptedMoneyRequest,
     can_apply: true,
     blockers: [],
@@ -876,6 +902,138 @@ it("recovers a lost investment PDF confirmation by reading its exact request", a
   expect(output.status).toBe("success");
   expect(api.confirmProof).toHaveBeenCalledTimes(1);
   expect(api.readProof).toHaveBeenCalledTimes(2);
+});
+
+it("reuses the exact current investment proof after Reload without another confirmation", async () => {
+  api.previewProof.mockResolvedValueOnce({
+    contract: "xml-pdf-source-return-preview-v1",
+    financial_apply_available: false,
+    close_available: false,
+    pdf_period: { covered_from: "2030-01-01", covered_to: "2030-01-31" },
+    pdf_payout_rows: 2,
+    source_accounts: ["A"],
+    intervals: [
+      {
+        source_account: "A",
+        closing_date: "2030-01-31",
+        reconciliation: { xml_payout_occurrences: 1, linked_payout_occurrences: 1 },
+        unresolved_movements: [],
+        unallocated_payouts: [],
+      },
+    ],
+    persistence: {
+      available: false,
+      reason_codes: ["investment_proof_already_saved"],
+      proof_ids: [8],
+      replacements: [],
+    },
+  });
+  api.reports.mockResolvedValueOnce({
+    reports: [
+      {
+        proof_id: 8,
+        pdf_sha256: "PDF-SHA",
+        status: "current",
+        financial_authority: "none",
+        covered_to: "2030-01-31",
+        interval: { closing_date: "2030-01-31" },
+      },
+    ],
+  });
+  api.reports.mockResolvedValueOnce({
+    reports: [
+      {
+        proof_id: 9,
+        pdf_sha256: "PDF-SHA",
+        filename: "investment.pdf",
+        status: "current",
+        financial_authority: "none",
+        covered_to: "2030-01-31",
+        interval: { closing_date: "2030-01-31" },
+      },
+    ],
+  });
+  const xml = new File(["A"], "a.xml");
+  const pdf = new File(["PDF"], "investment.pdf");
+  const item = source("A", "a");
+  const output = await processBrokerMonthlyFiles(month, [xml, pdf], { items: [item] }, [
+    { index: 0, item, error: null },
+    { index: 1, item: null, error: { code: "broker_source_investment_pdf", message: "PDF" } },
+  ]);
+  expect(output.status).toBe("success");
+  expect(api.confirmProof).not.toHaveBeenCalled();
+  expect(api.saveProofName).toHaveBeenCalledWith(12, "PDF-SHA", "investment.pdf");
+  expect(api.reports).toHaveBeenCalledTimes(2);
+});
+
+it("reconciles the backend-selected current Money receipt despite a regenerated no-op digest", async () => {
+  api.batches.mockImplementationOnce(async () => {
+    const id = "exact-money-request";
+    const baseId = "accepted-month-request";
+    const accepted = {
+      contract_version: "broker_month_v1",
+      reporting_month_id: 12,
+      account_id: 41,
+      request_id: baseId,
+      confirmation_digest: "month-digest",
+      import_id: 41,
+      status: "draft",
+      exceptions: [],
+      bookkeeping_ready: true,
+      accepted: {
+        document: { document_sha256: "a", money: sourceMoney, trades: [] },
+        position_ids: [41],
+        cash_id: 41,
+        trade_ids: [],
+        source_digest: "source-41",
+        projection_digest: "projection-41",
+      },
+    } as unknown as BrokerMonthReadback;
+    readbacks.set(baseId, accepted);
+    accountByRequest.set(baseId, 41);
+    moneyByRequest.set(id, {
+      request_id: id,
+      base_request_id: baseId,
+      confirmation_digest: "c".repeat(64),
+      account_id: 41,
+      reporting_month_id: 12,
+    });
+    return [accepted];
+  });
+  api.previewMoney.mockResolvedValueOnce({
+    confirmation_digest: "d".repeat(64),
+    existing_request_id: "exact-money-request",
+    can_apply: true,
+    blockers: [],
+    intent: {
+      base_request_id: "accepted-month-request",
+      reporting_month_id: 12,
+      account_id: 41,
+    },
+  });
+  api.readMoney.mockResolvedValueOnce({
+    request_id: "exact-money-request",
+    base_request_id: "accepted-month-request",
+    confirmation_digest: "c".repeat(64),
+    account_id: 41,
+    reporting_month_id: 12,
+    bookkeeping_ready: false,
+    // Account-wide Close advisories do not invalidate this exact current
+    // receipt. The canonical target readbacks below remain authoritative.
+    exceptions: ["pending_not_cash", "commission_basis_unresolved", "unparsed_source_rows"],
+    targets: [{ effective: true, exceptions: [] }],
+    current_targets: [{ effective: true, exceptions: [] }],
+  } as Awaited<ReturnType<typeof api.readMoney>>);
+  const file = new File(["A"], "a.xml");
+  const item = source("A", "a");
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+  expect(output.status).toBe("partial");
+  expect(output.files[0].status).toBe("partial");
+  expect(output.files[0].unconfirmed).toBeUndefined();
+  expect(api.applyMoney).not.toHaveBeenCalled();
+  expect(api.readMoney).toHaveBeenCalledWith("exact-money-request");
 });
 
 it("does not send a trade settlement through Money a second time", async () => {

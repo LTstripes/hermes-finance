@@ -625,21 +625,46 @@ def _projection(session, receipt):
 def _existing_flows(session, month_id, account_id):
     from hermes_finance.services.broker_money import owned_payout_ids
     from hermes_finance.services.broker_statement_money import effective_internal_funding
+    from hermes_finance.services.statement_import_apply import _linked_flow_matches_accepted
 
     owned = owned_payout_ids(session, month_id, account_id)
     linked_credits = {
         item["credit_id"]
         for item in effective_internal_funding(session, month_id=month_id, account_id=account_id)
     }
-    return (
-        any(
-            row.id not in owned
-            for row in session.scalars(
-                select(InvestmentCashFlow).where(
-                    InvestmentCashFlow.reporting_month_id == month_id,
-                    InvestmentCashFlow.account_id == account_id,
+    flows = list(
+        session.scalars(
+            select(InvestmentCashFlow).where(
+                InvestmentCashFlow.reporting_month_id == month_id,
+                InvestmentCashFlow.account_id == account_id,
+            )
+        )
+    )
+    from hermes_finance.persistence import AppliedStatementEvent
+
+    statement_links = (
+        {
+            event.investment_cash_flow_id: event
+            for event in session.scalars(
+                select(AppliedStatementEvent).where(
+                    AppliedStatementEvent.status == "active",
+                    AppliedStatementEvent.investment_cash_flow_id.in_([flow.id for flow in flows]),
                 )
             )
+        }
+        if flows
+        else {}
+    )
+    return (
+        any(
+            flow.id not in owned
+            and not (
+                flow.id in statement_links
+                and _linked_flow_matches_accepted(
+                    session, event=statement_links[flow.id], flow=flow
+                )
+            )
+            for flow in flows
         )
         or session.scalar(
             select(ExternalFlow.id).where(

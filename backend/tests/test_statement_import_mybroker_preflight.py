@@ -1824,6 +1824,74 @@ def save_semantics_proof(database, monkeypatch, revision, request_id, *, raw=Non
     return reports
 
 
+def test_draft_investment_pdf_retirement_is_append_only_and_has_no_financial_effects(
+    database, monkeypatch
+):
+    from sqlalchemy import func
+
+    from hermes_finance.persistence import (
+        CashBalance,
+        InvestmentCashFlow,
+        PositionSnapshot,
+        ReportingMonth,
+        SourceReturnProof,
+    )
+    from hermes_finance.services import source_investment_proofs as proofs
+    from hermes_finance.services.reporting_months import create_reporting_month
+
+    reports = save_semantics_proof(
+        database, monkeypatch, proofs.SEMANTICS_REVISION, "retire-pdf-test"
+    )
+    report = reports[0]
+    closing = date.fromisoformat(report["pdf_period"]["covered_to"])
+    with database.session_factory() as session:
+        month = session.scalar(
+            select(ReportingMonth).where(
+                ReportingMonth.year == closing.year,
+                ReportingMonth.month == closing.month,
+            )
+        )
+        if month is None:
+            month = create_reporting_month(
+                session, year=closing.year, month=closing.month, snapshot_date=closing
+            )
+            session.commit()
+        month_id = month.id
+        before_financial = (
+            session.scalar(select(func.count()).select_from(PositionSnapshot)),
+            session.scalar(select(func.count()).select_from(CashBalance)),
+            session.scalar(select(func.count()).select_from(InvestmentCashFlow)),
+        )
+        named = proofs.save_month_report_display_name(
+            session,
+            month_id=month_id,
+            pdf_sha256=report["pdf_sha256"],
+            display_filename="owner-original.pdf",
+        )
+        assert named == {"saved_proofs": 1, "financial_effects": 0}
+        assert proofs.read_reports(session, source_account=report["source_account"])[0][
+            "filename"
+        ] == "owner-original.pdf"
+        result = proofs.retire_month_report(
+            session, month_id=month_id, pdf_sha256=report["pdf_sha256"]
+        )
+        assert result == {"retired_proofs": 1, "financial_effects": 0}
+        assert proofs.read_reports(session, source_account=report["source_account"]) == []
+        after_financial = (
+            session.scalar(select(func.count()).select_from(PositionSnapshot)),
+            session.scalar(select(func.count()).select_from(CashBalance)),
+            session.scalar(select(func.count()).select_from(InvestmentCashFlow)),
+        )
+        assert after_financial == before_financial
+        assert session.scalar(select(func.count()).select_from(SourceReturnProof)) >= 2
+        month.status = "closed"
+        session.commit()
+        with pytest.raises(proofs.ProofError, match="reporting_month_closed"):
+            proofs.retire_month_report(
+                session, month_id=month_id, pdf_sha256=report["pdf_sha256"]
+            )
+
+
 def signed_id_investment_original():
     root = ET.fromstring(investment_original())
     trade = root.find(".//{MyBroker}Details[@trade_no]")

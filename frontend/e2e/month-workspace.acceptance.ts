@@ -283,6 +283,32 @@ test("one selection applies two XML files and an exact depository payout PDF", a
       buffer: await pdf.body(),
     },
   ];
+  // Bind the depositor report's own exact native account reference. The
+  // statement parser can normalize it independently of the XML account alias;
+  // the automatic route must use this persisted crosswalk instead of guessing.
+  const pdfInspection = await request.post("/api/statement-import/inspect", {
+    multipart: {
+      document: {
+        name: files[2].name,
+        mimeType: files[2].mimeType,
+        buffer: files[2].buffer,
+      },
+    },
+  });
+  expect(pdfInspection.ok()).toBe(true);
+  const pdfIdentity = (await pdfInspection.json()).rows[0].provider_account_ref as string;
+  expect(pdfIdentity).toBeTruthy();
+  if (pdfIdentity !== "7413171") {
+    const bound = await request.post("/api/broker-identity-mappings", {
+      data: {
+        provider: "alfa_mybroker",
+        subject_kind: "account",
+        provider_identity: pdfIdentity,
+        hermes_target_id: brokerA.id,
+      },
+    });
+    expect(bound.status()).toBe(200);
+  }
   const writes: string[] = [];
   let statementApplyAckDropped = false;
   page.on("request", (sent) => {
@@ -321,7 +347,12 @@ test("one selection applies two XML files and an exact depository payout PDF", a
     state: "financial_data_accepted",
     accepted_count: 1,
     row_count: 1,
+    filename: files[2].name,
   });
+  const currentFiles = page.getByRole("region", { name: "Текущие файлы месяца" });
+  await expect(currentFiles).toContainText(files[0].name);
+  await expect(currentFiles).toContainText(files[1].name);
+  await expect(currentFiles).toContainText(files[2].name);
   const flows = await (await request.get(`/api/investment-flows?month_id=${month.id}`)).json();
   expect(flows).toHaveLength(1);
   expect(flows[0]).toMatchObject({
@@ -329,6 +360,20 @@ test("one selection applies two XML files and an exact depository payout PDF", a
     net_amount: { amount: "87.00", currency: "RUB" },
   });
   expect(flows[0].statement_link).toMatchObject({ status: "active" });
+
+  await page.reload();
+  const persistedFiles = page.getByRole("region", { name: "Текущие файлы месяца" });
+  await expect(persistedFiles).toContainText(files[0].name);
+  await expect(persistedFiles).toContainText(files[1].name);
+  await expect(persistedFiles).toContainText(files[2].name);
+  const writesBeforeRepeat = writes.length;
+  await page.getByLabel("Выбрать файлы", { exact: true }).setInputFiles(files);
+  await expect(
+    page.getByRole("status").filter({ hasText: "3/3 файлов получили проверенный финансовый результат" }),
+  ).toBeVisible({ timeout: 30000 });
+  expect(writes.slice(writesBeforeRepeat).filter((path) => path.endsWith("/apply"))).toHaveLength(0);
+  expect((await request.get(`/api/investment-flows?month_id=${month.id}`)).ok()).toBe(true);
+  expect(await (await request.get(`/api/investment-flows?month_id=${month.id}`)).json()).toHaveLength(1);
 });
 
 async function openDisclosure(page: Page, name: string) {
