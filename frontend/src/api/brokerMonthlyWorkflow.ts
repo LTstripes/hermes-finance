@@ -1,3 +1,5 @@
+import type { StatementApplyExpectation } from "../components/StatementImportPanel";
+import { confirmStatementApply } from "../ui-v2/UiV2StatementImportSection";
 import { listAccounts } from "./accounts";
 import { listBrokerIdentityMappings } from "./brokerIdentityMappings";
 import { applyStatementMoney, previewStatementMoney, readBrokerMoney } from "./brokerMoney";
@@ -9,12 +11,20 @@ import {
   readBrokerMonth,
 } from "./brokerMonths";
 import { type BrokerSource, readBrokerSources } from "./brokerSources";
+import { listInstruments } from "./instruments";
 import {
   confirmInvestmentReport,
   getInvestmentProofRequest,
   getInvestmentReports,
+  type InvestmentProofAck,
   previewSourceReports,
 } from "./sourceReportPreview";
+import {
+  applyStatement,
+  inspectStatement,
+  prepareStatement,
+  type StatementMapping,
+} from "./statementImport";
 import type { ReportingMonth } from "./types";
 
 export type BrokerWorkflowFileResult = {
@@ -49,15 +59,232 @@ function accountFor(
     );
     return matching.length === 1 ? matching[0].hermes_target_id : null;
   });
-  if (targets.some((id) => id === null) || new Set(targets).size !== 1) return null;
+  const knownTargets = new Set(targets.filter((id): id is number => id !== null));
+  if (knownTargets.size !== 1) return null;
   return (
     accounts.find(
       (account) =>
-        account.id === targets[0] &&
+        account.id === [...knownTargets][0] &&
         account.status === "active" &&
         ["brokerage", "iis"].includes(account.account_type),
     ) ?? null
   );
+}
+
+function uniqueAccountTarget(
+  identity: string,
+  mappings: Awaited<ReturnType<typeof listBrokerIdentityMappings>>,
+  accounts: Awaited<ReturnType<typeof listAccounts>>,
+) {
+  const mapped = mappings.filter(
+    (row) =>
+      row.status === "effective" &&
+      row.subject_kind === "account" &&
+      row.provider_identity === identity,
+  );
+  const byCode = accounts.filter((account) => account.external_code?.trim() === identity);
+  const targetIds = new Set([
+    ...mapped.map((row) => row.hermes_target_id),
+    ...byCode.map((account) => account.id),
+  ]);
+  if (targetIds.size !== 1) return null;
+  return (
+    accounts.find(
+      (account) =>
+        account.id === [...targetIds][0] &&
+        account.status === "active" &&
+        ["brokerage", "iis"].includes(account.account_type),
+    ) ?? null
+  );
+}
+
+function usableMonthPreview(
+  preview: Awaited<ReturnType<typeof previewBrokerMonth>>,
+  accountId: number,
+  mappings: Awaited<ReturnType<typeof listBrokerIdentityMappings>>,
+  expectedIdentities: string[],
+) {
+  const aliasesMatchSource =
+    preview.account_aliases.length === expectedIdentities.length &&
+    new Set(preview.account_aliases.map((binding) => binding.identity)).size ===
+      expectedIdentities.length &&
+    expectedIdentities.every((identity) =>
+      preview.account_aliases.some((binding) => binding.identity === identity),
+    );
+  const aliasesResolved =
+    preview.account_aliases.length > 0 &&
+    preview.account_aliases.every(
+      (binding) =>
+        binding.hermes_id === accountId &&
+        (binding.action === "stage_create"
+          ? binding.mapping_id === null
+          : mappings.some(
+              (mapping) =>
+                mapping.mapping_id === binding.mapping_id &&
+                mapping.provider_identity === binding.identity &&
+                mapping.hermes_target_id === binding.hermes_id &&
+                mapping.status === "effective",
+            )),
+    );
+  const instrumentsResolved =
+    preview.identity?.instruments.every(
+      (instrument) =>
+        instrument.hermes_id !== null &&
+        instrument.evidence_gaps.length === 0 &&
+        instrument.action === "reuse",
+    ) === true;
+  return (
+    preview.can_apply &&
+    !preview.conflicts.length &&
+    aliasesMatchSource &&
+    aliasesResolved &&
+    instrumentsResolved
+  );
+}
+
+function amountKopecks(value: string | null | undefined): number | null {
+  const match = value?.trim().match(/^(-?)(\d+)(?:\.(\d{1,2}))?$/);
+  if (!match) return null;
+  const magnitude = BigInt(match[2]) * 100n + BigInt((match[3] ?? "").padEnd(2, "0"));
+  const signed = match[1] === "-" ? -magnitude : magnitude;
+  const result = Number(signed);
+  return Number.isSafeInteger(result) ? result : null;
+}
+
+function exactExistingPayout(row: Awaited<ReturnType<typeof prepareStatement>>["rows"][number]) {
+  if (row.candidates.length !== 1) return null;
+  const candidate = row.candidates[0];
+  const net = amountKopecks(row.net_amount);
+  const gross = row.gross_amount == null ? null : amountKopecks(row.gross_amount);
+  const tax = row.tax_amount == null ? null : amountKopecks(row.tax_amount);
+  if (
+    net == null ||
+    candidate.net_amount_kopecks !== net ||
+    candidate.currency !== row.net_currency ||
+    (row.gross_currency != null && candidate.currency !== row.gross_currency) ||
+    (gross !== null && candidate.gross_amount_kopecks !== gross) ||
+    (row.tax_available !== false && tax !== null && candidate.tax_amount_kopecks !== tax) ||
+    (row.tax_available === false && candidate.tax_amount_kopecks != null) ||
+    (candidate.commission_amount_kopecks != null && candidate.commission_amount_kopecks !== 0)
+  )
+    return null;
+  return candidate;
+}
+
+async function resolveIncomePdf(
+  file: File,
+  source: BrokerSource,
+  month: Pick<ReportingMonth, "id" | "year" | "month">,
+  mappings: Awaited<ReturnType<typeof listBrokerIdentityMappings>>,
+  accounts: Awaited<ReturnType<typeof listAccounts>>,
+  acceptedAliases: Map<string, number>,
+) {
+  if (
+    source.state === "financial_data_accepted" &&
+    source.row_count != null &&
+    source.accepted_count === source.row_count
+  )
+    return { applied: source.accepted_count, partial: false };
+  const inspected = await inspectStatement(file);
+  if (inspected.status !== "applicable" || !inspected.rows.length)
+    throw new Error("депозитарный отчёт не содержит применимых строк");
+  const refs = [
+    ...new Set(inspected.rows.map((row) => row.provider_account_ref).filter(Boolean)),
+  ] as string[];
+  const accountMappings = refs.map((ref) => {
+    const acceptedTarget = acceptedAliases.get(ref);
+    const account = acceptedTarget
+      ? (accounts.find(
+          (item) =>
+            item.id === acceptedTarget &&
+            item.status === "active" &&
+            ["brokerage", "iis"].includes(item.account_type),
+        ) ?? null)
+      : uniqueAccountTarget(ref, mappings, accounts);
+    if (!account) throw new Error("счёт депозитарного отчёта не определён однозначно");
+    return { provider_account_ref: ref, hermes_account_id: account.id };
+  });
+  const instruments = await listInstruments({ active: true });
+  const isins = [...new Set(inspected.rows.map((row) => row.isin).filter(Boolean))] as string[];
+  const instrumentMappings = isins.map((isin) => {
+    const matches = instruments.filter(
+      (instrument) => instrument.isin?.trim().toUpperCase() === isin.trim().toUpperCase(),
+    );
+    if (matches.length !== 1) throw new Error(`бумага ${isin} не найдена в каталоге однозначно`);
+    return { isin, hermes_instrument_id: matches[0].id };
+  });
+  const mapping: StatementMapping = {
+    account_mappings: accountMappings,
+    instrument_mappings: instrumentMappings,
+  };
+  const targetMonth = `${month.year}-${String(month.month).padStart(2, "0")}-01`;
+  const preparation = await prepareStatement(file, mapping, undefined, targetMonth);
+  const safeRows = preparation.rows
+    .map((row, index) => ({ row, index }))
+    .filter(
+      ({ row }) =>
+        row.status === "matched" &&
+        row.duplicate_class == null &&
+        (row.candidates.length === 0 || exactExistingPayout(row) !== null) &&
+        row.event_date?.slice(0, 7) === targetMonth.slice(0, 7) &&
+        row.natural_identity &&
+        row.material_fingerprint &&
+        row.expected_hermes_account_id != null &&
+        row.expected_hermes_instrument_id != null,
+    );
+  if (!safeRows.length) throw new Error("нет новых однозначных выплат для записи");
+  const selections = safeRows.map(({ row }) => {
+    const existing = exactExistingPayout(row);
+    return {
+      natural_identity: row.natural_identity,
+      material_fingerprint: row.material_fingerprint,
+      expected_hermes_account_id: row.expected_hermes_account_id,
+      expected_hermes_instrument_id: row.expected_hermes_instrument_id,
+      expected_candidate_ids: row.expected_candidate_ids,
+      ...(existing
+        ? { action: "link_existing", existing_cash_flow_id: existing.investment_cash_flow_id }
+        : {}),
+    };
+  });
+  const expectations: StatementApplyExpectation[] = safeRows.map(({ row }) => ({
+    natural_identity: row.natural_identity,
+    material_fingerprint: row.material_fingerprint,
+    expected_hermes_account_id: row.expected_hermes_account_id,
+    expected_hermes_instrument_id: row.expected_hermes_instrument_id,
+  }));
+  let applied: Awaited<ReturnType<typeof applyStatement>>;
+  try {
+    applied = await applyStatement(file, mapping, selections, preparation.document_sha256);
+  } catch {
+    // This legacy endpoint has no request-id reader. The source journal's exact
+    // descriptor/fingerprint and active flow links are the independent recovery
+    // contract; only a complete exact acceptance can resolve a lost ACK.
+    const refreshed = await readBrokerSources(month.id);
+    const accepted = refreshed.items.find(
+      (item) =>
+        item.kind === "income_pdf" &&
+        item.document_sha256 === source.document_sha256 &&
+        item.filename_digest === source.filename_digest &&
+        item.state === "financial_data_accepted" &&
+        item.row_count != null &&
+        item.accepted_count === item.row_count,
+    );
+    if (accepted) return { applied: accepted.accepted_count ?? 0, partial: false };
+    throw new Error("Apply депозитарного PDF не подтверждён; повторная запись не отправлялась.");
+  }
+  if (
+    !applied.success ||
+    applied.selected_count !== safeRows.length ||
+    applied.items.length !== safeRows.length
+  )
+    throw new Error(applied.message ?? "Apply не подтвердил весь однозначный набор выплат");
+  await confirmStatementApply(month.id, {
+    submittedCount: safeRows.length,
+    selectedCount: applied.selected_count,
+    items: applied.items,
+    expectations,
+  });
+  return { applied: safeRows.length, partial: safeRows.length !== preparation.rows.length };
 }
 
 function validateMonthReadback(
@@ -90,9 +317,20 @@ async function applyRecognizedMoney(file: File, base: BrokerMonthReadback) {
   )
     throw new Error("Money Preview относится к другой выписке.");
   const requestId = plan.existing_request_id ?? crypto.randomUUID().replaceAll("-", "");
-  const accepted = plan.existing_request_id
-    ? null
-    : await applyStatementMoney(file, base.request_id, plan.confirmation_digest, requestId);
+  let accepted: Awaited<ReturnType<typeof applyStatementMoney>> | null = null;
+  let applyError: unknown = null;
+  if (!plan.existing_request_id) {
+    try {
+      accepted = await applyStatementMoney(
+        file,
+        base.request_id,
+        plan.confirmation_digest,
+        requestId,
+      );
+    } catch (error) {
+      applyError = error;
+    }
+  }
   if (
     accepted &&
     (accepted.request_id !== requestId ||
@@ -102,9 +340,19 @@ async function applyRecognizedMoney(file: File, base: BrokerMonthReadback) {
       accepted.reporting_month_id !== base.reporting_month_id)
   )
     throw new Error("Apply ответил другим результатом денежных операций.");
-  const read = await readBrokerMoney(requestId);
+  let read: Awaited<ReturnType<typeof readBrokerMoney>>;
+  try {
+    read = await readBrokerMoney(requestId);
+  } catch {
+    throw new Error(
+      applyError
+        ? "Apply денежных операций не подтверждён; повторная запись не отправлялась."
+        : "GET не подтвердил денежные операции.",
+    );
+  }
   if (
     read.request_id !== requestId ||
+    read.confirmation_digest !== plan.confirmation_digest ||
     (accepted !== null && read.confirmation_digest !== accepted.confirmation_digest) ||
     read.base_request_id !== base.request_id ||
     read.account_id !== base.account_id ||
@@ -128,12 +376,19 @@ async function persistInvestmentProof(xmlFiles: File[], pdf: File, monthEnd: str
   if (persistence.replacements.length)
     throw new Error("Для этого периода уже есть другая сверка PDF.");
   const requestId = crypto.randomUUID().replaceAll("-", "");
-  const ack = await confirmInvestmentReport({
-    request_id: requestId,
-    preview_digest: persistence.preview_digest,
-    form_token: persistence.form_token,
-    replace_existing: false,
-  });
+  let ack: InvestmentProofAck;
+  try {
+    ack = await confirmInvestmentReport({
+      request_id: requestId,
+      preview_digest: persistence.preview_digest,
+      form_token: persistence.form_token,
+      replace_existing: false,
+    });
+  } catch {
+    // The request id is stable for this single attempt. A lost ACK is recovered
+    // from the proof-request reader; never issue a second confirmation.
+    ack = await getInvestmentProofRequest(requestId);
+  }
   if (
     ack.request_id !== requestId ||
     ack.preview_digest !== persistence.preview_digest ||
@@ -204,10 +459,15 @@ export async function processBrokerMonthlyFiles(
     }))
     .filter((entry) => entry.outcome?.error?.code === "broker_source_investment_pdf");
   const incomePdfs = rows
-    .map((row, index) => ({ row, outcome: uploadResults.find((result) => result.index === index) }))
+    .map((row, index) => ({
+      row,
+      file: files[index],
+      outcome: uploadResults.find((result) => result.index === index),
+    }))
     .filter((entry) => entry.outcome?.item?.kind === "income_pdf");
   const resultFor = (file: File) => rows[files.indexOf(file)];
   const xmlFiles = xmlRows.map((entry) => entry.file);
+  const acceptedAliases = new Map<string, number>();
   const monthEnd = new Date(Date.UTC(month.year, month.month, 0)).toISOString().slice(0, 10);
 
   if (month.status !== "draft") {
@@ -249,47 +509,47 @@ export async function processBrokerMonthlyFiles(
         )
       )
         throw new Error("GET не подтвердил сохранение исходного XML.");
-      const account = accountFor(source, mappings, accounts);
-      if (!account) {
-        row.status = "partial";
-        row.summary = "Оригинал сохранён; для счёта нет однозначной действующей привязки.";
-        continue;
+      let account = accountFor(source, mappings, accounts);
+      let base = account
+        ? (await listBrokerMonths(month.id)).find(
+            (batch) =>
+              batch.accepted.document?.document_sha256 === source.document_sha256 &&
+              batch.account_id === account?.id,
+          )
+        : undefined;
+      let preview: Awaited<ReturnType<typeof previewBrokerMonth>> | null = null;
+      if (!base && !account) {
+        const candidates = [];
+        for (const candidate of accounts.filter(
+          (item) => item.status === "active" && ["brokerage", "iis"].includes(item.account_type),
+        )) {
+          const candidatePreview = await previewBrokerMonth(file, {
+            reporting_month_id: month.id,
+            account_id: candidate.id,
+          });
+          const expectedIdentities = [
+            ...new Set([source.filename_account, ...source.source_accounts].filter(Boolean)),
+          ] as string[];
+          if (usableMonthPreview(candidatePreview, candidate.id, mappings, expectedIdentities))
+            candidates.push({ account: candidate, preview: candidatePreview });
+        }
+        if (candidates.length === 1) {
+          account = candidates[0].account;
+          preview = candidates[0].preview;
+        } else {
+          row.status = "partial";
+          row.summary = "Оригинал сохранён; счёт не определён однозначно по проверке выписки.";
+          continue;
+        }
       }
-      let base = (await listBrokerMonths(month.id)).find(
-        (batch) =>
-          batch.accepted.document?.document_sha256 === source.document_sha256 &&
-          batch.account_id === account.id,
-      );
+      if (!account) throw new Error("Счёт выписки не определён.");
       if (!base) {
         const intent = { reporting_month_id: month.id, account_id: account.id };
-        const preview = await previewBrokerMonth(file, intent);
-        const aliasesReusable =
-          preview.account_aliases.length > 0 &&
-          preview.account_aliases.every(
-            (binding) =>
-              binding.action === "reuse" &&
-              binding.mapping_id !== null &&
-              mappings.some(
-                (mapping) =>
-                  mapping.mapping_id === binding.mapping_id &&
-                  mapping.provider_identity === binding.identity &&
-                  mapping.hermes_target_id === binding.hermes_id &&
-                  mapping.status === "effective",
-              ),
-          );
-        const instrumentsReusable = (preview.identity?.instruments ?? []).every(
-          (instrument) =>
-            instrument.action === "reuse" &&
-            instrument.mapping_action === "reuse" &&
-            instrument.hermes_id !== null &&
-            instrument.evidence_gaps.length === 0,
-        );
-        if (
-          !preview.can_apply ||
-          preview.conflicts.length ||
-          !aliasesReusable ||
-          !instrumentsReusable
-        ) {
+        preview ??= await previewBrokerMonth(file, intent);
+        const expectedIdentities = [
+          ...new Set([source.filename_account, ...source.source_accounts].filter(Boolean)),
+        ] as string[];
+        if (!usableMonthPreview(preview, account.id, mappings, expectedIdentities)) {
           row.status = "partial";
           row.summary = "Оригинал сохранён; счёт или бумаги требуют проверки.";
           row.details = [
@@ -344,6 +604,8 @@ export async function processBrokerMonthlyFiles(
         validateMonthReadback(base, month.id, account.id, source.document_sha256);
       }
       if (!base) throw new Error("GET не подтвердил финансовую запись.");
+      for (const identity of new Set([source.filename_account, ...source.source_accounts]))
+        if (identity) acceptedAliases.set(identity, account.id);
       const document = base.accepted.document;
       if (!document) throw new Error("GET не содержит разобранные операции.");
       const tradeIdentities = new Set(document.trades.map((trade) => trade.identity));
@@ -414,23 +676,39 @@ export async function processBrokerMonthlyFiles(
   }
 
   if (incomePdfs.length) {
+    let currentMappings = mappings;
     try {
-      const refreshed = await readBrokerSources(month.id);
-      for (const { row, outcome } of incomePdfs) {
+      currentMappings = await listBrokerIdentityMappings("alfa_mybroker");
+    } catch {
+      // Keep the conservative first read; an unbound PDF account will remain partial.
+    }
+    for (const { row, file, outcome } of incomePdfs) {
+      try {
+        if (!outcome?.item) throw new Error("исходный PDF не подтверждён чтением");
+        const applied = await resolveIncomePdf(
+          file,
+          outcome.item,
+          month,
+          currentMappings,
+          accounts,
+          acceptedAliases,
+        );
+        const refreshed = await readBrokerSources(month.id);
         const saved = refreshed.items.find(
           (item) =>
-            item.kind === "income_pdf" && item.document_sha256 === outcome?.item?.document_sha256,
+            item.kind === "income_pdf" && item.document_sha256 === outcome.item?.document_sha256,
         );
-        row.status = saved?.state === "financial_data_accepted" ? "processed" : "partial";
-        row.summary =
-          saved?.state === "financial_data_accepted"
-            ? `Депозитарный PDF сверён с ${saved.accepted_count ?? 0} денежными операциями.`
-            : "Депозитарный PDF сохранён; его строки не подтвердились принятыми денежными операциями.";
-      }
-    } catch {
-      for (const { row } of incomePdfs) {
+        const accepted =
+          saved?.state === "financial_data_accepted" &&
+          saved.row_count != null &&
+          saved.accepted_count === saved.row_count;
+        row.status = accepted ? "processed" : "partial";
+        row.summary = accepted
+          ? `Депозитарный PDF применён штатным импортом; ${saved.accepted_count ?? applied.applied} выплат проверены повторным чтением.`
+          : `Записано и перечитано ${applied.applied} однозначных выплат; остальным строкам требуется разбор.`;
+      } catch (error) {
         row.status = "partial";
-        row.summary = "PDF сохранён, но независимое чтение сверки не завершилось.";
+        row.summary = `Депозитарный PDF сохранён; автоматическое применение не подтверждено: ${error instanceof Error ? error.message : "ошибка обработки"}`;
       }
     }
   }

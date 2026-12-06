@@ -361,9 +361,33 @@ def main():
                 "steps-historical-investment",
                 "steps-investment-october",
                 "issue1317-investment",
+                "issue1317-depository",
             }:
                 from _statement_pdf import build_income_report_pdf, build_text_pdf
 
+                if kind == "issue1317-depository":
+                    from test_statement_import_apply import _row
+
+                    document = build_income_report_pdf(
+                        [
+                            _row(
+                                depo_account="7413171-000",
+                                payment_kind="погашение купона",
+                                isin="RU000A000001",
+                                security_name="Synthetic bond",
+                                record_date="15.10.2041",
+                                quantity="10",
+                                per_unit="10,00",
+                                gross="100,00",
+                                gross_currency="RUB",
+                                tax="13,00",
+                                net="87,00",
+                                net_currency="RUB",
+                                payment_date="20.10.2041",
+                            )
+                        ]
+                    )
+                    return Response(document, media_type="application/pdf")
                 if kind == "steps-income":
                     document = build_income_report_pdf(
                         [

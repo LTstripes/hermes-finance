@@ -18,6 +18,11 @@ const api = vi.hoisted(() => ({
   readProof: vi.fn(),
   reports: vi.fn(),
   readSources: vi.fn(),
+  instruments: vi.fn(),
+  inspectStatement: vi.fn(),
+  prepareStatement: vi.fn(),
+  applyStatement: vi.fn(),
+  verifyStatement: vi.fn(),
 }));
 const readbacks = new Map<string, BrokerMonthReadback>();
 const accountByRequest = new Map<string, number>();
@@ -44,6 +49,15 @@ vi.mock("./sourceReportPreview", () => ({
   getInvestmentReports: api.reports,
 }));
 vi.mock("./brokerSources", () => ({ readBrokerSources: api.readSources }));
+vi.mock("./instruments", () => ({ listInstruments: api.instruments }));
+vi.mock("./statementImport", () => ({
+  inspectStatement: api.inspectStatement,
+  prepareStatement: api.prepareStatement,
+  applyStatement: api.applyStatement,
+}));
+vi.mock("../ui-v2/UiV2StatementImportSection", () => ({
+  confirmStatementApply: api.verifyStatement,
+}));
 
 const month = { id: 12, year: 2030, month: 1, status: "draft" as const };
 function source(identity: string, sha: string): BrokerSource {
@@ -225,6 +239,40 @@ beforeEach(() => {
     financial_authority: "none",
   }));
   api.reports.mockResolvedValue({ reports: [{ proof_id: 8, status: "current", interval: {} }] });
+  api.instruments.mockResolvedValue([{ id: 91, isin: "RU000A0TEST1", is_active: true }]);
+  api.inspectStatement.mockResolvedValue({
+    status: "applicable",
+    rows: [{ status: "matched", provider_account_ref: "A", isin: "RU000A0TEST1" }],
+  });
+  api.prepareStatement.mockResolvedValue({
+    document_sha256: "income-pdf-sha",
+    rows: [
+      {
+        status: "matched",
+        duplicate_class: null,
+        candidates: [],
+        natural_identity: "payout-1",
+        material_fingerprint: "payout-fp-1",
+        expected_hermes_account_id: 41,
+        expected_hermes_instrument_id: 91,
+        expected_candidate_ids: [],
+        event_date: "2030-01-15",
+      },
+    ],
+  });
+  api.applyStatement.mockResolvedValue({
+    success: true,
+    selected_count: 1,
+    items: [
+      {
+        natural_identity: "payout-1",
+        material_fingerprint: "payout-fp-1",
+        applied_statement_event_id: 5,
+        investment_cash_flow_id: 16,
+      },
+    ],
+  });
+  api.verifyStatement.mockResolvedValue(undefined);
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -322,6 +370,261 @@ it("does not apply standalone Money rows when preview withholds Apply", async ()
   expect(output.files[0].summary).toContain("спорные строки или требуют решения");
 });
 
+it("uses a uniquely clean Preview to bind the first observed account aliases", async () => {
+  api.mappings.mockResolvedValue([]);
+  api.previewMonth.mockImplementation(
+    async (_file: File, intent: { account_id: number }) =>
+      ({
+        reporting_month_id: 12,
+        account_id: intent.account_id,
+        contract_version: "broker_month_v1",
+        confirmation_digest: "new-alias-digest",
+        account_bindings: [{ identity: "NEW", hermes_id: 41 }],
+        account_aliases: [
+          {
+            identity: "NEW",
+            hermes_id: 41,
+            origins: ["filename_account"],
+            target_name: "Основной",
+            action: "stage_create",
+            mapping_id: null,
+          },
+        ],
+        document: { document_sha256: "a" },
+        identity: { instruments: [], evidence_gaps: [] },
+        conflicts: intent.account_id === 41 ? [] : ["account_mapping_conflict"],
+        exceptions: [],
+        can_apply: intent.account_id === 41,
+        bookkeeping_ready: true,
+        cash_control_difference_kopecks: null,
+        opening_date: "2030-01-01",
+        ending_date: "2030-01-31",
+      }) as unknown as BrokerMonthPreview,
+  );
+  const file = new File(["A"], "first-contract.xml");
+  const item = source("NEW", "a");
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+  expect(output.status).toBe("success");
+  expect(api.previewMonth).toHaveBeenCalledTimes(2);
+  expect(api.applyMonth).toHaveBeenCalledTimes(1);
+  expect(api.applyMonth.mock.calls[0][4]).toEqual([{ identity: "NEW", hermes_id: 41 }]);
+});
+
+it("reuses a known catalog security while staging only its new provider mapping", async () => {
+  api.previewMonth.mockResolvedValueOnce({
+    reporting_month_id: 12,
+    account_id: 41,
+    contract_version: "broker_month_v1",
+    confirmation_digest: "new-instrument-alias",
+    account_bindings: [],
+    account_aliases: [
+      {
+        identity: "A",
+        hermes_id: 41,
+        origins: ["filename_account"],
+        target_name: "Основной",
+        action: "reuse",
+        mapping_id: 1,
+      },
+    ],
+    document: { document_sha256: "a" },
+    identity: {
+      instruments: [
+        {
+          isin: "RU000A0TEST1",
+          hermes_id: 91,
+          action: "reuse",
+          mapping_action: "stage_create",
+          evidence_gaps: [],
+        },
+      ],
+      evidence_gaps: [],
+    },
+    conflicts: [],
+    exceptions: [],
+    can_apply: true,
+    bookkeeping_ready: true,
+    cash_control_difference_kopecks: null,
+    opening_date: "2030-01-01",
+    ending_date: "2030-01-31",
+  } as unknown as BrokerMonthPreview);
+  const file = new File(["A"], "a.xml");
+  const item = source("A", "a");
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+  expect(output.status).toBe("success");
+  expect(api.applyMonth).toHaveBeenCalledTimes(1);
+});
+
+it("applies and verifies only the unambiguous payout subset in a depositary PDF", async () => {
+  api.prepareStatement.mockResolvedValueOnce({
+    document_sha256: "income-pdf-sha",
+    rows: [
+      {
+        status: "matched",
+        duplicate_class: null,
+        candidates: [],
+        natural_identity: "safe",
+        material_fingerprint: "safe-fp",
+        expected_hermes_account_id: 41,
+        expected_hermes_instrument_id: 91,
+        expected_candidate_ids: [],
+        event_date: "2030-01-15",
+      },
+      {
+        status: "ambiguous",
+        duplicate_class: null,
+        candidates: [],
+        natural_identity: null,
+        material_fingerprint: null,
+        expected_hermes_account_id: null,
+        expected_hermes_instrument_id: null,
+        expected_candidate_ids: [],
+        event_date: "2030-01-16",
+      },
+    ],
+  });
+  api.applyStatement.mockResolvedValueOnce({
+    success: true,
+    selected_count: 1,
+    items: [
+      {
+        natural_identity: "safe",
+        material_fingerprint: "safe-fp",
+        applied_statement_event_id: 7,
+        investment_cash_flow_id: 18,
+      },
+    ],
+  });
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        state: "needs_decision",
+        accepted_count: 1,
+        row_count: 2,
+      },
+    ],
+  });
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 2,
+    source_accounts: ["A"],
+  };
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [pdf] }, [
+    { index: 0, item: pdf, error: null },
+  ]);
+  expect(output.status).toBe("partial");
+  expect(api.applyStatement).toHaveBeenCalledTimes(1);
+  expect(api.verifyStatement).toHaveBeenCalledWith(
+    12,
+    expect.objectContaining({ submittedCount: 1, selectedCount: 1 }),
+  );
+  expect(output.files[0].summary).toContain("однозначных выплат");
+});
+
+it("automatically imports and independently rereads an exact depositary payout", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [pdf] }, [
+    { index: 0, item: pdf, error: null },
+  ]);
+  expect(output.status).toBe("success");
+  expect(api.inspectStatement).toHaveBeenCalledTimes(1);
+  expect(api.prepareStatement).toHaveBeenCalledTimes(1);
+  expect(api.applyStatement).toHaveBeenCalledTimes(1);
+  expect(api.verifyStatement).toHaveBeenCalledTimes(1);
+  expect(output.files[0].summary).toContain("выплат проверены повторным чтением");
+});
+
+it("links one exact existing payout candidate without asking for a manual decision", async () => {
+  api.prepareStatement.mockResolvedValueOnce({
+    document_sha256: "income-pdf-sha",
+    rows: [
+      {
+        status: "matched",
+        duplicate_class: null,
+        candidates: [
+          {
+            investment_cash_flow_id: 29,
+            reporting_month_id: 12,
+            account_id: 41,
+            instrument_id: 91,
+            flow_type: "coupon",
+            event_date: "2030-01-15",
+            gross_amount_kopecks: 10000,
+            tax_amount_kopecks: 1300,
+            commission_amount_kopecks: null,
+            net_amount_kopecks: 8700,
+            currency: "RUB",
+            source: "manual",
+          },
+        ],
+        natural_identity: "payout-1",
+        material_fingerprint: "payout-fp-1",
+        expected_hermes_account_id: 41,
+        expected_hermes_instrument_id: 91,
+        expected_candidate_ids: [29],
+        event_date: "2030-01-15",
+        net_amount: "87.00",
+        net_currency: "RUB",
+        gross_amount: "100.00",
+        gross_currency: "RUB",
+        tax_available: true,
+        tax_amount: "13.00",
+      },
+    ],
+  });
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [pdf] }, [
+    { index: 0, item: pdf, error: null },
+  ]);
+  expect(output.status).toBe("success");
+  expect(api.applyStatement.mock.calls[0][2]).toEqual([
+    expect.objectContaining({ action: "link_existing", existing_cash_flow_id: 29 }),
+  ]);
+  expect(api.verifyStatement).toHaveBeenCalledTimes(1);
+});
+
 it("recovers a lost Apply acknowledgement with the exact GET and no second write", async () => {
   const persistedApply = api.applyMonth.getMockImplementation();
   api.applyMonth.mockImplementationOnce(async (...args: Parameters<typeof api.applyMonth>) => {
@@ -336,6 +639,40 @@ it("recovers a lost Apply acknowledgement with the exact GET and no second write
   expect(output.status).toBe("success");
   expect(api.applyMonth).toHaveBeenCalledTimes(1);
   expect(api.readMonth).toHaveBeenCalledTimes(1);
+});
+
+it("recovers a lost Money Apply acknowledgement by the exact request id", async () => {
+  const persistedApply = api.applyMoney.getMockImplementation();
+  api.applyMoney.mockImplementationOnce(async (...args: Parameters<typeof api.applyMoney>) => {
+    await persistedApply?.(...args);
+    throw new Error("connection reset after Money Apply");
+  });
+  const file = new File(["A"], "a.xml");
+  const item = source("A", "a");
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+  expect(output.status).toBe("success");
+  expect(api.applyMoney).toHaveBeenCalledTimes(1);
+  expect(api.readMoney).toHaveBeenCalledTimes(1);
+});
+
+it("recovers a lost investment PDF confirmation by reading its exact request", async () => {
+  const persistedConfirm = api.confirmProof.getMockImplementation();
+  api.confirmProof.mockImplementationOnce(async (...args: Parameters<typeof api.confirmProof>) => {
+    await persistedConfirm?.(...args);
+    throw new Error("connection reset after PDF confirmation");
+  });
+  const xml = new File(["A"], "a.xml");
+  const pdf = new File(["PDF"], "investment.pdf");
+  const item = source("A", "a");
+  const output = await processBrokerMonthlyFiles(month, [xml, pdf], { items: [item] }, [
+    { index: 0, item, error: null },
+    { index: 1, item: null, error: { code: "broker_source_investment_pdf", message: "PDF" } },
+  ]);
+  expect(output.status).toBe("success");
+  expect(api.confirmProof).toHaveBeenCalledTimes(1);
+  expect(api.readProof).toHaveBeenCalledTimes(2);
 });
 
 it("does not send a trade settlement through Money a second time", async () => {
@@ -358,7 +695,7 @@ it("does not guess when one XML contract has no exact account binding", async ()
     { index: 0, item, error: null },
   ]);
   expect(output.status).toBe("partial");
-  expect(output.files[0].summary).toContain("нет однозначной действующей привязки");
-  expect(api.previewMonth).not.toHaveBeenCalled();
+  expect(output.files[0].summary).toContain("счёт не определён однозначно");
+  expect(api.previewMonth).toHaveBeenCalledTimes(2);
   expect(api.applyMonth).not.toHaveBeenCalled();
 });

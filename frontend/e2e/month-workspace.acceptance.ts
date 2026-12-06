@@ -96,6 +96,117 @@ test("one selection processes two XML accounts and reconciles the investment PDF
   expect(after.digest).not.toBe(before.digest);
 });
 
+test("one selection applies two XML files and an exact depository payout PDF", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120000);
+  const created = await request.post("/api/months", {
+    data: { year: 2041, month: 10, snapshot_date: "2041-10-31", source: "manual" },
+  });
+  expect(created.status()).toBe(201);
+  const month = await created.json();
+  const accounts = await (await request.get("/api/accounts")).json();
+  const brokerA = accounts.find((account: { name: string }) => account.name === "Synthetic broker");
+  const brokerB = accounts.find(
+    (account: { name: string }) => account.name === "Synthetic structural broker",
+  );
+  expect(brokerA?.id).toEqual(expect.any(Number));
+  expect(brokerB?.id).toEqual(expect.any(Number));
+  for (const [providerIdentity, target] of [
+    ["7413171", brokerA],
+    ["7413172", brokerB],
+  ] as const) {
+    const bound = await request.post("/api/broker-identity-mappings", {
+      data: {
+        provider: "alfa_mybroker",
+        subject_kind: "account",
+        provider_identity: providerIdentity,
+        hermes_target_id: target.id,
+      },
+    });
+    expect(bound.status()).toBe(200);
+  }
+  const [sourceA, sourceB, pdf] = await Promise.all([
+    request.get("/api/synthetic-broker-source/issue1317-october-a"),
+    request.get("/api/synthetic-broker-source/issue1317-october-b"),
+    request.get("/api/synthetic-broker-source/issue1317-depository"),
+  ]);
+  const files = [
+    {
+      name: "Брокерский 7413171 (01.10.41-31.10.41).xml",
+      mimeType: "application/xml",
+      buffer: Buffer.from(
+        (await sourceA.body())
+          .toString("utf8")
+          .replaceAll("7313171", "7413171")
+          .replaceAll("2040", "2041"),
+      ),
+    },
+    {
+      name: "Брокерский 7413172 (01.10.41-31.10.41).xml",
+      mimeType: "application/xml",
+      buffer: Buffer.from(
+        (await sourceB.body())
+          .toString("utf8")
+          .replaceAll("7313172", "7413172")
+          .replaceAll("2040", "2041"),
+      ),
+    },
+    {
+      name: "Выплаты депозитария 2041-10.pdf",
+      mimeType: "application/pdf",
+      buffer: await pdf.body(),
+    },
+  ];
+  const writes: string[] = [];
+  let statementApplyAckDropped = false;
+  page.on("request", (sent) => {
+    if (sent.method() !== "POST") return;
+    const path = new URL(sent.url()).pathname;
+    if (
+      path.endsWith("/broker-sources") ||
+      path.endsWith("/statement-import/apply") ||
+      path.startsWith("/api/broker-months/")
+    )
+      writes.push(path);
+  });
+  await page.route("**/api/statement-import/apply", async (route) => {
+    const response = await route.fetch();
+    if (!statementApplyAckDropped) {
+      statementApplyAckDropped = true;
+      await route.abort("failed");
+      return;
+    }
+    await route.fulfill({ response });
+  });
+  await page.goto(`/v2/close?month=${month.id}&panel=brokers`);
+  const input = page.getByLabel("Выбрать файлы", { exact: true });
+  await expect(input).toBeEnabled();
+  await input.setInputFiles(files);
+  const result = page.getByRole("region", { name: "Итог обработки выписок" });
+  await expect(result).toBeVisible({ timeout: 30000 });
+  await expect(result).toContainText("Выписки успешно обработаны", { timeout: 30000 });
+  expect(statementApplyAckDropped).toBe(true);
+  await expect(result.locator("li")).toHaveCount(3);
+  expect(writes.filter((path) => path.endsWith("/broker-sources"))).toHaveLength(1);
+  expect(writes.filter((path) => path.endsWith("/statement-import/apply"))).toHaveLength(1);
+  const sources = await (await request.get(`/api/months/${month.id}/broker-sources`)).json();
+  const savedPdf = sources.items.find((item: { kind: string }) => item.kind === "income_pdf");
+  expect(savedPdf).toMatchObject({
+    state: "financial_data_accepted",
+    accepted_count: 1,
+    row_count: 1,
+  });
+  const flows = await (await request.get(`/api/investment-flows?month_id=${month.id}`)).json();
+  expect(flows).toHaveLength(1);
+  expect(flows[0]).toMatchObject({
+    flow_type: "coupon",
+    net_amount: { amount: "87.00", currency: "RUB" },
+  });
+  expect(flows[0].statement_link).toMatchObject({ status: "active" });
+});
+
 async function openDisclosure(page: Page, name: string) {
   const sourceDetails = page.getByText("Подробности источников и исправление сопоставлений", {
     exact: true,
