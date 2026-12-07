@@ -1305,11 +1305,17 @@ test("exceptions-first known account needs only original plus explicit source-DR
       .replace('real_volume="1000.01"', 'real_volume="1001.01"'),
   );
   expect(altered.equals(xml)).toBe(false);
-  const conflictResponse = page.waitForResponse((r) =>
-    r.url().endsWith("/api/broker-months/preview"),
-  );
+  const alteredDigest = createHash("sha256").update(altered).digest("hex");
+  const conflictResponse = page.waitForResponse((r) => {
+    if (!r.url().endsWith("/api/broker-months/preview")) return false;
+    // This flow can still have a source preview in flight after the saved-DRAFT
+    // readback. Match the actual multipart payload so a stale clean preview
+    // cannot satisfy this overlap assertion.
+    return r.request().postDataBuffer()?.includes(Buffer.from('real_volume="1001.01"')) ?? false;
+  });
   await uploadOriginal(page, { ...file, buffer: altered });
   const conflict = await (await conflictResponse).json();
+  expect(conflict.document.document_sha256).toBe(alteredDigest);
   expect(conflict.can_apply).toBe(false);
   expect(conflict.conflicts).toContain("overlapping_endpoint_conflict");
   await expect(page.getByRole("region", { name: "Сводка исходного DRAFT" })).toContainText(
