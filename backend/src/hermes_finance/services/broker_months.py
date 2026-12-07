@@ -1295,8 +1295,11 @@ def apply_broker_month(
         kwargs["account_id"],
         kwargs["optional_hashes"],
         confirmation_digest,
-        kwargs.get("replace_source_intake_id"),
     ]
+    # Keep the pre-replacement request fingerprint stable for ordinary applies.
+    # A replacement is a distinct action and must bind its explicit source ID.
+    if kwargs.get("replace_source_intake_id") is not None:
+        fingerprint_material.append(kwargs["replace_source_intake_id"])
     # Preserve existing all-mapped receipt retries, which had no new decisions.
     if reviewed:
         fingerprint_material.append(reviewed)

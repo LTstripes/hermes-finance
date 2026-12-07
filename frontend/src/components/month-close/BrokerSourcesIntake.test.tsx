@@ -147,7 +147,7 @@ it("deletes an unapplied XML source through the safe source journal", async () =
   await within(files).findByText("first.xml");
   fireEvent.click(within(files).getByRole("button", { name: "Удалить файл" }));
   const dialog = await screen.findByRole("alertdialog", { name: "Удалить сохранённый файл?" });
-  expect(within(dialog).getByText(/XML без проведённых финансовых фактов/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/XML исчезнет из текущего списка месяца/)).toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole("button", { name: "Удалить файл" }));
   await waitFor(() => expect(api.deleteFile).toHaveBeenCalledWith(12, item));
 });

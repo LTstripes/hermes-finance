@@ -36,8 +36,9 @@ VERSION = "source_return_investment_v1"
 # parsing, mybroker_return_structure, source_report_preview._money classification or
 # payout linking / _interval, XIRR / Decimal / money helpers, or proof evidence format.
 # The semantic-module list and SHA256 guard live in test_source_investment_semantics.py.
-_ACCOUNT_ADJUSTMENTS_REVISION = "source_investment_semantics_v27"
+_ACCOUNT_ADJUSTMENTS_REVISION = "source_investment_semantics_v28"
 SEMANTICS_REVISION = _ACCOUNT_ADJUSTMENTS_REVISION
+_PREVIOUS_ACCOUNT_ADJUSTMENTS_CODE = "source_investment_semantics_v27"
 _PENDING_CAPTIONS_CODE = "source_investment_semantics_v26"
 _SIGNED_ID_COMPAT_CODE = "source_investment_semantics_v25"
 _V3_COMPAT_CODE = "source_investment_semantics_v3"
@@ -365,6 +366,7 @@ def _snapshot(session, account, start, end, *, reserved=False, read_dependency=N
         and SEMANTICS_REVISION
         in {
             _PENDING_CAPTIONS_CODE,
+            _PREVIOUS_ACCOUNT_ADJUSTMENTS_CODE,
             _ACCOUNT_ADJUSTMENTS_REVISION,
         }
     ):
@@ -427,8 +429,14 @@ def _snapshot(session, account, start, end, *, reserved=False, read_dependency=N
         # V26 accepts existing pending-trade display fields in the month DRAFT.
         # V25 already handles signed IDs and the investment-proof operands are unchanged.
         # V27 leaves historical XML/PDF calculations on their saved basis.
+        # V28 changes source-owned payout lifecycle. Prior v27 proofs remain
+        # readable only through exact unchanged dependencies and operands.
         # V26 and V25 both support signed IDs; all older guards still apply.
-        compatible_codes = (_PENDING_CAPTIONS_CODE, _SIGNED_ID_COMPAT_CODE)
+        compatible_codes = (
+            _PENDING_CAPTIONS_CODE,
+            _SIGNED_ID_COMPAT_CODE,
+            _PREVIOUS_ACCOUNT_ADJUSTMENTS_CODE,
+        )
         if legacy_id_scope:
             compatible_codes += codes + (older_codes if unchanged_scope else ())
         for code in compatible_codes:
