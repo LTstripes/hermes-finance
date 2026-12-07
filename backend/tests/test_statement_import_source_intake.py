@@ -1812,6 +1812,7 @@ def test_month_broker_replaces_an_applied_xml_and_retains_old_version_on_failure
     from hermes_finance.domain.broker_money import MoneyIntent
     from hermes_finance.persistence import (
         BrokerMoneyOccurrenceOwner,
+        ExecutedTradeRevision,
         Instrument,
         InvestmentCashFlow,
         MyBrokerImport,
@@ -1834,6 +1835,8 @@ def test_month_broker_replaces_an_applied_xml_and_retains_old_version_on_failure
     )
     assert accepted.status_code == 200, accepted.text
     old_ids = accepted.json()["accepted"]["position_ids"]
+    old_trade_ids = accepted.json()["accepted"]["trade_ids"]
+    assert old_trade_ids
     with database.session_factory() as session:
         assert session.scalar(
             select(MyBrokerImport.id).where(
@@ -1859,7 +1862,15 @@ def test_month_broker_replaces_an_applied_xml_and_retains_old_version_on_failure
         ]
         assert len(old_payout_ids) == 2
 
-    changed = original.replace(b'real_rest="10"', b'real_rest="12"')
+    corrected_root = ET.fromstring(original)
+    trade_collection = corrected_root.find(
+        ".//{MyBroker}Trades/{MyBroker}Report/{MyBroker}Tablix2/{MyBroker}Details_Collection"
+    )
+    assert trade_collection is not None and trade_collection.findall("{MyBroker}Details")
+    trade_collection.remove(trade_collection.findall("{MyBroker}Details")[0])
+    changed = ET.tostring(corrected_root, encoding="utf-8").replace(
+        b'real_rest="10"', b'real_rest="12"'
+    )
     uploaded = client.post(
         path,
         files={"files": ("corrected.xml", changed, "application/xml")},
@@ -1915,6 +1926,16 @@ def test_month_broker_replaces_an_applied_xml_and_retains_old_version_on_failure
             session.get(PositionSnapshot, ident).reporting_month_id is None for ident in old_ids
         )
         assert all(session.get(InvestmentCashFlow, ident) is None for ident in old_payout_ids)
+        assert all(
+            session.scalar(
+                select(ExecutedTradeRevision.acceptance_state)
+                .where(ExecutedTradeRevision.trade_id == ident)
+                .order_by(ExecutedTradeRevision.revision.desc())
+                .limit(1)
+            )
+            == "retracted"
+            for ident in old_trade_ids
+        )
         money_owners = list(session.scalars(select(BrokerMoneyOccurrenceOwner)))
         assert len(money_owners) == 3
         assert all(

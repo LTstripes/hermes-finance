@@ -305,6 +305,7 @@ def _replacement_context(session, *, intake_id, document, filename, month_id, ac
             "position_ids": [],
             "cash_id": None,
             "cash_amount_kopecks": None,
+            "trade_ids": [],
             "money": {"owners": [], "delete_flow_ids": []},
         }
     receipts = [
@@ -328,10 +329,12 @@ def _replacement_context(session, *, intake_id, document, filename, month_id, ac
             "position_ids": [],
             "cash_id": None,
             "cash_amount_kopecks": None,
+            "trade_ids": [],
             "money": {"owners": [], "delete_flow_ids": []},
         }
     accepted = journal.payload(receipt)
     from hermes_finance.services.broker_money_lifecycle import plan_source_payout_withdrawal
+    from hermes_finance.services.broker_sources import retired_import_ids
 
     money = plan_source_payout_withdrawal(session, import_id=old_import.id, month_id=month_id)
     positions = list(
@@ -367,6 +370,25 @@ def _replacement_context(session, *, intake_id, document, filename, month_id, ac
             shared_position_ids.update(journal.payload(other).get("position_ids", []))
     if shared_position_ids.intersection(row.id for row in positions):
         raise MyBrokerError("broker_source_position_shared")
+    source_trade_ids = []
+    retired_import_id_set = retired_import_ids(session)
+    for trade_id in accepted.get("trade_ids", []):
+        occurrence = session.scalar(
+            select(ExecutedTradeOccurrence.id).where(
+                ExecutedTradeOccurrence.trade_id == trade_id,
+                ExecutedTradeOccurrence.import_id == old_import.id,
+            )
+        )
+        if occurrence is None:
+            raise MyBrokerError("broker_source_trade_ownership_changed")
+        other_imports = session.scalars(
+            select(ExecutedTradeOccurrence.import_id).where(
+                ExecutedTradeOccurrence.trade_id == trade_id,
+                ExecutedTradeOccurrence.import_id != old_import.id,
+            )
+        )
+        if not any(import_id not in retired_import_id_set for import_id in other_imports):
+            source_trade_ids.append(trade_id)
     cash = session.get(CashBalance, accepted["cash_id"], populate_existing=True)
     expected_cash = json.loads(old_import.normalized_json).get("rub_money", [])
     if (
@@ -396,6 +418,7 @@ def _replacement_context(session, *, intake_id, document, filename, month_id, ac
         "position_ids": [row.id for row in positions],
         "cash_id": cash.id,
         "cash_amount_kopecks": cash.amount_kopecks,
+        "trade_ids": source_trade_ids,
         "money": money,
     }
 
@@ -1398,6 +1421,11 @@ def apply_broker_month(
                     confirmation_digest=trade_plan["confirmation_digest"],
                     request_id=digest([CONTRACT, request_id]),
                 )
+            retracted_trade_ids = (
+                sorted(set(replacement_scope["replacement"]["trade_ids"]) - set(trade_ids))
+                if replacement_scope is not None
+                else []
+            )
             position_ids = []
             for p in plan["positions"]:
                 if p["action"] == "observed_zero":
@@ -1496,13 +1524,14 @@ def apply_broker_month(
             if replacement_scope is not None:
                 from hermes_finance.services.broker_sources import _stage_source_retirement
 
-                _stage_source_retirement(
+                retirement_request_id = _stage_source_retirement(
                     session,
                     intake_id=replacement_scope["replacement"]["intake_id"],
                     month_id=plan["reporting_month_id"],
                     account_id=plan["account_id"],
                     financial_effects=(
                         len(replacement_scope["replacement"]["position_ids"])
+                        + len(retracted_trade_ids)
                         + len(replacement_scope["replacement"]["money"]["delete_flow_ids"])
                         + int(
                             replacement_scope["replacement"]["cash_id"] is not None
@@ -1511,6 +1540,10 @@ def apply_broker_month(
                         )
                     ),
                 )
+                for trade_id in retracted_trade_ids:
+                    executed_trades.stage_source_trade_retraction(
+                        session, trade_id, request_id=retirement_request_id
+                    )
                 from hermes_finance.services.broker_money_lifecycle import (
                     stage_source_payout_withdrawal,
                 )
