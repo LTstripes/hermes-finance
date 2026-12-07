@@ -1317,17 +1317,14 @@ test("exceptions-first known account needs only original plus explicit source-DR
   await uploadOriginal(page, { ...file, buffer: altered });
   const conflict = await (await conflictResponse).json();
   expect(conflict.document.document_sha256).toBe(alteredDigest);
-  expect(
-    conflict.can_apply,
-    JSON.stringify({ conflicts: conflict.conflicts, exceptions: conflict.exceptions }),
-  ).toBe(false);
-  expect(conflict.conflicts).toContain("overlapping_endpoint_conflict");
+  expect(conflict).toMatchObject({ can_apply: true, conflicts: [] });
+  expect(conflict.exceptions).toContain("quantity_control_mismatch");
   await expect(page.getByRole("region", { name: "Сводка исходного DRAFT" })).toContainText(
-    "Пересекающиеся источники противоречат друг другу",
+    "Количество по позиции расходится с движениями бумаг в выписке.",
   );
-  await expect(save).toBeDisabled();
+  await expect(save).toBeEnabled();
   await page.screenshot({
-    path: info.outputPath("source-draft-conflict-1280-125.png"),
+    path: info.outputPath("source-draft-quantity-mismatch-1280-125.png"),
     fullPage: true,
   });
 
