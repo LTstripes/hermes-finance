@@ -1298,7 +1298,11 @@ test("exceptions-first known account needs only original plus explicit source-DR
   expect(await (await request.get("/api/synthetic-broker-inventory")).json()).toEqual(afterSave);
 
   const altered = Buffer.from(
-    xml.toString().replace('real_volume="1000.01"', 'real_volume="1001.01"'),
+    xml
+      .toString()
+      .replace('real_rest="10"', 'real_rest="11"')
+      .replace('forward_rest="10"', 'forward_rest="11"')
+      .replace('real_volume="1000.01"', 'real_volume="1001.01"'),
   );
   expect(altered.equals(xml)).toBe(false);
   const conflictResponse = page.waitForResponse((r) =>
