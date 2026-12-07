@@ -1327,6 +1327,20 @@ test("exceptions-first known account needs only original plus explicit source-DR
     path: info.outputPath("source-draft-quantity-mismatch-1280-125.png"),
     fullPage: true,
   });
+  const afterAltered = await (await request.get("/api/synthetic-broker-inventory")).json();
+  const alteredReceipts = await (
+    await request.get("/api/broker-months?reporting_month_id=7")
+  ).json();
+  expect(alteredReceipts).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        accepted: expect.objectContaining({
+          document: expect.objectContaining({ document_sha256: alteredDigest }),
+        }),
+      }),
+    ]),
+  );
+  expect(applies).toBe(2);
 
   const unknownCurrencyXml = Buffer.from(xml.toString().replaceAll("RU000A000848", "RU000A000777"));
   const unknownCurrencyDigest = createHash("sha256").update(unknownCurrencyXml).digest("hex");
@@ -1354,10 +1368,10 @@ test("exceptions-first known account needs only original plus explicit source-DR
     path: info.outputPath("source-draft-unknown-currency-1280-125.png"),
     fullPage: true,
   });
-  expect(applies).toBe(1);
+  expect(applies).toBe(2);
   expectFinancialInventoryUnchanged(
     await (await request.get("/api/synthetic-broker-inventory")).json(),
-    afterSave,
+    afterAltered,
   );
 });
 
