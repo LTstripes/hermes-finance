@@ -1306,12 +1306,13 @@ test("exceptions-first known account needs only original plus explicit source-DR
   );
   expect(altered.equals(xml)).toBe(false);
   const alteredDigest = createHash("sha256").update(altered).digest("hex");
-  const conflictResponse = page.waitForResponse((r) => {
+  const conflictResponse = page.waitForResponse(async (r) => {
     if (!r.url().endsWith("/api/broker-months/preview")) return false;
     // This flow can still have a source preview in flight after the saved-DRAFT
-    // readback. Match the actual multipart payload so a stale clean preview
+    // readback. Match the returned original digest so a stale clean preview
     // cannot satisfy this overlap assertion.
-    return r.request().postDataBuffer()?.includes(Buffer.from('real_volume="1001.01"')) ?? false;
+    const body = await r.json().catch(() => null);
+    return body?.document?.document_sha256 === alteredDigest;
   });
   await uploadOriginal(page, { ...file, buffer: altered });
   const conflict = await (await conflictResponse).json();
