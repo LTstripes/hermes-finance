@@ -732,7 +732,28 @@ export async function processBrokerMonthlyFiles(
       }
       if (!account) throw new Error("Счёт выписки не определён.");
       if (!base) {
-        const intent = { reporting_month_id: month.id, account_id: account.id };
+        const priorSlotSources = sources.items.filter(
+          (saved) =>
+            saved.kind === "mybroker_xml" &&
+            saved.slot === source.slot &&
+            saved.document_sha256 !== source.document_sha256,
+        );
+        if (
+          priorSlotSources.length > 1 ||
+          priorSlotSources.some((saved) => saved.intake_id == null)
+        ) {
+          row.status = "partial";
+          row.summary =
+            "Оригинал сохранён; предыдущую выписку для этого счёта нельзя определить однозначно.";
+          continue;
+        }
+        const intent = {
+          reporting_month_id: month.id,
+          account_id: account.id,
+          ...(priorSlotSources[0]?.intake_id != null
+            ? { replace_source_intake_id: priorSlotSources[0].intake_id }
+            : {}),
+        };
         preview ??= await previewBrokerMonth(file, intent);
         const expectedIdentities = [
           ...new Set([source.filename_account, ...source.source_accounts].filter(Boolean)),

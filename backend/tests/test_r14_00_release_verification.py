@@ -37,6 +37,7 @@ TRANSITION = (
     "0076_current_payout_forecasts",
     "0077_broker_source_display_names",
     "0078_investment_proof_display_names",
+    "0079_broker_money_source_retirements",
 )
 
 

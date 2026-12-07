@@ -65,7 +65,7 @@ export const deleteBrokerSourceFile = (monthId: number, item: BrokerSource) => {
       : item.kind === "income_pdf"
         ? `/api/months/${monthId}/broker-sources/income/${encodeURIComponent(item.document_sha256)}`
         : `/api/months/${monthId}/broker-sources/investment/${encodeURIComponent(item.document_sha256)}`;
-  return apiRequest<{ retired_files?: number; retired_proofs?: number; financial_effects: 0 }>(
+  return apiRequest<{ retired_files?: number; retired_proofs?: number; financial_effects: number }>(
     path,
     { method: "DELETE" },
   );

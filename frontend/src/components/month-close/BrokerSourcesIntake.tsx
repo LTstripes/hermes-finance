@@ -919,8 +919,10 @@ export function BrokerSourcesIntake({
             title="Удалить сохранённый файл?"
             description={
               deleteFile?.kind === "mybroker_xml"
-                ? "Из списка будет удалён только XML без проведённых финансовых фактов. Если запись уже использует эту выписку, удалить её здесь нельзя."
-                : "Будет удалено только доказательство этого PDF. Денежные записи, позиции и сделки не изменятся. Оригинал остаётся у тебя."
+                ? "XML исчезнет из текущего списка месяца. Будут сняты только его собственные записи и позиции; ручные и подтверждённые другими источниками данные останутся."
+                : deleteFile?.kind === "income_pdf"
+                  ? "Сверка PDF будет снята. Удалятся только выплаты, созданные исключительно этим отчётом; существующие выплаты, которые он подтверждает, останутся."
+                  : "Будет снято только доказательство этого PDF. Денежные записи, позиции и сделки не изменятся. Оригинал остаётся у тебя."
             }
             confirmLabel="Удалить файл"
             danger
@@ -931,10 +933,7 @@ export function BrokerSourcesIntake({
               setDeletingProof(true);
               void deleteBrokerSourceFile(month.id, deleteFile)
                 .then(async (result) => {
-                  if (
-                    result.financial_effects !== 0 ||
-                    (result.retired_proofs ?? result.retired_files ?? 0) < 1
-                  )
+                  if ((result.retired_proofs ?? result.retired_files ?? 0) < 1)
                     throw new Error("Удаление файла не подтверждено.");
                   setDeleteFile(null);
                   setWorkflow(null);
@@ -944,9 +943,7 @@ export function BrokerSourcesIntake({
                     client.invalidateQueries({ queryKey: ["returns"] }),
                   ]);
                 })
-                .catch(() =>
-                  setMessages(["Не удалось удалить сверку PDF; сохранённые данные не изменены."]),
-                )
+                .catch(() => setMessages(["Не удалось безопасно удалить этот файл."]))
                 .finally(() => setDeletingProof(false));
             }}
           />

@@ -1549,6 +1549,107 @@ def test_money_batch_atomic_net_coupons_h2_get_ten_replays_no_extra_cash(databas
     assert all(t["effective"] for t in http_read["targets"])
 
 
+def test_source_withdrawal_retires_exclusive_money_payout_and_keeps_audit(database):
+    from hermes_finance.persistence import BrokerMoneyOccurrenceOwner, InvestmentCashFlow
+    from hermes_finance.services.broker_money import read_money
+    from hermes_finance.services.broker_money_lifecycle import (
+        plan_source_payout_withdrawal,
+        stage_source_payout_withdrawal,
+    )
+
+    _client, xml, intent, bond, base = _money_setup(database)
+    originals = [(FILENAME, xml)]
+    with database.session_factory() as session:
+        intent = _money_decide(session, intent, originals, bond)
+        saved = _money_apply(session, intent, originals, "money-source-retire")
+        payout_ids = [
+            target["target_id"] for target in saved["targets"] if target["role"] == "coupon"
+        ]
+        assert len(payout_ids) == 2
+        plan = plan_source_payout_withdrawal(
+            session, import_id=base["import_id"], month_id=intent.reporting_month_id
+        )
+        assert set(plan["delete_flow_ids"]) == set(payout_ids)
+        assert len(plan["owners"]) == 3
+        stage_source_payout_withdrawal(session, plan, request_id="source-retire-money")
+        session.commit()
+        assert session.scalar(select(func.count()).select_from(InvestmentCashFlow)) == 0
+        owners = list(session.scalars(select(BrokerMoneyOccurrenceOwner)))
+        assert len(owners) == 3
+        assert all(
+            row.retired_at is not None
+            and row.retirement_request_id == "source-retire-money"
+            and (
+                row.role == "account_funding"
+                and row.investment_cash_flow_id is None
+                and row.retired_investment_cash_flow_id is None
+                or row.role == "coupon"
+                and row.investment_cash_flow_id is None
+                and row.retired_investment_cash_flow_id in payout_ids
+            )
+            for row in owners
+        )
+        readback = read_money(session, saved["request_id"])
+        assert all(not target["effective"] for target in readback["targets"])
+        funding = next(
+            target for target in readback["targets"] if target["role"] == "account_funding"
+        )
+        from hermes_finance.services.historical_owner_flows import read_historical_owner_flow
+
+        assert (
+            read_historical_owner_flow(session, funding["target_id"])["effective_state"]
+            == "revoked"
+        )
+
+
+def test_source_withdrawal_preserves_money_payout_with_independent_statement_link(database):
+    from datetime import UTC, datetime
+
+    from hermes_finance.persistence import AppliedStatementEvent, InvestmentCashFlow
+    from hermes_finance.services.broker_money_lifecycle import (
+        plan_source_payout_withdrawal,
+        stage_source_payout_withdrawal,
+    )
+
+    _client, xml, intent, bond, base = _money_setup(database)
+    originals = [(FILENAME, xml)]
+    with database.session_factory() as session:
+        intent = _money_decide(session, intent, originals, bond, funding=False)
+        saved = _money_apply(session, intent, originals, "money-independent-pdf")
+        payout_ids = [target["target_id"] for target in saved["targets"]]
+        linked_flow = session.get(InvestmentCashFlow, payout_ids[0])
+        now = datetime.now(UTC)
+        event = AppliedStatementEvent(
+            provider="alfa_depository_income_report",
+            account_id=linked_flow.account_id,
+            instrument_id=linked_flow.instrument_id,
+            event_kind="coupon",
+            isin="RU000A000001",
+            record_date=linked_flow.event_date,
+            natural_identity="independent-synthetic-statement-link",
+            material_fingerprint="f" * 64,
+            investment_cash_flow_id=linked_flow.id,
+            document_sha256="e" * 64,
+            link_mode="linked_existing",
+            status="active",
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(event)
+        session.commit()
+        event_id = event.id
+        plan = plan_source_payout_withdrawal(
+            session, import_id=base["import_id"], month_id=intent.reporting_month_id
+        )
+        assert set(plan["delete_flow_ids"]) == set(payout_ids[1:])
+        stage_source_payout_withdrawal(session, plan, request_id="source-withdraw-independent")
+        session.commit()
+        assert session.get(InvestmentCashFlow, payout_ids[0]) is not None
+        assert session.get(InvestmentCashFlow, payout_ids[1]) is None
+        retained = session.get(AppliedStatementEvent, event_id)
+        assert retained.status == "active" and retained.investment_cash_flow_id == payout_ids[0]
+
+
 @pytest.mark.parametrize("claims", [False, True])
 def test_money_distinct_equal_coupon_cannot_absorb_prior_payment(database, claims):
     from hermes_finance.domain.broker_money import MoneyIntent

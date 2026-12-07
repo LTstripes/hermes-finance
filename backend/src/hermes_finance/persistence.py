@@ -486,9 +486,16 @@ class BrokerMoneyOccurrenceOwner(Base):
         CheckConstraint("section = 'money' AND ordinal >= 0", name="ck_broker_money_occurrence"),
         CheckConstraint("length(row_fingerprint) = 64", name="ck_broker_money_fingerprint"),
         CheckConstraint(
-            "(role IN ('coupon', 'dividend') AND investment_cash_flow_id IS NOT NULL AND "
-            "historical_owner_flow_id IS NULL) OR (role = 'account_funding' AND "
-            "historical_owner_flow_id IS NOT NULL AND investment_cash_flow_id IS NULL)",
+            "(role IN ('coupon','dividend') AND historical_owner_flow_id IS NULL AND "
+            "((investment_cash_flow_id IS NOT NULL AND retired_at IS NULL AND "
+            "retirement_request_id IS NULL AND retired_investment_cash_flow_id IS NULL) OR "
+            "(retired_at IS NOT NULL AND retirement_request_id IS NOT NULL AND "
+            "((investment_cash_flow_id IS NOT NULL AND retired_investment_cash_flow_id IS NULL) "
+            "OR (investment_cash_flow_id IS NULL AND retired_investment_cash_flow_id IS NOT NULL))))) "
+            "OR (role = 'account_funding' AND historical_owner_flow_id IS NOT NULL AND "
+            "investment_cash_flow_id IS NULL AND retired_investment_cash_flow_id IS NULL AND "
+            "((retired_at IS NULL AND retirement_request_id IS NULL) OR "
+            "(retired_at IS NOT NULL AND retirement_request_id IS NOT NULL)))",
             name="ck_broker_money_target",
         ),
     )
@@ -507,6 +514,9 @@ class BrokerMoneyOccurrenceOwner(Base):
     accepted_request_id: Mapped[str] = mapped_column(
         ForeignKey("broker_month_applies.request_id", ondelete="RESTRICT"), nullable=False
     )
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    retirement_request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    retired_investment_cash_flow_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class MyBrokerDispositionSet(Base):

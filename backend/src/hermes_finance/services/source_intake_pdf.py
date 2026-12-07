@@ -80,7 +80,9 @@ def _retired_receipts(session):
     return retired
 
 
-def _append_retirement(session, *, month_id, receipt_seq, pdf_sha256, request_id):
+def _append_retirement(
+    session, *, month_id, receipt_seq, pdf_sha256, request_id, financial_effects=0
+):
     fingerprint = digest(["income_pdf_retire_v1", month_id, pdf_sha256, receipt_seq])
     retry = source_intake._retry(session, request_id, fingerprint)
     if retry is not None:
@@ -96,7 +98,7 @@ def _append_retirement(session, *, month_id, receipt_seq, pdf_sha256, request_id
                 "receipt_seq": receipt_seq,
                 "document_sha256": pdf_sha256,
                 "month_id": month_id,
-                "financial_effects": 0,
+                "financial_effects": financial_effects,
             },
         },
     )
@@ -177,6 +179,53 @@ def retire_descriptor(session, *, month_id, pdf_sha256):
         if len(matches) != 1:
             raise MyBrokerError("broker_source_not_found")
         row, descriptor = matches[0]
+        events = list(
+            session.scalars(
+                select(AppliedStatementEvent)
+                .where(
+                    AppliedStatementEvent.document_sha256 == pdf_sha256,
+                    AppliedStatementEvent.status == "active",
+                )
+                .order_by(AppliedStatementEvent.id)
+            )
+        )
+        from hermes_finance.services.applied_statement_events import StatementLinkMode
+        from hermes_finance.services.statement_import_retract import (
+            _stage_retract_event,
+            _timestamp,
+        )
+
+        created_flows = []
+        event_states = []
+        for event in events:
+            flow = session.get(InvestmentCashFlow, event.investment_cash_flow_id)
+            if (
+                flow is None
+                or flow.reporting_month_id != month_id
+                or event.document_sha256 != descriptor["document_sha256"]
+            ):
+                raise MyBrokerError("broker_source_pdf_ownership_changed")
+            try:
+                link_mode = StatementLinkMode(event.link_mode)
+            except ValueError as error:
+                raise MyBrokerError("broker_source_pdf_ownership_changed") from error
+            if not _linked_flow_matches_accepted(session, event=event, flow=flow):
+                raise MyBrokerError("broker_source_pdf_ownership_changed")
+            independent_events = session.scalar(
+                select(AppliedStatementEvent.id)
+                .where(
+                    AppliedStatementEvent.investment_cash_flow_id == flow.id,
+                    AppliedStatementEvent.status == "active",
+                    AppliedStatementEvent.document_sha256 != pdf_sha256,
+                )
+                .limit(1)
+            )
+            delete_flow = (
+                link_mode is StatementLinkMode.STATEMENT_CREATED and not independent_events
+            )
+            event_states.append((event, flow, link_mode, delete_flow))
+            if delete_flow:
+                created_flows.append(flow)
         request_id = digest(["income_pdf_retire", month_id, row.seq])
         receipt = _append_retirement(
             session,
@@ -184,9 +233,22 @@ def retire_descriptor(session, *, month_id, pdf_sha256):
             receipt_seq=row.seq,
             pdf_sha256=pdf_sha256,
             request_id=request_id,
+            financial_effects=len(created_flows),
         )
+        retired_at = _timestamp(None)
+        for event, flow, _link_mode, delete_flow in event_states:
+            _stage_retract_event(session, event, retracted_at=retired_at)
+            if delete_flow:
+                session.delete(flow)
+        session.flush()
         session.commit()
-        return {"retired_files": 1, "financial_effects": 0, "receipt_seq": receipt.seq}
+        if any(event.status != "retracted" for event, *_ in event_states):
+            raise MyBrokerError("broker_source_pdf_retirement_unconfirmed")
+        return {
+            "retired_files": 1,
+            "financial_effects": len(created_flows),
+            "receipt_seq": receipt.seq,
+        }
     except BaseException:
         session.rollback()
         raise
