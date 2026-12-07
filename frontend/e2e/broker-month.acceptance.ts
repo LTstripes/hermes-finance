@@ -1328,14 +1328,19 @@ test("exceptions-first known account needs only original plus explicit source-DR
     fullPage: true,
   });
 
-  const currencyResponse = page.waitForResponse((r) =>
-    r.url().endsWith("/api/broker-months/preview"),
-  );
+  const unknownCurrencyXml = Buffer.from(xml.toString().replaceAll("RU000A000848", "RU000A000777"));
+  const unknownCurrencyDigest = createHash("sha256").update(unknownCurrencyXml).digest("hex");
+  const currencyResponse = page.waitForResponse(async (r) => {
+    if (!r.url().endsWith("/api/broker-months/preview")) return false;
+    const body = await r.json().catch(() => null);
+    return body?.document?.document_sha256 === unknownCurrencyDigest;
+  });
   await uploadOriginal(page, {
     ...file,
-    buffer: Buffer.from(xml.toString().replaceAll("RU000A000848", "RU000A000777")),
+    buffer: unknownCurrencyXml,
   });
   const currency = await (await currencyResponse).json();
+  expect(currency.document.document_sha256).toBe(unknownCurrencyDigest);
   expect(currency.can_apply).toBe(false);
   expect(currency.conflicts).toContain("instrument_currency_unproven");
   await expect(page.getByRole("region", { name: "Сводка исходного DRAFT" })).toContainText(
