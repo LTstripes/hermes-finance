@@ -143,7 +143,7 @@ test("accepted XML can be replaced and deleted from the month file list", async 
   const correctedXml = originalXml.replace('real_rest="10"', 'real_rest="12"');
   expect(correctedXml).not.toBe(originalXml);
   const correctedFile = {
-    name: `Брокерский ${alias} (01.10.${String(year).slice(-2)}-31.10.${String(year).slice(-2)}) исправленный.xml`,
+    name: `Брокерский ${alias} (01.10.${String(year).slice(-2)}-31.10.${String(year).slice(-2)}) (1).xml`,
     mimeType: "application/xml",
     buffer: Buffer.from(correctedXml),
   };
