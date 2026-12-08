@@ -457,6 +457,59 @@ it("accepts one saved operation directly, then hides it after an independent rea
   expect(api.upload).not.toHaveBeenCalled();
 });
 
+it("refreshes payout summary immediately after declining a disputed operation", async () => {
+  const operation = {
+    occurrence: { import_id: 9, section: "money" as const, ordinal: 7 },
+    description: "Пополнение",
+    account_id: 41,
+    date: "2030-01-15",
+    signed_amount: "1000.00",
+    currency: "RUB",
+    classification: "unknown",
+    reason: "Не удалось однозначно определить тип операции.",
+    action: "review" as const,
+  };
+  const item = { ...source("first.xml", 4), operation_issues: [operation] };
+  api.read.mockResolvedValue(state([item]));
+  api.upload.mockResolvedValue({ ...state([item]), results: [{ index: 0, item, error: null }] });
+  api.intake.mockResolvedValue({
+    id: 4,
+    document_sha256: "first.xml",
+    head_seq: 1,
+    money_classifications: [
+      { source_reference: `money:4:money:7:${"a".repeat(64)}`, classification: "unknown" },
+    ],
+  });
+  api.workflow.mockResolvedValue({
+    status: "partial",
+    title: "",
+    summary: "",
+    files: [
+      {
+        name: "first.xml",
+        intakeId: 4,
+        accountId: 41,
+        accountName: "Счёт",
+        status: "partial",
+        payouts: "Требует проверки",
+        operationIssues: [operation],
+        summary: "",
+      },
+    ],
+  });
+  mount();
+  fireEvent.change(await screen.findByLabelText("Загрузить файлы"), {
+    target: { files: [new File(["xml"], "first.xml")] },
+  });
+  const result = await screen.findByRole("region", { name: "Результат" });
+  await within(result).findByText("Требует проверки");
+  api.read.mockResolvedValue(state([{ ...item, operation_issues: [] }]));
+  fireEvent.click(screen.getByRole("button", { name: "Не принимать" }));
+  await waitFor(() =>
+    expect(within(result).queryByText("Требует проверки")).not.toBeInTheDocument(),
+  );
+});
+
 it("shows the concrete source-matching action for an unprepared deposit", async () => {
   const operation = {
     occurrence: { import_id: 41, section: "money" as const, ordinal: 7 },

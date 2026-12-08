@@ -562,24 +562,7 @@ export function BrokerSourcesIntake({
       )
         throw new Error("Независимое чтение ещё показывает эту операцию как нерешённую.");
       client.setQueryData(["broker-sources", month.id], refreshed);
-      setWorkflow((current) =>
-        current
-          ? {
-              ...current,
-              files: current.files.map((row) =>
-                row.intakeId === source.intake_id
-                  ? {
-                      ...row,
-                      operationIssues: row.operationIssues?.filter(
-                        (candidate) =>
-                          candidate.occurrence.ordinal !== operation.occurrence.ordinal,
-                      ),
-                    }
-                  : row,
-              ),
-            }
-          : current,
-      );
+      setWorkflow(null);
       await Promise.all([
         client.invalidateQueries({ queryKey: ["broker-sources", month.id] }),
         client.invalidateQueries({ queryKey: ["broker-months", month.id] }),
@@ -757,23 +740,7 @@ export function BrokerSourcesIntake({
       const refreshed = await readBrokerSources(month.id);
       if (refreshed.reporting_month_id !== month.id) throw new Error(copy.readFailed);
       client.setQueryData(["broker-sources", month.id], refreshed);
-      setWorkflow((current) =>
-        current
-          ? {
-              ...current,
-              files: current.files.map((file) =>
-                file.intakeId === source.intake_id
-                  ? {
-                      ...file,
-                      operationIssues: file.operationIssues?.filter(
-                        (candidate) => candidate.occurrence.ordinal !== ordinal,
-                      ),
-                    }
-                  : file,
-              ),
-            }
-          : current,
-      );
+      setWorkflow(null);
       await Promise.all([
         client.invalidateQueries({ queryKey: ["broker-sources", month.id] }),
         client.invalidateQueries({ queryKey: ["source-intakes"] }),
@@ -834,6 +801,10 @@ export function BrokerSourcesIntake({
   );
   function deleteBlockCopy(code: string) {
     const messagesByCode: Record<string, string> = {
+      broker_source_receipt_missing:
+        "Не найдена запись о принятии выписки; проверь связанные данные перед удалением.",
+      broker_source_owner_flow_requires_review:
+        "Связанную денежную операцию нужно проверить перед удалением выписки.",
       broker_source_original_missing:
         "Оригинал источника не найден; сначала проверь список файлов.",
       broker_source_multiple_financial_receipts:
@@ -1046,7 +1017,14 @@ export function BrokerSourcesIntake({
                   <tr>
                     <th scope="row">Выплаты</th>
                     {resultAccounts.map((account) => (
-                      <td key={account.accountId}>{account.payouts ?? "0"}</td>
+                      <td
+                        key={account.accountId}
+                        className={
+                          account.payouts === "Требует проверки" ? styles.needsReview : undefined
+                        }
+                      >
+                        {account.payouts ?? "0"}
+                      </td>
                     ))}
                   </tr>
                 </tbody>
@@ -1060,7 +1038,11 @@ export function BrokerSourcesIntake({
         {investmentPdfs.length > 0 && (
           <section aria-label="Сверка выплат">
             <h4>Сверка выплат</h4>
-            <p>
+            <p
+              className={
+                pdfReconciliationAvailable && pdfMatched === pdfCount ? styles.loaded : undefined
+              }
+            >
               {pdfReconciliationAvailable
                 ? `✓ ${pdfMatched} из ${pdfCount} совпали${
                     pdfMatched < pdfCount ? ` · ${pdfCount - pdfMatched} требуют сверки` : ""

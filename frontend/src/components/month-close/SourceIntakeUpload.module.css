@@ -16,7 +16,7 @@
 }
 .uploadCompact span + span {
   color: var(--muted);
-  font-weight: var(--w-normal);
+  font-weight: var(--w-regular);
 }
 .upload label {
   display: grid;
