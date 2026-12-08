@@ -58,7 +58,7 @@ def test_published_v13_migration_sources_remain_exact():
     assert digest.hexdigest() == "9865c0e1929cfdee5bffab36e01b60cc09e07ac59b43b4383f1ba48e49b87213"
 
 
-def test_recovery_graph_accepts_published_0058_to_selected_0062():
+def test_recovery_graph_accepts_published_0058_to_selected_0080():
     from hermes_finance.services.recovery_rehearsal import _compatibility
 
     # This is a synthetic producer identity; work in shallow CI checkouts too.
@@ -72,7 +72,7 @@ def test_recovery_graph_accepts_published_0058_to_selected_0062():
     )
     assert proof.relationship == "forward_upgrade"
     assert proof.source_revisions == (PUBLISHED_HEAD,)
-    assert proof.selected_heads == ("0062_security_reg_isin_mappings",)
+    assert proof.selected_heads == ("0080_legacy_source_display_name_guard",)
 
 
 @pytest.mark.parametrize("route", ["direct", "each_revision"])

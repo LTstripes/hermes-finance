@@ -1,6 +1,10 @@
 import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { acceptBrokerSourceOperation, processBrokerMonthlyFiles } from "./brokerMonthlyWorkflow";
+import {
+  acceptBrokerSourceOperation,
+  payoutCountLabel,
+  processBrokerMonthlyFiles,
+} from "./brokerMonthlyWorkflow";
 import type { BrokerMonthPreview, BrokerMonthReadback } from "./brokerMonths";
 import type { BrokerSource } from "./brokerSources";
 import { ApiClientError } from "./client";
@@ -360,6 +364,9 @@ it("processes two mapped XML accounts and an investment PDF after one batch uplo
   ]);
   expect(output.status).toBe("success");
   expect(output.summary).toContain("3/3");
+  expect(output.files.filter((file) => file.accountId != null).map((file) => file.payouts)).toEqual(
+    ["0", "0"],
+  );
   expect(api.previewMonth).toHaveBeenCalledTimes(2);
   expect(api.applyMonth).toHaveBeenCalledTimes(2);
   expect(api.readMonth).toHaveBeenCalledTimes(2);
@@ -369,6 +376,11 @@ it("processes two mapped XML accounts and an investment PDF after one batch uplo
   expect(api.confirmProof).toHaveBeenCalledTimes(1);
   expect(api.readProof).toHaveBeenCalledTimes(1);
   expect(api.reports).toHaveBeenCalledTimes(1);
+});
+
+it("labels an empty payout count as zero while keeping positive counts explicit", () => {
+  expect(payoutCountLabel(0)).toBe("0");
+  expect(payoutCountLabel(3)).toBe("3 записано");
 });
 
 it("applies each prepared money row when a sibling needs review", async () => {

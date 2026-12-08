@@ -5,6 +5,7 @@ import { listBrokerIdentityMappings } from "../../api/brokerIdentityMappings";
 import {
   acceptBrokerSourceOperation,
   type BrokerWorkflowResult,
+  payoutCountLabel,
   processBrokerMonthlyFiles,
 } from "../../api/brokerMonthlyWorkflow";
 import {
@@ -261,7 +262,10 @@ export function BrokerSourcesIntake({
           if (balance)
             endingCash =
               typeof balance.amount === "string" ? balance.amount : balance.amount.amount;
-          payouts = `${flows.filter((flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend").length} записано`;
+          payouts = payoutCountLabel(
+            flows.filter((flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend")
+              .length,
+          );
         } catch {
           // Keep only the values confirmed by the exact saved receipt.
         }

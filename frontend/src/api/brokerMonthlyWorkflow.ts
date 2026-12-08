@@ -71,6 +71,10 @@ export type BrokerWorkflowResult = {
   files: BrokerWorkflowFileResult[];
 };
 
+export function payoutCountLabel(count: number): string {
+  return count === 0 ? "0" : `${count} записано`;
+}
+
 class UnconfirmedWriteError extends Error {
   constructor(
     readonly phase: string,
@@ -1172,7 +1176,7 @@ export async function processBrokerMonthlyFiles(
       }
       const payoutState = row.operationIssues.length
         ? "Требует проверки"
-        : `${payoutCount} записано`;
+        : payoutCountLabel(payoutCount);
       row.accountId = account.id;
       row.accountName = account.name;
       row.positions = base.accepted.position_ids.length;
@@ -1243,7 +1247,7 @@ export async function processBrokerMonthlyFiles(
           ? "Требует проверки"
           : payoutCount === null
             ? "не подтверждены чтением"
-            : `${payoutCount} записано`;
+            : payoutCountLabel(payoutCount);
         row.summary = `Счёт «${accountReadback.name}»: позиции ${readback.accepted.position_ids.length}; остаток ${endingCash == null ? "не подтверждён" : `${endingCash} ₽`}; сделки ${readback.accepted.trade_ids.length}; выплаты ${row.payouts}.`;
       }
     }

@@ -117,6 +117,9 @@ test("accepted XML can be replaced and deleted from the month file list", async 
   await expect(result.getByRole("rowheader", { name: "Позиций" })).toBeVisible({
     timeout: 30_000,
   });
+  const payoutRow = result.getByRole("rowheader", { name: "Выплаты" }).locator("..");
+  await expect(payoutRow).toContainText("0");
+  await expect(payoutRow).not.toContainText("0 записано");
   const filesTable = page.getByRole("region", { name: "Файлы месяца" });
   const originalRow = filesTable.getByRole("row").filter({ hasText: originalFile.name });
   await expect(originalRow).toContainText("✓ Загружен");
