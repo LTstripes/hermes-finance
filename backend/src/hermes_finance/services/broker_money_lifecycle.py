@@ -82,6 +82,8 @@ def plan_source_payout_withdrawal(session, *, import_id, month_id):
     payout_owners = []
     delete_flow_ids = set()
     funding_revocations = {}
+    statement_retirements = {}
+    from hermes_finance.services import broker_money
     from hermes_finance.services import broker_month_journal as journal
 
     for owner in owners:
@@ -123,6 +125,12 @@ def plan_source_payout_withdrawal(session, *, import_id, month_id):
                     raise MyBrokerError("broker_source_owner_flow_requires_review")
                 funding_revocations[flow_id] = (intent, plan)
             payout_owners.append(owner)
+            continue
+        if owner.role in {"account_fee", "broker_bonus", "trade"}:
+            # These exclusive statement roles are owned by append-only Money
+            # receipts (and trade occurrences), not by the payout owner table.
+            # Their source-specific lifecycle is handled below / by trade
+            # retraction. They must not block withdrawal of the XML source.
             continue
         if owner.role not in {"coupon", "dividend"}:
             raise MyBrokerError("broker_source_owner_flow_requires_review")
@@ -176,16 +184,38 @@ def plan_source_payout_withdrawal(session, *, import_id, month_id):
         )
         if exact_native and not other_owners and not independent_statement:
             delete_flow_ids.add(flow.id)
+
+    latest = broker_money.latest_proofs(session)
+    for (role, target_id), (receipt, proof, target) in latest.items():
+        if (
+            role not in {"account_fee", "broker_bonus"}
+            or proof.get("operation") == "retire"
+            or not str(target_id).startswith(f"{import_id}:")
+        ):
+            continue
+        occurrences = [
+            occurrence
+            for occurrence in proof.get("occurrences", [])
+            if (occurrence.get("role"), occurrence.get("target_id")) == (role, target_id)
+        ]
+        if not occurrences or any(
+            occurrence.get("import_id") != import_id for occurrence in occurrences
+        ):
+            # Keep evidence that is shared across source imports.
+            continue
+        entry = statement_retirements.setdefault(receipt.request_id, (receipt, proof, []))
+        entry[2].append(target)
     return {
         "owners": payout_owners,
         "delete_flow_ids": sorted(delete_flow_ids),
         "funding_revocations": list(funding_revocations.values()),
+        "statement_retirements": list(statement_retirements.values()),
     }
 
 
 def stage_source_payout_withdrawal(session, plan, *, request_id):
     """Append owner withdrawal and delete only its exact exclusive native targets."""
-    if not plan["owners"]:
+    if not plan["owners"] and not plan.get("statement_retirements"):
         return 0
     timestamp = datetime.now(UTC)
     authorized = {}
@@ -218,6 +248,21 @@ def stage_source_payout_withdrawal(session, plan, *, request_id):
                 confirmation_digest=revocation["confirmation_digest"],
                 request_id=digest([DEPENDENCY_CONTRACT, request_id, intent.flow_id]),
             )
+    for receipt, proof, targets in plan.get("statement_retirements", []):
+        target_keys = {(target["role"], target["target_id"]) for target in targets}
+        retired = {
+            **proof,
+            "targets": targets,
+            "occurrences": [
+                occurrence
+                for occurrence in proof["occurrences"]
+                if (occurrence["role"], occurrence["target_id"]) in target_keys
+            ],
+            "operation": "retire",
+            "previous_request_id": receipt.request_id,
+            "reason_code": "broker_source_retired",
+        }
+        _append_receipt(session, receipt, retired)
     return len(plan["delete_flow_ids"])
 
 

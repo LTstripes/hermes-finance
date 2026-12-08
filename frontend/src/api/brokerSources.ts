@@ -12,6 +12,17 @@ export type BrokerSourceIssue = {
   section?: string;
   ordinal?: number;
 };
+export type BrokerSourceOperation = {
+  occurrence: { import_id: number; section: "money"; ordinal: number };
+  description: string;
+  account_id: number | null;
+  date: string | null;
+  signed_amount: string | null;
+  currency: string | null;
+  classification: string;
+  reason: string;
+  action: "accept" | "account" | "instrument" | "review";
+};
 
 export type BrokerSource = {
   intake_id: number | null;
@@ -20,6 +31,7 @@ export type BrokerSource = {
   filename?: string | null;
   filename_digest: string;
   filename_account?: string;
+  account_id?: number | null;
   kind: "mybroker_xml" | "income_pdf" | "investment_pdf";
   slot: string;
   source_accounts: string[];
@@ -28,12 +40,14 @@ export type BrokerSource = {
   state: "file_saved" | "needs_decision" | "financial_data_accepted";
   exceptions: string[];
   review_issues?: BrokerSourceIssue[];
+  operation_issues?: BrokerSourceOperation[];
   money_decisions?: { ordinal: number; classification: string; status: "confirmed" }[];
   information_codes?: string[];
   row_count?: number;
   accepted_count?: number | null;
   proof_state?: "current" | "stale";
   deletable?: boolean;
+  delete_block_reason?: string | null;
   head_seq: number;
   request_ids: string[];
 };

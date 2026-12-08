@@ -108,6 +108,9 @@ def test_prepare_exact_income_zero_write_then_guarded_apply(database, role):
         client, intent, instrument, _ = dividend_setup(database, xml)
     originals = [(FILENAME, xml)]
     before = database_bytes(database)
+    with database.session_factory() as session:
+        direct_prepared = prepare_money(session, intent, originals)
+        assert direct_prepared["can_apply"], direct_prepared["preview"]["blockers"]
     response = client.post(
         "/api/broker-months/money-prepare",
         files={"file": (FILENAME, xml, "application/xml")},
@@ -115,15 +118,18 @@ def test_prepare_exact_income_zero_write_then_guarded_apply(database, role):
     )
     assert response.status_code == 200, response.text
     prepared = response.json()
-    assert not prepared["can_apply"]
+    assert prepared["can_apply"], prepared["preview"]["blockers"]
     assert prepared["intent"]["money_decisions"], prepared["rows"]
     decision = next(d for d in prepared["intent"]["money_decisions"] if d["role"] == role)
     assert decision["instrument_id"] == instrument
-    assert not decision.get("coupon_claims") and not decision.get("dividend_claims")
-    assert all(row["requires_confirmation"] for row in prepared["rows"])
+    assert decision.get("coupon_claims") or decision.get("dividend_claims")
+    assert (
+        next(row for row in prepared["rows"] if row["classification"] == role)["status"]
+        == "prepared"
+    )
     assert database_bytes(database) == before
     with database.session_factory() as session:
-        requested = review_prepared(session, prepared, originals)
+        requested = MoneyIntentV2.model_validate(prepared["intent"])
         saved = _money_apply(session, requested, originals)
         assert saved["targets"][0]["effective"]
         flow = session.scalar(select(InvestmentCashFlow))
@@ -173,8 +179,11 @@ def test_prepared_coupon_xml_pdf_one_payment_in_both_orders(database, pdf_first)
         if pdf_first:
             coupon = next(r for r in prepared["rows"] if r["classification"] == "coupon")
             assert coupon["existing_payout_candidate_ids"] == [flow_id]
-            assert not prepared["can_apply"]  # Equal facts do not attest one event.
-        requested = review_prepared(session, prepared, originals, target=flow_id)
+            assert prepared["can_apply"], prepared["preview"]["blockers"]
+            decision = prepared["intent"]["money_decisions"][0]
+            assert decision["investment_cash_flow_id"] == flow_id
+            assert decision["coupon_claims"]["existing_target_is_same_payment"]
+        requested = MoneyIntentV2.model_validate(prepared["intent"])
         saved = _money_apply(session, requested, originals)
         flow_id = saved["targets"][0]["target_id"]
         if not pdf_first:
@@ -200,6 +209,80 @@ def test_prepared_coupon_xml_pdf_one_payment_in_both_orders(database, pdf_first)
         from hermes_finance.services.broker_money import read_money
 
         assert read_money(fresh, "money-accepted")["targets"][0]["effective"]
+
+
+def test_preparation_applies_safe_coupon_when_sibling_row_needs_review(database):
+    from copy import deepcopy
+
+    xml = coupon_xml()
+    root = ET.fromstring(xml)
+    collection = root.find(".//{MyBroker}rn_Collection")
+    coupon = next(
+        node
+        for node in collection.findall("{MyBroker}rn")
+        if "погашение купона"
+        in node.find("{MyBroker}oper_type/{MyBroker}comment").get("comment", "")
+    )
+    unresolved = deepcopy(coupon)
+    unresolved.find("{MyBroker}oper_type/{MyBroker}comment").set(
+        "comment", "назначение не определено"
+    )
+    unresolved.find(".//{MyBroker}p_code[@volume]").set("volume", "15.00")
+    unresolved.set("last_update", "2030-01-17T10:00:11")
+    collection.append(unresolved)
+    xml = ET.tostring(root, encoding="utf-8")
+    _, xml, intent, _ = setup_coupon(database, xml)
+    originals = [(FILENAME, xml)]
+    with database.session_factory() as session:
+        prepared = prepare_money(session, intent, originals)
+        assert prepared["can_apply"], prepared["preview"]["blockers"]
+        assert len(prepared["intent"]["money_decisions"]) == 1
+        unresolved = [row for row in prepared["rows"] if row["classification"] == "unknown"]
+        assert len(unresolved) == 1 and unresolved[0]["status"] == "needs_confirmation"
+        saved = _money_apply(session, MoneyIntentV2.model_validate(prepared["intent"]), originals)
+        assert len(saved["targets"]) == 1 and saved["targets"][0]["effective"]
+        assert session.scalar(select(func.count()).select_from(InvestmentCashFlow)) == 1
+        assert session.scalar(select(func.count()).select_from(BrokerMoneyOccurrenceOwner)) == 1
+
+
+def test_preparation_accepts_strict_external_bank_credit_with_safe_coupon(database):
+    from copy import deepcopy
+
+    from hermes_finance.persistence import HistoricalOwnerFlow
+
+    xml = coupon_xml()
+    root = ET.fromstring(xml)
+    collection = root.find(".//{MyBroker}rn_Collection")
+    topup = deepcopy(
+        next(
+            node
+            for node in collection.findall("{MyBroker}rn")
+            if "погашение купона"
+            in node.find("{MyBroker}oper_type/{MyBroker}comment").get("comment", "")
+        )
+    )
+    topup.find("{MyBroker}oper_type").set("oper_type", "Перевод")
+    topup.find("{MyBroker}oper_type/{MyBroker}comment").set(
+        "comment", "из АО Synthetic bank со счёта 12345678901234567890"
+    )
+    topup.find(".//{MyBroker}p_code[@volume]").set("volume", "500.00")
+    topup.set("last_update", "2030-01-17T10:00:12")
+    collection.append(topup)
+    xml = ET.tostring(root, encoding="utf-8")
+    _, xml, intent, _ = setup_coupon(database, xml)
+    originals = [(FILENAME, xml)]
+    with database.session_factory() as session:
+        prepared = prepare_money(session, intent, originals)
+        assert prepared["can_apply"], prepared["preview"]["blockers"]
+        assert {d["role"] for d in prepared["intent"]["money_decisions"]} == {
+            "coupon",
+            "account_funding",
+        }
+        saved = _money_apply(session, MoneyIntentV2.model_validate(prepared["intent"]), originals)
+        assert len(saved["targets"]) == 2 and all(
+            target["effective"] for target in saved["targets"]
+        )
+        assert session.scalar(select(func.count()).select_from(HistoricalOwnerFlow)) == 1
 
 
 @pytest.mark.parametrize("amounts", [("0",), ("-1000",), ("1000", "1000")])

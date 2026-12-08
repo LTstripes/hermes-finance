@@ -13,7 +13,7 @@ from datetime import UTC, date, datetime
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 
-from sqlalchemy import event, select, text
+from sqlalchemy import event, inspect, select, text
 
 from hermes_finance.database import coherent_read_snapshot
 from hermes_finance.persistence import (
@@ -1214,8 +1214,16 @@ def require_unbound_month(session, month_id):
 def install_sql_guards(connection):
     for model in TABLES:
         for operation in ("UPDATE", "DELETE"):
+            trigger = f"{model.__tablename__}_{operation.lower()}"
+            if model is SourceIntakeOriginal and operation == "UPDATE":
+                if any(
+                    column["name"] == "filename"
+                    for column in inspect(connection).get_columns(model.__tablename__)
+                ):
+                    install_original_filename_sql_guard(connection)
+                    continue
             connection.exec_driver_sql(
-                f"CREATE TRIGGER IF NOT EXISTS {model.__tablename__}_{operation.lower()} "
+                f"CREATE TRIGGER IF NOT EXISTS {trigger} "
                 f"BEFORE {operation} ON {model.__tablename__} BEGIN SELECT RAISE(ABORT, 'source intake is append-only'); END"
             )
     for table in (
@@ -1254,6 +1262,26 @@ def install_sql_guards(connection):
                 f"VALUES(lower(hex(randomblob(32))),'{64 * '0'}','{CONTRACT}','dependency','{64 * '0'}',"
                 f"{payload},'system',CURRENT_TIMESTAMP); END"
             )
+
+
+def install_original_filename_sql_guard(connection):
+    """Allow only the checked display-name backfill for legacy originals."""
+    model = SourceIntakeOriginal
+    trigger = f"{model.__tablename__}_update"
+    immutable = [column.name for column in model.__table__.columns if column.name != "filename"]
+    changed = " OR ".join(f"OLD.{name} IS NOT NEW.{name}" for name in immutable)
+    # Migration 0077 added a display-only name to legacy originals. save_xml
+    # verifies the exact original digest and byte length before using this
+    # one-time null -> basename allowance; all identity/evidence edits and
+    # subsequent renames remain blocked by SQLite.
+    connection.exec_driver_sql(f"DROP TRIGGER IF EXISTS {trigger}")
+    connection.exec_driver_sql(
+        f"CREATE TRIGGER {trigger} BEFORE UPDATE ON {model.__tablename__} "
+        "WHEN (" + changed + ") OR OLD.filename IS NOT NULL OR NEW.filename IS NULL "
+        "OR NEW.filename = '' OR length(NEW.filename) > 255 "
+        "OR instr(NEW.filename, '/') > 0 OR instr(NEW.filename, char(92)) > 0 "
+        "BEGIN SELECT RAISE(ABORT, 'source intake is append-only'); END"
+    )
 
 
 def _after_create(_metadata, connection, **_kwargs):

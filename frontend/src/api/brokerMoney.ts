@@ -114,6 +114,22 @@ export type MoneyPreview = {
     cash_review?: Record<string, string | null>;
   }[];
 };
+export type MoneyPreparationRow = {
+  occurrence: MoneyOccurrence;
+  classification: string;
+  status: "prepared" | "needs_confirmation";
+  requires_confirmation: boolean;
+  review_findings: string[];
+  existing_payout_candidate_ids: number[];
+  reason_codes: string[];
+};
+export type MoneyPreparation = {
+  contract_version: "broker_money_preparation_v1";
+  intent: MoneyIntent;
+  rows: MoneyPreparationRow[];
+  preview: MoneyPreview;
+  can_apply: boolean;
+};
 export type MoneyTarget = {
   role: "coupon" | "dividend" | "account_funding" | "trade" | "account_fee" | "broker_bonus";
   target_id: string | number;
@@ -157,6 +173,12 @@ function form(files: File[], intent: unknown, field: "intent" | "confirmation") 
 }
 export function previewBrokerMoney(files: File[], intent: MoneyIntent) {
   return apiMultipart<MoneyPreview>("/api/broker-months/preview", form(files, intent, "intent"));
+}
+export function prepareBrokerMoney(file: File, intent: MoneyIntent) {
+  return apiMultipart<MoneyPreparation>(
+    "/api/broker-months/money-prepare",
+    form([file], intent, "intent"),
+  );
 }
 export function applyBrokerMoney(
   files: File[],

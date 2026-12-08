@@ -50,8 +50,7 @@ async function uploadOriginal(
         /\/api\/months\/\d+\/broker-sources$/.test(new URL(r.url()).pathname) &&
         r.request().method() === "POST",
     );
-    const input = page.getByLabel("Выбрать файлы", { exact: true });
-    await expect(input).toBeVisible();
+    const input = page.getByLabel("Загрузить файлы", { exact: true });
     await expect(input).toBeEnabled();
     await input.setInputFiles(file);
     const response = await uploaded;
@@ -124,23 +123,16 @@ function expectFinancialInventoryUnchanged(
   }
 }
 async function openDisclosure(page: Page, name: string) {
-  const sourceDetails = page.getByText("Подробности источников и исправление сопоставлений", {
-    exact: true,
-  });
-  if (
-    name !== "Подробности источников и исправление сопоставлений" &&
-    (await sourceDetails.count()) &&
-    !(await sourceDetails.evaluate((element) => element.closest("details")?.open))
-  )
-    await sourceDetails.click();
-  const parsing = page.getByText("Подробнее о разборе файлов", { exact: true });
-  if (
-    name !== "Подробнее о разборе файлов" &&
-    (await parsing.count()) &&
-    !(await parsing.evaluate((element) => element.closest("details")?.open))
-  )
-    await parsing.click();
-  const summary = page.getByText(name, { exact: true });
+  const technical = page.getByText("Технические подробности", { exact: true });
+  const count = await technical.count();
+  const actualName =
+    name === "Подробнее о разборе файлов" ||
+    name === "Подробности источников и исправление сопоставлений"
+      ? "Технические подробности"
+      : name;
+  if (count && !(await technical.evaluate((element) => element.closest("details")?.open)))
+    await technical.click();
+  const summary = page.getByText(actualName, { exact: true });
   await expect(summary).toBeVisible();
   if (!(await summary.evaluate((element) => element.closest("details")?.open)))
     await summary.click();
@@ -216,12 +208,10 @@ test("October primary entry exposes saved sources and historical stock/bond quan
   await expect(page).toHaveURL(new RegExp(`/v2/close\\?month=${month.id}$`));
   await monthPanel(page, "brokers");
   const sources = page.getByTestId("month-month-sources");
+  await expect(sources.getByRole("region", { name: "Брокерские выписки" })).toBeVisible();
+  await expect(page.getByLabel("Загрузить файлы", { exact: true })).toBeHidden();
   await expect(
-    sources.getByRole("heading", { name: "Брокерские выписки", level: 3 }),
-  ).toBeVisible();
-  await expect(page.getByLabel("Оригинальный XML MyBroker", { exact: true })).toBeHidden();
-  await expect(
-    sources.getByText("Подробнее о разборе файлов", { exact: true }).locator(".."),
+    sources.getByText("Технические подробности", { exact: true }).locator(".."),
   ).not.toHaveAttribute("open");
   await openDisclosure(page, "Подробнее о разборе файлов");
   await expect(sources.getByText(/Для выбранного счёта выписок этого периода нет/)).toBeVisible();
@@ -1412,14 +1402,18 @@ test("automatic DRAFT Apply recovers a lost acknowledgement by exact GET without
     return route.continue();
   });
   await page.goto(`/v2/close?month=${month.id}&panel=brokers`);
-  const input = page.getByLabel("Выбрать файлы", { exact: true });
+  const input = page.getByLabel("Загрузить файлы", { exact: true });
   await input.setInputFiles([file]);
-  const result = page.getByRole("region", { name: "Итог обработки выписок" });
-  await expect(result.locator("h4")).toHaveText("Выписки успешно обработаны");
-  await expect(result.getByRole("status")).toContainText("1/1 файлов");
-  await expect(
-    page.getByRole("button", { name: "Сохранить данные месяца", exact: true }),
-  ).toHaveCount(0);
+  const result = page.getByRole("region", { name: "Результат" });
+  await expect(result.getByRole("rowheader", { name: "Позиций" })).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(result.getByRole("rowheader")).toHaveCount(4);
+  const fileRow = page
+    .getByRole("region", { name: "Файлы месяца" })
+    .getByRole("row")
+    .filter({ hasText: file.name });
+  await expect(fileRow).toContainText("✓ Загружен", { timeout: 30_000 });
   expect(requestId).not.toBe("");
   expect(applyPosts).toBe(1);
   expect(exactReadbacks).toBe(1);

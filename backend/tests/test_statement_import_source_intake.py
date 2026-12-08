@@ -1746,6 +1746,51 @@ def test_month_broker_source_delete_withdraws_only_owned_draft_facts(database):
             for target in payout_receipt["targets"]
             if target["role"] == "coupon"
         ]
+        from hermes_finance.persistence import MyBrokerImport
+        from hermes_finance.statement_import.mybroker import canonical
+
+        source_id = session.scalar(
+            select(MyBrokerImport.id).where(
+                MyBrokerImport.document_sha256 == accepted["document"]["document_sha256"]
+            )
+        )
+        exclusive_statement_targets = [
+            {"role": role, "target_id": f"{source_id}:{ordinal}"}
+            for role, ordinal in (("account_fee", 9001), ("broker_bonus", 9002))
+        ]
+        exclusive_statement_occurrences = [
+            {
+                **target,
+                "import_id": source_id,
+                "section": "money",
+                "ordinal": ordinal,
+                "row_fingerprint": "e" * 64,
+            }
+            for target, ordinal in zip(exclusive_statement_targets, (9001, 9002), strict=True)
+        ]
+        session.add(
+            BrokerMonthApply(
+                request_id="exclusive-fee-bonus-receipt",
+                request_fingerprint="f" * 64,
+                confirmation_digest="a" * 64,
+                reporting_month_id=scope["reporting_month_id"],
+                account_id=scope["account_id"],
+                import_id=source_id,
+                projection_json=canonical(
+                    {
+                        "contract_version": "broker_money_v2",
+                        "base_request_id": "owned-source",
+                        "operation": "accept",
+                        "targets": exclusive_statement_targets,
+                        "sources": [],
+                        "occurrences": exclusive_statement_occurrences,
+                        "journal_revision": 100,
+                    }
+                ),
+                accepted_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
     with database.session_factory() as session:
         manual = IncomeEntry(
             reporting_month_id=scope["reporting_month_id"],
@@ -1758,6 +1803,23 @@ def test_month_broker_source_delete_withdraws_only_owned_draft_facts(database):
         session.add(manual)
         session.commit()
         manual_id = manual.id
+        # This position and cash balance were edited after import. Withdrawal
+        # must retain those shared/manual facts while removing untouched facts.
+        edited_position = session.get(PositionSnapshot, accepted["position_ids"][0])
+        edited_position.price_source = "manual"
+        edited_position.source_import_id = None
+        edited_position.source_row_key = None
+        edited_position.native_contract_version = None
+        edited_position.manual_adjustment = True
+        edited_position.notes = "synthetic manual edit"
+        edited_position.average_cost_per_unit_kopecks = 1
+        edited_position.market_price_per_unit_kopecks = 1
+        edited_position.cost_basis_kopecks = 1
+        edited_position.unrealized_result_kopecks = 0
+        edited_cash = session.get(CashBalance, accepted["cash_id"])
+        edited_cash.notes = "synthetic manual edit"
+        edited_cash_id = edited_cash.id
+        session.commit()
 
     removed = client.delete(f"{path}/xml/{item['intake_id']}")
     assert removed.status_code == 200, removed.text
@@ -1770,8 +1832,13 @@ def test_month_broker_source_delete_withdraws_only_owned_draft_facts(database):
                 select(PositionSnapshot).where(PositionSnapshot.id.in_(accepted["position_ids"]))
             )
         )
-        assert rows and all(row.reporting_month_id is None for row in rows)
-        assert session.get(CashBalance, accepted["cash_id"]) is None
+        assert len(rows) == len(accepted["position_ids"])
+        retained = next(row for row in rows if row.id == accepted["position_ids"][0])
+        withdrawn = [row for row in rows if row.id != retained.id]
+        assert retained.reporting_month_id == scope["reporting_month_id"]
+        assert retained.notes == "synthetic manual edit"
+        assert withdrawn and all(row.reporting_month_id is None for row in withdrawn)
+        assert session.get(CashBalance, edited_cash_id).notes == "synthetic manual edit"
         assert all(session.get(InvestmentCashFlow, ident) is None for ident in payout_ids)
         payout_owners = list(session.scalars(select(BrokerMoneyOccurrenceOwner)))
         assert len(payout_owners) == 3
@@ -1784,6 +1851,13 @@ def test_month_broker_source_delete_withdraws_only_owned_draft_facts(database):
                 and owner.retired_investment_cash_flow_id in payout_ids
             )
             for owner in payout_owners
+        )
+        from hermes_finance.services.broker_money import latest_proofs
+
+        latest = latest_proofs(session)
+        assert all(
+            latest[(target["role"], target["target_id"])][1]["operation"] == "retire"
+            for target in exclusive_statement_targets
         )
         assert session.get(IncomeEntry, manual_id) is not None
         trade_revisions = list(
@@ -1800,6 +1874,179 @@ def test_month_broker_source_delete_withdraws_only_owned_draft_facts(database):
             broker_month_journal.kind(session.get(BrokerMonthApply, applied.json()["request_id"]))
             == broker_month_journal.SOURCE
         )
+
+
+def test_month_broker_duplicate_legacy_xml_restores_only_display_basename(database):
+    from sqlalchemy import text
+
+    from hermes_finance.services import source_intake
+
+    scope = _broker_month_setup(database)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{scope['reporting_month_id']}/broker-sources"
+    xml = broker_month_xml()
+    saved = client.post(
+        path,
+        files={"files": (FILENAME, xml, "application/xml")},
+        data={"request_id": "legacy-basename-original"},
+    )
+    assert saved.status_code == 200, saved.text
+    intake_id = saved.json()["items"][0]["intake_id"]
+
+    # Simulate a pre-0077 accepted original while retaining all its journals.
+    with database.engine.begin() as connection:
+        connection.exec_driver_sql("DROP TRIGGER IF EXISTS source_intake_originals_update")
+        connection.execute(
+            text("UPDATE source_intake_originals SET filename = NULL WHERE id = :id"),
+            {"id": intake_id},
+        )
+        source_intake.install_sql_guards(connection)
+    before = _tables(database)
+    duplicate = client.post(
+        path,
+        files={"files": (FILENAME, xml, "application/xml")},
+        data={"request_id": "legacy-basename-replay"},
+    )
+    assert duplicate.status_code == 200, duplicate.text
+    replayed = duplicate.json()["results"][0]
+    assert replayed["duplicate"] is True
+    assert replayed["item"]["filename"] == FILENAME
+    after = _tables(database)
+    assert before["source_intake_originals"] != after["source_intake_originals"]
+    changed = {name for name in before if before[name] != after[name]}
+    assert changed == {"source_intake_originals"}
+    assert len(before["source_intake_revisions"]) == len(after["source_intake_revisions"])
+
+
+def test_month_broker_sources_rebuilds_unresolved_money_rows_after_reload(database):
+    from test_statement_import_mybroker_endpoints import (
+        _broker_month_apply,
+        _broker_month_preview,
+        money_batch_xml,
+    )
+
+    scope = _broker_month_setup(database, bond=True)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{scope['reporting_month_id']}/broker-sources"
+    xml = money_batch_xml()
+    saved = client.post(
+        path,
+        files={"files": (FILENAME, xml, "application/xml")},
+        data={"request_id": "reload-money-issues"},
+    )
+    assert saved.status_code == 200, saved.text
+    reviewed = _broker_month_preview(client, scope, xml)
+    accepted = _broker_month_apply(client, scope, reviewed, xml, request_id="reload-money-issues")
+    assert accepted.status_code == 200, accepted.text
+    before = client.get(path).json()["items"][0]
+    reloaded = client.get(path).json()["items"][0]
+    assert before["operation_issues"]
+    assert reloaded["operation_issues"] == before["operation_issues"]
+    assert reloaded["state"] == "needs_decision"
+    assert reloaded["account_id"] == scope["account_id"]
+    assert all(issue["account_id"] == scope["account_id"] for issue in reloaded["operation_issues"])
+    assert not any(issue["action"] == "account" for issue in reloaded["operation_issues"])
+    assert all(
+        issue["action"] == "review" and "пополнение с внешним источником средств" in issue["reason"]
+        for issue in reloaded["operation_issues"]
+        if issue["classification"] == "external_deposit"
+    )
+    assert not any(
+        code in json.dumps(reloaded, ensure_ascii=False)
+        for code in ("4_Transfers_unsupported", "5_UFSR_unsupported", "unparsed_source_rows")
+    )
+
+
+def test_month_broker_sources_readback_exposes_delete_block_reason(database, monkeypatch):
+    from hermes_finance.services import broker_sources
+    from hermes_finance.statement_import.mybroker import MyBrokerError
+
+    scope = _broker_month_setup(database)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{scope['reporting_month_id']}/broker-sources"
+    saved = client.post(
+        path,
+        files={"files": (FILENAME, broker_month_xml(), "application/xml")},
+        data={"request_id": "blocked-delete-reason"},
+    )
+    assert saved.status_code == 200, saved.text
+
+    def blocked(*_args, **_kwargs):
+        raise MyBrokerError("broker_source_multiple_financial_receipts")
+
+    monkeypatch.setattr(broker_sources, "_source_withdrawal", blocked)
+    item = client.get(path).json()["items"][0]
+    assert item["deletable"] is False
+    assert item["delete_block_reason"] == "broker_source_multiple_financial_receipts"
+
+
+def test_month_broker_investment_pdf_periods_are_scoped_per_report(database, monkeypatch):
+    from datetime import UTC, datetime
+
+    from hermes_finance.persistence import SourceReturnProof
+    from hermes_finance.services import broker_sources
+
+    scope = _broker_month_setup(database)
+    with database.session_factory() as session:
+        january = SourceReturnProof(
+            source_account="synthetic-january",
+            native_account="synthetic-january",
+            request_id="synthetic-january-proof",
+            request_fingerprint="a" * 64,
+            proof_version="source_return_investment_v1",
+            dependency_digest="b" * 64,
+            evidence_json="{}",
+            confirmed_at=datetime.now(UTC),
+        )
+        february = SourceReturnProof(
+            source_account="synthetic-february",
+            native_account="synthetic-february",
+            request_id="synthetic-february-proof",
+            request_fingerprint="c" * 64,
+            proof_version="source_return_investment_v1",
+            dependency_digest="d" * 64,
+            evidence_json="{}",
+            confirmed_at=datetime.now(UTC),
+        )
+        session.add_all([january, february])
+        session.commit()
+        january_id, february_id = january.id, february.id
+
+    def reports(_session, **_kwargs):
+        common = {
+            "interval": None,
+            "status": "stale",
+            "reason_codes": ["synthetic_stale"],
+            "pdf_payout_rows": 0,
+        }
+        return [
+            {
+                **common,
+                "pdf_sha256": "1" * 64,
+                "pdf_period": {"covered_from": "2030-01-01", "covered_to": "2030-01-31"},
+                "source_account": "synthetic-january",
+                "proof_id": january_id,
+                "filename": None,
+            },
+            {
+                **common,
+                "pdf_sha256": "2" * 64,
+                "pdf_period": {"covered_from": "2030-02-01", "covered_to": "2030-02-28"},
+                "source_account": "synthetic-february",
+                "proof_id": february_id,
+                "filename": None,
+            },
+        ]
+
+    monkeypatch.setattr(broker_sources.source_investment_proofs, "read_reports", reports)
+    with database.session_factory() as session:
+        readback = broker_sources.read_sources(session, scope["reporting_month_id"])
+    pdfs = [item for item in readback["items"] if item["kind"] == "investment_pdf"]
+    assert len(pdfs) == 1
+    assert (pdfs[0]["covered_from"], pdfs[0]["covered_to"]) == (
+        "2030-01-01",
+        "2030-01-31",
+    )
 
 
 def test_month_broker_replaces_an_applied_xml_and_retains_old_version_on_failure(database):

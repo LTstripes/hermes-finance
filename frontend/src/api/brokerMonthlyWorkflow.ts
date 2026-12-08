@@ -3,9 +3,12 @@ import { confirmStatementApply } from "../ui-v2/UiV2StatementImportSection";
 import { listAccounts } from "./accounts";
 import { listBrokerIdentityMappings } from "./brokerIdentityMappings";
 import {
+  applyBrokerMoney,
   applyStatementMoney,
-  previewBrokerMoney,
   type MoneyPreview,
+  type MoneyReadback,
+  prepareBrokerMoney,
+  previewBrokerMoney,
   previewStatementMoney,
   readBrokerMoney,
 } from "./brokerMoney";
@@ -19,11 +22,13 @@ import {
 import {
   type BrokerSource,
   type BrokerSourceIssue,
+  type BrokerSourceOperation,
   brokerFileIdentity,
   readBrokerSources,
   saveInvestmentProofDisplayName,
 } from "./brokerSources";
 import { listCashBalances } from "./cash";
+import { ApiClientError } from "./client";
 import { listInstruments } from "./instruments";
 import { listInvestmentFlows } from "./investmentFlows";
 import {
@@ -50,7 +55,13 @@ export type BrokerWorkflowFileResult = {
   unconfirmed?: string;
   details?: string[];
   issues?: BrokerSourceIssue[];
-  operationIssues?: (MoneyPreview["inventory"][number] & { declined?: boolean })[];
+  operationIssues?: (BrokerSourceOperation & { declined?: boolean })[];
+  accountId?: number;
+  accountName?: string;
+  positions?: number;
+  trades?: number;
+  endingCash?: string | null;
+  payouts?: string;
 };
 
 export type BrokerWorkflowResult = {
@@ -69,17 +80,20 @@ class UnconfirmedWriteError extends Error {
   }
 }
 
-class MoneyDecisionRequiredError extends Error {
-  constructor(readonly rows: MoneyPreview["inventory"]) {
-    super("Есть отдельные денежные операции, которые нельзя безопасно записать автоматически.");
-  }
-}
-
 function accountFor(
   source: BrokerSource,
   mappings: Awaited<ReturnType<typeof listBrokerIdentityMappings>>,
   accounts: Awaited<ReturnType<typeof listAccounts>>,
 ) {
+  if (source.account_id != null)
+    return (
+      accounts.find(
+        (account) =>
+          account.id === source.account_id &&
+          account.status === "active" &&
+          ["brokerage", "iis"].includes(account.account_type),
+      ) ?? null
+    );
   const identities = [
     ...new Set([source.filename_account, ...source.source_accounts].filter(Boolean)),
   ] as string[];
@@ -383,18 +397,9 @@ function validateMonthReadback(
     throw new Error("GET не подтвердил выписку, счёт или открытый месяц.");
 }
 
-async function applyRecognizedMoney(file: File, base: BrokerMonthReadback) {
+async function applyStatementEvidence(file: File, base: BrokerMonthReadback) {
   const plan = await previewStatementMoney(file, base.request_id);
-  if (!plan.can_apply) {
-    const diagnostic = await previewBrokerMoney([file], {
-      contract_version: "broker_money_v2",
-      base_request_id: base.request_id,
-      reporting_month_id: base.reporting_month_id,
-      account_id: base.account_id,
-      money_decisions: [],
-    });
-    throw new MoneyDecisionRequiredError(diagnostic.inventory);
-  }
+  if (!plan.can_apply) return { read: null, needsReview: true };
   if (
     plan.intent.reporting_month_id !== base.reporting_month_id ||
     plan.intent.account_id !== base.account_id ||
@@ -410,9 +415,13 @@ async function applyRecognizedMoney(file: File, base: BrokerMonthReadback) {
     // the harmless digest change as a failed import (or replaying Apply).
     const existing = await readBrokerMoney(plan.existing_request_id);
     const currentTargets = existing.current_targets;
-    const currentTargetKeys = new Set(
-      (currentTargets ?? []).map((target) => `${target.role}:${target.target_id}`),
-    );
+    const currentTargetsByKey = new Map<string, (typeof existing.targets)[number]>();
+    let duplicateCurrentTarget = false;
+    for (const target of currentTargets ?? []) {
+      const key = `${target.role}:${target.target_id}`;
+      if (currentTargetsByKey.has(key)) duplicateCurrentTarget = true;
+      currentTargetsByKey.set(key, target);
+    }
     if (
       existing.request_id !== plan.existing_request_id ||
       existing.base_request_id !== base.request_id ||
@@ -421,25 +430,18 @@ async function applyRecognizedMoney(file: File, base: BrokerMonthReadback) {
       !/^[0-9a-f]{64}$/.test(existing.confirmation_digest) ||
       existing.targets.some((target) => !target.effective || target.exceptions.length > 0) ||
       !currentTargets ||
-      currentTargets.length !== existing.targets.length ||
-      currentTargets.some(
-        (target) =>
-          !target.effective ||
-          target.exceptions.length > 0 ||
-          !existing.targets.some(
-            (accepted) =>
-              `${accepted.role}:${accepted.target_id}` === `${target.role}:${target.target_id}`,
-          ),
-      ) ||
-      existing.targets.some(
-        (target) => !currentTargetKeys.has(`${target.role}:${target.target_id}`),
-      )
+      currentTargets.length < existing.targets.length ||
+      duplicateCurrentTarget ||
+      existing.targets.some((target) => {
+        const current = currentTargetsByKey.get(`${target.role}:${target.target_id}`);
+        return !current?.effective || current.exceptions.length > 0;
+      })
     )
       throw new UnconfirmedWriteError(
         "Money",
         "Сохранённая операция найдена, но её текущий финансовый результат не подтвердился.",
       );
-    return existing;
+    return { read: existing, needsReview: false };
   }
   const requestId = plan.existing_request_id ?? crypto.randomUUID().replaceAll("-", "");
   let accepted: Awaited<ReturnType<typeof applyStatementMoney>> | null = null;
@@ -491,7 +493,261 @@ async function applyRecognizedMoney(file: File, base: BrokerMonthReadback) {
       "Money",
       "GET не подтвердил точное принятие денежных операций; повторная запись не отправлялась.",
     );
+  return { read, needsReview: false };
+}
+
+function moneyOccurrenceKey(row: { import_id: number; section: string; ordinal: number }) {
+  return `${row.import_id}:${row.section}:${row.ordinal}`;
+}
+
+function exactOccurrenceSet(expected: string[], actual: string[]) {
+  if (!expected.length || expected.length !== actual.length) return false;
+  const expectedSet = new Set(expected);
+  const actualSet = new Set(actual);
+  return (
+    expectedSet.size === expected.length &&
+    actualSet.size === actual.length &&
+    expectedSet.size === actualSet.size &&
+    [...expectedSet].every((key) => actualSet.has(key))
+  );
+}
+
+function preparedMoneyReadbackIsCurrent(
+  read: MoneyReadback,
+  requestId: string,
+  intent: Awaited<ReturnType<typeof prepareBrokerMoney>>["intent"],
+  expectedOccurrenceKeys: string[],
+) {
+  const proof = read.accepted as {
+    occurrences?: { import_id: number; section: string; ordinal: number }[];
+  };
+  const actualOccurrenceKeys = (proof.occurrences ?? []).map(moneyOccurrenceKey);
+  const currentTargets = read.current_targets;
+  if (
+    read.contract_version !== "broker_money_v2" ||
+    read.request_id !== requestId ||
+    read.base_request_id !== intent.base_request_id ||
+    read.account_id !== intent.account_id ||
+    read.reporting_month_id !== intent.reporting_month_id ||
+    !/^[0-9a-f]{64}$/.test(read.confirmation_digest) ||
+    !exactOccurrenceSet(expectedOccurrenceKeys, actualOccurrenceKeys) ||
+    !read.targets.length ||
+    read.targets.some((target) => !target.effective || target.exceptions.length > 0) ||
+    !currentTargets
+  )
+    return false;
+
+  const currentByKey = new Map<string, (typeof read.targets)[number]>();
+  for (const target of currentTargets) {
+    const key = `${target.role}:${target.target_id}`;
+    if (currentByKey.has(key)) return false;
+    currentByKey.set(key, target);
+  }
+  return read.targets.every((target) => {
+    const current = currentByKey.get(`${target.role}:${target.target_id}`);
+    return current?.effective === true && current.exceptions.length === 0;
+  });
+}
+
+async function moneyRequestId(
+  file: File,
+  intent: Awaited<ReturnType<typeof prepareBrokerMoney>>["intent"],
+  preview: MoneyPreview,
+) {
+  const identity = await brokerFileIdentity(file);
+  const decisions = preview.decisions
+    .map(({ decision, occurrences, funding_source }) => ({
+      role: decision.role,
+      occurrences: occurrences.map(moneyOccurrenceKey).sort(),
+      instrument_id: decision.instrument_id ?? null,
+      trade_id: decision.trade_id ?? null,
+      funding_source: funding_source?.last_four ?? null,
+    }))
+    .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+  const material = JSON.stringify({
+    contract_version: intent.contract_version,
+    base_request_id: intent.base_request_id,
+    reporting_month_id: intent.reporting_month_id,
+    account_id: intent.account_id,
+    document_sha256: identity.document_sha256,
+    filename_digest: identity.filename_digest,
+    decisions,
+  });
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
+  return [...new Uint8Array(bytes)].map((value) => value.toString(16).padStart(2, "0")).join("");
+}
+
+async function applyPreparedMoney(
+  file: File,
+  intent: Awaited<ReturnType<typeof prepareBrokerMoney>>["intent"],
+  preview: MoneyPreview,
+) {
+  if (!intent.money_decisions.length) return null;
+  if (!preview.can_apply)
+    throw new Error("Подготовленные денежные операции не прошли повторную проверку.");
+  const expectedOccurrences = preview.decisions.flatMap((decision) => decision.occurrences);
+  const expectedOccurrenceKeys = expectedOccurrences.map(moneyOccurrenceKey);
+  if (
+    !exactOccurrenceSet(
+      expectedOccurrenceKeys,
+      intent.money_decisions.map((decision) => moneyOccurrenceKey(decision.seed)),
+    )
+  )
+    throw new Error("Money Preview не подтвердил точный набор подготовленных строк.");
+  const requestId = await moneyRequestId(file, intent, preview);
+  let prior: MoneyReadback | null = null;
+  try {
+    prior = await readBrokerMoney(requestId);
+  } catch (error) {
+    if (!(error instanceof ApiClientError) || error.status !== 404)
+      throw new UnconfirmedWriteError(
+        "Money",
+        "Перед записью не удалось проверить, сохранялась ли эта операция раньше.",
+      );
+  }
+  if (prior) {
+    if (!preparedMoneyReadbackIsCurrent(prior, requestId, intent, expectedOccurrenceKeys))
+      throw new UnconfirmedWriteError(
+        "Money",
+        "Сохранённая операция найдена, но её текущий финансовый результат не подтвердился.",
+      );
+    return prior;
+  }
+  let accepted: MoneyReadback | null = null;
+  let applyError: unknown = null;
+  try {
+    accepted = await applyBrokerMoney([file], intent, preview.confirmation_digest, requestId);
+  } catch (error) {
+    applyError = error;
+  }
+  if (
+    accepted &&
+    (accepted.request_id !== requestId ||
+      accepted.confirmation_digest !== preview.confirmation_digest ||
+      accepted.base_request_id !== intent.base_request_id ||
+      accepted.account_id !== intent.account_id ||
+      accepted.reporting_month_id !== intent.reporting_month_id)
+  )
+    throw new UnconfirmedWriteError(
+      "Money",
+      "Apply ответил другим результатом денежных операций; точное подтверждение отсутствует.",
+    );
+  let read: MoneyReadback;
+  try {
+    read = await readBrokerMoney(requestId);
+  } catch {
+    throw new UnconfirmedWriteError(
+      "Money",
+      applyError
+        ? "Apply не подтверждён точным чтением; повторной записи не было."
+        : "GET не подтвердил денежные операции; повторной записи не было.",
+    );
+  }
+  if (
+    !preparedMoneyReadbackIsCurrent(read, requestId, intent, expectedOccurrenceKeys) ||
+    read.confirmation_digest !== preview.confirmation_digest ||
+    read.base_request_id !== intent.base_request_id ||
+    read.account_id !== intent.account_id ||
+    read.reporting_month_id !== intent.reporting_month_id
+  )
+    throw new UnconfirmedWriteError(
+      "Money",
+      "GET не подтвердил точную запись подготовленных денежных операций.",
+    );
   return read;
+}
+
+async function applyRecognizedMoney(file: File, base: BrokerMonthReadback) {
+  const statement = await applyStatementEvidence(file, base);
+  const preparation = await prepareBrokerMoney(file, {
+    contract_version: "broker_money_v2",
+    base_request_id: base.request_id,
+    reporting_month_id: base.reporting_month_id,
+    account_id: base.account_id,
+    money_decisions: [],
+  });
+  if (
+    preparation.intent.reporting_month_id !== base.reporting_month_id ||
+    preparation.intent.account_id !== base.account_id ||
+    preparation.intent.base_request_id !== base.request_id
+  )
+    throw new Error("Money Prepare относится к другой выписке.");
+  const preparedRows = preparation.rows.filter((row) => row.status === "prepared");
+  const unresolvedRows = preparation.rows.filter((row) => row.status !== "prepared");
+  const moneyRead = preparedRows.length
+    ? await applyPreparedMoney(file, preparation.intent, preparation.preview)
+    : null;
+  return {
+    statementRead: statement.read,
+    statementNeedsReview: statement.needsReview,
+    moneyRead,
+    preparedRows,
+    unresolvedRows,
+  };
+}
+
+export async function acceptBrokerSourceOperation(
+  monthId: number,
+  source: BrokerSource,
+  operation: BrokerSourceOperation,
+  file: File,
+) {
+  if (operation.action !== "accept")
+    throw new Error(operation.reason || "Сначала исправь сопоставление операции.");
+  const identity = await brokerFileIdentity(file);
+  if (
+    identity.document_sha256 !== source.document_sha256 ||
+    identity.filename_digest !== source.filename_digest
+  )
+    throw new Error("Выбран другой файл. Для принятия выбери тот же XML с тем же именем.");
+  const account = operation.account_id;
+  if (account === null) throw new Error("Сначала сопоставь счёт выписки со счётом месяца.");
+  const base = (await listBrokerMonths(monthId)).find(
+    (candidate) =>
+      candidate.account_id === account &&
+      candidate.accepted.document?.document_sha256 === source.document_sha256,
+  );
+  if (!base) throw new Error("Сначала прими XML в месяц и перечитай сохранённые позиции.");
+  validateMonthReadback(base, monthId, account, source.document_sha256);
+  const exactBase = await readBrokerMonth(base.request_id);
+  validateMonthReadback(exactBase, monthId, account, source.document_sha256, base.request_id);
+  const preparation = await prepareBrokerMoney(file, {
+    contract_version: "broker_money_v2",
+    base_request_id: exactBase.request_id,
+    reporting_month_id: monthId,
+    account_id: account,
+    money_decisions: [],
+  });
+  const preparedRow = preparation.rows.find(
+    (row) =>
+      row.occurrence.import_id === operation.occurrence.import_id &&
+      row.occurrence.ordinal === operation.occurrence.ordinal,
+  );
+  if (preparedRow?.status !== "prepared")
+    throw new Error(operation.reason || "Операция требует сопоставления перед записью.");
+  const decision = preparation.intent.money_decisions.find(
+    (row) =>
+      row.seed.import_id === operation.occurrence.import_id &&
+      row.seed.ordinal === operation.occurrence.ordinal,
+  );
+  if (!decision) throw new Error("Для этой строки не найдено безопасное решение.");
+  const intent = { ...preparation.intent, money_decisions: [decision] };
+  const preview = await previewBrokerMoney([file], intent);
+  if (
+    preview.reporting_month_id !== monthId ||
+    preview.account_id !== account ||
+    preview.base_request_id !== exactBase.request_id ||
+    !preview.can_apply ||
+    !preview.decisions.some((row) =>
+      row.occurrences.some(
+        (occurrence) =>
+          occurrence.import_id === operation.occurrence.import_id &&
+          occurrence.ordinal === operation.occurrence.ordinal,
+      ),
+    )
+  )
+    throw new Error("Операция изменилась или требует проверки; запись не выполнена.");
+  return applyPreparedMoney(file, intent, preview);
 }
 
 async function persistInvestmentProof(
@@ -707,6 +963,7 @@ export async function processBrokerMonthlyFiles(
     let verifiedAccount: Awaited<ReturnType<typeof listAccounts>>[number] | null = null;
     try {
       const source = outcome.item;
+      row.intakeId = source.intake_id ?? undefined;
       if (
         !sources.items.some(
           (saved) =>
@@ -860,16 +1117,12 @@ export async function processBrokerMonthlyFiles(
       // Settlement rows already represented by the exact accepted trade cash leg
       // are processed by BrokerMonth Apply. Money's independent evidence contract
       // intentionally has no action for those rows.
-      const money = hasStandaloneMoney
-        ? await applyRecognizedMoney(file, base)
-        : { bookkeeping_ready: true, exceptions: [] as string[] };
+      const money = await applyRecognizedMoney(file, base);
       let payoutCount: number;
       try {
         const flows = await listInvestmentFlows(month.id, account.id);
         payoutCount = flows.filter(
-          (flow) =>
-            flow.source_import_id === base.import_id &&
-            (flow.flow_type === "coupon" || flow.flow_type === "dividend"),
+          (flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend",
         ).length;
       } catch {
         throw new UnconfirmedWriteError(
@@ -877,9 +1130,33 @@ export async function processBrokerMonthlyFiles(
           "Точное чтение сохранённых выплат недоступно; повторной записи не было.",
         );
       }
-      if (money.bookkeeping_ready && hasStandaloneMoney)
-        row.confirmed.push("Денежные операции XML записаны и перечитаны");
-      row.status = base.bookkeeping_ready && money.bookkeeping_ready ? "processed" : "partial";
+      const sourceIssues =
+        sources.items.find((item) => item.document_sha256 === source.document_sha256)
+          ?.operation_issues ?? [];
+      const acceptedMoney = money.moneyRead?.accepted as
+        | { occurrences?: { import_id: number; ordinal: number }[] }
+        | undefined;
+      const acceptedOrdinals = new Set(
+        (acceptedMoney?.occurrences ?? [])
+          .filter((occurrence) => occurrence.import_id === base?.import_id)
+          .map((occurrence) => occurrence.ordinal),
+      );
+      row.operationIssues = sourceIssues
+        .filter((operation) => !acceptedOrdinals.has(operation.occurrence.ordinal))
+        .map((operation) => ({
+          ...operation,
+          declined: sources.items
+            .find((item) => item.document_sha256 === source.document_sha256)
+            ?.money_decisions?.some(
+              (choice) =>
+                choice.ordinal === operation.occurrence.ordinal &&
+                choice.classification === "unknown" &&
+                choice.status === "confirmed",
+            ),
+        }));
+      if (hasStandaloneMoney && money.moneyRead)
+        row.confirmed.push("Подготовленные денежные операции записаны и перечитаны");
+      row.status = row.operationIssues.length === 0 ? "processed" : "partial";
       let endingCash = base.accepted.cash_reconciliation?.statement_amount ?? null;
       if (endingCash === null) {
         try {
@@ -893,11 +1170,20 @@ export async function processBrokerMonthlyFiles(
           // reconciliation. Leave the amount unconfirmed when it cannot be read.
         }
       }
+      const payoutState = row.operationIssues.length
+        ? "Требует проверки"
+        : `${payoutCount} записано`;
+      row.accountId = account.id;
+      row.accountName = account.name;
+      row.positions = base.accepted.position_ids.length;
+      row.trades = base.accepted.trade_ids.length;
+      row.endingCash = endingCash;
+      row.payouts = payoutState;
       const verifiedSummary = [
         `позиции: ${base.accepted.position_ids.length}`,
         `остаток: ${endingCash == null ? "не подтверждён" : `${endingCash} ₽`}`,
         `сделки: ${base.accepted.trade_ids.length}`,
-        `выплаты: ${payoutCount} записано`,
+        `выплаты: ${payoutState}`,
       ].join(" · ");
       row.summary =
         row.status === "processed"
@@ -906,7 +1192,9 @@ export async function processBrokerMonthlyFiles(
             : `Счёт «${account.name}»: ${verifiedSummary}; расчёты сделок включены в подтверждённые сделки.`
           : `Счёт «${account.name}»: ${verifiedSummary}; отдельные операции не подтверждены.`;
       if (row.status === "partial") {
-        row.details = [...new Set([...base.exceptions, ...money.exceptions])];
+        row.details = [
+          ...new Set([...base.exceptions, ...(money.statementRead?.exceptions ?? [])]),
+        ];
         row.issues =
           sources.items.find((item) => item.document_sha256 === source.document_sha256)
             ?.review_issues ?? [];
@@ -920,47 +1208,43 @@ export async function processBrokerMonthlyFiles(
       } else {
         row.status = "partial";
         row.summary = `${row.confirmed?.length ? `${row.confirmed.join("; ")}. ` : "Оригинал сохранён; "}${error instanceof Error ? error.message : "результат обработки требует разбора"}`;
-        if (error instanceof MoneyDecisionRequiredError) {
-          const sourceChoice = sources.items.find(
-            (item) => item.document_sha256 === outcome?.item?.document_sha256,
-          );
-          row.operationIssues = error.rows
-            .filter((operation) => operation.reasons.length > 0)
-            .map((operation) => ({
-              ...operation,
-              declined: sourceChoice?.money_decisions?.some(
-                (choice) =>
-                  choice.ordinal === operation.occurrence.ordinal &&
-                  choice.classification === "unknown" &&
-                  choice.status === "confirmed",
-              ),
-            }));
-          row.intakeId = outcome?.item?.intake_id ?? undefined;
-          const readback = verifiedBase;
-          const accountReadback = verifiedAccount;
-          if (!readback || !accountReadback) continue;
-          let endingCash: string | null =
-            readback.accepted.cash_reconciliation?.statement_amount ?? null;
-          let payoutCount: number | null = null;
-          try {
-            const [balances, flows] = await Promise.all([
-              listCashBalances(month.id),
-              listInvestmentFlows(month.id, accountReadback.id),
-            ]);
-            const balance = balances.find((item) => item.id === readback.accepted.cash_id);
-            if (balance)
-              endingCash =
-                typeof balance.amount === "string" ? balance.amount : balance.amount.amount;
-            payoutCount = flows.filter(
-              (flow) =>
-                flow.source_import_id === readback.import_id &&
-                (flow.flow_type === "coupon" || flow.flow_type === "dividend"),
-            ).length;
-          } catch {
-            // Keep the exact XML receipt's facts and report unavailable payout reads honestly.
-          }
-          row.summary = `Счёт «${accountReadback.name}»: позиции ${readback.accepted.position_ids.length}; остаток ${endingCash == null ? "не подтверждён" : `${endingCash} ₽`}; сделки ${readback.accepted.trade_ids.length}; выплаты ${payoutCount === null ? "не подтверждены чтением" : `${payoutCount} записано`}.`;
+        row.intakeId = outcome?.item?.intake_id ?? undefined;
+        const readback = verifiedBase;
+        const accountReadback = verifiedAccount;
+        if (!readback || !accountReadback) continue;
+        let endingCash: string | null =
+          readback.accepted.cash_reconciliation?.statement_amount ?? null;
+        let payoutCount: number | null = null;
+        try {
+          const [balances, flows] = await Promise.all([
+            listCashBalances(month.id),
+            listInvestmentFlows(month.id, accountReadback.id),
+          ]);
+          const balance = balances.find((item) => item.id === readback.accepted.cash_id);
+          if (balance)
+            endingCash =
+              typeof balance.amount === "string" ? balance.amount : balance.amount.amount;
+          payoutCount = flows.filter(
+            (flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend",
+          ).length;
+        } catch {
+          // Keep exact XML facts and report unavailable payout reads honestly.
         }
+        const sourceItem = sources.items.find(
+          (item) => item.document_sha256 === outcome?.item?.document_sha256,
+        );
+        row.operationIssues = sourceItem?.operation_issues ?? [];
+        row.accountId = accountReadback.id;
+        row.accountName = accountReadback.name;
+        row.positions = readback.accepted.position_ids.length;
+        row.trades = readback.accepted.trade_ids.length;
+        row.endingCash = endingCash;
+        row.payouts = row.operationIssues.length
+          ? "Требует проверки"
+          : payoutCount === null
+            ? "не подтверждены чтением"
+            : `${payoutCount} записано`;
+        row.summary = `Счёт «${accountReadback.name}»: позиции ${readback.accepted.position_ids.length}; остаток ${endingCash == null ? "не подтверждён" : `${endingCash} ₽`}; сделки ${readback.accepted.trade_ids.length}; выплаты ${row.payouts}.`;
       }
     }
   }
