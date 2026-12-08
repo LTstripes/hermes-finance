@@ -40,7 +40,7 @@ async function openBrokerReview(page: Page, accountId: number) {
   await expect(
     page.getByRole("region", { name: "Рабочая область: Брокерские выписки", exact: true }),
   ).toBeVisible();
-  const summary = page.getByText("Подробности источников и исправление сопоставлений", {
+  const summary = page.getByText("Технические подробности", {
     exact: true,
   });
   await expect(summary).toBeVisible();
