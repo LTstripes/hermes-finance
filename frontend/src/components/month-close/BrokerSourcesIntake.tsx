@@ -456,7 +456,10 @@ export function BrokerSourcesIntake({
         // BrokerMonth/Money/proof writes happen after the initial upload GET.
         // Refresh the persisted file list only after those writers finish so a
         // newly current PDF proof does not remain displayed as stale in cache.
-        await client.invalidateQueries({ queryKey: ["broker-sources", month.id] });
+        await Promise.all([
+          client.invalidateQueries({ queryKey: ["broker-sources", month.id] }),
+          client.invalidateQueries({ queryKey: ["broker-months", month.id] }),
+        ]);
       } catch (error) {
         setWorkflow({
           status: "unconfirmed",
@@ -786,7 +789,12 @@ export function BrokerSourcesIntake({
     if (item.operation_issues?.length) return "Требует проверки";
     if (item.kind === "investment_pdf")
       return item.proof_state === "current" ? "✓ Загружен" : "Сверка устарела";
-    return item.state === "financial_data_accepted"
+    const acceptedReceipt = batches.data?.some(
+      (batch) =>
+        batch.bookkeeping_ready &&
+        batch.accepted.document?.document_sha256 === item.document_sha256,
+    );
+    return item.state === "financial_data_accepted" || acceptedReceipt
       ? "✓ Загружен"
       : "Файл сохранён · данные не подтверждены";
   }

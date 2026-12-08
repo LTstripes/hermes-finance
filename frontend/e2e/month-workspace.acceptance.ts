@@ -240,7 +240,7 @@ test("one clean Preview cannot assign a first-seen contract without account evid
       .getByRole("region", { name: "Файлы месяца" })
       .getByRole("row")
       .filter({ hasText: file.name });
-    await expect(fileRow).toContainText("✓ Загружен");
+    await expect(fileRow).toContainText("Файл сохранён · данные не подтверждены");
     const mapAccount = fileRow.getByRole("button", { name: "Сопоставить счёт" });
     await expect(mapAccount).toBeVisible();
     await expect(page.getByRole("region", { name: "Требуется решение" })).toHaveCount(0);
