@@ -1877,9 +1877,13 @@ def test_month_broker_source_delete_withdraws_only_owned_draft_facts(database):
 
 
 def test_month_broker_duplicate_legacy_xml_restores_only_display_basename(database):
-    from sqlalchemy import text
+    from pathlib import Path
 
-    from hermes_finance.services import source_intake
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import text
 
     scope = _broker_month_setup(database)
     client = TestClient(create_app(database=database))
@@ -1900,7 +1904,11 @@ def test_month_broker_duplicate_legacy_xml_restores_only_display_basename(databa
             text("UPDATE source_intake_originals SET filename = NULL WHERE id = :id"),
             {"id": intake_id},
         )
-        source_intake.install_sql_guards(connection)
+        config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
+        scripts = ScriptDirectory.from_config(config)
+        migration = scripts.get_revision("0080_legacy_source_display_name_guard").module
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
     before = _tables(database)
     duplicate = client.post(
         path,

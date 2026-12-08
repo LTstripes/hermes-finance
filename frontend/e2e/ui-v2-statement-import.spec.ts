@@ -354,14 +354,12 @@ async function assertNoPageOverflow(page: Page) {
 }
 
 async function openMonthPdf(page: Page) {
-  await page.getByLabel("Выбрать файлы", { exact: true }).setInputFiles({
+  await page.getByLabel("Загрузить файлы", { exact: true }).setInputFiles({
     name: "synthetic-statement.pdf",
     mimeType: "application/pdf",
     buffer: SYNTHETIC_PDF,
   });
-  const details = page.getByText("Подробности источников и исправление сопоставлений", {
-    exact: true,
-  });
+  const details = page.getByText("Технические подробности", { exact: true });
   await expect(details).toBeVisible();
   if (!(await details.evaluate((element) => element.closest("details")?.open)))
     await details.click();

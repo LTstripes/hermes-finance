@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
+import type { MonthCloseWorkflow } from "../src/api/monthCloseWorkflow";
 import { event, ISIN, source } from "../src/test/sourceInstrumentFixtures";
 import { makeUiV2Checklist, makeUiV2Workflow } from "../src/test/uiV2Fixtures";
-import type { MonthCloseWorkflow } from "../src/api/monthCloseWorkflow";
 
 const closed = {
   id: 7,
@@ -1405,9 +1405,7 @@ test("ui-v2 Month payout entry source actual forecast historical date Back Reloa
     );
   expect(order.indexOf("brokers")).toBeLessThan(order.indexOf("positions"));
   await nav.getByRole("link", { name: /Брокерские выписки/ }).click();
-  const instrumentDetails = page.getByText("Подробнее о разборе файлов", {
-    exact: true,
-  });
+  const instrumentDetails = page.getByText("Технические подробности", { exact: true });
   await expect(instrumentDetails.locator("..")).not.toHaveAttribute("open");
   await expect(instrumentDetails).toBeVisible();
   await instrumentDetails.click();
@@ -1438,11 +1436,8 @@ test("ui-v2 Month payout entry source actual forecast historical date Back Reloa
   await expect(page.getByRole("region", { name: "Будущие кандидаты (future)" })).toHaveCount(0);
   expect(previewBodies).toHaveLength(0);
   await nav.getByRole("link", { name: /Брокерские выписки/ }).click();
-  const sourceDetails = page.getByText("Подробности источников и исправление сопоставлений", {
-    exact: true,
-  });
-  if (!(await sourceDetails.evaluate((element) => element.closest("details")?.open)))
-    await sourceDetails.click();
+  if (!(await instrumentDetails.evaluate((element) => element.closest("details")?.open)))
+    await instrumentDetails.click();
   const accountDetails = page.getByText("Подробности разбора и сохранение месяца", {
     exact: true,
   });
@@ -1457,8 +1452,8 @@ test("ui-v2 Month payout entry source actual forecast historical date Back Reloa
   await expect(page).toHaveURL(/panel=payouts/);
   await page.goBack();
   await expect(page).toHaveURL(/panel=brokers/);
-  if (!(await sourceDetails.evaluate((element) => element.closest("details")?.open)))
-    await sourceDetails.click();
+  if (!(await instrumentDetails.evaluate((element) => element.closest("details")?.open)))
+    await instrumentDetails.click();
   await accountDetails.click();
   await expect(page.getByLabel("Валюта предложения счёта")).toHaveValue("");
   await nav.getByRole("link", { name: /^Выплаты/ }).click();
@@ -1575,7 +1570,7 @@ test("month sources collapse historical overlaps and isolate saved draft payouts
   for (const width of [1440, 1280]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto("/v2/close?month=7&panel=brokers");
-    const sourceDetails = page.getByText("Подробнее о разборе файлов", { exact: true });
+    const sourceDetails = page.getByText("Технические подробности", { exact: true });
     await expect(sourceDetails).toBeVisible();
     await expect(sourceDetails.locator("..")).not.toHaveAttribute("open");
     await sourceDetails.focus();
@@ -1836,19 +1831,16 @@ test("closed statement remarks and file counts stay explicit at desktop zoom @vi
     await page.evaluate((value) => {
       document.documentElement.style.zoom = String(value);
     }, zoom);
-    await expect(page.locator("#month-panel-total")).toHaveText("2 счёта · 3 файла");
-    const accounts = page.getByRole("list", { name: "Выписки по счетам" });
-    await expect(accounts.getByRole("listitem")).toHaveCount(2);
-    const currentFiles = page.getByRole("list", { name: "Текущие файлы месяца" });
-    await expect(currentFiles.getByRole("listitem")).toHaveCount(3);
-    await expect(currentFiles.getByText("Отчёт о доходах (PDF)", { exact: true })).toHaveCount(1);
-    for (const account of ["SYNTHETIC-A", "SYNTHETIC-B"])
-      await expect(accounts.getByText(account, { exact: true })).toHaveCount(1);
-    const details = page.getByText("Подробнее о разборе файлов", { exact: true });
+    await expect(page.locator("#month-panel-total")).toHaveCount(0);
+    const files = page.getByRole("region", { name: "Файлы месяца" });
+    await expect(files.getByRole("row")).toHaveCount(4);
+    await expect(files.getByText("Депозитарный PDF", { exact: true })).toHaveCount(1);
+    await expect(files.getByText("✓ Загружен", { exact: true })).toHaveCount(3);
+    const details = page.getByText("Технические подробности", { exact: true });
     await expect(details.locator("..")).not.toHaveAttribute("open");
     await details.click();
     const remarks = page.getByRole("region", { name: "Замечания к выпискам" });
-    await expect(remarks.getByRole("heading")).toHaveText("Замечания к выпискам · 7");
+    await expect(remarks.getByRole("heading")).toHaveText("Замечания к выпискам");
     await expect(remarks.getByRole("listitem")).toHaveCount(7);
     await expect(page.locator('input[type="file"]')).toHaveCount(0);
     await expectNoTableOverflow(page);
