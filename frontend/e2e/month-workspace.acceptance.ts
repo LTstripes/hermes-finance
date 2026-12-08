@@ -100,11 +100,22 @@ test("accepted XML can be replaced and deleted from the month file list", async 
   });
   expect(created.status()).toBe(201);
   const month = await created.json();
+  const alias = "9713171";
+  const accountResponse = await request.post("/api/accounts", {
+    data: {
+      name: "Synthetic replacement account",
+      account_type: "brokerage",
+      external_code: alias,
+    },
+  });
+  expect(accountResponse.status()).toBe(201);
   const sourceResponse = await request.get("/api/synthetic-broker-source/issue1317-october-a");
   expect(sourceResponse.ok()).toBe(true);
-  const originalXml = (await sourceResponse.text()).replaceAll("2040", String(year));
+  const originalXml = (await sourceResponse.text())
+    .replaceAll("7313171", alias)
+    .replaceAll("2040", String(year));
   const originalFile = {
-    name: `Брокерский 7313171 (01.10.${String(year).slice(-2)}-31.10.${String(year).slice(-2)}).xml`,
+    name: `Брокерский ${alias} (01.10.${String(year).slice(-2)}-31.10.${String(year).slice(-2)}).xml`,
     mimeType: "application/xml",
     buffer: Buffer.from(originalXml),
   };
@@ -132,7 +143,7 @@ test("accepted XML can be replaced and deleted from the month file list", async 
   const correctedXml = originalXml.replace('real_rest="10"', 'real_rest="12"');
   expect(correctedXml).not.toBe(originalXml);
   const correctedFile = {
-    name: `Брокерский 7313171 (01.10.${String(year).slice(-2)}-31.10.${String(year).slice(-2)}) исправленный.xml`,
+    name: `Брокерский ${alias} (01.10.${String(year).slice(-2)}-31.10.${String(year).slice(-2)}) исправленный.xml`,
     mimeType: "application/xml",
     buffer: Buffer.from(correctedXml),
   };
