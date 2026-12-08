@@ -1721,8 +1721,6 @@ def test_month_broker_source_delete_withdraws_only_owned_draft_facts(database):
     preview = _broker_month_preview(client, scope, xml)
     applied = _broker_month_apply(client, scope, preview, xml, request_id="owned-source")
     assert applied.status_code == 200, applied.text
-    current = client.get(path).json()["items"][0]
-    assert current["deletable"] is True
     accepted = applied.json()["accepted"]
     with database.session_factory() as session:
         assert session.scalar(
@@ -1730,6 +1728,23 @@ def test_month_broker_source_delete_withdraws_only_owned_draft_facts(database):
                 MyBrokerImport.document_sha256 == accepted["document"]["document_sha256"]
             )
         )
+        receipt = session.get(BrokerMonthApply, "owned-source")
+        assert receipt is not None
+        # A repeated apply can leave another append-only receipt for this same
+        # source; it must not make safe withdrawal unavailable.
+        session.add(
+            BrokerMonthApply(
+                request_id="owned-source-extra",
+                request_fingerprint="d" * 64,
+                confirmation_digest=receipt.confirmation_digest,
+                reporting_month_id=receipt.reporting_month_id,
+                account_id=receipt.account_id,
+                import_id=receipt.import_id,
+                projection_json=receipt.projection_json,
+                accepted_at=receipt.accepted_at,
+            )
+        )
+        session.commit()
         bond_id = session.scalar(select(Instrument.id).where(Instrument.instrument_type == "bond"))
         money_intent = MoneyIntent(
             contract_version="broker_money_v1",
@@ -1791,6 +1806,8 @@ def test_month_broker_source_delete_withdraws_only_owned_draft_facts(database):
             )
         )
         session.commit()
+    current = client.get(path).json()["items"][0]
+    assert current["deletable"] is True
     with database.session_factory() as session:
         manual = IncomeEntry(
             reporting_month_id=scope["reporting_month_id"],
@@ -2067,6 +2084,7 @@ def test_month_broker_replaces_an_applied_xml_and_retains_old_version_on_failure
     from hermes_finance.domain.broker_money import MoneyIntent
     from hermes_finance.persistence import (
         BrokerMoneyOccurrenceOwner,
+        BrokerMonthApply,
         ExecutedTradeRevision,
         Instrument,
         InvestmentCashFlow,
@@ -2116,6 +2134,21 @@ def test_month_broker_replaces_an_applied_xml_and_retains_old_version_on_failure
             if target["role"] == "coupon"
         ]
         assert len(old_payout_ids) == 2
+        source_receipt = session.get(BrokerMonthApply, "accepted-original")
+        assert source_receipt is not None
+        session.add(
+            BrokerMonthApply(
+                request_id="accepted-original-extra",
+                request_fingerprint="c" * 64,
+                confirmation_digest=source_receipt.confirmation_digest,
+                reporting_month_id=source_receipt.reporting_month_id,
+                account_id=source_receipt.account_id,
+                import_id=source_receipt.import_id,
+                projection_json=source_receipt.projection_json,
+                accepted_at=source_receipt.accepted_at,
+            )
+        )
+        session.commit()
 
     corrected_root = ET.fromstring(original)
     trade_collection = corrected_root.find(

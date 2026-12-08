@@ -140,6 +140,7 @@ export function BrokerSourcesIntake({
         throw new Error(copy.readFailed);
       return result;
     },
+    networkMode: "always",
     retry: 2,
     retryDelay: (attempt) => 250 * 2 ** attempt,
   });
@@ -147,17 +148,20 @@ export function BrokerSourcesIntake({
     queryKey: ["broker-source-pdf-accounts", month.id],
     queryFn: ({ signal }) => listAccounts(signal),
     enabled: true,
+    networkMode: "always",
     retry: 2,
     retryDelay: (attempt) => 250 * 2 ** attempt,
   });
   const mappings = useQuery({
     queryKey: ["broker-identity-mappings", "alfa_mybroker"],
     queryFn: ({ signal }) => listBrokerIdentityMappings("alfa_mybroker", signal),
+    networkMode: "always",
     retry: 2,
     retryDelay: (attempt) => 250 * 2 ** attempt,
   });
   const batches = useQuery({
     ...brokerMonthQuery(month.id),
+    networkMode: "always",
     retry: 2,
     retryDelay: (attempt) => 250 * 2 ** attempt,
   });
@@ -165,6 +169,7 @@ export function BrokerSourcesIntake({
     queryKey: ["broker-source-pdf-instruments", month.id],
     queryFn: ({ signal }) => listInstruments({ active: true }, signal),
     enabled: pdf !== null,
+    networkMode: "always",
   });
   useEffect(() => {
     mounted.current = true;

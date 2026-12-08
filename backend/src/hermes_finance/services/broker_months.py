@@ -308,20 +308,15 @@ def _replacement_context(session, *, intake_id, document, filename, month_id, ac
             "trade_ids": [],
             "money": {"owners": [], "delete_flow_ids": []},
         }
-    receipts = [
-        row
-        for row in session.scalars(
-            select(BrokerMonthApply).where(
-                BrokerMonthApply.import_id == old_import.id,
-                BrokerMonthApply.reporting_month_id == month_id,
-                BrokerMonthApply.account_id == account_id,
-            )
-        )
-        if journal.kind(row) == journal.SOURCE
-    ]
-    if len(receipts) > 1:
-        raise MyBrokerError("broker_source_multiple_financial_receipts")
-    receipt = receipts[0] if receipts else None
+    from hermes_finance.services import broker_sources
+
+    receipt = broker_sources._accepted_source_receipt(
+        session,
+        import_id=old_import.id,
+        month_id=month_id,
+        view=old,
+        account_id=account_id,
+    )
     if receipt is None:
         return {
             "intake_id": intake_id,
@@ -363,7 +358,7 @@ def _replacement_context(session, *, intake_id, document, filename, month_id, ac
         )
     ):
         if (
-            other.request_id != receipt.request_id
+            other.import_id != old_import.id
             and journal.kind(other) == journal.SOURCE
             and other.import_id not in retired_imports
         ):
@@ -400,7 +395,7 @@ def _replacement_context(session, *, intake_id, document, filename, month_id, ac
         or cash.name != "MyBroker RUB"
         or cash.notes is not None
         or any(
-            other.request_id != receipt.request_id
+            other.import_id != old_import.id
             and journal.kind(other) == journal.SOURCE
             and journal.payload(other).get("cash_id") == cash.id
             for other in session.scalars(

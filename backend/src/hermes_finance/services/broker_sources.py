@@ -160,6 +160,38 @@ def _financially_owned(session, item):
     )
 
 
+def _accepted_source_receipt(session, *, import_id, month_id, view, account_id=None):
+    """Resolve the linked receipt, or the latest same-account legacy receipt."""
+    from hermes_finance.services import broker_month_journal as journal
+
+    query = select(BrokerMonthApply).where(
+        BrokerMonthApply.import_id == import_id,
+        BrokerMonthApply.reporting_month_id == month_id,
+    )
+    if account_id is not None:
+        query = query.where(BrokerMonthApply.account_id == account_id)
+    receipts = [row for row in session.scalars(query) if journal.kind(row) == journal.SOURCE]
+    link = view.get("finance_link")
+    linked_request_id = link.get("request_id") if isinstance(link, dict) else None
+    if linked_request_id:
+        receipt = next((row for row in receipts if row.request_id == linked_request_id), None)
+        if receipt is None:
+            raise MyBrokerError("broker_source_receipt_missing")
+        return receipt
+    if account_id is None:
+        account_id = view.get("state", {}).get("account_id")
+    scoped = [row for row in receipts if account_id is None or row.account_id == account_id]
+    if not scoped:
+        return None
+    if len({row.account_id for row in scoped}) > 1:
+        # A multi-account original without a source-intake link is ambiguous;
+        # never use one account's receipt to withdraw another's facts.
+        raise MyBrokerError("broker_source_multiple_financial_receipts")
+    # Repeated accepts append receipts; the last accepted projection is the
+    # current source authority when S1 predates an explicit finance link.
+    return max(scoped, key=lambda row: (row.accepted_at, row.request_id))
+
+
 def _source_withdrawal(session, month, original, view):
     """Resolve the exact current accepted XML effects safe to withdraw.
 
@@ -183,19 +215,10 @@ def _source_withdrawal(session, month, original, view):
             "trades": [],
             "money": {"owners": [], "delete_flow_ids": []},
         }
-    receipts = [
-        row
-        for row in session.scalars(
-            select(BrokerMonthApply)
-            .where(
-                BrokerMonthApply.import_id == import_row.id,
-                BrokerMonthApply.reporting_month_id == month.id,
-            )
-            .order_by(BrokerMonthApply.accepted_at, BrokerMonthApply.request_id)
-        )
-        if journal.kind(row) == journal.SOURCE
-    ]
-    if not receipts:
+    receipt = _accepted_source_receipt(
+        session, import_id=import_row.id, month_id=month.id, view=view
+    )
+    if receipt is None:
         return {
             "import": import_row,
             "receipt": None,
@@ -205,9 +228,6 @@ def _source_withdrawal(session, month, original, view):
             "trades": [],
             "money": {"owners": [], "delete_flow_ids": []},
         }
-    if len(receipts) != 1:
-        raise MyBrokerError("broker_source_multiple_financial_receipts")
-    receipt = receipts[0]
     accepted = journal.payload(receipt)
 
     from hermes_finance.services.broker_money_lifecycle import plan_source_payout_withdrawal
@@ -243,7 +263,7 @@ def _source_withdrawal(session, month, original, view):
         )
     ):
         if (
-            other.request_id != receipt.request_id
+            other.import_id != import_row.id
             and journal.kind(other) == journal.SOURCE
             and other.import_id not in retired_import_ids(session)
         ):
@@ -262,7 +282,7 @@ def _source_withdrawal(session, month, original, view):
                     BrokerMonthApply.account_id == receipt.account_id,
                 )
             )
-            if row.request_id != receipt.request_id
+            if row.import_id != import_row.id
             and journal.kind(row) == journal.SOURCE
             and journal.payload(row).get("cash_id") == cash.id
             and row.import_id not in retired_import_ids(session)

@@ -1,6 +1,6 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BrokerSource, BrokerSources } from "../../api/brokerSources";
 import { BrokerSourcesIntake } from "./BrokerSourcesIntake";
 
@@ -116,6 +116,23 @@ beforeEach(() => {
   api.removeProof.mockResolvedValue({ retired_proofs: 2, financial_effects: 0 });
   api.deleteFile.mockResolvedValue({ retired_files: 1, retired_proofs: 1, financial_effects: 0 });
   api.decline.mockResolvedValue({ classification: "unknown", status: "confirmed" });
+});
+
+afterEach(() => {
+  onlineManager.setOnline(true);
+});
+
+it("reads saved broker sources on a cold mount while the browser reports offline", async () => {
+  onlineManager.setOnline(false);
+  api.read.mockResolvedValue(
+    state([{ ...source("cold.xml"), filename: "cold.xml", state: "file_saved" }]),
+  );
+
+  mount();
+
+  expect(await screen.findByText("cold.xml")).toBeVisible();
+  expect(screen.queryByText("Загружаем файлы…")).not.toBeInTheDocument();
+  expect(api.read).toHaveBeenCalledTimes(1);
 });
 
 it("lists saved investment PDF coverage and retires only its proof after confirmation", async () => {
