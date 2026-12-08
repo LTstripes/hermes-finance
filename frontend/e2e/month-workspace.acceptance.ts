@@ -109,6 +109,7 @@ test("accepted XML can be replaced and deleted from the month file list", async 
     },
   });
   expect(accountResponse.status()).toBe(201);
+  const account = await accountResponse.json();
   const sourceResponse = await request.get("/api/synthetic-broker-source/issue1317-october-a");
   expect(sourceResponse.ok()).toBe(true);
   const originalXml = (await sourceResponse.text())
