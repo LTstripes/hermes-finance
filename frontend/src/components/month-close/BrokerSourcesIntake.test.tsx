@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   deleteFile: vi.fn(),
   decline: vi.fn(),
   acceptOperation: vi.fn(),
+  batches: vi.fn(),
 }));
 vi.mock("../../api/brokerSources", () => ({
   readBrokerSources: api.read,
@@ -32,9 +33,7 @@ vi.mock("../../api/accounts", () => ({ listAccounts: async () => [] }));
 vi.mock("../../api/brokerIdentityMappings", () => ({
   listBrokerIdentityMappings: async () => [],
 }));
-vi.mock("../../api/brokerMonths", () => ({
-  listBrokerMonths: async () => [],
-}));
+vi.mock("../../api/brokerMonths", () => ({ listBrokerMonths: api.batches }));
 vi.mock("../../api/cash", () => ({ listCashBalances: async () => [] }));
 vi.mock("../../api/investmentFlows", () => ({ listInvestmentFlows: async () => [] }));
 vi.mock("../../api/instruments", () => ({ listInstruments: async () => [] }));
@@ -94,6 +93,7 @@ function mount(closed = false) {
 beforeEach(() => {
   vi.resetAllMocks();
   api.read.mockResolvedValue(state());
+  api.batches.mockResolvedValue([]);
   api.identity.mockImplementation(async (file: File) => ({
     document_sha256: file.name,
     filename_digest: `${file.name}-name`,
@@ -618,7 +618,7 @@ it("shows a green saved status without a decision section when no operation is u
   const { container } = mount();
   const files = await screen.findByRole("region", { name: "Файлы месяца" });
   expect(await within(files).findByText("XML-выписка")).toBeVisible();
-  expect(within(files).getByText("✓ Загружен")).toBeVisible();
+  expect(await within(files).findByText("✓ Загружен")).toBeVisible();
   expect(screen.queryByText("123456789-000")).not.toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Требуется решение" })).not.toBeInTheDocument();
   expect(container.querySelectorAll("h3")).toHaveLength(0);
@@ -640,6 +640,38 @@ it("distinguishes a saved XML and a stale PDF from accepted data", async () => {
   expect(within(files).getByText("Сверка устарела")).toBeVisible();
   expect(within(files).queryByText("✓ Загружен")).not.toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Требуется решение" })).not.toBeInTheDocument();
+});
+
+it("shows a BrokerMonth-accepted file as loaded while bookkeeping remains incomplete", async () => {
+  const xml = { ...source("accepted.xml"), state: "file_saved" as const, filename: "accepted.xml" };
+  api.read.mockResolvedValue(state([xml]));
+  api.batches.mockResolvedValue([
+    {
+      contract_version: "broker_month_v1",
+      reporting_month_id: month.id,
+      request_id: "accepted-request",
+      account_id: 1,
+      import_id: 1,
+      confirmation_digest: "confirmation",
+      status: "draft",
+      bookkeeping_ready: false,
+      exceptions: [],
+      accepted: {
+        document: { document_sha256: "accepted.xml" },
+        position_ids: [],
+        cash_id: 1,
+        trade_ids: [],
+        source_digest: "source",
+        projection_digest: "projection",
+      },
+    },
+  ]);
+
+  mount();
+
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(await within(files).findByText("✓ Загружен")).toBeVisible();
+  expect(within(files).queryByText("Файл сохранён · данные не подтверждены")).toBeNull();
 });
 
 it("shows the checklist warning count instead of a healthy file-ingestion status", async () => {

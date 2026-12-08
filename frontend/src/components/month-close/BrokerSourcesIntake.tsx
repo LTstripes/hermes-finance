@@ -791,7 +791,7 @@ export function BrokerSourcesIntake({
       return item.proof_state === "current" ? "✓ Загружен" : "Сверка устарела";
     const acceptedReceipt = batches.data?.some(
       (batch) =>
-        batch.bookkeeping_ready &&
+        batch.status === "draft" &&
         batch.accepted.document?.document_sha256 === item.document_sha256,
     );
     return item.state === "financial_data_accepted" || acceptedReceipt
