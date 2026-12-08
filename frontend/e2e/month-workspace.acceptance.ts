@@ -119,6 +119,25 @@ test("accepted XML can be replaced and deleted from the month file list", async 
     mimeType: "application/xml",
     buffer: Buffer.from(originalXml),
   };
+  const identityPreviewResponse = await request.post("/api/broker-months/preview", {
+    multipart: {
+      file: originalFile,
+      intent: JSON.stringify({ reporting_month_id: month.id, account_id: account.id }),
+    },
+  });
+  expect(identityPreviewResponse.ok()).toBe(true);
+  const identityPreview = await identityPreviewResponse.json();
+  for (const { identity } of identityPreview.account_aliases) {
+    const bound = await request.post("/api/broker-identity-mappings", {
+      data: {
+        provider: "alfa_mybroker",
+        subject_kind: "account",
+        provider_identity: identity,
+        hermes_target_id: account.id,
+      },
+    });
+    expect(bound.status()).toBe(200);
+  }
   await page.goto(`/v2/close?month=${month.id}&panel=brokers`);
   const input = page.getByLabel("Загрузить файлы", { exact: true });
   await expect(input).toBeEnabled();
