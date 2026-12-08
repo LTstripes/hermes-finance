@@ -783,7 +783,12 @@ export function BrokerSourcesIntake({
     }
   }
   function sourceStatus(item: BrokerSource) {
-    return item.operation_issues?.length ? "Требует проверки" : "✓ Загружен";
+    if (item.operation_issues?.length) return "Требует проверки";
+    if (item.kind === "investment_pdf")
+      return item.proof_state === "current" ? "✓ Загружен" : "Сверка устарела";
+    return item.state === "financial_data_accepted"
+      ? "✓ Загружен"
+      : "Файл сохранён · данные не подтверждены";
   }
   function needsAccountMapping(item: BrokerSource) {
     return (
@@ -904,7 +909,7 @@ export function BrokerSourcesIntake({
                       <td>
                         <span
                           className={
-                            item.operation_issues?.length ? styles.needsReview : styles.loaded
+                            sourceStatus(item) === "✓ Загружен" ? styles.loaded : styles.needsReview
                           }
                         >
                           {sourceStatus(item)}

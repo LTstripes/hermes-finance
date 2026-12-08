@@ -58,7 +58,7 @@ const source = (name: string, id: number | null = 1): BrokerSource => ({
   source_accounts: [name],
   covered_from: "2030-01-01",
   covered_to: "2030-01-31",
-  state: "needs_decision",
+  state: id === null ? "needs_decision" : "financial_data_accepted",
   exceptions: [],
   head_seq: 1,
   request_ids: ["save"],
@@ -336,21 +336,22 @@ it("keeps non-actionable reviewer remarks out of the decision status after remou
     state([
       {
         ...source("first.xml"),
+        state: "needs_decision",
         review_issues: [{ code: "source_intake_currency_conflict", name: "Synthetic bond" }],
       },
     ]),
   );
   const first = mount();
-  await screen.findByText("✓ Загружен");
+  await screen.findByText("Файл сохранён · данные не подтверждены");
   expect(screen.queryByText("Требует проверки")).not.toBeInTheDocument();
   first.unmount();
   const second = mount();
-  await screen.findByText("✓ Загружен");
+  await screen.findByText("Файл сохранён · данные не подтверждены");
   expect(screen.queryByText("Требует проверки")).not.toBeInTheDocument();
   fireEvent.click(screen.getByText("Технические подробности"));
   fireEvent.click(screen.getByRole("button", { name: "Проверить и принять" }));
   expect(second.onReview).toHaveBeenCalledWith(1, true);
-  expect(screen.getByText("✓ Загружен")).toBeInTheDocument();
+  expect(screen.getByText("Файл сохранён · данные не подтверждены")).toBeInTheDocument();
   expect(api.upload).not.toHaveBeenCalled();
 });
 
@@ -395,10 +396,10 @@ it("keeps recognized structure information in details after remount without requ
   };
   api.read.mockResolvedValue(state([saved]));
   const first = mount();
-  await screen.findByText("✓ Загружен");
+  await screen.findByText("Файл сохранён · данные не подтверждены");
   first.unmount();
   mount();
-  await screen.findByText("✓ Загружен");
+  await screen.findByText("Файл сохранён · данные не подтверждены");
   fireEvent.click(screen.getByText("Технические подробности"));
   expect(screen.getByRole("button", { name: "Проверить и принять" })).toBeEnabled();
   expect(screen.queryByText(/Нужен разбор файлов/)).not.toBeInTheDocument();
@@ -622,6 +623,23 @@ it("shows a green saved status without a decision section when no operation is u
   expect(screen.queryByRole("region", { name: "Требуется решение" })).not.toBeInTheDocument();
   expect(container.querySelectorAll("h3")).toHaveLength(0);
   expect(container.querySelector("#month-panel-total")?.textContent).toBe("");
+});
+
+it("distinguishes a saved XML and a stale PDF from accepted data", async () => {
+  const xml = { ...source("saved.xml"), state: "file_saved" as const, filename: "saved.xml" };
+  const pdf = {
+    ...source("report.pdf", null),
+    kind: "investment_pdf" as const,
+    proof_state: "stale" as const,
+    filename: "report.pdf",
+  };
+  api.read.mockResolvedValue(state([xml, pdf]));
+  mount();
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(await within(files).findByText("Файл сохранён · данные не подтверждены")).toBeVisible();
+  expect(within(files).getByText("Сверка устарела")).toBeVisible();
+  expect(within(files).queryByText("✓ Загружен")).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Требуется решение" })).not.toBeInTheDocument();
 });
 
 it("shows the checklist warning count instead of a healthy file-ingestion status", async () => {
