@@ -4,18 +4,23 @@ import hashlib
 import re
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from hermes_finance.api.mybroker_import import _bytes
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.api.uploads import BoundedUploadRoute
-from hermes_finance.services import broker_sources, source_intake_pdf
+from hermes_finance.services import broker_sources, source_intake_pdf, source_investment_proofs
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 from hermes_finance.statement_import.dto import ExtractStatus
 from hermes_finance.statement_import.extract import extract_pdf_text_layer
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
 router = APIRouter(route_class=BoundedUploadRoute, prefix="/api/months", tags=["broker-sources"])
+
+
+class InvestmentProofDisplayName(BaseModel):
+    display_filename: str = Field(min_length=1, max_length=255)
 
 
 def _has_investment_cover(document: bytes) -> bool:
@@ -35,6 +40,64 @@ def read(month_id: int, session: Session = Depends(session_for_request)):
         with source_read_snapshot(session):
             return broker_sources.read_sources(session, month_id)
     except MyBrokerError as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@router.delete("/{month_id}/broker-sources/investment/{pdf_sha256}")
+def retire_investment_proof(
+    month_id: int,
+    pdf_sha256: str,
+    session: Session = Depends(session_for_request),
+):
+    try:
+        return source_investment_proofs.retire_month_report(
+            session, month_id=month_id, pdf_sha256=pdf_sha256
+        )
+    except (MyBrokerError, source_investment_proofs.ProofError) as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@router.delete("/{month_id}/broker-sources/xml/{intake_id}")
+def retire_xml_source(
+    month_id: int,
+    intake_id: int,
+    session: Session = Depends(session_for_request),
+):
+    try:
+        return broker_sources.retire_source_file(session, month_id=month_id, intake_id=intake_id)
+    except MyBrokerError as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@router.delete("/{month_id}/broker-sources/income/{pdf_sha256}")
+def retire_income_pdf(
+    month_id: int,
+    pdf_sha256: str,
+    session: Session = Depends(session_for_request),
+):
+    try:
+        return source_intake_pdf.retire_descriptor(
+            session, month_id=month_id, pdf_sha256=pdf_sha256
+        )
+    except MyBrokerError as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@router.post("/{month_id}/broker-sources/investment/{pdf_sha256}/display-name")
+def save_investment_proof_display_name(
+    month_id: int,
+    pdf_sha256: str,
+    body: InvestmentProofDisplayName,
+    session: Session = Depends(session_for_request),
+):
+    try:
+        return source_investment_proofs.save_month_report_display_name(
+            session,
+            month_id=month_id,
+            pdf_sha256=pdf_sha256,
+            display_filename=body.display_filename,
+        )
+    except (MyBrokerError, source_investment_proofs.ProofError) as error:
         raise HTTPException(409, str(error)) from None
 
 

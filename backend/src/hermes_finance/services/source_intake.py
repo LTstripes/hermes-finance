@@ -50,7 +50,12 @@ def _rows(session, model):
     return list(session.scalars(select(model).order_by(*model.__table__.primary_key)))
 
 
-def _events(session, original_id):
+def _display_filename(filename):
+    name = str(filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    return "".join(character for character in name if character.isprintable()).strip()[:255]
+
+
+def _events(session, original_id, *, payloads=None):
     rows = list(
         session.scalars(
             select(SourceIntakeRevision)
@@ -69,6 +74,8 @@ def _events(session, original_id):
         payload = json.loads(row.payload_json)
         if not isinstance(payload, dict) or "state" not in payload:
             raise MyBrokerError("source_intake_journal_invalid")
+        if payloads is not None:
+            payloads[row.seq] = payload
         previous = row.seq
     if not rows or rows[0].operation != "manifest":
         raise MyBrokerError("source_intake_journal_invalid")
@@ -333,6 +340,7 @@ def save_intake(
                     document_sha256=material["source"]["document_sha256"],
                     byte_length=len(document),
                     filename_digest=digest(filename),
+                    filename=_display_filename(filename),
                     provider=evidence["provider"],
                     covered_from=date.fromisoformat(evidence["covered_from"]),
                     covered_to=date.fromisoformat(evidence["covered_to"]),
@@ -665,7 +673,7 @@ def _assessment(proposal, state, head_seq, override_revision):
     }
 
 
-def _review_summary(original, state, observations, proposals, reasons, linked, inventory):
+def _review_summary(original, state, observations, proposals, reasons, linked):
     """Presentation of existing evidence only; never an input to financial gates."""
     proposal_reasons = {
         p["isin"]: set(p["currency_assessment"]["reasons"])
@@ -676,30 +684,30 @@ def _review_summary(original, state, observations, proposals, reasons, linked, i
     refs_by_isin = {}
     source_values = []
     pending_observations = []
-    for observation, item in zip(observations, inventory, strict=True):
-        sections.setdefault(observation.section, []).append(observation.id)
-        facts = item[4]
+    for observation in observations:
+        sections.setdefault(observation["section"], []).append(observation["id"])
+        facts = observation["facts"]
         core = facts.get("core", facts)
         isin = core.get("isin")
         if isin is not None:
-            refs_by_isin.setdefault(isin, []).append(observation.id)
-        if observation.row_class != "recognized":
+            refs_by_isin.setdefault(isin, []).append(observation["id"])
+        if observation["row_class"] != "recognized":
             continue
         row_reasons = set(facts.get("blockers", [])) | proposal_reasons.get(isin, set())
         if not linked:
             row_reasons.add(PENDING)
-        if observation.section == "trades" and facts.get("repo_observed"):
+        if observation["section"] == "trades" and facts.get("repo_observed"):
             row_reasons.add("repo_identity_unsupported")
-        if observation.section == "money" and facts.get("kind") == "unsupported":
+        if observation["section"] == "money" and facts.get("kind") == "unsupported":
             row_reasons.add("money_semantics_unsupported")
         if row_reasons:
             pending_observations.append(
-                {"observation_id": observation.id, "reason_codes": sorted(row_reasons)}
+                {"observation_id": observation["id"], "reason_codes": sorted(row_reasons)}
             )
         if "currency" in core:
             source_values.append(
                 {
-                    "observation_id": observation.id,
+                    "observation_id": observation["id"],
                     "field": "core.currency" if "core" in facts else "currency",
                     "currency": core["currency"],
                     "basis": "source_proven" if core["currency"] is not None else "unknown",
@@ -767,45 +775,49 @@ def _review_summary(original, state, observations, proposals, reasons, linked, i
 
 def _view(session, original, *, include_money_classifications=True):
     _policy(session)
-    events = _events(session, original.id)
-    manifest = json.loads(events[0].payload_json)["manifest"]
-    state = json.loads(events[-1].payload_json)["state"]
-    observations = list(
-        session.execute(
-            select(
-                SourceIntakeObservation.id,
-                SourceIntakeObservation.section,
-                SourceIntakeObservation.ordinal,
-                SourceIntakeObservation.locator,
-                SourceIntakeObservation.row_class,
-                SourceIntakeObservation.facts_json,
-                SourceIntakeObservation.row_fingerprint,
-            )
-            .where(SourceIntakeObservation.original_id == original.id)
-            .order_by(SourceIntakeObservation.id)
+    payloads = {}
+    events = _events(session, original.id, payloads=payloads)
+    manifest = payloads[events[0].seq]["manifest"]
+    state = payloads[events[-1].seq]["state"]
+    rows = session.execute(
+        select(
+            SourceIntakeObservation.id,
+            SourceIntakeObservation.section,
+            SourceIntakeObservation.ordinal,
+            SourceIntakeObservation.locator,
+            SourceIntakeObservation.row_class,
+            SourceIntakeObservation.facts_json,
+            SourceIntakeObservation.row_fingerprint,
         )
+        .where(SourceIntakeObservation.original_id == original.id)
+        .order_by(SourceIntakeObservation.id)
     )
-    inventory = [
-        (o.section, o.ordinal, o.locator, o.row_class, json.loads(o.facts_json))
-        for o in observations
-    ]
-    # Identical serialized facts have identical fingerprints. This local map
-    # saves repeated hashing without trusting any stored fingerprint.
+    observations = []
+    inventory = []
     fingerprints = {}
-
-    def fingerprint(observation, facts):
-        raw = observation.facts_json
-        if raw not in fingerprints:
-            fingerprints[raw] = digest(facts)
-        return fingerprints[raw]
-
+    fingerprints_valid = True
+    for ident, section, ordinal, locator, row_class, serialized, stored in rows:
+        facts = json.loads(serialized)
+        inventory.append((section, ordinal, locator, row_class, facts))
+        if serialized not in fingerprints:
+            fingerprints[serialized] = digest(facts)
+        if fingerprints[serialized] != stored:
+            fingerprints_valid = False
+        observations.append(
+            {
+                "id": ident,
+                "section": section,
+                "ordinal": ordinal,
+                "locator": locator,
+                "row_class": row_class,
+                "row_fingerprint": stored,
+                "facts": facts,
+            }
+        )
     if (
         len(inventory) != manifest["inventory_count"]
         or digest(inventory) != manifest["observations_digest"]
-        or any(
-            fingerprint(observation, item[4]) != observation.row_fingerprint
-            for item, observation in zip(inventory, observations, strict=True)
-        )
+        or not fingerprints_valid
     ):
         raise MyBrokerError("source_intake_inventory_invalid")
     evidence = manifest["identity_evidence"]
@@ -814,16 +826,16 @@ def _view(session, original, *, include_money_classifications=True):
         (
             r.seq
             for r in reversed(events)
-            if r.operation == "decision" and not json.loads(r.payload_json).get("no_change")
+            if r.operation == "decision" and not payloads[r.seq].get("no_change")
         ),
         events[0].seq,
     )
     link = None
     for row in reversed(events):
-        if row.operation == "decision" and not json.loads(row.payload_json).get("no_change"):
+        if row.operation == "decision" and not payloads[row.seq].get("no_change"):
             break
         if row.operation == "finance_link":
-            stored = json.loads(row.payload_json)["link"]
+            stored = payloads[row.seq]["link"]
             try:
                 current = _link_authority(session, original, state, stored["request_id"])
                 if current["signature"] == stored["signature"]:
@@ -863,6 +875,7 @@ def _view(session, original, *, include_money_classifications=True):
         "contract_version": CONTRACT,
         "id": original.id,
         "document_sha256": original.document_sha256,
+        "filename": original.filename,
         "generation": manifest["generation"],
         "head_seq": events[-1].seq,
         "manifest_digest": digest(manifest),
@@ -873,25 +886,14 @@ def _view(session, original, *, include_money_classifications=True):
         "document": manifest["source"],
         "proposals": proposals,
         "review_summary": _review_summary(
-            original, state, observations, proposals, reasons, link is not None, inventory
+            original, state, observations, proposals, reasons, link is not None
         ),
         **(
             {"money_classifications": list_classifications(session, original.id)}
             if include_money_classifications
             else {}
         ),
-        "observations": [
-            {
-                "id": o.id,
-                "section": o.section,
-                "ordinal": o.ordinal,
-                "locator": o.locator,
-                "row_class": o.row_class,
-                "row_fingerprint": o.row_fingerprint,
-                "facts": item[4],
-            }
-            for o, item in zip(observations, inventory, strict=True)
-        ],
+        "observations": observations,
         "exceptions": sorted(reasons),
         "financial_authority": "none",
         "finance_link": link,

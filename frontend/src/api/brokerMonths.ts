@@ -11,6 +11,7 @@ export type BrokerMonthIntent = {
   reporting_month_id: number;
   account_id: number;
   instrument_decisions?: InstrumentDecision[];
+  replace_source_intake_id?: number;
 };
 export type PublicIdentityResult = {
   isin: string;

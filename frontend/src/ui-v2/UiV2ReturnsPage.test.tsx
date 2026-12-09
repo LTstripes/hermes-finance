@@ -3,9 +3,11 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { notifyApiWrite } from "../api/client";
+import { displayWhole } from "./returns/model";
 import type { Overall } from "./returns/overall";
-import { incomeFixture, overallFixture } from "./returns/overallFixtures";
+import { homeSummaryFixture, incomeFixture, overallFixture } from "./returns/overallFixtures";
 import { UiV2ReturnsEntry } from "./UiV2Entry";
+import UiV2ReturnsPage from "./UiV2ReturnsPage";
 
 const response = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -21,6 +23,8 @@ function install(
       calls.push(url.pathname + url.search);
       const custom = override?.(url, init);
       if (custom) return custom;
+      if (url.pathname.endsWith("/home-summary"))
+        return Promise.resolve(response(homeSummaryFixture(value)));
       if (url.pathname.endsWith("income")) {
         const kind = url.searchParams.get("kind") === "dividend" ? "dividend" : "coupon";
         const income = incomeFixture(kind);
@@ -48,13 +52,14 @@ function Location() {
 function setup(
   path = "/v2/returns",
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  page = <UiV2ReturnsEntry />,
 ) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
         <Location />
         <Routes>
-          <Route path="/v2/returns" element={<UiV2ReturnsEntry />} />
+          <Route path="/v2/returns" element={page} />
           <Route path="/v2/returns/instrument/:isin" element={<h1>Отдельная карточка</h1>} />
         </Routes>
       </MemoryRouter>
@@ -321,6 +326,45 @@ test("sorts and displays a native instrument period despite stale account proof"
   expect(within(rows[2]).getAllByRole("cell")[0]).toHaveTextContent("—");
 });
 
+test("a direct route shows the current headline before loading the full overview", async () => {
+  const data = overallFixture();
+  const headline = homeSummaryFixture(data);
+  headline.result.amount = { ...headline.result.amount, value: "5000" };
+  let finishHeadline!: (r: Response) => void;
+  let finishOverview!: (r: Response) => void;
+  const calls = install(data, (url) => {
+    if (url.pathname.endsWith("/home-summary"))
+      return new Promise((resolve) => {
+        finishHeadline = resolve;
+      });
+    if (url.pathname.endsWith("/overall"))
+      return new Promise((resolve) => {
+        finishOverview = resolve;
+      });
+    return undefined;
+  });
+  setup("/v2/returns", undefined, <UiV2ReturnsEntry />);
+  expect(calls.filter((url) => url.includes("/api/returns/"))).toEqual([
+    "/api/returns/home-summary",
+  ]);
+  await act(async () => finishHeadline(response(headline)));
+  const result = await screen.findByRole("region", { name: "Результат" });
+  expect(within(result).getByText("Результат по бумагам")).toBeVisible();
+  expect(result.querySelector("strong")?.textContent?.replace(/\s/g, "")).toBe(
+    displayWhole(headline.result.amount, true).replace(/\s/g, ""),
+  );
+  await waitFor(() =>
+    expect(calls).toContain("/api/returns/overall?include_instrument_summaries=true"),
+  );
+  expect(screen.queryByRole("table")).toBeNull();
+  await act(async () => finishOverview(response(data)));
+  await screen.findByRole("table");
+  expect(calls.filter((url) => url.includes("/api/returns/"))).toEqual([
+    "/api/returns/home-summary",
+    "/api/returns/overall?include_instrument_summaries=true",
+  ]);
+});
+
 test("different account periods stay separate and preserve the instrument list", async () => {
   const calls = install();
   setup();
@@ -334,7 +378,10 @@ test("different account periods stay separate and preserve the instrument list",
   expect(screen.queryByRole("region", { name: "Депозиты" })).toBeNull();
   expect(screen.queryByText("Счета и периоды")).toBeNull();
   expect(screen.queryByText("Фактически полученные выплаты")).toBeNull();
-  expect(calls).toEqual(["/api/returns/overall?include_instrument_summaries=true"]);
+  expect(calls).toEqual([
+    "/api/returns/home-summary",
+    "/api/returns/overall?include_instrument_summaries=true",
+  ]);
   expect(screen.queryByRole("region", { name: "Доходность периода" })).toBeNull();
 });
 
@@ -436,7 +483,10 @@ test("one account selection keeps its own period without inventing an aggregate 
   );
   expect(screen.getByRole("region", { name: "Результат" })).toHaveTextContent("−4 ₽");
   expect(screen.queryByRole("region", { name: "Доходность периода" })).toBeNull();
-  expect(calls).toHaveLength(1);
+  expect(calls).toEqual([
+    "/api/returns/home-summary",
+    "/api/returns/overall?include_instrument_summaries=true",
+  ]);
 });
 test("exact native account eligibility excludes conflicts, keeps source provisional numbers and known zero", async () => {
   const data = overallFixture();
@@ -451,7 +501,7 @@ test("exact native account eligibility excludes conflicts, keeps source provisio
   const total = await screen.findByRole("region", { name: "Результат" });
   expect(total).toHaveTextContent("0 ₽");
   expect(screen.queryByText(/Показаны известные составляющие/)).toBeNull();
-  const table = screen.getByRole("table");
+  const table = await screen.findByRole("table");
   expect(table).toHaveTextContent("+12 ₽");
   expect(table).not.toHaveTextContent("−4 ₽");
 });
@@ -531,7 +581,7 @@ test("paid income loads on disclosure, filters selected accounts and retains rep
   setup();
   const coupon = await screen.findByRole("region", { name: "Полученные купоны" });
   expect(coupon).toHaveTextContent("35 ₽");
-  expect(calls).toHaveLength(1);
+  expect(calls).toHaveLength(2);
   fireEvent.click(within(coupon).getByText("По инструментам", { exact: true }));
   await waitFor(() =>
     expect(calls.filter((c) => c.includes("income?kind=coupon"))).toHaveLength(1),
@@ -596,7 +646,11 @@ test("backend account labels replace browser aliases and gold quantities stay co
 
 test("gold exact target opens only its source and never dispatches a financial write", async () => {
   const calls = install();
-  setup("/v2/returns?capital_account=10&gold_instrument=20#returns-gold");
+  setup(
+    "/v2/returns?capital_account=10&gold_instrument=20#returns-gold",
+    undefined,
+    <UiV2ReturnsPage />,
+  );
   await screen.findByRole("button", { name: "Предпросмотр истории" });
   await waitFor(() =>
     expect(calls.filter((c) => c.includes("owner-manual-gold-history"))).toHaveLength(1),
@@ -644,7 +698,10 @@ test("instrument results retain each account's money, rate and own dates, includ
   expect(a).toHaveTextContent("—");
   expect(b).toHaveTextContent("−4 ₽");
   expect(table.querySelector("details")).toBeNull();
-  expect(calls).toEqual(["/api/returns/overall?include_instrument_summaries=true"]);
+  expect(calls).toEqual([
+    "/api/returns/home-summary",
+    "/api/returns/overall?include_instrument_summaries=true",
+  ]);
 });
 
 test("partial account and income subtotals are marked once, also for screen readers", async () => {
@@ -744,24 +801,41 @@ test("a position shows the simple return on invested and annual XIRR instead of 
   );
 });
 
-test("first load keeps tabs visible and announces a skeleton without financial values", async () => {
-  let finish: (response: Response) => void = () => {};
+test("revalidates a retired Home subtotal before displaying it on return to a retired overview", async () => {
+  const value = overallFixture();
+  value.mixed_result.components[1].period = value.mixed_result.components[0].period;
+  const summary = homeSummaryFixture(value);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["returns", "overall", "summaries"], value);
+  client.setQueryData(["returns", "home-summary"], summary);
+  await client.invalidateQueries({ queryKey: ["returns"], refetchType: "none" });
+  let finishHeadline!: (response: Response) => void;
+  let finishTable!: (response: Response) => void;
   install(
-    overallFixture(),
-    () =>
+    value,
+    (url) =>
       new Promise((resolve) => {
-        finish = resolve;
+        if (url.pathname.endsWith("/home-summary")) finishHeadline = resolve;
+        else finishTable = resolve;
       }),
   );
-  setup();
+  setup("/v2/returns", client);
   expect(screen.getByRole("navigation", { name: "Разделы доходности" })).toBeVisible();
   expect(screen.getByRole("status", { name: "Загружаем доходность…" })).toHaveAttribute(
     "aria-busy",
     "true",
   );
   expect(screen.queryByRole("table")).toBeNull();
-  await act(async () => finish(response(overallFixture())));
+  expect(screen.queryByRole("region", { name: "Результат" })).toBeNull();
+  await act(async () => finishHeadline(response(summary)));
+  const early = await screen.findByRole("region", { name: "Результат" });
+  const amount = early.querySelector("strong")!.textContent;
+  expect(screen.queryByRole("table")).toBeNull();
+  await act(async () => finishTable(response(value)));
   await screen.findByRole("table");
+  expect(
+    screen.getByRole("region", { name: "Результат" }).querySelector("strong")?.textContent,
+  ).toBe(amount);
 });
 
 test("uninvalidated cached overview stays visible during a read and disappears on refresh failure", async () => {
@@ -785,6 +859,24 @@ test("uninvalidated cached overview stays visible during a read and disappears o
   await act(async () => finish(response({}, 503)));
   await screen.findByRole("alert");
   expect(screen.queryByRole("table")).toBeNull();
+});
+
+test("retains a current Home subtotal when only the detailed read fails", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const value = overallFixture();
+  value.mixed_result.components[1].period = value.mixed_result.components[0].period;
+  client.setQueryData(["returns", "home-summary"], homeSummaryFixture(value));
+  let fail = true;
+  const calls = install(value, (url) =>
+    fail && url.pathname.endsWith("/overall") ? Promise.resolve(response({}, 503)) : undefined,
+  );
+  setup("/v2/returns", client);
+  expect(await screen.findByRole("alert")).toHaveTextContent("показатели по счетам и бумагам");
+  expect(screen.getByRole("region", { name: "Результат" })).toBeVisible();
+  expect(calls).toEqual(["/api/returns/overall?include_instrument_summaries=true"]);
+  fail = false;
+  fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+  await screen.findByRole("table");
 });
 
 test("a notified saved write retires the cached overview before another navigation", async () => {

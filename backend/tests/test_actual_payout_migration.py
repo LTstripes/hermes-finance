@@ -571,7 +571,7 @@ def test_fresh_metadata_matches_migrated_constraints_indices_guards_and_is_idemp
     from hermes_finance.database import create_database
     from hermes_finance.persistence import Base
 
-    command.upgrade(_alembic_config(populated_0065), NEW)
+    command.upgrade(_alembic_config(populated_0065), "head")
     fresh = create_database(tmp_path / "fresh.db")
     try:
         Base.metadata.create_all(fresh.engine)

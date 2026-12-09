@@ -258,6 +258,7 @@ class ConfirmInvestmentProof(BaseModel):
     preview_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     request_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
     replace_existing: bool = False
+    display_filename: str | None = Field(default=None, max_length=255)
     attested: Literal[True]
 
     @field_validator("attested", mode="before")

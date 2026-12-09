@@ -1,6 +1,7 @@
 import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, type Ref, useMemo, useState } from "react";
+import { useNearViewport } from "./useNearViewport";
 import { Link, useLocation, useSearchParams } from "react-router";
 
 import { listAccounts } from "../api/accounts";
@@ -109,6 +110,7 @@ function isIncomplete(coverage: PortfolioSourceCoverage | null | undefined): boo
 }
 
 function SheetSection({
+  sectionRef,
   actions,
   children,
   eyebrow,
@@ -116,6 +118,7 @@ function SheetSection({
   id,
   title,
 }: {
+  sectionRef?: Ref<HTMLElement>;
   actions?: ReactNode;
   children: ReactNode;
   eyebrow: string;
@@ -124,7 +127,12 @@ function SheetSection({
   title: string;
 }) {
   return (
-    <section aria-labelledby={id} className={sheet.section} data-testid={`capital-panel-${id}`}>
+    <section
+      ref={sectionRef}
+      aria-labelledby={id}
+      className={sheet.section}
+      data-testid={`capital-panel-${id}`}
+    >
       <div className={sheet.sectionHead}>
         <div>
           <p className={sheet.eyebrow}>{eyebrow}</p>
@@ -847,17 +855,6 @@ export default function UiV2CapitalPage() {
     queryKey: queryKeys.closedReportComparisonBasic,
     queryFn: ({ signal }) => getClosedReportComparison(signal, false),
   });
-  const capitalChangeQuery = useQuery({
-    enabled:
-      closed &&
-      isQueryReady(monthsQuery) &&
-      isQueryReady(comparisonQuery) &&
-      comparisonQuery.data?.comparison_basis === "latest_closed_to_previous_closed" &&
-      comparisonQuery.data.current?.reporting_month_id === closedId &&
-      (comparisonQuery.data.previous?.reporting_month_id ?? null) === previousClosedId,
-    queryKey: queryKeys.closedReportComparison,
-    queryFn: ({ signal }) => getClosedReportComparison(signal),
-  });
   const compositionQuery = useQuery({
     enabled: closed,
     queryKey: queryKeys.capitalComposition,
@@ -919,6 +916,15 @@ export default function UiV2CapitalPage() {
     isQueryReady(dashboardQuery) && dashboardQuery.data?.month?.id === closedId;
   const accountsReady = isQueryReady(accountsQuery);
   const instrumentsReady = isQueryReady(instrumentsQuery);
+  // The allocation section follows the explanation even before its data arrives.
+  const explanation = useNearViewport(
+    comparisonReady && !compositionQuery.isPending && !accountsQuery.isPending,
+  );
+  const capitalChangeQuery = useQuery({
+    enabled: explanation.near && closed && monthsReady && comparisonReady,
+    queryKey: queryKeys.closedReportComparison,
+    queryFn: ({ signal }) => getClosedReportComparison(signal),
+  });
   const cashReady =
     accountsReady && isQueryReady(cashQuery) && rowsMatchMonth(cashQuery.data, closedId);
   const depositsReady =
@@ -1007,6 +1013,7 @@ export default function UiV2CapitalPage() {
           }
         />
         <SheetSection
+          sectionRef={explanation.ref}
           eyebrow="Структура · ликвидные активы"
           id="capital-allocation-title"
           title="По классам активов"

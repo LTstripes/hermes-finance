@@ -496,6 +496,8 @@ CI_INTEGRATIONS_A_SHARD_WEIGHTS = {
     "test_statement_import_mybroker_endpoints.py::test_money_typed_pdf_corroborates_same_payout_in_both_orders_without_tax_invention": 3.02,
     "test_statement_import_mybroker_endpoints.py::test_money_unrelated_month_cash_and_typed_payout_preserve_independent_authority": 2.42,
     "test_statement_import_mybroker_endpoints.py::test_money_v3_funding_real_route_reuse_replay_stale_proof_no_double_cash": 7.60,
+    "test_statement_import_mybroker_endpoints.py::test_source_withdrawal_retires_exclusive_money_payout_and_keeps_audit": 3.00,
+    "test_statement_import_mybroker_endpoints.py::test_source_withdrawal_preserves_money_payout_with_independent_statement_link": 3.00,
     "test_statement_import_mybroker_endpoints.py::test_row_limit_counts_all_consumed_position_rows": 0.66,
     "test_statement_import_mybroker_endpoints.py::test_same_bytes_remain_an_idempotent_duplicate": 0.54,
     "test_statement_import_mybroker_endpoints.py::test_source_inbox_dependency_aba_retires_review": 2.62,

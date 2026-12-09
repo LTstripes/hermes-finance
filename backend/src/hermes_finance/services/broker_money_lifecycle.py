@@ -69,6 +69,203 @@ def _append_receipt(session, receipt, proof):
     )
 
 
+def plan_source_payout_withdrawal(session, *, import_id, month_id):
+    """Classify Money-owned payout targets by exact source ownership."""
+    owners = list(
+        session.scalars(
+            select(BrokerMoneyOccurrenceOwner).where(
+                BrokerMoneyOccurrenceOwner.import_id == import_id,
+                BrokerMoneyOccurrenceOwner.retired_at.is_(None),
+            )
+        )
+    )
+    payout_owners = []
+    delete_flow_ids = set()
+    funding_revocations = {}
+    statement_retirements = {}
+    from hermes_finance.services import broker_money
+    from hermes_finance.services import broker_month_journal as journal
+
+    for owner in owners:
+        if owner.role == "account_funding":
+            from hermes_finance.domain.historical_owner_flows import OwnerFlowIntent
+            from hermes_finance.persistence import HistoricalOwnerFlowRevision
+            from hermes_finance.services.historical_owner_flows import _plan
+
+            flow_id = owner.historical_owner_flow_id
+            revisions = list(
+                session.scalars(
+                    select(HistoricalOwnerFlowRevision)
+                    .where(HistoricalOwnerFlowRevision.flow_id == flow_id)
+                    .order_by(HistoricalOwnerFlowRevision.revision.desc())
+                )
+            )
+            if not revisions:
+                raise MyBrokerError("broker_source_money_ownership_changed")
+            latest = revisions[0]
+            occurrence_owners = list(
+                session.scalars(
+                    select(HistoricalOwnerFlowOccurrence).where(
+                        HistoricalOwnerFlowOccurrence.flow_id == flow_id
+                    )
+                )
+            )
+            exclusively_owned = bool(occurrence_owners) and all(
+                row.import_id == import_id for row in occurrence_owners
+            )
+            if exclusively_owned and latest.acceptance_state == "accepted":
+                intent = OwnerFlowIntent(
+                    operation="revoke",
+                    flow_id=flow_id,
+                    expected_revision=latest.revision,
+                    reason_code="attestation_withdrawn",
+                )
+                plan = _plan(session, intent)
+                if not plan["can_apply"]:
+                    raise MyBrokerError("broker_source_owner_flow_requires_review")
+                funding_revocations[flow_id] = (intent, plan)
+            payout_owners.append(owner)
+            continue
+        if owner.role in {"account_fee", "broker_bonus", "trade"}:
+            # These exclusive statement roles are owned by append-only Money
+            # receipts (and trade occurrences), not by the payout owner table.
+            # Their source-specific lifecycle is handled below / by trade
+            # retraction. They must not block withdrawal of the XML source.
+            continue
+        if owner.role not in {"coupon", "dividend"}:
+            raise MyBrokerError("broker_source_owner_flow_requires_review")
+        flow = session.get(InvestmentCashFlow, owner.investment_cash_flow_id)
+        receipt = session.get(BrokerMonthApply, owner.accepted_request_id)
+        proof = journal.payload(receipt) if receipt else {}
+        source = session.get(MyBrokerImport, import_id)
+        accepted_target = any(
+            target.get("role") == owner.role
+            and target.get("target_id") == owner.investment_cash_flow_id
+            for target in proof.get("targets", [])
+        )
+        if (
+            flow is None
+            or receipt is None
+            or source is None
+            or flow.reporting_month_id != month_id
+            or journal.kind(receipt) not in journal.MONEY_KINDS
+            or not accepted_target
+        ):
+            raise MyBrokerError("broker_source_money_ownership_changed")
+        payout_owners.append(owner)
+        other_owners = list(
+            session.scalars(
+                select(BrokerMoneyOccurrenceOwner).where(
+                    BrokerMoneyOccurrenceOwner.investment_cash_flow_id == flow.id,
+                    BrokerMoneyOccurrenceOwner.retired_at.is_(None),
+                    BrokerMoneyOccurrenceOwner.import_id != import_id,
+                    BrokerMoneyOccurrenceOwner.id != owner.id,
+                )
+            )
+        )
+        independent_statement = session.scalar(
+            select(AppliedStatementEvent.id)
+            .where(
+                AppliedStatementEvent.investment_cash_flow_id == flow.id,
+                AppliedStatementEvent.status == "active",
+                AppliedStatementEvent.document_sha256 != source.document_sha256,
+            )
+            .limit(1)
+        )
+        exact_native = (
+            flow.source_import_id == import_id
+            and flow.source_row_key is not None
+            and flow.amount_basis == "broker_statement_net_v1"
+            and flow.currency == "RUB"
+            and flow.notes is None
+            and flow.gross_amount_kopecks is None
+            and flow.tax_amount_kopecks is None
+            and flow.commission_amount_kopecks is None
+        )
+        if exact_native and not other_owners and not independent_statement:
+            delete_flow_ids.add(flow.id)
+
+    latest = broker_money.latest_proofs(session)
+    for (role, target_id), (receipt, proof, target) in latest.items():
+        if (
+            role not in {"account_fee", "broker_bonus"}
+            or proof.get("operation") == "retire"
+            or not str(target_id).startswith(f"{import_id}:")
+        ):
+            continue
+        occurrences = [
+            occurrence
+            for occurrence in proof.get("occurrences", [])
+            if (occurrence.get("role"), occurrence.get("target_id")) == (role, target_id)
+        ]
+        if not occurrences or any(
+            occurrence.get("import_id") != import_id for occurrence in occurrences
+        ):
+            # Keep evidence that is shared across source imports.
+            continue
+        entry = statement_retirements.setdefault(receipt.request_id, (receipt, proof, []))
+        entry[2].append(target)
+    return {
+        "owners": payout_owners,
+        "delete_flow_ids": sorted(delete_flow_ids),
+        "funding_revocations": list(funding_revocations.values()),
+        "statement_retirements": list(statement_retirements.values()),
+    }
+
+
+def stage_source_payout_withdrawal(session, plan, *, request_id):
+    """Append owner withdrawal and delete only its exact exclusive native targets."""
+    if not plan["owners"] and not plan.get("statement_retirements"):
+        return 0
+    timestamp = datetime.now(UTC)
+    authorized = {}
+    for owner in plan["owners"]:
+        prior_target = owner.investment_cash_flow_id
+        owner.retirement_request_id = request_id
+        owner.retired_at = timestamp
+        if prior_target in plan["delete_flow_ids"]:
+            owner.retired_investment_cash_flow_id = prior_target
+            owner.investment_cash_flow_id = None
+            session.delete(session.get(InvestmentCashFlow, prior_target))
+        authorized[owner.id] = (
+            prior_target,
+            request_id,
+            prior_target in plan["delete_flow_ids"],
+        )
+    session.info["broker_money_source_retirement_owner_ids"] = authorized
+    try:
+        session.flush()
+    finally:
+        session.info.pop("broker_money_source_retirement_owner_ids", None)
+    if plan.get("funding_revocations"):
+        from hermes_finance.services.historical_owner_flows import stage_historical_owner_flow
+
+        for intent, revocation in plan["funding_revocations"]:
+            stage_historical_owner_flow(
+                session,
+                intent,
+                revocation,
+                confirmation_digest=revocation["confirmation_digest"],
+                request_id=digest([DEPENDENCY_CONTRACT, request_id, intent.flow_id]),
+            )
+    for receipt, proof, targets in plan.get("statement_retirements", []):
+        target_keys = {(target["role"], target["target_id"]) for target in targets}
+        retired = {
+            **proof,
+            "targets": targets,
+            "occurrences": [
+                occurrence
+                for occurrence in proof["occurrences"]
+                if (occurrence["role"], occurrence["target_id"]) in target_keys
+            ],
+            "operation": "retire",
+            "previous_request_id": receipt.request_id,
+            "reason_code": "broker_source_retired",
+        }
+        _append_receipt(session, receipt, retired)
+    return len(plan["delete_flow_ids"])
+
+
 def _values(row, field):
     if not hasattr(row, field):
         return set()
@@ -164,6 +361,10 @@ def _statement_affects(session, row, target):
 def _before_flush(session, _context, _instances):
     if not inspect(session.connection()).has_table("broker_money_occurrence_owners"):
         return
+    owner_columns = {
+        column["name"]
+        for column in inspect(session.connection()).get_columns("broker_money_occurrence_owners")
+    }
     changes = [
         r
         for r in (*session.new, *session.dirty, *session.deleted)
@@ -173,7 +374,15 @@ def _before_flush(session, _context, _instances):
         return
     session.execute(text("UPDATE broker_money_occurrence_owners SET ordinal = ordinal WHERE 0"))
     with session.no_autoflush:
-        links = list(session.scalars(select(BrokerMoneyOccurrenceOwner)))
+        if "retired_at" in owner_columns:
+            links = list(session.scalars(select(BrokerMoneyOccurrenceOwner)))
+        else:
+            # Historical migration tests run current service writers against
+            # earlier Alembic heads. Avoid selecting mapped columns that did
+            # not exist yet while retaining the old target guard.
+            links = session.execute(
+                text("SELECT id, role, investment_cash_flow_id FROM broker_money_occurrence_owners")
+            ).all()
         for row in (*session.dirty, *session.deleted):
             if (
                 isinstance(row, ExecutedTradeOccurrence)
@@ -194,7 +403,43 @@ def _before_flush(session, _context, _instances):
             if isinstance(row, BrokerMoneyOccurrenceOwner) and (
                 row in session.deleted or session.is_modified(row)
             ):
-                raise MyBrokerError("money_ownership_is_permanent")
+                authorized = session.info.get("broker_money_source_retirement_owner_ids", {})
+                expected = authorized.get(row.id)
+                changed = {
+                    name
+                    for name in (
+                        "investment_cash_flow_id",
+                        "retired_investment_cash_flow_id",
+                        "retired_at",
+                        "retirement_request_id",
+                    )
+                    if inspect(row).attrs[name].history.has_changes()
+                }
+                old_target = (
+                    inspect(row).attrs.investment_cash_flow_id.history.deleted[0]
+                    if inspect(row).attrs.investment_cash_flow_id.history.deleted
+                    else row.investment_cash_flow_id
+                )
+                expected_changes = (
+                    {
+                        "investment_cash_flow_id",
+                        "retired_investment_cash_flow_id",
+                        "retired_at",
+                        "retirement_request_id",
+                    }
+                    if expected and expected[2]
+                    else {"retired_at", "retirement_request_id"}
+                )
+                if (
+                    expected is None
+                    or row in session.deleted
+                    or old_target != expected[0]
+                    or row.retirement_request_id != expected[1]
+                    or row.retired_at is None
+                    or changed != expected_changes
+                    or row.retired_investment_cash_flow_id != (expected[0] if expected[2] else None)
+                ):
+                    raise MyBrokerError("money_ownership_is_permanent")
             if isinstance(row, InvestmentCashFlow) and any(
                 o.investment_cash_flow_id == row.id for o in links
             ):

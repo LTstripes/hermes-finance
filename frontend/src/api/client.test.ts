@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-
+import { prepareBrokerMoney } from "./brokerMoney";
 import { ApiClientError, apiRequest, formatApiError } from "./client";
 import { cloneMonth, createMonth, deleteMonth, listMonths } from "./months";
 
@@ -70,6 +70,45 @@ describe("apiRequest", () => {
 });
 
 describe("months API helpers", () => {
+  it("prepares broker money through the typed multipart endpoint", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify({
+          contract_version: "broker_money_preparation_v1",
+          intent: {
+            contract_version: "broker_money_v2",
+            base_request_id: "synthetic-base",
+            reporting_month_id: 1,
+            account_id: 2,
+            money_decisions: [],
+          },
+          rows: [],
+          preview: { can_apply: true },
+          can_apply: true,
+        }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const file = new File(["synthetic XML"], "synthetic.xml", { type: "application/xml" });
+    const intent = {
+      contract_version: "broker_money_v2" as const,
+      base_request_id: "synthetic-base",
+      reporting_month_id: 1,
+      account_id: 2,
+      money_decisions: [],
+    };
+
+    const result = await prepareBrokerMoney(file, intent);
+    const [path, init] = fetchMock.mock.calls[0];
+    expect(path).toBe("/api/broker-months/money-prepare");
+    expect(init.method).toBe("POST");
+    expect(init.body).toBeInstanceOf(FormData);
+    expect((init.body as FormData).get("intent")).toBe(JSON.stringify(intent));
+    expect((init.body as FormData).get("file")).toBeInstanceOf(File);
+    expect(result.contract_version).toBe("broker_money_preparation_v1");
+  });
+
   it("listMonths GETs /api/months", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,

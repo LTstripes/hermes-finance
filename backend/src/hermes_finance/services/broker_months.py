@@ -30,6 +30,7 @@ from hermes_finance.persistence import (
     MyBrokerImport,
     PositionSnapshot,
     ReportingMonth,
+    SourceIntakeOriginal,
 )
 from hermes_finance.services import broker_month_journal as journal
 from hermes_finance.services import (
@@ -231,10 +232,7 @@ def _economics(document):
 
 def _overlap(session, document, account_id):
     conflicts = set()
-    for source in _rows(session, MyBrokerImport):
-        bindings = effective_bindings(session, source)
-        if not any(b["kind"] == "account" and b["hermes_id"] == account_id for b in bindings):
-            continue
+    for source in _intersecting_sources(session, document, account_id):
         prior = json.loads(source.normalized_json)
         if source.covered_to.isoformat() == document["covered_to"] and _economics(
             prior
@@ -244,7 +242,10 @@ def _overlap(session, document, account_id):
 
 
 def _intersecting_sources(session, document, account_id):
-    for source in _rows(session, MyBrokerImport):
+    replacement = session.info.get("broker_month_replacement")
+    for source in mybroker_import._imports(session):
+        if replacement and source.id == replacement["import_id"]:
+            continue
         if (
             source.covered_from.isoformat() <= document["covered_to"]
             and source.covered_to.isoformat() >= document["covered_from"]
@@ -254,6 +255,194 @@ def _intersecting_sources(session, document, account_id):
             )
         ):
             yield source
+
+
+def _source_account_identities(document):
+    accounts = {
+        row["source_account"]
+        for row in document["positions"] + document["rub_money"] + document["money"]
+    } | {row["core"]["source_account"] for row in document["trades"]}
+    if not accounts and document.get("filename_account"):
+        accounts.add(document["filename_account"])
+    return sorted(accounts)
+
+
+def _replacement_context(session, *, intake_id, document, filename, month_id, account_id):
+    from hermes_finance.services import broker_month_journal as journal
+    from hermes_finance.services import broker_sources, source_intake
+
+    if type(intake_id) is not int or intake_id <= 0:
+        raise MyBrokerError("broker_source_replacement_invalid")
+    month = session.get(ReportingMonth, month_id, populate_existing=True)
+    original = session.get(SourceIntakeOriginal, intake_id, populate_existing=True)
+    if (
+        month is None
+        or month.status != "draft"
+        or original is None
+        or (original.covered_from, original.covered_to) != (month.period_start, month.period_end)
+        or intake_id in broker_sources._retired_source_ids(session)
+    ):
+        raise MyBrokerError("broker_source_replacement_invalid")
+    # This helper runs in both the coherent Preview snapshot and the reserved
+    # Apply writer transaction. Avoid opening a second top-level snapshot here.
+    old = source_intake._view(session, original)
+    new_document = mybroker_import.parse_import_original(session, document, filename)
+    if (
+        old["state"].get("account_id") not in (None, account_id)
+        or old["state"].get("reporting_month_id") not in (None, month_id)
+        or (old["covered_from"], old["covered_to"])
+        != (new_document["covered_from"], new_document["covered_to"])
+        or _source_account_identities(old["document"]) != _source_account_identities(new_document)
+    ):
+        raise MyBrokerError("broker_source_replacement_slot_mismatch")
+    old_import = session.scalar(
+        select(MyBrokerImport).where(MyBrokerImport.document_sha256 == original.document_sha256)
+    )
+    if old_import is None:
+        return {
+            "intake_id": intake_id,
+            "import_id": None,
+            "position_ids": [],
+            "cash_id": None,
+            "cash_amount_kopecks": None,
+            "trade_ids": [],
+            "money": {"owners": [], "delete_flow_ids": []},
+        }
+    from hermes_finance.services import broker_sources
+
+    receipt = broker_sources._accepted_source_receipt(
+        session,
+        import_id=old_import.id,
+        month_id=month_id,
+        view=old,
+        account_id=account_id,
+    )
+    if receipt is None:
+        return {
+            "intake_id": intake_id,
+            "import_id": old_import.id,
+            "position_ids": [],
+            "cash_id": None,
+            "cash_amount_kopecks": None,
+            "trade_ids": [],
+            "money": {"owners": [], "delete_flow_ids": []},
+        }
+    accepted = journal.payload(receipt)
+    from hermes_finance.services.broker_money_lifecycle import plan_source_payout_withdrawal
+    from hermes_finance.services.broker_sources import retired_import_ids
+
+    money = plan_source_payout_withdrawal(session, import_id=old_import.id, month_id=month_id)
+    positions = list(
+        session.scalars(
+            select(PositionSnapshot).where(
+                PositionSnapshot.id.in_(accepted["position_ids"]),
+                PositionSnapshot.reporting_month_id == month_id,
+                PositionSnapshot.account_id == account_id,
+            )
+        )
+    )
+    if len(positions) != len(accepted["position_ids"]) or any(
+        row.source_import_id != old_import.id
+        or row.price_source != NATIVE_SOURCE
+        or row.manual_adjustment
+        or row.notes is not None
+        for row in positions
+    ):
+        raise MyBrokerError("broker_source_position_ownership_changed")
+    shared_position_ids = set()
+    retired_imports = broker_sources.retired_import_ids(session)
+    for other in session.scalars(
+        select(BrokerMonthApply).where(
+            BrokerMonthApply.reporting_month_id == month_id,
+            BrokerMonthApply.account_id == account_id,
+        )
+    ):
+        if (
+            other.import_id != old_import.id
+            and journal.kind(other) == journal.SOURCE
+            and other.import_id not in retired_imports
+        ):
+            shared_position_ids.update(journal.payload(other).get("position_ids", []))
+    if shared_position_ids.intersection(row.id for row in positions):
+        raise MyBrokerError("broker_source_position_shared")
+    source_trade_ids = []
+    retired_import_id_set = retired_import_ids(session)
+    for trade_id in accepted.get("trade_ids", []):
+        occurrence = session.scalar(
+            select(ExecutedTradeOccurrence.id).where(
+                ExecutedTradeOccurrence.trade_id == trade_id,
+                ExecutedTradeOccurrence.import_id == old_import.id,
+            )
+        )
+        if occurrence is None:
+            raise MyBrokerError("broker_source_trade_ownership_changed")
+        other_imports = session.scalars(
+            select(ExecutedTradeOccurrence.import_id).where(
+                ExecutedTradeOccurrence.trade_id == trade_id,
+                ExecutedTradeOccurrence.import_id != old_import.id,
+            )
+        )
+        if not any(import_id not in retired_import_id_set for import_id in other_imports):
+            source_trade_ids.append(trade_id)
+    cash = session.get(CashBalance, accepted["cash_id"], populate_existing=True)
+    expected_cash = json.loads(old_import.normalized_json).get("rub_money", [])
+    if (
+        "cash_reconciliation" in accepted
+        or cash is None
+        or (cash.reporting_month_id, cash.account_id) != (month_id, account_id)
+        or len(expected_cash) != 1
+        or cash.amount_kopecks != _minor(expected_cash[0]["ending_amount"])
+        or cash.name != "MyBroker RUB"
+        or cash.notes is not None
+        or any(
+            other.import_id != old_import.id
+            and journal.kind(other) == journal.SOURCE
+            and journal.payload(other).get("cash_id") == cash.id
+            for other in session.scalars(
+                select(BrokerMonthApply).where(
+                    BrokerMonthApply.reporting_month_id == month_id,
+                    BrokerMonthApply.account_id == account_id,
+                )
+            )
+        )
+    ):
+        raise MyBrokerError("broker_source_cash_ownership_changed")
+    return {
+        "intake_id": intake_id,
+        "import_id": old_import.id,
+        "position_ids": [row.id for row in positions],
+        "cash_id": cash.id,
+        "cash_amount_kopecks": cash.amount_kopecks,
+        "trade_ids": source_trade_ids,
+        "money": money,
+    }
+
+
+def _replacement_scope(session, kwargs):
+    intake_id = kwargs.get("replace_source_intake_id")
+    if intake_id is None:
+        return None
+    context = _replacement_context(
+        session,
+        intake_id=intake_id,
+        document=kwargs["document"],
+        filename=kwargs["filename"],
+        month_id=kwargs["reporting_month_id"],
+        account_id=kwargs["account_id"],
+    )
+    prior = session.info.get("mybroker_excluded_import_ids")
+    session.info["broker_month_replacement"] = context
+    return {"excluded": prior, "replacement": context}
+
+
+def _restore_replacement_scope(session, saved):
+    if saved is None:
+        return
+    session.info.pop("broker_month_replacement", None)
+    if saved["excluded"] is None:
+        session.info.pop("mybroker_excluded_import_ids", None)
+    else:
+        session.info["mybroker_excluded_import_ids"] = saved["excluded"]
 
 
 def _prepare(
@@ -266,6 +455,7 @@ def _prepare(
     optional_hashes,
     instrument_decisions=None,
     reconcile_position_ids=None,
+    replace_source_intake_id=None,
 ):
     parsed = mybroker_import.parse_import_original(session, document, filename)
     evidence = parse_identity(
@@ -301,16 +491,28 @@ def _prepare(
     month = session.get(ReportingMonth, reporting_month_id, populate_existing=True)
     if month is None:
         raise MyBrokerError("reporting_month_not_found")
-    requested = reconcile_position_ids or []
+    replacement = session.info.get("broker_month_replacement")
+    requested = list(reconcile_position_ids or [])
+    if replace_source_intake_id is not None:
+        if replacement is None or replacement["intake_id"] != replace_source_intake_id:
+            raise MyBrokerError("broker_source_replacement_invalid")
+        requested.extend(replacement["position_ids"])
+    requested = list(dict.fromkeys(requested))
+    replacement_position_ids = set(replacement["position_ids"]) if replacement else set()
     eligible = {
         row.id: row
         for row in _rows(session, PositionSnapshot)
         if row.reporting_month_id == month.id
         and row.account_id == account_id
-        and row.price_source != NATIVE_SOURCE
-        and row.source_import_id is None
-        and row.price_date is not None
-        and row.price_date < month.period_start
+        and (
+            (
+                row.price_source != NATIVE_SOURCE
+                and row.source_import_id is None
+                and row.price_date is not None
+                and row.price_date < month.period_start
+            )
+            or (replacement is not None and row.id in replacement_position_ids)
+        )
         and row.instrument_id in {i["hermes_id"] for i in identity["instruments"]}
     }
     if len(requested) != len(set(requested)) or set(requested) - eligible.keys():
@@ -461,7 +663,20 @@ def _prepare(
         if cash_row is None or cash_row.currency != "RUB" or not cash_row.include_in_capital:
             conflicts.add("existing_cash_reconciliation_required")
         elif cash_id in owned_cash:
-            if cash_row.amount_kopecks != cash_amount:
+            if replacement is not None and cash_id == replacement.get("cash_id"):
+                if (
+                    cash_row.amount_kopecks != replacement.get("cash_amount_kopecks")
+                    or cash_row.notes is not None
+                    or cash_row.name != "MyBroker RUB"
+                ):
+                    conflicts.add("existing_cash_reconciliation_required")
+                else:
+                    cash_reconciliation = {
+                        "balance_id": cash_id,
+                        "recorded_amount": RubleAmount(cash_row.amount_kopecks).to_api(),
+                        "statement_amount": RubleAmount(cash_amount).to_api(),
+                    }
+            elif cash_row.amount_kopecks != cash_amount:
                 conflicts.add("existing_cash_reconciliation_required")
         elif (
             not account_receipts
@@ -593,7 +808,11 @@ def _prepare(
 
 def preview_broker_month(session, **kwargs):
     with coherent_read_snapshot(session):
-        return _prepare(session, **kwargs)
+        saved = _replacement_scope(session, kwargs)
+        try:
+            return _prepare(session, **kwargs)
+        finally:
+            _restore_replacement_scope(session, saved)
 
 
 def _projection(session, receipt):
@@ -625,21 +844,46 @@ def _projection(session, receipt):
 def _existing_flows(session, month_id, account_id):
     from hermes_finance.services.broker_money import owned_payout_ids
     from hermes_finance.services.broker_statement_money import effective_internal_funding
+    from hermes_finance.services.statement_import_apply import _linked_flow_matches_accepted
 
     owned = owned_payout_ids(session, month_id, account_id)
     linked_credits = {
         item["credit_id"]
         for item in effective_internal_funding(session, month_id=month_id, account_id=account_id)
     }
-    return (
-        any(
-            row.id not in owned
-            for row in session.scalars(
-                select(InvestmentCashFlow).where(
-                    InvestmentCashFlow.reporting_month_id == month_id,
-                    InvestmentCashFlow.account_id == account_id,
+    flows = list(
+        session.scalars(
+            select(InvestmentCashFlow).where(
+                InvestmentCashFlow.reporting_month_id == month_id,
+                InvestmentCashFlow.account_id == account_id,
+            )
+        )
+    )
+    from hermes_finance.persistence import AppliedStatementEvent
+
+    statement_links = (
+        {
+            event.investment_cash_flow_id: event
+            for event in session.scalars(
+                select(AppliedStatementEvent).where(
+                    AppliedStatementEvent.status == "active",
+                    AppliedStatementEvent.investment_cash_flow_id.in_([flow.id for flow in flows]),
                 )
             )
+        }
+        if flows
+        else {}
+    )
+    return (
+        any(
+            flow.id not in owned
+            and not (
+                flow.id in statement_links
+                and _linked_flow_matches_accepted(
+                    session, event=statement_links[flow.id], flow=flow
+                )
+            )
+            for flow in flows
         )
         or session.scalar(
             select(ExternalFlow.id).where(
@@ -1070,6 +1314,10 @@ def apply_broker_month(
         kwargs["optional_hashes"],
         confirmation_digest,
     ]
+    # Keep the pre-replacement request fingerprint stable for ordinary applies.
+    # A replacement is a distinct action and must bind its explicit source ID.
+    if kwargs.get("replace_source_intake_id") is not None:
+        fingerprint_material.append(kwargs["replace_source_intake_id"])
     # Preserve existing all-mapped receipt retries, which had no new decisions.
     if reviewed:
         fingerprint_material.append(reviewed)
@@ -1081,6 +1329,7 @@ def apply_broker_month(
         fingerprint_material.append({"reviewed_cash_balance_id": reviewed_cash_balance_id})
     fingerprint = digest(fingerprint_material)
     session.rollback()
+    replacement_scope = None
     try:
         session.execute(
             update(BrokerMonthApply)
@@ -1095,6 +1344,7 @@ def apply_broker_month(
                 raise MyBrokerError("idempotency_conflict")
             session.rollback()
         else:
+            replacement_scope = _replacement_scope(session, kwargs)
             plan = _prepare(session, **kwargs)
             if plan["confirmation_digest"] != confirmation_digest:
                 raise MyBrokerError("broker_month_preview_stale")
@@ -1138,12 +1388,23 @@ def apply_broker_month(
                 old.reporting_month_id = None
                 old.archived_from_period = period
             session.flush()
-            source = mybroker_import.stage_mybroker(
-                session,
-                mybroker_import.parse_import_original(
-                    session, kwargs["document"], kwargs["filename"]
-                ),
-            )
+            previous_exclusions = session.info.get("mybroker_excluded_import_ids")
+            if replacement_scope is not None:
+                session.info["mybroker_excluded_import_ids"] = set(previous_exclusions or ()) | {
+                    replacement_scope["replacement"]["import_id"]
+                }
+            try:
+                source = mybroker_import.stage_mybroker(
+                    session,
+                    mybroker_import.parse_import_original(
+                        session, kwargs["document"], kwargs["filename"]
+                    ),
+                )
+            finally:
+                if previous_exclusions is None:
+                    session.info.pop("mybroker_excluded_import_ids", None)
+                else:
+                    session.info["mybroker_excluded_import_ids"] = previous_exclusions
             parsed = json.loads(source.normalized_json)
             identities = sorted({t["identity"] for t in parsed["trades"] if t["identity"]})
             trade_ids = []
@@ -1155,6 +1416,11 @@ def apply_broker_month(
                     confirmation_digest=trade_plan["confirmation_digest"],
                     request_id=digest([CONTRACT, request_id]),
                 )
+            retracted_trade_ids = (
+                sorted(set(replacement_scope["replacement"]["trade_ids"]) - set(trade_ids))
+                if replacement_scope is not None
+                else []
+            )
             position_ids = []
             for p in plan["positions"]:
                 if p["action"] == "observed_zero":
@@ -1244,10 +1510,51 @@ def apply_broker_month(
                 "cash_control_difference_kopecks": plan["cash_control_difference_kopecks"],
                 "quantity_controls": plan["quantity_controls"],
             }
+            if replacement_scope is not None:
+                accepted["replaced_source_intake_id"] = replacement_scope["replacement"][
+                    "intake_id"
+                ]
             receipt.projection_json = canonical(accepted)
             session.add(receipt)
+            if replacement_scope is not None:
+                from hermes_finance.services.broker_sources import _stage_source_retirement
+
+                retirement_request_id = _stage_source_retirement(
+                    session,
+                    intake_id=replacement_scope["replacement"]["intake_id"],
+                    month_id=plan["reporting_month_id"],
+                    account_id=plan["account_id"],
+                    financial_effects=(
+                        len(replacement_scope["replacement"]["position_ids"])
+                        + len(retracted_trade_ids)
+                        + len(replacement_scope["replacement"]["money"]["delete_flow_ids"])
+                        + int(
+                            replacement_scope["replacement"]["cash_id"] is not None
+                            and replacement_scope["replacement"]["cash_amount_kopecks"]
+                            != plan["cash_kopecks"]
+                        )
+                    ),
+                )
+                for trade_id in retracted_trade_ids:
+                    executed_trades.stage_source_trade_retraction(
+                        session, trade_id, request_id=retirement_request_id
+                    )
+                from hermes_finance.services.broker_money_lifecycle import (
+                    stage_source_payout_withdrawal,
+                )
+
+                stage_source_payout_withdrawal(
+                    session,
+                    replacement_scope["replacement"]["money"],
+                    request_id=digest(
+                        [CONTRACT, "replace", replacement_scope["replacement"]["intake_id"]]
+                    ),
+                )
             session.commit()
+            _restore_replacement_scope(session, replacement_scope)
+            replacement_scope = None
     except BaseException:
         session.rollback()
+        _restore_replacement_scope(session, replacement_scope)
         raise
     return {**read_broker_month(session, request_id), "duplicate": duplicate}

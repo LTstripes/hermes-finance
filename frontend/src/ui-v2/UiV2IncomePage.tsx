@@ -4,7 +4,7 @@ import { Link, useSearchParams } from "react-router";
 
 import { getPassiveIncomeHistory } from "../api/analytics";
 import { getCashFlowLadder } from "../api/cashFlowLadder";
-import { listMonths } from "../api/months";
+import { incomeMonths, incomeOverview } from "./incomeQueries";
 import { plannedVsActual } from "../api/plannedBudget";
 import { listSavings } from "../api/savings";
 import { getIncomePlanSummary } from "../api/summary";
@@ -827,10 +827,7 @@ function PlanSection({
 
 export default function UiV2IncomePage() {
   const [params, setParams] = useSearchParams();
-  const monthsQuery = useQuery({
-    queryKey: queryKeys.months,
-    queryFn: ({ signal }) => listMonths(signal),
-  });
+  const monthsQuery = useQuery(incomeMonths);
   const months = useMemo(() => sortReportingMonths(monthsQuery.data ?? []), [monthsQuery.data]);
   const latestClosed = months.find((month) => month.status === "closed") ?? null;
   const closedMonths = useMemo(() => months.filter((month) => month.status === "closed"), [months]);
@@ -843,8 +840,10 @@ export default function UiV2IncomePage() {
   const factSelection = resolveFactSelection(params.getAll("month"), closedMonths);
   const factId = factSelection.month?.id ?? null;
 
-  const summaryQuery = useQuery({
-    enabled: planningId !== null,
+  const overview = useQuery(incomeOverview(planningId));
+  // Recover each panel independently when one calculation prevents the combined response.
+  const summaryFallback = useQuery({
+    enabled: planningId !== null && overview.isError,
     queryKey: queryKeys.incomePlanSummary(planningId),
     queryFn: ({ signal }) => getIncomePlanSummary(planningId as number, signal, true),
   });
@@ -858,8 +857,8 @@ export default function UiV2IncomePage() {
     queryKey: queryKeys.passiveIncomeHistory(factId),
     queryFn: ({ signal }) => getPassiveIncomeHistory(factId as number, signal),
   });
-  const ladderQuery = useQuery({
-    enabled: planningId !== null,
+  const ladderFallback = useQuery({
+    enabled: planningId !== null && overview.isError,
     queryKey: queryKeys.cashFlowLadder(planningId),
     queryFn: ({ signal }) => getCashFlowLadder(planningId as number, signal, true),
   });
@@ -874,14 +873,18 @@ export default function UiV2IncomePage() {
     queryFn: ({ signal }) => listSavings(planningId as number, signal),
   });
 
+  const summaryQuery = overview.isError ? summaryFallback : overview;
+  const ladderQuery = overview.isError ? ladderFallback : overview;
+  const summaryData = overview.isError ? summaryFallback.data : overview.data?.summary;
+  const ladder = overview.isError ? ladderFallback.data : overview.data?.ladder;
   const monthsReady = isQueryReady(monthsQuery);
   const summaryReady =
     planningId !== null &&
     isQueryReady(summaryQuery) &&
-    summaryQuery.data?.month.id === planningId &&
-    summaryQuery.data.month.status === "closed" &&
-    summaryQuery.data.forecast_version === "v1";
-  const coverageReady = summaryReady && summaryQuery.data?.coverage !== undefined;
+    summaryData?.month.id === planningId &&
+    summaryData.month.status === "closed" &&
+    summaryData.forecast_version === "v1";
+  const coverageReady = summaryReady && summaryData?.coverage !== undefined;
   const headlineHistoryReady =
     planningId !== null &&
     isQueryReady(headlineHistoryQuery) &&
@@ -894,8 +897,8 @@ export default function UiV2IncomePage() {
   const ladderReady =
     planningId !== null &&
     isQueryReady(ladderQuery) &&
-    ladderQuery.data?.forecast_version === "v1" &&
-    ladderQuery.data.as_of_date === latestClosed?.snapshot_date;
+    ladder?.forecast_version === "v1" &&
+    ladder.as_of_date === latestClosed?.snapshot_date;
   const budgetReady = isQueryReady(budgetQuery);
   const savingsReady =
     isQueryReady(savingsQuery) &&
@@ -922,7 +925,7 @@ export default function UiV2IncomePage() {
       </UiV2Notice>
     );
   } else {
-    const summary = summaryReady ? summaryQuery.data : undefined;
+    const summary = summaryReady ? summaryData : undefined;
     const goal = summary?.coverage.goal_target ?? null;
     content = (
       <div className={sheet.sheet}>
@@ -934,7 +937,7 @@ export default function UiV2IncomePage() {
           goal={goal && !isZeroMoney(goal) ? goal : null}
           history={headlineHistoryReady ? headlineHistoryQuery.data : undefined}
           historyReady={headlineHistoryReady}
-          ladder={ladderReady ? ladderQuery.data : undefined}
+          ladder={ladderReady ? ladder : undefined}
           ladderReady={ladderReady}
           onSelect={selectFactMonth}
           retryFact={() => void factHistoryQuery.refetch()}
@@ -945,7 +948,7 @@ export default function UiV2IncomePage() {
         />
         <div className={sheet.columns}>
           <LadderSection
-            ladder={ladderReady ? ladderQuery.data : undefined}
+            ladder={ladderReady ? ladder : undefined}
             ready={ladderReady}
             retry={() => void ladderQuery.refetch()}
           />

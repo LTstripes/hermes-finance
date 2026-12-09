@@ -617,6 +617,44 @@ def stage_executed_trades(
     return trade_ids
 
 
+def stage_source_trade_retraction(session: Session, trade_id: int, *, request_id: str) -> None:
+    """Append an audited retraction when the final accepted source is withdrawn.
+
+    The caller must prove that no other live source occurrence owns this trade
+    and must hold the DRAFT source writer. The frozen trade and all occurrence
+    rows remain as audit; only the latest lifecycle revision changes state.
+    """
+    trade = session.get(ExecutedTrade, trade_id, populate_existing=True)
+    revisions = list(
+        session.scalars(
+            select(ExecutedTradeRevision)
+            .where(ExecutedTradeRevision.trade_id == trade_id)
+            .order_by(ExecutedTradeRevision.revision)
+            .execution_options(populate_existing=True)
+        )
+    )
+    if trade is None or not revisions or revisions[-1].acceptance_state != "active":
+        raise MyBrokerError("broker_source_trade_ownership_changed")
+    latest = revisions[-1]
+    session.add(
+        ExecutedTradeRevision(
+            trade_id=trade_id,
+            revision=latest.revision + 1,
+            lifecycle=latest.lifecycle,
+            acceptance_state="retracted",
+            fee_basis=latest.fee_basis,
+            event_c1_json=latest.event_c1_json,
+            evidence_json=latest.evidence_json,
+            material_fingerprint=latest.material_fingerprint,
+            confirmation_digest=digest(
+                ["broker_source_retraction_v1", request_id, trade.source_identity]
+            ),
+            accepted_at=datetime.now(UTC),
+        )
+    )
+    session.flush()
+
+
 def apply_executed_trades(
     session: Session, *, identities: list[str], confirmation_digest: str, request_id: str
 ) -> dict:

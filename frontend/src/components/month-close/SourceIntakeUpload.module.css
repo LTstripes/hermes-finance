@@ -6,6 +6,18 @@
   border-radius: var(--r);
   min-width: 0;
 }
+.uploadCompact {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  color: var(--ink);
+  font-size: var(--t-sm);
+}
+.uploadCompact span + span {
+  color: var(--muted);
+  font-weight: var(--w-regular);
+}
 .upload label {
   display: grid;
   gap: 8px;
@@ -24,6 +36,22 @@
   margin: 0;
 }
 
+.workflowResult {
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 12px 14px;
+  min-width: 0;
+}
+.workflowResult h4,
+.workflowResult p {
+  margin: 0 0 8px;
+}
+.workflowResult ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
+
 .contractNumber {
   display: block;
   color: var(--muted);
@@ -35,4 +63,115 @@
   margin: 0;
   padding: 0;
   min-width: 0;
+}
+
+.tableScroll {
+  width: 100%;
+  overflow-x: auto;
+}
+.fileTable,
+.resultTable {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--ink);
+  font-size: var(--t-sm);
+}
+.fileTable th,
+.fileTable td,
+.resultTable th,
+.resultTable td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line-2);
+  vertical-align: middle;
+}
+.fileTable th,
+.resultTable th {
+  color: var(--muted);
+  font-weight: var(--w-medium);
+  text-align: left;
+}
+.fileTable th:last-child,
+.fileTable td:last-child {
+  width: 42px;
+  padding-right: 4px;
+  text-align: right;
+}
+.filenameCell {
+  min-width: 180px;
+  overflow-wrap: anywhere;
+}
+.actionCell {
+  white-space: nowrap;
+}
+.deleteButton {
+  min-width: var(--action-target-min);
+  width: var(--action-target-min);
+  height: var(--action-target-min);
+  padding: 3px;
+}
+.loaded {
+  color: var(--pos);
+  font-weight: var(--w-medium);
+}
+.needsReview {
+  color: var(--fc-ink);
+  font-weight: var(--w-medium);
+}
+.failed {
+  color: var(--neg);
+  font-weight: var(--w-medium);
+}
+.deleteReason {
+  display: block;
+  max-width: 520px;
+  margin-top: 4px;
+  color: var(--muted);
+}
+.resultTable th:first-child {
+  min-width: 120px;
+}
+.resultTable td {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.resultTable thead th:not(:first-child) {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.decisionList {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.decisionList > li {
+  display: grid;
+  gap: 6px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line-2);
+}
+.decisionList p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+.decisionActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.technicalDetails {
+  display: grid;
+  gap: 14px;
+  padding-top: 12px;
+}
+.reviewRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line-2);
 }

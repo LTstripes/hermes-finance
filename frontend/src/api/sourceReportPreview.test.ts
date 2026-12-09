@@ -14,6 +14,7 @@ function current() {
     covered_to: "2030-01-31",
     pdf_period: { covered_from: "2030-01-01", covered_to: "2030-01-31" },
     pdf_payout_rows: 0,
+    pdf_sha256: "b".repeat(64),
     status: "current",
     reason_codes: [],
     financial_authority: "none",

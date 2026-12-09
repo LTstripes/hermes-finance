@@ -55,6 +55,7 @@ export type SourceReportPreview = {
       covered_from: string;
       covered_to: string;
     }[];
+    proof_ids?: number[];
   };
   contract: "xml-pdf-source-return-preview-v1";
   financial_apply_available: false;
@@ -84,10 +85,12 @@ export type InvestmentProofAck = {
   financial_authority: "none";
 };
 export type SavedInvestmentReport = {
+  pdf_sha256: string;
   pdf_period: { covered_from: string; covered_to: string };
   pdf_payout_rows: number;
   proof_id: number;
   source_account: string;
+  filename?: string | null;
   covered_from: string;
   covered_to: string;
   status: "current" | "stale";
@@ -180,10 +183,12 @@ function savedReport(v: unknown) {
     object(v) &&
     count(v.proof_id) &&
     text(v.source_account) &&
+    (v.filename === undefined || v.filename === null || text(v.filename)) &&
     text(v.covered_from) &&
     text(v.covered_to) &&
     bounds(v.pdf_period) &&
     count(v.pdf_payout_rows) &&
+    text(v.pdf_sha256) &&
     v.financial_authority === "none" &&
     texts(v.reason_codes) &&
     ((v.status === "stale" && v.interval === null) ||
@@ -212,6 +217,7 @@ export const confirmInvestmentReport = (form: {
   preview_digest: string;
   request_id: string;
   replace_existing: boolean;
+  display_filename?: string;
 }) =>
   apiRequest<InvestmentProofAck>("/api/source-returns/investment-reports/confirm", {
     method: "POST",

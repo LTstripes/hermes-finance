@@ -1,15 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, within, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   applyBrokerMoney,
   applyStatementMoney,
+  type MoneyPreview,
+  type MoneyReadback,
   previewBrokerMoney,
   previewStatementMoney,
   readBrokerMoney,
-  type MoneyPreview,
-  type MoneyReadback,
 } from "../../api/brokerMoney";
 import { BrokerMoneyReview, MoneyStored } from "./BrokerMoneyReview";
 
@@ -257,6 +257,7 @@ it("applies recognized original evidence and reopens the existing receipt on rep
   const plan = {
     intent: { base_request_id: "base", account_id: 1, reporting_month_id: 1 },
     confirmation_digest: "b".repeat(64),
+    can_apply: true,
   };
   vi.mocked(previewStatementMoney).mockResolvedValueOnce(plan);
   vi.mocked(applyStatementMoney).mockImplementation(async (_file, _base, _digest, id) => {

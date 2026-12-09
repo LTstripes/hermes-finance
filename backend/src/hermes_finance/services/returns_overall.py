@@ -223,8 +223,11 @@ def _source_accounts(
     defer_history_proof_xirr=False,
     native_instruments=True,
     requested_isin=None,
+    clean_replacements=frozenset(),
+    canonical=None,
 ):
-    canonical = returns_view._source_scopes(session)
+    if canonical is None:
+        canonical = returns_view._source_scopes(session)
     labels = {a["id"]: a["label"] for a in returns_view._accounts(session, canonical)}
     links = {a: returns_view.account_link(session, a, canonical) for a in set(canonical.values())}
     accounts, grouped = [], defaultdict(list)
@@ -241,6 +244,28 @@ def _source_accounts(
         from hermes_finance.services.source_account_history import latest_history
 
         proof = latest_history(reports)
+        if scope in clean_replacements and (
+            proof is None or (proof["status"] != "current" and proof["interval"] is None)
+        ):
+            # An absent/stale whole-history proof with no interval contributes
+            # no valuation, eligible income or coverage for snapshot overlap.
+            # The verified clean projection below owns this account's period,
+            # instrument count, components and known results. Don't extend
+            # the rejected historical interval just to discard that work.
+            accounts.append(
+                {
+                    "scope": scope,
+                    "label": labels[scope],
+                    "account_link": links[account],
+                    "period": None,
+                    "valuation_date": None,
+                    "result": None,
+                    "proof_status": proof["status"] if proof else "absent",
+                    "reason_codes": [],
+                    "instrument_count": 0,
+                }
+            )
+            continue
         selected, _ = _source_read_inputs(session, account)
         metadata = _identities([view for _, view, error in selected if not error and view])
         extended = proof
@@ -693,16 +718,32 @@ def _mixed_result(session, accounts, gold, months, mappings, reverse):
     }
 
 
-def read_overall(session, *, include_instrument_details=False, native_instruments=True):
+def read_overall(
+    session,
+    *,
+    include_instrument_details=False,
+    native_instruments=True,
+    _clean_replacements=frozenset(),
+):
     with source_read_snapshot(session):
         months = returns_view._months(session)
-        accounts, instruments, canonical = _source_accounts(
+        canonical = returns_view._source_scopes(session)
+        mappings, reverse = _account_mappings(session, canonical)
+        # Conflicting mappings retain the legacy coverage reasons alongside
+        # the clean amount, even when the old interval itself is unavailable.
+        replaceable = {
+            scope
+            for scope in _clean_replacements
+            if not _identity_conflict(scope.removeprefix("source:"), mappings, reverse)
+        }
+        accounts, instruments, _ = _source_accounts(
             session,
+            canonical=canonical,
             include_instrument_details=include_instrument_details,
             native_instruments=native_instruments,
             defer_history_proof_xirr=not native_instruments,
+            clean_replacements=replaceable,
         )
-        mappings, reverse = _account_mappings(session, canonical)
         for instrument in instruments:
             for account in instrument["accounts"]:
                 account["canonical_account_id"] = account["account_link"]["financial_account_id"]
@@ -729,19 +770,63 @@ def read_overall(session, *, include_instrument_details=False, native_instrument
         }
 
 
+def _home_source_components(session):
+    """Inputs to the clean securities subtotal and ranking, keyed by current mappings."""
+    canonical = returns_view._source_scopes(session)
+    mappings, reverse = _account_mappings(session, canonical)
+    sources, components = [], []
+    for account in returns_view._accounts(session, canonical):
+        if "account_link" not in account:
+            continue
+        scope, link = account["id"], account["account_link"]
+        conflict = _identity_conflict(scope.removeprefix("source:"), mappings, reverse)
+        sources.append({"scope": scope, "account_link": link})
+        components.append(
+            {
+                "id": scope,
+                "category": link["account_type"] or "brokerage_iis",
+                "coverage": {"status": "conflict" if conflict else "unavailable"},
+                "exclusion_reason": "source_account_identity_mapping_conflict"
+                if conflict
+                else None,
+            }
+        )
+    return {"source_accounts": sources, "mixed_result": {"components": components}}
+
+
 def read_clean_overall(session, *, include_instrument_details=False, home_summary=False):
     """Use clean source results in the existing overview without changing legacy readers."""
+    return _clean_overview_projection(session, include_instrument_details, home_summary)
+
+
+def read_home_securities(session):
+    """Read only the instruments and source components used by the Home summary."""
+    return _clean_overview_projection(session, True, True, securities_only=True)
+
+
+def _clean_overview_projection(
+    session, include_instrument_details, home_summary, *, securities_only=False
+):
     from hermes_finance.services.clean_instrument_return import read_clean_overview
     from hermes_finance.services.position_results import aggregate_positions
 
     with source_read_snapshot(session):
         # Only account evidence and non-security components survive this overlay.
         # The independently guarded clean read below owns every instrument row.
-        legacy = read_overall(session, include_instrument_details=False, native_instruments=False)
         clean = read_clean_overview(
             session,
             include_position_rates=not home_summary,
             include_position_results=not home_summary,
+        )
+        legacy = (
+            _home_source_components(session)
+            if securities_only
+            else read_overall(
+                session,
+                include_instrument_details=False,
+                native_instruments=False,
+                _clean_replacements={row["scope"] for row in clean["accounts"]},
+            )
         )
         indexed = {row["scope"]: row for row in legacy["source_accounts"]}
         instruments = {}
@@ -884,6 +969,11 @@ def read_clean_overall(session, *, include_instrument_details=False, home_summar
                         else {"status": "partial", "reason_codes": ["clean_partial_result"]},
                         exclusion_reason=conflicts[scope][1] if conflict else None,
                     )
+        if securities_only:
+            for row in instruments.values():
+                row.pop("_positions")
+            legacy["instruments"] = [instruments[key] for key in sorted(instruments)]
+            return legacy
         # Existing mixed totals are account-cash based and cannot be reused as
         # a clean security subtotal. Accounts remain separate, with no rate sum.
         legacy["mixed_result"]["known_result"] = _unknown("clean_account_totals_not_aggregated")

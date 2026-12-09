@@ -486,6 +486,7 @@ def _coupon(session, intent, decision, observation, occurrences, context, blocke
         and not any(
             o.role == role
             and o.investment_cash_flow_id == f.id
+            and o.retired_at is None
             and key(o) not in set(map(key, occurrences))
             for o in broker_months._rows(session, BrokerMoneyOccurrenceOwner)
         )
@@ -497,7 +498,9 @@ def _coupon(session, intent, decision, observation, occurrences, context, blocke
     target_owners = {
         key(owner)
         for owner in broker_months._rows(session, BrokerMoneyOccurrenceOwner)
-        if owner.role == role and owner.investment_cash_flow_id == target_id
+        if owner.retired_at is None
+        and owner.role == role
+        and owner.investment_cash_flow_id == target_id
     }
     if target_owners - selected_keys:
         # A canonical payout cannot absorb a distinguishable second event,
@@ -954,6 +957,7 @@ def effective_occurrence(session, source_id, row):
             BrokerMoneyOccurrenceOwner.import_id == source_id,
             BrokerMoneyOccurrenceOwner.section == "money",
             BrokerMoneyOccurrenceOwner.ordinal == row["ordinal"],
+            BrokerMoneyOccurrenceOwner.retired_at.is_(None),
         )
     )
     if owner is None:
@@ -1259,6 +1263,7 @@ def stage_money(session, intent, plan, base, *, request_id, fingerprint, confirm
                     BrokerMoneyOccurrenceOwner.import_id == occurrence["import_id"],
                     BrokerMoneyOccurrenceOwner.section == "money",
                     BrokerMoneyOccurrenceOwner.ordinal == occurrence["ordinal"],
+                    BrokerMoneyOccurrenceOwner.retired_at.is_(None),
                 )
             )
             if existing is None:

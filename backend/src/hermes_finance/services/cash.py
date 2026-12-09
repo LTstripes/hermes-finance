@@ -159,9 +159,14 @@ def update_cash_balance(
     return balance
 
 
-def delete_cash_balance(session: Session, balance_id: int) -> None:
+def stage_delete_cash_balance(session: Session, balance_id: int) -> None:
+    """Stage a guarded cash removal inside a caller-owned atomic writer."""
     balance = get_cash_balance(session, balance_id)
     require_editable_child_month(session, balance)
     _guard_linked_cash_balance_removal(session, balance)
     session.delete(balance)
+
+
+def delete_cash_balance(session: Session, balance_id: int) -> None:
+    stage_delete_cash_balance(session, balance_id)
     session.commit()

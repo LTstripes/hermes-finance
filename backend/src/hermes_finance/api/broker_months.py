@@ -133,6 +133,7 @@ class Intent(BaseModel):
     account_id: int = Field(gt=0, strict=True)
     instrument_decisions: list[InstrumentDecision] = Field(default_factory=list, max_length=1000)
     reconcile_position_ids: list[int] = Field(default_factory=list, max_length=1000)
+    replace_source_intake_id: int | None = Field(default=None, gt=0, strict=True)
 
 
 class AccountBindingDecision(BaseModel):

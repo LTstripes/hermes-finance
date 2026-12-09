@@ -1654,6 +1654,590 @@ def test_month_broker_sources_xml_partial_success_and_get_recovery(database, nat
     assert rejected.status_code == 409
 
 
+def test_month_broker_sources_safely_retires_unapplied_xml_and_accepts_replacement(database):
+    scope = _broker_month_setup(database)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{scope['reporting_month_id']}/broker-sources"
+    xml = broker_month_xml()
+    saved = client.post(
+        path,
+        files={"files": (FILENAME, xml, "application/xml")},
+        data={"request_id": "retireable-source"},
+    )
+    assert saved.status_code == 200, saved.text
+    item = saved.json()["items"][0]
+    assert item["deletable"] is True
+    before = _all_month_tables(database)
+    removed = client.delete(f"{path}/xml/{item['intake_id']}")
+    assert removed.status_code == 200, removed.text
+    assert removed.json() == {"retired_files": 1, "financial_effects": 0}
+    assert client.get(path).json()["items"] == []
+    assert _all_month_tables(database) == before
+    # A valid replacement becomes current only after its own save succeeds.
+    replacement = b"\n" + xml
+    replaced = client.post(
+        path,
+        files={"files": ("replacement.xml", replacement, "application/xml")},
+        data={"request_id": "replacement-source"},
+    )
+    assert replaced.status_code == 200, replaced.text
+    assert len(replaced.json()["items"]) == 1
+    assert replaced.json()["items"][0]["document_sha256"] != item["document_sha256"]
+    assert client.get(path).json()["items"][0]["filename"] == "replacement.xml"
+
+
+def test_month_broker_source_delete_withdraws_only_owned_draft_facts(database):
+    from sqlalchemy import select
+    from test_statement_import_mybroker_endpoints import (
+        _money_apply,
+        _money_decide,
+        money_batch_xml,
+    )
+
+    from hermes_finance.domain.broker_money import MoneyIntent
+    from hermes_finance.persistence import (
+        BrokerMoneyOccurrenceOwner,
+        BrokerMonthApply,
+        CashBalance,
+        ExecutedTradeRevision,
+        IncomeEntry,
+        Instrument,
+        InvestmentCashFlow,
+        MyBrokerImport,
+        PositionSnapshot,
+    )
+    from hermes_finance.services import broker_month_journal
+
+    scope = _broker_month_setup(database, bond=True)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{scope['reporting_month_id']}/broker-sources"
+    xml = money_batch_xml()
+    saved = client.post(
+        path,
+        files={"files": (FILENAME, xml, "application/xml")},
+        data={"request_id": "owned-source"},
+    )
+    item = saved.json()["items"][0]
+    preview = _broker_month_preview(client, scope, xml)
+    applied = _broker_month_apply(client, scope, preview, xml, request_id="owned-source")
+    assert applied.status_code == 200, applied.text
+    accepted = applied.json()["accepted"]
+    with database.session_factory() as session:
+        assert session.scalar(
+            select(MyBrokerImport.id).where(
+                MyBrokerImport.document_sha256 == accepted["document"]["document_sha256"]
+            )
+        )
+        receipt = session.get(BrokerMonthApply, "owned-source")
+        assert receipt is not None
+        # A repeated apply can leave another append-only receipt for this same
+        # source; it must not make safe withdrawal unavailable.
+        session.add(
+            BrokerMonthApply(
+                request_id="owned-source-extra",
+                request_fingerprint="d" * 64,
+                confirmation_digest=receipt.confirmation_digest,
+                reporting_month_id=receipt.reporting_month_id,
+                account_id=receipt.account_id,
+                import_id=receipt.import_id,
+                projection_json=receipt.projection_json,
+                accepted_at=receipt.accepted_at,
+            )
+        )
+        session.commit()
+        bond_id = session.scalar(select(Instrument.id).where(Instrument.instrument_type == "bond"))
+        money_intent = MoneyIntent(
+            contract_version="broker_money_v1",
+            base_request_id="owned-source",
+            account_id=scope["account_id"],
+            reporting_month_id=scope["reporting_month_id"],
+        )
+        money_intent = _money_decide(session, money_intent, [(FILENAME, xml)], bond_id)
+        payout_receipt = _money_apply(
+            session, money_intent, [(FILENAME, xml)], "owned-source-money"
+        )
+        payout_ids = [
+            target["target_id"]
+            for target in payout_receipt["targets"]
+            if target["role"] == "coupon"
+        ]
+        from hermes_finance.persistence import MyBrokerImport
+        from hermes_finance.statement_import.mybroker import canonical
+
+        source_id = session.scalar(
+            select(MyBrokerImport.id).where(
+                MyBrokerImport.document_sha256 == accepted["document"]["document_sha256"]
+            )
+        )
+        exclusive_statement_targets = [
+            {"role": role, "target_id": f"{source_id}:{ordinal}"}
+            for role, ordinal in (("account_fee", 9001), ("broker_bonus", 9002))
+        ]
+        exclusive_statement_occurrences = [
+            {
+                **target,
+                "import_id": source_id,
+                "section": "money",
+                "ordinal": ordinal,
+                "row_fingerprint": "e" * 64,
+            }
+            for target, ordinal in zip(exclusive_statement_targets, (9001, 9002), strict=True)
+        ]
+        session.add(
+            BrokerMonthApply(
+                request_id="exclusive-fee-bonus-receipt",
+                request_fingerprint="f" * 64,
+                confirmation_digest="a" * 64,
+                reporting_month_id=scope["reporting_month_id"],
+                account_id=scope["account_id"],
+                import_id=source_id,
+                projection_json=canonical(
+                    {
+                        "contract_version": "broker_money_v2",
+                        "base_request_id": "owned-source",
+                        "operation": "accept",
+                        "targets": exclusive_statement_targets,
+                        "sources": [],
+                        "occurrences": exclusive_statement_occurrences,
+                        "journal_revision": 100,
+                    }
+                ),
+                accepted_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
+    current = client.get(path).json()["items"][0]
+    assert current["deletable"] is True
+    with database.session_factory() as session:
+        manual = IncomeEntry(
+            reporting_month_id=scope["reporting_month_id"],
+            income_type="other",
+            name="synthetic manual income",
+            gross_amount_kopecks=100,
+            tax_amount_kopecks=0,
+            net_amount_kopecks=100,
+        )
+        session.add(manual)
+        session.commit()
+        manual_id = manual.id
+        # This position and cash balance were edited after import. Withdrawal
+        # must retain those shared/manual facts while removing untouched facts.
+        edited_position = session.get(PositionSnapshot, accepted["position_ids"][0])
+        edited_position.price_source = "manual"
+        edited_position.source_import_id = None
+        edited_position.source_row_key = None
+        edited_position.native_contract_version = None
+        edited_position.manual_adjustment = True
+        edited_position.notes = "synthetic manual edit"
+        edited_position.average_cost_per_unit_kopecks = 1
+        edited_position.market_price_per_unit_kopecks = 1
+        edited_position.cost_basis_kopecks = 1
+        edited_position.unrealized_result_kopecks = 0
+        edited_cash = session.get(CashBalance, accepted["cash_id"])
+        edited_cash.notes = "synthetic manual edit"
+        edited_cash_id = edited_cash.id
+        session.commit()
+
+    removed = client.delete(f"{path}/xml/{item['intake_id']}")
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["retired_files"] == 1
+    assert removed.json()["financial_effects"] >= 2
+    assert client.get(path).json()["items"] == []
+    with database.session_factory() as session:
+        rows = list(
+            session.scalars(
+                select(PositionSnapshot).where(PositionSnapshot.id.in_(accepted["position_ids"]))
+            )
+        )
+        assert len(rows) == len(accepted["position_ids"])
+        retained = next(row for row in rows if row.id == accepted["position_ids"][0])
+        withdrawn = [row for row in rows if row.id != retained.id]
+        assert retained.reporting_month_id == scope["reporting_month_id"]
+        assert retained.notes == "synthetic manual edit"
+        assert withdrawn and all(row.reporting_month_id is None for row in withdrawn)
+        assert session.get(CashBalance, edited_cash_id).notes == "synthetic manual edit"
+        assert all(session.get(InvestmentCashFlow, ident) is None for ident in payout_ids)
+        payout_owners = list(session.scalars(select(BrokerMoneyOccurrenceOwner)))
+        assert len(payout_owners) == 3
+        assert all(
+            owner.retired_at is not None
+            and (
+                owner.role == "account_funding"
+                and owner.retired_investment_cash_flow_id is None
+                or owner.role == "coupon"
+                and owner.retired_investment_cash_flow_id in payout_ids
+            )
+            for owner in payout_owners
+        )
+        from hermes_finance.services.broker_money import latest_proofs
+
+        latest = latest_proofs(session)
+        assert all(
+            latest[(target["role"], target["target_id"])][1]["operation"] == "retire"
+            for target in exclusive_statement_targets
+        )
+        assert session.get(IncomeEntry, manual_id) is not None
+        trade_revisions = list(
+            session.scalars(
+                select(ExecutedTradeRevision).where(
+                    ExecutedTradeRevision.trade_id.in_(accepted["trade_ids"])
+                )
+            )
+        )
+        assert any(row.acceptance_state == "retracted" for row in trade_revisions)
+        # Immutable financial/source receipts remain as audit after withdrawal.
+        assert session.get(BrokerMonthApply, applied.json()["request_id"]) is not None
+        assert (
+            broker_month_journal.kind(session.get(BrokerMonthApply, applied.json()["request_id"]))
+            == broker_month_journal.SOURCE
+        )
+
+
+def test_month_broker_duplicate_legacy_xml_restores_only_display_basename(database):
+    from pathlib import Path
+
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import text
+
+    scope = _broker_month_setup(database)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{scope['reporting_month_id']}/broker-sources"
+    xml = broker_month_xml()
+    saved = client.post(
+        path,
+        files={"files": (FILENAME, xml, "application/xml")},
+        data={"request_id": "legacy-basename-original"},
+    )
+    assert saved.status_code == 200, saved.text
+    intake_id = saved.json()["items"][0]["intake_id"]
+
+    # Simulate a pre-0077 accepted original while retaining all its journals.
+    with database.engine.begin() as connection:
+        connection.exec_driver_sql("DROP TRIGGER IF EXISTS source_intake_originals_update")
+        connection.execute(
+            text("UPDATE source_intake_originals SET filename = NULL WHERE id = :id"),
+            {"id": intake_id},
+        )
+        config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
+        scripts = ScriptDirectory.from_config(config)
+        migration = scripts.get_revision("0080_legacy_source_display_name_guard").module
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+    before = _tables(database)
+    duplicate = client.post(
+        path,
+        files={"files": (FILENAME, xml, "application/xml")},
+        data={"request_id": "legacy-basename-replay"},
+    )
+    assert duplicate.status_code == 200, duplicate.text
+    replayed = duplicate.json()["results"][0]
+    assert replayed["duplicate"] is True
+    assert replayed["item"]["filename"] == FILENAME
+    after = _tables(database)
+    assert before["source_intake_originals"] != after["source_intake_originals"]
+    changed = {name for name in before if before[name] != after[name]}
+    assert changed == {"source_intake_originals"}
+    assert len(before["source_intake_revisions"]) == len(after["source_intake_revisions"])
+
+
+def test_month_broker_sources_rebuilds_unresolved_money_rows_after_reload(database):
+    from test_statement_import_mybroker_endpoints import (
+        _broker_month_apply,
+        _broker_month_preview,
+        money_batch_xml,
+    )
+
+    scope = _broker_month_setup(database, bond=True)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{scope['reporting_month_id']}/broker-sources"
+    xml = money_batch_xml()
+    saved = client.post(
+        path,
+        files={"files": (FILENAME, xml, "application/xml")},
+        data={"request_id": "reload-money-issues"},
+    )
+    assert saved.status_code == 200, saved.text
+    reviewed = _broker_month_preview(client, scope, xml)
+    accepted = _broker_month_apply(client, scope, reviewed, xml, request_id="reload-money-issues")
+    assert accepted.status_code == 200, accepted.text
+    before = client.get(path).json()["items"][0]
+    reloaded = client.get(path).json()["items"][0]
+    assert before["operation_issues"]
+    assert reloaded["operation_issues"] == before["operation_issues"]
+    assert reloaded["state"] == "needs_decision"
+    assert reloaded["account_id"] == scope["account_id"]
+    assert all(issue["account_id"] == scope["account_id"] for issue in reloaded["operation_issues"])
+    assert not any(issue["action"] == "account" for issue in reloaded["operation_issues"])
+    assert all(
+        issue["action"] == "review" and "пополнение с внешним источником средств" in issue["reason"]
+        for issue in reloaded["operation_issues"]
+        if issue["classification"] == "external_deposit"
+    )
+    assert not any(
+        code in json.dumps(reloaded, ensure_ascii=False)
+        for code in ("4_Transfers_unsupported", "5_UFSR_unsupported", "unparsed_source_rows")
+    )
+
+
+def test_month_broker_sources_readback_exposes_delete_block_reason(database, monkeypatch):
+    from hermes_finance.services import broker_sources
+    from hermes_finance.statement_import.mybroker import MyBrokerError
+
+    scope = _broker_month_setup(database)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{scope['reporting_month_id']}/broker-sources"
+    saved = client.post(
+        path,
+        files={"files": (FILENAME, broker_month_xml(), "application/xml")},
+        data={"request_id": "blocked-delete-reason"},
+    )
+    assert saved.status_code == 200, saved.text
+
+    def blocked(*_args, **_kwargs):
+        raise MyBrokerError("broker_source_multiple_financial_receipts")
+
+    monkeypatch.setattr(broker_sources, "_source_withdrawal", blocked)
+    item = client.get(path).json()["items"][0]
+    assert item["deletable"] is False
+    assert item["delete_block_reason"] == "broker_source_multiple_financial_receipts"
+
+
+def test_month_broker_investment_pdf_periods_are_scoped_per_report(database, monkeypatch):
+    from datetime import UTC, datetime
+
+    from hermes_finance.persistence import SourceReturnProof
+    from hermes_finance.services import broker_sources
+
+    scope = _broker_month_setup(database)
+    with database.session_factory() as session:
+        january = SourceReturnProof(
+            source_account="synthetic-january",
+            native_account="synthetic-january",
+            request_id="synthetic-january-proof",
+            request_fingerprint="a" * 64,
+            proof_version="source_return_investment_v1",
+            dependency_digest="b" * 64,
+            evidence_json="{}",
+            confirmed_at=datetime.now(UTC),
+        )
+        february = SourceReturnProof(
+            source_account="synthetic-february",
+            native_account="synthetic-february",
+            request_id="synthetic-february-proof",
+            request_fingerprint="c" * 64,
+            proof_version="source_return_investment_v1",
+            dependency_digest="d" * 64,
+            evidence_json="{}",
+            confirmed_at=datetime.now(UTC),
+        )
+        session.add_all([january, february])
+        session.commit()
+        january_id, february_id = january.id, february.id
+
+    def reports(_session, **_kwargs):
+        common = {
+            "interval": None,
+            "status": "stale",
+            "reason_codes": ["synthetic_stale"],
+            "pdf_payout_rows": 0,
+        }
+        return [
+            {
+                **common,
+                "pdf_sha256": "1" * 64,
+                "pdf_period": {"covered_from": "2030-01-01", "covered_to": "2030-01-31"},
+                "source_account": "synthetic-january",
+                "proof_id": january_id,
+                "filename": None,
+            },
+            {
+                **common,
+                "pdf_sha256": "2" * 64,
+                "pdf_period": {"covered_from": "2030-02-01", "covered_to": "2030-02-28"},
+                "source_account": "synthetic-february",
+                "proof_id": february_id,
+                "filename": None,
+            },
+        ]
+
+    monkeypatch.setattr(broker_sources.source_investment_proofs, "read_reports", reports)
+    with database.session_factory() as session:
+        readback = broker_sources.read_sources(session, scope["reporting_month_id"])
+    pdfs = [item for item in readback["items"] if item["kind"] == "investment_pdf"]
+    assert len(pdfs) == 1
+    assert (pdfs[0]["covered_from"], pdfs[0]["covered_to"]) == (
+        "2030-01-01",
+        "2030-01-31",
+    )
+
+
+def test_month_broker_replaces_an_applied_xml_and_retains_old_version_on_failure(database):
+    from test_statement_import_mybroker_endpoints import (
+        _money_apply,
+        _money_decide,
+        money_batch_xml,
+    )
+
+    from hermes_finance.domain.broker_money import MoneyIntent
+    from hermes_finance.persistence import (
+        BrokerMoneyOccurrenceOwner,
+        BrokerMonthApply,
+        ExecutedTradeRevision,
+        Instrument,
+        InvestmentCashFlow,
+        MyBrokerImport,
+        PositionSnapshot,
+    )
+
+    scope = _broker_month_setup(database, bond=True)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{scope['reporting_month_id']}/broker-sources"
+    original = money_batch_xml()
+    saved = client.post(
+        path,
+        files={"files": (FILENAME, original, "application/xml")},
+        data={"request_id": "accepted-original"},
+    )
+    item = saved.json()["items"][0]
+    original_preview = _broker_month_preview(client, scope, original)
+    accepted = _broker_month_apply(
+        client, scope, original_preview, original, request_id="accepted-original"
+    )
+    assert accepted.status_code == 200, accepted.text
+    old_ids = accepted.json()["accepted"]["position_ids"]
+    old_trade_ids = accepted.json()["accepted"]["trade_ids"]
+    assert old_trade_ids
+    with database.session_factory() as session:
+        assert session.scalar(
+            select(MyBrokerImport.id).where(
+                MyBrokerImport.document_sha256
+                == accepted.json()["accepted"]["document"]["document_sha256"]
+            )
+        )
+        bond_id = session.scalar(select(Instrument.id).where(Instrument.instrument_type == "bond"))
+        money_intent = MoneyIntent(
+            contract_version="broker_money_v1",
+            base_request_id="accepted-original",
+            account_id=scope["account_id"],
+            reporting_month_id=scope["reporting_month_id"],
+        )
+        money_intent = _money_decide(session, money_intent, [(FILENAME, original)], bond_id)
+        payout_receipt = _money_apply(
+            session, money_intent, [(FILENAME, original)], "accepted-original-money"
+        )
+        old_payout_ids = [
+            target["target_id"]
+            for target in payout_receipt["targets"]
+            if target["role"] == "coupon"
+        ]
+        assert len(old_payout_ids) == 2
+        source_receipt = session.get(BrokerMonthApply, "accepted-original")
+        assert source_receipt is not None
+        session.add(
+            BrokerMonthApply(
+                request_id="accepted-original-extra",
+                request_fingerprint="c" * 64,
+                confirmation_digest=source_receipt.confirmation_digest,
+                reporting_month_id=source_receipt.reporting_month_id,
+                account_id=source_receipt.account_id,
+                import_id=source_receipt.import_id,
+                projection_json=source_receipt.projection_json,
+                accepted_at=source_receipt.accepted_at,
+            )
+        )
+        session.commit()
+
+    corrected_root = ET.fromstring(original)
+    trade_collection = corrected_root.find(
+        ".//{MyBroker}Trades/{MyBroker}Report/{MyBroker}Tablix2/{MyBroker}Details_Collection"
+    )
+    assert trade_collection is not None and trade_collection.findall("{MyBroker}Details")
+    trade_collection.remove(trade_collection.findall("{MyBroker}Details")[0])
+    changed = ET.tostring(corrected_root, encoding="utf-8").replace(
+        b'real_rest="10"', b'real_rest="12"'
+    )
+    uploaded = client.post(
+        path,
+        files={"files": ("corrected.xml", changed, "application/xml")},
+        data={"request_id": "accepted-replacement"},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    replacement = next(
+        row for row in uploaded.json()["items"] if row["filename"] == "corrected.xml"
+    )
+    replacement_intent = {
+        **scope,
+        "replace_source_intake_id": item["intake_id"],
+    }
+    preview = _broker_month_preview(client, replacement_intent, changed, filename="corrected.xml")
+    assert preview["can_apply"], preview["conflicts"]
+    failed = _broker_month_apply(
+        client,
+        replacement_intent,
+        {**preview, "confirmation_digest": "0" * 64},
+        changed,
+        filename="corrected.xml",
+        request_id="accepted-replacement-stale",
+    )
+    assert failed.status_code == 409
+    still_current = client.get(path).json()["items"]
+    assert {row["intake_id"] for row in still_current} == {
+        item["intake_id"],
+        replacement["intake_id"],
+    }
+    with database.session_factory() as session:
+        assert all(
+            session.get(PositionSnapshot, ident).reporting_month_id == scope["reporting_month_id"]
+            for ident in old_ids
+        )
+    applied = _broker_month_apply(
+        client,
+        replacement_intent,
+        preview,
+        changed,
+        filename="corrected.xml",
+        request_id="accepted-replacement-apply",
+        reviewed_cash_balance_id=preview["cash_reconciliation"]["balance_id"],
+    )
+    assert applied.status_code == 200, applied.text
+    assert (
+        applied.json()["accepted"]["document"]["document_sha256"] == replacement["document_sha256"]
+    )
+    assert applied.json()["accepted"]["replaced_source_intake_id"] == item["intake_id"]
+    assert len(client.get(path).json()["items"]) == 1
+    assert client.get(path).json()["items"][0]["intake_id"] == replacement["intake_id"]
+    with database.session_factory() as session:
+        assert all(
+            session.get(PositionSnapshot, ident).reporting_month_id is None for ident in old_ids
+        )
+        assert all(session.get(InvestmentCashFlow, ident) is None for ident in old_payout_ids)
+        assert all(
+            session.scalar(
+                select(ExecutedTradeRevision.acceptance_state)
+                .where(ExecutedTradeRevision.trade_id == ident)
+                .order_by(ExecutedTradeRevision.revision.desc())
+                .limit(1)
+            )
+            == "retracted"
+            for ident in old_trade_ids
+        )
+        money_owners = list(session.scalars(select(BrokerMoneyOccurrenceOwner)))
+        assert len(money_owners) == 3
+        assert all(
+            owner.retired_at is not None
+            and (
+                owner.role == "account_funding"
+                and owner.retired_investment_cash_flow_id is None
+                or owner.role == "coupon"
+                and owner.retired_investment_cash_flow_id in old_payout_ids
+            )
+            for owner in money_owners
+        )
+
+
 def test_month_broker_sources_recognized_structure_keeps_saved_decisions_without_new_prompt(
     database,
 ):
@@ -1878,6 +2462,7 @@ def test_month_broker_pdf_identity_period_privacy_and_explicit_apply(database):
     assert item["state"] == "needs_decision"
     assert item["accepted_count"] == 0
     assert item["covered_from"] == "2026-01-20"
+    assert item["filename"] == "synthetic-private-name.pdf"
     after = _tables(database)
     assert (
         post(filename="renamed.pdf", key="renamed").json()["results"][0]["error"]["code"]
@@ -1887,7 +2472,6 @@ def test_month_broker_pdf_identity_period_privacy_and_explicit_apply(database):
     serialized = json.dumps(after, default=str, ensure_ascii=False)
     for private in (
         "%PDF",
-        "synthetic-private-name.pdf",
         "SYNTHETIC BANK",
         "40817810100000000000",
         "Synthetic Equity One",
@@ -1966,6 +2550,135 @@ def test_month_broker_pdf_partial_apply_keeps_confirmation(database):
     assert item["state"] == "needs_decision"
     assert item["accepted_count"] == 1
     assert item["row_count"] == 2
+
+
+def test_month_broker_pdf_replacement_and_deletion_change_only_source_evidence(database):
+    from _statement_pdf import build_income_report_pdf
+    from test_statement_import_apply import build_env
+
+    with database.session_factory() as session:
+        month_id, _, _ = build_env(session)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{month_id}/broker-sources"
+    original = build_income_report_pdf()
+    first = client.post(
+        path,
+        files={"files": ("first.pdf", original, "application/pdf")},
+        data={"request_id": "pdf-first-revision"},
+    )
+    assert first.status_code == 200, first.text
+    assert len(first.json()["items"]) == 1
+    before = _all_month_tables(database)
+    replacement = build_income_report_pdf([{"payment_date": "22.01.2026"}])
+    second = client.post(
+        path,
+        files={"files": ("replacement.pdf", replacement, "application/pdf")},
+        data={"request_id": "pdf-second-revision"},
+    )
+    assert second.status_code == 200, second.text
+    assert len(second.json()["items"]) == 1
+    assert second.json()["items"][0]["filename"] == "replacement.pdf"
+    assert _all_month_tables(database) == before
+    sha = second.json()["items"][0]["document_sha256"]
+    removed = client.delete(f"{path}/income/{sha}")
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["financial_effects"] == 0
+    assert client.get(path).json()["items"] == []
+    assert _all_month_tables(database) == before
+
+
+@pytest.mark.parametrize("link_existing", [False, True])
+def test_month_broker_depositary_pdf_withdrawal_preserves_manual_payouts(database, link_existing):
+    from _statement_pdf import build_income_report_pdf
+    from test_statement_import_apply import build_env
+
+    from hermes_finance.persistence import (
+        AppliedStatementEvent,
+        AppliedStatementEventRevision,
+        InvestmentCashFlow,
+    )
+    from hermes_finance.services.applied_statement_events import StatementLinkMode
+    from hermes_finance.services.investment_cash_flows import create_investment_cash_flow
+    from hermes_finance.services.statement_import_apply import (
+        StatementApplyAction,
+        apply_income_report_preview,
+    )
+    from hermes_finance.services.statement_import_preparation import prepare_income_report_apply
+    from hermes_finance.statement_import import AccountMappingInput
+
+    with database.session_factory() as session:
+        month_id, account_id, instruments = build_env(session)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{month_id}/broker-sources"
+    pdf = build_income_report_pdf()
+    saved = client.post(
+        path,
+        files={"files": ("accepted.pdf", pdf, "application/pdf")},
+        data={"request_id": f"accepted-pdf-{link_existing}"},
+    )
+    assert saved.status_code == 200, saved.text
+    with database.session_factory() as session:
+        mappings = (AccountMappingInput(account_id, "SYN-DEPO-001"),)
+        prepared = prepare_income_report_apply(session, document=pdf, account_mappings=mappings)
+        row = prepared.rows[0]
+        linked = None
+        if link_existing:
+            linked = create_investment_cash_flow(
+                session,
+                reporting_month_id=month_id,
+                account_id=account_id,
+                instrument_id=instruments[row.isin],
+                flow_type=row.event_kind,
+                event_date=row.event_date,
+                gross_amount=str(row.gross_amount),
+                tax_amount=str(row.tax_amount or 0),
+                commission_amount="0.00",
+                net_amount=str(row.net_amount),
+                source="manual",
+                notes="retain independent payout",
+            )
+            prepared = prepare_income_report_apply(session, document=pdf, account_mappings=mappings)
+            row = prepared.rows[0]
+        selection = row.to_apply_selection(
+            action=StatementApplyAction.LINK_EXISTING if linked else None,
+            existing_cash_flow_id=linked.id if linked else None,
+        )
+        accepted = apply_income_report_preview(
+            session,
+            document=pdf,
+            account_mappings=mappings,
+            selections=(selection,),
+            expected_document_sha256=prepared.document_sha256,
+        )
+        assert accepted.success
+        flow_id = accepted.items[0].investment_cash_flow_id
+
+    sha = saved.json()["items"][0]["document_sha256"]
+    removed = client.delete(f"{path}/income/{sha}")
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["financial_effects"] == (0 if link_existing else 1)
+    with database.session_factory() as session:
+        event = session.scalar(select(AppliedStatementEvent))
+        assert event.status == "retracted"
+        assert event.link_mode == (
+            StatementLinkMode.LINKED_EXISTING.value
+            if link_existing
+            else StatementLinkMode.STATEMENT_CREATED.value
+        )
+        assert (
+            session.scalar(
+                select(AppliedStatementEventRevision).where(
+                    AppliedStatementEventRevision.applied_statement_event_id == event.id,
+                    AppliedStatementEventRevision.revision_kind == "retract",
+                )
+            )
+            is not None
+        )
+        flow = session.get(InvestmentCashFlow, flow_id)
+        assert (flow is not None) is link_existing
+        if flow is not None:
+            assert flow.source == "manual"
+            assert flow.notes == "retain independent payout"
 
 
 @pytest.mark.parametrize("mode", ["default", "unknown", "selected", "official", "conflict"])
@@ -2098,3 +2811,25 @@ def test_review_summary_policy_aba_keeps_distinct_assumption_revision(database):
     assert source_intake.PENDING in view["exceptions"]
     plan = _broker_month_preview(client, scope, xml)
     assert not plan["can_apply"] and not plan["identity"]["can_stage"]
+
+
+def test_explicitly_declined_money_row_survives_source_reload_without_financial_write(database):
+    scope = _broker_month_setup(database)
+    client = TestClient(create_app(database=database))
+    view = save(client, broker_month_xml(unsupported=True), scope)
+    money = next(row for row in view["money_classifications"] if row["classification"] == "unknown")
+    before = _all_month_tables(database)
+
+    response = client.put(
+        f"/api/source-intakes/{view['id']}/money-classifications/{money['source_reference']}",
+        json={"classification": "unknown"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["origin"] == "user_choice"
+    assert response.json()["status"] == "confirmed"
+
+    current = client.get(f"/api/months/{scope['reporting_month_id']}/broker-sources").json()
+    item = current["items"][0]
+    choice = next(row for row in item["money_decisions"] if row["classification"] == "unknown")
+    assert choice == {"ordinal": 0, "classification": "unknown", "status": "confirmed"}
+    assert _all_month_tables(database) == before

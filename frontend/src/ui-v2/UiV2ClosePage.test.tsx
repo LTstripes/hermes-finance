@@ -174,6 +174,20 @@ afterEach(() => {
 });
 
 describe("native Monthly Close work mode", () => {
+  it("shows one broker workspace heading and no empty panel total", async () => {
+    const { mount } = setup("/v2/close?month=12&panel=brokers");
+    mount();
+    const workspace = await screen.findByRole("region", {
+      name: "Рабочая область: Брокерские выписки",
+    });
+
+    expect(within(workspace).getAllByRole("heading", { name: "Брокерские выписки" })).toHaveLength(
+      1,
+    );
+    expect(workspace.querySelector("#month-panel-total")).toBeNull();
+    expect(workspace).not.toHaveTextContent("—");
+  });
+
   it("leads with one ready decision, shared KPIs and available backend deltas", async () => {
     const { mount, state } = setup("/v2/close?month=12&panel=close");
     state.workflow = readyForClose();
@@ -223,11 +237,11 @@ describe("native Monthly Close work mode", () => {
       },
     ];
     mount();
-    const details = await screen.findByText("Подробнее о разборе файлов");
+    const details = await screen.findByText("Технические подробности");
     expect(details.closest("details")).not.toHaveAttribute("open");
     fireEvent.click(details);
     const remarks = await screen.findByRole("region", { name: "Замечания к выпискам" });
-    expect(within(remarks).getByRole("heading")).toHaveTextContent("7");
+    expect(within(remarks).getByRole("heading")).toHaveTextContent("Замечания к выпискам");
     expect(remarks).toHaveTextContent("Synthetic account 0");
     expect(remarks).toHaveTextContent("Учёт комиссии не подтверждён");
     expect(remarks).not.toHaveTextContent("Проверь подробности");
