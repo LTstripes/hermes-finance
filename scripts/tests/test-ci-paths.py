@@ -729,6 +729,8 @@ class WorkflowTests(unittest.TestCase):
                     for enabled in ("true", "false", "", "garbage", "TRUE"):
                         areas = {area: "false" for area in AREAS}
                         areas[owner] = enabled
+                        if job == "backend-timezone-windows":
+                            areas["backend"] = enabled
                         args = {"mode": mode, "result": result, "areas": areas}
                         with self.subTest(job=job, **args):
                             self.assertEqual(
@@ -750,6 +752,10 @@ class WorkflowTests(unittest.TestCase):
                 self.runs(job, areas=areas, labels=("ci:windows-extra", "ci:full-extra"))
             )
             self.assertTrue(self.runs(job, areas=areas, labels=("CI:FULL",)))
+        # Frontend-only PRs select windows=true, backend=false; backend-timezone-windows omits them.
+        frontend_only = {area: str(area in FRONTEND_AREAS).lower() for area in AREAS}
+        self.assertFalse(self.runs("backend-timezone-windows", areas=frontend_only))
+        self.assertTrue(self.runs("windows-production-smoke", areas=frontend_only))
 
     def test_safety_paths_reach_windows_jobs_without_labels(self) -> None:
         for path in SAFETY_PATHS:

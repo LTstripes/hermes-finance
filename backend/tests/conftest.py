@@ -39,18 +39,12 @@ def pytest_collection_modifyitems(items) -> None:
 
     import pytest
     from _test_taxonomy import (
-        CI_CORE_A_SHARD_MARKERS,
         CI_CORE_SHARD_MARKERS,
-        CI_INTEGRATIONS_A_SHARD_MARKERS,
-        CI_INTEGRATIONS_B_SHARD_MARKERS,
         CI_INTEGRATIONS_SHARD_MARKERS,
         CI_LANE_MARKERS,
         CI_PERSISTENCE_SHARD_MARKERS,
-        ci_core_a_shard_for_test_path,
-        ci_core_shard_for_test_path,
-        ci_integrations_a_shard_for_test_node,
-        ci_integrations_b_shard_for_test_node,
-        ci_integrations_shard_for_test_path,
+        ci_core_shard_for_test_node,
+        ci_integrations_shard_for_test_node,
         ci_lane_for_test_path,
         ci_persistence_shard_for_test_path,
         semantic_markers_for,
@@ -75,7 +69,7 @@ def pytest_collection_modifyitems(items) -> None:
         else:
             item.add_marker(lane)
             if lane == "ci_core":
-                shard = ci_core_shard_for_test_path(test_path)
+                shard = ci_core_shard_for_test_node(test_path, item.nodeid)
                 shard_markers = CI_CORE_SHARD_MARKERS
                 kind = "core"
             elif lane == "ci_persistence":
@@ -83,7 +77,7 @@ def pytest_collection_modifyitems(items) -> None:
                 shard_markers = CI_PERSISTENCE_SHARD_MARKERS
                 kind = "persistence"
             elif lane == "ci_integrations":
-                shard = ci_integrations_shard_for_test_path(test_path)
+                shard = ci_integrations_shard_for_test_node(test_path, item.nodeid)
                 shard_markers = CI_INTEGRATIONS_SHARD_MARKERS
                 kind = "integrations"
             else:
@@ -96,27 +90,9 @@ def pytest_collection_modifyitems(items) -> None:
                 )
             elif kind:
                 item.add_marker(shard)
-                if shard == "ci_core_a":
-                    core_a_shard = ci_core_a_shard_for_test_path(test_path)
-                    if core_a_shard not in CI_CORE_A_SHARD_MARKERS:
-                        ownership_errors.append(f"unsharded core-a test: {item.nodeid}")
-                    else:
-                        item.add_marker(core_a_shard)
-                elif shard == "ci_integrations_a":
-                    a_shard = ci_integrations_a_shard_for_test_node(test_path, item.nodeid)
-                    if a_shard not in CI_INTEGRATIONS_A_SHARD_MARKERS:
-                        ownership_errors.append(f"unsharded integrations-a test: {item.nodeid}")
-                    else:
-                        item.add_marker(a_shard)
-                elif shard == "ci_integrations_b":
-                    b_shard = ci_integrations_b_shard_for_test_node(test_path, item.nodeid)
-                    if b_shard not in CI_INTEGRATIONS_B_SHARD_MARKERS:
-                        ownership_errors.append(f"unsharded integrations-b test: {item.nodeid}")
-                    else:
-                        item.add_marker(b_shard)
 
     if ownership_errors:
         details = "\n".join(sorted(ownership_errors))
         raise pytest.UsageError(
-            f"Every backend test must have exactly one CI lane marker:\n{details}"
+            "Every backend test must belong to exactly one CI lane and shard:\n" + details
         )
