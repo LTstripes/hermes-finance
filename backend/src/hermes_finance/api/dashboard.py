@@ -26,6 +26,7 @@ from hermes_finance.domain.liquid_capital import LinkedPairReadModel
 from hermes_finance.domain.monthly_summary import MonthlySummaryResult
 from hermes_finance.domain.portfolio_source_coverage import PortfolioSourceCoverage
 from hermes_finance.domain.values import RubleAmount
+from hermes_finance.services.cash_flow_ladder import build_cash_flow_ladder
 from hermes_finance.services.dashboard import DashboardResult, build_dashboard
 from hermes_finance.services.income_plan_summary import (
     IncomePlanSummaryResult,
@@ -256,6 +257,13 @@ class IncomePlanSummaryOut(BaseModel):
     coverage: CoverageOut
     cash_balance: CashBalanceOut
     warnings: list[str]
+
+
+class IncomePlanOverviewOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    summary: IncomePlanSummaryOut
+    ladder: CashFlowLadderOut
 
 
 class HistoricalPointOut(BaseModel):
@@ -640,6 +648,27 @@ def get_income_plan_summary(
     return _income_plan_summary_out(
         income_plan_summary(session, month_id, forecast_version=forecast_version, current=current)
     )
+
+
+@router.get("/{month_id}/income-plan-overview", response_model=IncomePlanOverviewOut)
+def get_income_plan_overview(
+    month_id: int,
+    forecast_version: str = Query(default=DEFAULT_FORECAST_VERSION, min_length=1, max_length=32),
+    session: Session = Depends(session_for_request),
+) -> IncomePlanOverviewOut:
+    """Read both planning panels against the same committed payout calendar."""
+    with coherent_read_snapshot(session):
+        current = True
+        summary = income_plan_summary(
+            session, month_id, forecast_version=forecast_version, current=current
+        )
+        ladder = build_cash_flow_ladder(
+            session, month_id, forecast_version=forecast_version, current=current
+        )
+        return IncomePlanOverviewOut(
+            summary=_income_plan_summary_out(summary),
+            ladder=with_event_short_names(session, cash_flow_ladder_to_out(ladder)),
+        )
 
 
 def dashboard_to_out(dashboard: DashboardResult) -> DashboardOut:

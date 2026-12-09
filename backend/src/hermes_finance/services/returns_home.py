@@ -4,7 +4,7 @@ Home has no position rates, FIFO decomposition or purchase rows. Its existing
 known-subtotal and equal-period comparison rules are preserved explicitly.
 """
 
-from hermes_finance.services.returns_overall import read_clean_overall
+from hermes_finance.services.returns_overall import read_home_securities
 
 
 def _unknown():
@@ -113,6 +113,4 @@ def summarize_home(data):
 
 
 def read_home_summary(session):
-    return summarize_home(
-        read_clean_overall(session, include_instrument_details=True, home_summary=True)
-    )
+    return summarize_home(read_home_securities(session))

@@ -2,14 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 
-import {
-  getTotalIncome,
-  type TotalIncome as Income,
-  type TotalIncomeWindow,
-} from "../api/totalIncome";
+import { type TotalIncome as Income, type TotalIncomeWindow } from "../api/totalIncome";
 import type { MoneyValue } from "../api/types";
 import { formatMonth, formatPercent, shortMonthLabel } from "../lib/format";
-import { queryKeys } from "../queryClient";
+import { incomeTotal } from "./incomeQueries";
 import sheet from "./ReportSheet.module.css";
 import styles from "./TotalIncome.module.css";
 import { rubleAxisTick } from "./rubleAxis";
@@ -353,10 +349,7 @@ export function TotalIncomeWidget({
   monthId: number;
   compact?: boolean;
 }) {
-  const query = useQuery({
-    queryKey: queryKeys.totalIncome(monthId),
-    queryFn: ({ signal }) => getTotalIncome(monthId, signal),
-  });
+  const query = useQuery(incomeTotal(monthId));
   if (!isQueryReady(query) || query.data?.latest_closed_report_id !== monthId) {
     // The home row is secondary: no placeholder while loading, retry only on failure.
     if (compact && !query.isError) return null;

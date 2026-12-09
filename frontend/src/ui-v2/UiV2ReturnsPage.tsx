@@ -27,12 +27,13 @@ import {
   unavailable,
 } from "./returns/model";
 import { capitalGoldTarget, goldTargets } from "./returns/navigation";
-import { accountHref, type GoldTarget, getOverall } from "./returns/overall";
+import { accountHref, type GoldTarget, headlineKey, overviewQuery } from "./returns/overall";
 import styles from "./returns/Returns.module.css";
 import { ReturnsCouponIncome } from "./returns/ReturnsCouponIncome";
 import { ReturnsAnnualRate } from "./returns/ReturnsAnnualRate";
 import { InstrumentReferenceBatchAction } from "./returns/InstrumentReferenceBatchAction";
 import { useAccountName } from "./returns/useAccountName";
+import { getHomeSummary } from "./returns/homeSummary";
 import { useReturnsInvalidated } from "./returns/useReturnsInvalidated";
 import { useReturnsPrefetch } from "./returns/useReturnsPrefetch";
 import { UiV2Shell } from "./UiV2Shell";
@@ -99,16 +100,29 @@ export default function UiV2ReturnsPage() {
   const [goldNavigation, setGoldNavigation] = useState({ dirty: false, pending: false });
   const [nextParams, setNextParams] = useState<URLSearchParams | null>(null);
   const [nextHref, setNextHref] = useState<string | null>(null);
-  const query = useQuery({
-    queryKey: ["returns", "overall", "summaries"],
-    queryFn: ({ signal }) => getOverall(signal, true),
-    staleTime: 5 * 60 * 1000,
-  });
-  const invalidated = useReturnsInvalidated(["returns", "overall", "summaries"]);
-  const data = !invalidated && !query.isError ? query.data : undefined;
-  useReturnsPrefetch("overall", Boolean(data) && !query.isFetching);
   const scope =
     params.getAll("accounts").length > 1 ? "invalid" : (params.get("accounts") ?? "all");
+  const invalidated = useReturnsInvalidated(overviewQuery.queryKey);
+  // A direct visit starts one overview read. Navigation from Home can reuse
+  // its securities subtotal or revalidate it if a write retired both reads.
+  const needsHeadline =
+    !params.size && (invalidated || !queryClient.getQueryData(overviewQuery.queryKey));
+  const headline = useQuery({
+    queryKey: headlineKey,
+    queryFn: ({ signal }) => getHomeSummary(signal),
+    staleTime: 5 * 60 * 1000,
+    enabled: needsHeadline,
+  });
+  const headlineInvalidated = useReturnsInvalidated(headlineKey);
+  const query = useQuery({
+    ...overviewQuery,
+    enabled: !needsHeadline || headline.isError || (headline.isSuccess && !headlineInvalidated),
+  });
+  const data = !invalidated && !query.isError ? query.data : undefined;
+  useReturnsPrefetch("overall", Boolean(data) && !query.isFetching);
+  const firstResult =
+    needsHeadline && !headlineInvalidated && headline.isSuccess ? headline.data.result : undefined;
+  const loading = query.isFetching || (needsHeadline && headline.isFetching);
   const search = params.get("q") ?? "";
   const sort = params.get("sort") ?? "pnl-absolute";
   const kind = params.get("kind") ?? "all";
@@ -340,7 +354,7 @@ export default function UiV2ReturnsPage() {
       <UiV2Shell
         showRefresh={false}
         active="returns"
-        busy={query.isFetching}
+        busy={loading}
         header={
           <div className={sheet.titleRow}>
             <h1>Доходность</h1>
@@ -351,7 +365,7 @@ export default function UiV2ReturnsPage() {
               <button
                 type="button"
                 className={layout.quiet}
-                disabled={query.isFetching}
+                disabled={loading}
                 onClick={() => void queryClient.invalidateQueries({ queryKey: ["returns"] })}
               >
                 Обновить
@@ -369,16 +383,43 @@ export default function UiV2ReturnsPage() {
             { label: "По месяцам", to: "/v2/returns/account", active: false },
           ]}
         />
-        {query.isError ? (
+        {!data && firstResult && firstResult.amount.value !== null ? (
+          <section className={layout.total} aria-label="Результат">
+            <h2 className={sheet.eyebrow}>Результат по бумагам</h2>
+            <strong className={sheet.hero} title={displayMetric(firstResult.amount, true)}>
+              {displayWhole(firstResult.amount, true)}
+            </strong>
+            {firstResult.partial && (
+              <p className={layout.caveat}>
+                {
+                  reasonCopy(
+                    firstResult.amount.reason_codes[0] ?? "selected_components_incomplete",
+                    {
+                      surface: "returns",
+                    },
+                  ).message
+                }
+              </p>
+            )}
+            {loading && (
+              <p role="status" className={layout.note}>
+                Загружаем показатели по счетам и бумагам…
+              </p>
+            )}
+          </section>
+        ) : loading && !data ? (
+          <UiV2Skeleton label="Загружаем доходность…" expectedTime />
+        ) : null}
+        {query.isError && (
           <p role="alert">
-            Не удалось загрузить доходность.{" "}
+            {firstResult?.amount.value != null
+              ? "Не удалось загрузить показатели по счетам и бумагам."
+              : "Не удалось загрузить доходность."}{" "}
             <button type="button" onClick={() => void query.refetch()}>
               Повторить
             </button>
           </p>
-        ) : query.isFetching && !data ? (
-          <UiV2Skeleton label="Загружаем доходность…" expectedTime />
-        ) : null}
+        )}
         {query.isFetching && data && (
           <p role="status" className={layout.note}>
             Обновляем…

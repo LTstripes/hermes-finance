@@ -1263,6 +1263,56 @@ def test_actual_forecast_writers_retire_provenance_and_delete_api_retains_histor
     assert client.get("/api/broker-months/R1").json()["relations"][0]["state"] == "retired"
 
 
+@pytest.mark.parametrize("coupon_count", [1, 8])
+def test_calendar_loads_forecast_candidates_in_batches(database, coupon_count):
+    from hermes_finance.services.actual_payouts import future_states
+
+    coupons = tuple(f"{1000 + i}.00" for i in range(coupon_count))
+    _, xml, intent, instrument_id, _ = _money_setup(database, money_batch_xml(coupons=coupons))
+    originals = [(FILENAME, xml)]
+    with database.session_factory() as session:
+        reviewed = _money_decide(session, intent, originals, instrument_id)
+        _money_apply(session, reviewed, originals)
+        actuals = session.scalars(select(InvestmentCashFlow)).all()
+        assert len(actuals) == coupon_count
+        month_id = actuals[0].reporting_month_id
+        session.add(
+            ExpectedCashFlow(
+                reporting_month_id=month_id,
+                account_id=actuals[0].account_id,
+                instrument_id=instrument_id,
+                flow_type="coupon",
+                expected_date=date(2030, 6, 1),
+                gross_amount_kopecks=100,
+                expected_net_amount_kopecks=100,
+                source="synthetic",
+                source_as_of_date=date(2030, 1, 31),
+                forecast_version="v1",
+            )
+        )
+        session.commit()
+    selects = []
+
+    def record(_conn, _cursor, statement, _params, _context, _many):
+        if statement.lstrip().upper().startswith("SELECT"):
+            selects.append(" ".join(statement.lower().split()))
+
+    with database.session_factory() as session:
+        event.listen(database.engine, "before_cursor_execute", record)
+        try:
+            assert future_states(session, month_id) == {}
+        finally:
+            event.remove(database.engine, "before_cursor_execute", record)
+    for table in (
+        "investment_cash_flows",
+        "applied_payout_reconciliations",
+        "applied_provider_payouts",
+        "expected_cash_flows",
+        "reporting_months",
+    ):
+        assert sum(f" from {table} " in query for query in selects) == 1, table
+
+
 def test_future_and_close_without_competitors_do_not_scan_unrelated_economic_proofs(
     database, settlement, monkeypatch
 ):

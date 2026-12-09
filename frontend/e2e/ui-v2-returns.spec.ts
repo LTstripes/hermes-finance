@@ -12,7 +12,12 @@ import {
   may,
   overviewFixture,
 } from "../src/ui-v2/returns/fixtures";
-import { instrumentCardFixture, overallFixture } from "../src/ui-v2/returns/overallFixtures";
+import { displayWhole } from "../src/ui-v2/returns/model";
+import {
+  homeSummaryFixture,
+  instrumentCardFixture,
+  overallFixture,
+} from "../src/ui-v2/returns/overallFixtures";
 import { fulfillMonthPlate } from "./visual-fixtures";
 
 function instrumentReferenceFixture(isin: string) {
@@ -34,8 +39,17 @@ function instrumentReferenceFixture(isin: string) {
   };
 }
 
-async function fulfillReturnsNeighbour(route: Route) {
+async function fulfillReturnsNeighbour(
+  route: Route,
+  overall = overallFixture(),
+  homeSummary = homeSummaryFixture(overall),
+) {
   const url = new URL(route.request().url());
+  if (url.pathname === "/api/returns/home-summary") {
+    expect(route.request().method()).toBe("GET");
+    await route.fulfill({ json: homeSummary });
+    return true;
+  }
   if (url.pathname === "/api/returns/context") {
     expect(route.request().method()).toBe("GET");
     await route.fulfill({ json: contextFixture });
@@ -634,7 +648,17 @@ test("ui-v2 returns leaders: long names and exact amounts stay aligned @viewport
     name,
     accounts: [{ ...original.accounts[0], pnl: { ...original.accounts[0].pnl, value } }],
   }));
+  const earlySummary = homeSummaryFixture(body);
+  earlySummary.result.amount = { ...earlySummary.result.amount, value: "5000" };
   const calls: string[] = [];
+  let releaseOverview!: () => void;
+  let overviewReleased = false;
+  const overviewGate = new Promise<void>((resolve) => {
+    releaseOverview = () => {
+      overviewReleased = true;
+      resolve();
+    };
+  });
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     async (route) => {
@@ -642,14 +666,23 @@ test("ui-v2 returns leaders: long names and exact amounts stay aligned @viewport
       const request = route.request();
       calls.push(`${request.method()} ${new URL(request.url()).pathname}`);
       expect(request.method()).toBe("GET");
-      if (await fulfillReturnsNeighbour(route)) return;
+      if (await fulfillReturnsNeighbour(route, body, earlySummary)) return;
       expect(new URL(request.url()).pathname).toBe("/api/returns/overall");
+      if (!overviewReleased) await overviewGate;
       await route.fulfill({ json: body });
     },
   );
   for (const width of [1440, 1100]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto("/v2/returns");
+    if (width === 1440) {
+      const result = page.getByRole("region", { name: "Результат" });
+      await expect(result.locator("strong")).toHaveText(
+        displayWhole(earlySummary.result.amount, true),
+      );
+      await expect(page.getByRole("table")).toHaveCount(0);
+      releaseOverview();
+    }
     const leaders = page.getByRole("region", { name: "Вклад инструментов" });
     await expect(leaders.locator("ol")).toHaveCount(1);
     await expect(leaders.locator("li")).toHaveCount(6);
@@ -707,6 +740,7 @@ test("ui-v2 returns leaders: long names and exact amounts stay aligned @viewport
   expect(
     calls.every((call) =>
       [
+        "GET /api/returns/home-summary",
         "GET /api/returns/overall",
         "GET /api/returns/context",
         "GET /api/returns/overview",

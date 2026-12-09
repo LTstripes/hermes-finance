@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Perform a preflighted, backup-first Stable update and verified Start.
 .DESCRIPTION
@@ -99,10 +99,18 @@ function Get-HermesGuidedListeners {
 function Get-HermesGuidedStableProcess {
     param([string]$Stable)
     $stableStart = [IO.Path]::GetFullPath((Join-Path $Stable 'scripts\start-local.ps1'))
+    try { $activeListeners = @(Get-HermesGuidedListeners | Where-Object { $_.Port -eq 8000 }) }
+    catch { throw "Cannot inspect runtime port 8000; update is blocked (runtime_inspection_unavailable)." }
+    if (-not $activeListeners.Count) { return $null }
     try {
         $listeners = @(Get-NetTCPConnection -State Listen -LocalPort 8000 -ErrorAction Stop)
-    } catch { throw "Cannot inspect runtime port 8000; update is blocked (runtime_owner_unknown)." }
-    if (-not $listeners.Count) { return $null }
+    } catch { throw "Cannot verify the owner of occupied runtime port 8000; update is blocked (runtime_owner_unknown)." }
+    if (-not $listeners.Count) {
+        try { $activeListeners = @(Get-HermesGuidedListeners | Where-Object { $_.Port -eq 8000 }) }
+        catch { throw "Cannot inspect runtime port 8000; update is blocked (runtime_inspection_unavailable)." }
+        if (-not $activeListeners.Count) { return $null }
+        throw "Port 8000 is occupied but its owner could not be verified; update is blocked (runtime_owner_unknown)."
+    }
     $ids = @($listeners | ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique)
     if ($ids.Count -ne 1) { throw "Port 8000 has multiple owners; update is blocked (runtime_owner_unknown)." }
     try { $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop) }
