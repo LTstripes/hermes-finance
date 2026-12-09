@@ -36,8 +36,9 @@ VERSION = "source_return_investment_v1"
 # parsing, mybroker_return_structure, source_report_preview._money classification or
 # payout linking / _interval, XIRR / Decimal / money helpers, or proof evidence format.
 # The semantic-module list and SHA256 guard live in test_source_investment_semantics.py.
-_ACCOUNT_ADJUSTMENTS_REVISION = "source_investment_semantics_v27"
+_ACCOUNT_ADJUSTMENTS_REVISION = "source_investment_semantics_v28"
 SEMANTICS_REVISION = _ACCOUNT_ADJUSTMENTS_REVISION
+_PREVIOUS_ACCOUNT_ADJUSTMENTS_CODE = "source_investment_semantics_v27"
 _PENDING_CAPTIONS_CODE = "source_investment_semantics_v26"
 _SIGNED_ID_COMPAT_CODE = "source_investment_semantics_v25"
 _V3_COMPAT_CODE = "source_investment_semantics_v3"
@@ -186,6 +187,8 @@ def _latest(session, scope):
     ):
         plan = json.loads(row.evidence_json)
         if _scope(plan) == scope:
+            if plan.get("operation") == "retire":
+                return None
             return row
     return None
 
@@ -363,6 +366,7 @@ def _snapshot(session, account, start, end, *, reserved=False, read_dependency=N
         and SEMANTICS_REVISION
         in {
             _PENDING_CAPTIONS_CODE,
+            _PREVIOUS_ACCOUNT_ADJUSTMENTS_CODE,
             _ACCOUNT_ADJUSTMENTS_REVISION,
         }
     ):
@@ -425,8 +429,14 @@ def _snapshot(session, account, start, end, *, reserved=False, read_dependency=N
         # V26 accepts existing pending-trade display fields in the month DRAFT.
         # V25 already handles signed IDs and the investment-proof operands are unchanged.
         # V27 leaves historical XML/PDF calculations on their saved basis.
+        # V28 changes source-owned payout lifecycle. Prior v27 proofs remain
+        # readable only through exact unchanged dependencies and operands.
         # V26 and V25 both support signed IDs; all older guards still apply.
-        compatible_codes = (_PENDING_CAPTIONS_CODE, _SIGNED_ID_COMPAT_CODE)
+        compatible_codes = (
+            _PENDING_CAPTIONS_CODE,
+            _SIGNED_ID_COMPAT_CODE,
+            _PREVIOUS_ACCOUNT_ADJUSTMENTS_CODE,
+        )
         if legacy_id_scope:
             compatible_codes += codes + (older_codes if unchanged_scope else ())
         for code in compatible_codes:
@@ -687,6 +697,8 @@ def _uncached_report_rows(session, source_account=None):
         scope = _scope(plan)
         if scope not in seen:
             seen.add(scope)
+            if plan.get("operation") == "retire":
+                continue
             yield row, plan
 
 
@@ -840,6 +852,7 @@ def read_reports(
         item = {
             "proof_id": row.id,
             "source_account": scope[0],
+            "filename": row.display_filename,
             "covered_from": scope[1],
             "covered_to": scope[2],
             "history_from_zero": plan["from_zero"],
@@ -1042,7 +1055,15 @@ def request_status(session, request_id):
     }
 
 
-def confirm(session, *, form_token, preview_digest, request_id, replace_existing=False):
+def confirm(
+    session,
+    *,
+    form_token,
+    preview_digest,
+    request_id,
+    replace_existing=False,
+    display_filename=None,
+):
     source_intake._reserve(session)
     try:
         session.expire_all()
@@ -1051,7 +1072,10 @@ def confirm(session, *, form_token, preview_digest, request_id, replace_existing
                 SourceReturnProof.request_id.startswith(request_id + ":", autoescape=True)
             )
         )
-        fingerprint = mybroker.digest([form_token, preview_digest, replace_existing])
+        from hermes_finance.services.source_intake import _display_filename
+
+        filename = _display_filename(display_filename) if display_filename else None
+        fingerprint = mybroker.digest([form_token, preview_digest, replace_existing, filename])
         if existing:
             if existing.request_fingerprint != fingerprint:
                 raise ProofError("investment_proof_request_conflict")
@@ -1101,12 +1125,144 @@ def confirm(session, *, form_token, preview_digest, request_id, replace_existing
                     request_fingerprint=fingerprint,
                     proof_version=VERSION,
                     dependency_digest=_evidence_digest(plan),
+                    display_filename=filename,
                     evidence_json=_json(evidence),
                     confirmed_at=datetime.now(UTC),
                 )
             )
         session.commit()
         return {**request_status(session, request_id), "replay": False}
+    except BaseException:
+        session.rollback()
+        raise
+
+
+def retire_month_report(session, *, month_id, pdf_sha256):
+    """Retire only saved proof rows for one exact investment PDF in a DRAFT month.
+
+    This is a proof-journal command. It has no financial authority and never
+    edits positions, cash, trades, or payout records.
+    """
+    from uuid import uuid4
+
+    from hermes_finance.persistence import ReportingMonth
+
+    source_intake._reserve(session)
+    try:
+        month = session.get(ReportingMonth, month_id, populate_existing=True)
+        if month is None:
+            raise ProofError("reporting_month_not_found")
+        if month.status != "draft":
+            raise ProofError("reporting_month_closed")
+        if not isinstance(pdf_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", pdf_sha256) is None:
+            raise ProofError("investment_proof_identity_invalid")
+        candidates = []
+        for row, plan in _report_rows(session):
+            report = plan.get("report", {})
+            if report.get("sha256") != pdf_sha256:
+                continue
+            if (report.get("start"), report.get("end")) != (
+                month.period_start.isoformat(),
+                month.period_end.isoformat(),
+            ):
+                continue
+            candidates.append((row, plan))
+        if not candidates:
+            raise ProofError("investment_proof_not_found")
+        for row, plan in candidates:
+            scope = _scope(plan)
+            tombstone = {
+                "operation": "retire",
+                "source_account": scope[0],
+                "covered_from": scope[1],
+                "covered_to": scope[2],
+                "retired_pdf_sha256": pdf_sha256,
+            }
+            fingerprint = mybroker.digest(["investment_proof_retire_v1", month_id, tombstone])
+            session.add(
+                SourceReturnProof(
+                    source_account=scope[0],
+                    native_account=plan["native_account"],
+                    request_id=uuid4().hex,
+                    request_fingerprint=fingerprint,
+                    proof_version=VERSION,
+                    dependency_digest=mybroker.digest(tombstone),
+                    display_filename=row.display_filename,
+                    evidence_json=_json(tombstone),
+                    confirmed_at=datetime.now(UTC),
+                )
+            )
+        session.commit()
+        session.info.pop(_SOURCE_INVESTMENT_READS, None)
+        return {"retired_proofs": len(candidates), "financial_effects": 0}
+    except BaseException:
+        session.rollback()
+        raise
+
+
+def save_month_report_display_name(session, *, month_id, pdf_sha256, display_filename):
+    """Append a safe basename to exact current proof rows, without changing evidence."""
+    from uuid import uuid4
+
+    from hermes_finance.persistence import ReportingMonth
+    from hermes_finance.services.source_intake import _display_filename
+
+    filename = _display_filename(display_filename)
+    if not filename:
+        raise ProofError("investment_proof_filename_invalid")
+    source_intake._reserve(session)
+    try:
+        month = session.get(ReportingMonth, month_id, populate_existing=True)
+        if month is None:
+            raise ProofError("reporting_month_not_found")
+        if month.status != "draft":
+            raise ProofError("reporting_month_closed")
+        if not isinstance(pdf_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", pdf_sha256) is None:
+            raise ProofError("investment_proof_identity_invalid")
+        session.rollback()
+        session.expire_all()
+        current = read_reports(session, include_xirr=False, include_instruments=False)
+        exact = [
+            report
+            for report in current
+            if report.get("pdf_sha256") == pdf_sha256
+            and (report.get("pdf_period") or {}).get("covered_to") == month.period_end.isoformat()
+        ]
+        candidates = [
+            (row, plan)
+            for row, plan in _report_rows(session)
+            if row.id in {report["proof_id"] for report in exact}
+        ]
+        if not candidates or any(report["status"] != "current" for report in exact):
+            raise ProofError("investment_proof_not_current")
+        if all(row.display_filename == filename for row, _ in candidates):
+            session.rollback()
+            return {"saved_proofs": 0, "financial_effects": 0}
+        source_intake._reserve(session)
+        month = session.get(ReportingMonth, month_id, populate_existing=True)
+        if month is None or month.status != "draft":
+            raise ProofError("reporting_month_closed")
+        for row, plan in candidates:
+            previous = _latest(session, _scope(plan))
+            if previous is None or previous.id != row.id:
+                raise ProofError("investment_proof_dependencies_changed")
+            fingerprint = mybroker.digest(["investment_proof_display_name_v1", row.id, filename])
+            session.add(
+                SourceReturnProof(
+                    source_account=row.source_account,
+                    native_account=row.native_account,
+                    request_id=uuid4().hex,
+                    request_fingerprint=fingerprint,
+                    proof_version=VERSION,
+                    dependency_digest=row.dependency_digest,
+                    display_filename=filename,
+                    evidence_json=row.evidence_json,
+                    confirmed_at=datetime.now(UTC),
+                )
+            )
+        session.commit()
+        session.info.pop(_SOURCE_INVESTMENT_READS, None)
+        return {"saved_proofs": len(candidates), "financial_effects": 0}
     except BaseException:
         session.rollback()
         raise

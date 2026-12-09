@@ -79,12 +79,22 @@ def parse_import_original(session: Session, document: bytes, filename: str) -> d
 
 
 def _imports(session: Session) -> list[MyBrokerImport]:
+    # A source withdrawal retires its financial authority without deleting
+    # immutable S1 originals or changing any accepted receipt. Preview and
+    # consumers share this scoped effective-source view.
+    excluded = set(session.info.get("mybroker_excluded_import_ids", ()))
+    if not session.info.get("skip_broker_source_retirements"):
+        from hermes_finance.services.broker_sources import retired_import_ids
+
+        excluded.update(retired_import_ids(session))
     return list(
-        session.scalars(
+        row
+        for row in session.scalars(
             select(MyBrokerImport)
             .order_by(MyBrokerImport.id)
             .execution_options(populate_existing=True)
         )
+        if row.id not in excluded
     )
 
 

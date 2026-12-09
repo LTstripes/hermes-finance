@@ -217,7 +217,7 @@ it("keeps technical source panels collapsed on ordinary entry", async () => {
   mount("/v2/close?month=12", false, [], false);
   await screen.findByText("Источник #1 · ACCOUNT-A / ACCOUNT-A-native");
   const sources = screen.getByRole("region", { name: "Брокерские выписки" });
-  expect(within(sources).getByRole("heading", { name: "Брокерские выписки" })).toBeVisible();
+  expect(within(sources).queryByRole("heading", { name: "Брокерские выписки" })).toBeNull();
   expect(screen.queryByText("Подробнее о разборе")).not.toBeInTheDocument();
   expect(screen.getByText("Подробнее о разборе файлов")).toBeVisible();
   expect(screen.getByText("Подробнее о разборе файлов").closest("details")).not.toHaveAttribute(

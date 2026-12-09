@@ -35,6 +35,10 @@ TRANSITION = (
     "0074_deposit_return_evidence",
     "0075_instrument_reference_data",
     "0076_current_payout_forecasts",
+    "0077_broker_source_display_names",
+    "0078_investment_proof_display_names",
+    "0079_broker_money_source_retirements",
+    "0080_legacy_source_display_name_guard",
 )
 
 
@@ -54,7 +58,7 @@ def test_published_v13_migration_sources_remain_exact():
     assert digest.hexdigest() == "9865c0e1929cfdee5bffab36e01b60cc09e07ac59b43b4383f1ba48e49b87213"
 
 
-def test_recovery_graph_accepts_published_0058_to_selected_0062():
+def test_recovery_graph_accepts_published_0058_to_selected_0080():
     from hermes_finance.services.recovery_rehearsal import _compatibility
 
     # This is a synthetic producer identity; work in shallow CI checkouts too.
@@ -68,7 +72,7 @@ def test_recovery_graph_accepts_published_0058_to_selected_0062():
     )
     assert proof.relationship == "forward_upgrade"
     assert proof.source_revisions == (PUBLISHED_HEAD,)
-    assert proof.selected_heads == (TRANSITION[-1],)
+    assert proof.selected_heads == ("0080_legacy_source_display_name_guard",)
 
 
 @pytest.mark.parametrize("route", ["direct", "each_revision"])
@@ -162,3 +166,49 @@ def test_alfa_savings_link_downgrade_requires_empty_mapping(tmp_path):
     with sqlite3.connect(path) as c:
         _integrity(c)
         assert c.execute("SELECT name FROM accounts").fetchall() == [("Synthetic",)]
+
+
+def test_legacy_source_filename_migration_allows_one_display_backfill(tmp_path):
+    path = tmp_path / "synthetic-legacy-source-name.db"
+    legacy_revision = "0079_broker_money_source_retirements"
+    _upgrade(path, legacy_revision)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "INSERT INTO source_intake_originals "
+            "(id,document_sha256,byte_length,filename_digest,filename,provider,covered_from,"
+            "covered_to,native_accounts_json,captured_at) "
+            "VALUES(1,?,?,?,?,?,?,?,?,?)",
+            (
+                "a" * 64,
+                1,
+                "b" * 64,
+                None,
+                "mybroker",
+                "2030-01-01",
+                "2030-01-31",
+                "[]",
+                "2030-01-31T00:00:00+00:00",
+            ),
+        )
+        old_trigger = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' "
+            "AND name='source_intake_originals_update'"
+        ).fetchone()[0]
+        assert "append-only" in old_trigger
+
+    _upgrade(path, "head")
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "UPDATE source_intake_originals SET filename='legacy-statement.xml' WHERE id=1"
+        )
+        assert connection.execute(
+            "SELECT filename FROM source_intake_originals WHERE id=1"
+        ).fetchone() == ("legacy-statement.xml",)
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            connection.execute(
+                "UPDATE source_intake_originals SET filename='renamed.xml' WHERE id=1"
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            connection.execute(
+                "UPDATE source_intake_originals SET document_sha256=? WHERE id=1", ("c" * 64,)
+            )

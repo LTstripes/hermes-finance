@@ -85,6 +85,7 @@ function readback() {
   vi.mocked(getInvestmentReports).mockResolvedValue({
     reports: [
       {
+        pdf_sha256: "a".repeat(64),
         pdf_period: result().pdf_period,
         pdf_payout_rows: 1,
         proof_id: 42,

@@ -64,6 +64,7 @@ export type MyBrokerDocument = {
     source_account: string;
     amount: string;
     currency: string;
+    trade_identity?: string | null;
   }[];
 };
 export type MyBrokerDisposition = {

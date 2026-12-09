@@ -1,12 +1,30 @@
 """Month intake facade over existing source readers/writers; no economic writes."""
 
 import hashlib
+import json
+import re
+from decimal import Decimal
 
 from sqlalchemy import select
 
 from hermes_finance.database import coherent_read_snapshot
-from hermes_finance.persistence import ReportingMonth, SourceIntakeOriginal
-from hermes_finance.services import mybroker_import, source_intake, source_intake_pdf
+from hermes_finance.persistence import (
+    BrokerMonthApply,
+    CashBalance,
+    ExecutedTradeOccurrence,
+    Instrument,
+    MyBrokerImport,
+    PositionSnapshot,
+    ReportingMonth,
+    SourceIntakeOriginal,
+    SourceIntakeRevision,
+)
+from hermes_finance.services import (
+    mybroker_import,
+    source_intake,
+    source_intake_pdf,
+    source_investment_proofs,
+)
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 from hermes_finance.statement_import.mybroker_return_structure import source_return_blockers
 
@@ -26,6 +44,8 @@ def _review_issues(view, codes):
         if proposal["isin"] in view["state"]["deferred_isins"]:
             reasons.add("source_intake_identity_deferred")
         for code in sorted(reasons.intersection(codes)):
+            if code in _STRUCTURE_CODES:
+                continue
             issues.append(
                 {"code": code, "isin": proposal["isin"], "name": proposal.get("source_name")}
             )
@@ -39,6 +59,8 @@ def _review_issues(view, codes):
                 reasons.add("repo_identity_unsupported")
             core = row.get("core", row)
             for code in sorted(reasons.intersection(codes)):
+                if code in _STRUCTURE_CODES:
+                    continue
                 issues.append(
                     {
                         "code": code,
@@ -74,7 +96,447 @@ def _month(session, month_id, *, editable=False):
     return month
 
 
-def _item(view, filename_digest=None):
+def _retired_source_ids(session):
+    retired = set()
+    rows = session.scalars(
+        select(SourceIntakeRevision)
+        .where(
+            SourceIntakeRevision.operation == "manifest",
+            SourceIntakeRevision.original_id.is_(None),
+        )
+        .order_by(SourceIntakeRevision.seq)
+    )
+    for row in rows:
+        payload = json.loads(row.payload_json)
+        marker = payload.get("broker_source_retirement")
+        if marker is None:
+            continue
+        if (
+            row.contract_version != source_intake.CONTRACT
+            or row.confirmation_digest != digest(payload)
+            or row.expected_predecessor_seq is not None
+            or row.account_id is not None
+            or row.reporting_month_id is not None
+            or not isinstance(marker, dict)
+            or type(marker.get("intake_id")) is not int
+        ):
+            raise MyBrokerError("source_intake_journal_invalid")
+        retired.add(marker["intake_id"])
+    return retired
+
+
+def retired_import_ids(session):
+    """Effective S1 imports whose owner retired the current source in DRAFT."""
+    retired = _retired_source_ids(session)
+    hashes = set(
+        session.scalars(
+            select(SourceIntakeOriginal.document_sha256).where(SourceIntakeOriginal.id.in_(retired))
+        )
+    )
+    if not hashes:
+        return set()
+    return set(
+        session.scalars(select(MyBrokerImport.id).where(MyBrokerImport.document_sha256.in_(hashes)))
+    )
+
+
+def _financially_owned(session, item):
+    original = session.get(SourceIntakeOriginal, item["intake_id"])
+    if original is None:
+        return True
+    imports = list(
+        session.scalars(
+            select(MyBrokerImport).where(MyBrokerImport.document_sha256 == original.document_sha256)
+        )
+    )
+    return any(
+        session.scalar(
+            select(BrokerMonthApply.request_id)
+            .where(BrokerMonthApply.import_id == source.id)
+            .limit(1)
+        )
+        is not None
+        for source in imports
+    )
+
+
+def _accepted_source_receipt(session, *, import_id, month_id, view, account_id=None):
+    """Resolve the linked receipt, or the latest same-account legacy receipt."""
+    from hermes_finance.services import broker_month_journal as journal
+
+    query = select(BrokerMonthApply).where(
+        BrokerMonthApply.import_id == import_id,
+        BrokerMonthApply.reporting_month_id == month_id,
+    )
+    if account_id is not None:
+        query = query.where(BrokerMonthApply.account_id == account_id)
+    receipts = [row for row in session.scalars(query) if journal.kind(row) == journal.SOURCE]
+    link = view.get("finance_link")
+    linked_request_id = link.get("request_id") if isinstance(link, dict) else None
+    if linked_request_id:
+        receipt = next((row for row in receipts if row.request_id == linked_request_id), None)
+        if receipt is None:
+            raise MyBrokerError("broker_source_receipt_missing")
+        return receipt
+    if account_id is None:
+        account_id = view.get("state", {}).get("account_id")
+    scoped = [row for row in receipts if account_id is None or row.account_id == account_id]
+    if not scoped:
+        return None
+    if len({row.account_id for row in scoped}) > 1:
+        # A multi-account original without a source-intake link is ambiguous;
+        # never use one account's receipt to withdraw another's facts.
+        raise MyBrokerError("broker_source_multiple_financial_receipts")
+    # Repeated accepts append receipts; the last accepted projection is the
+    # current source authority when S1 predates an explicit finance link.
+    return max(scoped, key=lambda row: (row.accepted_at, row.request_id))
+
+
+def _source_withdrawal(session, month, original, view):
+    """Resolve the exact current accepted XML effects safe to withdraw.
+
+    Unsupported/shared money ownership remains a conflict. We never infer
+    ownership from equal amounts or names.
+    """
+    from hermes_finance.services import broker_month_journal as journal
+
+    import_row = session.scalar(
+        select(MyBrokerImport).where(MyBrokerImport.document_sha256 == original.document_sha256)
+    )
+    if import_row is None:
+        if view["finance_link"]:
+            raise MyBrokerError("broker_source_receipt_missing")
+        return {
+            "import": None,
+            "receipt": None,
+            "account_id": None,
+            "positions": [],
+            "cash": None,
+            "trades": [],
+            "money": {"owners": [], "delete_flow_ids": []},
+        }
+    receipt = _accepted_source_receipt(
+        session, import_id=import_row.id, month_id=month.id, view=view
+    )
+    if receipt is None:
+        return {
+            "import": import_row,
+            "receipt": None,
+            "account_id": None,
+            "positions": [],
+            "cash": None,
+            "trades": [],
+            "money": {"owners": [], "delete_flow_ids": []},
+        }
+    accepted = journal.payload(receipt)
+
+    from hermes_finance.services.broker_money_lifecycle import plan_source_payout_withdrawal
+
+    money = plan_source_payout_withdrawal(session, import_id=import_row.id, month_id=month.id)
+
+    accepted_position_ids = set(accepted["position_ids"])
+    positions = list(
+        session.scalars(
+            select(PositionSnapshot).where(
+                PositionSnapshot.id.in_(accepted_position_ids),
+                PositionSnapshot.reporting_month_id == month.id,
+                PositionSnapshot.account_id == receipt.account_id,
+            )
+        )
+    )
+    # A user may have edited one of the accepted snapshots after import. Keep
+    # that shared/manual fact, but still withdraw untouched snapshots owned only
+    # by this source.
+    positions = [
+        row
+        for row in positions
+        if row.source_import_id == import_row.id
+        and row.price_source == "broker_statement_native"
+        and not row.manual_adjustment
+        and row.notes is None
+    ]
+    shared_position_ids = set()
+    for other in session.scalars(
+        select(BrokerMonthApply).where(
+            BrokerMonthApply.reporting_month_id == month.id,
+            BrokerMonthApply.account_id == receipt.account_id,
+        )
+    ):
+        if (
+            other.import_id != import_row.id
+            and journal.kind(other) == journal.SOURCE
+            and other.import_id not in retired_import_ids(session)
+        ):
+            shared_position_ids.update(journal.payload(other).get("position_ids", []))
+    positions = [row for row in positions if row.id not in shared_position_ids]
+
+    cash = session.get(CashBalance, accepted["cash_id"], populate_existing=True)
+    cash_was_created = "cash_reconciliation" not in accepted
+    other_cash_receipts = []
+    if cash is not None:
+        other_cash_receipts = [
+            row
+            for row in session.scalars(
+                select(BrokerMonthApply).where(
+                    BrokerMonthApply.reporting_month_id == month.id,
+                    BrokerMonthApply.account_id == receipt.account_id,
+                )
+            )
+            if row.import_id != import_row.id
+            and journal.kind(row) == journal.SOURCE
+            and journal.payload(row).get("cash_id") == cash.id
+            and row.import_id not in retired_import_ids(session)
+        ]
+    if (
+        cash is not None
+        and (cash.reporting_month_id, cash.account_id) == (month.id, receipt.account_id)
+        and cash_was_created
+        and not other_cash_receipts
+    ):
+        document = json.loads(import_row.normalized_json)
+        expected = document.get("rub_money", [])
+        if (
+            len(expected) == 1
+            and cash.amount_kopecks == int(Decimal(expected[0]["ending_amount"]) * 100)
+            and cash.name == "MyBroker RUB"
+            and cash.currency == "RUB"
+            and cash.include_in_capital
+            and cash.notes is None
+        ):
+            pass
+        else:
+            cash = None
+    else:
+        # Reconciled, shared, missing or manually changed cash remains intact.
+        cash = None
+
+    trades = []
+    for trade_id in accepted["trade_ids"]:
+        occurrence = session.scalar(
+            select(ExecutedTradeOccurrence.id).where(
+                ExecutedTradeOccurrence.trade_id == trade_id,
+                ExecutedTradeOccurrence.import_id == import_row.id,
+            )
+        )
+        if occurrence is None:
+            raise MyBrokerError("broker_source_trade_ownership_changed")
+        other = list(
+            session.scalars(
+                select(ExecutedTradeOccurrence.import_id).where(
+                    ExecutedTradeOccurrence.trade_id == trade_id,
+                    ExecutedTradeOccurrence.import_id != import_row.id,
+                )
+            )
+        )
+        if not any(i not in retired_import_ids(session) for i in other):
+            trades.append(trade_id)
+    return {
+        "import": import_row,
+        "receipt": receipt,
+        "account_id": receipt.account_id,
+        "import_id": import_row.id,
+        "positions": positions,
+        "cash": cash,
+        "trades": trades,
+        "money": money,
+    }
+
+
+def _stage_source_retirement(session, *, intake_id, month_id, account_id, financial_effects):
+    request_id = digest(["broker_source_retire_v2", month_id, intake_id])
+    fingerprint = digest([request_id, account_id, financial_effects])
+    if source_intake._retry(session, request_id, fingerprint):
+        return request_id
+    payload = {
+        "state": {},
+        "broker_source_retirement": {
+            "intake_id": intake_id,
+            "month_id": month_id,
+            "account_id": account_id,
+            "financial_effects": financial_effects,
+        },
+    }
+    source_intake._append(
+        session,
+        request_id=request_id,
+        fingerprint=fingerprint,
+        operation="manifest",
+        payload=payload,
+    )
+    return request_id
+
+
+def retire_source_file(session, *, month_id, intake_id):
+    source_intake._reserve(session)
+    try:
+        month = _month(session, month_id, editable=True)
+        original = session.get(SourceIntakeOriginal, intake_id, populate_existing=True)
+        if original is None or (original.covered_from, original.covered_to) != (
+            month.period_start,
+            month.period_end,
+        ):
+            raise MyBrokerError("broker_source_not_found")
+        view = source_intake._view(session, original)
+        if intake_id in _retired_source_ids(session):
+            session.rollback()
+            return {"retired_files": 1, "financial_effects": 0}
+        ownership = _source_withdrawal(session, month, original, view)
+        effects = (
+            len(ownership["positions"])
+            + int(ownership["cash"] is not None)
+            + len(ownership["trades"])
+            + len(ownership["money"]["delete_flow_ids"])
+        )
+        request_id = _stage_source_retirement(
+            session,
+            intake_id=intake_id,
+            month_id=month_id,
+            account_id=ownership["account_id"] or view["state"]["account_id"],
+            financial_effects=effects,
+        )
+        if ownership["positions"]:
+            from hermes_finance.services.payout_provenance_lifecycle import archive_position_payouts
+
+            period = month.period_start.strftime("%Y-%m")
+            for row in ownership["positions"]:
+                archive_position_payouts(session, row.id, period)
+                row.reporting_month_id = None
+                row.archived_from_period = period
+        if ownership["cash"] is not None:
+            from hermes_finance.services.cash import stage_delete_cash_balance
+
+            stage_delete_cash_balance(session, ownership["cash"].id)
+        for trade_id in ownership["trades"]:
+            from hermes_finance.services.executed_trades import stage_source_trade_retraction
+
+            stage_source_trade_retraction(session, trade_id, request_id=request_id)
+        from hermes_finance.services.broker_money_lifecycle import stage_source_payout_withdrawal
+
+        stage_source_payout_withdrawal(session, ownership["money"], request_id=request_id)
+        session.commit()
+        if intake_id not in _retired_source_ids(session):
+            raise MyBrokerError("broker_source_retirement_unconfirmed")
+        return {"retired_files": 1, "financial_effects": effects}
+    except BaseException:
+        session.rollback()
+        raise
+
+
+def _money_operation_issues(session, view, money_classifications, account_id):
+    """Rebuild only actual unresolved money rows from saved source evidence."""
+    from hermes_finance.services import broker_money
+    from hermes_finance.services.source_money_classifications import _is_promo_gift
+
+    source = session.scalar(
+        select(MyBrokerImport).where(MyBrokerImport.document_sha256 == view["document_sha256"])
+    )
+    if source is None:
+        return []
+    document = json.loads(source.normalized_json)
+    by_ordinal = {}
+    for classification in money_classifications or []:
+        match = re.fullmatch(
+            rf"money:{view['id']}:money:([0-9]+):[0-9a-f]{{64}}",
+            classification["source_reference"],
+        )
+        if match:
+            by_ordinal[int(match.group(1))] = classification
+
+    issues = []
+    for row in document.get("money", []):
+        ordinal = row["ordinal"]
+        classification = by_ordinal.get(ordinal)
+        if broker_money.effective_occurrence(session, source.id, row):
+            continue
+        if row.get("kind") == "settlement":
+            # BrokerMonth already owns the corresponding settled trade cash leg.
+            continue
+        if classification is None:
+            role = "unknown"
+            amount_kopecks = None
+            currency = row.get("currency")
+            instrument_id = None
+            operation = "Денежная операция"
+            narrative = ""
+            status = "assumed"
+        else:
+            role = classification["classification"]
+            amount_kopecks = classification["amount_kopecks"]
+            currency = classification["currency"]
+            instrument_id = classification["instrument_id"]
+            operation = classification["operation"]
+            narrative = classification["narrative"]
+            status = classification["status"]
+        if classification and status == "confirmed" and role == "unknown":
+            # A source-bound user choice to leave this occurrence unaccepted is final.
+            continue
+        if role in {"fee", "tax", "trade_settlement"}:
+            continue
+        if classification and _is_promo_gift(operation, narrative):
+            continue
+        if row.get("state") == "pending" and not row.get("calculation_cache"):
+            continue
+
+        if role == "coupon":
+            label = "Купон"
+        elif role == "dividend":
+            label = "Дивиденд"
+        elif role == "external_deposit":
+            label = "Пополнение"
+        elif role == "internal_transfer":
+            label = "Внутренний перевод"
+        elif role == "external_withdrawal":
+            label = "Перевод со счёта"
+        else:
+            label = "Денежная операция"
+        if instrument_id is not None:
+            instrument = session.get(Instrument, instrument_id)
+            if instrument is not None and instrument.name:
+                label = instrument.name
+
+        if account_id is None:
+            reason = "Сначала сопоставь счёт выписки со счётом месяца."
+            action = "account"
+        elif role in {"coupon", "dividend"} and instrument_id is None:
+            reason = "Сначала сопоставь выплату с конкретной бумагой."
+            action = "instrument"
+        elif role in {"coupon", "dividend"}:
+            reason = "Запись ещё не подтверждена чтением денежных операций."
+            action = "accept"
+        elif role == "external_deposit":
+            reason = "Сопоставь пополнение с внешним источником средств."
+            action = "review"
+        elif role == "internal_transfer":
+            reason = "Укажи счёт, на который поступил перевод."
+            action = "review"
+        elif role == "external_withdrawal":
+            reason = "Проверь назначение списания перед учётом."
+            action = "review"
+        else:
+            reason = "Не удалось однозначно определить тип операции."
+            action = "review"
+
+        issues.append(
+            {
+                "occurrence": {"import_id": source.id, "section": "money", "ordinal": ordinal},
+                "description": label,
+                "account_id": account_id,
+                "date": row.get("date"),
+                "signed_amount": (
+                    str(Decimal(amount_kopecks) / 100)
+                    if amount_kopecks is not None
+                    else row.get("amount")
+                ),
+                "currency": currency,
+                "classification": role,
+                "reason": reason,
+                "action": action,
+            }
+        )
+    return issues
+
+
+def _item(session, view, filename_digest=None, money_classifications=None, month_id=None):
     document = view["document"]
     # Native row identities are independent of the filename alias. The stored
     # parser document does not carry the identity planner's source_accounts.
@@ -98,23 +560,62 @@ def _item(view, filename_digest=None):
         row["operation"] == "finance_link" for row in view["history"]
     ):
         decisions.append("source_intake_receipt_authority_changed")
+    account_id = view["state"].get("account_id")
+    if account_id is None and month_id is not None:
+        source = session.scalar(
+            select(MyBrokerImport).where(MyBrokerImport.document_sha256 == view["document_sha256"])
+        )
+        if source is not None:
+            from hermes_finance.services import broker_month_journal as journal
+
+            receipts = session.scalars(
+                select(BrokerMonthApply).where(
+                    BrokerMonthApply.import_id == source.id,
+                    BrokerMonthApply.reporting_month_id == month_id,
+                )
+            )
+            source_accounts = {
+                receipt.account_id
+                for receipt in receipts
+                if journal.kind(receipt) == journal.SOURCE
+            }
+            if len(source_accounts) == 1:
+                account_id = next(iter(source_accounts))
+    operation_issues = _money_operation_issues(session, view, money_classifications, account_id)
+    review_issues = _review_issues(view, decisions)
     return {
         "intake_id": view["id"],
         "document_sha256": view["document_sha256"],
+        "filename": view.get("filename"),
         "filename_digest": filename_digest,
         "filename_account": document["filename_account"],
         "source_accounts": accounts,
-        "account_id": view["state"]["account_id"],
+        "account_id": account_id,
         "reporting_month_id": view["state"]["reporting_month_id"],
         "covered_from": view["covered_from"],
         "covered_to": view["covered_to"],
         "kind": "mybroker_xml",
         "slot": "xml:" + digest(accounts),
         "state": "needs_decision"
-        if decisions
+        if decisions or operation_issues or review_issues
         else ("financial_data_accepted" if view["finance_link"] else "file_saved"),
         "exceptions": exceptions,
-        "review_issues": _review_issues(view, decisions),
+        "review_issues": review_issues,
+        "operation_issues": operation_issues,
+        "money_decisions": [
+            {
+                "ordinal": int(match.group(1)),
+                "classification": row["classification"],
+                "status": row["status"],
+            }
+            for row in (money_classifications or [])
+            if (
+                match := re.fullmatch(
+                    r"money:[0-9]+:money:([0-9]+):[0-9a-f]{64}", row["source_reference"]
+                )
+            )
+            and row["origin"] == "user_choice"
+        ],
         "information_codes": sorted(information),
         "head_seq": view["head_seq"],
         "request_ids": [row["request_id"] for row in view["history"]],
@@ -125,15 +626,96 @@ def read_sources(session, month_id):
     with coherent_read_snapshot(session):
         month = _month(session, month_id)
         views = source_intake.list_intakes(session, month_id, include_unbound=True)
-        items = [
-            _item(view, session.get(SourceIntakeOriginal, view["id"]).filename_digest)
-            for view in views
-            if (
-                view["covered_from"] == month.period_start.isoformat()
-                and view["covered_to"] == month.period_end.isoformat()
+        from hermes_finance.services.source_money_classifications import list_classifications
+
+        retired = _retired_source_ids(session)
+
+        items = []
+        for view in views:
+            if view["id"] in retired or (
+                view["covered_from"] != month.period_start.isoformat()
+                or view["covered_to"] != month.period_end.isoformat()
+            ):
+                continue
+            original = session.get(SourceIntakeOriginal, view["id"])
+            classifications = list_classifications(session, view["id"])
+            reason = _delete_block_reason(session, month, view)
+            items.append(
+                {
+                    **_item(
+                        session, view, original.filename_digest, classifications, month_id=month_id
+                    ),
+                    "deletable": reason is None,
+                    "delete_block_reason": reason,
+                }
             )
-        ]
         items.extend(source_intake_pdf.list_descriptors(session, month))
+        reports = source_investment_proofs.read_reports(
+            session, include_xirr=False, include_instruments=False
+        )
+        investment_by_hash = {}
+        for report in reports:
+            period = report.get("pdf_period") or {}
+            if (period.get("covered_from"), period.get("covered_to")) != (
+                month.period_start.isoformat(),
+                month.period_end.isoformat(),
+            ):
+                continue
+            investment_by_hash.setdefault(report["pdf_sha256"], []).append(report)
+        for sha, scoped in sorted(investment_by_hash.items()):
+            scoped_period = scoped[0].get("pdf_period") or {}
+            intervals = [report.get("interval") for report in scoped]
+            current = all(
+                report["status"] == "current" and interval
+                for report, interval in zip(scoped, intervals, strict=True)
+            )
+            xml_count = sum(
+                interval["reconciliation"]["xml_payout_occurrences"]
+                for interval in intervals
+                if interval
+            )
+            linked_count = sum(
+                interval["reconciliation"]["linked_payout_occurrences"]
+                for interval in intervals
+                if interval
+            )
+            items.append(
+                {
+                    "intake_id": None,
+                    "document_sha256": sha,
+                    "filename": next(
+                        (report.get("filename") for report in scoped if report.get("filename")),
+                        None,
+                    ),
+                    "filename_digest": digest(
+                        next(
+                            (report.get("filename") for report in scoped if report.get("filename")),
+                            sha,
+                        )
+                    ),
+                    "filename_account": None,
+                    "source_accounts": sorted({report["source_account"] for report in scoped}),
+                    "account_id": None,
+                    "reporting_month_id": month_id,
+                    "covered_from": scoped_period.get("covered_from"),
+                    "covered_to": scoped_period.get("covered_to"),
+                    "kind": "investment_pdf",
+                    "slot": "investment_pdf:" + sha,
+                    "state": "file_saved",
+                    "proof_state": "current" if current and linked_count == xml_count else "stale",
+                    "exceptions": []
+                    if current and linked_count == xml_count
+                    else sorted({code for report in scoped for code in report["reason_codes"]})
+                    or ["investment_report_reconciliation_incomplete"],
+                    "review_issues": [],
+                    "information_codes": [],
+                    "row_count": sum(report["pdf_payout_rows"] for report in scoped),
+                    "accepted_count": linked_count if current else None,
+                    "head_seq": max(report["proof_id"] for report in scoped),
+                    "request_ids": [],
+                    "pdf_scopes": [report["source_account"] for report in scoped],
+                }
+            )
         count = sum(item["state"] == "needs_decision" for item in items)
         return {
             "reporting_month_id": month_id,
@@ -143,6 +725,21 @@ def read_sources(session, month_id):
             "severity": "warning" if count else None,
             "financial_effects": 0,
         }
+
+
+def _delete_block_reason(session, month, view):
+    original = session.get(SourceIntakeOriginal, view["id"])
+    if original is None:
+        return "broker_source_original_missing"
+    try:
+        _source_withdrawal(session, month, original, view)
+    except MyBrokerError as error:
+        return str(error)
+    return None
+
+
+def _can_withdraw_source(session, month, view):
+    return _delete_block_reason(session, month, view) is None
 
 
 def save_xml(session, month_id, document, filename, request_id):
@@ -165,6 +762,12 @@ def save_xml(session, month_id, document, filename, request_id):
         # Hash discovers a candidate only. Existing filename/length identity,
         # journal integrity and attachment still must independently agree.
         source_intake._verify_original(original, document, filename)
+        if original.filename is None:
+            # Migration 0077 left legacy originals unnamed. The verified digest
+            # authorizes only the basename; the immutable source journal stays
+            # untouched and no financial writer is called.
+            original.filename = source_intake._display_filename(filename)
+            session.commit()
         view = source_intake.read_intake(session, original.id)
         account_id = view["state"]["account_id"]
         bound_month = view["state"]["reporting_month_id"]
@@ -172,7 +775,16 @@ def save_xml(session, month_id, document, filename, request_id):
             raise MyBrokerError("source_intake_rebind_forbidden")
         # Ordinary duplicate upload never appends a no-op decision or refreshes
         # classifications. This also preserves a decision made after Save.
-        return {"duplicate": True, "item": _item(view, digest(filename))}
+        return {
+            "duplicate": True,
+            "item": _item(
+                session,
+                view,
+                digest(filename),
+                source_intake.list_classifications(session, original.id),
+                month_id=month_id,
+            ),
+        }
     ack = source_intake.save_intake(
         session,
         document=document,
@@ -184,5 +796,11 @@ def save_xml(session, month_id, document, filename, request_id):
     )
     return {
         "duplicate": ack["duplicate"],
-        "item": _item(source_intake.read_intake(session, ack["intake_id"]), digest(filename)),
+        "item": _item(
+            session,
+            source_intake.read_intake(session, ack["intake_id"]),
+            digest(filename),
+            source_intake.list_classifications(session, ack["intake_id"]),
+            month_id=month_id,
+        ),
     }

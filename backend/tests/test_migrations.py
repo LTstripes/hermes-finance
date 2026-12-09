@@ -107,10 +107,13 @@ def test_source_return_proof_upgrade_is_empty_preserves_0064_and_refuses_history
 
     path = tmp_path / "synthetic-proof-migration.db"
     previous = "0064_month_template_provenance"
-    assert run_alembic(path, "upgrade", previous).returncode == 0
+    # Populate through the current ORM before downgrading to this historical
+    # boundary. The ORM now maps columns added after revision 0064.
+    assert run_alembic(path, "upgrade", "head").returncode == 0
     database = create_database(path)
     save_service_month(database)
     database.engine.dispose()
+    assert run_alembic(path, "downgrade", previous).returncode == 0
 
     def existing_rows():
         with sqlite3.connect(path) as connection:
@@ -125,7 +128,12 @@ def test_source_return_proof_upgrade_is_empty_preserves_0064_and_refuses_history
     assert run_alembic(path, "upgrade", "head").returncode == 0
     assert revision_rows(path) == [REVISION]
     after = existing_rows()
-    assert {table: after[table] for table in before} == before
+    for table, rows in before.items():
+        upgraded_rows = after[table]
+        if rows:
+            assert [row[: len(rows[0])] for row in upgraded_rows] == rows
+        else:
+            assert upgraded_rows == []
     new_tables = after.keys() - before.keys()
     assert {
         "source_return_proofs",
@@ -458,7 +466,16 @@ def test_money_instrument_links_additive_populated_upgrade_downgrade(tmp_path):
                 (*row, None, None, None, None) for row in original
             ]
             for name, rows in journal.items():
-                assert connection.execute(f"SELECT * FROM {name} ORDER BY rowid").fetchall() == rows
+                migrated_rows = connection.execute(
+                    f"SELECT * FROM {name} ORDER BY rowid"
+                ).fetchall()
+                if rows:
+                    assert [row[: len(rows[0])] for row in migrated_rows] == rows
+                    assert all(
+                        value is None for row in migrated_rows for value in row[len(rows[0]) :]
+                    )
+                else:
+                    assert migrated_rows == []
             cursor = connection.execute(
                 "INSERT INTO instruments(name,instrument_type,isin) VALUES (?,?,?)",
                 ("АО Синтетический Ландыш", "bond", f"RU000A09999{cycle}"),
@@ -513,7 +530,13 @@ def test_money_instrument_links_additive_populated_upgrade_downgrade(tmp_path):
             )
             assert connection.execute(f"SELECT * FROM {table} ORDER BY id").fetchall() == original
             for name, rows in journal.items():
-                assert connection.execute(f"SELECT * FROM {name} ORDER BY rowid").fetchall() == rows
+                downgraded_rows = connection.execute(
+                    f"SELECT * FROM {name} ORDER BY rowid"
+                ).fetchall()
+                if downgraded_rows:
+                    assert [row[: len(downgraded_rows[0])] for row in rows] == downgraded_rows
+                else:
+                    assert rows == []
             assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
             assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
@@ -3321,7 +3344,9 @@ def test_investment_proof_migration_preserves_rows_sequence_and_legacy_guard_pro
     upgraded = run_alembic(path, "upgrade", "head")
     assert upgraded.returncode == 0, upgraded.stderr
     with sqlite3.connect(path) as connection:
-        assert connection.execute("SELECT * FROM source_return_proofs").fetchall() == previous
+        current = connection.execute("SELECT * FROM source_return_proofs").fetchall()
+        assert [row[: len(previous[0])] for row in current] == previous
+        assert all(row[-1] is None for row in current)
         assert connection.execute(
             "SELECT seq FROM sqlite_sequence WHERE name='source_return_proofs'"
         ).fetchone() == (100,)

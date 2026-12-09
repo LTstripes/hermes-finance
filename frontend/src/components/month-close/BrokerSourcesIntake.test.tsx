@@ -1,6 +1,6 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BrokerSource, BrokerSources } from "../../api/brokerSources";
 import { BrokerSourcesIntake } from "./BrokerSourcesIntake";
 
@@ -9,14 +9,33 @@ const api = vi.hoisted(() => ({
   upload: vi.fn(),
   intake: vi.fn(),
   identity: vi.fn(),
+  workflow: vi.fn(),
+  removeProof: vi.fn(),
+  deleteFile: vi.fn(),
+  decline: vi.fn(),
+  acceptOperation: vi.fn(),
+  batches: vi.fn(),
 }));
 vi.mock("../../api/brokerSources", () => ({
   readBrokerSources: api.read,
   uploadBrokerSources: api.upload,
   brokerFileIdentity: api.identity,
+  deleteInvestmentProof: api.removeProof,
+  deleteBrokerSourceFile: api.deleteFile,
+  declineSourceMoneyOperation: api.decline,
 }));
 vi.mock("../../api/sourceIntake", () => ({ readSourceIntake: api.intake }));
+vi.mock("../../api/brokerMonthlyWorkflow", () => ({
+  processBrokerMonthlyFiles: api.workflow,
+  acceptBrokerSourceOperation: api.acceptOperation,
+}));
 vi.mock("../../api/accounts", () => ({ listAccounts: async () => [] }));
+vi.mock("../../api/brokerIdentityMappings", () => ({
+  listBrokerIdentityMappings: async () => [],
+}));
+vi.mock("../../api/brokerMonths", () => ({ listBrokerMonths: api.batches }));
+vi.mock("../../api/cash", () => ({ listCashBalances: async () => [] }));
+vi.mock("../../api/investmentFlows", () => ({ listInvestmentFlows: async () => [] }));
 vi.mock("../../api/instruments", () => ({ listInstruments: async () => [] }));
 vi.mock("../../ui-v2/UiV2StatementImportSection", () => ({ confirmStatementApply: vi.fn() }));
 vi.mock("../SavedInvestmentReports", () => ({ SavedInvestmentReports: () => null }));
@@ -38,7 +57,7 @@ const source = (name: string, id: number | null = 1): BrokerSource => ({
   source_accounts: [name],
   covered_from: "2030-01-01",
   covered_to: "2030-01-31",
-  state: "needs_decision",
+  state: id === null ? "needs_decision" : "financial_data_accepted",
   exceptions: [],
   head_seq: 1,
   request_ids: ["save"],
@@ -74,6 +93,7 @@ function mount(closed = false) {
 beforeEach(() => {
   vi.resetAllMocks();
   api.read.mockResolvedValue(state());
+  api.batches.mockResolvedValue([]);
   api.identity.mockImplementation(async (file: File) => ({
     document_sha256: file.name,
     filename_digest: `${file.name}-name`,
@@ -83,6 +103,94 @@ beforeEach(() => {
     document_sha256: id === 1 ? "first.xml" : "second.xml",
     head_seq: 1,
   }));
+  api.workflow.mockImplementation(async (_month, files: File[], _sources, results) => ({
+    status: "partial",
+    title: "Выписки обработаны частично",
+    summary: `0/${files.length} файлов получили проверенный финансовый результат`,
+    files: files.map((file, index) => ({
+      name: file.name,
+      status: results[index]?.error ? "failed" : "partial",
+      summary: results[index]?.error?.message ?? "Нужно проверить сопоставление.",
+    })),
+  }));
+  api.removeProof.mockResolvedValue({ retired_proofs: 2, financial_effects: 0 });
+  api.deleteFile.mockResolvedValue({ retired_files: 1, retired_proofs: 1, financial_effects: 0 });
+  api.decline.mockResolvedValue({ classification: "unknown", status: "confirmed" });
+});
+
+afterEach(() => {
+  onlineManager.setOnline(true);
+});
+
+it("reads saved broker sources on a cold mount while the browser reports offline", async () => {
+  onlineManager.setOnline(false);
+  api.read.mockResolvedValue(
+    state([{ ...source("cold.xml"), filename: "cold.xml", state: "file_saved" }]),
+  );
+
+  mount();
+
+  expect(await screen.findByText("cold.xml")).toBeVisible();
+  expect(screen.queryByText("Загружаем файлы…")).not.toBeInTheDocument();
+  expect(api.read).toHaveBeenCalledTimes(1);
+});
+
+it("lists saved investment PDF coverage and retires only its proof after confirmation", async () => {
+  const report = {
+    ...source("investment-sha", null),
+    kind: "investment_pdf" as const,
+    filename: "investment.pdf",
+    row_count: 10,
+    accepted_count: 10,
+    proof_state: "current" as const,
+  };
+  api.read.mockResolvedValue(state([report]));
+  mount();
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(await within(files).findByText("investment.pdf")).toBeInTheDocument();
+  expect(screen.getByText("✓ 10 из 10 совпали")).toBeInTheDocument();
+  fireEvent.click(within(files).getByRole("button", { name: "Удалить файл" }));
+  const dialog = await screen.findByRole("alertdialog", {
+    name: "Удалить сохранённый файл?",
+  });
+  expect(
+    within(dialog).getByText(/Денежные записи, позиции и сделки не изменятся/),
+  ).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Удалить файл" }));
+  await waitFor(() => expect(api.deleteFile).toHaveBeenCalledWith(12, report));
+});
+
+it("deletes an unapplied XML source through the safe source journal", async () => {
+  const item = { ...source("first.xml"), filename: "first.xml", deletable: true };
+  api.read.mockResolvedValue(state([item]));
+  mount();
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  await within(files).findByText("first.xml");
+  fireEvent.click(within(files).getByRole("button", { name: "Удалить файл" }));
+  const dialog = await screen.findByRole("alertdialog", { name: "Удалить сохранённый файл?" });
+  expect(
+    within(dialog).getByText(/только неизменённые факты, принадлежащие исключительно этой выписке/),
+  ).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Удалить файл" }));
+  await waitFor(() => expect(api.deleteFile).toHaveBeenCalledWith(12, item));
+});
+
+it("restores the verified PDF summary from saved state after a reload", async () => {
+  api.read.mockResolvedValue(
+    state([
+      {
+        ...source("investment-sha", null),
+        kind: "investment_pdf",
+        filename: "investment.pdf",
+        row_count: 10,
+        accepted_count: 10,
+        proof_state: "current",
+      },
+    ]),
+  );
+  mount();
+  expect(await screen.findByText("✓ 10 из 10 совпали")).toBeInTheDocument();
+  expect(screen.queryByText(/Это сверка, не денежная запись/)).not.toBeInTheDocument();
 });
 
 it("drops XML and PDF together, keeps successful siblings and retries only the PDF", async () => {
@@ -90,8 +198,8 @@ it("drops XML and PDF together, keeps successful siblings and retries only the P
   const second = source("second.xml", 2);
   const pdf = source("income.pdf", null);
   mount();
-  await screen.findByText("Здесь появятся выписки после загрузки.");
-  expect(screen.getAllByLabelText("Выбрать файлы")).toHaveLength(1);
+  await screen.findByText("Для месяца ещё нет файлов.");
+  expect(screen.getAllByLabelText("Загрузить файлы")).toHaveLength(1);
   api.read.mockResolvedValue(state([first, second]));
   api.upload.mockResolvedValueOnce({
     ...state([first, second]),
@@ -106,13 +214,10 @@ it("drops XML and PDF together, keeps successful siblings and retries only the P
     new File(["b"], "second.xml"),
     new File(["c"], "income.pdf"),
   ];
-  fireEvent.drop(
-    screen.getByRole("group", {
-      name: "Перетащи сюда XML и PDF",
-    }),
-    { dataTransfer: { files } },
-  );
-  await screen.findByText("income.pdf: Не удалось прочитать PDF.");
+  fireEvent.drop(screen.getByRole("button", { name: /Загрузить файлы/ }), {
+    dataTransfer: { files },
+  });
+  await screen.findByText(/Не удалось прочитать PDF/);
   expect(api.upload.mock.calls[0][1]).toEqual(files);
   api.read.mockResolvedValue(state([first, second, pdf]));
   api.upload.mockResolvedValueOnce({
@@ -120,17 +225,103 @@ it("drops XML and PDF together, keeps successful siblings and retries only the P
     results: [{ index: 0, item: pdf, error: null, duplicate: false }],
   });
   fireEvent.click(screen.getByRole("button", { name: "Повторить проблемные файлы" }));
-  await screen.findByText("Выплаты ждут проверки");
+  fireEvent.click(screen.getByText("Технические подробности"));
+  await screen.findByRole("button", { name: "Проверить выплаты" });
   expect(api.upload.mock.calls[1][1]).toEqual([files[2]]);
   expect(api.upload.mock.calls[1][2]).toEqual(api.upload.mock.calls[0][2]);
   expect(screen.queryByText("synthetic")).not.toBeInTheDocument();
 });
 
+it("returns one result after selecting two XML originals and one investment PDF", async () => {
+  const first = source("first.xml", 1);
+  const second = source("second.xml", 2);
+  const files = [
+    new File(["a"], "first.xml"),
+    new File(["b"], "second.xml"),
+    new File(["c"], "investment.pdf"),
+  ];
+  api.read.mockResolvedValue(state([first, second]));
+  api.upload.mockResolvedValue({
+    ...state([first, second]),
+    results: [
+      { index: 0, item: first, error: null },
+      { index: 1, item: second, error: null },
+      {
+        index: 2,
+        item: null,
+        error: {
+          code: "broker_source_investment_pdf",
+          message: "Инвестиционный отчёт готов к сверке выплат.",
+        },
+      },
+    ],
+  });
+  api.workflow.mockResolvedValue({
+    status: "success",
+    title: "Выписки успешно обработаны",
+    summary: "3/3 файлов получили проверенный финансовый результат.",
+    files: files.map((file) => ({
+      name: file.name,
+      status: "processed",
+      summary: "Сохранено и независимо перечитано.",
+    })),
+  });
+  mount();
+  await screen.findByLabelText("Загрузить файлы");
+  fireEvent.drop(screen.getByRole("button", { name: /Загрузить файлы/ }), {
+    dataTransfer: { files },
+  });
+  await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(
+    within(screen.getByRole("region", { name: "Файлы месяца" })).getAllByText("XML-выписка"),
+  ).toHaveLength(2);
+  expect(api.upload).toHaveBeenCalledTimes(1);
+  expect(api.upload.mock.calls[0][1]).toEqual(files);
+  expect(api.workflow).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("button", { name: "Сохранить данные месяца" })).not.toBeInTheDocument();
+});
+
+it("shows partial XML facts without repeating the confirmed readback", async () => {
+  const file = new File(["a"], "first.xml");
+  const saved = source("first.xml");
+  api.read.mockResolvedValue(state([saved]));
+  api.upload.mockResolvedValue({
+    ...state([saved]),
+    results: [{ index: 0, item: saved, error: null }],
+  });
+  api.workflow.mockResolvedValue({
+    status: "unconfirmed",
+    title: "Результат записи не подтверждён",
+    summary:
+      "0/1 файлов получили проверенный финансовый результат; 1 результат записи не подтверждён чтением.",
+    files: [
+      {
+        name: file.name,
+        status: "unconfirmed",
+        summary: "Позиции, остаток и сделки XML записаны и перечитаны.",
+        confirmed: ["Позиции, остаток и сделки XML"],
+        unconfirmed: "Money",
+      },
+    ],
+  });
+  mount();
+  await screen.findByLabelText("Загрузить файлы");
+  fireEvent.change(screen.getByLabelText("Загрузить файлы"), {
+    target: { files: [file] },
+  });
+
+  expect(screen.getAllByText("XML-выписка")[0]).toBeVisible();
+  expect(
+    screen.queryByText(/файлов получили проверенный финансовый результат/),
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Файлы месяца" })).toBeVisible();
+});
+
 it("recovers a lost upload response through GET without replaying POST", async () => {
   mount();
-  await screen.findByText("Здесь появятся выписки после загрузки.");
+  await screen.findByText("Для месяца ещё нет файлов.");
   api.upload.mockRejectedValueOnce(new Error("lost ACK"));
-  fireEvent.change(screen.getByLabelText("Выбрать файлы"), {
+  fireEvent.change(screen.getByLabelText("Загрузить файлы"), {
     target: { files: [new File(["a"], "first.xml")] },
   });
   await screen.findByText("Ответ загрузки не получен; проверь сохранённый результат.");
@@ -140,16 +331,27 @@ it("recovers a lost upload response through GET without replaying POST", async (
   expect(api.upload).toHaveBeenCalledTimes(1);
 });
 
-it("reads saved warnings after remount and opens existing decisions without dismissing a finding", async () => {
-  api.read.mockResolvedValue(state([source("first.xml")]));
+it("keeps non-actionable reviewer remarks out of the decision status after remount", async () => {
+  api.read.mockResolvedValue(
+    state([
+      {
+        ...source("first.xml"),
+        state: "needs_decision",
+        review_issues: [{ code: "source_intake_currency_conflict", name: "Synthetic bond" }],
+      },
+    ]),
+  );
   const first = mount();
-  await screen.findByText("Не принято в месяц");
+  await screen.findByText("Файл сохранён · данные не подтверждены");
+  expect(screen.queryByText("Требует проверки")).not.toBeInTheDocument();
   first.unmount();
   const second = mount();
-  await screen.findByText("Не принято в месяц");
+  await screen.findByText("Файл сохранён · данные не подтверждены");
+  expect(screen.queryByText("Требует проверки")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("Технические подробности"));
   fireEvent.click(screen.getByRole("button", { name: "Проверить и принять" }));
   expect(second.onReview).toHaveBeenCalledWith(1, true);
-  expect(screen.getByText("Не принято в месяц")).toBeInTheDocument();
+  expect(screen.getByText("Файл сохранён · данные не подтверждены")).toBeInTheDocument();
   expect(api.upload).not.toHaveBeenCalled();
 });
 
@@ -157,7 +359,8 @@ it("requires the original PDF after reload and reuses it in the existing selecte
   const pdf = source("income.pdf", null);
   api.read.mockResolvedValue(state([pdf]));
   mount();
-  await screen.findByText("Выплаты ждут проверки");
+  fireEvent.click(await screen.findByText("Технические подробности"));
+  await screen.findByRole("button", { name: "Проверить выплаты" });
   fireEvent.click(screen.getByRole("button", { name: "Проверить выплаты" }));
   await screen.findByText(
     "Выбери исходный PDF в зоне загрузки, чтобы проверить и принять его выплаты.",
@@ -166,20 +369,20 @@ it("requires the original PDF after reload and reuses it in the existing selecte
     ...state([pdf]),
     results: [{ index: 0, item: pdf, error: null, duplicate: true }],
   });
-  fireEvent.change(screen.getByLabelText("Выбрать файлы"), {
+  fireEvent.change(screen.getByLabelText("Загрузить файлы"), {
     target: { files: [new File(["c"], "income.pdf")] },
   });
-  await screen.findByText("Этот файл уже загружен.");
+  await waitFor(() => expect(api.workflow).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByRole("button", { name: "Проверить выплаты" }));
   await screen.findByText("Разбор выбранного PDF: income.pdf");
-  expect(screen.getAllByLabelText("Выбрать файлы")).toHaveLength(1);
+  expect(screen.getAllByLabelText("Загрузить файлы")).toHaveLength(1);
 });
 
 it("does not offer uploading in a closed month", async () => {
   api.read.mockResolvedValue(state([{ ...source("first.xml"), state: "financial_data_accepted" }]));
   mount(true);
-  await screen.findByText("Принято в месяц");
-  expect(screen.queryByLabelText("Выбрать файлы")).not.toBeInTheDocument();
+  await screen.findByText("✓ Загружен");
+  expect(screen.queryByLabelText("Загрузить файлы")).not.toBeInTheDocument();
   await waitFor(() => expect(api.upload).not.toHaveBeenCalled());
 });
 
@@ -193,16 +396,15 @@ it("keeps recognized structure information in details after remount without requ
   };
   api.read.mockResolvedValue(state([saved]));
   const first = mount();
-  await screen.findByText("Не принято в месяц");
+  await screen.findByText("Файл сохранён · данные не подтверждены");
   first.unmount();
   mount();
-  await screen.findByText("Не принято в месяц");
+  await screen.findByText("Файл сохранён · данные не подтверждены");
+  fireEvent.click(screen.getByText("Технические подробности"));
   expect(screen.getByRole("button", { name: "Проверить и принять" })).toBeEnabled();
   expect(screen.queryByText(/Нужен разбор файлов/)).not.toBeInTheDocument();
   expect(api.upload).not.toHaveBeenCalled();
-  expect(screen.getByText("4_Transfers_unsupported").closest("details")).not.toHaveAttribute(
-    "open",
-  );
+  expect(screen.queryByText("4_Transfers_unsupported")).not.toBeInTheDocument();
 });
 
 it("keeps all closed-month file remarks under the details", async () => {
@@ -214,46 +416,262 @@ it("keeps all closed-month file remarks under the details", async () => {
   }));
   api.read.mockResolvedValue(state([item]));
   mount(true);
-  fireEvent.click(screen.getByText("Подробнее о разборе файлов"));
+  fireEvent.click(screen.getByText("Технические подробности"));
   const remarks = await screen.findByRole("region", { name: "Замечания к выпискам" });
-  expect(within(remarks).getByRole("heading")).toHaveTextContent("7");
+  expect(within(remarks).getByRole("heading")).toHaveTextContent("Замечания к выпискам");
   expect(within(remarks).getAllByRole("listitem")).toHaveLength(7);
   expect(api.upload).not.toHaveBeenCalled();
 });
 
-it("shows the witnessed operation and one review action while accepted siblings remain saved", async () => {
+it("accepts one saved operation directly, then hides it after an independent read", async () => {
+  const operation = {
+    occurrence: { import_id: 41, section: "money" as const, ordinal: 7 },
+    description: "Пополнение",
+    account_id: 41,
+    date: "2030-01-17",
+    signed_amount: "500.00",
+    currency: "RUB",
+    classification: "external_deposit",
+    reason: "Запись ещё не подтверждена чтением денежных операций.",
+    action: "accept" as const,
+  };
+  const item = { ...source("first.xml"), intake_id: 4, operation_issues: [operation] };
+  api.read.mockResolvedValueOnce(state([item]));
   api.read.mockResolvedValue(
-    state([
-      {
-        ...source("IIS"),
-        review_issues: [
-          {
-            code: "source_intake_currency_conflict",
-            name: "Synthetic bond",
-            isin: "RU000A000001",
-            source_account: "IIS",
-            date: "2030-01-17",
-            amount: "500.00",
-            currency: "RUB",
-            section: "money",
-            ordinal: 2,
-          },
-        ],
-      },
-      { ...source("Broker", 2), state: "financial_data_accepted" },
-    ]),
+    state([{ ...item, operation_issues: [], state: "financial_data_accepted" }]),
   );
+  api.acceptOperation.mockResolvedValue({ request_id: "money-v2" });
   const { onReview } = mount();
-  await screen.findByText("Не принято в месяц");
-  expect(screen.getByText(/Synthetic bond/)).not.toBeVisible();
-  fireEvent.click(screen.getByText("Подробнее о разборе файлов"));
-  expect(screen.getByText(/Synthetic bond/)).toBeVisible();
-  expect(screen.getByText(/17.01.2030.*Сумма:/)).toBeVisible();
-  expect(screen.getAllByRole("button", { name: "Проверить и принять" })).toHaveLength(1);
-  expect(screen.getByText("Принято в месяц")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Проверить и принять" }));
-  expect(onReview).toHaveBeenCalledWith(1, true);
+  expect(await screen.findByRole("region", { name: "Требуется решение" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Принять из выписки" }));
+  const original = new File(["xml"], "first.xml");
+  fireEvent.change(screen.getByLabelText("Загрузить файлы"), {
+    target: { files: [original] },
+  });
+  await waitFor(() =>
+    expect(api.acceptOperation).toHaveBeenCalledWith(12, item, operation, original),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "Требуется решение" })).not.toBeInTheDocument(),
+  );
+  expect(onReview).not.toHaveBeenCalled();
   expect(api.upload).not.toHaveBeenCalled();
+});
+
+it("refreshes payout summary immediately after declining a disputed operation", async () => {
+  const operation = {
+    occurrence: { import_id: 9, section: "money" as const, ordinal: 7 },
+    description: "Пополнение",
+    account_id: 41,
+    date: "2030-01-15",
+    signed_amount: "1000.00",
+    currency: "RUB",
+    classification: "unknown",
+    reason: "Не удалось однозначно определить тип операции.",
+    action: "review" as const,
+  };
+  const item = { ...source("first.xml", 4), operation_issues: [operation] };
+  api.read.mockResolvedValue(state([item]));
+  api.upload.mockResolvedValue({ ...state([item]), results: [{ index: 0, item, error: null }] });
+  api.intake.mockResolvedValue({
+    id: 4,
+    document_sha256: "first.xml",
+    head_seq: 1,
+    money_classifications: [
+      { source_reference: `money:4:money:7:${"a".repeat(64)}`, classification: "unknown" },
+    ],
+  });
+  api.workflow.mockResolvedValue({
+    status: "partial",
+    title: "",
+    summary: "",
+    files: [
+      {
+        name: "first.xml",
+        intakeId: 4,
+        accountId: 41,
+        accountName: "Счёт",
+        status: "partial",
+        payouts: "Требует проверки",
+        operationIssues: [operation],
+        summary: "",
+      },
+    ],
+  });
+  mount();
+  fireEvent.change(await screen.findByLabelText("Загрузить файлы"), {
+    target: { files: [new File(["xml"], "first.xml")] },
+  });
+  const result = await screen.findByRole("region", { name: "Результат" });
+  await within(result).findByText("Требует проверки");
+  api.read.mockResolvedValue(state([{ ...item, operation_issues: [] }]));
+  fireEvent.click(screen.getByRole("button", { name: "Не принимать" }));
+  await waitFor(() =>
+    expect(within(result).queryByText("Требует проверки")).not.toBeInTheDocument(),
+  );
+});
+
+it("shows the concrete source-matching action for an unprepared deposit", async () => {
+  const operation = {
+    occurrence: { import_id: 41, section: "money" as const, ordinal: 7 },
+    description: "Пополнение",
+    account_id: 41,
+    date: "2030-01-17",
+    signed_amount: "500.00",
+    currency: "RUB",
+    classification: "external_deposit",
+    reason: "Сопоставь пополнение с внешним источником средств.",
+    action: "review" as const,
+  };
+  const item = { ...source("first.xml"), intake_id: 4, operation_issues: [operation] };
+  api.read.mockResolvedValue(state([item]));
+  const { onReview } = mount();
+  const decisions = await screen.findByRole("region", { name: "Требуется решение" });
+
+  fireEvent.click(
+    within(decisions).getByRole("button", { name: "Сопоставить источник пополнения" }),
+  );
+
+  expect(onReview).toHaveBeenCalledWith(4, true);
+  expect(screen.queryByRole("button", { name: "Принять из выписки" })).not.toBeInTheDocument();
+  expect(api.acceptOperation).not.toHaveBeenCalled();
+});
+
+it("keeps the batch result concise and hides technical or non-actionable details", async () => {
+  const item = source("first.xml");
+  api.read.mockResolvedValue(state([item]));
+  api.upload.mockResolvedValue({
+    ...state([item]),
+    results: [{ index: 0, item, error: null }],
+  });
+  api.workflow.mockResolvedValue({
+    status: "partial",
+    title: "Загружено частично",
+    summary: "Проверена часть финансового результата.",
+    files: [
+      {
+        name: "first.xml",
+        status: "partial",
+        summary: "Позиции и остаток сохранены; один перевод не обработан.",
+        confirmed: ["Позиции, остаток и сделки XML записаны и перечитаны"],
+        details: ["5_UFSR_unsupported", "pending_not_cash", "4_Transfers_unsupported"],
+      },
+    ],
+  });
+  mount();
+  fireEvent.change(await screen.findByLabelText("Загрузить файлы"), {
+    target: { files: [new File(["xml"], "first.xml")] },
+  });
+
+  expect(await screen.findByText("✓ Загружен")).toBeVisible();
+  expect(screen.queryByText("Требуется решение")).not.toBeInTheDocument();
+  expect(screen.queryByText("5_UFSR_unsupported")).not.toBeInTheDocument();
+  expect(screen.queryByText("pending_not_cash")).not.toBeInTheDocument();
+});
+
+it("lets the owner explicitly decline one disputed row and reads the saved choice", async () => {
+  const operation = {
+    occurrence: { import_id: 9, section: "money" as const, ordinal: 7 },
+    description: "Пополнение",
+    account_id: 41,
+    date: "2030-01-15",
+    signed_amount: "1000.00",
+    currency: "RUB",
+    classification: "unknown",
+    reason: "Не удалось однозначно определить тип операции.",
+    action: "review" as const,
+  };
+  const item = { ...source("first.xml"), intake_id: 4, operation_issues: [operation] };
+  api.read.mockResolvedValueOnce(state([item]));
+  api.read.mockResolvedValue(state([]));
+  api.intake.mockResolvedValue({
+    id: 4,
+    document_sha256: "first.xml",
+    head_seq: 1,
+    money_classifications: [
+      { source_reference: `money:4:money:7:${"a".repeat(64)}`, classification: "unknown" },
+    ],
+  });
+  mount();
+  expect(await screen.findByRole("region", { name: "Требуется решение" })).toBeVisible();
+  expect(screen.getByText("Пополнение")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Не принимать" }));
+  await waitFor(() =>
+    expect(api.decline).toHaveBeenCalledWith(4, `money:4:money:7:${"a".repeat(64)}`),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "Требуется решение" })).not.toBeInTheDocument(),
+  );
+  expect(api.upload).not.toHaveBeenCalled();
+});
+
+it("shows a green saved status without a decision section when no operation is unresolved", async () => {
+  const legacy = {
+    ...source("legacy.xml"),
+    filename: null,
+    filename_account: undefined,
+    source_accounts: ["123456789-000"],
+    operation_issues: [],
+    review_issues: [],
+  };
+  api.read.mockResolvedValue(state([legacy]));
+  const { container } = mount();
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(await within(files).findByText("XML-выписка")).toBeVisible();
+  expect(await within(files).findByText("✓ Загружен")).toBeVisible();
+  expect(screen.queryByText("123456789-000")).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Требуется решение" })).not.toBeInTheDocument();
+  expect(container.querySelectorAll("h3")).toHaveLength(0);
+  expect(container.querySelector("#month-panel-total")?.textContent).toBe("");
+});
+
+it("distinguishes a saved XML and a stale PDF from accepted data", async () => {
+  const xml = { ...source("saved.xml"), state: "file_saved" as const, filename: "saved.xml" };
+  const pdf = {
+    ...source("report.pdf", null),
+    kind: "investment_pdf" as const,
+    proof_state: "stale" as const,
+    filename: "report.pdf",
+  };
+  api.read.mockResolvedValue(state([xml, pdf]));
+  mount();
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(await within(files).findByText("Файл сохранён · данные не подтверждены")).toBeVisible();
+  expect(within(files).getByText("Сверка устарела")).toBeVisible();
+  expect(within(files).queryByText("✓ Загружен")).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Требуется решение" })).not.toBeInTheDocument();
+});
+
+it("shows a BrokerMonth-accepted file as loaded while bookkeeping remains incomplete", async () => {
+  const xml = { ...source("accepted.xml"), state: "file_saved" as const, filename: "accepted.xml" };
+  api.read.mockResolvedValue(state([xml]));
+  api.batches.mockResolvedValue([
+    {
+      contract_version: "broker_month_v1",
+      reporting_month_id: month.id,
+      request_id: "accepted-request",
+      account_id: 1,
+      import_id: 1,
+      confirmation_digest: "confirmation",
+      status: "draft",
+      bookkeeping_ready: false,
+      exceptions: [],
+      accepted: {
+        document: { document_sha256: "accepted.xml" },
+        position_ids: [],
+        cash_id: 1,
+        trade_ids: [],
+        source_digest: "source",
+        projection_digest: "projection",
+      },
+    },
+  ]);
+
+  mount();
+
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(await within(files).findByText("✓ Загружен")).toBeVisible();
+  expect(within(files).queryByText("Файл сохранён · данные не подтверждены")).toBeNull();
 });
 
 it("shows the checklist warning count instead of a healthy file-ingestion status", async () => {

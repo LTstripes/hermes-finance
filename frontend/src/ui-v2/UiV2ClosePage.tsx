@@ -392,13 +392,10 @@ export default function UiV2ClosePage() {
           >
             <header className={monthStyles.workHeader}>
               {panel !== "close" ? <h2>{panelLabel}</h2> : null}
-              {panel !== "close" ? (
+              {panel !== "close" && panel !== "brokers" ? (
                 <strong className={monthStyles.workTotal}>
                   {panel === "payouts" ? "Купоны и дивиденды: " : null}
-                  {panel === "payouts" ||
-                  panel === "budget" ||
-                  panel === "positions" ||
-                  panel === "brokers" ? (
+                  {panel === "payouts" || panel === "budget" || panel === "positions" ? (
                     <span id="month-panel-total" />
                   ) : panelStep ? (
                     closed && panelStep.figure?.kind === "money" ? (

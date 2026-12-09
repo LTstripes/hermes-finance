@@ -54,6 +54,8 @@ def _owner_inventory(session, *, keys=None):
         (ExecutedTradeOccurrence, "trade", "trade_id"),
     ):
         for row in session.scalars(select(model)):
+            if isinstance(row, BrokerMoneyOccurrenceOwner) and row.retired_at is not None:
+                continue
             if keys is not None and key(row) not in keys:
                 continue
             result.append(

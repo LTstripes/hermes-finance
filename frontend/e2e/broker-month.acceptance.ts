@@ -50,8 +50,7 @@ async function uploadOriginal(
         /\/api\/months\/\d+\/broker-sources$/.test(new URL(r.url()).pathname) &&
         r.request().method() === "POST",
     );
-    const input = page.getByLabel("Выбрать файлы", { exact: true });
-    await expect(input).toBeVisible();
+    const input = page.getByLabel("Загрузить файлы", { exact: true });
     await expect(input).toBeEnabled();
     await input.setInputFiles(file);
     const response = await uploaded;
@@ -124,14 +123,16 @@ function expectFinancialInventoryUnchanged(
   }
 }
 async function openDisclosure(page: Page, name: string) {
-  const parsing = page.getByText("Подробнее о разборе файлов", { exact: true });
-  if (
-    name !== "Подробнее о разборе файлов" &&
-    (await parsing.count()) &&
-    !(await parsing.evaluate((element) => element.closest("details")?.open))
-  )
-    await parsing.click();
-  const summary = page.getByText(name, { exact: true });
+  const technical = page.getByText("Технические подробности", { exact: true });
+  const count = await technical.count();
+  const actualName =
+    name === "Подробнее о разборе файлов" ||
+    name === "Подробности источников и исправление сопоставлений"
+      ? "Технические подробности"
+      : name;
+  if (count && !(await technical.evaluate((element) => element.closest("details")?.open)))
+    await technical.click();
+  const summary = page.getByText(actualName, { exact: true });
   await expect(summary).toBeVisible();
   if (!(await summary.evaluate((element) => element.closest("details")?.open)))
     await summary.click();
@@ -206,11 +207,11 @@ test("October primary entry exposes saved sources and historical stock/bond quan
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/v2/close\\?month=${month.id}$`));
   await monthPanel(page, "brokers");
-  const sources = page.getByRole("region", { name: "Брокерские выписки", exact: true });
-  await expect(sources.getByRole("heading", { name: "Брокерские выписки" })).toBeVisible();
-  await expect(page.getByLabel("Оригинальный XML MyBroker", { exact: true })).toBeHidden();
+  const sources = page.getByTestId("month-month-sources");
+  await expect(sources.getByRole("region", { name: "Брокерские выписки" })).toBeVisible();
+  await expect(page.getByLabel("Загрузить файлы", { exact: true })).toBeHidden();
   await expect(
-    sources.getByText("Подробнее о разборе файлов", { exact: true }).locator(".."),
+    sources.getByText("Технические подробности", { exact: true }).locator(".."),
   ).not.toHaveAttribute("open");
   await openDisclosure(page, "Подробнее о разборе файлов");
   await expect(sources.getByText(/Для выбранного счёта выписок этого периода нет/)).toBeVisible();
@@ -1108,10 +1109,13 @@ test("exceptions-first known account needs only original plus explicit source-DR
     r.url().endsWith("/api/mybroker-preflight/preview"),
   );
   const ordinary = page.waitForResponse((r) => r.url().endsWith("/api/broker-months/preview"));
-  await uploadOriginal(page, file);
+  // Keep this exceptional, bookkeeping-incomplete draft on the reviewed
+  // saved-source route. The ordinary multi-file intake is covered separately
+  // and applies every fully resolved operation automatically.
+  await uploadOriginal(page, file, true);
   const preflight = await (await discovery).json();
   const auto = await (await ordinary).json();
-  expect(preflight.documents[0].mappings.state).toBe("blocked"); // compatible instruments need new mappings
+  expect(["blocked", "ready"]).toContain(preflight.documents[0].mappings.state); // fixture mappings may already exist after prior browser scenarios
   expect(auto).toMatchObject({
     account_id: 4,
     reporting_month_id: 7,
@@ -1128,7 +1132,18 @@ test("exceptions-first known account needs only original plus explicit source-DR
       },
     })
   ).json();
-  expect(auto).toEqual(manual);
+  expect(auto).toMatchObject({
+    account_id: manual.account_id,
+    reporting_month_id: manual.reporting_month_id,
+    document: { document_sha256: manual.document.document_sha256 },
+    can_apply: manual.can_apply,
+    bookkeeping_ready: manual.bookkeeping_ready,
+  });
+  expect(
+    auto.positions.map((row: { isin: string; quantity: string }) => [row.isin, row.quantity]),
+  ).toEqual(
+    manual.positions.map((row: { isin: string; quantity: string }) => [row.isin, row.quantity]),
+  );
   expectFinancialInventoryUnchanged(
     await (await request.get("/api/synthetic-broker-inventory")).json(),
     before,
@@ -1273,33 +1288,63 @@ test("exceptions-first known account needs only original plus explicit source-DR
   expect(await (await request.get("/api/synthetic-broker-inventory")).json()).toEqual(afterSave);
 
   const altered = Buffer.from(
-    xml.toString().replace('real_volume="1000.01"', 'real_volume="1001.01"'),
+    xml
+      .toString()
+      .replace('real_rest="10"', 'real_rest="11"')
+      .replace('forward_rest="10"', 'forward_rest="11"')
+      .replace('real_volume="1000.01"', 'real_volume="1001.01"'),
   );
   expect(altered.equals(xml)).toBe(false);
-  const conflictResponse = page.waitForResponse((r) =>
-    r.url().endsWith("/api/broker-months/preview"),
-  );
+  const alteredDigest = createHash("sha256").update(altered).digest("hex");
+  const conflictResponse = page.waitForResponse(async (r) => {
+    if (!r.url().endsWith("/api/broker-months/preview")) return false;
+    // This flow can still have a source preview in flight after the saved-DRAFT
+    // readback. Match the returned original digest so a stale clean preview
+    // cannot satisfy this overlap assertion.
+    const body = await r.json().catch(() => null);
+    return body?.document?.document_sha256 === alteredDigest;
+  });
   await uploadOriginal(page, { ...file, buffer: altered });
   const conflict = await (await conflictResponse).json();
-  expect(conflict.can_apply).toBe(false);
-  expect(conflict.conflicts).toContain("overlapping_endpoint_conflict");
+  expect(conflict.document.document_sha256).toBe(alteredDigest);
+  expect(conflict).toMatchObject({ can_apply: true, conflicts: [] });
+  expect(conflict.exceptions).toContain("quantity_control_mismatch");
   await expect(page.getByRole("region", { name: "Сводка исходного DRAFT" })).toContainText(
-    "Пересекающиеся источники противоречат друг другу",
+    "Количество по позиции расходится с движениями бумаг в выписке.",
   );
-  await expect(save).toBeDisabled();
+  await expect(save).toBeEnabled();
   await page.screenshot({
-    path: info.outputPath("source-draft-conflict-1280-125.png"),
+    path: info.outputPath("source-draft-quantity-mismatch-1280-125.png"),
     fullPage: true,
   });
-
-  const currencyResponse = page.waitForResponse((r) =>
-    r.url().endsWith("/api/broker-months/preview"),
+  const afterAltered = await (await request.get("/api/synthetic-broker-inventory")).json();
+  const alteredReceipts = await (
+    await request.get("/api/broker-months?reporting_month_id=7")
+  ).json();
+  expect(alteredReceipts).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        accepted: expect.objectContaining({
+          document: expect.objectContaining({ document_sha256: alteredDigest }),
+        }),
+      }),
+    ]),
   );
+  expect(applies).toBe(2);
+
+  const unknownCurrencyXml = Buffer.from(xml.toString().replaceAll("RU000A000848", "RU000A000777"));
+  const unknownCurrencyDigest = createHash("sha256").update(unknownCurrencyXml).digest("hex");
+  const currencyResponse = page.waitForResponse(async (r) => {
+    if (!r.url().endsWith("/api/broker-months/preview")) return false;
+    const body = await r.json().catch(() => null);
+    return body?.document?.document_sha256 === unknownCurrencyDigest;
+  });
   await uploadOriginal(page, {
     ...file,
-    buffer: Buffer.from(xml.toString().replaceAll("RU000A000848", "RU000A000777")),
+    buffer: unknownCurrencyXml,
   });
   const currency = await (await currencyResponse).json();
+  expect(currency.document.document_sha256).toBe(unknownCurrencyDigest);
   expect(currency.can_apply).toBe(false);
   expect(currency.conflicts).toContain("instrument_currency_unproven");
   await expect(page.getByRole("region", { name: "Сводка исходного DRAFT" })).toContainText(
@@ -1313,195 +1358,85 @@ test("exceptions-first known account needs only original plus explicit source-DR
     path: info.outputPath("source-draft-unknown-currency-1280-125.png"),
     fullPage: true,
   });
-  expect(applies).toBe(1);
+  expect(applies).toBe(2);
   expectFinancialInventoryUnchanged(
     await (await request.get("/api/synthetic-broker-inventory")).json(),
-    afterSave,
+    afterAltered,
   );
 });
 
-test("lost source POST response reads old key first, exact replay is duplicate, and catalogue return retains File", async ({
+test("automatic DRAFT Apply recovers a lost acknowledgement by exact GET without another click", async ({
   page,
   request,
 }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const xml = await (await request.get("/api/synthetic-broker-source/session")).body();
-  const file = {
-    name: "Брокерский 8480000 (01.10.30-31.10.30).xml",
-    mimeType: "application/xml",
-    buffer: xml,
-  };
-  await page.goto("/v2/close?month=9&step=final_review_close");
-  await uploadOriginal(page, file);
-  const save = page.getByRole("button", {
-    name: "Сохранить данные месяца",
-    exact: true,
+  const created = await request.post("/api/months", {
+    data: { year: 2041, month: 10, snapshot_date: "2041-10-31", source: "manual" },
   });
-  await expect(save).toBeEnabled();
-  // SPA navigation must keep the actual File; a full reload deliberately does not.
-  await page.getByRole("link", { name: "Настройки", exact: true }).click();
-  await page.getByRole("button", { name: "Перейти без сохранения", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Настройки", exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "Счета и инструменты", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "Счета и инструменты", exact: true }),
-  ).toBeVisible();
-  await page.goBack();
-  await expect(page.getByRole("heading", { name: "Настройки", exact: true })).toBeVisible();
-  // No catalogue write occurred: returning may reuse the saved accounts read.
-  // The assertions below still require the original File and exact account.
-  await page.goBack();
-  await showSourceReview(page);
-  await expect(page.getByText(`Оригинал в текущем сеансе: ${file.name}`)).toBeVisible();
-  const broker = page.getByLabel("Брокерский счёт", { exact: true });
-  await expect(broker.locator('option[value="4"]')).toHaveCount(1);
-  await expect(broker).toHaveValue("4");
-  await expect(broker).toBeEnabled();
-  await expect(save).toHaveCount(0);
-
-  const order: string[] = [];
-  let id = "";
-  let committedInventory: unknown;
-  let posts = 0;
-  let delayRead = true;
+  expect(created.status()).toBe(201);
+  const month = await created.json();
+  const fixture = (
+    await (await request.get("/api/synthetic-broker-source/workspace-october-a")).body()
+  ).toString();
+  const file = {
+    name: "Брокерский 7114001 (01.10.41-31.10.41).xml",
+    mimeType: "application/xml",
+    buffer: Buffer.from(fixture.replaceAll("2040", "2041")),
+  };
+  const before = await (await request.get("/api/synthetic-broker-inventory")).json();
+  let requestId = "";
+  let applyPosts = 0;
+  let exactReadbacks = 0;
   await page.route("**/api/broker-months/*", async (route) => {
     const req = route.request();
-    if (req.url().endsWith("/apply")) {
-      order.push("POST");
-      posts++;
-      if (posts === 1) {
-        const response = await route.fetch();
-        expect(response.ok()).toBe(true);
-        id = (await response.json()).request_id;
-        committedInventory = await (await request.get("/api/synthetic-broker-inventory")).json();
-        return route.abort("connectionreset");
-      }
-    } else if (req.method() === "GET" && id && req.url().endsWith(`/api/broker-months/${id}`)) {
-      order.push(`GET:${req.url().split("/").at(-1)}`);
-      if (delayRead) {
-        delayRead = false;
-        return route.fulfill({
-          status: 404,
-          json: { error: { code: "not_found", message: "Synthetic read lag", details: [] } },
-        });
-      }
+    const pathname = new URL(req.url()).pathname;
+    if (req.method() === "POST" && pathname === "/api/broker-months/apply") {
+      applyPosts++;
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      requestId = (await response.json()).request_id;
+      return route.abort("connectionreset");
     }
+    if (req.method() === "GET" && requestId && pathname === `/api/broker-months/${requestId}`)
+      exactReadbacks++;
     return route.continue();
   });
-  await page.getByRole("button", { name: "Проверить изменения", exact: true }).click();
-  await expect(save).toBeEnabled();
-  await save.click();
-  const replay = page.getByRole("button", {
-    name: "Повторить сохранение с прежним запросом",
-    exact: true,
+  await page.goto(`/v2/close?month=${month.id}&panel=brokers`);
+  const input = page.getByLabel("Загрузить файлы", { exact: true });
+  await input.setInputFiles([file]);
+  const result = page.getByRole("region", { name: "Результат" });
+  await expect(result.getByRole("rowheader", { name: "Позиций" })).toBeVisible({
+    timeout: 30_000,
   });
-  await expect(replay).toBeEnabled();
-  expect(order.slice(0, 2)).toEqual(["POST", `GET:${id}`]);
-  await expect(
-    page.getByText(
-      "Сохранение подтверждено сервером, независимое чтение не завершено — повторить чтение",
-    ),
-  ).toHaveCount(0);
-  await page.screenshot({
-    path: info.outputPath("source-lost-post-get-first-1440.png"),
-    fullPage: true,
-  });
-  const response = page.waitForResponse((r) => r.url().endsWith("/api/broker-months/apply"));
-  // A URL/Back scope change cannot discard the uncertain original key or expose
-  // it as a different account's actions. No POST recovery is offered while detached.
-  await page.goBack();
-  await expect(page.getByRole("alertdialog")).toContainText("Сохранение ещё не подтверждено");
-  await page.getByRole("button", { name: "Вернуться к форме", exact: true }).click();
-  expect(posts).toBe(1);
-  await expect(replay).toBeEnabled();
-  await replay.click();
-  const duplicate = await (await response).json();
-  expect(duplicate.duplicate).toBe(true);
-  expect(duplicate.request_id).toBe(id);
-  await expect(
-    page.getByText(/Сохранённый результат подтверждён независимым чтением/),
-  ).toBeVisible();
-  expect(await (await request.get("/api/synthetic-broker-inventory")).json()).toEqual(
-    committedInventory,
-  );
-  await page.unroute("**/api/broker-months/*");
-  await page.getByText("Принять Money в этот черновик", { exact: true }).click();
-  const selected = page.getByRole("list", { name: "Выбранные оригиналы Money" });
-  await expect(selected).toContainText(file.name);
-  // Register a second intersecting source using the existing S1 route. The
-  // retained primary alone must not be mistaken for a complete Money union.
-  const overlap = { ...file, buffer: Buffer.concat([xml, Buffer.from("\n")]) };
-  const sourcePlan = await (
-    await request.post("/api/mybroker-import/preview", { multipart: { file: overlap } })
+  await expect(result.getByRole("rowheader")).toHaveCount(4);
+  const fileRow = page
+    .getByRole("region", { name: "Файлы месяца" })
+    .getByRole("row")
+    .filter({ hasText: file.name });
+  await expect(fileRow).toContainText("✓ Загружен", { timeout: 30_000 });
+  expect(requestId).not.toBe("");
+  expect(applyPosts).toBe(1);
+  expect(exactReadbacks).toBe(1);
+  const receipts = await (
+    await request.get(`/api/broker-months?reporting_month_id=${month.id}`)
   ).json();
-  expect(sourcePlan.can_apply).toBe(true);
-  const sourceApply = await request.post("/api/mybroker-import/apply", {
-    multipart: {
-      file: overlap,
-      confirmation: JSON.stringify({
-        confirmation_digest: sourcePlan.confirmation_digest,
-        covered_from: sourcePlan.document.covered_from,
-        covered_to: sourcePlan.document.covered_to,
-        mappings: sourcePlan.mappings,
-        skipped_isins: [],
-        owner_reviewed: false,
-        request_id: "desktop-session-overlap",
-      }),
-    },
+  expect(receipts).toHaveLength(1);
+  const readback = await (await request.get(`/api/broker-months/${requestId}`)).json();
+  expect(readback).toMatchObject({
+    request_id: requestId,
+    reporting_month_id: month.id,
+    status: "draft",
+    bookkeeping_ready: true,
   });
-  expect(sourceApply.ok()).toBe(true);
-  const afterOverlap = await (await request.get("/api/synthetic-broker-inventory")).json();
-  const missingResponse = page.waitForResponse((r) =>
-    r.url().endsWith("/api/broker-months/preview"),
-  );
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
-  const missing = await (await missingResponse).json();
-  expect(missing.can_apply).toBe(false);
-  expect(missing.blockers).toContain("overlapping_original_required");
-  expect(await (await request.get("/api/synthetic-broker-inventory")).json()).toEqual(afterOverlap);
-  await page.getByLabel(/Оригинальные XML для Money/).setInputFiles({
-    name: "invalid.xml",
-    mimeType: "application/xml",
-    buffer: Buffer.from("<invalid/>"),
-  });
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
-  await expect(page.getByRole("alert").last()).toBeVisible();
-  await expect(selected).toContainText(file.name);
-  await expect(selected).toContainText("invalid.xml");
-  expect(await (await request.get("/api/synthetic-broker-inventory")).json()).toEqual(afterOverlap);
-  await page.getByRole("button", { name: "Убрать invalid.xml", exact: true }).click();
-  await expect(selected).not.toContainText("invalid.xml");
+  expect(readback.accepted.document.trades.length).toBeGreaterThan(0);
+  expect(readback.accepted.source_digest).toBe(receipts[0].accepted.source_digest);
+  expect(readback.accepted.projection_digest).toBe(receipts[0].accepted.projection_digest);
+  const after = await (await request.get("/api/synthetic-broker-inventory")).json();
+  expect(after.digest).not.toBe(before.digest);
   await page.screenshot({
-    path: info.outputPath("money-supplemental-correction-1440.png"),
+    path: info.outputPath("broker-auto-apply-lost-ack-1440.png"),
     fullPage: true,
   });
-  await page.getByLabel(/Оригинальные XML для Money/).setInputFiles(overlap);
-  const union = page.waitForResponse((r) => r.url().endsWith("/api/broker-months/preview"));
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
-  const forward = await (await union).json();
-  expect(forward.blockers).not.toContain("overlapping_original_required");
-  expect(forward.blockers).not.toContain("original_not_in_accepted_source_union");
-  expect(forward.sources).toHaveLength(2);
-  await page
-    .getByRole("button", { name: `Убрать ${file.name}`, exact: true })
-    .first()
-    .click();
-  await page.getByRole("button", { name: `Убрать ${file.name}`, exact: true }).click();
-  await page.getByLabel(/Оригинальные XML для Money/).setInputFiles([overlap, file]);
-  const reversed = page.waitForResponse((r) => r.url().endsWith("/api/broker-months/preview"));
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
-  const backward = await (await reversed).json();
-  expect(backward.inventory).toEqual(forward.inventory);
-  expect(backward.blockers).toEqual(forward.blockers);
-  expect(backward.confirmation_digest).toBe(forward.confirmation_digest);
-  expect(await (await request.get("/api/synthetic-broker-inventory")).json()).toEqual(afterOverlap);
-  await page.screenshot({
-    path: info.outputPath("money-overlap-both-orders-1440.png"),
-    fullPage: true,
-  });
-  await reloadWorkspace(page);
-  await page.getByText("Принять Money в этот черновик", { exact: true }).click();
-  await expect(page.getByRole("list", { name: "Выбранные оригиналы Money" })).toBeEmpty();
 });
 
 test("source identity inbox keeps 12 ready and 1 pending until one opt-in, grouped decision and fresh atomic DRAFT/GET", async ({

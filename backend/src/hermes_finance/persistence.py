@@ -246,6 +246,7 @@ class SourceIntakeOriginal(Base):
     document_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     byte_length: Mapped[int] = mapped_column(Integer, nullable=False)
     filename_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    filename: Mapped[str | None] = mapped_column(Text, nullable=True)
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     covered_from: Mapped[date] = mapped_column(Date, nullable=False)
     covered_to: Mapped[date] = mapped_column(Date, nullable=False)
@@ -419,6 +420,8 @@ class SourceReturnProof(Base):
     request_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     proof_version: Mapped[str] = mapped_column(String(32), nullable=False)
     dependency_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    # A safe display basename only. The original PDF stays with the Owner.
+    display_filename: Mapped[str | None] = mapped_column(Text, nullable=True)
     evidence_json: Mapped[str] = mapped_column(Text, nullable=False)
     confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -483,9 +486,16 @@ class BrokerMoneyOccurrenceOwner(Base):
         CheckConstraint("section = 'money' AND ordinal >= 0", name="ck_broker_money_occurrence"),
         CheckConstraint("length(row_fingerprint) = 64", name="ck_broker_money_fingerprint"),
         CheckConstraint(
-            "(role IN ('coupon', 'dividend') AND investment_cash_flow_id IS NOT NULL AND "
-            "historical_owner_flow_id IS NULL) OR (role = 'account_funding' AND "
-            "historical_owner_flow_id IS NOT NULL AND investment_cash_flow_id IS NULL)",
+            "(role IN ('coupon','dividend') AND historical_owner_flow_id IS NULL AND "
+            "((investment_cash_flow_id IS NOT NULL AND retired_at IS NULL AND "
+            "retirement_request_id IS NULL AND retired_investment_cash_flow_id IS NULL) OR "
+            "(retired_at IS NOT NULL AND retirement_request_id IS NOT NULL AND "
+            "((investment_cash_flow_id IS NOT NULL AND retired_investment_cash_flow_id IS NULL) "
+            "OR (investment_cash_flow_id IS NULL AND retired_investment_cash_flow_id IS NOT NULL))))) "
+            "OR (role = 'account_funding' AND historical_owner_flow_id IS NOT NULL AND "
+            "investment_cash_flow_id IS NULL AND retired_investment_cash_flow_id IS NULL AND "
+            "((retired_at IS NULL AND retirement_request_id IS NULL) OR "
+            "(retired_at IS NOT NULL AND retirement_request_id IS NOT NULL)))",
             name="ck_broker_money_target",
         ),
     )
@@ -504,6 +514,9 @@ class BrokerMoneyOccurrenceOwner(Base):
     accepted_request_id: Mapped[str] = mapped_column(
         ForeignKey("broker_month_applies.request_id", ondelete="RESTRICT"), nullable=False
     )
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    retirement_request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    retired_investment_cash_flow_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class MyBrokerDispositionSet(Base):
