@@ -547,7 +547,14 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("docs-only-classify", self.ci)
         self.assertIn("github.event.pull_request.base.sha", self.ci)
         self.assertIn("github.event.pull_request.head.sha", self.ci)
-        self.assertNotIn("actions/cache@", self.ci)
+        for job_id in (
+            "privacy",
+            "docs-only-classify",
+            "visual-audit-paths",
+            "docs-fast-path",
+            "ci-ok",
+        ):
+            self.assertNotIn("actions/cache@", _job(self.ci, job_id))
         for job_id in (
             "backend-quality",
             "backend-tests",

@@ -127,6 +127,9 @@ Invoke-Case "Windows safety jobs observe classifier ownership and conservative f
         Assert-True -Condition ($job.Contains("needs: docs-only-classify")) -Message "$($entry.Job) must observe classification."
         Assert-True -Condition ($condition.Contains("needs.docs-only-classify.result != 'success' ||")) -Message "$($entry.Job) must run if classification fails."
         Assert-True -Condition ($condition.Contains("needs.docs-only-classify.outputs.$($entry.Area) != 'false'")) -Message "$($entry.Job) must run for selected or ambiguous safety inputs."
+        if ($entry.Job -eq "backend-timezone-windows") {
+            Assert-True -Condition ($condition.Contains("needs.docs-only-classify.outputs.backend != 'false'")) -Message "backend-timezone-windows must omit frontend-only PRs when backend=false."
+        }
         foreach ($label in @("ci:full", "ci:windows")) {
             Assert-True -Condition ($condition.Contains("contains(github.event.pull_request.labels.*.name, '$label') ||")) -Message "$($entry.Job) must honor $label."
         }
