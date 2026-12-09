@@ -15,8 +15,8 @@
 
 - Проверка свободного порта не зависит от CIM, если отсутствие слушателя подтверждено. Занятый порт по-прежнему требует доказанной принадлежности процесса Stable. Backup-first OPS02, O4 при изменении схемы и проверка Start не ослаблены. [#1316](https://github.com/LTstripes/hermes-finance/pull/1316).
 
-## Проверка и ограничения
+## Проверка и приёмка
 
-- Для объединённого кода `aec88c47f8170a7515bbe73fdd5be25de7a07fd2` успешны [CI](https://github.com/LTstripes/hermes-finance/actions/runs/48228796927) и [UI CI](https://github.com/LTstripes/hermes-finance/actions/runs/48228796881). По локальному отчёту Test запущен на том же коде, схема 0080, integrity_check=ok. На момент подготовки заметок runtime version ещё 1.29.5.
-- Владелец 9 декабря разрешил выпуск до своей вечерней пользовательской проверки; UAT-PENDING, продуктовая приёмка не заявлена как PASS. Требования независимого финансового ревью, точного aggregate CI и полного main push CI сохраняются. Актуальные статусы и локальные квитанции — в CURRENT_STATUS.md и aggregate PR.
-- Перед установкой в Stable необходима O4 rehearsal на точном опубликованном SHA для перехода 0076→0080, затем штатный backup-first OPS02, Start и независимое подтверждение состояния обоих окружений. Личные данные остаются локально.
+- CI и UI comparison evidence прошли для объединённого дерева `dafe248c15a6dd33c6463a6a0ee287d2fb0437ea`: [CI](https://github.com/LTstripes/hermes-finance/actions/runs/48234133269), [UI evidence](https://github.com/LTstripes/hermes-finance/actions/runs/48234133231).
+- Независимое scoped review финансовой семантики и миграций завершилось GO для того же дерева; отчёт привязан к [PR #1319](https://github.com/LTstripes/hermes-finance/pull/1319).
+- Личная пользовательская приёмка владельца в Test запланирована на вечер 9 декабря 2026 года. Результат этой приёмки здесь не заявляется как пройденный.
