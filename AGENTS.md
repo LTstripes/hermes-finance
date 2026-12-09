@@ -32,19 +32,17 @@ Default one accountable Worker completes the assigned result. Routine reversible
 <a id="parallel-task-isolation--physical-workspace-invariant"></a>
 ## Workspace
 
-Fetch/pin authorized baseline. One active writer/local verification task owns one physical checkout under its configured client root. Self-create one fresh unique task checkout under known standing authority; never switch/reset/clean siblings or runtime roots. Use installed lifecycle Create/Bind/CheckActive and local claim; unavailable-helper fallback is in D2. Check ownership before writing/testing and delivery.
+Fetch and pin the authorized baseline (`main` unless assigned otherwise). One active writer/local verification task owns one isolated physical checkout (an independent clone or a linked `git worktree` of `main`, never of `Stable` or `Test`). Never switch, reset, or clean sibling worktrees or runtime roots. When coordinating across external clients, the optional `cleanup-workspaces.ps1` (`Invoke-WorkerLifecycle`) helper may be used; ordinary isolated branches/worktrees under a single orchestrator do not require it.
 
 <a id="canonical-main-and-integration-workstreams"></a><a id="preferred-ownerintegrator-execution-route"></a>
 <a id="staged-integration-for-parallel-slices"></a><a id="documentation-synchronization"></a>
 <a id="accepted-and-integrated-task"></a><a id="published-release"></a>
 ## Delivery
 
-Worker may commit/push its assigned branch. Main alone is canonical/releasable; staging is not release. Merge, force-push, destructive Git/ref operations, release and settings remain Owner/Integrator-controlled unless explicitly delegated. D5 owns exact-head guarded integration, PR CI, exact-main push CI and affected-document maintenance.
+Worker may commit/push its assigned branch and complete its work end-to-end without unnecessary handoffs. `main` alone is canonical/releasable; `staging` is not release. Merge, force-push, destructive Git/ref operations, release, and settings remain Owner/Integrator-controlled unless explicitly delegated. D5 owns guarded integration, PR CI, exact-main push CI, and affected-document maintenance.
 
 ## Verification and completion
 
 For cosmetic-only work, use the [cosmetic scope rule](docs/DEVELOPMENT.md#proportionate-cosmetic-changes).
 
-Use D4's proportional checks and actual exact-candidate evidence; required independent review/UAT remains independent. Never report pending checks as passed. Return exact baseline/target/candidate, branch/workspace, changed files/stat, actual checks/limits and final HEAD/remote/working-tree readback. Use existing issue/PR receipts, no new ledger. CBM is optional; no used/skipped report, compulsory index or model telemetry.
-
-Historical AGENTS provenance: [pre-consolidation rules](https://github.com/LTstripes/hermes-finance/blob/ae302939d8f6fea4c0b15d854d62a8289c007502/AGENTS.md). Archived client adapters are history; D6 is the current routing home.
+Use D4's proportional checks and actual exact-candidate evidence; do not repeat full suites across handoffs when the candidate has not changed. For UI or user-journey changes, verify the real application behavior in a live browser before handing off to Owner UAT; green unit tests alone do not prove UX readiness. Required independent review (for financial, migration, data-safety, or runtime risk) and Owner UAT remain separate. Never report pending checks as passed. Return baseline/target, exact candidate SHA, branch/workspace, changed files, actual checks/limits, and final HEAD/working-tree status. Use existing issue/PR receipts; no new ledger or model telemetry.
