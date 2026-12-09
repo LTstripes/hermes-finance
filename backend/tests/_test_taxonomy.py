@@ -34,6 +34,7 @@ CI_LANE_MARKERS = (
 CI_CORE_SHARD_MARKERS = (
     "ci_core_1",
     "ci_core_2",
+    "ci_core_3",
 )
 
 CI_PERSISTENCE_SHARD_MARKERS = (
@@ -322,15 +323,13 @@ def _hash_shard(key: str, markers: tuple[str, ...]) -> str:
     return markers[digest[0] % len(markers)]
 
 
-def ci_core_shard_for_test_path(test_path: Path) -> str | None:
-    """Return a deterministic hash shard for a core test file."""
+def ci_core_shard_for_test_node(test_path: Path, nodeid: str) -> str | None:
+    """Assign a core test node deterministically while keeping parameterized cases together."""
 
-    if ci_lane_for_test_path(test_path) != "ci_core":
+    if ci_lane_for_test_path(test_path) != "ci_core" or not nodeid:
         return None
-    relative_path = _relative_test_path(test_path)
-    if relative_path is None:
-        return None
-    return _hash_shard(relative_path.as_posix(), CI_CORE_SHARD_MARKERS)
+    base_nodeid = nodeid.split("[", 1)[0]
+    return _hash_shard(base_nodeid, CI_CORE_SHARD_MARKERS)
 
 
 def ci_persistence_shard_for_test_path(test_path: Path) -> str | None:

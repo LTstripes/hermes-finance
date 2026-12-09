@@ -64,6 +64,7 @@ markers = [
     "ci_core: exclusive normal CI lane for domain, service, and general API tests",
     "ci_core_1: deterministic shard 1 of the backend core lane",
     "ci_core_2: deterministic shard 2 of the backend core lane",
+    "ci_core_3: deterministic shard 3 of the backend core lane",
     "ci_persistence: exclusive normal CI lane for SQLite, persistence, and migration tests",
     "ci_persistence_1: migration shard of the persistence lane",
     "ci_persistence_2: non-migration shard of the persistence lane",

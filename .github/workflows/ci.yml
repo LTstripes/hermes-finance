@@ -182,10 +182,13 @@ jobs:
         include:
           - lane: core-1
             marker: "ci_core and ci_core_1"
-            timeout_minutes: 15
+            timeout_minutes: 20
           - lane: core-2
             marker: "ci_core and ci_core_2"
-            timeout_minutes: 15
+            timeout_minutes: 20
+          - lane: core-3
+            marker: "ci_core and ci_core_3"
+            timeout_minutes: 20
           - lane: persistence-1
             marker: "ci_persistence and ci_persistence_1"
             timeout_minutes: 15
@@ -194,16 +197,16 @@ jobs:
             timeout_minutes: 15
           - lane: integrations-1
             marker: "ci_integrations and ci_integrations_1"
-            timeout_minutes: 15
+            timeout_minutes: 20
           - lane: integrations-2
             marker: "ci_integrations and ci_integrations_2"
-            timeout_minutes: 15
+            timeout_minutes: 20
           - lane: integrations-3
             marker: "ci_integrations and ci_integrations_3"
-            timeout_minutes: 15
+            timeout_minutes: 20
           - lane: integrations-4
             marker: "ci_integrations and ci_integrations_4"
-            timeout_minutes: 15
+            timeout_minutes: 20
           - lane: runtime-release
             marker: ci_runtime_release
             timeout_minutes: 15

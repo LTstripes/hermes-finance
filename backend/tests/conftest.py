@@ -43,7 +43,7 @@ def pytest_collection_modifyitems(items) -> None:
         CI_INTEGRATIONS_SHARD_MARKERS,
         CI_LANE_MARKERS,
         CI_PERSISTENCE_SHARD_MARKERS,
-        ci_core_shard_for_test_path,
+        ci_core_shard_for_test_node,
         ci_integrations_shard_for_test_node,
         ci_lane_for_test_path,
         ci_persistence_shard_for_test_path,
@@ -69,7 +69,7 @@ def pytest_collection_modifyitems(items) -> None:
         else:
             item.add_marker(lane)
             if lane == "ci_core":
-                shard = ci_core_shard_for_test_path(test_path)
+                shard = ci_core_shard_for_test_node(test_path, item.nodeid)
                 shard_markers = CI_CORE_SHARD_MARKERS
                 kind = "core"
             elif lane == "ci_persistence":

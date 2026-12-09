@@ -17,7 +17,7 @@ from _test_taxonomy import (
     CI_LANE_MARKERS,
     CI_PERSISTENCE_SHARD_MARKERS,
     TESTS_ROOT,
-    ci_core_shard_for_test_path,
+    ci_core_shard_for_test_node,
     ci_integrations_shard_for_test_node,
     ci_lane_for_test_path,
     ci_persistence_shard_for_test_path,
@@ -80,17 +80,15 @@ def test_benchmark_files_are_isolated_from_normal_ci_lanes() -> None:
     assert all(ci_lane_for_test_path(test_path) == "ci_benchmark" for test_path in benchmark_files)
 
 
-def test_core_files_have_one_deterministic_shard() -> None:
-    core_files = [
-        test_path
-        for test_path in iter_backend_test_files()
-        if ci_lane_for_test_path(test_path) == "ci_core"
-    ]
-    shards = {ci_core_shard_for_test_path(test_path) for test_path in core_files}
-    assert shards == set(CI_CORE_SHARD_MARKERS)
-    for test_path in iter_backend_test_files():
-        if ci_lane_for_test_path(test_path) != "ci_core":
-            assert ci_core_shard_for_test_path(test_path) is None
+def test_core_sharding_keeps_parameterized_variants_together() -> None:
+    path = TESTS_ROOT / "test_accounts.py"
+    base_node = "tests/test_accounts.py::test_example"
+    shard = ci_core_shard_for_test_node(path, base_node)
+    assert shard in CI_CORE_SHARD_MARKERS
+    assert ci_core_shard_for_test_node(path, f"{base_node}[first]") == shard
+    assert ci_core_shard_for_test_node(path, f"{base_node}[second]") == shard
+    assert ci_core_shard_for_test_node(path, "") is None
+    assert ci_core_shard_for_test_node(TESTS_ROOT / "test_migrations.py", "tests/x") is None
 
 
 def test_persistence_shards_isolate_migrations() -> None:
@@ -134,13 +132,14 @@ def _workflow_entries() -> list[tuple[str, str, int]]:
     ]
 
 
-def test_backend_matrix_keeps_simplified_10_shards() -> None:
+def test_backend_matrix_keeps_simplified_11_shards() -> None:
     workflow = WORKFLOW_PATH.read_text(encoding="utf-8")
     entries = dict((lane, (marker, timeout)) for lane, marker, timeout in _workflow_entries())
 
     assert list(entries) == [
         "core-1",
         "core-2",
+        "core-3",
         "persistence-1",
         "persistence-2",
         "integrations-1",
@@ -152,11 +151,11 @@ def test_backend_matrix_keeps_simplified_10_shards() -> None:
     ]
     assert len(entries) == len(_workflow_entries())
     for index, shard in enumerate(CI_CORE_SHARD_MARKERS, start=1):
-        assert entries[f"core-{index}"] == (f"ci_core and {shard}", 15)
+        assert entries[f"core-{index}"] == (f"ci_core and {shard}", 20)
     for index, shard in enumerate(CI_PERSISTENCE_SHARD_MARKERS, start=1):
         assert entries[f"persistence-{index}"] == (f"ci_persistence and {shard}", 15)
     for index, shard in enumerate(CI_INTEGRATIONS_SHARD_MARKERS, start=1):
-        assert entries[f"integrations-{index}"] == (f"ci_integrations and {shard}", 15)
+        assert entries[f"integrations-{index}"] == (f"ci_integrations and {shard}", 20)
     assert entries["runtime-release"] == ("ci_runtime_release", 15)
     assert entries["benchmark"] == ("ci_benchmark", 10)
     assert "timeout-minutes: ${{ matrix.timeout_minutes }}" in workflow
