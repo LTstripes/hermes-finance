@@ -182,6 +182,22 @@ def _scan_root_candidates(
     brackets: list[tuple[Decimal, Decimal, Decimal, Decimal]] = []
     left = _SCAN_MIN
     left_value = npv(left)
+    right = _SCAN_MAX
+    right_value = npv(right)
+    if _signs_differ(left_value, right_value):
+        # The caller has already proved there is exactly one positive root.
+        # Find the same adjacent scan-grid points as the linear search, so
+        # bisection retains its precision, iteration limit and result.
+        while right - left > _SCAN_STEP:
+            middle = (left + right) / 2
+            middle_value = npv(middle)
+            if not middle_value:
+                return (middle,), ()
+            if _signs_differ(left_value, middle_value):
+                right, right_value = middle, middle_value
+            else:
+                left, left_value = middle, middle_value
+        return (), ((left, right, left_value, right_value),)
     while left < _SCAN_MAX:
         right = min(left + _SCAN_STEP, _SCAN_MAX)
         right_value = npv(right)

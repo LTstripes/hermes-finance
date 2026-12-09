@@ -16115,7 +16115,16 @@ separate query-cache identity; all other response fields are unchanged. The clos
 workflow skips the bridge because it never serializes or displays it.
 Summary and dashboard also accept `include_capital_change=false`, preserving all
 other response fields and using distinct frontend cache keys. The default remains
-true. Capital loads the compact comparison first and its explanation separately.
+true. Capital loads the compact comparison first and requests its explanation
+as the reader approaches that part of the page.
+
+### Income overview
+
+`GET /api/months/{month_id}/income-plan-overview` returns the planning summary
+and cash-flow ladder for one forecast version in one committed SQLite snapshot.
+Both use the same merged payout calendar. The individual summary and ladder
+endpoints remain available for independent reads and retries. The income page
+starts the latest closed month's overview and total income as its route loads.
 
 ### Returns and Month projection reuse
 
@@ -16140,6 +16149,12 @@ state are reread on every request. Writers retain their own validation.
 
 `GET /api/returns/home-summary` returns the existing Home known subtotal,
 positive/negative/zero/unknown counts and at most three leaders on each side.
+Home requests this summary once the primary widgets settle and the returns
+section approaches the viewport.
+Direct and filtered visits to Returns request the detailed overview. When
+arriving from Home without a current overview, the unfiltered route can reuse
+the Home summary already available or in flight. Invalidated figures require a
+fresh read. Both views retain the partial-coverage marker.
 It uses the same clean amounts, account conflict and equal-period rules, but
 does not request position percentages, FIFO decomposition or purchase details.
 Unequal periods suppress ranking; partial and unknown results do not become

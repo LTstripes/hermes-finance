@@ -1,3 +1,4 @@
+import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import { apiRequest } from "../../api/client";
 import type { InstrumentAggregate, PositionRate } from "./cards";
 import type { AccountLink, Metric, Period, Result } from "./model";
@@ -170,6 +171,19 @@ export async function getOverall(signal: AbortSignal, summaries = false): Promis
   );
   if (value.contract_version !== "returns_overall_v2") throw new Error("Return contract mismatch");
   return value;
+}
+
+export const overviewQuery = queryOptions({
+  queryKey: ["returns", "overall", "summaries"],
+  queryFn: ({ signal }) => getOverall(signal, true),
+  staleTime: 5 * 60 * 1000,
+});
+
+export const headlineKey = ["returns", "home-summary"];
+
+export function hasHomeHeadline(client: QueryClient) {
+  const saved = client.getQueryState(headlineKey);
+  return saved?.data !== undefined || saved?.fetchStatus === "fetching";
 }
 export function accountHref(scope: string, period: Period | null) {
   const params = new URLSearchParams({ scope });

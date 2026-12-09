@@ -293,23 +293,18 @@ def _income(
     identities,
     gaps,
     *,
+    payout_inputs,
     resolved_redemptions=frozenset(),
     events=(),
     historical_evidence=None,
     analytical_payouts=None,
 ):
-    from hermes_finance.services.money_instrument_links import MoneyInstrumentResolver
     from hermes_finance.services.source_instrument_events import payout_attribution
 
-    resolver = MoneyInstrumentResolver(session)
+    resolver = payout_inputs.resolver
     attribute_reader = _attribute_reader(identities)
-    from hermes_finance.services.source_return_evidence import (
-        canonical_payout_groups,
-        overlapping_payout_index,
-    )
-
-    payout_groups = canonical_payout_groups(session, views, resolver)
-    overlap_index = overlapping_payout_index(views)
+    payout_groups = payout_inputs.groups
+    overlap_index = payout_inputs.overlap
     occurrences = defaultdict(list)
     compensation_refs = {
         ref
@@ -341,7 +336,7 @@ def _income(
 
     for view in views:
         saved = {r["source_reference"]: r for r in view["money_classifications"]}
-        raw = {source_reference(view["id"], row): row for row in view["document"].get("money", [])}
+        raw = payout_inputs.raw[id(view)]
         local_gaps = []
         try:
             for key, flow in _money(session, view, None, local_gaps, payout_groups=payout_groups):
@@ -1097,7 +1092,7 @@ def _breakdown_analysis(analysis, money_roles):
 
 
 def _with_return_breakdown(result, views, *, account_rows=()):
-    from hermes_finance.services.source_money_classifications import _is_nkd, source_reference
+    from hermes_finance.services.source_money_classifications import _is_nkd
 
     money_roles = {}
     for view in views:
@@ -1475,6 +1470,7 @@ def _prepare_instrument_inputs(
     event_gaps = []
     native_account = next(iter(native_scope)) if native_scope else None
     from hermes_finance.services.source_return_evidence import (
+        PayoutReadInputs,
         analytical_coupon_links,
         historical_payout_evidence,
     )
@@ -1510,6 +1506,7 @@ def _prepare_instrument_inputs(
                 ]
             )
         }
+    payout_inputs = PayoutReadInputs(session, views)
     events, references = read_events(
         session,
         views,
@@ -1518,6 +1515,7 @@ def _prepare_instrument_inputs(
         event_gaps,
         historical_evidence=historical_evidence,
         analytical_payouts=analytical_payouts,
+        payout_inputs=payout_inputs,
     )
     from hermes_finance.services.source_redemption_evidence import apply_verified_redemptions
 
@@ -1555,6 +1553,7 @@ def _prepare_instrument_inputs(
         views,
         identities,
         gaps,
+        payout_inputs=payout_inputs,
         resolved_redemptions=resolved_redemptions,
         events=events,
         historical_evidence=historical_evidence,

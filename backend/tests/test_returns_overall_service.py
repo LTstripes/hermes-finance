@@ -1572,6 +1572,42 @@ def test_snapshot_check_source_unchanged_and_comparison(db, tmp_path, monkeypatc
     assert "True -> False" in checker.differences(result, previous)[0]
 
 
+@pytest.mark.parametrize(
+    "proof_status,conflict", [("stale", False), ("stale", True), ("absent", True)]
+)
+def test_clean_overview_replaces_only_unavailable_legacy_interval(
+    db, monkeypatch, proof_status, conflict
+):
+    from test_returns_read_efficiency_service import _append_stale_proof, _saved_investment
+
+    _saved_investment(db, monkeypatch)
+    _append_stale_proof(db)
+    if proof_status == "absent":
+        monkeypatch.setattr(
+            overall.source_investment_proofs, "read_account_summaries", lambda *a, **k: []
+        )
+    if conflict:
+        monkeypatch.setattr(overall, "_identity_conflict", lambda *_: True)
+    reader = overall.read_overall
+    with monkeypatch.context() as prior:
+
+        def with_all_legacy_inputs(session, **kwargs):
+            kwargs.pop("_clean_replacements")
+            return reader(session, **kwargs)
+
+        prior.setattr(overall, "read_overall", with_all_legacy_inputs)
+        with db.session_factory() as session:
+            expected = overall.read_clean_overall(session, include_instrument_details=True)
+    assert any(row["proof_status"] == proof_status for row in expected["source_accounts"])
+    if conflict:
+        assert any(
+            row["coverage"]["status"] == "conflict" and row["coverage"]["reason_codes"]
+            for row in expected["mixed_result"]["components"]
+        )
+    with db.session_factory() as session:
+        assert overall.read_clean_overall(session, include_instrument_details=True) == expected
+
+
 def test_home_summary_matches_full_projection_without_rates_or_position_decomposition(
     db, monkeypatch
 ):
@@ -1591,6 +1627,7 @@ def test_home_summary_matches_full_projection_without_rates_or_position_decompos
 
     monkeypatch.setattr(position_results, "position_results", unnecessary)
     monkeypatch.setattr(position_results, "aggregate_positions", unnecessary)
+    monkeypatch.setattr(overall, "read_overall", unnecessary)
     with db.session_factory() as session:
         assert read_home_summary(session) == expected
 
