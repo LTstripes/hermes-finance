@@ -101,7 +101,9 @@ def _source_lifecycle_state(session):
     cycles = {}
     restored_after_seq = {}
     superseded_requests = set()
+    deleted_requests = set()
     legacy_retirements = []
+    legacy_deleted_retirements = []
     rows = session.scalars(
         select(SourceIntakeRevision)
         .where(
@@ -112,7 +114,10 @@ def _source_lifecycle_state(session):
         .execution_options(populate_existing=True)
     )
     for row in rows:
-        payload = json.loads(row.payload_json)
+        raw_payload = getattr(row, "payload_json", None)
+        if not isinstance(raw_payload, str):
+            continue
+        payload = json.loads(raw_payload)
         retire_marker = payload.get("broker_source_retirement")
         restore_marker = payload.get("broker_source_restoration")
         if retire_marker is None and restore_marker is None:
@@ -132,12 +137,17 @@ def _source_lifecycle_state(session):
             ):
                 raise MyBrokerError("source_intake_journal_invalid")
             intake_id = retire_marker["intake_id"]
+            is_replacement = retire_marker.get("replacement") is True
             retired.add(intake_id)
             cycles[intake_id] = cycles.get(intake_id, 0) + 1
             if "retired_request_ids" in retire_marker:
                 superseded_requests.update(retire_marker["retired_request_ids"])
+                if not is_replacement:
+                    deleted_requests.update(retire_marker["retired_request_ids"])
             else:
                 legacy_retirements.append((intake_id, retire_marker.get("month_id")))
+                if not is_replacement:
+                    legacy_deleted_retirements.append((intake_id, retire_marker.get("month_id")))
         if restore_marker is not None:
             if (
                 not isinstance(restore_marker, dict)
@@ -149,12 +159,15 @@ def _source_lifecycle_state(session):
             cycles[intake_id] = cycles.get(intake_id, 0) + 1
             restored_after_seq[intake_id] = row.seq
             superseded_requests.update(restore_marker.get("superseded_request_ids", ()))
+            deleted_requests.update(restore_marker.get("superseded_request_ids", ()))
     return {
         "retired": retired,
         "cycles": cycles,
         "restored_after_seq": restored_after_seq,
         "superseded_requests": superseded_requests,
+        "deleted_requests": deleted_requests,
         "legacy_retirements": legacy_retirements,
+        "legacy_deleted_retirements": legacy_deleted_retirements,
     }
 
 
@@ -177,14 +190,15 @@ def _active_import_receipt_ids(session, *, import_id, month_id, excluded_request
     ]
 
 
-def superseded_receipt_ids(session):
-    """Receipts withdrawn by source deletion/replacement; kept for audit only."""
+def _superseded_receipts(session, *, include_replacements):
     from hermes_finance.services import broker_month_journal as journal
 
     state = _source_lifecycle_state(session)
-    superseded = set(state["superseded_requests"])
+    req_key = "superseded_requests" if include_replacements else "deleted_requests"
+    legacy_key = "legacy_retirements" if include_replacements else "legacy_deleted_retirements"
+    superseded = set(state[req_key])
     retired = state["retired"]
-    for intake_id, month_id in state["legacy_retirements"]:
+    for intake_id, month_id in state[legacy_key]:
         if intake_id not in retired:
             continue
         original = session.get(SourceIntakeOriginal, intake_id)
@@ -201,13 +215,28 @@ def superseded_receipt_ids(session):
         if type(month_id) is int:
             query = query.where(BrokerMonthApply.reporting_month_id == month_id)
         superseded.update(session.scalars(query))
-    for row in session.scalars(select(BrokerMonthApply).execution_options(populate_existing=True)):
+    for row in session.scalars(
+        select(BrokerMonthApply)
+        .where(BrokerMonthApply.projection_json.contains('"broker_source_retired"'))
+        .execution_options(populate_existing=True)
+    ):
         if (
-            journal.kind(row) in journal.MONEY_KINDS
+            getattr(row, "projection_json", None) is not None
+            and journal.kind(row) in journal.MONEY_KINDS
             and journal.payload(row).get("reason_code") == "broker_source_retired"
         ):
             superseded.add(row.request_id)
     return superseded
+
+
+def superseded_receipt_ids(session):
+    """Receipts withdrawn by source deletion/replacement; kept for audit only."""
+    return _superseded_receipts(session, include_replacements=True)
+
+
+def deleted_receipt_ids(session):
+    """Receipts withdrawn by explicit source deletion/restore; excludes replacement audit."""
+    return _superseded_receipts(session, include_replacements=False)
 
 
 def retired_import_ids(session):
@@ -216,12 +245,20 @@ def retired_import_ids(session):
 
     state = _source_lifecycle_state(session)
     retired = state["retired"]
-    superseded = superseded_receipt_ids(session)
+    restored_intakes = set(state["restored_after_seq"]) - retired
+    if not retired and not restored_intakes:
+        return set()
     included = set(session.info.get("mybroker_included_import_ids", ()))
-    hashes = set(
-        session.scalars(
-            select(SourceIntakeOriginal.document_sha256).where(SourceIntakeOriginal.id.in_(retired))
+    hashes = (
+        set(
+            session.scalars(
+                select(SourceIntakeOriginal.document_sha256).where(
+                    SourceIntakeOriginal.id.in_(retired)
+                )
+            )
         )
+        if retired
+        else set()
     )
     result = (
         set(
@@ -234,13 +271,38 @@ def retired_import_ids(session):
     )
     # A restored XML whose prior SOURCE receipts are all superseded stays
     # financially retired until its new BrokerMonth Apply commits.
-    by_import = {}
-    for row in session.scalars(select(BrokerMonthApply).execution_options(populate_existing=True)):
-        if journal.kind(row) == journal.SOURCE:
-            by_import.setdefault(row.import_id, []).append(row.request_id)
-    for import_id, request_ids in by_import.items():
-        if request_ids and all(request_id in superseded for request_id in request_ids):
-            result.add(import_id)
+    if restored_intakes:
+        restored_hashes = set(
+            session.scalars(
+                select(SourceIntakeOriginal.document_sha256).where(
+                    SourceIntakeOriginal.id.in_(restored_intakes)
+                )
+            )
+        )
+        restored_import_ids = (
+            set(
+                session.scalars(
+                    select(MyBrokerImport.id).where(
+                        MyBrokerImport.document_sha256.in_(restored_hashes)
+                    )
+                )
+            )
+            if restored_hashes
+            else set()
+        )
+        if restored_import_ids:
+            superseded = superseded_receipt_ids(session)
+            by_import = {}
+            for row in session.scalars(
+                select(BrokerMonthApply)
+                .where(BrokerMonthApply.import_id.in_(restored_import_ids))
+                .execution_options(populate_existing=True)
+            ):
+                if journal.kind(row) == journal.SOURCE:
+                    by_import.setdefault(row.import_id, []).append(row.request_id)
+            for import_id, request_ids in by_import.items():
+                if request_ids and all(request_id in superseded for request_id in request_ids):
+                    result.add(import_id)
     return result - included
 
 
@@ -461,6 +523,7 @@ def _stage_source_retirement(
     account_id,
     financial_effects,
     retired_request_ids=None,
+    replacement=False,
 ):
     state = _source_lifecycle_state(session)
     cycle = state["cycles"].get(intake_id, 0)
@@ -493,15 +556,18 @@ def _stage_source_retirement(
     fingerprint = digest([request_id, account_id, financial_effects, retired_request_ids])
     if source_intake._retry(session, request_id, fingerprint):
         return request_id
+    marker = {
+        "intake_id": intake_id,
+        "month_id": month_id,
+        "account_id": account_id,
+        "financial_effects": financial_effects,
+        "retired_request_ids": list(retired_request_ids),
+    }
+    if replacement:
+        marker["replacement"] = True
     payload = {
         "state": {},
-        "broker_source_retirement": {
-            "intake_id": intake_id,
-            "month_id": month_id,
-            "account_id": account_id,
-            "financial_effects": financial_effects,
-            "retired_request_ids": list(retired_request_ids),
-        },
+        "broker_source_retirement": marker,
     }
     source_intake._append(
         session,

@@ -2913,13 +2913,26 @@ def test_month_broker_source_delete_cleans_readiness_batches_returns_and_status(
         assert month_working_status.saved_section_facts(session, month)["brokers"] is False
 
 
+REG = "4B02-09-99999-Z-001P"
+COUPON_NARRATIVE = f'погашение купона {REG} (облигации АО "Synthetic bond") д.ф.15.01.30'
+
+
+def _coupon_xml(narrative=COUPON_NARRATIVE, amounts=("1000",)):
+    from test_statement_import_mybroker_endpoints import money_batch_xml
+
+    root = ET.fromstring(money_batch_xml(coupons=amounts))
+    for node in root.findall(".//{MyBroker}comment"):
+        if "погашение купона" in node.get("comment", ""):
+            node.set("comment", narrative)
+    return ET.tostring(root, encoding="utf-8")
+
+
 def test_month_broker_source_delete_and_reupload_twice_restores_all_facts(database):
     from copy import deepcopy
     from datetime import UTC, datetime
     from xml.etree import ElementTree as ET
 
     from sqlalchemy import func, select
-    from test_money_preparation_service import REG, coupon_xml
 
     from hermes_finance.domain.broker_money import MoneyIntentV2
     from hermes_finance.persistence import (
@@ -2949,7 +2962,7 @@ def test_month_broker_source_delete_and_reupload_twice_restores_all_facts(databa
         )
         session.commit()
 
-    root = ET.fromstring(coupon_xml())
+    root = ET.fromstring(_coupon_xml())
     collection = root.find(".//{MyBroker}rn_Collection")
     topup = deepcopy(
         next(
@@ -3190,7 +3203,6 @@ def test_manual_h2_revocation_not_auto_reaffirmed_and_reconciled_cash_and_stale_
     from xml.etree import ElementTree as ET
 
     from sqlalchemy import select
-    from test_money_preparation_service import REG, coupon_xml
 
     from hermes_finance.domain.broker_money import MoneyIntentV2
     from hermes_finance.domain.historical_owner_flows import OwnerFlowIntent
@@ -3237,7 +3249,7 @@ def test_manual_h2_revocation_not_auto_reaffirmed_and_reconciled_cash_and_stale_
         )
         session.commit()
 
-    root = ET.fromstring(coupon_xml())
+    root = ET.fromstring(_coupon_xml())
     collection = root.find(".//{MyBroker}rn_Collection")
     topup = deepcopy(
         next(

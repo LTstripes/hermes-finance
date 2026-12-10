@@ -78,14 +78,17 @@ def _owner_inventory(session, *, keys=None):
     # the existing append-only receipt journal, without fictitious trade edges.
     from hermes_finance.persistence import BrokerMonthApply
     from hermes_finance.services import broker_month_journal as journal
-    from hermes_finance.services.broker_sources import superseded_receipt_ids
+    from hermes_finance.services.broker_sources import _source_lifecycle_state
 
-    superseded = superseded_receipt_ids(session)
+    superseded = _source_lifecycle_state(session)["superseded_requests"]
     for receipt in session.scalars(select(BrokerMonthApply)):
         if receipt.request_id in superseded or journal.kind(receipt) != journal.MONEY_V3:
             continue
         proof = journal.payload(receipt)
-        if proof.get("operation") == "retire":
+        if (
+            proof.get("operation") == "retire"
+            or proof.get("reason_code") == "broker_source_retired"
+        ):
             continue
         for occurrence in proof["occurrences"]:
             if occurrence["role"] in {"account_fee", "broker_bonus"} and (

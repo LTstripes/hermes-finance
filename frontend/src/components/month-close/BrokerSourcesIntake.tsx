@@ -442,6 +442,18 @@ export function BrokerSourcesIntake({
       const failed = ack.results.filter(
         (row) => row.error && row.error.code !== "broker_source_investment_pdf",
       );
+      if (failed.length) {
+        setWorkflow({
+          status: "partial",
+          title: "Часть файлов не сохранена",
+          summary: `${failed.length} файлов не сохранено.`,
+          files: failed.map((row) => ({
+            name: attempt.originals[row.index].file.name,
+            status: "failed",
+            summary: row.error?.message ?? copy.readFailed,
+          })),
+        });
+      }
       setRetry(
         failed.length
           ? { ...attempt, originals: failed.map((row) => attempt.originals[row.index]) }

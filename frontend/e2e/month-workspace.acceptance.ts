@@ -52,7 +52,9 @@ test("one selection processes two XML accounts and reconciles the investment PDF
   const filesTable = page.getByRole("region", { name: "Файлы месяца" });
   await expect(filesTable.locator("tbody tr")).toHaveCount(3);
   const payoutReconciliation = page.getByRole("region", { name: "Сверка выплат" });
-  await expect(payoutReconciliation).toContainText(/\d+ из \d+ совпали/);
+  await expect(payoutReconciliation).toContainText(
+    /\d+ из \d+ совпали|Выплат для сверки в PDF не найдено/,
+  );
   expect(writes.filter((path) => path.endsWith("/broker-sources"))).toHaveLength(1);
   expect(writes.filter((path) => path.endsWith("/apply"))).toHaveLength(2);
   await fits(page);

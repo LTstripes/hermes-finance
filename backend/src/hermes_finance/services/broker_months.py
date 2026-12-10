@@ -1248,7 +1248,10 @@ def _broker_month_close_blockers(session, month_id):
         .where(BrokerMonthApply.reporting_month_id == month_id)
         .execution_options(populate_existing=True)
     ):
-        if receipt.request_id in superseded or receipt.import_id in retired_imports:
+        if (
+            getattr(receipt, "request_id", None) in superseded
+            or getattr(receipt, "import_id", None) in retired_imports
+        ):
             continue
         for code in _readiness(session, receipt):
             explanation = {
@@ -1632,6 +1635,7 @@ def apply_broker_month(
                             != plan["cash_kopecks"]
                         )
                     ),
+                    replacement=True,
                 )
                 for trade_id in retracted_trade_ids:
                     executed_trades.stage_source_trade_retraction(

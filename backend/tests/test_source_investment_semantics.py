@@ -81,8 +81,8 @@ SEMANTIC_MODULES = (
 # compatibility with older proofs
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v28",
-    "fa11c1161786cd7cfcb75b116d063768719f41de266ced7f63a52177eabf4b24",
+    "source_investment_semantics_v29",
+    "3ad1def0614d9db5846c4f7184f2140929c92c35099b712cbcac0a2f39562d05",
 )
 
 

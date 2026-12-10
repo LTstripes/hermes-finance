@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from sqlalchemy import exists, select
+from sqlalchemy import exists, func, literal, select
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -32,6 +32,7 @@ from hermes_finance.persistence import (
     PropertySnapshot,
     ReportingMonth,
     SavingAllocation,
+    SourceIntakeRevision,
 )
 from hermes_finance.services.applied_payouts import AppliedPayoutLifecycle
 from hermes_finance.services.reporting_months import list_reporting_months
@@ -48,29 +49,35 @@ def _saved_actual(model: type, month_id: int) -> ColumnElement[bool]:
     return _rows(model, month_id, model.actual_fact_origin == _SAVED_ACTUAL_ORIGIN)
 
 
-def _section_conditions(
-    month_id: int, session: Session | None = None
-) -> dict[str, ColumnElement[bool]]:
+def _section_conditions(month_id: int) -> dict[str, ColumnElement[bool]]:
     """Facts behind the month workspace sections that depend on stored rows."""
 
-    broker_criteria: list[ColumnElement[bool]] = []
-    if session is not None:
-        from hermes_finance.services.broker_sources import (
-            retired_import_ids,
-            superseded_receipt_ids,
+    active_broker_receipt = (
+        ~BrokerMonthApply.projection_json.contains('"broker_source_retired"')
+        & ~BrokerMonthApply.projection_json.contains('"operation":"retire"')
+        & ~BrokerMonthApply.projection_json.contains('"operation": "retire"')
+        & ~BrokerMonthApply.projection_json.contains('"broker_money_dependency_v1"')
+        & ~BrokerMonthApply.projection_json.contains('"broker_payout_dependency_v1"')
+        & ~exists().where(
+            SourceIntakeRevision.operation == "manifest",
+            SourceIntakeRevision.original_id.is_(None),
+            (
+                SourceIntakeRevision.payload_json.contains('"broker_source_retirement"')
+                | SourceIntakeRevision.payload_json.contains('"broker_source_restoration"')
+            ),
+            func.instr(
+                SourceIntakeRevision.payload_json,
+                literal('"').concat(BrokerMonthApply.request_id).concat('"'),
+            )
+            > 0,
         )
-
-        if superseded := superseded_receipt_ids(session):
-            broker_criteria.append(BrokerMonthApply.request_id.notin_(sorted(superseded)))
-        if retired := retired_import_ids(session):
-            broker_criteria.append(BrokerMonthApply.import_id.notin_(sorted(retired)))
-
+    )
     return {
         "income": _saved_actual(IncomeEntry, month_id),
         "assets": _rows(CashBalance, month_id) | _rows(DepositSnapshot, month_id),
         "liabilities": _rows(Debt, month_id) | _rows(PropertySnapshot, month_id),
         "positions": _rows(PositionSnapshot, month_id),
-        "brokers": _rows(BrokerMonthApply, month_id, *broker_criteria),
+        "brokers": _rows(BrokerMonthApply, month_id, active_broker_receipt),
         "payouts": (
             _rows(ExpectedCashFlow, month_id)
             | _rows(InvestmentCashFlow, month_id)
@@ -132,7 +139,7 @@ def saved_section_facts(session: Session, month: ReportingMonth) -> dict[str, bo
     explicit Close decision; the rest are row presence in one statement.
     """
 
-    conditions = _section_conditions(month.id, session=session)
+    conditions = _section_conditions(month.id)
     facts = session.execute(
         select(*(condition.label(name) for name, condition in conditions.items()))
     ).one()
