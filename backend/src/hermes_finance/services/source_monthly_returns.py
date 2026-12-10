@@ -307,9 +307,14 @@ def _selected_sources(
     """
     if reserved and identity_only:
         raise ValueError("identity projection is only a read-only source selection")
+    from hermes_finance.services.broker_sources import _retired_source_ids
+
+    retired = _retired_source_ids(session)
     selected = []
     scopes = set()
     for original in session.scalars(select(SourceIntakeOriginal).order_by(SourceIntakeOriginal.id)):
+        if original.id in retired:
+            continue
         try:
             aliases = json.loads(original.native_accounts_json)
             if not isinstance(aliases, list) or source_account not in aliases:

@@ -192,6 +192,30 @@ def source_bookkeeping_readiness(
     }
 
 
+def _is_source_retracted(
+    session: Session, trade: ExecutedTrade, latest: ExecutedTradeRevision | None
+) -> bool:
+    if latest is None or latest.acceptance_state != "retracted":
+        return False
+    from hermes_finance.persistence import SourceIntakeRevision
+
+    rows = session.scalars(
+        select(SourceIntakeRevision).where(
+            SourceIntakeRevision.operation == "manifest",
+            SourceIntakeRevision.original_id.is_(None),
+        )
+    )
+    for row in rows:
+        payload = json.loads(row.payload_json)
+        if "broker_source_retirement" not in payload:
+            continue
+        if latest.confirmation_digest == digest(
+            ["broker_source_retraction_v1", row.request_id, trade.source_identity]
+        ):
+            return True
+    return False
+
+
 def _candidate(session: Session, context: dict, identity: str, *, cash_proof=None) -> dict:
     from hermes_finance.services.broker_trade_money import effective_proof
 
@@ -293,12 +317,13 @@ def _candidate(session: Session, context: dict, identity: str, *, cash_proof=Non
                 conflicts.add("accepted_mapping_conflict")
     prior = context["trades"].get(identity)
     latest = _latest(context, prior.id) if prior else None
+    source_retracted = bool(prior and _is_source_retracted(session, prior, latest))
     if prior:
         if prior.core_json != canonical(source["core"]):
             conflicts.add("immutable_trade_conflict")
         if prior.bindings_json != canonical(accepted_bindings):
             conflicts.add("accepted_mapping_conflict")
-        if latest is None or latest.acceptance_state != "active":
+        if latest is None or (latest.acceptance_state != "active" and not source_retracted):
             conflicts.add("reconciliation_required")
     actual = source["state"] == "settled"
     legs = []
@@ -386,7 +411,7 @@ def _candidate(session: Session, context: dict, identity: str, *, cash_proof=Non
     }
     if cash_proof:
         evidence["cash_reconciliation"] = cash_proof
-    if latest:
+    if latest and not source_retracted:
         old = json.loads(latest.evidence_json)
         if old["lifecycle"] == "settled" and not actual:
             conflicts.add("settled_to_pending_conflict")
@@ -461,7 +486,13 @@ def _candidate(session: Session, context: dict, identity: str, *, cash_proof=Non
         "can_apply": not conflicts,
         "action": "create"
         if prior is None
-        else ("noop" if latest and latest.material_fingerprint == material else "enrich"),
+        else (
+            "noop"
+            if latest
+            and latest.acceptance_state == "active"
+            and latest.material_fingerprint == material
+            else "enrich"
+        ),
         "financial_ready": False,
         "coverage_state": "unknown",
     }
@@ -723,6 +754,13 @@ def unresolved_execution_ids(
             )
         )
         if traded > end:
+            continue
+        if (
+            revisions
+            and revisions[-1].acceptance_state == "retracted"
+            and trade.source_identity not in context["sources"]
+            and _is_source_retracted(session, trade, revisions[-1])
+        ):
             continue
         try:
             current = _candidate(session, context, trade.source_identity)

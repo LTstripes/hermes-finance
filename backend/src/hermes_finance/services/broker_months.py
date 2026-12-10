@@ -329,7 +329,7 @@ def _replacement_context(session, *, intake_id, document, filename, month_id, ac
         }
     accepted = journal.payload(receipt)
     from hermes_finance.services.broker_money_lifecycle import plan_source_payout_withdrawal
-    from hermes_finance.services.broker_sources import retired_import_ids
+    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
 
     money = plan_source_payout_withdrawal(session, import_id=old_import.id, month_id=month_id)
     positions = list(
@@ -386,6 +386,7 @@ def _replacement_context(session, *, intake_id, document, filename, month_id, ac
             source_trade_ids.append(trade_id)
     cash = session.get(CashBalance, accepted["cash_id"], populate_existing=True)
     expected_cash = json.loads(old_import.normalized_json).get("rub_money", [])
+    superseded = superseded_receipt_ids(session)
     if (
         "cash_reconciliation" in accepted
         or cash is None
@@ -396,6 +397,8 @@ def _replacement_context(session, *, intake_id, document, filename, month_id, ac
         or cash.notes is not None
         or any(
             other.import_id != old_import.id
+            and other.request_id not in superseded
+            and other.import_id not in retired_imports
             and journal.kind(other) == journal.SOURCE
             and journal.payload(other).get("cash_id") == cash.id
             for other in session.scalars(
@@ -443,6 +446,36 @@ def _restore_replacement_scope(session, saved):
         session.info.pop("mybroker_excluded_import_ids", None)
     else:
         session.info["mybroker_excluded_import_ids"] = saved["excluded"]
+
+
+def _restored_import_scope(session, document):
+    from hermes_finance.services.broker_sources import _retired_source_ids, retired_import_ids
+
+    sha = hashlib.sha256(document).hexdigest()
+    existing_import = session.scalar(
+        select(MyBrokerImport).where(MyBrokerImport.document_sha256 == sha)
+    )
+    if existing_import is None:
+        return None
+    original = session.scalar(
+        select(SourceIntakeOriginal).where(SourceIntakeOriginal.document_sha256 == sha)
+    )
+    if original is not None and original.id in _retired_source_ids(session):
+        return None
+    if existing_import.id not in retired_import_ids(session):
+        return None
+    prior = session.info.get("mybroker_included_import_ids")
+    session.info["mybroker_included_import_ids"] = set(prior or ()) | {existing_import.id}
+    return {"included": prior}
+
+
+def _restore_included_scope(session, saved):
+    if saved is None:
+        return
+    if saved["included"] is None:
+        session.info.pop("mybroker_included_import_ids", None)
+    else:
+        session.info["mybroker_included_import_ids"] = saved["included"]
 
 
 def _prepare(
@@ -640,15 +673,31 @@ def _prepare(
     )
     if cash_amount is None:
         conflicts.add("ending_cash_unavailable")
+    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
+
+    superseded = superseded_receipt_ids(session)
+    retired_imports = retired_import_ids(session)
     account_receipts = [
         row
         for row in _rows(session, BrokerMonthApply)
-        if row.reporting_month_id == month.id and row.account_id == account_id
+        if row.reporting_month_id == month.id
+        and row.account_id == account_id
+        and row.request_id not in superseded
+        and row.import_id not in retired_imports
     ]
     owned_cash = {
         journal.payload(row)["cash_id"]
         for row in account_receipts
         if journal.kind(row) == journal.SOURCE
+    }
+    previously_owned_cash = {
+        journal.payload(row)["cash_id"]
+        for row in _rows(session, BrokerMonthApply)
+        if row.reporting_month_id == month.id
+        and row.account_id == account_id
+        and row.request_id in superseded
+        and journal.kind(row) == journal.SOURCE
+        and journal.payload(row).get("cash_id") is not None
     }
     cash_row = cash_rows[0] if len(cash_rows) == 1 else None
     cash_id = cash_row.id if cash_row is not None else None
@@ -680,10 +729,16 @@ def _prepare(
                 conflicts.add("existing_cash_reconciliation_required")
         elif (
             not account_receipts
-            and cash_row.amount_kopecks == 0
             and cash_amount is not None
-            and cash_amount > 0
             and cash_delta == 0
+            and (
+                (cash_row.amount_kopecks == 0 and cash_amount > 0)
+                or (
+                    cash_id in previously_owned_cash
+                    and cash_amount >= 0
+                    and cash_row.amount_kopecks == cash_amount
+                )
+            )
         ):
             cash_reconciliation = {
                 "balance_id": cash_id,
@@ -809,9 +864,11 @@ def _prepare(
 def preview_broker_month(session, **kwargs):
     with coherent_read_snapshot(session):
         saved = _replacement_scope(session, kwargs)
+        included = _restored_import_scope(session, kwargs["document"])
         try:
             return _prepare(session, **kwargs)
         finally:
+            _restore_included_scope(session, included)
             _restore_replacement_scope(session, saved)
 
 
@@ -898,13 +955,35 @@ def _existing_flows(session, month_id, account_id):
 
 def _source_money_blockers(session, source, plan, *, account_id=None, month_id=None):
     """Resolve the generic code only through every exact unsupported occurrence."""
+    from hermes_finance.persistence import SourceMoneyClassification
     from hermes_finance.services.broker_money import effective_occurrence
+    from hermes_finance.services.broker_sources import _retired_source_ids
+    from hermes_finance.services.source_money_classifications import source_reference
 
     blockers = set(plan["blockers"])
+    declined_refs = set()
+    original = session.scalar(
+        select(SourceIntakeOriginal).where(
+            SourceIntakeOriginal.document_sha256 == source.document_sha256
+        )
+    )
+    if original is not None and original.id not in _retired_source_ids(session):
+        declined_refs = set(
+            session.scalars(
+                select(SourceMoneyClassification.source_reference).where(
+                    SourceMoneyClassification.intake_id == original.id,
+                    SourceMoneyClassification.classification == "unknown",
+                    SourceMoneyClassification.origin == "user_choice",
+                    SourceMoneyClassification.status == "confirmed",
+                )
+            )
+        )
     unresolved = [
         row
         for row in plan["document"]["money"]
-        if row["kind"] == "unsupported" and not effective_occurrence(session, source.id, row)
+        if row["kind"] == "unsupported"
+        and not effective_occurrence(session, source.id, row)
+        and (original is None or source_reference(original.id, row) not in declined_refs)
     ]
     if not unresolved:
         blockers.discard("money_semantics_unsupported")
@@ -1117,15 +1196,23 @@ def _account_readiness(session, month_id, account_id):
 
 
 def _uncached_account_readiness(session, month_id, account_id):
-    receipts = session.scalars(
-        select(BrokerMonthApply)
-        .where(
-            BrokerMonthApply.reporting_month_id == month_id,
-            BrokerMonthApply.account_id == account_id,
-        )
-        .execution_options(populate_existing=True)
-    )
+    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
     from hermes_finance.services.source_intake import scoped_status
+
+    superseded = superseded_receipt_ids(session)
+    retired_imports = retired_import_ids(session)
+    receipts = [
+        receipt
+        for receipt in session.scalars(
+            select(BrokerMonthApply)
+            .where(
+                BrokerMonthApply.reporting_month_id == month_id,
+                BrokerMonthApply.account_id == account_id,
+            )
+            .execution_options(populate_existing=True)
+        )
+        if receipt.request_id not in superseded and receipt.import_id not in retired_imports
+    ]
 
     return sorted(
         {code for receipt in receipts for code in _readiness(session, receipt)}
@@ -1147,9 +1234,12 @@ def broker_month_close_blockers(session, month_id):
 
 def _broker_month_close_blockers(session, month_id):
     from hermes_finance.services.actual_payouts import close_blockers
+    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
+    from hermes_finance.services.source_intake import scoped_status
 
     result = list(close_blockers(session, month_id))
-    from hermes_finance.services.source_intake import scoped_status
+    superseded = superseded_receipt_ids(session)
+    retired_imports = retired_import_ids(session)
 
     for code in scoped_status(session, month_id)["reason_codes"]:
         result.append((code, "Выписка ещё не сверена с данными месяца."))
@@ -1158,6 +1248,11 @@ def _broker_month_close_blockers(session, month_id):
         .where(BrokerMonthApply.reporting_month_id == month_id)
         .execution_options(populate_existing=True)
     ):
+        if (
+            getattr(receipt, "request_id", None) in superseded
+            or getattr(receipt, "import_id", None) in retired_imports
+        ):
+            continue
         for code in _readiness(session, receipt):
             explanation = {
                 "money_semantics_unsupported": "есть неразобранные денежные движения",
@@ -1256,12 +1351,15 @@ def read_broker_month(session, request_id):
             else None
         )
         from hermes_finance.services.broker_money import read_money, receipts
+        from hermes_finance.services.broker_sources import superseded_receipt_ids
 
+        superseded = superseded_receipt_ids(session)
         money_receipts = [
             r
             for r, proof in receipts(session)
             if r.reporting_month_id == receipt.reporting_month_id
             and r.account_id == receipt.account_id
+            and r.request_id not in superseded
             and proof["base_request_id"] == request_id
         ]
         money = read_money(session, money_receipts[-1].request_id) if money_receipts else None
@@ -1278,7 +1376,8 @@ def read_broker_month(session, request_id):
             "section_dispositions": [
                 broker_sections.read_sections(session, r.request_id)
                 for r in _rows(session, BrokerMonthApply)
-                if journal.kind(r) == broker_sections.CONTRACT
+                if r.request_id not in superseded
+                and journal.kind(r) == broker_sections.CONTRACT
                 and (r.import_id, r.account_id, r.reporting_month_id)
                 == (receipt.import_id, receipt.account_id, receipt.reporting_month_id)
             ],
@@ -1330,6 +1429,7 @@ def apply_broker_month(
     fingerprint = digest(fingerprint_material)
     session.rollback()
     replacement_scope = None
+    included_scope = None
     try:
         session.execute(
             update(BrokerMonthApply)
@@ -1345,6 +1445,7 @@ def apply_broker_month(
             session.rollback()
         else:
             replacement_scope = _replacement_scope(session, kwargs)
+            included_scope = _restored_import_scope(session, kwargs["document"])
             plan = _prepare(session, **kwargs)
             if plan["confirmation_digest"] != confirmation_digest:
                 raise MyBrokerError("broker_month_preview_stale")
@@ -1534,6 +1635,7 @@ def apply_broker_month(
                             != plan["cash_kopecks"]
                         )
                     ),
+                    replacement=True,
                 )
                 for trade_id in retracted_trade_ids:
                     executed_trades.stage_source_trade_retraction(
@@ -1546,15 +1648,16 @@ def apply_broker_month(
                 stage_source_payout_withdrawal(
                     session,
                     replacement_scope["replacement"]["money"],
-                    request_id=digest(
-                        [CONTRACT, "replace", replacement_scope["replacement"]["intake_id"]]
-                    ),
+                    request_id=retirement_request_id,
                 )
             session.commit()
+            _restore_included_scope(session, included_scope)
+            included_scope = None
             _restore_replacement_scope(session, replacement_scope)
             replacement_scope = None
     except BaseException:
         session.rollback()
+        _restore_included_scope(session, included_scope)
         _restore_replacement_scope(session, replacement_scope)
         raise
     return {**read_broker_month(session, request_id), "duplicate": duplicate}

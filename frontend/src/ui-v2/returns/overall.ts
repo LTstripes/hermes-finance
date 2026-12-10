@@ -181,9 +181,8 @@ export const overviewQuery = queryOptions({
 
 export const headlineKey = ["returns", "home-summary"];
 
-export function hasHomeHeadline(client: QueryClient) {
-  const saved = client.getQueryState(headlineKey);
-  return saved?.data !== undefined || saved?.fetchStatus === "fetching";
+export function isUnfilteredOverviewParams(params: URLSearchParams) {
+  return params.size === 0 || (params.size === 1 && params.get("view") === "overview");
 }
 export function accountHref(scope: string, period: Period | null) {
   const params = new URLSearchParams({ scope });

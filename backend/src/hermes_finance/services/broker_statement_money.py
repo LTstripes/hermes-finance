@@ -80,7 +80,10 @@ def _trade_only_bindings(session, source, document, account_id, context):
 
 def _non_bond_fee_decision(session, context, identity, source, account_id, previous):
     trade = context["trades"].get(identity)
-    if trade is None or trade.account_id != account_id or ("trade", trade.id) in previous:
+    if trade is None or trade.account_id != account_id:
+        return None
+    prior_proof = previous.get(("trade", trade.id))
+    if prior_proof is not None and prior_proof[1].get("operation") != "retire":
         return None
     instrument = session.get(Instrument, trade.instrument_id, populate_existing=True)
     if instrument is None or instrument.instrument_type not in {"stock", "fund"}:
@@ -134,8 +137,14 @@ def _non_bond_fee_decision(session, context, identity, source, account_id, previ
 def base_blockers(session, base, *, require_draft):
     """Keep ordinary Money's base/account guards on the compiled path too."""
     from hermes_finance.services import broker_month_journal as journal
+    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
 
-    if base is None or journal.kind(base) != journal.SOURCE:
+    if (
+        base is None
+        or journal.kind(base) != journal.SOURCE
+        or base.request_id in superseded_receipt_ids(session)
+        or base.import_id in retired_import_ids(session)
+    ):
         return ["existing_source_draft_required"]
     month = session.get(ReportingMonth, base.reporting_month_id, populate_existing=True)
     account = session.get(Account, base.account_id, populate_existing=True)
@@ -337,6 +346,12 @@ def statement_proof_blockers(session, receipt, proof):
 
 
 def _statement_proof_blockers(session, receipt, proof):
+    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
+
+    if receipt.request_id in superseded_receipt_ids(
+        session
+    ) or receipt.import_id in retired_import_ids(session):
+        return ["existing_source_draft_required"]
     base = session.get(BrokerMonthApply, proof["base_request_id"], populate_existing=True)
     if reasons := base_blockers(session, base, require_draft=False):
         return reasons
@@ -492,13 +507,21 @@ def _statement_proof_blockers(session, receipt, proof):
 
 def ignored_statement_reason(session, source_id, row):
     from hermes_finance.services.actual_payouts import _physical
+    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
 
     try:
         physical = _physical(session)
     except MyBrokerError:
         return None
+    superseded = superseded_receipt_ids(session)
+    retired = retired_import_ids(session)
     for receipt, proof in money.receipts(session):
-        if proof["contract_version"] != money.CONTRACT_V3 or proof["operation"] == "retire":
+        if (
+            receipt.request_id in superseded
+            or receipt.import_id in retired
+            or proof["contract_version"] != money.CONTRACT_V3
+            or proof["operation"] == "retire"
+        ):
             continue
         statement = proof.get("statement_evidence", {})
         if (
@@ -528,9 +551,18 @@ def effective_statement_occurrence(session, source_id, row):
         for evidence in effective_internal_funding(session, source_id=source_id)
     ):
         return True
+    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
+
+    superseded = superseded_receipt_ids(session)
+    retired = retired_import_ids(session)
     latest = money.latest_proofs(session)
     for receipt, proof in money.receipts(session):
-        if proof["contract_version"] != money.CONTRACT_V3 or proof["operation"] == "retire":
+        if (
+            receipt.request_id in superseded
+            or receipt.import_id in retired
+            or proof["contract_version"] != money.CONTRACT_V3
+            or proof["operation"] == "retire"
+        ):
             continue
         for target in proof["targets"]:
             if (
@@ -571,11 +603,16 @@ def effective_statement_occurrence(session, source_id, row):
 
 def effective_internal_funding(session, *, source_id=None, month_id=None, account_id=None):
     from hermes_finance.services.actual_payouts import _physical
+    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
 
+    superseded = superseded_receipt_ids(session)
+    retired = retired_import_ids(session)
     result = []
     for receipt, proof in money.receipts(session):
         if (
-            proof["contract_version"] != money.CONTRACT_V3
+            receipt.request_id in superseded
+            or receipt.import_id in retired
+            or proof["contract_version"] != money.CONTRACT_V3
             or proof["operation"] == "retire"
             or (source_id is not None and receipt.import_id != source_id)
             or (month_id is not None and receipt.reporting_month_id != month_id)

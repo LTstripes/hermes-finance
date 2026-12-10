@@ -245,8 +245,12 @@ def _authority_token(session, base):
 
 def _heads(session, source_id, account_id, month_id):
     """One complete chain per key; malformed rows and forks grant nothing."""
-    rows = list(
-        session.scalars(
+    from hermes_finance.services.broker_sources import superseded_receipt_ids
+
+    superseded = superseded_receipt_ids(session)
+    rows = [
+        row
+        for row in session.scalars(
             select(BrokerMonthApply)
             .where(
                 BrokerMonthApply.import_id == source_id,
@@ -255,7 +259,8 @@ def _heads(session, source_id, account_id, month_id):
             )
             .execution_options(populate_existing=True)
         )
-    )
+        if row.request_id not in superseded
+    ]
     histories = {s: {} for s in [*SHAPES, "source_bookkeeping"]}
     for row in rows:
         kind = journal.kind(row)

@@ -49,6 +49,7 @@ export type BrokerSource = {
   deletable?: boolean;
   delete_block_reason?: string | null;
   head_seq: number;
+  lifecycle_seq?: number;
   request_ids: string[];
 };
 export type BrokerSources = {
@@ -73,9 +74,14 @@ export const deleteInvestmentProof = (monthId: number, sha256: string) =>
     { method: "DELETE" },
   );
 export const deleteBrokerSourceFile = (monthId: number, item: BrokerSource) => {
+  const xmlParams = new URLSearchParams();
+  if (item.head_seq != null) xmlParams.set("expected_head_seq", String(item.head_seq));
+  if (item.lifecycle_seq != null)
+    xmlParams.set("expected_lifecycle_seq", String(item.lifecycle_seq));
+  const xmlQuery = xmlParams.toString();
   const path =
     item.kind === "mybroker_xml"
-      ? `/api/months/${monthId}/broker-sources/xml/${item.intake_id}`
+      ? `/api/months/${monthId}/broker-sources/xml/${item.intake_id}${xmlQuery ? `?${xmlQuery}` : ""}`
       : item.kind === "income_pdf"
         ? `/api/months/${monthId}/broker-sources/income/${encodeURIComponent(item.document_sha256)}`
         : `/api/months/${monthId}/broker-sources/investment/${encodeURIComponent(item.document_sha256)}`;

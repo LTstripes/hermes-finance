@@ -184,6 +184,17 @@ def _count(session: Session, model: type, month_id: int, *criteria: object) -> i
     )
 
 
+def _brokers_count(session: Session, month_id: int) -> int:
+    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
+
+    criteria = []
+    if superseded := superseded_receipt_ids(session):
+        criteria.append(BrokerMonthApply.request_id.notin_(sorted(superseded)))
+    if retired := retired_import_ids(session):
+        criteria.append(BrokerMonthApply.import_id.notin_(sorted(retired)))
+    return _count(session, BrokerMonthApply, month_id, *criteria)
+
+
 def _plus(*amounts: RubleAmount) -> RubleAmount:
     return RubleAmount(sum(amount.kopecks for amount in amounts))
 
@@ -252,7 +263,7 @@ def _figures(
             _count(session, PositionSnapshot, month_id),
         ),
         "brokers": (
-            ChecklistFigure(kind="count", count=_count(session, BrokerMonthApply, month_id)),
+            ChecklistFigure(kind="count", count=_brokers_count(session, month_id)),
             None,
         ),
         "payouts": (

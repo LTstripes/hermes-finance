@@ -482,7 +482,14 @@ class BrokerMoneyOccurrenceOwner(Base):
 
     __tablename__ = "broker_money_occurrence_owners"
     __table_args__ = (
-        UniqueConstraint("import_id", "section", "ordinal", name="uq_broker_money_occurrence"),
+        Index(
+            "uq_broker_money_occurrence_active",
+            "import_id",
+            "section",
+            "ordinal",
+            unique=True,
+            sqlite_where=text("retired_at IS NULL"),
+        ),
         CheckConstraint("section = 'money' AND ordinal >= 0", name="ck_broker_money_occurrence"),
         CheckConstraint("length(row_fingerprint) = 64", name="ck_broker_money_fingerprint"),
         CheckConstraint(

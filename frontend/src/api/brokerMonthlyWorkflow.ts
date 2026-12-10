@@ -84,7 +84,7 @@ class UnconfirmedWriteError extends Error {
   }
 }
 
-function accountFor(
+export function accountFor(
   source: BrokerSource,
   mappings: Awaited<ReturnType<typeof listBrokerIdentityMappings>>,
   accounts: Awaited<ReturnType<typeof listAccounts>>,
@@ -334,7 +334,7 @@ async function resolveIncomePdf(
     } catch {
       throw new UnconfirmedWriteError(
         "депозитарного PDF",
-        "Apply не подтверждён точным чтением; повторная запись не отправлялась.",
+        "Запись не подтверждена точным чтением; повторная отправка не выполнялась.",
       );
     }
     const accepted = refreshed.items.find(
@@ -354,7 +354,7 @@ async function resolveIncomePdf(
       };
     throw new UnconfirmedWriteError(
       "депозитарного PDF",
-      "Apply не подтверждён точным чтением; повторная запись не отправлялась.",
+      "Запись не подтверждена точным чтением; повторная отправка не выполнялась.",
     );
   }
   if (
@@ -362,7 +362,7 @@ async function resolveIncomePdf(
     applied.selected_count !== safeRows.length ||
     applied.items.length !== safeRows.length
   )
-    throw new Error(applied.message ?? "Apply не подтвердил весь однозначный набор выплат");
+    throw new Error(applied.message ?? "Сервис не подтвердил весь однозначный набор выплат");
   try {
     await confirmStatementApply(month.id, {
       submittedCount: safeRows.length,
@@ -373,7 +373,7 @@ async function resolveIncomePdf(
   } catch {
     throw new UnconfirmedWriteError(
       "депозитарного PDF",
-      "Apply получил ответ, но независимое чтение выплат не подтвердило результат.",
+      "Ответ на сохранение получен, но независимое чтение выплат не подтвердило результат.",
     );
   }
   return {
@@ -398,18 +398,32 @@ function validateMonthReadback(
     read.status !== "draft" ||
     read.accepted.document?.document_sha256 !== digest
   )
-    throw new Error("GET не подтвердил выписку, счёт или открытый месяц.");
+    throw new Error("Не удалось подтвердить выписку, счёт или открытый месяц повторным чтением.");
 }
 
 async function applyStatementEvidence(file: File, base: BrokerMonthReadback) {
-  const plan = await previewStatementMoney(file, base.request_id);
+  let plan: Awaited<ReturnType<typeof previewStatementMoney>>;
+  try {
+    plan = await previewStatementMoney(file, base.request_id);
+  } catch (error) {
+    if (error instanceof ApiClientError && error.status === 422) {
+      const marker = `${error.code}:${error.message}`;
+      if (marker.includes("statement_trade_or_ignored_money_required")) {
+        return { read: null, needsReview: false };
+      }
+      if (marker.includes("statement_trade_evidence_review_required")) {
+        return { read: null, needsReview: true };
+      }
+    }
+    throw error;
+  }
   if (!plan.can_apply) return { read: null, needsReview: true };
   if (
     plan.intent.reporting_month_id !== base.reporting_month_id ||
     plan.intent.account_id !== base.account_id ||
     plan.intent.base_request_id !== base.request_id
   )
-    throw new Error("Money Preview относится к другой выписке.");
+    throw new Error("Предварительный расчёт относится к другой выписке.");
   if (plan.existing_request_id) {
     // The server returns an existing receipt only after it has re-evaluated the
     // exact source and confirmed that the canonical proof is still current.
@@ -442,7 +456,7 @@ async function applyStatementEvidence(file: File, base: BrokerMonthReadback) {
       })
     )
       throw new UnconfirmedWriteError(
-        "Money",
+        "Денежные операции",
         "Сохранённая операция найдена, но её текущий финансовый результат не подтвердился.",
       );
     return { read: existing, needsReview: false };
@@ -471,18 +485,18 @@ async function applyStatementEvidence(file: File, base: BrokerMonthReadback) {
       accepted.reporting_month_id !== base.reporting_month_id)
   )
     throw new UnconfirmedWriteError(
-      "Money",
-      "Apply ответил другим результатом денежных операций; точное подтверждение отсутствует.",
+      "Денежные операции",
+      "Сервис вернул другой результат денежных операций; точное подтверждение отсутствует.",
     );
   let read: Awaited<ReturnType<typeof readBrokerMoney>>;
   try {
     read = await readBrokerMoney(requestId);
   } catch {
     throw new UnconfirmedWriteError(
-      "Money",
+      "Денежные операции",
       applyError
-        ? "Apply не подтверждён точным чтением; повторная запись не отправлялась."
-        : "GET не подтвердил денежные операции; повторная запись не отправлялась.",
+        ? "Запись денежных операций не подтверждена точным чтением; повторная отправка не выполнялась."
+        : "Чтение не подтвердило денежные операции; повторная отправка не выполнялась.",
     );
   }
   if (
@@ -494,8 +508,8 @@ async function applyStatementEvidence(file: File, base: BrokerMonthReadback) {
     read.reporting_month_id !== base.reporting_month_id
   )
     throw new UnconfirmedWriteError(
-      "Money",
-      "GET не подтвердил точное принятие денежных операций; повторная запись не отправлялась.",
+      "Денежные операции",
+      "Повторное чтение не подтвердило точное принятие денежных операций; повторная запись не выполнялась.",
     );
   return { read, needsReview: false };
 }
@@ -597,7 +611,7 @@ async function applyPreparedMoney(
       intent.money_decisions.map((decision) => moneyOccurrenceKey(decision.seed)),
     )
   )
-    throw new Error("Money Preview не подтвердил точный набор подготовленных строк.");
+    throw new Error("Предварительный расчёт не подтвердил точный набор подготовленных строк.");
   const requestId = await moneyRequestId(file, intent, preview);
   let prior: MoneyReadback | null = null;
   try {
@@ -605,14 +619,14 @@ async function applyPreparedMoney(
   } catch (error) {
     if (!(error instanceof ApiClientError) || error.status !== 404)
       throw new UnconfirmedWriteError(
-        "Money",
+        "Денежные операции",
         "Перед записью не удалось проверить, сохранялась ли эта операция раньше.",
       );
   }
   if (prior) {
     if (!preparedMoneyReadbackIsCurrent(prior, requestId, intent, expectedOccurrenceKeys))
       throw new UnconfirmedWriteError(
-        "Money",
+        "Денежные операции",
         "Сохранённая операция найдена, но её текущий финансовый результат не подтвердился.",
       );
     return prior;
@@ -633,18 +647,18 @@ async function applyPreparedMoney(
       accepted.reporting_month_id !== intent.reporting_month_id)
   )
     throw new UnconfirmedWriteError(
-      "Money",
-      "Apply ответил другим результатом денежных операций; точное подтверждение отсутствует.",
+      "Денежные операции",
+      "Сервер вернул другой результат денежных операций; точное подтверждение отсутствует.",
     );
   let read: MoneyReadback;
   try {
     read = await readBrokerMoney(requestId);
   } catch {
     throw new UnconfirmedWriteError(
-      "Money",
+      "Денежные операции",
       applyError
-        ? "Apply не подтверждён точным чтением; повторной записи не было."
-        : "GET не подтвердил денежные операции; повторной записи не было.",
+        ? "Запись денежных операций не подтверждена точным чтением; повторной отправки не было."
+        : "Повторное чтение не подтвердило денежные операции; повторной записи не было.",
     );
   }
   if (
@@ -655,8 +669,8 @@ async function applyPreparedMoney(
     read.reporting_month_id !== intent.reporting_month_id
   )
     throw new UnconfirmedWriteError(
-      "Money",
-      "GET не подтвердил точную запись подготовленных денежных операций.",
+      "Денежные операции",
+      "Повторное чтение не подтвердило точную запись подготовленных денежных операций.",
     );
   return read;
 }
@@ -675,7 +689,7 @@ async function applyRecognizedMoney(file: File, base: BrokerMonthReadback) {
     preparation.intent.account_id !== base.account_id ||
     preparation.intent.base_request_id !== base.request_id
   )
-    throw new Error("Money Prepare относится к другой выписке.");
+    throw new Error("Подготовка денежных операций относится к другой выписке.");
   const preparedRows = preparation.rows.filter((row) => row.status === "prepared");
   const unresolvedRows = preparation.rows.filter((row) => row.status !== "prepared");
   const moneyRead = preparedRows.length
@@ -808,7 +822,7 @@ async function persistInvestmentProof(
         if (currentNamed.length !== persistence.proof_ids.length)
           throw new UnconfirmedWriteError(
             "имени PDF",
-            "Сохранение basename не подтвердилось точным чтением.",
+            "Сохранение имени файла не подтвердилось точным чтением.",
           );
       }
       return preview;
@@ -976,7 +990,7 @@ export async function processBrokerMonthlyFiles(
             saved.filename_digest === source.filename_digest,
         )
       )
-        throw new Error("GET не подтвердил сохранение исходного XML.");
+        throw new Error("Не удалось подтвердить сохранение исходного XML повторным чтением.");
       const account = accountFor(source, mappings, accounts);
       let base = account
         ? (await listBrokerMonths(month.id)).find(
@@ -1047,11 +1061,11 @@ export async function processBrokerMonthlyFiles(
             base = await readBrokerMonth(requestId);
             validateMonthReadback(base, month.id, account.id, source.document_sha256, requestId);
             if (base.confirmation_digest !== preview.confirmation_digest)
-              throw new Error("GET относится к другому результату Apply.");
+              throw new Error("Сохранённая запись относится к другому расчёту выписки.");
           } catch {
             throw new UnconfirmedWriteError(
-              "BrokerMonth",
-              "Apply не подтверждён точным чтением; повторная запись не отправлялась.",
+              "Позиции и сделки выписки",
+              "Запись выписки не подтверждена точным чтением; повторная отправка не выполнялась.",
             );
           }
         }
@@ -1064,7 +1078,7 @@ export async function processBrokerMonthlyFiles(
             accepted.status !== "draft" ||
             accepted.accepted.document?.document_sha256 !== source.document_sha256
           )
-            throw new Error("Ответ Apply относится к другому финансовому результату.");
+            throw new Error("Ответ сервера относится к другому финансовому результату.");
           try {
             base = await readBrokerMonth(requestId);
             validateMonthReadback(base, month.id, account.id, source.document_sha256, requestId);
@@ -1072,11 +1086,11 @@ export async function processBrokerMonthlyFiles(
               accepted.accepted.source_digest !== base.accepted.source_digest ||
               accepted.accepted.projection_digest !== base.accepted.projection_digest
             )
-              throw new Error("GET отличается от подтверждённого результата Apply.");
+              throw new Error("Повторное чтение отличается от подтверждённого результата записи.");
           } catch {
             throw new UnconfirmedWriteError(
-              "BrokerMonth",
-              "Apply получил ответ, но независимое чтение не подтвердило результат.",
+              "Позиции и сделки выписки",
+              "Ответ на сохранение получен, но независимое чтение не подтвердило результат.",
             );
           }
         }
@@ -1094,12 +1108,12 @@ export async function processBrokerMonthlyFiles(
           base = exactBase;
         } catch {
           throw new UnconfirmedWriteError(
-            "BrokerMonth",
+            "Позиции и сделки выписки",
             "Сохранённая выписка не подтвердилась точным повторным чтением.",
           );
         }
       }
-      if (!base) throw new Error("GET не подтвердил финансовую запись.");
+      if (!base) throw new Error("Повторное чтение не подтвердило финансовую запись.");
       verifiedBase = base;
       verifiedAccount = account;
       row.confirmed = ["Позиции, остаток и сделки XML записаны и перечитаны"];
@@ -1108,7 +1122,7 @@ export async function processBrokerMonthlyFiles(
       for (const identity of new Set([source.filename_account, ...source.source_accounts]))
         if (identity) acceptedAliases.set(identity, account.id);
       const document = base.accepted.document;
-      if (!document) throw new Error("GET не содержит разобранные операции.");
+      if (!document) throw new Error("В сохранённой записи отсутствуют разобранные операции.");
       const tradeIdentities = new Set(document.trades.map((trade) => trade.identity));
       const hasStandaloneMoney =
         (document.money?.length ?? 0) > 0 &&
@@ -1160,7 +1174,8 @@ export async function processBrokerMonthlyFiles(
         }));
       if (hasStandaloneMoney && money.moneyRead)
         row.confirmed.push("Подготовленные денежные операции записаны и перечитаны");
-      row.status = row.operationIssues.length === 0 ? "processed" : "partial";
+      row.status =
+        row.operationIssues.length === 0 && !money.statementNeedsReview ? "processed" : "partial";
       let endingCash = base.accepted.cash_reconciliation?.statement_amount ?? null;
       if (endingCash === null) {
         try {

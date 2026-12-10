@@ -356,7 +356,10 @@ async def apply(
 
 @router.get("")
 def batches(reporting_month_id: int, session: Session = Depends(session_for_request)):
+    from hermes_finance.services.broker_sources import deleted_receipt_ids
+
     with coherent_read_snapshot(session):
+        deleted = deleted_receipt_ids(session)
         ids = list(
             session.scalars(
                 select(BrokerMonthApply.request_id)
@@ -367,7 +370,8 @@ def batches(reporting_month_id: int, session: Session = Depends(session_for_requ
         return [
             with_document_short_names(session, read_broker_month(session, request_id))
             for request_id in ids
-            if journal.kind(session.get(BrokerMonthApply, request_id))
+            if request_id not in deleted
+            and journal.kind(session.get(BrokerMonthApply, request_id))
             in {journal.SOURCE, "invalid"}
         ]
 

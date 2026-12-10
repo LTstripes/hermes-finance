@@ -10,7 +10,14 @@ from hermes_finance.domain.broker_money import MoneyIntentV2
 from hermes_finance.domain.historical_owner_flows import CLAIMS as OWNER_CASH_CLAIMS
 from hermes_finance.domain.historical_owner_flows import OwnerCashClaims
 from hermes_finance.domain.money_security import parse_money_security
-from hermes_finance.persistence import Account, BrokerIdentityMapping, InvestmentCashFlow
+from hermes_finance.persistence import (
+    Account,
+    BrokerIdentityMapping,
+    BrokerMoneyOccurrenceOwner,
+    HistoricalOwnerFlowApply,
+    HistoricalOwnerFlowRevision,
+    InvestmentCashFlow,
+)
 from hermes_finance.services import broker_money
 from hermes_finance.services.money_instrument_links import MoneyInstrumentResolver
 from hermes_finance.services.mybroker_money_candidates import _narratives
@@ -158,6 +165,91 @@ def prepare_money(session, intent: MoneyIntentV2, originals):
                     "role": "account_funding",
                     "seed": {k: occurrence[k] for k in ("import_id", "section", "ordinal")},
                 }
+                from hermes_finance.services.broker_money_ownership import owners
+
+                existing_owners = [
+                    o for o in owners(session, [occurrence]) if o["role"] == "account_funding"
+                ]
+                flow_id: str | None = (
+                    existing_owners[0]["target_id"] if len(existing_owners) == 1 else None
+                )
+                retired_owner = None
+                if flow_id is None and not existing_owners:
+                    retired_owner = session.scalar(
+                        select(BrokerMoneyOccurrenceOwner)
+                        .where(
+                            BrokerMoneyOccurrenceOwner.import_id == occurrence["import_id"],
+                            BrokerMoneyOccurrenceOwner.section == occurrence["section"],
+                            BrokerMoneyOccurrenceOwner.ordinal == occurrence["ordinal"],
+                            BrokerMoneyOccurrenceOwner.role == "account_funding",
+                            BrokerMoneyOccurrenceOwner.retired_at.is_not(None),
+                            BrokerMoneyOccurrenceOwner.historical_owner_flow_id.is_not(None),
+                        )
+                        .order_by(
+                            BrokerMoneyOccurrenceOwner.retired_at.desc(),
+                            BrokerMoneyOccurrenceOwner.id.desc(),
+                        )
+                    )
+                    if retired_owner is not None:
+                        flow_id = retired_owner.historical_owner_flow_id
+                if flow_id is not None:
+                    previous = broker_money.latest_proofs(session).get(("account_funding", flow_id))
+                    source_retired = (
+                        previous is not None
+                        and previous[1].get("operation") == "retire"
+                        and previous[1].get("reason_code") == "broker_source_retired"
+                    )
+                    if not source_retired:
+                        if retired_owner is None:
+                            retired_owner = session.scalar(
+                                select(BrokerMoneyOccurrenceOwner)
+                                .where(
+                                    BrokerMoneyOccurrenceOwner.import_id == occurrence["import_id"],
+                                    BrokerMoneyOccurrenceOwner.section == occurrence["section"],
+                                    BrokerMoneyOccurrenceOwner.ordinal == occurrence["ordinal"],
+                                    BrokerMoneyOccurrenceOwner.role == "account_funding",
+                                    BrokerMoneyOccurrenceOwner.historical_owner_flow_id == flow_id,
+                                    BrokerMoneyOccurrenceOwner.retired_at.is_not(None),
+                                    BrokerMoneyOccurrenceOwner.retirement_request_id.is_not(None),
+                                )
+                                .order_by(
+                                    BrokerMoneyOccurrenceOwner.retired_at.desc(),
+                                    BrokerMoneyOccurrenceOwner.id.desc(),
+                                )
+                            )
+                        if retired_owner is not None and retired_owner.retirement_request_id:
+                            from hermes_finance.services.broker_money_lifecycle import (
+                                DEPENDENCY_CONTRACT,
+                            )
+
+                            latest_h2 = session.scalar(
+                                select(HistoricalOwnerFlowRevision)
+                                .where(HistoricalOwnerFlowRevision.flow_id == flow_id)
+                                .order_by(HistoricalOwnerFlowRevision.revision.desc())
+                                .limit(1)
+                            )
+                            if latest_h2 is not None and latest_h2.acceptance_state == "revoked":
+                                revocation_req_id = broker_money.digest(
+                                    [
+                                        DEPENDENCY_CONTRACT,
+                                        retired_owner.retirement_request_id,
+                                        flow_id,
+                                    ]
+                                )
+                                source_retired = (
+                                    session.scalar(
+                                        select(HistoricalOwnerFlowApply.request_id).where(
+                                            HistoricalOwnerFlowApply.request_id
+                                            == revocation_req_id,
+                                            HistoricalOwnerFlowApply.flow_id == flow_id,
+                                            HistoricalOwnerFlowApply.revision_id == latest_h2.id,
+                                            HistoricalOwnerFlowApply.result_action == "revoked",
+                                        )
+                                    )
+                                    is not None
+                                )
+                    if source_retired:
+                        decision["operation"] = "reaffirm"
             elif classification == "internal_transfer":
                 reasons.add("explicit_transfer_link_required")
             else:

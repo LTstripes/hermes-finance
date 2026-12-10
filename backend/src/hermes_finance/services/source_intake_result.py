@@ -262,10 +262,13 @@ def _account_membership(session, provider, aliases: set[str], account_id) -> str
 
 def _overlap_blockers(session, original, document, account_id, isin, economics) -> set[str]:
     """An overlapping same-native-account original must agree or the interval is ambiguous."""
+    from hermes_finance.services.broker_sources import _retired_source_ids
+
+    retired = _retired_source_ids(session)
     reasons = set()
     current_aliases = _native_accounts(original, document)
     for row in session.scalars(select(SourceIntakeOriginal).order_by(SourceIntakeOriginal.id)):
-        if row.id == original.id:
+        if row.id == original.id or row.id in retired:
             continue
         if row.covered_to < original.covered_from or row.covered_from > original.covered_to:
             continue

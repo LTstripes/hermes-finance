@@ -283,6 +283,7 @@ export function MonthDraftPayouts({
       setOperation({ unknownResult: priorUnknown });
       const readback = await readSaved();
       if (current) {
+        void client.invalidateQueries({ queryKey: queryKeys.incomePlanOverview(monthId) });
         void client.invalidateQueries({ queryKey: queryKeys.incomePlanSummary(monthId) });
         void client.invalidateQueries({ queryKey: queryKeys.cashFlowLadder(monthId) });
       }
