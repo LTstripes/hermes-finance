@@ -1205,7 +1205,7 @@ it("marks unknown Money outcome separately and reconciles it after reselect with
   const first = await processBrokerMonthlyFiles(month, [file], { items: [item] }, upload);
   expect(first.status).toBe("unconfirmed");
   expect(first.files[0].confirmed).toContain("Позиции, остаток и сделки XML записаны и перечитаны");
-  expect(first.files[0].unconfirmed).toBe("Money");
+  expect(first.files[0].unconfirmed).toBe("Денежные операции");
   expect(first.files[0].summary).toContain("XML записаны и перечитаны");
   expect(first.files[0].summary).toContain("результат записи не подтверждён");
   const acceptedMoneyRequest = api.applyMoney.mock.calls[0][3];
@@ -1461,4 +1461,42 @@ it("does not guess when one XML contract has no exact account binding", async ()
   expect(output.files[0].summary).toContain("точный идентификатор не определяет счёт");
   expect(api.previewMonth).not.toHaveBeenCalled();
   expect(api.applyMonth).not.toHaveBeenCalled();
+});
+
+it("treats 422 statement_trade_or_ignored_money_required as a clean skip without partial error", async () => {
+  api.previewMoney.mockRejectedValueOnce(
+    new ApiClientError(422, {
+      code: "validation_error",
+      message: "statement_trade_or_ignored_money_required",
+      details: [],
+    }),
+  );
+  const file = new File(["A"], "a.xml");
+  const item = source("A", "a");
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+  expect(output.status).toBe("success");
+  expect(api.prepareMoney).toHaveBeenCalledTimes(1);
+  expect(output.summary).not.toMatch(/BrokerMonth|Money Preview|basename|\bApply\b|\bGET\b/);
+  expect(output.files[0].summary).not.toMatch(
+    /BrokerMonth|Money Preview|basename|\bApply\b|\bGET\b/,
+  );
+});
+
+it("keeps partial status when statement evidence needs review (422)", async () => {
+  api.previewMoney.mockRejectedValueOnce(
+    new ApiClientError(422, {
+      code: "validation_error",
+      message: "statement_trade_evidence_review_required",
+      details: [],
+    }),
+  );
+  const file = new File(["A"], "a.xml");
+  const item = source("A", "a");
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+  expect(output.status).toBe("partial");
+  expect(api.prepareMoney).toHaveBeenCalledTimes(1);
 });

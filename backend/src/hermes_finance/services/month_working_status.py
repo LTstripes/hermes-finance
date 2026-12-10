@@ -48,15 +48,29 @@ def _saved_actual(model: type, month_id: int) -> ColumnElement[bool]:
     return _rows(model, month_id, model.actual_fact_origin == _SAVED_ACTUAL_ORIGIN)
 
 
-def _section_conditions(month_id: int) -> dict[str, ColumnElement[bool]]:
+def _section_conditions(
+    month_id: int, session: Session | None = None
+) -> dict[str, ColumnElement[bool]]:
     """Facts behind the month workspace sections that depend on stored rows."""
+
+    broker_criteria: list[ColumnElement[bool]] = []
+    if session is not None:
+        from hermes_finance.services.broker_sources import (
+            retired_import_ids,
+            superseded_receipt_ids,
+        )
+
+        if superseded := superseded_receipt_ids(session):
+            broker_criteria.append(BrokerMonthApply.request_id.notin_(sorted(superseded)))
+        if retired := retired_import_ids(session):
+            broker_criteria.append(BrokerMonthApply.import_id.notin_(sorted(retired)))
 
     return {
         "income": _saved_actual(IncomeEntry, month_id),
         "assets": _rows(CashBalance, month_id) | _rows(DepositSnapshot, month_id),
         "liabilities": _rows(Debt, month_id) | _rows(PropertySnapshot, month_id),
         "positions": _rows(PositionSnapshot, month_id),
-        "brokers": _rows(BrokerMonthApply, month_id),
+        "brokers": _rows(BrokerMonthApply, month_id, *broker_criteria),
         "payouts": (
             _rows(ExpectedCashFlow, month_id)
             | _rows(InvestmentCashFlow, month_id)
@@ -118,7 +132,7 @@ def saved_section_facts(session: Session, month: ReportingMonth) -> dict[str, bo
     explicit Close decision; the rest are row presence in one statement.
     """
 
-    conditions = _section_conditions(month.id)
+    conditions = _section_conditions(month.id, session=session)
     facts = session.execute(
         select(*(condition.label(name) for name, condition in conditions.items()))
     ).one()

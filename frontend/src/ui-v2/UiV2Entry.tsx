@@ -8,7 +8,8 @@ import { ReturnsMonthRedirect } from "./returns/ReturnsMonthRedirect";
 import { validIsin } from "./returns/navigation";
 import { readDisplayNames } from "./returns/dashboard";
 import { getHomeSummary } from "./returns/homeSummary";
-import { headlineKey, overviewQuery } from "./returns/overall";
+import { headlineKey, isUnfilteredOverviewParams, overviewQuery } from "./returns/overall";
+import { useReturnsInvalidated } from "./returns/useReturnsInvalidated";
 
 import { UiV2Shell } from "./UiV2Shell";
 import { UiV2Skeleton } from "./UiV2StateBlocks";
@@ -157,11 +158,12 @@ export function UiV2ReturnsEntry() {
       next.set("back", params.has("capital_account") ? "/v2/capital" : "/v2/returns");
     return <Navigate replace to={`/v2/returns/instrument/${isin}?${next}`} />;
   }
-  return <ReturnsOverviewEntry filtered={params.size > 0} />;
+  return <ReturnsOverviewEntry unfiltered={isUnfilteredOverviewParams(params)} />;
 }
 
-function ReturnsOverviewEntry({ filtered }: { filtered: boolean }) {
+function ReturnsOverviewEntry({ unfiltered }: { unfiltered: boolean }) {
   const client = useQueryClient();
+  const invalidated = useReturnsInvalidated(headlineKey);
   // Start the light, current Home result alongside the page chunk. The page
   // shows it first, then loads the full instrument overview for the table.
   useQuery({
@@ -169,9 +171,9 @@ function ReturnsOverviewEntry({ filtered }: { filtered: boolean }) {
     queryFn: ({ signal }) => getHomeSummary(signal),
     staleTime: 5 * 60 * 1000,
     enabled:
-      !filtered &&
+      unfiltered &&
       !client.getQueryData(overviewQuery.queryKey) &&
-      !client.getQueryData(headlineKey),
+      (!client.getQueryData(headlineKey) || invalidated),
   });
   return (
     <SuspenseFrame>

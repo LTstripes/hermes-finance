@@ -61,10 +61,18 @@ def retire_investment_proof(
 def retire_xml_source(
     month_id: int,
     intake_id: int,
+    expected_head_seq: int | None = None,
+    expected_lifecycle_seq: int | None = None,
     session: Session = Depends(session_for_request),
 ):
     try:
-        return broker_sources.retire_source_file(session, month_id=month_id, intake_id=intake_id)
+        return broker_sources.retire_source_file(
+            session,
+            month_id=month_id,
+            intake_id=intake_id,
+            expected_head_seq=expected_head_seq,
+            expected_lifecycle_seq=expected_lifecycle_seq,
+        )
     except MyBrokerError as error:
         raise HTTPException(409, str(error)) from None
 
@@ -154,6 +162,8 @@ async def upload(
                 if code == "broker_source_pdf_unsupported"
                 else "Не удалось определить период выплат PDF."
                 if code == "broker_source_pdf_period_unknown"
+                else "Такой файл уже загружен под другим именем. Загрузи оригинал с прежним именем файла."
+                if code == "source_intake_original_mismatch"
                 else "Не удалось сохранить файл; проверь его в подробностях."
             )
             results.append(

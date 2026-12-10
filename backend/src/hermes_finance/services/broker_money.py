@@ -322,9 +322,11 @@ def _dependencies(session):
 
 
 def _sources(session, intent):
+    from hermes_finance.services import mybroker_import
+
     month = session.get(ReportingMonth, intent.reporting_month_id)
     result = []
-    for source in broker_months._rows(session, MyBrokerImport):
+    for source in mybroker_import._imports(session):
         if source.covered_from > month.period_end or source.covered_to < month.period_start:
             continue
         recorded = json.loads(source.mappings_json)

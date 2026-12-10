@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { notifyApiWrite } from "../api/client";
 import { displayWhole } from "./returns/model";
-import type { Overall } from "./returns/overall";
+import { headlineKey, isUnfilteredOverviewParams, type Overall } from "./returns/overall";
 import { homeSummaryFixture, incomeFixture, overallFixture } from "./returns/overallFixtures";
 import { UiV2ReturnsEntry } from "./UiV2Entry";
 import UiV2ReturnsPage from "./UiV2ReturnsPage";
@@ -1061,4 +1061,29 @@ test("does not fetch portfolio history for a malformed requested interval", asyn
   setup("/v2/returns?view=portfolio&start=2026-02-31&end=2026-04-01");
   expect(await screen.findByText(/Проверьте границы периода/)).toBeVisible();
   expect(calls.some((s) => s.startsWith("/api/returns/asset-result"))).toBe(false);
+});
+
+test("returns overview with view=overview reuses cached home headline and refetches invalidated headline", async () => {
+  expect(isUnfilteredOverviewParams(new URLSearchParams())).toBe(true);
+  expect(isUnfilteredOverviewParams(new URLSearchParams("view=overview"))).toBe(true);
+  expect(isUnfilteredOverviewParams(new URLSearchParams("view=portfolio"))).toBe(false);
+  expect(isUnfilteredOverviewParams(new URLSearchParams("accounts=1"))).toBe(false);
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const fixture = overallFixture();
+  client.setQueryData(headlineKey, homeSummaryFixture(fixture));
+  const calls = install(fixture, (url) =>
+    url.pathname.endsWith("/returns/overall") ? new Promise(() => {}) : undefined,
+  );
+
+  const first = setup("/v2/returns?view=overview", client);
+  expect(await screen.findByRole("heading", { name: "Доходность" })).toBeVisible();
+  expect(calls.filter((s) => s.endsWith("/home-summary"))).toHaveLength(0);
+
+  first.unmount();
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: headlineKey });
+  });
+  setup("/v2/returns?view=overview", client);
+  await waitFor(() => expect(calls.some((s) => s.endsWith("/home-summary"))).toBe(true));
 });

@@ -4,6 +4,7 @@ import { listAccounts } from "../../api/accounts";
 import { listBrokerIdentityMappings } from "../../api/brokerIdentityMappings";
 import {
   acceptBrokerSourceOperation,
+  accountFor,
   type BrokerWorkflowResult,
   payoutCountLabel,
   processBrokerMonthlyFiles,
@@ -121,10 +122,23 @@ export function BrokerSourcesIntake({
   const [deletingProof, setDeletingProof] = useState(false);
   const [decliningOperation, setDecliningOperation] = useState<string | null>(null);
   const [acceptingOperation, setAcceptingOperation] = useState<string | null>(null);
-  const [pendingOperation, setPendingOperation] = useState<{
+  const [pendingOperation, setPendingOperationState] = useState<{
     source: BrokerSource;
     operation: NonNullable<BrokerSource["operation_issues"]>[number];
   } | null>(null);
+  const pendingOperationRef = useRef<{
+    source: BrokerSource;
+    operation: NonNullable<BrokerSource["operation_issues"]>[number];
+  } | null>(null);
+  function setPendingOperation(
+    next: {
+      source: BrokerSource;
+      operation: NonNullable<BrokerSource["operation_issues"]>[number];
+    } | null,
+  ) {
+    pendingOperationRef.current = next;
+    setPendingOperationState(next);
+  }
   const [pdf, setPdf] = useState<{ file: File; key: number } | null>(null);
   const [investmentFiles, setInvestmentFiles] = useState<Original[]>([]);
   const [investmentPdf, setInvestmentPdf] = useState<File | null>(null);
@@ -185,6 +199,18 @@ export function BrokerSourcesIntake({
     onDirtyChange?.(pdf !== null);
     return () => onDirtyChange?.(false);
   }, [pdf, onDirtyChange]);
+  useEffect(() => {
+    const input = uploadInput.current;
+    if (!input || !pendingOperation) return;
+    const handleCancel = () => {
+      if (!mounted.current) return;
+      pendingOperationRef.current = null;
+      setPendingOperationState(null);
+      setMessages([]);
+    };
+    input.addEventListener("cancel", handleCancel);
+    return () => input.removeEventListener("cancel", handleCancel);
+  }, [pendingOperation]);
 
   // The one-result summary is rebuilt from authoritative saved reads after a
   // page reload. It never turns a stored source or stale proof into a write.
@@ -192,7 +218,9 @@ export function BrokerSourcesIntake({
     if (
       workflow ||
       query.isPending ||
+      query.isFetching ||
       batches.isPending ||
+      batches.isFetching ||
       accounts.isPending ||
       mappings.isPending ||
       !query.data ||
@@ -208,26 +236,13 @@ export function BrokerSourcesIntake({
       const latestXml = new Map<string, BrokerSource>();
       for (const item of [...saved].sort((a, b) => (b.intake_id ?? 0) - (a.intake_id ?? 0))) {
         if (item.kind !== "mybroker_xml") continue;
-        const aliases = [...new Set([item.filename_account, ...item.source_accounts])].filter(
-          Boolean,
+        const storedId =
+          (item.intake_id === null ? null : accountByIntake?.[item.intake_id]) ?? item.account_id;
+        const account = accountFor(
+          { ...item, account_id: storedId ?? null },
+          mappings.data,
+          accounts.data,
         );
-        const bindings = aliases.map((alias) => {
-          const matches = mappings.data.filter(
-            (mapping) =>
-              mapping.subject_kind === "account" &&
-              mapping.status === "effective" &&
-              mapping.provider_identity === alias,
-          );
-          return matches.length === 1 ? matches[0].hermes_target_id : null;
-        });
-        const mappedId = bindings.every((id) => id !== null && id === bindings[0])
-          ? bindings[0]
-          : null;
-        const accountId =
-          (item.intake_id === null ? null : accountByIntake?.[item.intake_id]) ??
-          item.account_id ??
-          mappedId;
-        const account = accounts.data.find((candidate) => candidate.id === accountId);
         const key = account ? `account:${account.id}` : item.slot;
         if (!latestXml.has(key)) latestXml.set(key, item);
       }
@@ -346,8 +361,10 @@ export function BrokerSourcesIntake({
   }, [
     workflow,
     query.isPending,
+    query.isFetching,
     query.data,
     batches.isPending,
+    batches.isFetching,
     batches.data,
     accounts.isPending,
     accounts.data,
@@ -446,7 +463,35 @@ export function BrokerSourcesIntake({
               const item = refreshed.items.find(
                 (candidate) => candidate.intake_id !== null && candidate.intake_id === row.intakeId,
               );
-              if (item?.kind === "mybroker_xml") row.operationIssues = item.operation_issues ?? [];
+              if (item?.kind !== "mybroker_xml") continue;
+              const issues = (item.operation_issues ?? []).map((operation) => ({
+                ...operation,
+                declined: item.money_decisions?.some(
+                  (choice) =>
+                    choice.ordinal === operation.occurrence.ordinal &&
+                    choice.classification === "unknown" &&
+                    choice.status === "confirmed",
+                ),
+              }));
+              row.operationIssues = issues;
+              if (issues.length > 0) {
+                row.status = "partial";
+                row.payouts = "Требует проверки";
+              } else if (row.payouts === "Требует проверки") {
+                if (row.accountId != null) {
+                  try {
+                    const flows = await listInvestmentFlows(month.id, row.accountId);
+                    row.payouts = payoutCountLabel(
+                      flows.filter(
+                        (flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend",
+                      ).length,
+                    );
+                  } catch {
+                    row.payouts = "не подтверждены чтением";
+                  }
+                }
+                if (!row.details?.length && !row.issues?.length) row.status = "processed";
+              }
             }
           }
         } catch {
@@ -459,6 +504,7 @@ export function BrokerSourcesIntake({
         await Promise.all([
           client.invalidateQueries({ queryKey: ["broker-sources", month.id] }),
           client.invalidateQueries({ queryKey: ["broker-months", month.id] }),
+          client.invalidateQueries({ queryKey: ["broker-identity-mappings", "alfa_mybroker"] }),
         ]);
       } catch (error) {
         setWorkflow({
@@ -599,7 +645,8 @@ export function BrokerSourcesIntake({
     uploadInput.current?.click();
   }
   async function onSelectedFiles(files: File[]) {
-    if (!pendingOperation) {
+    const activeOperation = pendingOperationRef.current ?? pendingOperation;
+    if (!activeOperation) {
       await choose(files);
       return;
     }
@@ -611,8 +658,8 @@ export function BrokerSourcesIntake({
       const file = files[0];
       const identity = await brokerFileIdentity(file);
       if (
-        identity.document_sha256 !== pendingOperation.source.document_sha256 ||
-        identity.filename_digest !== pendingOperation.source.filename_digest
+        identity.document_sha256 !== activeOperation.source.document_sha256 ||
+        identity.filename_digest !== activeOperation.source.filename_digest
       ) {
         setMessages([
           "Выбран другой файл. Операция не записана; выбери исходный XML с прежним именем.",
@@ -620,31 +667,22 @@ export function BrokerSourcesIntake({
         return;
       }
       originals.current = [
-        ...originals.current.filter((candidate) => !matches(pendingOperation.source, candidate)),
+        ...originals.current.filter((candidate) => !matches(activeOperation.source, candidate)),
         { file, ...identity },
       ];
-      await applyOperation(pendingOperation.source, pendingOperation.operation, file);
+      await applyOperation(activeOperation.source, activeOperation.operation, file);
     } catch (error) {
       setMessages([error instanceof Error ? error.message : copy.fileReadFailed]);
     }
   }
   function recognizedAccount(item: BrokerSource) {
-    const aliases = [...new Set([item.filename_account, ...item.source_accounts])].filter(Boolean);
-    const bindings = aliases.map((alias) => {
-      const matches = mappings.data?.filter(
-        (mapping) =>
-          mapping.subject_kind === "account" &&
-          mapping.status === "effective" &&
-          mapping.provider_identity === alias,
-      );
-      return matches?.length === 1 ? matches[0].hermes_target_id : null;
-    });
-    const accountId = bindings.every((id) => id !== null && id === bindings[0])
-      ? bindings[0]
-      : null;
+    if (!accounts.data) return undefined;
     const storedId =
       (item.intake_id === null ? null : accountByIntake?.[item.intake_id]) ?? item.account_id;
-    return accounts.data?.find((a) => a.id === (storedId ?? accountId));
+    return (
+      accountFor({ ...item, account_id: storedId ?? null }, mappings.data ?? [], accounts.data) ??
+      undefined
+    );
   }
   const slotLabel = (item: BrokerSource) => {
     if (item.kind === "income_pdf") return "Депозитарный PDF";
@@ -785,13 +823,33 @@ export function BrokerSourcesIntake({
       }
     }
   }
+  function workflowFileFor(item: BrokerSource) {
+    return workflow?.files.find(
+      (file) =>
+        (file.intakeId !== undefined &&
+          item.intake_id !== null &&
+          file.intakeId === item.intake_id) ||
+        (!!item.filename && file.name === item.filename),
+    );
+  }
   function sourceStatus(item: BrokerSource) {
+    const workflowRow = workflowFileFor(item);
+    if (workflowRow?.status === "unconfirmed") return "Файл сохранён · запись не подтверждена";
+    if (item.kind === "investment_pdf") {
+      if (item.proof_state !== "current") return "Сверка устарела";
+      if (
+        workflowRow?.status === "partial" ||
+        ((item.row_count ?? 0) > 0 && (item.accepted_count ?? 0) < (item.row_count ?? 0))
+      ) {
+        return "Нужна проверка данных";
+      }
+      return "✓ Загружен";
+    }
+    if (workflowRow?.status === "partial") return "Нужна проверка данных";
     if (item.operation_issues?.length) return "Требует проверки";
-    if (item.kind === "investment_pdf")
-      return item.proof_state === "current" ? "✓ Загружен" : "Сверка устарела";
     const acceptedReceipt = batches.data?.some(
       (batch) =>
-        batch.status === "draft" &&
+        (batch.status === "draft" || batch.status === "closed") &&
         batch.accepted.document?.document_sha256 === item.document_sha256,
     );
     return item.state === "financial_data_accepted" || acceptedReceipt
@@ -809,8 +867,15 @@ export function BrokerSourcesIntake({
       !recognizedAccount(item)
     );
   }
-  const failedUploads = (workflow?.files ?? []).filter(
-    (file) => file.status === "failed" && !items.some((item) => item.filename === file.name),
+  const attentionUploads = (workflow?.files ?? []).filter(
+    (file) =>
+      file.status === "failed" ||
+      ((file.status === "partial" || file.status === "unconfirmed") &&
+        !items.some(
+          (item) =>
+            (file.intakeId !== undefined && item.intake_id === file.intakeId) ||
+            item.filename === file.name,
+        )),
   );
   function deleteBlockCopy(code: string) {
     const messagesByCode: Record<string, string> = {
@@ -845,11 +910,15 @@ export function BrokerSourcesIntake({
             size="sm"
             className={styles.uploadCompact}
             disabled={blocked}
-            onClick={() => uploadInput.current?.click()}
+            onClick={() => {
+              setPendingOperation(null);
+              uploadInput.current?.click();
+            }}
             onDragOver={(event) => event.preventDefault()}
             onDrop={(event) => {
               event.preventDefault();
-              if (!blocked) void onSelectedFiles(Array.from(event.dataTransfer.files));
+              setPendingOperation(null);
+              if (!blocked) void choose(Array.from(event.dataTransfer.files));
             }}
           >
             <span>Загрузить файлы</span>
@@ -872,6 +941,22 @@ export function BrokerSourcesIntake({
           />
         )}
         {busy && <p role="status">Проверяем файлы…</p>}
+        {pendingOperation && (
+          <p role="status">
+            Ожидается исходный XML для операции.{" "}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setPendingOperation(null);
+                setMessages([]);
+              }}
+            >
+              Отмена
+            </Button>
+          </p>
+        )}
         {[...new Set(messages)].map((message) => (
           <p role="status" key={message}>
             {message}
@@ -909,81 +994,101 @@ export function BrokerSourcesIntake({
                     <td colSpan={3}>{copy.readFailed}</td>
                   </tr>
                 ) : items.length ? (
-                  items.map((item) => (
-                    <tr key={`${item.kind}:${item.document_sha256}`}>
-                      <td className={styles.filenameCell}>
-                        {item.filename?.trim() || slotLabel(item)}
-                      </td>
-                      <td>
-                        <span
-                          className={
-                            sourceStatus(item) === "✓ Загружен" ? styles.loaded : styles.needsReview
-                          }
-                        >
-                          {sourceStatus(item)}
-                        </span>
-                        {needsAccountMapping(item) && (
+                  items.map((item) => {
+                    const workflowRow = workflowFileFor(item);
+                    const statusLabel = sourceStatus(item);
+                    return (
+                      <tr key={`${item.kind}:${item.document_sha256}`}>
+                        <td className={styles.filenameCell}>
+                          {item.filename?.trim() || slotLabel(item)}
+                        </td>
+                        <td>
+                          <span
+                            className={
+                              statusLabel === "✓ Загружен" ? styles.loaded : styles.needsReview
+                            }
+                          >
+                            {statusLabel}
+                          </span>
+                          {(workflowRow?.status === "unconfirmed" ||
+                            workflowRow?.status === "partial") &&
+                            workflowRow.summary && (
+                              <small className={styles.deleteReason}>{workflowRow.summary}</small>
+                            )}
+                          {needsAccountMapping(item) && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              disabled={blocked || reviewDisabled}
+                              onClick={() => review(item)}
+                            >
+                              Сопоставить счёт
+                            </Button>
+                          )}
+                          {item.kind === "mybroker_xml" && item.deletable === false && (
+                            <small className={styles.deleteReason}>
+                              {deleteBlockCopy(item.delete_block_reason ?? "")}
+                            </small>
+                          )}
+                        </td>
+                        <td className={styles.actionCell}>
                           <Button
                             type="button"
-                            variant="secondary"
+                            variant="ghost"
                             size="sm"
-                            disabled={blocked || reviewDisabled}
-                            onClick={() => review(item)}
+                            className={styles.deleteButton}
+                            aria-label="Удалить файл"
+                            disabled={
+                              blocked ||
+                              deletingProof ||
+                              month.status !== "draft" ||
+                              (item.kind === "mybroker_xml" && item.deletable === false)
+                            }
+                            onClick={() => setDeleteFile(item)}
                           >
-                            Сопоставить счёт
+                            <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16">
+                              <path
+                                d="M4 6h12m-10 0 .6 10h6.8L14 6M8 6V4h4v2m-3 3v4m2-4v4"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeWidth="1.5"
+                              />
+                            </svg>
                           </Button>
-                        )}
-                        {item.kind === "mybroker_xml" && item.deletable === false && (
-                          <small className={styles.deleteReason}>
-                            {deleteBlockCopy(item.delete_block_reason ?? "")}
-                          </small>
-                        )}
-                      </td>
-                      <td className={styles.actionCell}>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className={styles.deleteButton}
-                          aria-label="Удалить файл"
-                          disabled={
-                            blocked ||
-                            deletingProof ||
-                            month.status !== "draft" ||
-                            (item.kind === "mybroker_xml" && item.deletable === false)
-                          }
-                          onClick={() => setDeleteFile(item)}
-                        >
-                          <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16">
-                            <path
-                              d="M4 6h12m-10 0 .6 10h6.8L14 6M8 6V4h4v2m-3 3v4m2-4v4"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              strokeWidth="1.5"
-                            />
-                          </svg>
-                        </Button>
-                      </td>
-                    </tr>
-                  ))
+                        </td>
+                      </tr>
+                    );
+                  })
                 ) : null}
-                {failedUploads.map((file) => (
-                  <tr key={`failed:${file.name}`}>
+                {attentionUploads.map((file) => (
+                  <tr key={`${file.status}:${file.name}`}>
                     <td className={styles.filenameCell}>{file.name}</td>
                     <td>
-                      <span className={styles.failed}>Ошибка</span>
+                      <span
+                        className={file.status === "failed" ? styles.failed : styles.needsReview}
+                      >
+                        {file.status === "failed"
+                          ? "Ошибка"
+                          : file.status === "unconfirmed"
+                            ? "Не подтверждён"
+                            : "Частично"}
+                      </span>
                       <small className={styles.deleteReason}>{file.summary}</small>
                     </td>
                     <td className={styles.actionCell} />
                   </tr>
                 ))}
-                {!query.isPending && !query.isError && !items.length && !failedUploads.length && (
-                  <tr>
-                    <td colSpan={3}>Для месяца ещё нет файлов.</td>
-                  </tr>
-                )}
+                {!query.isPending &&
+                  !query.isError &&
+                  !items.length &&
+                  !attentionUploads.length && (
+                    <tr>
+                      <td colSpan={3}>Для месяца ещё нет файлов.</td>
+                    </tr>
+                  )}
               </tbody>
             </table>
           </div>
@@ -1053,13 +1158,17 @@ export function BrokerSourcesIntake({
             <h4>Сверка выплат</h4>
             <p
               className={
-                pdfReconciliationAvailable && pdfMatched === pdfCount ? styles.loaded : undefined
+                pdfReconciliationAvailable && pdfCount > 0 && pdfMatched === pdfCount
+                  ? styles.loaded
+                  : undefined
               }
             >
               {pdfReconciliationAvailable
-                ? `✓ ${pdfMatched} из ${pdfCount} совпали${
-                    pdfMatched < pdfCount ? ` · ${pdfCount - pdfMatched} требуют сверки` : ""
-                  }`
+                ? pdfCount === 0
+                  ? "Выплат для сверки в PDF не найдено"
+                  : `${pdfMatched === pdfCount ? "✓ " : ""}${pdfMatched} из ${pdfCount} совпали${
+                      pdfMatched < pdfCount ? ` · ${pdfCount - pdfMatched} требуют сверки` : ""
+                    }`
                 : "Сверка PDF ещё не подтверждена"}
             </p>
           </section>
@@ -1152,7 +1261,7 @@ export function BrokerSourcesIntake({
               ? "Будут сняты только неизменённые факты, принадлежащие исключительно этой выписке. Ручные и разделяемые позиции, остатки и операции останутся на месте."
               : deleteFile?.kind === "income_pdf"
                 ? "Сверка PDF будет снята. Удалятся только выплаты, созданные исключительно этим отчётом; существующие выплаты, которые он подтверждает, останутся."
-                : "Будет снято только доказательство этого PDF. Денежные записи, позиции и сделки не изменятся."
+                : "Будет снята только сверка этого PDF. Денежные записи, позиции и сделки не изменятся."
           }
           confirmLabel="Удалить файл"
           danger
@@ -1165,14 +1274,17 @@ export function BrokerSourcesIntake({
               .then(async (result) => {
                 if ((result.retired_proofs ?? result.retired_files ?? 0) < 1)
                   throw new Error("Удаление файла не подтверждено.");
-                setDeleteFile(null);
-                setWorkflow(null);
+                client.removeQueries({ queryKey: ["source-intakes"] });
                 await Promise.all([
                   client.invalidateQueries({ queryKey: ["broker-sources", month.id] }),
+                  client.invalidateQueries({ queryKey: ["broker-months", month.id] }),
+                  client.invalidateQueries({ queryKey: ["cash-balances"] }),
+                  client.invalidateQueries({ queryKey: ["investment-flows"] }),
                   client.invalidateQueries({ queryKey: ["source-returns"] }),
                   client.invalidateQueries({ queryKey: ["returns"] }),
-                  client.invalidateQueries({ queryKey: ["broker-months", month.id] }),
                 ]);
+                setDeleteFile(null);
+                setWorkflow(null);
               })
               .catch((error) =>
                 setMessages([

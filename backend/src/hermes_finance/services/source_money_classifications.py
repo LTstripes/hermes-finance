@@ -406,22 +406,21 @@ def choose_classification(session, intake_id, reference, classification):
     from typing import get_args
 
     from hermes_finance.domain.source_money_classifications import MoneyClassification
-    from hermes_finance.persistence import ReportingMonth, SourceIntakeOriginal
-    from hermes_finance.services import source_intake
+    from hermes_finance.persistence import (
+        BrokerMonthApply,
+        MyBrokerImport,
+        ReportingMonth,
+        SourceIntakeOriginal,
+    )
+    from hermes_finance.services import broker_sources, source_intake
 
     if classification not in get_args(MoneyClassification):
         raise MyBrokerError("money_classification_invalid")
     source_intake._reserve(session)
     try:
         original = session.get(SourceIntakeOriginal, intake_id, populate_existing=True)
-        if original is None:
+        if original is None or intake_id in broker_sources._retired_source_ids(session):
             raise MyBrokerError("source_intake_not_found")
-        view = source_intake._view(session, original)
-        month_id = view["state"]["reporting_month_id"]
-        if month_id is not None:
-            month = session.get(ReportingMonth, month_id, populate_existing=True)
-            if month is None or month.status != "draft":
-                raise MyBrokerError("source_intake_editable_period_required")
         row = session.scalar(
             select(SourceMoneyClassification).where(
                 SourceMoneyClassification.intake_id == intake_id,
@@ -430,6 +429,49 @@ def choose_classification(session, intake_id, reference, classification):
         )
         if row is None:
             raise MyBrokerError("money_classification_not_found")
+        view = source_intake._view(session, original)
+        month_id = view["state"]["reporting_month_id"]
+        if month_id is not None:
+            month = session.get(ReportingMonth, month_id, populate_existing=True)
+            if month is None or month.status != "draft":
+                raise MyBrokerError("source_intake_editable_period_required")
+        else:
+            matching_months = list(
+                session.scalars(
+                    select(ReportingMonth).where(
+                        ReportingMonth.period_start == original.covered_from,
+                        ReportingMonth.period_end == original.covered_to,
+                    )
+                )
+            )
+            superseded = broker_sources.superseded_receipt_ids(session)
+            import_row = session.scalar(
+                select(MyBrokerImport).where(
+                    MyBrokerImport.document_sha256 == original.document_sha256
+                )
+            )
+            if import_row is not None:
+                applied_month_ids = {
+                    applied.reporting_month_id
+                    for applied in session.scalars(
+                        select(BrokerMonthApply).where(BrokerMonthApply.import_id == import_row.id)
+                    )
+                    if applied.request_id not in superseded
+                }
+                for applied_id in applied_month_ids:
+                    month = session.get(ReportingMonth, applied_id, populate_existing=True)
+                    if month is not None and month not in matching_months:
+                        matching_months.append(month)
+            for covered_month in session.scalars(
+                select(ReportingMonth).where(
+                    ReportingMonth.period_start <= row.date,
+                    ReportingMonth.period_end >= row.date,
+                )
+            ):
+                if covered_month not in matching_months:
+                    matching_months.append(covered_month)
+            if any(month.status != "draft" for month in matching_months):
+                raise MyBrokerError("source_intake_editable_period_required")
         if classification in {"external_deposit", "external_withdrawal"} and (
             normalize_currency(row.currency) != "RUB"
             or row.amount_kopecks is None

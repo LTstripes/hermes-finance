@@ -3504,3 +3504,157 @@ def test_source_money_classification_migration_populated_downgrade_and_reupgrade
                 assert connection.execute(f"SELECT * FROM {table}").fetchall() == rows
             assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
             assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+
+def test_broker_money_occurrence_reupload_index_migration(tmp_path):
+    from datetime import UTC, datetime
+
+    import pytest
+
+    from hermes_finance.database import create_database
+    from hermes_finance.persistence import (
+        Account,
+        BrokerMoneyOccurrenceOwner,
+        BrokerMonthApply,
+        InvestmentCashFlow,
+        MyBrokerImport,
+    )
+    from hermes_finance.services.reporting_months import create_reporting_month
+
+    path = tmp_path / "synthetic-occurrence-reupload.db"
+    previous = "0080_legacy_source_display_name_guard"
+    assert run_alembic(path, "upgrade", previous).returncode == 0
+    upgraded = run_alembic(path, "upgrade", "head")
+    assert upgraded.returncode == 0, upgraded.stderr
+    assert revision_rows(path) == [REVISION]
+
+    with sqlite3.connect(path) as connection:
+        index_sql = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND name='uq_broker_money_occurrence_active'"
+        ).fetchone()
+        assert index_sql is not None and "WHERE retired_at IS NULL" in index_sql[0]
+        table_sql = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='broker_money_occurrence_owners'"
+        ).fetchone()
+        assert table_sql is not None and "uq_broker_money_occurrence" not in table_sql[0]
+
+    database = create_database(path)
+    with database.session_factory() as session:
+        month = create_reporting_month(session, year=2030, month=1, snapshot_date=date(2030, 1, 31))
+        account = Account(
+            name="Broker",
+            account_type="brokerage",
+            status="active",
+            include_in_capital=True,
+            include_in_returns=True,
+        )
+        session.add(account)
+        session.flush()
+        now = datetime.now(UTC)
+        source = MyBrokerImport(
+            document_sha256="a" * 64,
+            covered_from=date(2030, 1, 1),
+            covered_to=date(2030, 1, 31),
+            parser_version="v1",
+            confirmation_digest="b" * 64,
+            normalized_json="{}",
+            mappings_json="[]",
+            accepted_at=now,
+        )
+        session.add(source)
+        session.flush()
+        receipt = BrokerMonthApply(
+            request_id="req-1",
+            request_fingerprint="c" * 64,
+            confirmation_digest="d" * 64,
+            reporting_month_id=month.id,
+            account_id=account.id,
+            import_id=source.id,
+            projection_json="{}",
+            accepted_at=now,
+        )
+        flow1 = InvestmentCashFlow(
+            reporting_month_id=month.id,
+            account_id=account.id,
+            flow_type="coupon",
+            event_date=date(2030, 1, 15),
+            amount_basis="gross_components",
+            gross_amount_kopecks=10000,
+            tax_amount_kopecks=0,
+            commission_amount_kopecks=0,
+            net_amount_kopecks=10000,
+            currency="RUB",
+            source="mybroker_xml",
+        )
+        flow2 = InvestmentCashFlow(
+            reporting_month_id=month.id,
+            account_id=account.id,
+            flow_type="coupon",
+            event_date=date(2030, 1, 15),
+            amount_basis="gross_components",
+            gross_amount_kopecks=10000,
+            tax_amount_kopecks=0,
+            commission_amount_kopecks=0,
+            net_amount_kopecks=10000,
+            currency="RUB",
+            source="mybroker_xml",
+        )
+        session.add_all([receipt, flow1, flow2])
+        session.flush()
+        retired_owner = BrokerMoneyOccurrenceOwner(
+            import_id=source.id,
+            section="money",
+            ordinal=0,
+            row_fingerprint="e" * 64,
+            role="coupon",
+            retired_investment_cash_flow_id=flow1.id,
+            accepted_request_id=receipt.request_id,
+            retired_at=now,
+            retirement_request_id="retire-1",
+        )
+        session.add(retired_owner)
+        session.commit()
+        active_owner = BrokerMoneyOccurrenceOwner(
+            import_id=source.id,
+            section="money",
+            ordinal=0,
+            row_fingerprint="e" * 64,
+            role="coupon",
+            investment_cash_flow_id=flow2.id,
+            accepted_request_id=receipt.request_id,
+        )
+        session.add(active_owner)
+        session.commit()
+        source_id = source.id
+        flow1_id = flow1.id
+        receipt_id = receipt.request_id
+    database.engine.dispose()
+
+    with sqlite3.connect(path) as connection:
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO broker_money_occurrence_owners "
+                "(import_id, section, ordinal, row_fingerprint, role, investment_cash_flow_id, accepted_request_id) "
+                "VALUES (?, 'money', 0, ?, 'coupon', ?, ?)",
+                (source_id, "e" * 64, flow1_id, receipt_id),
+            )
+
+    refused = run_alembic(path, "downgrade", previous)
+    assert refused.returncode != 0
+    assert "cannot downgrade re-owned retired Money occurrences" in refused.stderr
+
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "DELETE FROM broker_money_occurrence_owners WHERE retired_at IS NOT NULL"
+        )
+        connection.commit()
+
+    downgraded = run_alembic(path, "downgrade", previous)
+    assert downgraded.returncode == 0, downgraded.stderr
+    assert revision_rows(path) == [previous]
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM broker_money_occurrence_owners WHERE retired_at IS NULL"
+        ).fetchone() == (1,)
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)

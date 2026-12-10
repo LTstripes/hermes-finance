@@ -39,6 +39,10 @@ from hermes_finance.statement_import.mybroker import PARSER, MyBrokerError, dige
 
 @coherent_read_operation
 def statement_sources(session, account_id):
+    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
+
+    superseded = superseded_receipt_ids(session)
+    retired = retired_import_ids(session)
     return [
         {
             "request_id": r.request_id,
@@ -52,6 +56,8 @@ def statement_sources(session, account_id):
             .order_by(BrokerMonthApply.accepted_at, BrokerMonthApply.request_id)
         )
         if journal.kind(r) == journal.SOURCE
+        and r.request_id not in superseded
+        and r.import_id not in retired
         and (s := session.get(MyBrokerImport, r.import_id)) is not None
     ]
 
@@ -102,12 +108,19 @@ def _endpoint(document, instruments, account_id, day, opening, reasons):
 
 
 def _section_authority(session, sources, account_id, month_id, reasons):
+    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
+
+    superseded = superseded_receipt_ids(session)
+    retired = retired_import_ids(session)
     diagnostics, material = [], []
     for source in sorted(sources, key=lambda s: s.id):
+        if source.id in retired:
+            continue
         # Retain even conflicting/malformed histories in freshness material. A
         # fork has no head; adding another fork must still invalidate Preview.
-        rows = list(
-            session.scalars(
+        rows = [
+            row
+            for row in session.scalars(
                 select(BrokerMonthApply)
                 .where(
                     BrokerMonthApply.import_id == source.id,
@@ -117,7 +130,8 @@ def _section_authority(session, sources, account_id, month_id, reasons):
                 .order_by(BrokerMonthApply.request_id)
                 .execution_options(populate_existing=True)
             )
-        )
+            if row.request_id not in superseded
+        ]
         material.append(
             [
                 [str(getattr(source, c.name)) for c in source.__table__.columns],

@@ -491,11 +491,14 @@ def _journal_identity(session, evidence, state, *, accepted=None):
 def _link_authority(session, original, state, request_id):
     from hermes_finance.services import broker_month_journal as journal
     from hermes_finance.services import broker_months
+    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
 
     receipt = session.get(BrokerMonthApply, request_id, populate_existing=True)
     if (
         not receipt
         or journal.kind(receipt) != journal.SOURCE
+        or receipt.request_id in superseded_receipt_ids(session)
+        or receipt.import_id in retired_import_ids(session)
         or (receipt.account_id, receipt.reporting_month_id)
         != (state["account_id"], state["reporting_month_id"])
     ):
@@ -595,14 +598,20 @@ def _link_authority(session, original, state, request_id):
 
 def _close_integrity_reasons(session, original, state, link, events, month_id):
     from hermes_finance.services import broker_month_journal as journal
+    from hermes_finance.services.broker_sources import (
+        _source_lifecycle_state,
+        superseded_receipt_ids,
+    )
 
     if link is not None:
         return set()
     reasons = set()
-    if any(row.operation == "finance_link" for row in events):
+    restored_seq = _source_lifecycle_state(session)["restored_after_seq"].get(original.id, 0)
+    if any(row.operation == "finance_link" and row.seq > restored_seq for row in events):
         # Changed decisions and financial ABA retire explicit acceptance,
         # even if the economic values have since become equal again.
         reasons.add(PENDING)
+    superseded = superseded_receipt_ids(session)
     for receipt in session.scalars(
         select(BrokerMonthApply)
         .join(MyBrokerImport, MyBrokerImport.id == BrokerMonthApply.import_id)
@@ -612,7 +621,7 @@ def _close_integrity_reasons(session, original, state, link, events, month_id):
             MyBrokerImport.document_sha256 == original.document_sha256,
         )
     ):
-        if journal.kind(receipt) != journal.SOURCE:
+        if receipt.request_id in superseded or journal.kind(receipt) != journal.SOURCE:
             continue
         try:
             _link_authority(session, original, state, receipt.request_id)
@@ -1099,8 +1108,12 @@ def apply_review(
 
 
 def _scoped_ids(session, month_id, account_id=None):
-    return set(
-        session.scalars(
+    from hermes_finance.services.broker_sources import _retired_source_ids
+
+    retired = _retired_source_ids(session)
+    return {
+        intake_id
+        for intake_id in session.scalars(
             select(SourceIntakeRevision.original_id).where(
                 SourceIntakeRevision.reporting_month_id == month_id,
                 *(
@@ -1110,7 +1123,8 @@ def _scoped_ids(session, month_id, account_id=None):
                 ),
             )
         )
-    )
+        if intake_id not in retired
+    }
 
 
 def close_integrity_guards(session, month_id):
@@ -1148,15 +1162,19 @@ def scoped_status(session, month_id, account_id=None):
 
 def scoped_status_for_months(session, month_ids):
     """Resolve the same per-month status after one batched scope lookup."""
+    from hermes_finance.services.broker_sources import _retired_source_ids
+
     ids_by_month = {month_id: set() for month_id in month_ids}
     if not ids_by_month:
         return {}
+    retired = _retired_source_ids(session)
     for month_id, original_id in session.execute(
         select(SourceIntakeRevision.reporting_month_id, SourceIntakeRevision.original_id).where(
             SourceIntakeRevision.reporting_month_id.in_(ids_by_month)
         )
     ):
-        ids_by_month[month_id].add(original_id)
+        if original_id not in retired:
+            ids_by_month[month_id].add(original_id)
     return {
         month_id: _scoped_status_for_ids(session, ids) for month_id, ids in ids_by_month.items()
     }

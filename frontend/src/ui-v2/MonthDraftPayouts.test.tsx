@@ -10,6 +10,7 @@ import {
   listPayoutCalendar,
   refreshDraftPayouts,
 } from "../api/payouts";
+import { queryKeys } from "../queryClient";
 import { MonthDraftPayouts } from "./MonthDraftPayouts";
 
 vi.mock("../api/payouts", () => ({
@@ -516,4 +517,21 @@ test("refreshes current CLOSED forecast and confirms an empty calendar", async (
   expect(refreshDraftPayouts).toHaveBeenCalledExactlyOnceWith(1, context.context_digest, true);
   expect(listPayoutCalendar).toHaveBeenCalledWith(1, "v1", expect.anything(), true);
   expect(onCalendarRead).toHaveBeenCalledWith([], undefined);
+});
+
+test("refreshing current draft payouts invalidates incomePlanOverview alongside summary and ladder", async () => {
+  vi.mocked(getDraftPayoutContext).mockResolvedValue({
+    ...context,
+    status: "closed",
+    forecast_as_of: "2030-02-03T14:00:00",
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+  show({ closed: true, current: true }, client);
+  await waitFor(() => expect(screen.getByRole("button", { name: cta })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: cta }));
+  expect(await screen.findByText(/Обновлено позиций: 2/)).toBeVisible();
+  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.incomePlanOverview(1) });
+  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.incomePlanSummary(1) });
+  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.cashFlowLadder(1) });
 });

@@ -195,8 +195,10 @@ def _build(session, intent, *, frozen_bookkeeping=None):
         account = session.get(Account, intent.account_id)
         if account is None or account.account_type != "brokerage":
             blockers.add("brokerage_account_required")
+        from hermes_finance.services import mybroker_import
+
         sources, occurrences, bindings = [], [], []
-        for source in _rows(session, MyBrokerImport):
+        for source in mybroker_import._imports(session):
             accepted = effective_bindings(session, source)
             aliases = {
                 b["identity"]
