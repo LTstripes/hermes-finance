@@ -97,6 +97,7 @@ try {
     if ($result.Status -eq "preflight-ready") {
         if ($PreflightOnly) {
             Write-Output ($result | ConvertTo-Json -Compress -Depth 4)
+            return
         }
         else {
             Write-Host "Stable update preflight: $($result.TargetTag) ($($result.TargetCommit)) is ready; Stable was not stopped or changed." -ForegroundColor Green
@@ -109,7 +110,9 @@ try {
         Write-Host "Stable update: $($result.TargetTag) ($($result.TargetCommit)) is prepared and validated." -ForegroundColor Green
         Write-Host "Backup: $($result.BackupId)"
     }
-    Write-Host "No application start or database migration was performed."
+    if (-not $PreflightOnly) {
+        Write-Host "No application start or database migration was performed."
+    }
 }
 catch {
     Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red

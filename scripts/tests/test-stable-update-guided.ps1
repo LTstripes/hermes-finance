@@ -187,6 +187,124 @@ function Read-Host {
     $script:answers = @($script:answers | Select-Object -Skip 1)
     return $answer
 }
+$realGuidedUpdate = ${function:Invoke-HermesGuidedUpdate}
+$preflightRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("hermes-guided-preflight-" + [guid]::NewGuid().ToString('N'))
+try {
+    $preflightMain = Join-Path $preflightRoot 'main'
+    $preflightScripts = Join-Path $preflightMain 'scripts'
+    $preflightStable = Join-Path $preflightRoot 'stable'
+    $preflightBackup = Join-Path $preflightRoot 'backup'
+    $preflightDb = Join-Path $preflightRoot 'data\finance.db'
+    New-Item -ItemType Directory -Force -Path $preflightScripts, $preflightStable, $preflightBackup, (Split-Path -Parent $preflightDb) | Out-Null
+    $repoScriptsRoot = Split-Path -Parent $PSScriptRoot
+    foreach ($scriptName in @('update-stable.ps1', 'release-lib.ps1', 'release-request-lib.ps1')) {
+        Copy-Item -LiteralPath (Join-Path $repoScriptsRoot $scriptName) -Destination (Join-Path $preflightScripts $scriptName) -Force
+    }
+    Set-Content -LiteralPath (Join-Path $preflightScripts 'update-stable-lib.ps1') -Encoding UTF8 -Value @'
+Set-StrictMode -Version 2.0
+
+function Invoke-HermesStableUpdate {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$StableCheckout,
+        [Parameter(Mandatory = $true)][string]$TargetVersion,
+        [string]$DatabasePath,
+        [string]$BackupDirectory,
+        [Parameter(Mandatory = $true)][string]$ControlCheckout,
+        [Parameter(Mandatory = $true)][scriptblock]$CommandRunner,
+        [Parameter(Mandatory = $true)][scriptblock]$CommandResolver,
+        [scriptblock]$PortProbe,
+        [scriptblock]$ReleaseIdentityValidator,
+        [switch]$PreflightOnly
+    )
+
+    $currentCommit = '1111111111111111111111111111111111111111'
+    $targetCommit = '2222222222222222222222222222222222222222'
+    $normalizedVersion = $TargetVersion.TrimStart('v')
+    $targetTag = "v$normalizedVersion"
+
+    if ($PreflightOnly) {
+        return [pscustomobject]@{
+            Status                     = 'preflight-ready'
+            CurrentTag                 = 'v1.2.2'
+            CurrentCommit              = $currentCommit
+            TargetTag                  = $targetTag
+            TargetVersion              = $normalizedVersion
+            TargetCommit               = $targetCommit
+            SchemaTransitionRequired   = $true
+            SchemaProof                = 'exact'
+            SchemaTransitionReason     = 'revision_heads_differ'
+            MigrationMetadataUnchanged = $true
+            CurrentSchemaHeads         = @('0072abcd')
+            TargetSchemaHeads          = @('0073abcd')
+            BackupId                   = $null
+            Prepared                   = $false
+            Validated                  = $false
+        }
+    }
+
+    return [pscustomobject]@{
+        Status        = 'prepared'
+        CurrentTag    = 'v1.2.2'
+        CurrentCommit = $currentCommit
+        TargetTag     = $targetTag
+        TargetVersion = $normalizedVersion
+        TargetCommit  = $targetCommit
+        BackupId      = 'backup-test-001'
+        Prepared      = $true
+        Validated     = $true
+    }
+}
+'@
+
+    $preflightPlan = [pscustomobject]@{
+        Main     = $preflightMain
+        Stable   = $preflightStable
+        Version  = '1.2.3'
+        Database = $preflightDb
+        Backup   = $preflightBackup
+    }
+
+    $parsedPreflight = & $realGuidedUpdate -Plan $preflightPlan -PreflightOnly
+    if ($parsedPreflight.Status -ne 'preflight-ready') { throw 'child-process preflight status mismatch' }
+    if ($parsedPreflight.TargetVersion -ne '1.2.3') { throw 'child-process preflight TargetVersion mismatch' }
+    if ($parsedPreflight.TargetCommit -ne '2222222222222222222222222222222222222222') { throw 'child-process preflight TargetCommit mismatch' }
+    if ($parsedPreflight.CurrentCommit -ne '1111111111111111111111111111111111111111') { throw 'child-process preflight CurrentCommit mismatch' }
+    if ($parsedPreflight.SchemaTransitionRequired -ne $true) { throw 'child-process preflight SchemaTransitionRequired mismatch' }
+    if ($parsedPreflight.SchemaProof -ne 'exact') { throw 'child-process preflight SchemaProof mismatch' }
+    if ($parsedPreflight.MigrationMetadataUnchanged -ne $true) { throw 'child-process preflight MigrationMetadataUnchanged mismatch' }
+    if (-not (@($parsedPreflight.CurrentSchemaHeads).Count -eq 1 -and $parsedPreflight.CurrentSchemaHeads[0] -eq '0072abcd')) { throw 'child-process preflight CurrentSchemaHeads mismatch' }
+    if (-not (@($parsedPreflight.TargetSchemaHeads).Count -eq 1 -and $parsedPreflight.TargetSchemaHeads[0] -eq '0073abcd')) { throw 'child-process preflight TargetSchemaHeads mismatch' }
+
+    $powerShellExe = (Get-Command powershell.exe -ErrorAction Stop).Source
+    $preflightScriptPath = Join-Path $preflightScripts 'update-stable.ps1'
+
+    $preflightRawAllStreams = (& $powerShellExe -NoProfile -ExecutionPolicy Bypass -File $preflightScriptPath `
+        -StableCheckout $preflightStable `
+        -TargetVersion '1.2.3' `
+        -DatabasePath $preflightDb `
+        -BackupDirectory $preflightBackup `
+        -ControlCheckout $preflightMain `
+        -PreflightOnly *>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'child-process PreflightOnly exit code was non-zero' }
+    if ($preflightRawAllStreams.Contains('No application start or database migration was performed.')) { throw 'PreflightOnly emitted Write-Host trailing message' }
+    $preflightJsonDirect = $preflightRawAllStreams | ConvertFrom-Json
+    if ($preflightJsonDirect.Status -ne 'preflight-ready') { throw 'Direct PreflightOnly JSON parse mismatch' }
+
+    $normalRawAllStreams = (& $powerShellExe -NoProfile -ExecutionPolicy Bypass -File $preflightScriptPath `
+        -StableCheckout $preflightStable `
+        -TargetVersion '1.2.3' `
+        -DatabasePath $preflightDb `
+        -BackupDirectory $preflightBackup `
+        -ControlCheckout $preflightMain *>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) { throw 'child-process non-PreflightOnly exit code was non-zero' }
+    if (-not $normalRawAllStreams.Contains('No application start or database migration was performed.')) { throw 'non-PreflightOnly run omitted trailing confirmation text' }
+}
+finally {
+    if (Test-Path -LiteralPath $preflightRoot) {
+        Remove-Item -LiteralPath $preflightRoot -Recurse -Force
+    }
+}
 $script:updates = 0; $script:preflights = 0; $script:starts = 0; $script:stops = 0
 $script:failUpdate = $false; $script:failPreflight = $false; $script:runtimeRunning = $false; $script:sequence = @()
 $script:schemaTransitionRequired = $true
