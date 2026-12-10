@@ -550,6 +550,37 @@ if ($Validate) {
     Assert-TestEqual -Expected $stableDatabaseBefore -Actual (Get-Content -LiteralPath $stableDatabasePath -Raw) -Message "Stable data remains unchanged after all failure cases"
     Assert-HermesPreviewGitSnapshotUnchanged -Context $context -Snapshot $controlBefore -Label "Control checkout"
 
+    $freshScopeScript = Join-Path $testRoot "fresh-scope-helper-check.ps1"
+    Write-TestText -Path $freshScopeScript -Content @'
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$LibraryPath,
+    [Parameter(Mandatory = $true)]
+    [string]$CheckoutPath
+)
+
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version 2.0
+
+. $LibraryPath
+
+$freshResolver = New-HermesPreviewCommandResolver
+$freshRunner = New-HermesPreviewCommandRunner
+$freshGitPath = [string](& $freshResolver "git")
+$freshContext = [pscustomobject]@{
+    GitPath         = $freshGitPath
+    CommandResolver = $freshResolver
+    CommandRunner   = $freshRunner
+}
+$snapshot = Get-HermesPreviewGitSnapshot -Context $freshContext -Checkout $CheckoutPath -Label "Fresh scope checkout"
+Write-Output ("FRESH_HEAD={0}" -f $snapshot.Head)
+'@
+    $freshOutput = (& $powerShellPath -NoProfile -ExecutionPolicy Bypass -File $freshScopeScript `
+        -LibraryPath ([IO.Path]::GetFullPath($libraryPath)) `
+        -CheckoutPath $failurePaths.Checkout *>&1 | Out-String)
+    Assert-TestEqual -Expected 0 -Actual $LASTEXITCODE -Message "Fresh-process prepare-preview-lib helper invocation exits 0"
+    Assert-Test -Condition $freshOutput.Contains("FRESH_HEAD=$candidateFour") -Message "Fresh-process helper invocation resolves HEAD cleanly ($freshOutput)"
+
     Write-Output "Preview/UAT exact-pin synthetic safety regression: PASS"
 }
 finally {

@@ -152,7 +152,7 @@ function New-HermesPreviewCommandResolver {
             return $null
         }
         return $command.Source
-    }.GetNewClosure()
+    }
 }
 
 function Invoke-HermesPreviewNativeCommand {
@@ -204,7 +204,7 @@ function New-HermesPreviewCommandRunner {
         )
 
         return Invoke-HermesPreviewNativeCommand -Request $Request
-    }.GetNewClosure()
+    }
 }
 
 function Get-HermesPreviewRequiredCommand {
