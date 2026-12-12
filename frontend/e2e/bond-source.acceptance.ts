@@ -2,21 +2,8 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { displayMetric } from "../src/ui-v2/returns/model";
 
 async function openDisclosure(page: Page, name: string) {
-  const technicalDetails = page.getByTestId("broker-sources-technical-details");
-  if (await technicalDetails.count()) {
-    const technicalSummary = technicalDetails.locator(":scope > summary");
-    if (!(await technicalDetails.evaluate((element) => (element as HTMLDetailsElement).open)))
-      await technicalSummary.click();
-    if (name === "Подробности") return;
-  }
-  const parsing = page.getByText("Подробности", { exact: true });
-  if (
-    name !== "Подробности" &&
-    (await parsing.count()) &&
-    !(await parsing.evaluate((element) => element.closest("details")?.open))
-  )
-    await parsing.click();
-  const summary = page.getByText(name, { exact: true });
+  const actualName = name === "Подробности" ? "Ручной разбор и технические детали" : name;
+  const summary = page.getByText(actualName, { exact: true });
   await expect(summary).toBeVisible();
   if (!(await summary.evaluate((element) => element.closest("details")?.open)))
     await summary.click();
