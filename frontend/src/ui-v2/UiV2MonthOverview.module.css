@@ -81,7 +81,8 @@
   font-size: var(--t-xl);
   font-weight: var(--w-semibold);
   line-height: 1.2;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow-wrap: normal;
 }
 
 .kpiNote {

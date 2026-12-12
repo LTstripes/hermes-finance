@@ -1011,7 +1011,7 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                     {showPrice ? <col className={styles.priceColumn} /> : null}
                     <col className={styles.valueColumn} />
                     {showResult ? <col className={styles.valueColumn} /> : null}
-                    {showAllTimeResult ? <col className={styles.valueColumn} /> : null}
+                    {showAllTimeResult ? <col className={styles.allTimeResultColumn} /> : null}
                     {compact ? <col className={styles.shareColumn} /> : null}
                     {showActions ? <col className={styles.actionsColumn} /> : null}
                   </colgroup>
@@ -1020,34 +1020,49 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                       <Th scope="col" className="month-positions-table__instrument">
                         Инструмент
                       </Th>
-                      <Th scope="col" numeric title="Количество">
+                      <Th
+                        className={styles.numericHeader}
+                        scope="col"
+                        numeric
+                        title="Количество"
+                      >
                         Кол-во
                       </Th>
                       {showAverage ? (
-                        <Th scope="col" numeric title="Средняя цена приобретения">
+                        <Th
+                          className={styles.numericHeader}
+                          scope="col"
+                          numeric
+                          title="Средняя цена приобретения"
+                        >
                           Цена покупки, ₽
                         </Th>
                       ) : null}
                       {showPrice ? (
-                        <Th scope="col" numeric>
+                        <Th className={styles.numericHeader} scope="col" numeric>
                           Цена, ₽
                         </Th>
                       ) : null}
-                      <Th scope="col" numeric title="Стоимость и доля в итоге">
+                      <Th
+                        className={styles.numericHeader}
+                        scope="col"
+                        numeric
+                        title="Стоимость и доля в итоге"
+                      >
                         Стоимость, ₽
                       </Th>
                       {showResult ? (
-                        <Th scope="col" numeric>
+                        <Th className={styles.numericHeader} scope="col" numeric>
                           Результат, ₽
                         </Th>
                       ) : null}
                       {showAllTimeResult ? (
-                        <Th scope="col" numeric>
+                        <Th className={styles.numericHeader} scope="col" numeric>
                           Результат за всё время, ₽
                         </Th>
                       ) : null}
                       {compact ? (
-                        <Th scope="col" numeric>
+                        <Th className={styles.numericHeader} scope="col" numeric>
                           Доля
                         </Th>
                       ) : null}

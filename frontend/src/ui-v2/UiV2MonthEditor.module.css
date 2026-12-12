@@ -168,6 +168,17 @@
 .budgetTable :global(th.num),
 .budgetTable :global(td.num) {
   width: auto;
+  font-family: var(--f-num);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.budgetTable :global(th.num) {
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.budgetTable :global(td.num) > details {
+  white-space: normal;
 }
 .budgetTable th:first-child,
 .budgetTable td:first-child {

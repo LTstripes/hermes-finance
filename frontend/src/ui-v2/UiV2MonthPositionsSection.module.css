@@ -25,6 +25,7 @@
   width: auto;
   font-family: var(--f-num);
   font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 .instrumentTitle {
@@ -61,29 +62,40 @@ a.instrumentTitle:hover {
 }
 
 .quantityColumn {
-  width: 64px;
+  width: 92px;
 }
 
 .priceColumn {
-  width: 88px;
+  width: 128px;
 }
 
 .valueColumn {
-  width: 112px;
+  width: 138px;
+}
+
+.allTimeResultColumn {
+  width: 214px;
 }
 
 .shareColumn {
-  width: 72px;
+  width: 88px;
 }
 
 .actionsColumn {
-  width: 40px;
+  width: 52px;
+}
+
+.numericHeader {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .root :global(.month-positions-table) th,
 .root :global(.month-positions-table) td:global(.num) {
-  white-space: normal;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .meta,
@@ -101,6 +113,10 @@ a.instrumentTitle:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.root :global(.month-positions-table) td:global(.num) .meta {
+  white-space: normal;
 }
 
 .root :global(.month-positions-table) .groupRow th {

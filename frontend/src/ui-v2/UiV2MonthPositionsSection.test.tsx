@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { PositionSnapshot, ReportingMonth } from "../api/types";
 import type { MonthEditorContext } from "./UiV2MonthEditorPage";
+import styles from "./UiV2MonthPositionsSection.module.css";
 import { UiV2MonthPositionsSection } from "./UiV2MonthPositionsSection";
 
 const month = {
@@ -189,7 +190,16 @@ describe("native month positions leaf", () => {
       ],
       { readOnly: true, closed: true },
     );
-    await screen.findByRole("columnheader", { name: "Результат за всё время, ₽" });
+    const resultHeader = await screen.findByRole("columnheader", {
+      name: "Результат за всё время, ₽",
+    });
+    const table = resultHeader.closest("table");
+    expect(table?.querySelector(`col.${styles.allTimeResultColumn}`)).toBeInTheDocument();
+    const numericHeaders = table?.querySelectorAll("thead th.num") ?? [];
+    expect(numericHeaders.length).toBeGreaterThan(0);
+    expect(
+      [...numericHeaders].every((header) => header.classList.contains(styles.numericHeader)),
+    ).toBe(true);
     const result = await screen.findByRole("link", { name: /0,01/ });
     expect(result).toHaveAttribute(
       "href",
