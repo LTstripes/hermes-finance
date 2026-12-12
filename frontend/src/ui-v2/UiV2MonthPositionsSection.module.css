@@ -169,9 +169,23 @@ a.instrumentTitle:hover {
   justify-self: end;
 }
 
+.groupValueWithShare {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+}
+
 .groupShare {
   grid-column: var(--group-share-column);
   justify-self: end;
+  margin-left: 0 !important;
+  color: var(--muted);
+  font-size: var(--t-xs);
+  font-weight: var(--w-regular);
+  white-space: nowrap;
+}
+
+.groupShareBelow {
   margin-left: 0 !important;
   color: var(--muted);
   font-size: var(--t-xs);

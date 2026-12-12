@@ -978,6 +978,8 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                 Number(showActions) +
                 Number(compact);
               const groupValueColumn = 3 + Number(showAverage) + Number(showPrice);
+              const groupShareColumn = showActions ? columnCount - 1 : columnCount;
+              const groupShareInValueColumn = groupShareColumn === groupValueColumn;
               const groupColumns = [
                 "minmax(0, 1fr)",
                 "var(--month-position-quantity-width)",
@@ -1022,15 +1024,28 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                           {group.rows.length} поз. · {source}
                         </small>
                       </span>
-                      <span className={styles.groupValue} title={formatMoney(group.total)}>
-                        {group.total === null ? "" : moneyWholeText(rub(group.total))}{" "}
+                      <span
+                        className={`${styles.groupValue}${groupShareInValueColumn ? ` ${styles.groupValueWithShare}` : ""}`}
+                        title={formatMoney(group.total)}
+                      >
+                        <span>{group.total === null ? "" : moneyWholeText(rub(group.total))}</span>
+                        {groupShareInValueColumn ? (
+                          <small className={styles.groupShareBelow}>
+                            {displayShare(
+                              group.total === null ? null : rub(group.total),
+                              totals.market,
+                            )}
+                          </small>
+                        ) : null}
                       </span>
-                      <small className={styles.groupShare}>
-                        {displayShare(
-                          group.total === null ? null : rub(group.total),
-                          totals.market,
-                        )}
-                      </small>
+                      {!groupShareInValueColumn ? (
+                        <small className={styles.groupShare}>
+                          {displayShare(
+                            group.total === null ? null : rub(group.total),
+                            totals.market,
+                          )}
+                        </small>
+                      ) : null}
                     </span>
                   </caption>
                   <colgroup>

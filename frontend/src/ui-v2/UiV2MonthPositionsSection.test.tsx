@@ -253,6 +253,21 @@ describe("native month positions leaf", () => {
     expect(screen.getAllByText(/Итого:/)).toHaveLength(1);
   });
 
+  it("places the account share below its total when value is the last numeric column", async () => {
+    setup({}, [
+      {
+        ...position,
+        average_cost_per_unit: null,
+        unrealized_result: null,
+      },
+    ]);
+    const table = await screen.findByRole("table");
+    const groupValue = table.querySelector<HTMLElement>(`caption .${styles.groupValue}`);
+    expect(groupValue).toHaveClass(styles.groupValueWithShare);
+    expect(groupValue?.querySelector(`.${styles.groupShareBelow}`)).toHaveTextContent("100,0%");
+    expect(table.querySelector(`caption .${styles.groupShare}`)).not.toBeInTheDocument();
+  });
+
   it("groups and sorts exact values by account and row, and recomputes display shares for filters", async () => {
     const second = { ...account, id: 12, name: "Synthetic IIS", account_type: "iis" };
     const bond = {
