@@ -1020,12 +1020,7 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                       <Th scope="col" className="month-positions-table__instrument">
                         Инструмент
                       </Th>
-                      <Th
-                        className={styles.numericHeader}
-                        scope="col"
-                        numeric
-                        title="Количество"
-                      >
+                      <Th className={styles.numericHeader} scope="col" numeric title="Количество">
                         Кол-во
                       </Th>
                       {showAverage ? (

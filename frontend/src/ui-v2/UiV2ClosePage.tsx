@@ -382,11 +382,7 @@ export default function UiV2ClosePage() {
         ) : null}
       </>
     ) : (
-      <div
-        className={styles.closeWorkspace}
-        data-month-workspace
-        data-testid="v2-close-workspace"
-      >
+      <div className={styles.closeWorkspace} data-month-workspace data-testid="v2-close-workspace">
         <MonthStepStrip
           checklist={workflow.checklist}
           closed={closed}
