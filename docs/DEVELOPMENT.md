@@ -16,7 +16,9 @@ Finance is a local single-user Windows app (`127.0.0.1:8000` by default). Keep t
 
 ### Scope discipline and product invariants
 
-- Default to **one Worker from start to finish**; fix task-caused defects and pick routine reversible implementation details without extra approval gates.
+- When the Owner starts a direct Finance conversation without assigning another role, the current agent acts as **Integrator**, regardless of client. For delegated work, explicitly assign a Worker or Reviewer. The Integrator chooses to implement or delegate based on complexity, risk, and available agent capacity.
+- An Integrator who implements a candidate must have it independently checked by another agent in a separate context before acceptance. The Integrator leads the task through the agreed result and its checks, integration, and only the release operations the Owner authorized. This role assignment does not expand authority.
+- Fix task-caused defects and pick routine reversible implementation details without extra approval gates.
 - Do not mix unrelated refactoring, infra cleanups, or backlog inventions into a focused bugfix or feature PR.
 - Stop and escalate to Integrator/Owner only on: conflicting/undefined contracts, changed financial/tax/return/goal semantics, potentially lossy migrations, expanded privacy/network/runtime boundaries, or materially larger scope.
 - **Financial invariants**: no binary `float` in financial logic; use `Decimal`, integer minor units, and `ROUND_HALF_UP`. `CLOSED` reporting months are immutable until explicit `Reopen`. The frontend is never the financial authority.
@@ -25,8 +27,8 @@ Finance is a local single-user Windows app (`127.0.0.1:8000` by default). Keep t
 
 | Risk | Surface | Required review |
 | --- | --- | --- |
-| Low | Docs, bounded tests, copy/styles/layout without contract changes | Integrator diff check (+ visual/browser check if UI changed). No separate Reviewer needed. |
-| Medium | Backend/frontend behavior or APIs under existing contracts | Capable Worker + Integrator review + live browser check for user-facing journeys. |
+| Low | Docs, bounded tests, copy/styles/layout without contract changes | Integrator diff check (+ visual/browser check if UI changed). If the Integrator authored the candidate, another agent checks it in a separate context. No separate Reviewer is otherwise needed. |
+| Medium | Backend/frontend behavior or APIs under existing contracts | Capable Worker + Integrator acceptance + live browser check for user-facing journeys; if the Integrator implements, another agent independently checks the candidate in a separate context. |
 | High | Financial formulas/semantics, DB migrations, data deletion/restore, privacy/security, runtime/release scripts | Independent Reviewer (separate context/model) + Integrator acceptance + Owner UAT where applicable. |
 
 <a id="d1-owner_data_workflow-5"></a>
@@ -127,11 +129,11 @@ Update only the documentation whose meaning actually changed. Do not create per-
 <a id="d6"></a>
 ## 6. Orchestration and clients
 
-Roles follow the assignment. In the usual Antigravity / Codex CLI workflow, Antigravity is the Integrator. One Codex session implements the change and a separate session can review it. Other clients follow the same [repository instructions](../AGENTS.md). Keep local paths, model choices and personal preferences in client configuration.
+Roles follow the task assignment, not the client. All clients follow the same [repository instructions](../AGENTS.md). Keep local paths, model choices and personal preferences in client configuration.
 
-1. **Assign.** The Integrator specifies the role, outcome, acceptance criteria, scope, checkout, base and branch or candidate SHA. Identify any reserved publishing steps and who runs the live browser check. Link applicable decisions and existing evidence.
-2. **Implement.** The Worker follows D1–D4. Return fixes to the same Worker when possible. Report the baseline/target, workspace, branch, changed files, checks and limits, final HEAD and working-tree status. Identify uncommitted work explicitly. A HEAD SHA alone cannot identify uncommitted changes.
+1. **Start and assign.** When the Owner starts a direct conversation in Finance without assigning another role, the current agent acts as Integrator regardless of client. The Integrator chooses whether to implement or delegate based on complexity, risk, and available agent capacity. A delegated task must explicitly assign a Worker or Reviewer and specify the outcome, acceptance criteria, scope, checkout, base, and branch or candidate SHA. Identify reserved publishing steps and who runs the live browser check. Link applicable decisions and existing evidence.
+2. **Implement.** An assigned Worker follows D1–D4 and owns one candidate; return fixes to the same Worker when possible. If the Integrator implements directly, the Integrator follows the same implementation and verification rules, then obtains an independent check from another agent in a separate context before acceptance. Report the baseline/target, workspace, branch, changed files, checks and limits, final HEAD and working-tree status. Identify uncommitted work explicitly. A HEAD SHA alone cannot identify uncommitted changes.
 3. **Review.** For required independent review or a requested second opinion, start a fresh read-only session on the exact base and candidate SHAs. Do not resume the implementation session as Reviewer. Return findings by severity with location, impact and reproduction or evidence, plus coverage gaps. If no issues were found, say what was examined. The Reviewer does not edit, publish or accept the candidate.
-4. **Accept.** The Integrator checks the actual diff and D4 evidence, routes actionable findings back to the Worker, and verifies fixes on the updated candidate. Reassess affected checks and review after changes. Follow D5 for authorized integration. Owner UAT remains separate.
+4. **Accept and deliver.** The Integrator checks the actual diff and D4 evidence, routes actionable findings back to the Worker, and verifies fixes on the updated candidate. When the Integrator authored the candidate, the separate check is part of that acceptance. Reassess affected checks and review after changes. Integrate or perform release operations only when authorized under D5 and the applicable Owner boundaries. Owner UAT remains separate.
 
 If a required check cannot run, state the missing check, cause and effect on acceptance. Finish independent work. A substitute check can provide partial evidence but cannot silently satisfy the original requirement.
