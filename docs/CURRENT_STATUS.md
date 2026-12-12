@@ -1,50 +1,47 @@
 # Finance — версия, проверка и ближайшие действия
 
-Обновлено 10 декабря 2026 года.
+Обновлено 12 декабря 2026 года.
 
 <a id="s1"></a>
 ## 1. Code, release, installation and UAT
 
-Canonical main: `92e6aba2c5a9f368c61ecf0c29c31184f8d701a5`. PR [#1330](https://github.com/LTstripes/hermes-finance/pull/1330) объединён; опубликованный [Finance 1.30.1](https://github.com/LTstripes/hermes-finance/releases/tag/v1.30.1) (`v1.30.1`) указывает на этот exact SHA. Полный push CI exact-main успешен: [CI #48621428420](https://github.com/LTstripes/hermes-finance/actions/runs/48621428420). Guarded публикация завершилась успешно: [run #48625345189](https://github.com/LTstripes/hermes-finance/actions/runs/48625345189).
+Canonical main: `1af96e7f22de6e4163ed10283d1e018ddee56cbf`. PR [#1341](https://github.com/LTstripes/hermes-finance/pull/1341) объединён; опубликованный [Finance 1.31.0](https://github.com/LTstripes/hermes-finance/releases/tag/v1.31.0) (`v1.31.0`) указывает на этот exact SHA. Полный push CI exact-main прошёл: [CI #49002136099](https://github.com/LTstripes/hermes-finance/actions/runs/49002136099). Guarded-релиз завершился успешно: [run #49003758087](https://github.com/LTstripes/hermes-finance/actions/runs/49003758087).
 
-Доработки #1320/#1328 с миграцией `0081`, #1321/#1329, #1322/#1326 и #1323/#1327 прошли PR CI и код-ревью; для #1321 выполнено независимое ревью, для #1320 — браузерная проверка на тестовых данных. Это код-ревью и автотесты, не пользовательская UAT.
+PR [#1333](https://github.com/LTstripes/hermes-finance/pull/1333) (`#1332` и backend-часть `#1334`), [#1337](https://github.com/LTstripes/hermes-finance/pull/1337) (`AGENTS.md` и `DEVELOPMENT.md`), [#1340](https://github.com/LTstripes/hermes-finance/pull/1340) (`#1325` и UI-часть `#1334`) и [#1341](https://github.com/LTstripes/hermes-finance/pull/1341) прошли PR CI. Независимое ревью кода моделью `gpt-6.3-astra` и браузерные проходы на синтетических данных и тестовых копиях также прошли. Это результаты инженерного ревью, CI и браузерных проверок, а не Owner UAT.
 
-Выполнен O4 на опубликованном SHA `92e6aba2c5a9f368c61ecf0c29c31184f8d701a5`: свежая управляемая точка со схемы `0080` восстановлена в новый изолированный профиль и успешно обновлена (forward-upgrade) до `0081_broker_money_occurrence_reupload_index`. Source остался неизменным, Validate и readiness прошли. Успешный receipt сохранён локально в Owner.
+В `1.31.0` нет новых Alembic-миграций; актуальной остаётся `0081_broker_money_occurrence_reupload_index`. Отдельная репетиция O4 для миграции не требовалась.
 
-Stable работает на `127.0.0.1:8000`, версия `1.30.1`, схема `0081`. Предварительный backup-first OPS02 и его SQLite readback (`integrity_check=ok`, FK violations=0, ревизия `0080`) завершены до переключения.
+Stable работает на `127.0.0.1:8000`, версия `1.31.0`, схема `0081`. Backup-first OPS02 и его read-only SQLite readback (`integrity_check=ok`, FK violations=0, revision `0081_broker_money_occurrence_reupload_index`) завершены до переключения.
 
-Test работает на `127.0.0.1:18869`, версия `1.30.1`, схема `0081`, exact SHA `92e6aba2c5a9f368c61ecf0c29c31184f8d701a5`; read-only UI smoke в браузере прошёл без ошибок и мутаций.
+Test работает на `127.0.0.1:18869`, версия `1.31.0`, схема `0081`, exact SHA `1af96e7f22de6e4163ed10283d1e018ddee56cbf`. Read-only UI smoke в браузере прошёл: 0 ошибок консоли, 0 HTTP 4xx/5xx, без мутаций.
 
-Read-only readback обеих текущих БД (Stable и Test): `integrity_check=ok`, FK violations=0, revision `0081_broker_money_occurrence_reupload_index`. `/api/health` и `/api/months` отвечают `200` и `version=1.30.1` в обоих окружениях.
+Read-only readback обеих текущих БД (Stable и Test): `integrity_check=ok`, FK violations=0, revision `0081_broker_money_occurrence_reupload_index`. `/api/health` и `/api/months` отвечают `200` и `version=1.31.0` в обоих окружениях.
 
-Владелец планирует личную пользовательскую проверку Test и Stable 11 декабря 2026 года. UAT остаётся pending и не заявляется как PASS.
+Owner UAT остаётся `pending`; личная проверка запланирована отдельно на Test и Stable. Успешные инженерные проверки её не заменяют.
 
 <a id="s2"></a>
 ## 2. Integrated code and limitations
 
-- [#1320](https://github.com/LTstripes/hermes-finance/issues/1320) / [#1328](https://github.com/LTstripes/hermes-finance/pull/1328) — исправление жизненного цикла удаления и повторной загрузки брокерских выписок (миграция `0081`), честные статусы и доступность действия «Удалить», стабилизация блока «Общий результат» в доходности без изменения финансовой семантики.
-- [#1321](https://github.com/LTstripes/hermes-finance/issues/1321) / [#1329](https://github.com/LTstripes/hermes-finance/pull/1329) — чистый JSON-вывод `update-stable.ps1 -PreflightOnly`, снятие `.GetNewClosure()` в `prepare-preview-lib.ps1` для запуска Test из чистого процесса, дочерние тесты и запуск `test-stable-update-guided.ps1` в CI (`release-safety` с `setup-uv`).
-- [#1322](https://github.com/LTstripes/hermes-finance/issues/1322) / [#1326](https://github.com/LTstripes/hermes-finance/pull/1326) и [#1323](https://github.com/LTstripes/hermes-finance/issues/1323) / [#1327](https://github.com/LTstripes/hermes-finance/pull/1327) — упрощение правил разработки (`AGENTS.md`, `DEVELOPMENT.md`), оптимизация шардирования и кеширования в CI.
-- [Заметки 1.30.1](release-notes-1.30.1.md). Предыдущие заметки [1.30.0](release-notes-1.30.0.md) сохранены.
+- [#1332](https://github.com/LTstripes/hermes-finance/issues/1332) / [#1333](https://github.com/LTstripes/hermes-finance/pull/1333) — разбор спорных выплат и пополнений прямо из результата загрузки; распознавание эмитента `ОАО`, атомарная привязка рублёвых облигаций, подтверждение внешнего источника пополнения и сверка с PDF-отчётом.
+- [#1334](https://github.com/LTstripes/hermes-finance/issues/1334) / [#1333](https://github.com/LTstripes/hermes-finance/pull/1333) / [#1340](https://github.com/LTstripes/hermes-finance/pull/1340) — защита от повторного учёта отклонённой операции из пересекающихся выписок, разделение статусов выплат и пополнений/переводов, единое подтверждение внешнего пополнения с фактической датой зачисления.
+- [#1325](https://github.com/LTstripes/hermes-finance/issues/1325) / [#1340](https://github.com/LTstripes/hermes-finance/pull/1340) — единая точка загрузки брокерских выписок за месяц, согласованные счётчики C1–C5, сортировка разделов по приоритету и корректные состояния закрытого месяца; также улучшены подтверждение замены выписки и тексты смежных экранов.
+- [#1337](https://github.com/LTstripes/hermes-finance/pull/1337) — актуализированы инструкции для агентов и разработчиков (`AGENTS.md`, `docs/DEVELOPMENT.md`).
+- [Заметки 1.31.0](release-notes-1.31.0.md). Предыдущие заметки [1.30.1](release-notes-1.30.1.md) сохранены.
 
 <a id="s3"></a>
 ## 3. Next actions
 
-1. Провести и зафиксировать пользовательскую UAT владельца в Test (`127.0.0.1:18869`) и Stable (`127.0.0.1:8000`); статус остаётся pending.
-2. Завершить сквозную полировку интерфейса ([#1325](https://github.com/LTstripes/hermes-finance/issues/1325)) и выпустить отдельным релизом.
-3. Завести и исправить два выявленных при выкладке 1.30.1 дефекта ops-скриптов: `recovery-rehearsal.ps1` при `-RecoveryStageRoot` и regex имён ревизий Alembic в `update-stable-guided.ps1`.
-4. Сверить месяц дневника с полной CSV-выпиской Альфы и ручными записями при наличии ([#1227](https://github.com/LTstripes/hermes-finance/issues/1227#issuecomment-7059910834)); при закрытии месяца сверять остатки накопительных счетов с банком. Цели ([#1129](https://github.com/LTstripes/hermes-finance/issues/1129)) и ИИС ([#1130](https://github.com/LTstripes/hermes-finance/issues/1130)) остаются отдельным бэклогом.
+1. Провести и зафиксировать Owner UAT в Test (`127.0.0.1:18869`) и Stable (`127.0.0.1:8000`); статус остаётся `pending`.
+2. Продолжить отложенные доработки из `1.31.0`: [#1335](https://github.com/LTstripes/hermes-finance/issues/1335) — UI для просмотра и исправления привязок ISIN; [#1336](https://github.com/LTstripes/hermes-finance/issues/1336) — восстановление бэкапов при `#` в пути; [#1338](https://github.com/LTstripes/hermes-finance/issues/1338) — P2-доработки состояний ошибок и E2E; [#1339](https://github.com/LTstripes/hermes-finance/issues/1339) — визуальная полировка таблиц и вёрстки на 1280px/1440px.
+3. Разобрать существующие дефекты ops-скриптов после `1.30.1`: `recovery-rehearsal.ps1` с `-RecoveryStageRoot` и regex ревизии Alembic в `update-stable-guided.ps1`. Продолжить существующие напоминания по дневнику и закрытию месяца: [#1227](https://github.com/LTstripes/hermes-finance/issues/1227), [#1129](https://github.com/LTstripes/hermes-finance/issues/1129), [#1130](https://github.com/LTstripes/hermes-finance/issues/1130).
 
 <a id="s4"></a>
 ## 4. Evidence boundaries and operational notes
 
-Личные выписки, суммы, имена счетов, физические пути, backup ID и recovery-хеши остаются локально; Stable и Test используют раздельные базы.
+В документе не приводятся частные финансовые данные, локальные физические пути, идентификаторы резервных копий или recovery-хеши. Stable и Test используют раздельные базы.
 
-Оба дефекта из 1.30.0 (хвостовой текст `-PreflightOnly` и closure scope в Test) устранены и подтверждены на живом запуске: `prepare-preview.ps1` и `start-local.ps1 -PreviewPort 18869` запускались из свежего процесса без ручных обходов.
+Два дефекта `1.30.0` (лишний текст в `-PreflightOnly` и проблема области видимости closure при запуске Test) устранены и подтверждены на живом запуске из свежего процесса.
 
-При выкладке 1.30.1 зафиксированы два новых дефекта ops-скриптов, обойдённые штатными документированными командами без ослабления проверок:
-
-1. `recovery-rehearsal.ps1` при переданном `-RecoveryStageRoot` передаёт 40-символьный Git SHA вместо 64-символьного SHA256 артефакта в `New-HermesRecoverySourceStage`. Подготовка источника выполнена штатным `recovery-source-stage-runner.ps1` с последующей очисткой временной папки.
-2. `update-stable-guided.ps1` при проверке receipt отклоняет описательные ID ревизий Alembic с подчёркиваниями (`0080_...`, `0081_...`) из-за hex-шаблона `^[0-9a-f]{4,40}$`. После независимой проверки `-PreflightOnly` и O4 receipt/sidecar использованы документированный прямой `update-stable.ps1` и отдельный `start-local.ps1`.
+При выкладке `1.30.1` выявлены дефекты `recovery-rehearsal.ps1` с `-RecoveryStageRoot` и проверки формата имён ревизий Alembic в `update-stable-guided.ps1`. Для выкладки применены документированные обходные команды без ослабления проверок; исправления остаются в следующем плане работ.
 
 [Более ранняя история](archive/current-status-through-2026-11-05.md).
