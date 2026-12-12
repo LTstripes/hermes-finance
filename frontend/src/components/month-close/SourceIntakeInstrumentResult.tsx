@@ -20,12 +20,12 @@ const labels: Record<keyof Assumptions, { title: string; explanation: string }> 
   no_unobserved_payouts: {
     title: "Предполагаю отсутствие дополнительных ненаблюдаемых выплат и прав на них",
     explanation:
-      "Известные net-дивиденды подтверждены отдельно; полнота выплат и прав на них за период неизвестна.",
+      "Известные дивиденды после налога подтверждены отдельно; полнота выплат и прав на них за период неизвестна.",
   },
   no_other_costs_or_taxes: {
     title: "Предполагаю отсутствие других отдельно относимых расходов и налогов",
     explanation:
-      "Подтверждение всех отдельных расходов отсутствует. Удержания, уже включённые в net, повторно не вычитаются; неизвестный налог не становится фактическим нулём.",
+      "Подтверждение всех отдельных расходов отсутствует. Удержания, уже включённые в чистую сумму, повторно не вычитаются; неизвестный налог не становится фактическим нулём.",
   },
 };
 
@@ -37,7 +37,7 @@ export function sourceResultGap(code: string): string {
   if (code === "source_intake_not_bound")
     return "Сохранённый оригинал не привязан к счёту и месяцу: экономические читатели недоступны.";
   if (code === "source_intake_pending")
-    return "Строгое финансовое принятие (DRAFT) ещё не подтверждено; число остаётся условным.";
+    return "Финансовое принятие черновика ещё не подтверждено; число остаётся условным.";
   if (code === "source_intake_identity_deferred")
     return "Решение по идентичности отложено для одной из бумаг оригинала; у затронутой бумаги число не рассчитывается.";
   if (code === "source_intake_account_missing") return "Счёт из разбора не найден.";
@@ -48,19 +48,19 @@ export function sourceResultGap(code: string): string {
     return "Чтение источника не удалось; число не рассчитывается.";
   if (code === "source_intake_currency_unproven") return "Валюта бумаги не подтверждена.";
   if (code === "source_intake_currency_conflict")
-    return "Валюта бумаги противоречива; RUB не подставляется.";
+    return "Валюта бумаги противоречива; рубли не подставляются.";
   if (code === "source_intake_currency_unsupported" || code === "instrument_currency_unsupported")
-    return "Поддерживается только RUB; валюта карточки или источника не RUB.";
+    return "Поддерживаются только рублёвые данные; валюта карточки или источника другая.";
   if (code === "instrument_identity_unmapped")
     return "Бумага не сопоставлена с карточкой инструмента: подтверждённые выплаты и сделки недоступны.";
   if (code === "instrument_identity_mismatch")
     return "Карточка инструмента не совпадает с ISIN или типом из оригинала.";
   if (code === "money_economic_effect_unproven")
-    return "В оригинале есть Money-проводки с недоказанным экономическим эффектом: скрытая выплата не исключается, итог не считается.";
+    return "В оригинале есть денежные операции с недоказанным эффектом: скрытая выплата не исключается, итог не считается.";
   if (code === "observed_native_movement_or_crossing" || code === "known_execution_or_crossing")
     return "В оригинале есть наблюдаемые сделки или переходящие расчёты по бумаге: фиксированное владение не подтверждено.";
   if (code === "proven_net_dividend_required")
-    return "Нет полностью подтверждённых net-дивидендов за период; отсутствие записи не считается нулём.";
+    return "Нет полностью подтверждённых дивидендов после налога за период; отсутствие записи не считается нулём.";
   if (code === "no_observed_events") return "Выплаты за период не наблюдались; это не ноль.";
   if (code === "source_fixed_holding_unproven")
     return "В оригинале нет ровно одной позиции по этой бумаге.";
@@ -130,9 +130,9 @@ export function SourceIntakeInstrumentResult({ intake }: { intake: SourceIntake 
     >
       <h3>Условный результат бумаги из сохранённого оригинала</h3>
       <p>
-        Гипотетический результат одной RUB-акции из сохранённого оригинала: V1 − V0 + P, где P —
-        подтверждённые net-дивиденды. Значения позиции — собственные EOD-факты оригинала. Простой
-        процент за (t0,t1], без пересчёта на год и без XIRR/TWRR.
+        Гипотетический результат одной рублёвой акции из сохранённого оригинала: V1 − V0 + P, где P
+        — подтверждённые дивиденды после налога. Значения позиции — факты оригинала на конец дня.
+        Простой процент за (t0,t1], без пересчёта на год и без XIRR/TWRR.
       </p>
       <p>
         <strong>Фактическая доходность пока недоступна</strong>. Полнота периода неизвестна.
@@ -215,12 +215,12 @@ export function SourceIntakeInstrumentResult({ intake }: { intake: SourceIntake 
             {data.instrument.short_name === undefined
               ? (data.instrument.name ?? "Без названия")
               : (data.instrument.short_name ?? "Без названия")}{" "}
-            · ({data.t0}, {data.t1}] · RUB
+            · ({data.t0}, {data.t1}] · рубли
           </h4>
           <p>
             Разбор #{data.intake.id}, версия {data.intake.head_seq}.{" "}
             {data.intake.finance_link === "present"
-              ? "Есть проверенная ссылка на строгий DRAFT."
+              ? "Есть проверенная связь с финансовым черновиком."
               : "Финансовое принятие не подтверждено."}
           </p>
           <dl className={styles.metrics}>
@@ -235,7 +235,7 @@ export function SourceIntakeInstrumentResult({ intake }: { intake: SourceIntake 
               </dd>
             </div>
             <div>
-              <dt>Подтверждённые net-дивиденды</dt>
+              <dt>Подтверждённые дивиденды после налога</dt>
               <dd>{rub(data.known.net_distributions)}</dd>
             </div>
             <div>
@@ -246,7 +246,7 @@ export function SourceIntakeInstrumentResult({ intake }: { intake: SourceIntake 
                       h.conditional_period_percent,
                       "%",
                     )} за период`
-                  : "недоступен (RUB и % неизвестны)"}
+                  : "недоступен (рубли и проценты неизвестны)"}
               </dd>
             </div>
           </dl>
@@ -313,8 +313,8 @@ export function SourceIntakeInstrumentResult({ intake }: { intake: SourceIntake 
           <details>
             <summary>Источники и метод сценария</summary>
             <p>
-              {data.method} v{data.version}; authority=hypothetical; V1−V0+P; annualized=false.
-              Оригинал: {data.intake.document_sha256.slice(0, 16)}…; базис начала —{" "}
+              Метод {data.method}, версия {data.version}; условная формула V1−V0+P; пересчёта на год
+              нет. Оригинал: {data.intake.document_sha256.slice(0, 16)}…; базис начала —{" "}
               {data.observed.beginning_basis}, конца — {data.observed.ending_basis}. Это не
               фактический ноль отсутствующих событий и не подтверждение полноты.
             </p>

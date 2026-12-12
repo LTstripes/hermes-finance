@@ -8,6 +8,7 @@ import { BrokerProvisionalEstimate } from "../components/month-close/BrokerProvi
 import { formatDate } from "../lib/format";
 import { UiV2DataFrame } from "./UiV2DataShell";
 import { UiV2Loading, UiV2Notice } from "./UiV2StateBlocks";
+import styles from "./UiV2DataApp.module.css";
 
 /** Read-only browser for saved source records; new originals are uploaded in their month. */
 export default function UiV2SourceIntakePage() {
@@ -16,6 +17,7 @@ export default function UiV2SourceIntakePage() {
     queryFn: ({ signal }) => listAllSourceIntakes(signal),
   });
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [file, setFile] = useState<File | null>(null);
   const detail = useQuery({
     queryKey: ["source-intake", "detail", selectedId],
     queryFn: ({ signal }) => readSourceIntake(selectedId as number, signal),
@@ -40,7 +42,7 @@ export default function UiV2SourceIntakePage() {
     content = (
       <UiV2Notice title="Сохранённых разборов пока нет">
         Загрузи выписку в выбранном финансовом месяце. В этом журнале можно будет посмотреть её
-        сохранённый разбор.
+        сохранённый разбор. <Link to="/v2/close?panel=brokers">Загрузить в месяце…</Link>
       </UiV2Notice>
     );
   } else {
@@ -51,9 +53,10 @@ export default function UiV2SourceIntakePage() {
           <select
             aria-label="Сохранённый разбор"
             value={selectedId ?? ""}
-            onChange={(event) =>
-              setSelectedId(event.target.value ? Number(event.target.value) : null)
-            }
+            onChange={(event) => {
+              setSelectedId(event.target.value ? Number(event.target.value) : null);
+              setFile(null);
+            }}
           >
             <option value="">Выбери разбор</option>
             {intakes.map((intake) => (
@@ -87,6 +90,15 @@ export default function UiV2SourceIntakePage() {
               · наблюдений: {selected.observations.length} · исключений:{" "}
               {selected.exceptions.length}
             </p>
+            <label>
+              Точный оригинал XML
+              <input
+                aria-label="Точный оригинал XML"
+                type="file"
+                accept=".xml"
+                onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+              />
+            </label>
             <p>
               Для новой выписки перейди к брокерским выпискам выбранного месяца:{" "}
               <Link to="/v2/close?panel=brokers">Загрузить в месяце…</Link>
@@ -94,7 +106,7 @@ export default function UiV2SourceIntakePage() {
             <BrokerProvisionalEstimate
               key={`${selected.id}:${selected.head_seq}:${selected.manifest_digest}`}
               intake={selected}
-              file={null}
+              file={file}
             />
           </>
         )}
@@ -112,7 +124,7 @@ export default function UiV2SourceIntakePage() {
       }
       title="Разбор источника"
     >
-      {content}
+      <div className={styles.sourceIntakeContent}>{content}</div>
     </UiV2DataFrame>
   );
 }

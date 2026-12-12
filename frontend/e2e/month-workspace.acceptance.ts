@@ -157,14 +157,16 @@ test("accepted XML can be replaced and deleted from the month file list", async 
   await expect(payoutRow).not.toContainText("0 записано");
   const filesTable = page.getByRole("region", { name: "Файлы месяца" });
   const originalRow = filesTable.getByRole("row").filter({ hasText: originalFile.name });
-  await expect(originalRow).toContainText("✓ Загружен");
+  await expect(originalRow).toContainText("Принят");
   await expect(filesTable.locator("tbody tr")).toHaveCount(1);
   const sourcesUrl = `/api/months/${month.id}/broker-sources`;
   const originalSources = await (await request.get(sourcesUrl)).json();
   expect(originalSources.items).toHaveLength(1);
   const originalSource = originalSources.items[0];
 
-  const correctedXml = originalXml.replace('real_rest="10"', 'real_rest="12"');
+  // Change the original bytes while preserving the same exact financial value;
+  // a routine replacement remains eligible for the one-click monthly route.
+  const correctedXml = originalXml.replace('real_rest="10"', 'real_rest="10.00"');
   expect(correctedXml).not.toBe(originalXml);
   const correctedFile = {
     name: `Брокерский ${alias} (01.10.${String(year).slice(-2)}-31.10.${String(year).slice(-2)}) (1).xml`,
@@ -173,7 +175,7 @@ test("accepted XML can be replaced and deleted from the month file list", async 
   };
   await input.setInputFiles(correctedFile);
   const correctedRow = filesTable.getByRole("row").filter({ hasText: correctedFile.name });
-  await expect(correctedRow).toContainText("✓ Загружен", { timeout: 30_000 });
+  await expect(correctedRow).toContainText("Принят", { timeout: 30_000 });
   await expect(filesTable.locator("tbody tr")).toHaveCount(1);
   const correctedSources = await (await request.get(sourcesUrl)).json();
   expect(correctedSources.items).toHaveLength(1);
@@ -264,7 +266,10 @@ test("one clean Preview cannot assign a first-seen contract without account evid
       .getByRole("region", { name: "Файлы месяца" })
       .getByRole("row")
       .filter({ hasText: file.name });
-    await expect(fileRow).toContainText("Файл сохранён · данные не подтверждены");
+    await expect(fileRow).toContainText("Нужна проверка");
+    await expect(fileRow).toContainText(
+      "Оригинал сохранён; точный идентификатор не определяет счёт однозначно.",
+    );
     const mapAccount = fileRow.getByRole("button", { name: "Сопоставить счёт" });
     await expect(mapAccount).toBeVisible();
     await expect(page.getByRole("region", { name: "Требуется решение" })).toHaveCount(0);
@@ -518,7 +523,10 @@ test("one selection applies two XML files and an exact depository payout PDF", a
 });
 
 async function openDisclosure(page: Page, name: string) {
-  const summary = page.getByText(name, { exact: true });
+  const summary =
+    name === "Подробности"
+      ? page.getByTestId("broker-sources-technical-details").locator(":scope > summary")
+      : page.getByText(name, { exact: true });
   await expect(summary).toBeVisible();
   if (!(await summary.evaluate((element) => element.closest("details")?.open)))
     await summary.click();
@@ -714,13 +722,13 @@ test("Owner October workspace: one area, two XML accounts auto-apply and Close A
     expect(uploaded.results[index].item.intake_id).toEqual(expect.any(Number));
   }
   const savedFiles = page.getByRole("region", { name: "Файлы месяца" });
-  await expect(savedFiles.getByText("broken.xml", { exact: true })).toBeVisible();
+  await expect(savedFiles.getByText("broken.xml", { exact: true })).toHaveCount(0);
   for (const filename of [
     "Брокерский 7313171 (01.10.40-31.10.40).xml",
     "Брокерский 7313172 (01.10.40-31.10.40).xml",
   ])
     await expect(savedFiles.getByText(filename, { exact: true })).toHaveCount(1);
-  await openDisclosure(page, "Технические подробности");
+  await openDisclosure(page, "Подробности");
   // Upload ACK also retires the pending-write history sentinel. Wait for its
   // asynchronous POP before starting a new account navigation (as after Save).
   await expect
@@ -879,7 +887,7 @@ for (const width of [1280, 1440, 1920])
       await expect(table.getByLabel(/^Баланс —/)).toHaveValue("12 345 678,9");
       await expect(table.getByLabel(/^Получено —/)).toHaveValue("12 345,67");
       await tile(page, /Брокерские выписки/);
-      const sourceDetails = page.getByText("Технические подробности", { exact: true });
+      const sourceDetails = page.getByText("Подробности", { exact: true });
       await expect(sourceDetails).toBeVisible();
       await expect(sourceDetails.locator("..")).not.toHaveAttribute("open");
       await expect(page.getByRole("button", { name: /Загрузить файлы/ })).toBeVisible();

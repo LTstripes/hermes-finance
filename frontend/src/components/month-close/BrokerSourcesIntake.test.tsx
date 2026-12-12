@@ -237,6 +237,33 @@ it("restores the verified PDF summary from saved state after a reload", async ()
   expect(screen.queryByText(/Это сверка, не денежная запись/)).not.toBeInTheDocument();
 });
 
+it("shows a retryable file-read error without reporting zero files", async () => {
+  const saved = { ...source("retry.xml"), filename: "retry.xml" };
+  api.read.mockRejectedValue(new Error("synthetic GET failure"));
+  mount();
+
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(await within(files).findByRole("alert")).toHaveTextContent(
+    "Не удалось прочитать файлы месяца.",
+  );
+  expect(within(files).getByRole("button", { name: "Повторить" })).toBeVisible();
+  expect(within(files).getByRole("heading", { name: "Файлы" })).toBeVisible();
+  expect(within(files).queryByText(/0 файлов/)).toBeNull();
+
+  const readsBeforeRetry = api.read.mock.calls.length;
+  api.read.mockResolvedValue(state([saved]));
+  fireEvent.click(within(files).getByRole("button", { name: "Повторить" }));
+  expect(await within(files).findByText("retry.xml")).toBeVisible();
+  expect(api.read.mock.calls.length).toBeGreaterThan(readsBeforeRetry);
+});
+
+it("keeps the month save action in the primary what-to-do area", () => {
+  mount(false, <button type="button">Сохранить данные месяца</button>);
+  const action = screen.getByRole("button", { name: "Сохранить данные месяца" });
+  expect(action.closest("details")).toBeNull();
+  expect(action.closest("section")).toHaveAccessibleName("Что сделать");
+});
+
 it("drops XML and PDF together, keeps successful siblings and retries only the PDF", async () => {
   const first = source("first.xml", 1);
   const second = source("second.xml", 2);
@@ -509,7 +536,7 @@ it("accepts one saved operation directly, then hides it after an independent rea
   expect(api.upload).not.toHaveBeenCalled();
 });
 
-it("refreshes payout summary immediately after declining a disputed operation", async () => {
+it("keeps non-payout unknown operations out of payouts and recovers the saved payout count", async () => {
   const operation = {
     occurrence: { import_id: 9, section: "money" as const, ordinal: 7 },
     description: "Пополнение",
@@ -543,14 +570,15 @@ it("refreshes payout summary immediately after declining a disputed operation", 
         accountId: 41,
         accountName: "Счёт",
         status: "partial",
-        payouts: "Требует проверки",
+        payouts: "2 записано",
         payoutsStatus: "needs_review",
-        externalFundingStatus: "none",
+        fundingTransferStatus: "none",
         operationIssues: [operation],
         summary: "",
       },
     ],
   });
+  api.flows.mockResolvedValue([{ flow_type: "coupon" }, { flow_type: "dividend" }]);
   mount();
   fireEvent.change(await screen.findByLabelText("Загрузить файлы"), {
     target: { files: [new File(["xml"], "first.xml")] },
@@ -558,7 +586,14 @@ it("refreshes payout summary immediately after declining a disputed operation", 
   const result = await screen.findByRole("region", { name: "Результат" });
   const payouts = () =>
     within(within(result).getByRole("table")).getByRole("row", { name: /Выплаты/ });
-  await within(payouts()).findByText("Нужна проверка");
+  const funding = () =>
+    within(within(result).getByRole("table")).getByRole("row", {
+      name: /Пополнения и переводы/,
+    });
+  await within(payouts()).findByText("2 записано");
+  expect(within(payouts()).queryByText("Нужна проверка")).not.toBeInTheDocument();
+  expect(within(funding()).getByText("Нужна проверка")).toBeVisible();
+  expect(api.flows).toHaveBeenCalledWith(12, 41);
   api.read.mockResolvedValue(state([{ ...item, operation_issues: [] }]));
   fireEvent.click(screen.getByRole("button", { name: "Не принимать" }));
   await waitFor(() =>
@@ -838,8 +873,9 @@ it("uses explicit inline confirmation and the exact XML for an external deposit"
   expect(api.confirmFunding).not.toHaveBeenCalled();
   const attestation = within(dialog).getByRole("checkbox");
   expect(attestation).toHaveAccessibleName(
-    /счёт списания.*внешний счёт вне Hermes.*фактическая дата операции.*сумма и направление/,
+    /счёт списания.*внешний счёт вне Hermes.*фактическую дату зачисления.*сумму и направление/,
   );
+  expect(within(dialog).getByText("Дата зачисления по выписке")).toBeVisible();
   const confirmButton = within(dialog).getByRole("button", { name: "Подтвердить и записать" });
   expect(confirmButton).toBeDisabled();
   expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
@@ -1171,7 +1207,7 @@ it("marks malformed PDF rows for review in the file status and reload summary", 
   mount();
 
   const files = await screen.findByRole("region", { name: /Файлы месяца/ });
-  expect(await within(files).findByText("Нужна проверка")).toBeVisible();
+  expect(await within(files).findAllByText("Нужна проверка")).not.toHaveLength(0);
   expect(
     await within(files).findByText(
       "Сверка неполная: в инвестиционном PDF есть неразборчивые строки выплат.",
@@ -1532,7 +1568,7 @@ it("keeps pending prompts after native picker cancel and resets on explicit canc
         status: "partial",
         payouts: "Нужна проверка",
         payoutsStatus: "needs_review",
-        externalFundingStatus: "none",
+        fundingTransferStatus: "none",
         accountId: 1,
         accountName: "Счёт по внешнему коду",
         positions: 1,
@@ -1630,8 +1666,9 @@ it("does not mask unconfirmed/partial attempt on saved file, omits checkmark on 
   fireEvent.change(screen.getByLabelText("Загрузить файлы", { selector: "input" }), {
     target: { files: [new File(["x"], "saved.xml")] },
   });
-  expect(await screen.findByText("Нужна проверка")).toBeVisible();
-  expect(screen.getByText("Комиссия требует проверки.")).toBeVisible();
+  await waitFor(() => expect(api.workflow).toHaveBeenCalledOnce());
   const files = screen.getByRole("region", { name: "Файлы месяца" });
+  expect(await within(files).findAllByText("Нужна проверка")).not.toHaveLength(0);
+  expect(await within(files).findByText("Комиссия требует проверки.")).toBeVisible();
   expect(within(files).queryByText("Принят")).toBeNull();
 });

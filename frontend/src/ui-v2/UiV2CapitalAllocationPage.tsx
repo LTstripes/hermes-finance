@@ -148,7 +148,7 @@ export function Allocation({
           <p className={styles.empty}>Нет данных</p>
         ) : (
           <Table className={styles.table}>
-            <caption>{title}</caption>
+            <caption className={styles.visuallyHidden}>{title}</caption>
             <thead>
               <tr>
                 <Th scope="col">{account ? "Счёт" : "Класс активов"}</Th>
@@ -396,8 +396,8 @@ export default function UiV2CapitalAllocationPage() {
         <section aria-label="Контекст снимка" className={styles.snapshot}>
           <div>
             <span>Месяц</span>
-            <strong>
-              {formatMonth(month.year, month.month)} ·{" "}
+            <strong className={styles.monthSummary}>
+              <span>{formatMonth(month.year, month.month)} ·</span>
               <Badge tone={month.status}>{MONTH_STATUS_LABELS[month.status]}</Badge>
             </strong>
           </div>

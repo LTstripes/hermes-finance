@@ -122,7 +122,7 @@ previews and actual payout reconciliation retain their existing authority.
 
 В деталях ожидаемого дивиденда объявленная сумма сравнивается со стоимостью покупки оставшихся акций по FIFO и с последней сопоставимой рыночной оценкой на дату снимка. Для каждой базы нужны тот же счёт и количество. Проценты относятся к одной выплате. Дата оценки и дата количества показаны отдельно. Для свежих данных выберите «Проверить в Т-Инвестициях». Для купона и полученной выплаты также можно посмотреть долю к подтверждённой стоимости покупки и долю к рыночной оценке на указанную дату. Сравниваются позиции на одном счёте в одной валюте. Отдельная комиссия исключена. Учёт НКД в покупке и рыночной оценке показывается раздельно. При недоказанном составе суммы покупки процент относится к подтверждённой сумме сделки с пометкой о неизвестном учёте НКД. У каждой выплаты видны её статус и доступность данных для расчёта.
 
-The payout forecast page leads with a 12-month saved-calendar summary: coupon/dividend income and principal repayment are separate. An amber forecast chart uses the existing calendar month totals, followed by one list of month disclosures with dated payments; the nearest month is expanded. The approximate mark stays on amounts and one shared caveat states the forecast date and unknown personal tax. Without an explicit month, the page selects the latest CLOSED report; invalid explicit month parameters never fall back silently. **Требует внимания** lists missing mappings, conflicts, incomplete or unavailable forecasts; the last forecast date comes from backend evidence and stays explicitly unknown when absent. Failed reloads retain the previously loaded calendar and its date in the same month/version. **Обновить прогноз Т-Инвест** uses eligible saved positions from the latest CLOSED snapshot or the selected DRAFT. It shows the quantity date, last successful check and position-specific issues. A verified calendar with no events is a valid result. The latest CLOSED page opens the current reference forecast by default and links to the forecast saved at Close. Current Income planning and the cash-flow ladder use the reference schedule. **Перечитать календарь** reloads saved data locally; provider preview, explicit selected-row Apply, diagnostics and manual editing live in the one-click disclosure. Broker statement and payout PDF uploads are available only in the Month workspace's **Брокерские выписки** file intake. The forecast page keeps a navigation link there; the legacy #statement-import anchor lands on that link. Explicit month scope, selected-row Apply and CLOSED protection remain in the Month workspace.
+The payout forecast page leads with a 12-month saved-calendar summary: coupon/dividend income and principal repayment are separate. An amber forecast chart uses the existing calendar month totals, followed by one list of month disclosures with dated payments; the nearest month is expanded. The approximate mark stays on amounts and one shared caveat states the forecast date and unknown personal tax. Without an explicit month, the page selects the latest CLOSED report; invalid explicit month parameters never fall back silently. **Требует внимания** lists missing mappings, conflicts, incomplete or unavailable forecasts; the last forecast date comes from backend evidence and stays explicitly unknown when absent. Failed reloads retain the previously loaded calendar and its date in the same month/version. **Обновить прогноз Т-Инвест** uses eligible saved positions from the latest CLOSED snapshot or the selected DRAFT. It shows the quantity date, last successful check and position-specific issues. A verified calendar with no events is a valid result. The latest CLOSED page opens the current reference forecast by default and links to the forecast saved at Close. Current Income planning and the cash-flow ladder use the reference schedule. **Перечитать календарь** reloads saved data locally; provider preview, explicit selected-row Apply, diagnostics and manual editing live in the one-click disclosure. Monthly broker statements and payout PDFs are uploaded only through the Month workspace's **Брокерские выписки** intake. The forecast page retains its separate multi-month statement preview and selected-row apply at #statement-import; this route is not a second monthly upload point. The importer keeps its explicit month scope and CLOSED protection.
 
 Start with the selected reporting month and its snapshot date. Manual facts, full source documents and provider observations have different authority. The supported source flow is: unchanged original → zero-write Preview → explicit identity/mapping review or durable non-economic journal → strict financial DRAFT Apply → ACK → independent GET → readiness review → explicit Close. A journal Save preserves observations and decisions; it creates no financial positions, cash, income, flows or accepted financial receipt.
 
@@ -202,14 +202,16 @@ existing explicit preview and selected-row Apply. Closed month step marks use
 **✓** as a presentation of the closed lifecycle, while the separate remarks keep
 their authoritative checklist state. Month figures use whole-ruble display with
 exact amounts in tooltips, preserving the shared sub-ruble and UNKNOWN rules.
-The **Брокерские выписки** panel is the only upload point and accepts monthly XML, the depositary
-income-payment PDF and the Alfa investment-report PDF in one file selection.
-After the source receipt is reread, the existing BrokerMonth, Money,
-Statement Import and investment-report contracts automatically process every
-known, unambiguous operation for an open DRAFT month. No second confirmation is
+The **Брокерские выписки** panel is the single upload point for monthly broker
+statements and related month documents, including the depositary income-payment
+PDF and Alfa investment-report PDF. Consolidating these monthly uploaders does
+not remove the separate source-return proof confirmation in Returns diagnostics
+or the multi-month statement forecast preview at `#statement-import`. After the
+source receipt is reread, the existing financial-import contracts process each
+known, unambiguous operation for an open month. No second confirmation is
 needed for those operations. A first-seen account alias is staged only after an
 exact effective identity or native account code identifies its target; a clean
-Preview by itself does not identify the account. Ambiguous mappings and rows
+preview by itself does not identify the account. Ambiguous mappings and rows
 remain visible as partial results.
 
 The depositary PDF is applied only for accounts with a matching XML accepted
@@ -1320,8 +1322,10 @@ Every read has explicit loading/error/empty/partial states. Failed or stale refr
 закрытого месяца «Открыть заново» находятся в меню «⋯» шапки.
 
 В закрытом месяце обзор не показывает прогресс закрытия и замечания у каждого
-шага. Отметка ✓ остаётся только у заполненных разделов; замечание получает
-нейтральную отметку, пустой раздел — пустой круг. Счётчики блокеров и предупреждений
+шага. Отметка ✓ остаётся только у разделов со статусом «Готово»; замечание получает
+нейтральную отметку, пустой раздел — без отметки. Если файлы выписок сохранены,
+но финансовые данные ещё не приняты в месяц, обзор объясняет это отдельно и не
+называет выписки незагруженными. Счётчики блокеров и предупреждений
 используют точные дедуплицированные списки чек-листа. Единственный счётчик
 «Закрыт с замечаниями: N» внизу использует тот же список замечаний, что «Итоги»,
 со ссылкой «Итоги и замечания». Суммы обзора —

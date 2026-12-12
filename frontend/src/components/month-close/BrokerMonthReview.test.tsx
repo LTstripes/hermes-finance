@@ -219,15 +219,17 @@ it("one explicit summary button saves partial source-DRAFT and confirms only aft
   });
   expect(apply).toBeEnabled();
   expect(
-    screen.queryByRole("checkbox", { name: /Я подтверждаю|Разрешаю автоматический поиск/ }),
+    screen.queryByRole("checkbox", {
+      name: /Я подтверждаю|Разрешаю поиск бумаг в публичном каталоге Московской биржи/,
+    }),
   ).not.toBeInTheDocument();
   expect(applyBrokerMonth).not.toHaveBeenCalled();
   expect(screen.getByRole("table", { name: "Привязки исходных счетов" })).toHaveTextContent(
     "Существующая",
   );
   expect(
-    within(screen.getByRole("region", { name: "Сводка исходного DRAFT" })).getByText(
-      "Общая оценка источника, включая cash",
+    within(screen.getByRole("region", { name: "Сводка исходного черновика" })).getByText(
+      "Общая оценка источника, включая рублёвый остаток",
     ).parentElement,
   ).toHaveTextContent("Неизвестно → 1");
   await user.click(screen.getByText("Все денежные строки и секции источника"));
@@ -384,7 +386,9 @@ it("new original file invalidates the previous review", async () => {
 
   await selectOriginal(user, new File(["<changed/>"], "changed.xml", { type: "application/xml" }));
   expect(
-    screen.queryByRole("checkbox", { name: /Я подтверждаю|Разрешаю автоматический поиск/ }),
+    screen.queryByRole("checkbox", {
+      name: /Я подтверждаю|Разрешаю поиск бумаг в публичном каталоге Московской биржи/,
+    }),
   ).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Сохранить данные месяца" })).not.toBeInTheDocument();
   expect(applyBrokerMonth).not.toHaveBeenCalled();
@@ -723,7 +727,9 @@ it("mapping invalidation immediately drops both whole-account and alias consent"
     query.setQueryData(["broker-identity-mappings"], ["A"]);
   });
   expect(
-    screen.queryByRole("checkbox", { name: /Я подтверждаю|Разрешаю автоматический поиск/ }),
+    screen.queryByRole("checkbox", {
+      name: /Я подтверждаю|Разрешаю поиск бумаг в публичном каталоге Московской биржи/,
+    }),
   ).not.toBeInTheDocument();
   expect(applyBrokerMonth).not.toHaveBeenCalled();
 });
@@ -795,18 +801,18 @@ it("exceptions lead a compact exact-source summary while full inventory and know
   });
   const { user } = mounted();
   await upload(user);
-  const summary = await screen.findByRole("region", { name: "Сводка исходного DRAFT" });
+  const summary = await screen.findByRole("region", { name: "Сводка исходного черновика" });
   expect(within(summary).getByText("Денежные операции не разобраны")).toBeVisible();
   expect(summary).toHaveTextContent("Synthetic broker (#7)");
   expect(summary).toHaveTextContent("01.01.2030 — 31.01.2030");
   expect(summary).toHaveTextContent("Оригинал: synthetic.xml");
   expect(summary).toHaveTextContent("Инструменты каталога: переиспользуются 1; новых решений 0");
   expect(summary).toHaveTextContent(
-    "Привязки инструментов: существующих 0; новых в source-DRAFT 1",
+    "Привязки инструментов: существующих 0; новых в черновик исходной оценки 1",
   );
   expect(screen.getByRole("table", { name: "Позиции по исходному отчёту" })).not.toBeVisible();
   expect(within(summary).getByText("money_semantics_unsupported")).not.toBeVisible();
-  await user.click(within(summary).getByText("Технические причины Preview"));
+  await user.click(within(summary).getByText("Технические причины предварительной проверки"));
   expect(within(summary).getByText("money_semantics_unsupported")).toBeVisible();
   await user.click(within(summary).getByText("Инструменты и контроль количества"));
   expect(summary).toHaveTextContent("разница количества Неизвестно");
@@ -828,12 +834,12 @@ it("unknown reasons stay neutral with raw codes in details and do not invent an 
   });
   const { user } = mounted();
   await upload(user);
-  const summary = await screen.findByRole("region", { name: "Сводка исходного DRAFT" });
+  const summary = await screen.findByRole("region", { name: "Сводка исходного черновика" });
   for (const node of within(summary).getAllByText("Значение сейчас недоступно"))
     expect(node).toBeVisible();
   for (const code of ["future_unknown", "__proto__"])
     for (const node of within(summary).getAllByText(code)) expect(node).not.toBeVisible();
-  await user.click(within(summary).getByText("Технические причины Preview"));
+  await user.click(within(summary).getByText("Технические причины предварительной проверки"));
   for (const code of ["future_unknown", "__proto__"])
     expect(within(summary).getByText(code)).toBeVisible();
   expect(screen.getByRole("button", { name: "Сохранить данные месяца" })).toBeEnabled();
@@ -854,14 +860,14 @@ it.each([null, "0.001", ""])(
     });
     const { user } = mounted();
     await upload(user);
-    const summary = await screen.findByRole("region", { name: "Сводка исходного DRAFT" });
+    const summary = await screen.findByRole("region", { name: "Сводка исходного черновика" });
     expect(
-      within(summary).getByText("Общая оценка источника, включая cash").parentElement,
+      within(summary).getByText("Общая оценка источника, включая рублёвый остаток").parentElement,
     ).toHaveTextContent("Неизвестно → Неизвестно");
-    expect(within(summary).getByText("Отдельный RUB cash").parentElement).toHaveTextContent(
-      "Неизвестно → Неизвестно",
-    );
-    expect(summary).toHaveTextContent("Решения по инструментам в Preview не указаны — неизвестно");
+    expect(
+      within(summary).getByText("Отдельный денежный остаток в рублях").parentElement,
+    ).toHaveTextContent("Неизвестно → Неизвестно");
+    expect(summary).toHaveTextContent("Решения по инструментам не указаны — неизвестно");
   },
 );
 it("missing currency and source conflict give next actions without an enable/ignore control", async () => {
@@ -877,13 +883,15 @@ it("missing currency and source conflict give next actions without an enable/ign
   });
   const { user } = mounted();
   await upload(user);
-  const summary = await screen.findByRole("region", { name: "Сводка исходного DRAFT" });
+  const summary = await screen.findByRole("region", { name: "Сводка исходного черновика" });
   expect(summary).toHaveTextContent("Валюта инструмента не подтверждена");
-  expect(summary).toHaveTextContent("RUB автоматически не назначается");
+  expect(summary).toHaveTextContent("Рубли автоматически не назначаются");
   expect(summary).toHaveTextContent("RU000A000777");
   expect(summary).toHaveTextContent("Пересекающиеся источники противоречат друг другу");
   expect(
-    screen.queryByRole("checkbox", { name: /Я подтверждаю|Разрешаю автоматический поиск/ }),
+    screen.queryByRole("checkbox", {
+      name: /Я подтверждаю|Разрешаю поиск бумаг в публичном каталоге Московской биржи/,
+    }),
   ).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Сохранить данные месяца" })).toBeDisabled();
   expect(applyBrokerMonth).not.toHaveBeenCalled();
@@ -932,13 +940,13 @@ it("absent position evidence does not turn a known cash amount into a portfolio 
   });
   const { user } = mounted();
   await upload(user);
-  const summary = await screen.findByRole("region", { name: "Сводка исходного DRAFT" });
+  const summary = await screen.findByRole("region", { name: "Сводка исходного черновика" });
   expect(
-    within(summary).getByText("Общая оценка источника, включая cash").parentElement,
+    within(summary).getByText("Общая оценка источника, включая рублёвый остаток").parentElement,
   ).toHaveTextContent("Неизвестно → Неизвестно");
-  expect(within(summary).getByText("Отдельный RUB cash").parentElement).toHaveTextContent(
-    "400 ₽ → 400 ₽",
-  );
+  expect(
+    within(summary).getByText("Отдельный денежный остаток в рублях").parentElement,
+  ).toHaveTextContent("400 ₽ → 400 ₽");
 });
 it("a supported new instrument plan is disclosed without a new per-ISIN decision gate", async () => {
   known();
@@ -962,12 +970,16 @@ it("a supported new instrument plan is disclosed without a new per-ISIN decision
   });
   const { user } = mounted();
   await upload(user);
-  const summary = await screen.findByRole("region", { name: "Сводка исходного DRAFT" });
+  const summary = await screen.findByRole("region", { name: "Сводка исходного черновика" });
   expect(summary).toHaveTextContent("Инструменты каталога: переиспользуются 0; новых решений 1");
   await user.click(within(summary).getByText("Инструменты и контроль количества"));
-  expect(summary).toHaveTextContent("Планируется новый инструмент по доказательствам Preview");
+  expect(summary).toHaveTextContent(
+    "Планируется новый инструмент по результатам предварительной проверки",
+  );
   expect(
-    screen.queryByRole("checkbox", { name: /Я подтверждаю|Разрешаю автоматический поиск/ }),
+    screen.queryByRole("checkbox", {
+      name: /Я подтверждаю|Разрешаю поиск бумаг в публичном каталоге Московской биржи/,
+    }),
   ).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Сохранить данные месяца" })).toBeEnabled();
   expect(applyBrokerMonth).not.toHaveBeenCalled();
@@ -1099,9 +1111,9 @@ it("unmount/remount keeps exact original and acknowledged recovery; reload uses 
   expect(brokerOriginalSession(query).snapshot().file).toBe(file);
   await user.click(await screen.findByRole("button", { name: "Повторить чтение" }));
   await screen.findByText(/Сохранённый результат подтверждён/);
-  expect(screen.getByRole("list", { name: "Выбранные оригиналы Money" })).toHaveTextContent(
-    file.name,
-  );
+  expect(
+    screen.getByRole("list", { name: "Выбранные оригиналы с денежными операциями" }),
+  ).toHaveTextContent(file.name);
   expect(applyBrokerMonth).toHaveBeenCalledTimes(1);
   expect(brokerOriginalSession(new QueryClient()).snapshot().file).toBeNull();
 });
@@ -1216,9 +1228,11 @@ it("explicit Preview after a confirmed source Save displays the fresh summary in
   await upload(user);
   await user.click(await screen.findByRole("button", { name: /Сохранить данные месяца/ }));
   await screen.findByText(/Сохранённый результат подтверждён/);
-  expect(screen.queryByRole("region", { name: "Сводка исходного DRAFT" })).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("region", { name: "Сводка исходного черновика" }),
+  ).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Проверить изменения" }));
-  await screen.findByRole("region", { name: "Сводка исходного DRAFT" });
+  await screen.findByRole("region", { name: "Сводка исходного черновика" });
   expect(previewBrokerMonth).toHaveBeenCalledTimes(2);
   expect(applyBrokerMonth).toHaveBeenCalledTimes(1);
 });
@@ -1325,7 +1339,7 @@ it("source inbox shows 12 matched and one pending; one consent, explicit decisio
   });
   const user = show();
   await inspect(user);
-  expect(screen.getByText(/MATCHED — 12; PENDING REVIEW — 1/)).toBeInTheDocument();
+  expect(screen.getByText(/совпало — 12; нужна проверка — 1/)).toBeInTheDocument();
   const save = screen.getByRole("button", {
     name: "Сохранить данные месяца",
   });
@@ -1333,7 +1347,11 @@ it("source inbox shows 12 matched and one pending; one consent, explicit decisio
   expect(lookupPublicIdentities).not.toHaveBeenCalled();
   expect(applyBrokerMonth).not.toHaveBeenCalled();
   expect(screen.getByRole("option", { name: /NULL-ISIN/ })).toBeDisabled();
-  await user.click(screen.getByRole("checkbox", { name: /Разрешаю автоматический поиск/ }));
+  await user.click(
+    screen.getByRole("checkbox", {
+      name: /Разрешаю поиск бумаг в публичном каталоге Московской биржи/,
+    }),
+  );
   await screen.findByRole("option", { name: /Создать: Synthetic official bond/ });
   expect(lookupPublicIdentities).toHaveBeenCalledExactlyOnceWith(
     ["RU000A000001"],
@@ -1379,12 +1397,20 @@ it("source inbox refresh recovers failed public lookup and preserves original wi
     .mockResolvedValueOnce([publicBond]);
   const user = show();
   await inspect(user);
-  await user.click(screen.getByRole("checkbox", { name: /Разрешаю автоматический поиск/ }));
+  await user.click(
+    screen.getByRole("checkbox", {
+      name: /Разрешаю поиск бумаг в публичном каталоге Московской биржи/,
+    }),
+  );
   await screen.findByText("official_lookup_unavailable");
-  await user.click(screen.getByRole("button", { name: "Обновить публичные варианты и Preview" }));
+  await user.click(screen.getByRole("button", { name: "Обновить публичные варианты и проверить" }));
   await screen.findByRole("option", { name: /Создать: Synthetic official bond/ });
   expect(lookupPublicIdentities).toHaveBeenCalledTimes(2);
-  expect(screen.getByRole("checkbox", { name: /Разрешаю автоматический поиск/ })).toBeChecked();
+  expect(
+    screen.getByRole("checkbox", {
+      name: /Разрешаю поиск бумаг в публичном каталоге Московской биржи/,
+    }),
+  ).toBeChecked();
   expect(screen.getByRole("button", { name: "Сохранить данные месяца" })).toBeDisabled();
   expect(applyBrokerMonth).not.toHaveBeenCalled();
 });
@@ -1396,11 +1422,15 @@ it("official USD denomination stays in pending with a disabled creation option",
   ]);
   const user = show();
   await inspect(user);
-  await user.click(screen.getByRole("checkbox", { name: /Разрешаю автоматический поиск/ }));
+  await user.click(
+    screen.getByRole("checkbox", {
+      name: /Разрешаю поиск бумаг в публичном каталоге Московской биржи/,
+    }),
+  );
   expect(
     await screen.findByRole("option", { name: /Создать:.*USD.*instrument_currency_unsupported/ }),
   ).toBeDisabled();
-  expect(screen.getByText(/MATCHED — 12; PENDING REVIEW — 1/)).toBeInTheDocument();
+  expect(screen.getByText(/совпало — 12; нужна проверка — 1/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /Подтвердить решения и заново/ })).toBeDisabled();
   expect(applyBrokerMonth).not.toHaveBeenCalled();
 });

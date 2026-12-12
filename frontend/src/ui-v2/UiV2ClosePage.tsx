@@ -290,8 +290,10 @@ export default function UiV2ClosePage() {
   };
   useEffect(() => {
     if (selection.kind === "automatic" && selectedMonth)
-      navigate(monthWorkspacePath(selectedMonth.id), { replace: true });
-  }, [selection.kind, selectedMonth, navigate]);
+      navigate(monthWorkspacePath(selectedMonth.id, undefined, location.search, location.hash), {
+        replace: true,
+      });
+  }, [selection.kind, selectedMonth, navigate, location.search, location.hash]);
   useEffect(() => {
     if (!statementOutcome) return;
     navigate(`${location.pathname}${location.search}`, { replace: true, state: null });

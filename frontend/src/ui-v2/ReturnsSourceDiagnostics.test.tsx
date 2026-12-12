@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import ReturnsSourceDiagnostics from "./ReturnsSourceDiagnostics";
@@ -67,24 +68,48 @@ test.each(["monthly", "intakes"])(
           failedQuery === "monthly" ? ["source-returns", "monthly"] : ["source-intakes", "all"],
       });
     });
-    await screen.findByText(/Не удалось прочитать источники/);
+    await screen.findByText(/Не удалось проверить актуальность источников/);
     expect(screen.queryByText(/Источник подтверждён:/)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Повторить" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Проверить оригиналы" })).toBeDisabled();
     expect(
       screen.queryByRole("button", { name: "Сохранить подтверждение" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByText(/Не удалось прочитать источники/)).toBeVisible();
+    expect(screen.getByText(/Не удалось проверить актуальность источников/)).toBeVisible();
     expect(screen.queryByRole("region", { name: "Взносы и рост" })).not.toBeInTheDocument();
   },
 );
 
-test("shows saved source proof and links to the month upload point", async () => {
+test("canonical native account previews and confirms originals without optional source_accounts", async () => {
+  const user = userEvent.setup();
   const account = "SYNTH-01-000";
   const expected = [{ intake_id: 1, manifest_digest: "a".repeat(64) }];
+  let confirmed = false;
+  const writes: string[] = [];
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input);
+      if (init?.method === "POST") writes.push(path);
+      if (path.endsWith("/preview")) {
+        const form = init?.body;
+        if (!(form instanceof FormData)) throw new Error("Expected multipart request");
+        const body = JSON.parse(String(form.get("request")));
+        expect(body).toEqual({ source_account: account, expected_sources: expected });
+        return json({
+          source_account: account,
+          source_count: 1,
+          cancellation_months: [],
+          form_token: "synthetic",
+          preview_digest: "b".repeat(64),
+          financial_authority: "none",
+          financial_effects: 0,
+        });
+      }
+      if (path.endsWith("/confirm")) {
+        const body = JSON.parse(String(init?.body));
+        confirmed = true;
+        return json({ source_account: account, request_id: body.request_id });
+      }
       if (path.includes("/intakes"))
         return json([
           {
@@ -97,12 +122,8 @@ test("shows saved source proof and links to the month upload point", async () =>
         return json({
           source_account: account,
           source_proof: {
-            status: "current",
-            proof_id: 1,
-            version: "source_return_custody_v1",
-            confirmed_at: "2030-05-01T00:00:00Z",
-            currentness: "current",
-            reason_codes: [],
+            status: confirmed ? "current" : "absent",
+            proof_id: confirmed ? 1 : null,
           },
         });
       return json({ source_account: account, instruments: [] });
@@ -117,16 +138,19 @@ test("shows saved source proof and links to the month upload point", async () =>
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  await screen.findByText(/Оригиналы можно проверить один раз/);
+  await user.upload(
+    screen.getByLabelText("Оригиналы для подтверждения"),
+    new File(["synthetic"], "source.xml", { type: "application/xml" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Проверить оригиналы" }));
+  const save = await screen.findByRole("button", { name: "Сохранить подтверждение" });
+  expect(save).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", { name: /Подтверждаю сохранение доказательства/ }));
+  await user.click(save);
   await screen.findByText(/Источник подтверждён:/);
-  expect(screen.getByText("Сохранённые выписки для счёта: 1.")).toBeVisible();
-  expect(screen.getByRole("link", { name: "Загрузить в месяце…" })).toHaveAttribute(
-    "href",
-    "/v2/close?panel=brokers",
-  );
-  expect(screen.queryByLabelText("Оригиналы для подтверждения")).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Проверить оригиналы" })).not.toBeInTheDocument();
-  expect(vi.mocked(fetch)).not.toHaveBeenCalledWith(
-    expect.stringContaining("/source-returns/proofs/preview"),
-    expect.anything(),
-  );
+  expect(writes).toEqual([
+    "/api/source-returns/proofs/preview",
+    "/api/source-returns/proofs/confirm",
+  ]);
 });

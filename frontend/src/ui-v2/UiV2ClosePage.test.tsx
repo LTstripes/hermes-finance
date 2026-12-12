@@ -174,6 +174,18 @@ afterEach(() => {
 });
 
 describe("native Monthly Close work mode", () => {
+  it("preserves the brokers panel when adding the automatically selected month", async () => {
+    const { mount } = setup("/v2/close?panel=brokers");
+    mount();
+
+    await screen.findByRole("region", { name: "Рабочая область: Брокерские выписки" });
+    await waitFor(() =>
+      expect(screen.getByTestId("test-location")).toHaveTextContent(
+        "/v2/close?panel=brokers&month=12",
+      ),
+    );
+  });
+
   it("shows one broker workspace heading and no empty panel total", async () => {
     const { mount } = setup("/v2/close?month=12&panel=brokers");
     mount();

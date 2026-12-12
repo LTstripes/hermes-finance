@@ -11,6 +11,7 @@ import {
   type BrokerSourceFundingReview,
   payoutCountLabel,
   processBrokerMonthlyFiles,
+  splitBrokerOperationIssues,
 } from "../../api/brokerMonthlyWorkflow";
 import {
   type BrokerSource,
@@ -252,6 +253,8 @@ export function BrokerSourcesIntake({
       busy ||
         applying ||
         proofPending ||
+        deletingProof ||
+        decliningOperation !== null ||
         uncertain !== null ||
         confirmingFunding ||
         acceptingOperation !== null,
@@ -261,6 +264,8 @@ export function BrokerSourcesIntake({
     busy,
     applying,
     proofPending,
+    deletingProof,
+    decliningOperation,
     uncertain,
     confirmingFunding,
     acceptingOperation,
@@ -366,18 +371,13 @@ export function BrokerSourcesIntake({
             (choice) => choice.classification === "unknown" && choice.status === "confirmed",
           ).length ?? 0;
         const operationIssues = item.operation_issues ?? [];
-        const payoutIssues = operationIssues.filter(
-          (operation) => operation.classification !== "external_deposit",
-        );
-        const externalFundingIssues = operationIssues.filter(
-          (operation) => operation.classification === "external_deposit",
-        );
+        const { payoutIssues, fundingTransferIssues } = splitBrokerOperationIssues(operationIssues);
         if (payoutIssues.length) payouts = "Нужна проверка";
         files.push({
           name: item.filename || "Выписка",
           intakeId: item.intake_id ?? undefined,
           status: operationIssues.length ? "partial" : "processed",
-          summary: `Счёт «${account?.name ?? "определённый счёт"}»: позиции ${receipt.accepted.position_ids.length}; остаток ${endingCash == null ? "не подтверждён" : `${endingCash} ₽`}; сделки ${receipt.accepted.trade_ids.length}; выплаты ${payouts}${declinedOperations ? `; отклонено операций: ${declinedOperations}` : ""}.`,
+          summary: `Счёт «${account?.name ?? "определённый счёт"}»: позиции ${receipt.accepted.position_ids.length}; остаток ${endingCash == null ? "не подтверждён" : moneyText({ amount: endingCash, currency: "RUB" })}; сделки ${receipt.accepted.trade_ids.length}; выплаты ${payouts}${declinedOperations ? `; отклонено операций: ${declinedOperations}` : ""}.`,
           ...(item.review_issues?.length ? { issues: item.review_issues } : {}),
           ...(operationIssues.length ? { operationIssues } : {}),
           accountId: receipt.account_id,
@@ -387,7 +387,7 @@ export function BrokerSourcesIntake({
           endingCash,
           payouts,
           payoutsStatus: payoutIssues.length ? "needs_review" : "ready",
-          externalFundingStatus: externalFundingIssues.length ? "needs_review" : "none",
+          fundingTransferStatus: fundingTransferIssues.length ? "needs_review" : "none",
         });
       }
       if (reports.length) {
@@ -586,35 +586,29 @@ export function BrokerSourcesIntake({
                 ),
               }));
               row.operationIssues = issues;
-              const payoutIssues = issues.filter(
-                (operation) => operation.classification !== "external_deposit",
-              );
-              const externalFundingIssues = issues.filter(
-                (operation) => operation.classification === "external_deposit",
-              );
-              row.payoutsStatus = payoutIssues.length ? "needs_review" : "ready";
-              row.externalFundingStatus = externalFundingIssues.length ? "needs_review" : "none";
+              const { payoutIssues, fundingTransferIssues } = splitBrokerOperationIssues(issues);
+              row.payoutsStatus = payoutIssues.length ? "needs_review" : "unavailable";
+              row.fundingTransferStatus = fundingTransferIssues.length ? "needs_review" : "none";
+              if (payoutIssues.length) {
+                row.payouts = "Нужна проверка";
+              } else if (row.accountId != null) {
+                try {
+                  const flows = await listInvestmentFlows(month.id, row.accountId);
+                  row.payouts = payoutCountLabel(
+                    flows.filter(
+                      (flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend",
+                    ).length,
+                  );
+                  row.payoutsStatus = "ready";
+                } catch {
+                  row.payouts = "не подтверждены чтением";
+                  row.payoutsStatus = "unavailable";
+                }
+              } else {
+                row.payouts = "не подтверждены чтением";
+              }
               if (issues.length > 0) {
                 row.status = "partial";
-                if (payoutIssues.length > 0) {
-                  row.payouts = "Нужна проверка";
-                }
-              } else if (row.payoutsStatus === "needs_review") {
-                if (row.accountId != null) {
-                  try {
-                    const flows = await listInvestmentFlows(month.id, row.accountId);
-                    row.payouts = payoutCountLabel(
-                      flows.filter(
-                        (flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend",
-                      ).length,
-                    );
-                    row.payoutsStatus = "ready";
-                  } catch {
-                    row.payouts = "не подтверждены чтением";
-                    row.payoutsStatus = "unavailable";
-                  }
-                }
-                if (!row.details?.length && !row.issues?.length) row.status = "processed";
               }
             }
           }
@@ -1403,6 +1397,7 @@ export function BrokerSourcesIntake({
         <BrokerSourcesFileTable
           attentionRows={attentionRows}
           error={query.isError}
+          onRetry={() => void query.refetch()}
           onDelete={setDeleteFile}
           onMapAccount={(item) => review(item)}
           pending={query.isPending}
@@ -1528,7 +1523,7 @@ export function BrokerSourcesIntake({
           }}
         />
 
-        <details ref={technicalDetails}>
+        <details ref={technicalDetails} data-testid="broker-sources-technical-details">
           <summary>Подробности</summary>
           <div className={styles.technicalDetails}>
             {groups.size > 0 && (

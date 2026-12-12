@@ -49,21 +49,21 @@ export function MoneyStored({ saved }: { saved: MoneyReadback }) {
   return (
     <div className={styles.stack}>
       <p role="status">
-        Принятые Money:{" "}
+        Принятые денежные операции:{" "}
         {saved.bookkeeping_ready
           ? "компонент счёта готов к общей проверке"
           : "черновик остаётся неполным"}
         . Внешний взнос портфеля не подтверждён.
       </p>
       <Table>
-        <caption>Сохранённые Money и доказательства покупки</caption>
+        <caption>Сохранённые денежные операции и доказательства покупки</caption>
         <thead>
           <tr>
             <Th>Событие</Th>
             <Th>Цель</Th>
-            <Th numeric>Net / граница счёта</Th>
+            <Th numeric>После налога / остаток по счёту</Th>
             <Th>Налог</Th>
-            <Th>Authority</Th>
+            <Th>Источник</Th>
           </tr>
         </thead>
         <tbody>
@@ -159,7 +159,7 @@ export function MoneyStored({ saved }: { saved: MoneyReadback }) {
         </tbody>
       </Table>
       <p>
-        Gross и комиссия новых выплат в net-формате неизвестны. Остаток RUB cash не увеличивается.
+        Сумма до налога и комиссия новых выплат неизвестны. Остаток в рублях не увеличивается.
         Полнота портфеля и точная доходность не подтверждены.
       </p>
       {saved.exceptions.length > 0 && (
@@ -292,7 +292,7 @@ export function BrokerMoneyReview({
       result.reporting_month_id !== monthId ||
       result.base_request_id !== baseRequestId
     )
-      throw new Error("Получены Money другого счёта, месяца или источника.");
+      throw new Error("Получены денежные операции другого счёта, месяца или источника.");
   }
   async function applyRecognized() {
     if (files.length !== 1 || busy || closed || pending) return;
@@ -414,7 +414,7 @@ export function BrokerMoneyReview({
         if (decision.role === "dividend" && proposed.action !== "reuse") {
           const reference = dividendReferences[identity(decision.seed)]?.trim();
           if (!reference || !/^[a-zA-Z0-9_-]{1,64}$/.test(reference))
-            throw new Error("Укажи независимое основание окончательного net-зачисления.");
+            throw new Error("Укажи независимое основание окончательной суммы после налога.");
           decision.dividend_claims = {
             reference: "desktop-specific-dividend-review",
             independent_net_basis_reference: reference,
@@ -521,7 +521,7 @@ export function BrokerMoneyReview({
         JSON.stringify(read.current_targets) !== JSON.stringify(committed.current_targets)
       )
         throw new Error(
-          "Независимое GET не подтвердило Money. Обнови состояние; повтор не создаёт новые деньги.",
+          "Независимое чтение не подтвердило сохранённые операции. Обнови состояние; повтор не создаёт новые деньги.",
         );
       if (
         !active.current ||
@@ -602,7 +602,7 @@ export function BrokerMoneyReview({
           JSON.stringify(read.current_targets) !==
             JSON.stringify(command.committed.current_targets)))
     )
-      throw new Error("Независимое GET Money не совпало с сохранённым batch.");
+      throw new Error("Независимое чтение денежных операций не совпало с сохранённой записью.");
   }
   function update(decision: MoneyDecision) {
     setDecisions((rows) =>
@@ -630,13 +630,13 @@ export function BrokerMoneyReview({
       {current && <MoneyStored saved={current} />}
       {pending && (
         <Button type="button" disabled={busy} onClick={() => void retryRead()}>
-          Повторить GET Money
+          Повторить чтение операций
         </Button>
       )}
       {!closed && (
         <details open={guided || undefined}>
           <summary>
-            {guided ? "Разобрать денежные операции" : "Принять Money в этот черновик"}
+            {guided ? "Разобрать денежные операции" : "Принять денежные операции в этот черновик"}
           </summary>
           <div className={styles.stack}>
             <Button
@@ -648,9 +648,9 @@ export function BrokerMoneyReview({
             </Button>
             {!guided && (
               <p>
-                Счёт #{accountId}. Точные даты и RUB суммы взяты из источника. Один batch дополняет
-                существующий черновик. НКД и комиссия требуют отдельной доказанной связи с покупкой
-                и basis. Неразобранные строки сохраняют ограничения.
+                Счёт #{accountId}. Точные даты и суммы в рублях взяты из источника. Одна запись
+                дополняет существующий черновик. НКД и комиссия требуют отдельной доказанной связи с
+                покупкой и независимого основания. Неразобранные строки сохраняют ограничения.
               </p>
             )}
             <label className={styles.field}>
@@ -666,12 +666,14 @@ export function BrokerMoneyReview({
                   invalidate();
                 }}
               />
-              {guided ? "Проверить зачисления дивидендов" : "Проверять также строгие net-дивиденды"}
+              {guided
+                ? "Проверить зачисления дивидендов"
+                : "Проверять также точную чистую сумму дивидендов"}
             </label>
             <label className={styles.field}>
               {guided
                 ? "Оригиналы XML для проверки операций"
-                : "Оригинальные XML для Money, включая принятые пересекающиеся отчёты"}
+                : "Оригинальные XML с денежными операциями, включая принятые пересекающиеся отчёты"}
               <input
                 type="file"
                 accept=".xml"
@@ -691,9 +693,9 @@ export function BrokerMoneyReview({
             <p>
               {guided
                 ? "Добавь все принятые выписки, в которых есть эти операции."
-                : "Сохранённый оригинал — только начальный кандидат. Добавь все принятые пересекающиеся отчёты; один файл не подтверждает полноту Money."}
+                : "Сохранённый оригинал — только начальный кандидат. Добавь все принятые пересекающиеся отчёты; один файл не подтверждает полноту операций."}
             </p>
-            <ul aria-label="Выбранные оригиналы Money">
+            <ul aria-label="Выбранные оригиналы с денежными операциями">
               {files.map((file, index) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: Preserve duplicate exact originals for backend conflict checks; these rows have no local state.
                 <li key={`${index}:${file.name}`}>
@@ -720,7 +722,7 @@ export function BrokerMoneyReview({
               disabled={busy || !files.length || pending != null}
               onClick={() => void inspect()}
             >
-              {guided ? "Проверить операции" : "Проверить Money"}
+              {guided ? "Проверить операции" : "Проверить денежные операции"}
             </Button>
             {preview && (
               <>
@@ -730,12 +732,12 @@ export function BrokerMoneyReview({
                   </Button>
                 )}
                 <Table>
-                  <caption>Все наблюдения Money</caption>
+                  <caption>Все наблюдения по денежным операциям</caption>
                   <thead>
                     <tr>
                       <Th>Источник / строка</Th>
                       <Th>Дата</Th>
-                      <Th numeric>RUB сумма</Th>
+                      <Th numeric>Сумма, ₽</Th>
                       <Th>Наблюдение</Th>
                       <Th>Решение</Th>
                     </tr>
@@ -874,7 +876,7 @@ export function BrokerMoneyReview({
                     </label>
                     {decision.role === "dividend" && (
                       <label className={styles.field}>
-                        Независимое основание окончательного net-зачисления
+                        Независимое основание окончательной суммы после налога
                         <input
                           disabled={busy}
                           value={dividendReferences[identity(decision.seed)] ?? ""}
@@ -929,7 +931,7 @@ export function BrokerMoneyReview({
                         <option value="">Выбери подтверждённое исполнение</option>
                         {preview?.trade_choices?.map((t) => (
                           <option key={t.trade_id} value={t.trade_id}>
-                            #{t.trade_id} · native {t.ids.join(" / ")} · {t.core.isin} ·{" "}
+                            #{t.trade_id} · исходные строки {t.ids.join(" / ")} · {t.core.isin} ·{" "}
                             {t.core.trade_time} · T {t.core.trade_amount} · ревизия{" "}
                             {t.revision?.revision}
                           </option>
@@ -953,17 +955,17 @@ export function BrokerMoneyReview({
                           />
                         </label>
                         <p>
-                          Укажи идентификатор независимо проверенного evidence (латиница, цифры, _
-                          или -). Источник должен доказывать, что native T исключает эту комиссию, а
-                          F — отдельное списание B, не включённое в S. Равенство −S = T и −F = B
-                          само этого не доказывает. Подтверди settled RUB stock BUY и полный native
-                          набор.
+                          Укажи идентификатор независимо проверенного подтверждения (латиница,
+                          цифры, _ или -). Источник должен доказывать, что сумма T в выписке
+                          исключает эту комиссию, а F — отдельное списание B, не включённое в S.
+                          Равенство −S = T и −F = B само этого не доказывает. Подтверди исполненную
+                          покупку акции в рублях и полный набор исходных строк.
                         </p>
                       </>
                     ) : (
                       <>
                         <label className={styles.field}>
-                          Независимо доказанное включение НКД в native сумму сделки
+                          Независимо доказанное включение НКД в сумму сделки по выписке
                           <select
                             disabled={busy}
                             value={tradeBases[identity(decision.seed)] ?? ""}
@@ -978,7 +980,7 @@ export function BrokerMoneyReview({
                               invalidate();
                             }}
                           >
-                            <option value="">Basis не подтверждён</option>
+                            <option value="">Основание не подтверждено</option>
                             <option value="includes_paid_nkd">
                               Источник доказывает: T включает НКД
                             </option>
@@ -988,10 +990,11 @@ export function BrokerMoneyReview({
                           </select>
                         </label>
                         <p>
-                          Равенство сумм не доказывает basis. Подтверди исходную строку НКД → это
-                          settled RUB bond BUY, полный набор наблюдений одной проводки, отдельно
-                          списанные НКД и ненулевую комиссию по native ID. S + N + F учитываются
-                          один раз; EOD НКД и себестоимость неизвестны.
+                          Равенство сумм не доказывает основание. Подтверди исходную строку НКД →
+                          это исполненная покупка облигации в рублях, полный набор наблюдений одной
+                          проводки, отдельно списанные НКД и ненулевую комиссию по ID исходного
+                          документа. S + N + F учитываются один раз; EOD НКД и себестоимость
+                          неизвестны.
                         </p>
                       </>
                     )}
@@ -1020,21 +1023,23 @@ export function BrokerMoneyReview({
               <>
                 {preview.expected_effects && (
                   <p>
-                    При успешном Apply: новых купонов — {preview.expected_effects.new_coupon_facts},
-                    новых пополнений счёта — {preview.expected_effects.new_account_flow_facts}. Net
-                    выбранных купонов:{" "}
+                    При успешном сохранении: новых купонов —{" "}
+                    {preview.expected_effects.new_coupon_facts}, новых пополнений счёта —{" "}
+                    {preview.expected_effects.new_account_flow_facts}. Чистая сумма выбранных
+                    купонов:{" "}
                     {formatMoney(minor(preview.expected_effects.selected_coupon_net_minor), {
                       empty: "Неизвестно",
                     })}
-                    . ExternalFlow и дополнительного изменения cash — 0.
+                    . Внешний денежный поток и дополнительное изменение остатка — 0.
                     {preview.contract_version === "broker_money_v2" && (
                       <>
                         {" "}
-                        Новых дивидендов — {preview.expected_effects.new_dividend_facts}; net:{" "}
+                        Новых дивидендов — {preview.expected_effects.new_dividend_facts}; после
+                        налога:{" "}
                         {formatMoney(minor(preview.expected_effects.selected_dividend_net_minor), {
                           empty: "Неизвестно",
                         })}
-                        . Налог, gross и комиссия неизвестны.
+                        . Сумма до налога и комиссия неизвестны.
                       </>
                     )}
                   </p>
@@ -1058,8 +1063,8 @@ export function BrokerMoneyReview({
                     ) : proposed.decision.role === "dividend" ? (
                       <p>
                         Подтверждаю обычный дивиденд по точной акции; полный набор наблюдений
-                        представляет одно событие. Сумма — окончательное net-зачисление с уже
-                        удержанным налогом; отдельного налогового списания, возврата, сторно или
+                        представляет одно событие. Сумма — окончательное зачисление после налога с
+                        уже удержанным налогом; отдельного налогового списания, возврата, сторно или
                         частичного зачисления нет. Число налога в тексте остаётся примечанием и не
                         заполняет налог денежного факта.
                       </p>
@@ -1067,31 +1072,33 @@ export function BrokerMoneyReview({
                       <div>
                         {stockSeed(proposed.decision.seed) ? (
                           <p>
-                            Покупка акции native {proposed.native_ids?.join(" / ")}. Подтверждаю
-                            независимое основание суммы без комиссии и две cash роли одного
-                            исполнения.
+                            Покупка акции по исходному документу {proposed.native_ids?.join(" / ")}.
+                            Подтверждаю независимое основание суммы без комиссии и две денежные роли
+                            одного исполнения.
                           </p>
                         ) : (
                           <p>
-                            Покупка native {proposed.native_ids?.join(" / ")}. Подтверждаю связь 1:1
-                            и независимое доказательство basis, отдельные posted НКД и комиссию. Все
-                            три cash legs принадлежат одному исполнению.
+                            Покупка по исходному документу {proposed.native_ids?.join(" / ")}.
+                            Подтверждаю связь 1:1 и независимое доказательство основания, отдельно
+                            зачисленные НКД и комиссию. Все три денежных списания принадлежат одному
+                            исполнению.
                           </p>
                         )}
                         {proposed.cash_review && (
                           <p>
-                            Расчёт S {formatMoney(proposed.cash_review.settlement)},{" "}
+                            Расчёт по выписке {formatMoney(proposed.cash_review.settlement)},{" "}
                             {!stockSeed(proposed.decision.seed) && (
                               <>НКД {formatMoney(proposed.cash_review.paid_nkd)}, </>
                             )}
-                            комиссия F {formatMoney(proposed.cash_review.commission)}. Native сумма
-                            сделки T {formatMoney(proposed.cash_review.native_total)},{" "}
+                            комиссия по выписке {formatMoney(proposed.cash_review.commission)}.
+                            Сумма сделки в отчёте {formatMoney(proposed.cash_review.native_total)},{" "}
                             {!stockSeed(proposed.decision.seed) && (
                               <>НКД {formatMoney(proposed.cash_review.native_nkd)}, </>
                             )}
-                            комиссия B {formatMoney(proposed.cash_review.native_fee)}. Денежный
-                            расчёт {formatDate(proposed.cash_review.settlement_date ?? "")},
-                            поставка {formatDate(proposed.cash_review.depo_settlement_date ?? "")}.
+                            комиссия в отчёте {formatMoney(proposed.cash_review.native_fee)}.
+                            Денежный расчёт {formatDate(proposed.cash_review.settlement_date ?? "")}
+                            , поставка {formatDate(proposed.cash_review.depo_settlement_date ?? "")}
+                            .
                           </p>
                         )}
                       </div>
@@ -1116,14 +1123,15 @@ export function BrokerMoneyReview({
                     disabled={busy || !currentPlan || basisMissing}
                     onChange={(e) => setReviewed(e.target.checked)}
                   />
-                  Я подтверждаю перечисленные конкретные решения Money и их полный набор наблюдений.
+                  Я подтверждаю перечисленные решения по денежным операциям и полный набор
+                  наблюдений.
                 </label>
                 <Button
                   type="button"
                   disabled={busy || !reviewed || !currentPlan || pending != null || basisMissing}
                   onClick={() => void apply()}
                 >
-                  Принять один Money batch
+                  Принять выбранные денежные операции
                 </Button>
               </>
             )}

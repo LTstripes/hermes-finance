@@ -225,7 +225,9 @@ it("persistent panel shows earlier coupon and funding after a later batch and re
   saved.targets = [{ ...earlier[0], target_id: 8, facts: { net_amount_kopecks: "200000" } }];
   saved.current_targets = [...earlier, ...saved.targets];
   render(<MoneyStored saved={saved} />);
-  const stored = screen.getByRole("table", { name: "Сохранённые Money и доказательства покупки" });
+  const stored = screen.getByRole("table", {
+    name: "Сохранённые денежные операции и доказательства покупки",
+  });
   expect(within(stored).getAllByRole("row")).toHaveLength(4);
   expect(stored).toHaveTextContent("1 000");
   expect(stored).toHaveTextContent("2 000");
@@ -274,10 +276,12 @@ it("applies recognized original evidence and reopens the existing receipt on rep
   }));
   show(false, original);
   const user = userEvent.setup();
-  await user.click(screen.getByText("Принять Money в этот черновик"));
+  await user.click(screen.getByText("Принять денежные операции в этот черновик"));
   const action = screen.getByRole("button", { name: /Применить распознанные комиссии/ });
   await user.click(action);
-  await screen.findByRole("table", { name: "Сохранённые Money и доказательства покупки" });
+  await screen.findByRole("table", {
+    name: "Сохранённые денежные операции и доказательства покупки",
+  });
   expect(applyStatementMoney).toHaveBeenCalledWith(
     original,
     "base",
@@ -295,29 +299,31 @@ it("applies recognized original evidence and reopens the existing receipt on rep
 });
 async function prepare() {
   const user = userEvent.setup();
-  await user.click(screen.getByText("Принять Money в этот черновик"));
+  await user.click(screen.getByText("Принять денежные операции в этот черновик"));
   await user.upload(
-    screen.getByLabelText(/Оригинальные XML для Money/),
+    screen.getByLabelText(/Оригинальные XML с денежными операциями/),
     new File(["synthetic"], "synthetic.xml", { type: "application/xml" }),
   );
-  await user.click(screen.getByRole("button", { name: "Проверить Money" }));
-  const table = await screen.findByRole("table", { name: "Все наблюдения Money" });
+  await user.click(screen.getByRole("button", { name: "Проверить денежные операции" }));
+  const table = await screen.findByRole("table", { name: "Все наблюдения по денежным операциям" });
   expect(table).toHaveTextContent("Synthetic NKD");
   for (const checkbox of within(table).getAllByRole("checkbox").slice(0, 2))
     await user.click(checkbox);
   await user.selectOptions(screen.getByLabelText("Подтверждённая облигация для строки 2"), "2");
-  await user.click(screen.getByRole("button", { name: "Проверить Money" }));
+  await user.click(screen.getByRole("button", { name: "Проверить денежные операции" }));
   await user.click(
-    await screen.findByRole("checkbox", { name: /Я подтверждаю перечисленные конкретные/ }),
+    await screen.findByRole("checkbox", {
+      name: /Я подтверждаю перечисленные решения по денежным операциям/,
+    }),
   );
   return user;
 }
 it("one specific batch review, one Apply and independent GET; net/NULL/portfolio UNKNOWN stay visible", async () => {
   show();
   const user = await prepare();
-  await user.click(screen.getByRole("button", { name: "Принять один Money batch" }));
+  await user.click(screen.getByRole("button", { name: "Принять выбранные денежные операции" }));
   const stored = await screen.findByRole("table", {
-    name: "Сохранённые Money и доказательства покупки",
+    name: "Сохранённые денежные операции и доказательства покупки",
   });
   expect(stored).toHaveTextContent("Неизвестно");
   expect(stored).toHaveTextContent("50 000");
@@ -335,13 +341,15 @@ it("failed GET retries only reading and cannot claim success from POST", async (
   show();
   const user = await prepare();
   vi.mocked(readBrokerMoney).mockRejectedValueOnce(new Error("Synthetic GET unavailable"));
-  await user.click(screen.getByRole("button", { name: "Принять один Money batch" }));
-  const retry = await screen.findByRole("button", { name: "Повторить GET Money" });
+  await user.click(screen.getByRole("button", { name: "Принять выбранные денежные операции" }));
+  const retry = await screen.findByRole("button", { name: "Повторить чтение операций" });
   expect(
-    screen.queryByRole("table", { name: "Сохранённые Money и доказательства покупки" }),
+    screen.queryByRole("table", { name: "Сохранённые денежные операции и доказательства покупки" }),
   ).not.toBeInTheDocument();
   await user.click(retry);
-  await screen.findByRole("table", { name: "Сохранённые Money и доказательства покупки" });
+  await screen.findByRole("table", {
+    name: "Сохранённые денежные операции и доказательства покупки",
+  });
   expect(applyBrokerMoney).toHaveBeenCalledTimes(1);
   expect(readBrokerMoney).toHaveBeenCalledTimes(2);
 });
@@ -352,15 +360,15 @@ it("mismatched GET keeps the financial batch unconfirmed", async () => {
     ...readback(id),
     account_id: 99,
   }));
-  await user.click(screen.getByRole("button", { name: "Принять один Money batch" }));
+  await user.click(screen.getByRole("button", { name: "Принять выбранные денежные операции" }));
   await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/другого счёта/));
   expect(
-    screen.queryByRole("table", { name: "Сохранённые Money и доказательства покупки" }),
+    screen.queryByRole("table", { name: "Сохранённые денежные операции и доказательства покупки" }),
   ).not.toBeInTheDocument();
 });
 it("CLOSED exposes no financial writer", async () => {
   show(true);
-  expect(screen.queryByText("Принять Money в этот черновик")).not.toBeInTheDocument();
+  expect(screen.queryByText("Принять денежные операции в этот черновик")).not.toBeInTheDocument();
 });
 it("late confirmed Preview after navigation cannot dispatch Apply", async () => {
   const view = show();
@@ -372,7 +380,7 @@ it("late confirmed Preview after navigation cannot dispatch Apply", async () => 
         finish = resolve;
       }),
   );
-  await user.click(screen.getByRole("button", { name: "Принять один Money batch" }));
+  await user.click(screen.getByRole("button", { name: "Принять выбранные денежные операции" }));
   view.unmount();
   finish({
     contract_version: "broker_money_v1",
@@ -394,31 +402,35 @@ it("late confirmed Preview after navigation cannot dispatch Apply", async () => 
 it("requires explicit native execution and independent NKD basis before Apply and verifies GET", async () => {
   show();
   const user = userEvent.setup();
-  await user.click(screen.getByText("Принять Money в этот черновик"));
+  await user.click(screen.getByText("Принять денежные операции в этот черновик"));
   await user.upload(
-    screen.getByLabelText(/Оригинальные XML для Money/),
+    screen.getByLabelText(/Оригинальные XML с денежными операциями/),
     new File(["synthetic"], "synthetic.xml", { type: "application/xml" }),
   );
-  await user.click(screen.getByRole("button", { name: "Проверить Money" }));
-  const table = await screen.findByRole("table", { name: "Все наблюдения Money" });
+  await user.click(screen.getByRole("button", { name: "Проверить денежные операции" }));
+  const table = await screen.findByRole("table", { name: "Все наблюдения по денежным операциям" });
   await user.click(within(table).getAllByRole("checkbox")[2]);
   const exact = screen.getByLabelText("Точное исполнение покупки для НКД строки 4");
   expect(exact).toHaveTextContent("native-A / native-B");
   await user.selectOptions(exact, "7");
-  await user.click(screen.getByRole("button", { name: "Проверить Money" }));
+  await user.click(screen.getByRole("button", { name: "Проверить денежные операции" }));
   expect(
-    screen.getByRole("checkbox", { name: /Я подтверждаю перечисленные конкретные/ }),
+    screen.getByRole("checkbox", {
+      name: /Я подтверждаю перечисленные решения по денежным операциям/,
+    }),
   ).toBeDisabled();
   expect(applyBrokerMoney).not.toHaveBeenCalled();
   await user.selectOptions(
-    screen.getByLabelText("Независимо доказанное включение НКД в native сумму сделки"),
+    screen.getByLabelText("Независимо доказанное включение НКД в сумму сделки по выписке"),
     "includes_paid_nkd",
   );
-  await user.click(screen.getByRole("button", { name: "Проверить Money" }));
+  await user.click(screen.getByRole("button", { name: "Проверить денежные операции" }));
   await user.click(
-    screen.getByRole("checkbox", { name: /Я подтверждаю перечисленные конкретные/ }),
+    screen.getByRole("checkbox", {
+      name: /Я подтверждаю перечисленные решения по денежным операциям/,
+    }),
   );
-  await user.click(screen.getByRole("button", { name: "Принять один Money batch" }));
+  await user.click(screen.getByRole("button", { name: "Принять выбранные денежные операции" }));
   await waitFor(() => expect(readBrokerMoney).toHaveBeenCalledTimes(1));
   const accepted = vi.mocked(applyBrokerMoney).mock.calls[0][1].money_decisions[0];
   expect(accepted.trade_id).toBe(7);
@@ -497,33 +509,33 @@ it("offers native stock commission and requires independent basis evidence befor
   vi.mocked(readBrokerMoney).mockImplementation(async (id) => stockRead(id));
   const view = show();
   const user = userEvent.setup();
-  await user.click(screen.getByText("Принять Money в этот черновик"));
+  await user.click(screen.getByText("Принять денежные операции в этот черновик"));
   await user.upload(
-    screen.getByLabelText(/Оригинальные XML для Money/),
+    screen.getByLabelText(/Оригинальные XML с денежными операциями/),
     new File(["synthetic"], "synthetic.xml"),
   );
-  await user.click(screen.getByRole("button", { name: "Проверить Money" }));
+  await user.click(screen.getByRole("button", { name: "Проверить денежные операции" }));
   await user.click(screen.getByRole("checkbox", { name: "Комиссия покупки акции" }));
   await user.selectOptions(
     screen.getByLabelText("Точное исполнение покупки акции для строки 2"),
     "7",
   );
-  await user.click(screen.getByRole("button", { name: "Проверить Money" }));
+  await user.click(screen.getByRole("button", { name: "Проверить денежные операции" }));
   const confirmation = screen.getByRole("checkbox", {
-    name: /Я подтверждаю перечисленные конкретные/,
+    name: /Я подтверждаю перечисленные решения по денежным операциям/,
   });
   expect(confirmation).toBeDisabled();
   expect(confirmation).not.toBeChecked();
   expect(screen.queryByLabelText(/Независимо доказанное включение НКД/)).not.toBeInTheDocument();
-  expect(screen.getByText(/Расчёт S/)).toHaveTextContent("−100");
+  expect(screen.getByText(/Расчёт по выписке/)).toHaveTextContent("−100");
   await user.type(
     screen.getByLabelText("Независимое основание суммы без комиссии"),
     "independent-source-v1",
   );
-  await user.click(screen.getByRole("button", { name: "Проверить Money" }));
+  await user.click(screen.getByRole("button", { name: "Проверить денежные операции" }));
   expect(confirmation).not.toBeChecked();
   await user.click(confirmation);
-  await user.click(screen.getByRole("button", { name: "Принять один Money batch" }));
+  await user.click(screen.getByRole("button", { name: "Принять выбранные денежные операции" }));
   await waitFor(() => expect(readBrokerMoney).toHaveBeenCalledTimes(1));
   const accepted = vi.mocked(applyBrokerMoney).mock.calls[0][1].money_decisions[0];
   expect(accepted.trade_claims).toMatchObject({
@@ -548,14 +560,14 @@ it.each([false, true])(
     });
     show(false, reverse ? supplemental : primary);
     const user = userEvent.setup();
-    await user.click(screen.getByText("Принять Money в этот черновик"));
+    await user.click(screen.getByText("Принять денежные операции в этот черновик"));
     expect(previewBrokerMoney).not.toHaveBeenCalled();
     expect(applyBrokerMoney).not.toHaveBeenCalled();
     await user.upload(
-      screen.getByLabelText(/Оригинальные XML для Money/),
+      screen.getByLabelText(/Оригинальные XML с денежными операциями/),
       reverse ? primary : supplemental,
     );
-    await user.click(screen.getByRole("button", { name: "Проверить Money" }));
+    await user.click(screen.getByRole("button", { name: "Проверить денежные операции" }));
     expect(vi.mocked(previewBrokerMoney).mock.calls[0][0]).toEqual(
       reverse ? [supplemental, primary] : [primary, supplemental],
     );
@@ -567,17 +579,17 @@ it("bad supplemental remains selected after rejection and can be removed without
   const bad = new File(["bad"], "bad.xml", { type: "application/xml" });
   show(false, primary);
   const user = userEvent.setup();
-  await user.click(screen.getByText("Принять Money в этот черновик"));
-  await user.upload(screen.getByLabelText(/Оригинальные XML для Money/), bad);
+  await user.click(screen.getByText("Принять денежные операции в этот черновик"));
+  await user.upload(screen.getByLabelText(/Оригинальные XML с денежными операциями/), bad);
   vi.mocked(previewBrokerMoney).mockRejectedValueOnce(new Error("invalid supplemental"));
-  await user.click(screen.getByRole("button", { name: "Проверить Money" }));
+  await user.click(screen.getByRole("button", { name: "Проверить денежные операции" }));
   await screen.findByText("invalid supplemental");
-  const selected = screen.getByRole("list", { name: "Выбранные оригиналы Money" });
+  const selected = screen.getByRole("list", { name: "Выбранные оригиналы с денежными операциями" });
   expect(selected).toHaveTextContent(primary.name);
   expect(selected).toHaveTextContent(bad.name);
   expect(applyBrokerMoney).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Убрать bad.xml" }));
-  await user.click(screen.getByRole("button", { name: "Проверить Money" }));
+  await user.click(screen.getByRole("button", { name: "Проверить денежные операции" }));
   expect(vi.mocked(previewBrokerMoney).mock.calls[1][0]).toEqual([primary]);
 });
 
@@ -615,8 +627,8 @@ it.each(["account", "month", "base", "file", "closed", "epoch"])(
     );
     const view = render(tree(initial));
     const user = userEvent.setup();
-    await user.click(screen.getByText("Принять Money в этот черновик"));
-    await user.click(screen.getByRole("button", { name: "Проверить Money" }));
+    await user.click(screen.getByText("Принять денежные операции в этот черновик"));
+    await user.click(screen.getByRole("button", { name: "Проверить денежные операции" }));
     const changed = { ...initial };
     if (kind === "account") changed.accountId++;
     if (kind === "month") changed.monthId++;
@@ -629,7 +641,9 @@ it.each(["account", "month", "base", "file", "closed", "epoch"])(
     await act(async () => {
       resolve(result as MoneyPreview);
     });
-    expect(screen.queryByRole("table", { name: "Все наблюдения Money" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("table", { name: "Все наблюдения по денежным операциям" }),
+    ).not.toBeInTheDocument();
     expect(applyBrokerMoney).not.toHaveBeenCalled();
   },
 );
@@ -653,22 +667,24 @@ it("dividend v2 opt-in requires independent final-net basis and strict reviewed 
   vi.mocked(readBrokerMoney).mockImplementation(async (id) => v2(id));
   show(false, new File(["synthetic"], "synthetic.xml", { type: "application/xml" }));
   const user = userEvent.setup();
-  await user.click(screen.getByText("Принять Money в этот черновик"));
-  await user.click(screen.getByLabelText("Проверять также строгие net-дивиденды"));
-  await user.click(screen.getByRole("button", { name: "Проверить Money" }));
-  const table = await screen.findByRole("table", { name: "Все наблюдения Money" });
+  await user.click(screen.getByText("Принять денежные операции в этот черновик"));
+  await user.click(screen.getByLabelText("Проверять также точную чистую сумму дивидендов"));
+  await user.click(screen.getByRole("button", { name: "Проверить денежные операции" }));
+  const table = await screen.findByRole("table", { name: "Все наблюдения по денежным операциям" });
   await user.click(within(table).getByRole("checkbox"));
   await user.selectOptions(screen.getByLabelText("Подтверждённая акция для строки 2"), "3");
-  await user.click(screen.getByRole("button", { name: "Проверить Money" }));
-  const approval = screen.getByRole("checkbox", { name: /Я подтверждаю перечисленные конкретные/ });
+  await user.click(screen.getByRole("button", { name: "Проверить денежные операции" }));
+  const approval = screen.getByRole("checkbox", {
+    name: /Я подтверждаю перечисленные решения по денежным операциям/,
+  });
   expect(approval).toBeDisabled();
   await user.type(
-    screen.getByLabelText("Независимое основание окончательного net-зачисления"),
+    screen.getByLabelText("Независимое основание окончательной суммы после налога"),
     "synthetic-independent-net",
   );
-  await user.click(screen.getByRole("button", { name: "Проверить Money" }));
+  await user.click(screen.getByRole("button", { name: "Проверить денежные операции" }));
   await user.click(approval);
-  await user.click(screen.getByRole("button", { name: "Принять один Money batch" }));
+  await user.click(screen.getByRole("button", { name: "Принять выбранные денежные операции" }));
   await waitFor(() => expect(readBrokerMoney).toHaveBeenCalledTimes(1));
   expect(vi.mocked(applyBrokerMoney).mock.calls[0][1]).toMatchObject({
     contract_version: "broker_money_v2",
@@ -686,6 +702,8 @@ it("dividend v2 opt-in requires independent final-net basis and strict reviewed 
     ],
   });
   expect(
-    await screen.findByRole("table", { name: "Сохранённые Money и доказательства покупки" }),
+    await screen.findByRole("table", {
+      name: "Сохранённые денежные операции и доказательства покупки",
+    }),
   ).toHaveTextContent("Неизвестно");
 });

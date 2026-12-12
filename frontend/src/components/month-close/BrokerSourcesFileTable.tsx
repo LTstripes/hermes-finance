@@ -57,6 +57,7 @@ export function BrokerSourcesFileTable({
   attentionRows,
   pending,
   error,
+  onRetry,
   onMapAccount,
   onDelete,
 }: {
@@ -64,13 +65,14 @@ export function BrokerSourcesFileTable({
   attentionRows: BrokerSourceAttentionRow[];
   pending: boolean;
   error: boolean;
+  onRetry: () => void;
   onMapAccount: (source: BrokerSource) => void;
   onDelete: (source: BrokerSource) => void;
 }) {
   return (
     <>
       <section aria-label="Файлы месяца">
-        <h3>Файлы · {pluralFiles(rows.length)}</h3>
+        <h3>Файлы{error ? "" : ` · ${pluralFiles(rows.length)}`}</h3>
         <div className={styles.tableScroll}>
           <Table className={styles.fileTable}>
             <thead>
@@ -85,7 +87,18 @@ export function BrokerSourcesFileTable({
                 <tr>
                   <Td colSpan={3}>Загружаем файлы…</Td>
                 </tr>
-              ) : error ? null : (
+              ) : error ? (
+                <tr>
+                  <Td colSpan={3}>
+                    <div role="alert" className={styles.fileError}>
+                      <span>Не удалось прочитать файлы месяца.</span>
+                      <Button type="button" variant="secondary" size="sm" onClick={onRetry}>
+                        Повторить
+                      </Button>
+                    </div>
+                  </Td>
+                </tr>
+              ) : (
                 <>
                   {rows.map((row) => (
                     <tr key={row.key}>
@@ -94,7 +107,9 @@ export function BrokerSourcesFileTable({
                         {row.filename ? <small>{row.filename}</small> : null}
                       </Td>
                       <Td>
-                        <Badge tone={STATUS_TONE[row.status]}>{STATUS_COPY[row.status]}</Badge>
+                        <Badge className={styles.statusBadge} tone={STATUS_TONE[row.status]}>
+                          {STATUS_COPY[row.status]}
+                        </Badge>
                         {row.summary ? (
                           <small className={styles.deleteReason}>{row.summary}</small>
                         ) : null}

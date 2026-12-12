@@ -45,7 +45,7 @@ function SourceInventory({
         Начальная оценка относится к предыдущему дню, конечная — к последнему дню отчёта.
       </p>
       <p>
-        Общая оценка источника, включая отдельный RUB cash:{" "}
+        Общая оценка источника, включая отдельный денежный остаток в рублях:{" "}
         {formatMoney(sourceTotal(document, "beginning"))} →{" "}
         {formatMoney(sourceTotal(document, "ending"))}. Это оценки брокера; полнота движений
         проверяется отдельно.
@@ -78,9 +78,10 @@ function SourceInventory({
         </tbody>
       </Table>
       <p>
-        Отдельный RUB cash: {formatMoney(document.rub_money?.[0]?.beginning_amount ?? null)} →{" "}
+        Отдельный денежный остаток в рублях:{" "}
+        {formatMoney(document.rub_money?.[0]?.beginning_amount ?? null)} →{" "}
         {formatMoney(document.rub_money?.[0]?.ending_amount ?? null)}. Денежные проводки повторно в
-        cash не добавляются.
+        повторно не добавляются.
       </p>
       <p>
         Сделки: {document.trades.length}. Денежные строки: {document.money.length}. Себестоимость,
@@ -125,7 +126,7 @@ function SourceInventory({
         <summary>Все денежные строки и секции источника</summary>
         <Table>
           <caption>
-            Money: полный состав, без автоматической классификации неизвестных строк
+            Денежные операции: полный состав, без автоматической классификации неизвестных строк
           </caption>
           <thead>
             <tr>
@@ -240,6 +241,7 @@ export function BrokerMonthReview({
     id: number;
     file?: File;
     snapshot?: SourceIntake;
+    replaceSourceIntakeId?: number;
     preserveDraft?: boolean;
     autoPreview?: boolean;
   } | null;
@@ -390,15 +392,15 @@ export function BrokerMonthReview({
         target = String(context.accountId);
         session.identify(target);
       }
-      const result = await previewBrokerMonth(
-        original,
-        {
-          reporting_month_id: monthId,
-          account_id: Number(target),
-          ...(decisions.length ? { instrument_decisions: decisions } : {}),
-        },
-        abort.signal,
-      );
+      const intent = {
+        reporting_month_id: monthId,
+        account_id: Number(target),
+        ...(decisions.length ? { instrument_decisions: decisions } : {}),
+        ...(intakeSelection?.replaceSourceIntakeId
+          ? { replace_source_intake_id: intakeSelection.replaceSourceIntakeId }
+          : {}),
+      };
+      const result = await previewBrokerMonth(original, intent, abort.signal);
       if (!current()) return;
       if (
         result.contract_version !== "broker_month_v1" ||
@@ -414,7 +416,9 @@ export function BrokerMonthReview({
       )
         throw new Error("Оригинал не соответствует выбранному счёту источника месяца.");
       setPreviewEpoch(session.snapshot().epoch);
-      setPreview(result);
+      // The preview endpoint does not echo replacement intent; retain it with
+      // the reviewed plan so Apply uses the exact source slot the user saw.
+      setPreview({ ...result, replace_source_intake_id: intent.replace_source_intake_id });
       request.current = crypto.randomUUID();
     } catch (e) {
       if (current()) {
@@ -564,7 +568,7 @@ export function BrokerMonthReview({
           <>
             {!file && (
               <p>
-                <a href={`/v2/close?month=${monthId}&panel=brokers`}>Загрузить в этом месяце…</a>
+                <a href={`/v2/close?month=${monthId}&panel=brokers`}>Загрузить в месяце…</a>
               </p>
             )}
             {(file || !intakeSelection) && (

@@ -216,7 +216,7 @@ it("keeps technical source panels collapsed on ordinary entry", async () => {
 it("routes new uploads to the month intake and keeps saved sources readable", async () => {
   mount("/v2/close?month=12", false, []);
   await screen.findByText("Источник #1 · ACCOUNT-A / ACCOUNT-A-native");
-  const uploadLinks = screen.getAllByRole("link", { name: "Загрузить в этом месяце…" });
+  const uploadLinks = screen.getAllByRole("link", { name: "Загрузить в месяце…" });
   expect(uploadLinks.length).toBeGreaterThan(0);
   expect(
     uploadLinks.every((link) => link.getAttribute("href") === "/v2/close?month=12&panel=brokers"),

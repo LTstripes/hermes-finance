@@ -191,7 +191,7 @@ it("requires all three assumptions and then shows RUB and percent separately fro
   mount();
   await user.click(screen.getByRole("button", { name: "Рассчитать условный результат" }));
   await waitFor(() => expect(readSourceIntakeResult).toHaveBeenCalledOnce());
-  expect(await screen.findByText(/недоступен \(RUB и % неизвестны\)/)).toBeVisible();
+  expect(await screen.findByText(/недоступен \(рубли и проценты неизвестны\)/)).toBeVisible();
   expect(screen.getByText(/Выбраны не все три допущения/)).toBeVisible();
   await chooseAll(user);
   await user.click(screen.getByRole("button", { name: "Рассчитать условный результат" }));
@@ -239,7 +239,7 @@ it("keeps a blocked bond request numeric-free with an explicit reason", async ()
   await user.click(screen.getByRole("button", { name: "Рассчитать условный результат" }));
   await waitFor(() => expect(readSourceIntakeResult).toHaveBeenCalledOnce());
   expect(await screen.findByText(/Облигации заблокированы/)).toBeVisible();
-  expect(screen.getByText(/недоступен \(RUB и % неизвестны\)/)).toBeVisible();
+  expect(screen.getByText(/недоступен \(рубли и проценты неизвестны\)/)).toBeVisible();
 });
 
 it("rejects a response that does not match the requested evaluation", async () => {

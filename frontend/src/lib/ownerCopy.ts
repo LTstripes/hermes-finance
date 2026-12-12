@@ -5,8 +5,8 @@ export function brokerSourceTitle(code: string): string | null {
 
 export function currencyProvenanceTitle(basis: string) {
   const titles: Record<string, string> = {
-    owner_default_rub: "RUB — допущение Owner",
-    owner_selected: "Выбрано Owner",
+    owner_default_rub: "Рубли — допущение владельца",
+    owner_selected: "Выбрано владельцем",
     source_proven: "Подтверждено источником",
     official_proven: "Официальное подтверждение",
     existing_catalogue: "Из принятого каталога",

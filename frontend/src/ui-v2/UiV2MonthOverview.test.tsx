@@ -11,6 +11,7 @@ import {
   MonthOverview,
   MonthStepStrip,
   INCOMPLETE_MONTH_COPY,
+  SAVED_FILES_NOT_ACCEPTED_COPY,
 } from "./UiV2MonthOverview";
 
 const pathFor = (panel: string) => `/v2/close?month=12&panel=${panel}`;
@@ -151,6 +152,7 @@ describe("Month overview (#1079 stage 2)", () => {
     const brokers = workflow.checklist.steps.find((step) => step.id === "brokers");
     if (!brokers) throw new Error("Fixture missing");
     brokers.state = "empty";
+    brokers.figure = { kind: "count", amount: null, day: null, count: 0 };
     workflow.checklist.expenses.mandatory_items = [];
     renderOverview(workflow);
     expect(screen.getByText(INCOMPLETE_MONTH_COPY)).toBeVisible();
@@ -172,6 +174,18 @@ describe("Month overview (#1079 stage 2)", () => {
       "href",
       pathFor("close"),
     );
+  });
+
+  it("explains that saved broker files are not accepted into an otherwise empty month", () => {
+    const workflow = makeUiV2Workflow();
+    workflow.checklist = makeUiV2Checklist();
+    const brokers = workflow.checklist.steps.find((step) => step.id === "brokers");
+    if (!brokers) throw new Error("Fixture missing");
+    brokers.state = "empty";
+    brokers.figure = { kind: "count", amount: null, day: null, count: 2 };
+    renderOverview(workflow);
+    expect(screen.getByText(SAVED_FILES_NOT_ACCEPTED_COPY)).toBeVisible();
+    expect(screen.queryByText(INCOMPLETE_MONTH_COPY)).toBeNull();
   });
   it("shows closed warnings once using the final review's existing findings", () => {
     const workflow = makeUiV2Workflow({ monthId: 91 });

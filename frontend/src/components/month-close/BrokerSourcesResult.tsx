@@ -44,7 +44,7 @@ export function BrokerSourcesResult({
           : rows.some((row) => row.payoutsStatus === "ready")
             ? ("ready" as const)
             : ("unavailable" as const),
-        externalFundingStatus: rows.some((row) => row.externalFundingStatus === "needs_review")
+        fundingTransferStatus: rows.some((row) => row.fundingTransferStatus === "needs_review")
           ? ("needs_review" as const)
           : ("none" as const),
         payouts: rows.find((row) => row.payoutsStatus === "ready")?.payouts ?? latest.payouts,
@@ -125,7 +125,9 @@ export function BrokerSourcesResult({
                 {accounts.map((account) => (
                   <Td key={account.accountId}>
                     {account.payoutsStatus === "needs_review" ? (
-                      <Badge tone="unknown">Нужна проверка</Badge>
+                      <Badge className={styles.statusBadge} tone="unknown">
+                        Нужна проверка
+                      </Badge>
                     ) : account.payoutsStatus === "unavailable" ? (
                       "Нет данных"
                     ) : (
@@ -135,11 +137,13 @@ export function BrokerSourcesResult({
                 ))}
               </tr>
               <tr>
-                <Th scope="row">Пополнения</Th>
+                <Th scope="row">Пополнения и переводы</Th>
                 {accounts.map((account) => (
                   <Td key={account.accountId}>
-                    {account.externalFundingStatus === "needs_review" ? (
-                      <Badge tone="unknown">Нужна проверка</Badge>
+                    {account.fundingTransferStatus === "needs_review" ? (
+                      <Badge className={styles.statusBadge} tone="unknown">
+                        Нужна проверка
+                      </Badge>
                     ) : (
                       "Нет к подтверждению"
                     )}

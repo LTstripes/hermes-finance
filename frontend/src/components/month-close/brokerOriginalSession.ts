@@ -332,6 +332,9 @@ export class BrokerOriginalSession {
             ...(plan.instrument_decisions?.length
               ? { instrument_decisions: plan.instrument_decisions }
               : {}),
+            ...(plan.replace_source_intake_id
+              ? { replace_source_intake_id: plan.replace_source_intake_id }
+              : {}),
           },
           plan.confirmation_digest,
           pending.id,

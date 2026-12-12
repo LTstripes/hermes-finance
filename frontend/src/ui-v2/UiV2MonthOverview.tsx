@@ -167,6 +167,9 @@ export function isIncompleteMonthDraft(workflow: MonthCloseWorkflow): boolean {
 export const INCOMPLETE_MONTH_COPY =
   "Не загружены брокерские выписки — капитал месяца будет неполным";
 
+export const SAVED_FILES_NOT_ACCEPTED_COPY =
+  "Файлы выписок сохранены, но данные ещё не приняты в месяц.";
+
 export function MonthReadiness({ checklist }: { checklist: MonthChecklist | undefined }) {
   if (!checklist || !checklist.total_count) return null;
   return (
@@ -479,8 +482,15 @@ function CloseBanner({
   }
   const readiness = workflow.readiness;
   const incomplete = isIncompleteMonthDraft(workflow);
+  const brokerStep = workflow.checklist?.steps.find((step) => step.id === "brokers");
+  const hasSavedFiles =
+    brokerStep?.figure?.kind === "count" &&
+    brokerStep.figure.count != null &&
+    brokerStep.figure.count > 0;
   const reason = incomplete
-    ? INCOMPLETE_MONTH_COPY
+    ? hasSavedFiles
+      ? SAVED_FILES_NOT_ACCEPTED_COPY
+      : INCOMPLETE_MONTH_COPY
     : blockerCount
       ? `Закрытие заблокировано: ${blockerCount}`
       : warningCount

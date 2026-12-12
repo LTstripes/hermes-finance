@@ -231,7 +231,7 @@ test("October primary entry exposes saved sources and historical stock/bond quan
     })),
   );
   await expect(sources.getByLabel("XML-файлы")).toHaveCount(0);
-  const uploadLink = sources.getByRole("link", { name: "Загрузить в этом месяце…" });
+  const uploadLink = sources.getByRole("link", { name: "Загрузить в месяце…" });
   await expect(uploadLink).toHaveCount(2);
   await expect(uploadLink.first()).toHaveAttribute(
     "href",
@@ -458,7 +458,7 @@ test("exact structural exceptions permit reviewed incomplete DRAFT and GET, whil
     exact: true,
   });
   await expect(apply).toBeDisabled();
-  await expect(page.getByText(/Можно сохранить неполный source-DRAFT/)).toBeVisible();
+  await expect(page.getByText(/Можно сохранить неполный черновик исходной оценки/)).toBeVisible();
   const aliases = page.getByRole("checkbox", { name: /Я подтверждаю, что номера договоров/ });
   if (await aliases.count()) await aliases.check();
   await expect(apply).toBeEnabled();
@@ -544,9 +544,9 @@ test("source-first original → reviewed atomic DRAFT → GET → global Close; 
   await expect(page.getByRole("table", { name: "Позиции по исходному отчёту" })).toContainText(
     "RU000A000001",
   );
-  await expect(page.getByText(/Общая оценка источника, включая отдельный RUB cash/)).toContainText(
-    "2 400,01",
-  );
+  await expect(
+    page.getByText(/Общая оценка источника, включая рублёвый остаток/).locator(".."),
+  ).toContainText("2 400,01");
   const apply = page.getByRole("button", {
     name: "Сохранить данные месяца",
     exact: true,
@@ -726,7 +726,7 @@ test("source-first original → reviewed atomic DRAFT → GET → global Close; 
   await expect(
     page.getByRole("checkbox", { name: /Я подтверждаю, что номера договоров/ }),
   ).toHaveCount(0);
-  await expect(page.getByText(/Можно сохранить неполный source-DRAFT/)).toBeVisible();
+  await expect(page.getByText(/Можно сохранить неполный черновик исходной оценки/)).toBeVisible();
   await page.getByText("Все денежные строки и секции источника").click();
   await expect(page.getByText("Не разобрано — требуется доказательство")).toBeVisible();
   await page
@@ -787,23 +787,27 @@ test("desktop Money accepts atomic batches and reload retains earlier coupons/H2
   await page.goto("/v2/close?month=3&step=final_review_close");
   await monthPanel(page, "brokers");
   await showSourceReview(page);
-  await page.getByText("Принять Money в этот черновик").click();
-  await page.getByLabel(/Оригинальные XML для Money/).setInputFiles(original);
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
-  const inventory = page.getByRole("table", { name: "Все наблюдения Money" });
+  await page.getByText("Принять денежные операции в этот черновик").click();
+  await page.getByLabel(/Оригинальные XML с денежными операциями/).setInputFiles(original);
+  await page.getByRole("button", { name: "Проверить денежные операции", exact: true }).click();
+  const inventory = page.getByRole("table", { name: "Все наблюдения по денежным операциям" });
   await expect(inventory).toContainText("trade_paid_nkd_candidate");
   const choose = inventory.getByRole("checkbox");
   await choose.nth(0).check();
   await choose.nth(2).check();
   await page.getByLabel("Подтверждённая облигация для строки 2").selectOption("2");
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
+  await page.getByRole("button", { name: "Проверить денежные операции", exact: true }).click();
   const confirm = page.getByRole("checkbox", {
-    name: /Я подтверждаю перечисленные конкретные решения Money/,
+    name: /Я подтверждаю перечисленные решения по денежным операциям/,
   });
   await confirm.focus();
   await page.keyboard.press("Space");
-  await page.getByRole("button", { name: "Принять один Money batch", exact: true }).click();
-  const stored = page.getByRole("table", { name: "Сохранённые Money и доказательства покупки" });
+  await page
+    .getByRole("button", { name: "Принять выбранные денежные операции", exact: true })
+    .click();
+  const stored = page.getByRole("table", {
+    name: "Сохранённые денежные операции и доказательства покупки",
+  });
   await expect(stored).toContainText("50 000");
   await expect(stored).toContainText("Неизвестно");
   expect(writes).toBe(1);
@@ -813,15 +817,17 @@ test("desktop Money accepts atomic batches and reload retains earlier coupons/H2
   await expect(stored.getByRole("row")).toHaveCount(3);
   await reloadWorkspace(page);
   await expect(stored.getByRole("row")).toHaveCount(3);
-  await page.getByText("Принять Money в этот черновик").click();
-  await page.getByLabel(/Оригинальные XML для Money/).setInputFiles(original);
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
+  await page.getByText("Принять денежные операции в этот черновик").click();
+  await page.getByLabel(/Оригинальные XML с денежными операциями/).setInputFiles(original);
+  await page.getByRole("button", { name: "Проверить денежные операции", exact: true }).click();
   await inventory.getByRole("checkbox").nth(1).check();
   await page.getByLabel("Подтверждённая облигация для строки 3").selectOption("2");
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
+  await page.getByRole("button", { name: "Проверить денежные операции", exact: true }).click();
   await confirm.check();
   const beforeSecondGets = gets;
-  await page.getByRole("button", { name: "Принять один Money batch", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Принять выбранные денежные операции", exact: true })
+    .click();
   await expect(stored.getByRole("row")).toHaveCount(4);
   expect(writes).toBe(2);
   expect(gets).toBe(beforeSecondGets + 1);
@@ -932,10 +938,10 @@ test("desktop paid NKD uses independently reviewed native basis, one revision an
   await page.goto("/v2/close?month=4&step=final_review_close");
   await monthPanel(page, "brokers");
   await showSourceReview(page);
-  await page.getByText("Принять Money в этот черновик").click();
-  await page.getByLabel(/Оригинальные XML для Money/).setInputFiles(original);
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
-  const inventory = page.getByRole("table", { name: "Все наблюдения Money" });
+  await page.getByText("Принять денежные операции в этот черновик").click();
+  await page.getByLabel(/Оригинальные XML с денежными операциями/).setInputFiles(original);
+  await page.getByRole("button", { name: "Проверить денежные операции", exact: true }).click();
+  const inventory = page.getByRole("table", { name: "Все наблюдения по денежным операциям" });
   await expect(inventory.getByRole("checkbox")).toHaveCount(4);
   for (const checkbox of await inventory.getByRole("checkbox").all()) await checkbox.check();
   await page.getByLabel("Подтверждённая облигация для строки 2").selectOption("2");
@@ -943,16 +949,16 @@ test("desktop paid NKD uses independently reviewed native basis, one revision an
   await page
     .getByLabel("Точное исполнение покупки для НКД строки 5")
     .selectOption(String(base.accepted.trade_ids[0]));
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
+  await page.getByRole("button", { name: "Проверить денежные операции", exact: true }).click();
   const confirm = page.getByRole("checkbox", {
-    name: /Я подтверждаю перечисленные конкретные решения Money/,
+    name: /Я подтверждаю перечисленные решения по денежным операциям/,
   });
   await expect(confirm).toBeDisabled();
-  await expect(page.getByText(/Равенство сумм не доказывает basis/)).toBeVisible();
+  await expect(page.getByText(/Равенство сумм не доказывает основание/)).toBeVisible();
   await page
-    .getByLabel("Независимо доказанное включение НКД в native сумму сделки")
+    .getByLabel("Независимо доказанное включение НКД в сумму сделки по выписке")
     .selectOption("includes_paid_nkd");
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
+  await page.getByRole("button", { name: "Проверить денежные операции", exact: true }).click();
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.evaluate(() => {
     document.documentElement.style.zoom = "1.25";
@@ -966,8 +972,12 @@ test("desktop paid NKD uses independently reviewed native basis, one revision an
   });
   await confirm.focus();
   await page.keyboard.press("Space");
-  await page.getByRole("button", { name: "Принять один Money batch", exact: true }).click();
-  const stored = page.getByRole("table", { name: "Сохранённые Money и доказательства покупки" });
+  await page
+    .getByRole("button", { name: "Принять выбранные денежные операции", exact: true })
+    .click();
+  const stored = page.getByRole("table", {
+    name: "Сохранённые денежные операции и доказательства покупки",
+  });
   await expect(stored.getByRole("row")).toHaveCount(5, { timeout: 30000 });
   await expect(stored).toContainText("НКД и комиссия покупки");
   await expect(stored).toContainText("включает НКД");
@@ -1038,25 +1048,25 @@ test("stock separate fee explicit independent basis Preview Apply GET reload Clo
   await page.goto("/v2/close?month=5&step=final_review_close");
   await monthPanel(page, "brokers");
   await showSourceReview(page);
-  await page.getByText("Принять Money в этот черновик").click();
-  await page.getByLabel(/Оригинальные XML для Money/).setInputFiles(original);
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
+  await page.getByText("Принять денежные операции в этот черновик").click();
+  await page.getByLabel(/Оригинальные XML с денежными операциями/).setInputFiles(original);
+  await page.getByRole("button", { name: "Проверить денежные операции", exact: true }).click();
   await page.getByRole("checkbox", { name: "Комиссия покупки акции" }).check();
   await page
     .getByLabel("Точное исполнение покупки акции для строки 2")
     .selectOption(String(base.accepted.trade_ids[0]));
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
+  await page.getByRole("button", { name: "Проверить денежные операции", exact: true }).click();
   const confirm = page.getByRole("checkbox", {
-    name: /Я подтверждаю перечисленные конкретные решения Money/,
+    name: /Я подтверждаю перечисленные решения по денежным операциям/,
   });
   await expect(confirm).toBeDisabled();
   await expect(confirm).not.toBeChecked();
-  await expect(page.getByText(/Расчёт S/)).toContainText("100");
-  await expect(page.getByText(/Расчёт S/)).toContainText("1,25");
+  await expect(page.getByText(/Расчёт по выписке/)).toContainText("100");
+  await expect(page.getByText(/Расчёт по выписке/)).toContainText("1,25");
   await page
     .getByLabel("Независимое основание суммы без комиссии")
     .fill("synthetic-independent-source-rule-v1");
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
+  await page.getByRole("button", { name: "Проверить денежные операции", exact: true }).click();
   await expect(confirm).not.toBeChecked();
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.evaluate(() => {
@@ -1071,8 +1081,12 @@ test("stock separate fee explicit independent basis Preview Apply GET reload Clo
   });
   await confirm.focus();
   await page.keyboard.press("Space");
-  await page.getByRole("button", { name: "Принять один Money batch", exact: true }).click();
-  const stored = page.getByRole("table", { name: "Сохранённые Money и доказательства покупки" });
+  await page
+    .getByRole("button", { name: "Принять выбранные денежные операции", exact: true })
+    .click();
+  const stored = page.getByRole("table", {
+    name: "Сохранённые денежные операции и доказательства покупки",
+  });
   await expect(stored).toContainText("Комиссия покупки акции", { timeout: 30000 });
   await expect(stored).toContainText("synthetic-independent-source-rule-v1");
   await expect(stored).not.toContainText("НКД");
@@ -1110,7 +1124,7 @@ test("stock separate fee explicit independent basis Preview Apply GET reload Clo
   });
 });
 
-test("exceptions-first known account needs only original plus explicit source-DRAFT Save, with zero writes and exact replay", async ({
+test("exceptions-first known account needs only original plus explicit черновик исходной оценки Save, with zero writes and exact replay", async ({
   page,
   request,
 }, info) => {
@@ -1126,9 +1140,24 @@ test("exceptions-first known account needs only original plus explicit source-DR
     if (/\/api\/broker-months\/[A-Za-z0-9_-]+$/.test(r.url()) && r.method() === "GET") reads++;
   });
   await page.goto("/v2/close?month=8&step=final_review_close");
-  await uploadOriginal(page, file, true);
-  await expect(page.getByText(/Выбери выписку за весь открытый месяц/)).toBeVisible();
+  await monthPanel(page, "brokers");
+  const wrongMonthUpload = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/months/8/broker-sources") &&
+      response.request().method() === "POST",
+  );
+  await page.getByLabel("Загрузить файлы", { exact: true }).setInputFiles(file);
+  const wrongMonthAck = await (await wrongMonthUpload).json();
+  expect(wrongMonthAck.financial_effects).toBe(0);
+  expect(wrongMonthAck.results).toMatchObject([
+    { item: null, error: { code: "broker_source_period_mismatch" } },
+  ]);
+  expect((await (await request.get("/api/months/8/broker-sources")).json()).items).toHaveLength(0);
   await expect(page.getByLabel("Брокерский счёт", { exact: true })).toHaveValue("");
+  expectFinancialInventoryUnchanged(
+    await (await request.get("/api/synthetic-broker-inventory")).json(),
+    before,
+  );
   await page.screenshot({
     path: info.outputPath("original-first-wrong-month-1440.png"),
     fullPage: true,
@@ -1182,12 +1211,12 @@ test("exceptions-first known account needs only original plus explicit source-DR
     exact: true,
   });
   await expect(save).toBeEnabled();
-  const summary = page.getByRole("region", { name: "Сводка исходного DRAFT" });
+  const summary = page.getByRole("region", { name: "Сводка исходного черновика" });
   await expect(summary.getByText("Денежные операции не разобраны", { exact: true })).toBeVisible();
   await expect(summary).toContainText("Synthetic original-first broker (#4)");
   await expect(summary).toContainText("01.08.2030 — 31.08.2030");
   await expect(
-    summary.getByText("Общая оценка источника, включая cash").locator(".."),
+    summary.getByText("Общая оценка источника, включая рублёвый остаток").locator(".."),
   ).toContainText("2 400,01");
   await expect(page.getByRole("table", { name: "Позиции по исходному отчёту" })).toHaveCount(0);
   await expect(
@@ -1243,7 +1272,9 @@ test("exceptions-first known account needs only original plus explicit source-DR
     ),
   ).toBeVisible();
   await expect(retry).toBeEnabled();
-  await expect(page.getByRole("list", { name: "Выбранные оригиналы Money" })).toHaveCount(0);
+  await expect(
+    page.getByRole("list", { name: "Выбранные оригиналы с денежными операциями" }),
+  ).toHaveCount(0);
   const afterPost = await (await request.get("/api/synthetic-broker-inventory")).json();
   for (let i = 0; i < 2; i++) {
     await retry.click();
@@ -1267,14 +1298,14 @@ test("exceptions-first known account needs only original plus explicit source-DR
   const reread = await (await request.get(`/api/broker-months/${applied.request_id}`)).json();
   expect(reread.accepted).toEqual(applied.accepted);
   await page.unroute("**/api/broker-months/*");
-  await page.getByText("Принять Money в этот черновик", { exact: true }).click();
-  await expect(page.getByRole("list", { name: "Выбранные оригиналы Money" })).toContainText(
-    filename,
-  );
+  await page.getByText("Принять денежные операции в этот черновик", { exact: true }).click();
+  await expect(
+    page.getByRole("list", { name: "Выбранные оригиналы с денежными операциями" }),
+  ).toContainText(filename);
   const primaryPreview = page.waitForResponse((r) =>
     r.url().endsWith("/api/broker-months/preview"),
   );
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
+  await page.getByRole("button", { name: "Проверить денежные операции", exact: true }).click();
   const primary = await (await primaryPreview).json();
   expect(primary.contract_version).toBe("broker_money_v1");
   expect(primary.sources).toHaveLength(1);
@@ -1325,28 +1356,79 @@ test("exceptions-first known account needs only original plus explicit source-DR
   );
   expect(altered.equals(xml)).toBe(false);
   const alteredDigest = createHash("sha256").update(altered).digest("hex");
-  const conflictResponse = page.waitForResponse(async (r) => {
+  const originalSources = (await (await request.get("/api/months/7/broker-sources")).json()).items;
+  const originalSource = originalSources.find(
+    (item: { document_sha256: string }) => item.document_sha256 === auto.document.document_sha256,
+  );
+  expect(originalSource?.intake_id).toEqual(expect.any(Number));
+  const replacementPreview = page.waitForResponse(async (r) => {
     if (!r.url().endsWith("/api/broker-months/preview")) return false;
-    // This flow can still have a source preview in flight after the saved-DRAFT
-    // readback. Match the returned original digest so a stale clean preview
-    // cannot satisfy this overlap assertion.
     const body = await r.json().catch(() => null);
     return body?.document?.document_sha256 === alteredDigest;
   });
   await uploadOriginal(page, { ...file, buffer: altered });
-  const conflict = await (await conflictResponse).json();
-  expect(conflict.document.document_sha256).toBe(alteredDigest);
-  expect(conflict).toMatchObject({ can_apply: true, conflicts: [] });
-  expect(conflict.exceptions).toContain("quantity_control_mismatch");
-  await expect(page.getByRole("region", { name: "Сводка исходного DRAFT" })).toContainText(
+  const replacement = await (await replacementPreview).json();
+  expect(replacement.document.document_sha256).toBe(alteredDigest);
+  expect(replacement).toMatchObject({ can_apply: true, conflicts: [] });
+  expect(replacement.exceptions).toContain("quantity_control_mismatch");
+  expect(
+    replacement.positions.map((row: { isin: string; quantity: string }) => [
+      row.isin,
+      row.quantity,
+    ]),
+  ).not.toEqual(
+    auto.positions.map((row: { isin: string; quantity: string }) => [row.isin, row.quantity]),
+  );
+  await expect(page.getByRole("region", { name: "Сводка исходного черновика" })).toContainText(
     "Количество по позиции расходится с движениями бумаг в выписке.",
   );
+  const cashReview = page.getByRole("checkbox", { name: /Заменить денежный остаток/ });
+  await expect(cashReview).toHaveAccessibleName(/400\s+₽.*400\s+₽.*по выписке/);
+  await expect(save).toBeDisabled();
+  await cashReview.check();
   await expect(save).toBeEnabled();
   await page.screenshot({
-    path: info.outputPath("source-draft-quantity-mismatch-1280-125.png"),
+    path: info.outputPath("source-draft-replacement-review-1280-125.png"),
     fullPage: true,
   });
+  expect(applies).toBe(1);
+  expectFinancialInventoryUnchanged(
+    await (await request.get("/api/synthetic-broker-inventory")).json(),
+    afterSave,
+  );
+  const replacementApplyResponse = page.waitForResponse(
+    (r) => r.url().endsWith("/api/broker-months/apply") && r.request().method() === "POST",
+  );
+  await save.click();
+  const appliedReplacement = await (await replacementApplyResponse).json();
+  expect(appliedReplacement.accepted.document.document_sha256).toBe(alteredDigest);
+  const replacementReadback = await (
+    await request.get(`/api/broker-months/${appliedReplacement.request_id}`)
+  ).json();
+  expect(replacementReadback).toMatchObject({
+    request_id: appliedReplacement.request_id,
+    accepted: { document: { document_sha256: alteredDigest } },
+  });
   const afterAltered = await (await request.get("/api/synthetic-broker-inventory")).json();
+  const changedFinancialTables = Object.keys(afterSave.table_digests)
+    .filter(
+      (name) =>
+        !name.startsWith("source_intake_") &&
+        name !== "source_return_proof_dependencies" &&
+        afterAltered.table_digests[name] !== afterSave.table_digests[name],
+    )
+    .sort();
+  expect(changedFinancialTables).toEqual(
+    [
+      "broker_month_applies",
+      "executed_trade_applies",
+      "executed_trade_occurrences",
+      "executed_trade_revisions",
+      "mybroker_correction_changes",
+      "mybroker_imports",
+      "position_snapshots",
+    ].sort(),
+  );
   const alteredReceipts = await (
     await request.get("/api/broker-months?reporting_month_id=7")
   ).json();
@@ -1363,30 +1445,17 @@ test("exceptions-first known account needs only original plus explicit source-DR
 
   const unknownCurrencyXml = Buffer.from(xml.toString().replaceAll("RU000A000848", "RU000A000777"));
   const unknownCurrencyDigest = createHash("sha256").update(unknownCurrencyXml).digest("hex");
-  const currencyResponse = page.waitForResponse(async (r) => {
-    if (!r.url().endsWith("/api/broker-months/preview")) return false;
-    const body = await r.json().catch(() => null);
-    return body?.document?.document_sha256 === unknownCurrencyDigest;
+  const currencyResponse = await request.post("/api/broker-months/preview", {
+    multipart: {
+      file: { name: filename, mimeType: "application/xml", buffer: unknownCurrencyXml },
+      intent: JSON.stringify({ account_id: 4, reporting_month_id: 7 }),
+    },
   });
-  await uploadOriginal(page, {
-    ...file,
-    buffer: unknownCurrencyXml,
-  });
-  const currency = await (await currencyResponse).json();
+  expect(currencyResponse.ok()).toBe(true);
+  const currency = await currencyResponse.json();
   expect(currency.document.document_sha256).toBe(unknownCurrencyDigest);
   expect(currency.can_apply).toBe(false);
   expect(currency.conflicts).toContain("instrument_currency_unproven");
-  await expect(page.getByRole("region", { name: "Сводка исходного DRAFT" })).toContainText(
-    "Валюта инструмента не подтверждена",
-  );
-  await expect(page.getByRole("region", { name: "Сводка исходного DRAFT" })).toContainText(
-    "RUB автоматически не назначается",
-  );
-  await expect(save).toBeDisabled();
-  await page.screenshot({
-    path: info.outputPath("source-draft-unknown-currency-1280-125.png"),
-    fullPage: true,
-  });
   expect(applies).toBe(2);
   expectFinancialInventoryUnchanged(
     await (await request.get("/api/synthetic-broker-inventory")).json(),
@@ -1442,7 +1511,7 @@ test("automatic DRAFT Apply recovers a lost acknowledgement by exact GET without
     .getByRole("region", { name: "Файлы месяца" })
     .getByRole("row")
     .filter({ hasText: file.name });
-  await expect(fileRow).toContainText("✓ Загружен", { timeout: 30_000 });
+  await expect(fileRow).toContainText("Принят", { timeout: 30_000 });
   expect(requestId).not.toBe("");
   expect(applyPosts).toBe(1);
   expect(exactReadbacks).toBe(1);
@@ -1494,7 +1563,7 @@ test("source identity inbox keeps 12 ready and 1 pending until one opt-in, group
     mimeType: "application/xml",
     buffer: xml,
   });
-  await expect(page.getByText(/MATCHED — 12; PENDING REVIEW — 1/)).toBeVisible();
+  await expect(page.getByText(/совпало — 12; нужна проверка — 1/)).toBeVisible();
   const save = page.getByRole("button", {
     name: "Сохранить данные месяца",
     exact: true,
@@ -1509,7 +1578,7 @@ test("source identity inbox keeps 12 ready and 1 pending until one opt-in, group
   await expect(
     page
       .getByRole("listitem")
-      .filter({ hasText: /Synthetic inbox stock 11.*MATCHED/ })
+      .filter({ hasText: /Synthetic inbox stock 11.*совпало/ })
       .first(),
   ).toBeVisible();
   const choice = page.getByLabel("Решение для RU000A008813");
@@ -1529,7 +1598,9 @@ test("source identity inbox keeps 12 ready and 1 pending until one opt-in, group
     path: info.outputPath("source-inbox-pending-1440-125.png"),
     fullPage: true,
   });
-  await page.getByRole("checkbox", { name: /Разрешаю автоматический поиск/ }).check();
+  await page
+    .getByRole("checkbox", { name: "Разрешаю поиск бумаг в публичном каталоге Московской биржи" })
+    .check();
   await expect(choice.locator("option").filter({ hasText: "Создать:" })).toHaveCount(1);
   const selected = await choice
     .locator("option")
@@ -1570,6 +1641,54 @@ test("durable full source observations survive reload and reviewed currency over
   const month = months.find(
     (m: { year: number; month: number }) => m.year === 2031 && m.month === 1,
   );
+  const blockerAccount = (await request.get("/api/accounts"))
+    .json()
+    .then((accounts: { id: number; name: string }[]) =>
+      accounts.find((account) => account.name === "Synthetic original-first broker"),
+    );
+  const acceptedBlockerAccount = await blockerAccount;
+  expect(acceptedBlockerAccount?.id).toEqual(expect.any(Number));
+  const blockerXml = Buffer.from(
+    (await (await request.get("/api/synthetic-broker-source/original-first")).text())
+      .replaceAll("01.08.2030", "01.01.2031")
+      .replaceAll("31.08.2030", "31.01.2031")
+      .replaceAll("2030-08-", "2031-01-"),
+  );
+  const blockerFile = {
+    name: "Брокерский 8480000 (01.01.31-31.01.31).xml",
+    mimeType: "application/xml",
+    buffer: blockerXml,
+  };
+  const blockerPreviewResponse = await request.post("/api/broker-months/preview", {
+    multipart: {
+      file: blockerFile,
+      intent: JSON.stringify({
+        account_id: acceptedBlockerAccount?.id,
+        reporting_month_id: month.id,
+      }),
+    },
+  });
+  expect(blockerPreviewResponse.ok()).toBe(true);
+  const blockerPreview = await blockerPreviewResponse.json();
+  expect(blockerPreview.can_apply).toBe(true);
+  expect(blockerPreview.exceptions).toContain("money_semantics_unsupported");
+  const acceptedBlocker = await request.post("/api/broker-months/apply", {
+    multipart: {
+      file: blockerFile,
+      confirmation: JSON.stringify({
+        account_id: acceptedBlockerAccount?.id,
+        reporting_month_id: month.id,
+        confirmation_digest: blockerPreview.confirmation_digest,
+        request_id: `synthetic-close-blocker-${month.id}`,
+        reviewed_account_bindings: blockerPreview.account_bindings,
+        ...(blockerPreview.cash_reconciliation
+          ? { reviewed_cash_balance_id: blockerPreview.cash_reconciliation.balance_id }
+          : {}),
+      }),
+    },
+  });
+  expect(acceptedBlocker.status()).toBe(200);
+  expect((await acceptedBlocker.json()).exceptions).toContain("money_semantics_unsupported");
   const xml = (await (await request.get("/api/synthetic-broker-source/source-inbox")).body())
     .toString("utf8")
     .replaceAll("RU000A008813", "RU000A008815");
@@ -1592,7 +1711,7 @@ test("durable full source observations survive reload and reviewed currency over
   });
   await page.goto(`/v2/close?month=${month.id}&step=final_review_close`);
   await uploadOriginal(page, file);
-  await expect(page.getByText(/MATCHED — 12; PENDING REVIEW — 1/)).toBeVisible();
+  await expect(page.getByText(/совпало — 12; нужна проверка — 1/)).toBeVisible();
   // Lose the independent GET once after a successful server ACK.
   let failRead = true;
   await page.route(/\/api\/broker-months\/intakes\/\d+$/, async (route) => {
@@ -1633,7 +1752,7 @@ test("durable full source observations survive reload and reviewed currency over
       .getByText(/Сохранено наблюдений:/),
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "Проверить изменения разбора" })).toBeDisabled();
-  await expect(page.getByText(/RUB — допущение Owner/)).toBeVisible();
+  await expect(page.getByText(/Рубли — допущение владельца/)).toBeVisible();
   await uploadOriginal(page, file);
   const currency = page.getByLabel("Валюта предложения RU000A008815", { exact: true });
   await expect(currency).toBeEnabled();
@@ -1647,7 +1766,7 @@ test("durable full source observations survive reload and reviewed currency over
   await page.getByRole("button", { name: "Подтвердить сохранение разбора" }).click();
   await workflow;
   await page.getByLabel("Сохранённый разбор", { exact: true }).selectOption(String(intake.id));
-  await expect(page.getByText(/Выбрано Owner/)).toBeVisible();
+  await expect(page.getByText(/Выбрано владельцем/)).toBeVisible();
   await page.evaluate(() => {
     document.documentElement.style.zoom = "1.25";
   });
@@ -1813,7 +1932,7 @@ test("Month workspace: saved sources filter by account, Back/Reload, corrections
   const sourcePanel = page.getByRole("region", { name: "Брокерские выписки", exact: true });
   await openDisclosure(page, "Подробнее о разборе файлов");
   await expect(sourcePanel.getByLabel("XML-файлы")).toHaveCount(0);
-  const uploadLink = sourcePanel.getByRole("link", { name: "Загрузить в этом месяце…" });
+  const uploadLink = sourcePanel.getByRole("link", { name: "Загрузить в месяце…" });
   await expect(uploadLink).toHaveCount(2);
   await expect(uploadLink.first()).toHaveAttribute(
     "href",
@@ -1960,7 +2079,7 @@ test("Month workspace: saved sources filter by account, Back/Reload, corrections
   await selectSourceAccount(page, "7452034");
   releasePreview();
   await page.unroute("**/api/broker-months/preview");
-  await expect(page.getByRole("region", { name: "Сводка исходного DRAFT" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Сводка исходного черновика" })).toHaveCount(0);
   await expect(page.getByText(/^Оригинал в текущем сеансе:/)).toHaveCount(0);
   await uploadOriginal(page, fileA);
   await page.getByLabel("Брокерский счёт", { exact: true }).selectOption(String(brokerA.id));
@@ -1969,7 +2088,7 @@ test("Month workspace: saved sources filter by account, Back/Reload, corrections
   ).toBeEnabled();
   await journal.getByLabel("Валюта предложения счёта").fill("USD");
   await journal.getByRole("button", { name: "Проверить изменения разбора", exact: true }).click();
-  await expect(journal.getByText(/финансовых изменений — 0/)).toBeVisible();
+  await expect(journal.getByText(/При проверке финансовых изменений нет/)).toBeVisible();
   await selectSourceAccount(page, "8562034");
   await expect(journal.getByRole("button", { name: "Подтвердить сохранение разбора" })).toHaveCount(
     0,
@@ -2022,7 +2141,7 @@ test("Month workspace: saved sources filter by account, Back/Reload, corrections
   );
   await journal.getByLabel("Валюта предложения счёта").fill("RUB");
   await journal.getByRole("button", { name: "Проверить изменения разбора", exact: true }).click();
-  await expect(journal.getByText(/финансовых изменений — 0/)).toBeVisible();
+  await expect(journal.getByText(/При проверке финансовых изменений нет/)).toBeVisible();
   // Commit the non-economic review normally, then lose its ACK and first GET.
   // The immutable request is resolved via journal history, with no second POST.
   let decisionPosts = 0;
@@ -2156,11 +2275,11 @@ test("strict dividend v2 and durable payout: API to UI, lost ACK, Back Reload, r
   const manual = await ecf.json();
   await page.goto(`/v2/close?month=${month.id}&panel=brokers`);
   await showSourceReview(page);
-  await page.getByText("Принять Money в этот черновик", { exact: true }).click();
-  await page.getByLabel(/Оригинальные XML для Money/).setInputFiles(original);
-  await page.getByLabel("Проверять также строгие net-дивиденды").check();
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
-  const inventory = page.getByRole("table", { name: "Все наблюдения Money" });
+  await page.getByText("Принять денежные операции в этот черновик", { exact: true }).click();
+  await page.getByLabel(/Оригинальные XML с денежными операциями/).setInputFiles(original);
+  await page.getByLabel("Проверять также точную чистую сумму дивидендов").check();
+  await page.getByRole("button", { name: "Проверить денежные операции", exact: true }).click();
+  const inventory = page.getByRole("table", { name: "Все наблюдения по денежным операциям" });
   await expect(inventory).toContainText("dividend_paid_candidate");
   await inventory
     .getByRole("row")
@@ -2174,14 +2293,18 @@ test("strict dividend v2 and durable payout: API to UI, lost ACK, Back Reload, r
     .check();
   await page.getByLabel(/Подтверждённая акция для строки/).selectOption(String(stock.id));
   await page
-    .getByLabel("Независимое основание окончательного net-зачисления")
+    .getByLabel("Независимое основание окончательной суммы после налога")
     .fill("synthetic-final-net");
-  await page.getByRole("button", { name: "Проверить Money", exact: true }).click();
+  await page.getByRole("button", { name: "Проверить денежные операции", exact: true }).click();
   await page
-    .getByRole("checkbox", { name: /Я подтверждаю перечисленные конкретные решения Money/ })
+    .getByRole("checkbox", { name: /Я подтверждаю перечисленные решения по денежным операциям/ })
     .check();
-  await page.getByRole("button", { name: "Принять один Money batch", exact: true }).click();
-  const stored = page.getByRole("table", { name: "Сохранённые Money и доказательства покупки" });
+  await page
+    .getByRole("button", { name: "Принять выбранные денежные операции", exact: true })
+    .click();
+  const stored = page.getByRole("table", {
+    name: "Сохранённые денежные операции и доказательства покупки",
+  });
   await expect(stored).toContainText("Дивиденд", { timeout: 30000 });
   await expect(stored).toContainText("Неизвестно");
   const sourceRead = await (await request.get("/api/broker-months/desktop-dividend-base")).json();

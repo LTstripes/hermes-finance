@@ -43,7 +43,7 @@ export function BrokerSourcesFundingDialog({
       {facts && (
         <dl className={styles.fundingFacts}>
           <div>
-            <dt>Дата</dt>
+            <dt>Дата зачисления по выписке</dt>
             <dd>{facts.date}</dd>
           </div>
           <div>
@@ -67,8 +67,8 @@ export function BrokerSourcesFundingDialog({
             checked={attested}
             onChange={(event) => onAttestedChange(event.target.checked)}
           />
-          Я сверил(а) банковскую выписку: счёт списания — мой внешний счёт вне Hermes; фактическая
-          дата операции, сумма и направление совпадают с выпиской.
+          Я сверил(а) банковскую выписку: счёт списания — мой внешний счёт вне Hermes; фактическую
+          дату зачисления, сумму и направление подтверждаю по выписке.
         </label>
       </div>
       {messages.length > 0 && <p role="alert">{messages.join(" ")}</p>}

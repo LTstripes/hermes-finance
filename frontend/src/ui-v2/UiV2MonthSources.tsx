@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
+import { readBrokerSources } from "../api/brokerSources";
 import { formatApiError } from "../api/client";
 import type { MonthChecklistStep } from "../api/monthCloseWorkflow";
 import { listAllSourceIntakes, type SourceIntake } from "../api/sourceIntake";
@@ -54,6 +55,7 @@ export function UiV2MonthSources({
     file?: File;
     account: string;
     snapshot: SourceIntake;
+    replaceSourceIntakeId?: number;
     autoPreview?: boolean;
   };
   const sourceAfterNavigation = useRef<SourceSelection | null>(null);
@@ -96,6 +98,7 @@ export function UiV2MonthSources({
       id: number;
       file?: File;
       snapshot?: SourceIntake;
+      replaceSourceIntakeId?: number;
       preserveDraft?: boolean;
       autoPreview?: boolean;
     } | null,
@@ -110,6 +113,10 @@ export function UiV2MonthSources({
   const list = useQuery({
     queryKey: ["source-intakes", month.id, "month-overview"],
     queryFn: ({ signal }) => listAllSourceIntakes(signal),
+  });
+  const brokerSources = useQuery({
+    queryKey: ["broker-sources", month.id],
+    queryFn: ({ signal }) => readBrokerSources(month.id, signal),
   });
   const sourceForReview = useCallback(
     (id: number, fallback?: SourceIntake) => {
@@ -139,7 +146,13 @@ export function UiV2MonthSources({
       generation: previous.generation + 1,
       selection:
         selected && snapshot
-          ? { id: selected.id, file: selected.file, snapshot, autoPreview: selected.autoPreview }
+          ? {
+              id: selected.id,
+              file: selected.file,
+              snapshot,
+              replaceSourceIntakeId: selected.replaceSourceIntakeId,
+              autoPreview: selected.autoPreview,
+            }
           : null,
     }));
   }, [changingScope, unresolved, scope, month.id, session, sourceForReview]);
@@ -212,6 +225,7 @@ export function UiV2MonthSources({
           id: target.id,
           file: target.file,
           snapshot: target.snapshot,
+          replaceSourceIntakeId: target.replaceSourceIntakeId,
           autoPreview: target.autoPreview,
         },
       }));
@@ -236,6 +250,22 @@ export function UiV2MonthSources({
       return;
     }
     const sourceScope = sourceAccounts(source);
+    const brokerSourceItems = Array.isArray(brokerSources.data?.items)
+      ? brokerSources.data.items
+      : [];
+    const brokerSource = brokerSourceItems.find(
+      (item) => item.intake_id === source.id && item.document_sha256 === source.document_sha256,
+    );
+    const priorSlotSources = brokerSource
+      ? brokerSourceItems.filter(
+          (item) =>
+            item.kind === "mybroker_xml" &&
+            item.slot === brokerSource.slot &&
+            item.document_sha256 !== brokerSource.document_sha256,
+        )
+      : [];
+    const replaceSourceIntakeId =
+      priorSlotSources.length === 1 ? (priorSlotSources[0].intake_id ?? undefined) : undefined;
     const targetAccount =
       (autoPreview === undefined && !account) || sourceScope.includes(account)
         ? account
@@ -259,6 +289,7 @@ export function UiV2MonthSources({
       file: savedFiles.current.get(id),
       account: targetAccount,
       snapshot: source,
+      replaceSourceIntakeId,
       autoPreview,
     };
     if ((journalDirty || original.file) && (selectedId !== id || targetAccount !== account))
@@ -489,9 +520,7 @@ export function UiV2MonthSources({
               </p>
               {month.status !== "closed" && (
                 <p>
-                  <Link to={`/v2/close?month=${month.id}&panel=brokers`}>
-                    Загрузить в этом месяце…
-                  </Link>
+                  <Link to={`/v2/close?month=${month.id}&panel=brokers`}>Загрузить в месяце…</Link>
                 </p>
               )}
               {list.isPending ? (

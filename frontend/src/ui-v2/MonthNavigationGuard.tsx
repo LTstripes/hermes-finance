@@ -109,7 +109,7 @@ export function MonthNavigationGuard({
           historyGuard.current = false;
           onDiscard?.();
           setPopPending(false);
-          window.setTimeout(() => window.history.back(), 0);
+          window.setTimeout(() => window.history.go(-2), 0);
         } else if (destination) {
           const replace = window.history.state?.monthNavigationGuard === token;
           allowPop.current = true;

@@ -323,7 +323,7 @@ it("late Preview from A cannot revive after B→A", async () => {
   expect(screen.queryByRole("button", { name: /Сохранить данные месяца/ })).toBeNull();
   expect(
     screen
-      .getAllByRole("link", { name: "Загрузить в этом месяце…" })
+      .getAllByRole("link", { name: "Загрузить в месяце…" })
       .every((link) => link.getAttribute("href") === "/v2/close?month=1&panel=brokers"),
   ).toBe(true);
 });

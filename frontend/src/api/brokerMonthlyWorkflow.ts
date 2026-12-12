@@ -35,6 +35,7 @@ import { listCashBalances } from "./cash";
 import { ApiClientError } from "./client";
 import { listInstruments } from "./instruments";
 import { listInvestmentFlows } from "./investmentFlows";
+import { formatMoney } from "../lib/format";
 import {
   confirmInvestmentReport,
   getInvestmentProofRequest,
@@ -67,7 +68,7 @@ export type BrokerWorkflowFileResult = {
   endingCash?: string | null;
   payouts?: string;
   payoutsStatus?: "ready" | "needs_review" | "unavailable";
-  externalFundingStatus?: "needs_review" | "none";
+  fundingTransferStatus?: "needs_review" | "none";
 };
 
 export type BrokerWorkflowResult = {
@@ -79,6 +80,16 @@ export type BrokerWorkflowResult = {
 
 export function payoutCountLabel(count: number): string {
   return count === 0 ? "0" : `${count} записано`;
+}
+
+export function splitBrokerOperationIssues(issues: readonly BrokerSourceOperation[]) {
+  const payoutIssues = issues.filter(
+    (operation) => operation.classification === "coupon" || operation.classification === "dividend",
+  );
+  return {
+    payoutIssues,
+    fundingTransferIssues: issues.filter((operation) => !payoutIssues.includes(operation)),
+  };
 }
 
 class UnconfirmedWriteError extends Error {
@@ -199,6 +210,7 @@ function usableMonthPreview(
     ) === true;
   return (
     preview.can_apply &&
+    preview.bookkeeping_ready &&
     !preview.conflicts.length &&
     aliasesMatchSource &&
     aliasesResolved &&
@@ -1337,6 +1349,18 @@ export async function processBrokerMonthlyFiles(
         const expectedIdentities = [
           ...new Set([source.filename_account, ...source.source_accounts].filter(Boolean)),
         ] as string[];
+        if (!preview.bookkeeping_ready) {
+          row.status = "partial";
+          row.summary =
+            "Оригинал сохранён; часть операций требует проверки. Сверь результат и явно сохрани данные месяца.";
+          row.details = [
+            ...new Set([
+              ...preview.exceptions,
+              ...(preview.identity?.evidence_gaps.map((gap) => gap.code) ?? []),
+            ]),
+          ];
+          continue;
+        }
         if (!usableMonthPreview(preview, account.id, mappings, expectedIdentities)) {
           row.status = "partial";
           row.summary = "Оригинал сохранён; счёт или бумаги требуют проверки.";
@@ -1493,11 +1517,8 @@ export async function processBrokerMonthlyFiles(
           // reconciliation. Leave the amount unconfirmed when it cannot be read.
         }
       }
-      const payoutIssues = row.operationIssues.filter(
-        (operation) => operation.classification !== "external_deposit",
-      );
-      const externalFundingIssues = row.operationIssues.filter(
-        (operation) => operation.classification === "external_deposit",
+      const { payoutIssues, fundingTransferIssues } = splitBrokerOperationIssues(
+        row.operationIssues,
       );
       const payoutState = payoutIssues.length ? "Нужна проверка" : payoutCountLabel(payoutCount);
       row.accountId = account.id;
@@ -1507,10 +1528,10 @@ export async function processBrokerMonthlyFiles(
       row.endingCash = endingCash;
       row.payouts = payoutState;
       row.payoutsStatus = payoutIssues.length ? "needs_review" : "ready";
-      row.externalFundingStatus = externalFundingIssues.length ? "needs_review" : "none";
+      row.fundingTransferStatus = fundingTransferIssues.length ? "needs_review" : "none";
       const verifiedSummary = [
         `позиции: ${base.accepted.position_ids.length}`,
-        `остаток: ${endingCash == null ? "не подтверждён" : `${endingCash} ₽`}`,
+        `остаток: ${endingCash == null ? "не подтверждён" : formatMoney(endingCash)}`,
         `сделки: ${base.accepted.trade_ids.length}`,
         `выплаты: ${payoutState}`,
       ].join(" · ");
@@ -1563,11 +1584,8 @@ export async function processBrokerMonthlyFiles(
           (item) => item.document_sha256 === outcome?.item?.document_sha256,
         );
         row.operationIssues = sourceItem?.operation_issues ?? [];
-        const payoutIssues = row.operationIssues.filter(
-          (operation) => operation.classification !== "external_deposit",
-        );
-        const externalFundingIssues = row.operationIssues.filter(
-          (operation) => operation.classification === "external_deposit",
+        const { payoutIssues, fundingTransferIssues } = splitBrokerOperationIssues(
+          row.operationIssues,
         );
         row.accountId = accountReadback.id;
         row.accountName = accountReadback.name;
@@ -1584,8 +1602,8 @@ export async function processBrokerMonthlyFiles(
           : payoutCount === null
             ? "unavailable"
             : "ready";
-        row.externalFundingStatus = externalFundingIssues.length ? "needs_review" : "none";
-        row.summary = `Счёт «${accountReadback.name}»: позиции ${readback.accepted.position_ids.length}; остаток ${endingCash == null ? "не подтверждён" : `${endingCash} ₽`}; сделки ${readback.accepted.trade_ids.length}; выплаты ${row.payouts}.`;
+        row.fundingTransferStatus = fundingTransferIssues.length ? "needs_review" : "none";
+        row.summary = `Счёт «${accountReadback.name}»: позиции ${readback.accepted.position_ids.length}; остаток ${endingCash == null ? "не подтверждён" : formatMoney(endingCash)}; сделки ${readback.accepted.trade_ids.length}; выплаты ${row.payouts}.`;
       }
     }
   }

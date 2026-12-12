@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
@@ -49,5 +49,19 @@ describe("MonthNavigationGuard", () => {
 
     expect(onDiscard).toHaveBeenCalledWith("/v2/reports");
     expect(screen.getByTestId("location")).toHaveTextContent("/v2/reports");
+  });
+
+  it("leaves the current page after confirming a browser Back popstate", async () => {
+    const onDiscard = vi.fn();
+    renderGuard(onDiscard);
+    const go = vi.spyOn(window.history, "go").mockImplementation(() => undefined);
+
+    fireEvent(window, new PopStateEvent("popstate"));
+    expect(screen.getByRole("alertdialog", { name: "Несохранённые изменения" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Перейти без сохранения" }));
+
+    await waitFor(() => expect(go).toHaveBeenCalledWith(-2));
+    expect(onDiscard).toHaveBeenCalledWith();
+    go.mockRestore();
   });
 });

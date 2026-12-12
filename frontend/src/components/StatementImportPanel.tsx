@@ -1019,9 +1019,9 @@ export function StatementImportPanel({
                 <Th className="statement-import__prepare-table__instrument">Инструмент</Th>
                 <Th className="statement-import__prepare-table__account">Счёт</Th>
                 <Th className="statement-import__prepare-table__event">Событие</Th>
-                <Th numeric>Брутто</Th>
+                <Th numeric>Сумма до налога</Th>
                 <Th numeric>Налог</Th>
-                <Th numeric>Нетто</Th>
+                <Th numeric>Чистая сумма</Th>
                 <Th className="statement-import__prepare-table__class">Класс</Th>
                 <Th className="statement-import__prepare-table__decision">Кандидаты / решение</Th>
               </tr>

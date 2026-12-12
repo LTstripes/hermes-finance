@@ -56,7 +56,7 @@ export function UiV2DataSubnav({ active, monthId }: { active: DataAppSection; mo
       label="Разделы настроек"
       tabs={SETTINGS_SECTIONS.map((section) => ({
         label: section.label,
-        active: active === section.id || (active === "source-intake" && section.id === "app"),
+        active: active === section.id || (active === "source-intake" && section.id === "sources"),
         to: dataAppPath(section.id, monthId, location.search, location.hash),
       }))}
     />
