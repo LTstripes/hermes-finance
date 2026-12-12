@@ -1,7 +1,8 @@
 import type { BrokerMonthPreview } from "../../api/brokerMonths";
 import type { MyBrokerDocument } from "../../api/mybrokerImport";
-import { formatDate, formatMoney } from "../../lib/format";
+import { formatDate } from "../../lib/format";
 import { normalizeMoneyInput, sumMoneyAmounts } from "../../lib/money";
+import { moneyText } from "../../ui-v2/valueFormat";
 import { brokerSourceTitle } from "../../lib/ownerCopy";
 import styles from "./BrokerMonthReview.module.css";
 
@@ -25,61 +26,65 @@ export function sourceTotal(document: MyBrokerDocument, side: Side, includeCash 
     : null;
 }
 const amount = (value: string | null) =>
-  value === null || normalizeMoneyInput(value) === null ? "Неизвестно" : formatMoney(value);
+  value === null || normalizeMoneyInput(value) === null
+    ? "Неизвестно"
+    : moneyText({ amount: value, currency: "RUB" });
 
 const COPY: Record<string, { title: string; action: string }> = {
   instrument_currency_unproven: {
     title: "Валюта инструмента не подтверждена",
     action:
-      "Подтверди валюту в каталоге по доказательству и повтори Preview. RUB автоматически не назначается.",
+      "Подтверди валюту в каталоге по доказательству и повтори проверку. Рубли автоматически не назначаются.",
   },
   instrument_type_unproven: {
     title: "Тип инструмента не подтверждён",
-    action: "Уточни тип в каталоге по исходным данным и повтори Preview.",
+    action: "Уточни тип в каталоге по исходным данным и повтори проверку.",
   },
   source_month_range_mismatch: {
     title: "Период источника не совпадает с месяцем",
-    action: "Открой соответствующий DRAFT или выбери полный XML текущего месяца и повтори Preview.",
+    action:
+      "Открой соответствующий черновик или выбери полный XML текущего месяца и повтори проверку.",
   },
   reporting_month_closed: {
     title: "Месяц закрыт",
-    action: "В закрытом месяце доступно чтение; сохранение source-DRAFT недоступно.",
+    action: "В закрытом месяце доступно чтение; сохранение черновика исходной оценки недоступно.",
   },
   account_mapping_conflict: {
     title: "Привязка счёта противоречит источнику",
-    action: "Проверь точные aliases и целевой счёт, затем получи свежий Preview.",
+    action: "Проверь точные названия источника и целевой счёт, затем повтори проверку.",
   },
   source_account_conflict: {
-    title: "Исходные aliases относятся к разным счетам",
+    title: "Исходные названия относятся к разным счетам",
     action: "Разреши противоречие привязок; не выбирай счёт по похожему имени.",
   },
   broker_month_preview_stale: {
-    title: "Preview устарел",
-    action: "Повтори Preview после изменения источников или справочников и заново проверь сводку.",
+    title: "Предварительная проверка устарела",
+    action: "Повтори проверку после изменения источников или справочников и заново проверь сводку.",
   },
   source_projection_changed: {
     title: "Принятые доказательства изменились",
-    action: "Обнови состояние и повтори Preview; прежняя сводка больше не подтверждает источник.",
+    action: "Обнови состояние и повтори проверку; прежняя сводка больше не подтверждает источник.",
   },
   source_economic_conflict: {
     title: "Источник противоречит принятым фактам",
-    action: "Сверь оригиналы и принятые данные. Получи свежий Preview после разрешения конфликта.",
+    action: "Сверь оригиналы и принятые данные. Повтори проверку после разрешения конфликта.",
   },
   overlapping_endpoint_conflict: {
     title: "Пересекающиеся источники противоречат друг другу",
-    action: "Сверь пересекающиеся оригиналы и повтори Preview после разрешения конфликта.",
+    action: "Сверь пересекающиеся оригиналы и повтори проверку после разрешения конфликта.",
   },
   settlement_cash_missing_or_ambiguous: {
     title: "Денежная строка расчётов отсутствует или неоднозначна",
-    action: "Связь расчётов проверяется отдельно в Money; сводка её не подтверждает.",
+    action: "Связь расчётов проверяется отдельно в денежных операциях; сводка её не подтверждает.",
   },
 };
 const ACTIONS: Record<string, string> = {
   money_semantics_unsupported:
-    "Разбери подтверждённые денежные строки отдельно в Money; это сохранение их не классифицирует.",
+    "Разбери подтверждённые денежные строки отдельно в разделе денежных операций; это сохранение их не классифицирует.",
   commission_basis_unresolved:
     "Подтверди доказательства комиссии отдельно; общая сводка не заменяет это решение.",
-  settlement_principal_unresolved: "Сверь исходные расчёты и их доказательства отдельно в Money.",
+  settlement_principal_unresolved:
+    "Сверь исходные расчёты и их доказательства отдельно в разделе денежных операций.",
   unparsed_source_rows:
     "Открой полный состав источника и проверь неразобранные строки; они остаются нерешёнными.",
   "4_Transfers_unsupported":
@@ -130,21 +135,21 @@ export function BrokerMonthSummary({
   )?.target_name;
   const gaps = identity?.evidence_gaps ?? [];
   return (
-    <section aria-label="Сводка исходного DRAFT" className={styles.summary}>
-      <h3>Сводка исходного DRAFT</h3>
+    <section aria-label="Сводка исходного черновика" className={styles.summary}>
+      <h3>Сводка исходного черновика</h3>
       <p role="status">
         <strong>
           {!preview.can_apply
-            ? "Сохранение source-DRAFT недоступно"
+            ? "Сохранение черновика исходной оценки недоступно"
             : preview.bookkeeping_ready
-              ? "Можно сохранить source-DRAFT"
-              : "Можно сохранить неполный source-DRAFT"}
+              ? "Можно сохранить черновик исходной оценки"
+              : "Можно сохранить неполный черновик исходной оценки"}
           .
         </strong>{" "}
         {!preview.can_apply
-          ? "Разреши конфликт и получи свежий Preview."
+          ? "Разреши конфликт и повтори проверку."
           : !preview.bookkeeping_ready
-            ? "Неполнота останется в черновике; это не готовность к Close."
+            ? "Неполнота останется в черновике; это не готовность закрыть месяц."
             : "Готовность брокерского компонента к общей проверке не означает закрытие месяца."}
       </p>
       <Diagnostics codes={preview.conflicts} title="Конфликты источника или идентичности" />
@@ -156,7 +161,7 @@ export function BrokerMonthSummary({
       !preview.exceptions.length &&
       !preview.conflicts.length &&
       !gaps.length ? (
-        <p>Причина неполноты не указана в Preview — неизвестно.</p>
+        <p>Причина неполноты не указана в предварительной проверке — неизвестно.</p>
       ) : null}
       <p>
         <strong>
@@ -175,13 +180,13 @@ export function BrokerMonthSummary({
           </dd>
         </div>
         <div>
-          <dt>Отдельный RUB cash</dt>
+          <dt>Отдельный денежный остаток в рублях</dt>
           <dd>
             {amount(sourceCash(document, "beginning"))} → {amount(sourceCash(document, "ending"))}
           </dd>
         </div>
         <div>
-          <dt>Общая оценка источника, включая cash</dt>
+          <dt>Общая оценка источника, включая рублёвый остаток</dt>
           <dd>
             {amount(sourceTotal(document, "beginning"))} → {amount(sourceTotal(document, "ending"))}
           </dd>
@@ -192,7 +197,7 @@ export function BrokerMonthSummary({
         {formatDate(preview.ending_date)}. Это оценки брокера, не точная экономическая доходность.
       </p>
       <p>
-        Aliases счёта: существующих{" "}
+        Псевдонимы счёта: существующих{" "}
         {preview.account_aliases.filter((a) => a.action === "reuse").length}; новых решений{" "}
         {preview.account_bindings.length}.
       </p>
@@ -203,7 +208,7 @@ export function BrokerMonthSummary({
           {identity.instruments.filter((i) => i.action === "stage_create").length}. Привязки
           инструментов: существующих{" "}
           {identity.instruments.filter((i) => i.mapping_action === "reuse").length}; новых в
-          source-DRAFT{" "}
+          черновик исходной оценки{" "}
           {identity.instruments.filter((i) => i.mapping_action === "stage_create").length}.
         </p>
       ) : null}
@@ -223,11 +228,11 @@ export function BrokerMonthSummary({
                 {instrument.currency ?? "Валюта неизвестна"} ·{" "}
                 {instrument.action === "reuse"
                   ? `Инструмент каталога #${instrument.hermes_id} переиспользуется`
-                  : "Планируется новый инструмент по доказательствам Preview"}{" "}
+                  : "Планируется новый инструмент по результатам предварительной проверки"}{" "}
                 ·{" "}
                 {instrument.mapping_action === "reuse"
                   ? "Существующая привязка"
-                  : "Новая привязка в source-DRAFT"}
+                  : "Новая привязка в черновике исходной оценки"}
                 .
                 {instrument.evidence_gaps.length
                   ? ` Недостающие доказательства: ${instrument.evidence_gaps.join(", ")}.`
@@ -248,15 +253,15 @@ export function BrokerMonthSummary({
           )}
         </details>
       ) : (
-        <p>Решения по инструментам в Preview не указаны — неизвестно.</p>
+        <p>Решения по инструментам не указаны — неизвестно.</p>
       )}
       <p>
         Покрытие счёта, себестоимость, налоги и НКД не подтверждены этой сводкой. Денежные связи,
-        комиссии и НКД проверяются отдельно в Money; Close и точные XIRR/TWRR требуют своих
-        доказательств.
+        комиссии и НКД проверяются отдельно в разделе денежных операций; закрытие и точная
+        доходность требуют своих доказательств.
       </p>
       <details>
-        <summary>Технические причины Preview</summary>
+        <summary>Технические причины предварительной проверки</summary>
         <ul>
           {[
             ...new Set([...preview.conflicts, ...preview.exceptions, ...gaps.map((g) => g.code)]),

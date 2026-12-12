@@ -1623,7 +1623,6 @@ export default function UiV2PayoutForecastPage() {
     },
     [closeStepActive, month],
   );
-
   useEffect(() => {
     if (location.hash !== "#statement-import" || !month || !statementDisclosure.current) return;
     const disclosure = statementDisclosure.current;

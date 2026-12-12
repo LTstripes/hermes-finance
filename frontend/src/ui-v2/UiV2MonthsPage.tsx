@@ -11,9 +11,10 @@ import {
   parseMonthlyCloseReturnContext,
   withMonthlyCloseReturn,
 } from "../components/month-close/navigation";
-import { ConfirmDialog, OverflowMenu, OverflowMenuItem } from "../components/ui";
+import { Badge, ButtonLink, ConfirmDialog, OverflowMenu, OverflowMenuItem } from "../components/ui";
 import { getCapitalComposition, getPassiveIncomeHistory } from "../api/analytics";
 import { formatMonth } from "../lib/format";
+import { MONTH_STATUS_LABELS } from "../lib/labels";
 import { lastDayOfMonth, nextPeriod } from "../lib/period";
 import { queryKeys } from "../queryClient";
 import { UiV2Shell } from "./UiV2Shell";
@@ -228,9 +229,9 @@ export default function UiV2MonthsPage() {
   function monthActions(month: ReportingMonth) {
     return (
       <div className={styles.actions}>
-        <Link className={styles.primary} to={monthWorkspacePath(month.id)}>
+        <ButtonLink className={styles.primary} to={monthWorkspacePath(month.id)} variant="primary">
           Открыть
-        </Link>
+        </ButtonLink>
         <OverflowMenu label={`Действия месяца ${formatMonth(month.year, month.month)}`}>
           <OverflowMenuItem disabled={busy} onClick={() => startClone(month)}>
             Копировать
@@ -285,7 +286,11 @@ export default function UiV2MonthsPage() {
     return (
       <tr key={month.id} data-testid={`reports-row-${month.id}`}>
         <th scope="row">{monthName(month)}</th>
-        <td>{month.status === "closed" ? "Закрыт" : "Черновик"}</td>
+        <td>
+          <Badge tone={month.status === "closed" ? "closed" : "draft"}>
+            {MONTH_STATUS_LABELS[month.status]}
+          </Badge>
+        </td>
         <td className={styles.money} title={moneyText(capital, "—")}>
           <span className={styles.mobileLabel} aria-hidden="true">
             Ликвидный капитал
@@ -307,7 +312,12 @@ export default function UiV2MonthsPage() {
   return (
     <UiV2Shell
       busy={monthsQuery.isPending || busy}
-      showRefresh={false}
+      onRefresh={async () => {
+        await monthsQuery.refetch();
+        if (latestClosed) {
+          await Promise.all([compositionQuery.refetch(), incomeQuery.refetch()]);
+        }
+      }}
       header={<h1>Все месяцы</h1>}
     >
       <div className={styles.toolbar}>
@@ -331,20 +341,6 @@ export default function UiV2MonthsPage() {
           type="button"
         >
           Создать другой период
-        </button>
-        <button
-          className={styles.secondary}
-          disabled={busy || monthsQuery.isFetching}
-          onClick={() => {
-            void monthsQuery.refetch();
-            if (latestClosed) {
-              void compositionQuery.refetch();
-              void incomeQuery.refetch();
-            }
-          }}
-          type="button"
-        >
-          Обновить список
         </button>
       </div>
 

@@ -146,7 +146,7 @@ export function InstrumentCashIncome({
                   value={account}
                   onChange={(e) => change(setAccount, e.target.value)}
                 >
-                  <option value="">Выберите счёт</option>
+                  <option value="">Выбери счёт</option>
                   {(accounts ?? [])
                     .filter((a) => ["brokerage", "iis"].includes(a.account_type))
                     .map((a) => (
@@ -163,7 +163,7 @@ export function InstrumentCashIncome({
                   value={instrument}
                   onChange={(e) => change(setInstrument, e.target.value)}
                 >
-                  <option value="">Выберите бумагу</option>
+                  <option value="">Выбери бумагу</option>
                   {(instruments.data ?? []).map((i) => (
                     <option key={i.id} value={i.id}>
                       {i.short_name === undefined ? i.name : (i.short_name ?? "Без названия")}
@@ -192,7 +192,7 @@ export function InstrumentCashIncome({
               </label>
             </div>
             {!valid ? (
-              <p>Выберите счёт, бумагу и период: начальная дата должна быть раньше конечной.</p>
+              <p>Выбери счёт, бумагу и период: начальная дата должна быть раньше конечной.</p>
             ) : null}
             <button
               className={styles.inlineButton}
@@ -215,10 +215,10 @@ export function InstrumentCashIncome({
             <p role="status">Проверяем записи и текущие подтверждения…</p>
           ) : null}
           {matching && result.isError ? (
-            <p role="alert">Не удалось проверить выплаты. Повторите чтение.</p>
+            <p role="alert">Не удалось проверить выплаты. Повтори чтение.</p>
           ) : null}
           {data && !fresh ? (
-            <p role="alert">Ответ не соответствует выбранному контексту. Повторите чтение.</p>
+            <p role="alert">Ответ не соответствует выбранному контексту. Повтори чтение.</p>
           ) : null}
           {fresh ? (
             <div>
@@ -312,7 +312,7 @@ export function InstrumentCashIncome({
                   </p>
                   <code style={{ overflowWrap: "anywhere" }}>
                     {data.dependency_fingerprint ??
-                      "Проверка версий недоступна: нет полного журнала изменений записи. Повторите чтение для нового снимка."}
+                      "Проверка версий недоступна: нет полного журнала изменений записи. Повтори чтение для нового снимка."}
                   </code>
                 </details>
               </section>

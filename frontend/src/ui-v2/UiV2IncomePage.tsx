@@ -350,7 +350,7 @@ function PassiveSection({
               onChange={(event) => onSelect(Number(event.target.value))}
               value={selectedMonth ? String(selectedMonth.id) : ""}
             >
-              {!selectionValid ? <option value="">Выберите закрытый отчёт</option> : null}
+              {!selectionValid ? <option value="">Выбери закрытый отчёт</option> : null}
               {closedMonths.map((month) => (
                 <option key={month.id} value={month.id}>
                   {formatMonth(month.year, month.month)}
@@ -387,7 +387,7 @@ function PassiveSection({
             selectedId={selectionValid ? (selectedMonth?.id ?? null) : null}
           />
           {!selectionValid ? (
-            <UiV2WidgetState title="Выберите только закрытый отчёт для фактической разбивки" />
+            <UiV2WidgetState title="Выбери только закрытый отчёт для фактической разбивки" />
           ) : !factReady ? (
             <UiV2WidgetState retry={retryFact} />
           ) : selected ? (

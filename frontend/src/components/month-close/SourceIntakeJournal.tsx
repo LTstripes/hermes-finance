@@ -528,7 +528,7 @@ export function SourceIntakeJournal({
       <h3>Разбор и оставшиеся исключения</h3>
       <p>
         Наблюдения и решения сохраняются локально. Оригинал остаётся у тебя: после перезагрузки
-        выбери тот же XML. Сохранённый разбор ещё не финансовый DRAFT.
+        выбери тот же XML. Сохранённый разбор ещё не принят в финансовый черновик.
       </p>
       {!closed && (
         <Button type="button" disabled={blocked || !file} onClick={() => void saveParsing()}>
@@ -563,7 +563,7 @@ export function SourceIntakeJournal({
           <p role="status">
             Сохранено наблюдений: {data.observations.length}. Версия: {data.head_seq}.{" "}
             {data.finance_link
-              ? "Есть проверенная ссылка на строгий DRAFT."
+              ? "Есть проверенная связь с финансовым черновиком."
               : "Финансовое принятие не подтверждено."}
           </p>
           <label className={styles.review}>
@@ -576,7 +576,7 @@ export function SourceIntakeJournal({
                 changed();
               }}
             />
-            RUB по умолчанию — допущение Owner, не доказательство валюты бумаги
+            Рубли по умолчанию — допущение владельца, не доказательство валюты бумаги
           </label>
           <label className={styles.field}>
             Явная валюта предложения для счёта (необязательно)
@@ -603,16 +603,16 @@ export function SourceIntakeJournal({
               disabled={blocked || !file}
               onClick={() => void inspectChanges(matchingReceipt.request_id)}
             >
-              Проверить связь с принятым DRAFT
+              Проверить связь с принятым черновиком
             </Button>
           )}
           {reviewed && (
             <div role="status">
               <p>
-                Preview: финансовых изменений — 0.{" "}
+                При проверке финансовых изменений нет.{" "}
                 {reviewed.intent.finance_request_id
-                  ? "Ссылка проверяется по принятому строгому DRAFT; его исключения сохраняются."
-                  : "Сохраняются только предложения и provenance; Close не разрешается этим решением."}
+                  ? "Связь проверяется по принятому финансовому черновику; его исключения сохраняются."
+                  : "Сохраняются только предложения и происхождение данных; это решение не разрешает закрыть месяц."}
               </p>
               <Button type="button" disabled={blocked || !file} onClick={() => void confirm()}>
                 Подтвердить сохранение разбора
@@ -630,8 +630,8 @@ export function SourceIntakeJournal({
             </ul>
             <p>
               Позиции: {data.document.positions.length}, сделки: {data.document.trades.length},
-              Money: {data.document.money.length}. Неизвестные поля сохранены как наблюдения; их
-              финансовый смысл не установлен.
+              Денежных операций: {data.document.money.length}. Неизвестные поля сохранены как
+              наблюдения; их финансовый смысл не установлен.
             </p>
           </details>
         </>

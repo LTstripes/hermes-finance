@@ -99,13 +99,13 @@ export function SourceIdentityInbox({
     onReview([...decisions.values()]);
   }
   return (
-    <section aria-label="Очередь identity источника" className={styles.stack}>
+    <section aria-label="Очередь идентификации источника" className={styles.stack}>
       <p>
-        Исходные кандидаты: MATCHED — {matched.length}; PENDING REVIEW — {pending.length}. Разобраны
-        все строки оригинала. Это ещё не принятый финансовый DRAFT.
+        Результаты сопоставления: совпало — {matched.length}; нужна проверка — {pending.length}.
+        Разобраны все строки оригинала. Это ещё не принятый финансовый черновик.
       </p>
       <p>
-        Unsupported financial evidence — {preview.exceptions.length}. Доказательства Money и Close
+        Нераспознанных финансовых данных: {preview.exceptions.length}. Денежные операции и закрытие
         проверяются отдельно.
       </p>
       {pending.length > 0 || original.lookupConsent ? (
@@ -116,7 +116,7 @@ export function SourceIdentityInbox({
             disabled={disabled}
             onChange={(e) => session.consent(e.target.checked)}
           />{" "}
-          Разрешаю автоматический поиск публичных ISIN в MOEX ISS для этой сессии
+          Разрешаю поиск бумаг в публичном каталоге Московской биржи для этой сессии
         </label>
       ) : null}
       <p>
@@ -134,7 +134,7 @@ export function SourceIdentityInbox({
             onReview([]);
           }}
         >
-          Обновить публичные варианты и Preview
+          Обновить публичные варианты и проверить
         </Button>
       ) : null}
       <details className={styles.sourceName}>
@@ -142,7 +142,8 @@ export function SourceIdentityInbox({
         <ul>
           {matched.map((i) => (
             <li key={i.isin}>
-              {i.source_name} · {i.isin} · {i.instrument_type} · {i.currency ?? "UNKNOWN"} · MATCHED
+              {i.source_name} · {i.isin} · {i.instrument_type} · {i.currency ?? "валюта неизвестна"}{" "}
+              · совпало
               {i.hermes_id == null
                 ? " — подтверждённое предложение создания"
                 : ` · #${i.hermes_id}`}
@@ -157,10 +158,10 @@ export function SourceIdentityInbox({
       {pending.length ? (
         <>
           <p>
-            Одна очередь оставшихся исключений. Отложенные строки остаются видимыми и блокируют
-            DRAFT всего оригинала.
+            Остались строки без решения. Отложенные строки остаются видимыми и блокируют сохранение
+            всего исходного черновика.
           </p>
-          <Table aria-label="Ручная очередь identity">
+          <Table aria-label="Очередь ручной идентификации">
             <thead>
               <tr>
                 <Th>Бумага источника</Th>
@@ -177,7 +178,7 @@ export function SourceIdentityInbox({
                     <Td>
                       {item.source_name ?? "Имя неизвестно"}
                       <br />
-                      {item.isin} · {item.instrument_type ?? "UNKNOWN"}
+                      {item.isin} · {item.instrument_type ?? "тип неизвестен"}
                       <br />
                       Строки:{" "}
                       {item.observations?.map((r) => `${r.section} #${r.ordinal + 1}`).join(", ")}
@@ -203,7 +204,7 @@ export function SourceIdentityInbox({
                         </label>
                         <p>
                           {assessments?.find((a) => a.isin === item.isin)?.currency_assessment
-                            .effective_currency ?? "UNKNOWN"}
+                            .effective_currency ?? "валюта неизвестна"}
                           {" · "}
                           {currencyProvenanceTitle(
                             assessments?.find((a) => a.isin === item.isin)?.currency_assessment
@@ -223,7 +224,7 @@ export function SourceIdentityInbox({
                             setChoices((prior) => ({ ...prior, [item.isin]: e.target.value }))
                           }
                         >
-                          <option value="">Отложить — оставить PENDING REVIEW</option>
+                          <option value="">Отложить — оставить на проверку</option>
                           {item.candidates?.map((c) => (
                             <option
                               key={c.hermes_id}
@@ -231,7 +232,7 @@ export function SourceIdentityInbox({
                               disabled={c.reasons.length > 0}
                             >
                               #{c.hermes_id} {c.name} · {c.isin ?? "NULL-ISIN"} ·{" "}
-                              {c.currency ?? "UNKNOWN"} {c.reasons.join(", ")}
+                              {c.currency ?? "валюта неизвестна"} {c.reasons.join(", ")}
                             </option>
                           ))}
                           {official?.candidates.map((c) => (
@@ -246,7 +247,7 @@ export function SourceIdentityInbox({
                                 new Date(official.expires_at).getTime() <= Date.now()
                               }
                             >
-                              Создать: {c.name} · {c.secid} · {c.currency ?? "UNKNOWN"}{" "}
+                              Создать: {c.name} · {c.secid} · {c.currency ?? "валюта неизвестна"}{" "}
                               {c.reasons.join(", ")}{" "}
                               {c.currency && c.currency !== "RUB"
                                 ? "instrument_currency_unsupported"

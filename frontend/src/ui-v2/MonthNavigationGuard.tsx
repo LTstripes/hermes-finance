@@ -21,6 +21,7 @@ export function MonthNavigationGuard({
   const location = useLocation();
   const navigate = useNavigate();
   const [destination, setDestination] = useState<string | null>(null);
+  const [popPending, setPopPending] = useState(false);
   const href = `${location.pathname}${location.search}${location.hash}`;
   const token = useId();
   const historyGuard = useRef(false);
@@ -28,8 +29,7 @@ export function MonthNavigationGuard({
   const latest = useRef({ pending, onDiscard });
   latest.current = { pending, onDiscard };
   const blocked = dirty || pending;
-  // BrowserRouter can commit a POP before a later window listener runs. A
-  // same-location sentinel keeps the mounted form intact for that first POP.
+
   useEffect(() => {
     if (!blocked) return;
     const protect = () => {
@@ -40,19 +40,14 @@ export function MonthNavigationGuard({
     if (!historyGuard.current || window.history.state?.monthNavigationGuard !== token) protect();
     const guardBack = () => {
       if (allowPop.current) return;
-      if (!latest.current.pending && window.confirm(discardDescription)) {
-        allowPop.current = true;
-        historyGuard.current = false;
-        latest.current.onDiscard?.();
-        window.setTimeout(() => window.history.back(), 0);
-      } else {
-        protect();
-        if (latest.current.pending) setDestination(href);
-      }
+      protect();
+      if (!latest.current.pending) setPopPending(true);
+      else setDestination(href);
     };
     window.addEventListener("popstate", guardBack);
     return () => window.removeEventListener("popstate", guardBack);
-  }, [blocked, discardDescription, href, token]);
+  }, [blocked, href, token]);
+
   useEffect(() => {
     if (blocked || !historyGuard.current || window.history.state?.monthNavigationGuard !== token)
       return;
@@ -60,6 +55,7 @@ export function MonthNavigationGuard({
     historyGuard.current = false;
     window.history.back();
   }, [blocked, token]);
+
   useEffect(() => {
     if (!dirty && !pending) return;
     const guardLinks = (event: MouseEvent) => {
@@ -87,20 +83,34 @@ export function MonthNavigationGuard({
       window.removeEventListener("beforeunload", guardUnload);
     };
   }, [dirty, pending, href, location.pathname, location.search]);
+
   return (
     <ConfirmDialog
-      open={destination !== null}
+      open={destination !== null || popPending}
       title={pending ? "Сохранение ещё не подтверждено" : discardTitle}
       description={
         pending
-          ? "Сначала заверши запрос или повторное чтение результата в этой форме. Повторная отправка не выполняется."
+          ? "Сначала дождись завершения запроса или перечитай его результат. Повторная отправка не выполняется."
           : discardDescription
       }
       cancelLabel="Остаться"
       confirmLabel={pending ? "Вернуться к форме" : discardLabel}
-      onCancel={() => setDestination(null)}
+      onCancel={() => {
+        setDestination(null);
+        setPopPending(false);
+      }}
       onConfirm={() => {
-        if (!pending && destination) {
+        if (pending) {
+          setDestination(null);
+          return;
+        }
+        if (popPending) {
+          allowPop.current = true;
+          historyGuard.current = false;
+          onDiscard?.();
+          setPopPending(false);
+          window.setTimeout(() => window.history.go(-2), 0);
+        } else if (destination) {
           const replace = window.history.state?.monthNavigationGuard === token;
           allowPop.current = true;
           historyGuard.current = false;

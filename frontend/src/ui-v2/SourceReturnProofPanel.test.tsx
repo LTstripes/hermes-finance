@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { SourceReturnProofPanel } from "./SourceReturnProofPanel";
 
@@ -43,7 +44,11 @@ it("requires explicit Preview consent and recovers a lost ACK by GET without ano
   });
   vi.stubGlobal("fetch", fetcher);
   const refresh = vi.fn(async () => undefined);
-  render(<SourceReturnProofPanel {...props} refresh={refresh} />);
+  render(
+    <MemoryRouter>
+      <SourceReturnProofPanel {...props} refresh={refresh} />
+    </MemoryRouter>,
+  );
   await user.upload(
     screen.getByLabelText("Оригиналы для подтверждения"),
     new File(["synthetic"], "source.xml", { type: "application/xml" }),
@@ -75,19 +80,23 @@ it("discards late Preview after originals change and never enables an old confir
     ),
   );
   const view = render(
-    <SourceReturnProofPanel key="SYNTH" {...props} refresh={async () => undefined} />,
+    <MemoryRouter>
+      <SourceReturnProofPanel key="SYNTH" {...props} refresh={async () => undefined} />
+    </MemoryRouter>,
   );
   const input = screen.getByLabelText("Оригиналы для подтверждения");
   await user.upload(input, new File(["first"], "first.xml", { type: "application/xml" }));
   await user.click(screen.getByRole("button", { name: "Проверить оригиналы" }));
   // Leaving the account unmounts this ephemeral form; a late response has no authority.
   view.rerender(
-    <SourceReturnProofPanel
-      key="OTHER"
-      {...props}
-      account="OTHER"
-      refresh={async () => undefined}
-    />,
+    <MemoryRouter>
+      <SourceReturnProofPanel
+        key="OTHER"
+        {...props}
+        account="OTHER"
+        refresh={async () => undefined}
+      />
+    </MemoryRouter>,
   );
   await act(async () => finish(json(preview)));
   expect(screen.getByText("Счёт источника: OTHER")).toBeVisible();

@@ -165,7 +165,7 @@ export default function SpendingRulesPage() {
     action?.kind === "merge"
       ? targetCategory
         ? `Все операции „${action.from.name}“ за все месяцы перейдут в „${targetCategory.name}“. Категории банка „${action.from.name}“ будут относиться к „${targetCategory.name}“.`
-        : "Выберите категорию."
+        : "Выбери категорию."
       : action?.kind === "rule"
         ? "Уже загруженные операции не изменятся. При следующей загрузке такие операции снова попадут в „Нужно решить“."
         : "Запись месяца снова будет учитываться отдельно.";
@@ -209,7 +209,7 @@ export default function SpendingRulesPage() {
         <ExpenseTabs />
         {failed && (
           <UiV2Notice title="Не удалось подтвердить сохранение" alert>
-            Проверьте категории и правила.
+            Проверь категории и правила.
           </UiV2Notice>
         )}
         {categories.isError && <UiV2WidgetState retry={() => void categories.refetch()} />}
@@ -340,7 +340,7 @@ export default function SpendingRulesPage() {
         )}
         {rules.data && links.data && merchantRules.length === 0 && manageableLinks.length === 0 && (
           <p className={sheet.muted}>
-            Правил пока нет. Они появятся, когда вы примете решение при загрузке.
+            Правил пока нет. Они появятся, когда ты примешь решение при загрузке.
           </p>
         )}
         <ConfirmDialog
@@ -368,7 +368,7 @@ export default function SpendingRulesPage() {
                 value={target}
                 onChange={(event) => setTarget(event.target.value)}
               >
-                <option value="">Выберите категорию</option>
+                <option value="">Выбери категорию</option>
                 {mergeTargets.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.name}

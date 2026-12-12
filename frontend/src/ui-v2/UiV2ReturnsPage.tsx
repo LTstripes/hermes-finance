@@ -359,24 +359,14 @@ export default function UiV2ReturnsPage() {
   return (
     <div className={styles.page}>
       <UiV2Shell
-        showRefresh={false}
         active="returns"
         busy={loading}
+        onRefresh={() => queryClient.invalidateQueries({ queryKey: ["returns"] })}
         header={
           <div className={sheet.titleRow}>
             <h1>Доходность</h1>
             <span className={layout.chip}>
               Вся доступная история{singlePeriod ? ` · ${singlePeriod}` : ""}
-            </span>
-            <span className={sheet.titleLinks}>
-              <button
-                type="button"
-                className={layout.quiet}
-                disabled={loading}
-                onClick={() => void queryClient.invalidateQueries({ queryKey: ["returns"] })}
-              >
-                Обновить
-              </button>
             </span>
           </div>
         }
@@ -482,7 +472,7 @@ export default function UiV2ReturnsPage() {
               <InstrumentReferenceBatchAction isins={referenceIsins} />
             </div>
             {accounts.length === 0 ? (
-              <p role="alert">Выбранный счёт недоступен. Выберите другой счёт.</p>
+              <p role="alert">Выбранный счёт недоступен. Выбери другой счёт.</p>
             ) : (
               <>
                 <div className={layout.lead}>
@@ -846,7 +836,7 @@ export default function UiV2ReturnsPage() {
                                         )}
                                       </div>
                                       <small title={row.account.account_link?.source_account_id}>
-                                        {row.isin} ·
+                                        {row.isin} ·{" "}
                                         {row.kind === "bond"
                                           ? "Облигация"
                                           : row.kind === "stock"
@@ -1091,7 +1081,7 @@ export default function UiV2ReturnsPage() {
           title="История золота"
           description={
             goldNavigation.pending
-              ? "Подтверждение отправлено. Дождитесь результата."
+              ? "Подтверждение отправлено. Дождись результата."
               : "Есть несохранённые изменения. Уйти и потерять их?"
           }
           cancelLabel="Остаться"

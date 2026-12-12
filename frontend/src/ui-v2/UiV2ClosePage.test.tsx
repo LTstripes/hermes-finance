@@ -174,6 +174,18 @@ afterEach(() => {
 });
 
 describe("native Monthly Close work mode", () => {
+  it("preserves the brokers panel when adding the automatically selected month", async () => {
+    const { mount } = setup("/v2/close?panel=brokers");
+    mount();
+
+    await screen.findByRole("region", { name: "Рабочая область: Брокерские выписки" });
+    await waitFor(() =>
+      expect(screen.getByTestId("test-location")).toHaveTextContent(
+        "/v2/close?panel=brokers&month=12",
+      ),
+    );
+  });
+
   it("shows one broker workspace heading and no empty panel total", async () => {
     const { mount } = setup("/v2/close?month=12&panel=brokers");
     mount();
@@ -237,7 +249,7 @@ describe("native Monthly Close work mode", () => {
       },
     ];
     mount();
-    const details = await screen.findByText("Технические подробности");
+    const details = await screen.findByText("Подробности");
     expect(details.closest("details")).not.toHaveAttribute("open");
     fireEvent.click(details);
     const remarks = await screen.findByRole("region", { name: "Замечания к выпискам" });
@@ -262,7 +274,7 @@ describe("native Monthly Close work mode", () => {
     await screen.findByRole("heading", {
       name: "Не загружены брокерские выписки — капитал месяца будет неполным",
     });
-    expect(screen.getByRole("progressbar")).toHaveAttribute("max", "10");
+    expect(screen.getByRole("progressbar")).toHaveAttribute("max", "9");
     const kpis = screen.getByLabelText("Итоги месяца");
     expect(kpis).not.toHaveTextContent(/за месяц|к прошлому месяцу|%/);
     expect(kpis).toHaveTextContent("неполный · без брокерских счетов");
@@ -606,10 +618,7 @@ describe("native Monthly Close work mode", () => {
     expect(
       await screen.findByRole("heading", { name: "Выбери или создай отчётный месяц" }),
     ).toBeVisible();
-    expect(screen.getByRole("link", { name: /Все месяцы/ })).toHaveAttribute(
-      "href",
-      "/v2/data/months",
-    );
+    expect(screen.getByRole("link", { name: /Все месяцы/ })).toHaveAttribute("href", "/v2/reports");
     expect(screen.queryByText("Месяц не найден")).toBeNull();
     expect(state.workflowReads).toBe(0);
     expect(state.writes).toEqual([]);
@@ -794,7 +803,7 @@ describe("native Monthly Close work mode", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Открыть месяц заново" }));
     fireEvent.click(await screen.findByRole("button", { name: "Открыть заново" }));
     await waitFor(() => expect(state.writes).toEqual(["reopen"]));
-    expect(await screen.findByText("Черновик")).toBeVisible();
+    expect(await screen.findByText(/Черновик/)).toBeVisible();
   });
 
   it("keeps the cached review on focus, visibility, online and panel navigation; refresh is explicit", async () => {
@@ -1000,7 +1009,7 @@ describe("native Monthly Close work mode", () => {
     expect(state.workflow.month.status).toBe("draft");
     expect(screen.queryByRole("button", { name: "Действия месяца" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Открыть месяц заново" })).toBeNull();
-    expect(screen.queryByText("Месяц закрыт по вашему решению. Замечания сохранены.")).toBeNull();
+    expect(screen.queryByText("Месяц закрыт по твоему решению. Замечания сохранены.")).toBeNull();
     expect(state.writes).toEqual(["close"]);
   });
 });

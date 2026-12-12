@@ -163,6 +163,17 @@ export function GoalsWorkspace({
   const selectedMonthIdForView =
     isV2 && monthContext !== undefined ? monthContext : selectedMonthId;
 
+  const refreshData = useCallback(async () => {
+    const tasks: Promise<void>[] = [loadGoals()];
+    if (selectedMonthIdForView !== null) tasks.push(loadSummary(selectedMonthIdForView));
+    tasks.push(
+      listMonths()
+        .then(setMonths)
+        .catch((error) => setSummaryError(formatApiError(error))),
+    );
+    await Promise.all(tasks);
+  }, [loadGoals, loadSummary, selectedMonthIdForView]);
+
   useEffect(() => {
     if (selectedMonthIdForView == null) {
       setSummary([]);
@@ -272,7 +283,7 @@ export function GoalsWorkspace({
             value={selectedMonthIdForView ?? ""}
           >
             {isV2 && selectedMonthIdForView === null ? (
-              <option value="">Выберите отчётный месяц</option>
+              <option value="">Выбери отчётный месяц</option>
             ) : null}
             {isV2 &&
             selectedMonthIdForView !== null &&
@@ -511,9 +522,9 @@ export function GoalsWorkspace({
   if (isV2) {
     return (
       <UiV2Shell
-        showRefresh={false}
         active="income"
         busy={goalsLoading || summaryLoading}
+        onRefresh={refreshData}
         header={<h1>Доход и планы</h1>}
       >
         <IncomeTabs active="goals" monthId={selectedMonthIdForView} />

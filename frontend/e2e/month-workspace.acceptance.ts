@@ -48,7 +48,9 @@ test("one selection processes two XML accounts and reconciles the investment PDF
   await expect(result.getByRole("rowheader", { name: "Позиций" })).toBeVisible({
     timeout: 30_000,
   });
-  await expect(result.getByRole("rowheader")).toHaveCount(4);
+  await expect(result.getByRole("rowheader")).toHaveCount(5);
+  await expect(result.getByRole("rowheader", { name: "Выплаты" })).toBeVisible();
+  await expect(result.getByRole("rowheader", { name: "Пополнения" })).toBeVisible();
   const filesTable = page.getByRole("region", { name: "Файлы месяца" });
   await expect(filesTable.locator("tbody tr")).toHaveCount(3);
   const payoutReconciliation = page.getByRole("region", { name: "Сверка выплат" });
@@ -155,14 +157,17 @@ test("accepted XML can be replaced and deleted from the month file list", async 
   await expect(payoutRow).not.toContainText("0 записано");
   const filesTable = page.getByRole("region", { name: "Файлы месяца" });
   const originalRow = filesTable.getByRole("row").filter({ hasText: originalFile.name });
-  await expect(originalRow).toContainText("✓ Загружен");
+  await expect(originalRow).toContainText("Принят");
   await expect(filesTable.locator("tbody tr")).toHaveCount(1);
   const sourcesUrl = `/api/months/${month.id}/broker-sources`;
   const originalSources = await (await request.get(sourcesUrl)).json();
   expect(originalSources.items).toHaveLength(1);
   const originalSource = originalSources.items[0];
 
-  const correctedXml = originalXml.replace('real_rest="10"', 'real_rest="12"');
+  // Change the original bytes while preserving the same exact financial value.
+  // Replacing an accepted source requires an explicit month review because
+  // Apply withdraws the prior intake's deals and exclusively owned payouts.
+  const correctedXml = originalXml.replace('real_rest="10"', 'real_rest="10.00"');
   expect(correctedXml).not.toBe(originalXml);
   const correctedFile = {
     name: `Брокерский ${alias} (01.10.${String(year).slice(-2)}-31.10.${String(year).slice(-2)}) (1).xml`,
@@ -171,19 +176,69 @@ test("accepted XML can be replaced and deleted from the month file list", async 
   };
   await input.setInputFiles(correctedFile);
   const correctedRow = filesTable.getByRole("row").filter({ hasText: correctedFile.name });
-  await expect(correctedRow).toContainText("✓ Загружен", { timeout: 30_000 });
-  await expect(filesTable.locator("tbody tr")).toHaveCount(1);
+  await expect(correctedRow).toContainText("Нужна проверка", { timeout: 30_000 });
+  await expect(correctedRow).toContainText(
+    /перед заменой выписки №\d+ нужно проверить и подтвердить замену/,
+  );
   const correctedSources = await (await request.get(sourcesUrl)).json();
-  expect(correctedSources.items).toHaveLength(1);
-  expect(correctedSources.items[0].intake_id).not.toBe(originalSource.intake_id);
-  expect(correctedSources.items[0].document_sha256).not.toBe(originalSource.document_sha256);
+  expect(correctedSources.items).toHaveLength(2);
+  const pendingReplacementSource = correctedSources.items.find(
+    (item: { filename: string; intake_id: number | null; document_sha256: string }) =>
+      item.filename === correctedFile.name &&
+      item.document_sha256 !== originalSource.document_sha256,
+  );
+  expect(pendingReplacementSource?.intake_id).toEqual(expect.any(Number));
+  expect(pendingReplacementSource?.document_sha256).not.toBe(originalSource.document_sha256);
+
+  await page
+    .getByRole("button", {
+      name: `Разобрать и исправить #${pendingReplacementSource.intake_id}`,
+    })
+    .click();
+  const replacementPreviewResponse = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/broker-months/preview") &&
+      response.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "Проверить изменения", exact: true }).click();
+  expect((await replacementPreviewResponse).ok()).toBe(true);
+  const replacementConfirmation = page.getByRole("checkbox", {
+    name: `Подтверждаю замену предыдущей выписки №${originalSource.intake_id}.`,
+  });
+  const accountConfirmation = page.getByRole("checkbox", {
+    name: /Я подтверждаю, что номера договоров в таблице относятся к выбранному счёту\./,
+  });
+  const cashConfirmation = page.getByRole("checkbox", { name: /Заменить денежный остаток/ });
+  const saveMonth = page.getByRole("button", { name: "Сохранить данные месяца" });
+  await expect(replacementConfirmation).not.toBeChecked();
+  await expect(saveMonth).toBeDisabled();
+  if (await accountConfirmation.count()) await accountConfirmation.check();
+  if (await cashConfirmation.count()) await cashConfirmation.check();
+  await expect(saveMonth).toBeDisabled();
+  await replacementConfirmation.check();
+  await expect(saveMonth).toBeEnabled();
+  const replacementApplyResponse = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/broker-months/apply") && response.request().method() === "POST",
+  );
+  await saveMonth.click();
+  const appliedReplacement = await (await replacementApplyResponse).json();
+  expect(appliedReplacement.accepted).toMatchObject({
+    replaced_source_intake_id: originalSource.intake_id,
+    document: { document_sha256: pendingReplacementSource.document_sha256 },
+  });
+  await expect(filesTable.locator("tbody tr")).toHaveCount(1);
+  const acceptedSources = await (await request.get(sourcesUrl)).json();
+  expect(acceptedSources.items).toHaveLength(1);
+  expect(acceptedSources.items[0].intake_id).not.toBe(originalSource.intake_id);
+  expect(acceptedSources.items[0].document_sha256).toBe(pendingReplacementSource.document_sha256);
   const receipts = await (
     await request.get(`/api/broker-months?reporting_month_id=${month.id}`)
   ).json();
   expect(receipts).toHaveLength(2);
   const replacementReceipt = receipts.find(
     (receipt: { accepted?: { document?: { document_sha256?: string } } }) =>
-      receipt.accepted?.document?.document_sha256 === correctedSources.items[0].document_sha256,
+      receipt.accepted?.document?.document_sha256 === pendingReplacementSource.document_sha256,
   );
   expect(replacementReceipt).toBeDefined();
   const replacementRead = await (
@@ -191,7 +246,7 @@ test("accepted XML can be replaced and deleted from the month file list", async 
   ).json();
   expect(replacementRead.accepted).toMatchObject({
     replaced_source_intake_id: originalSource.intake_id,
-    document: { document_sha256: correctedSources.items[0].document_sha256 },
+    document: { document_sha256: pendingReplacementSource.document_sha256 },
   });
 
   const deleteButton = correctedRow.getByRole("button", { name: "Удалить файл" });
@@ -262,7 +317,10 @@ test("one clean Preview cannot assign a first-seen contract without account evid
       .getByRole("region", { name: "Файлы месяца" })
       .getByRole("row")
       .filter({ hasText: file.name });
-    await expect(fileRow).toContainText("Файл сохранён · данные не подтверждены");
+    await expect(fileRow).toContainText("Нужна проверка");
+    await expect(fileRow).toContainText(
+      "Оригинал сохранён; точный идентификатор не определяет счёт однозначно.",
+    );
     const mapAccount = fileRow.getByRole("button", { name: "Сопоставить счёт" });
     await expect(mapAccount).toBeVisible();
     await expect(page.getByRole("region", { name: "Требуется решение" })).toHaveCount(0);
@@ -333,7 +391,7 @@ test("an exact native account code enables one-action acceptance of a first-seen
   await expect(result.getByRole("rowheader", { name: "Позиций" })).toBeVisible({
     timeout: 30_000,
   });
-  await expect(result.getByRole("rowheader")).toHaveCount(4);
+  await expect(result.getByRole("rowheader")).toHaveCount(5);
   await expect(page.getByRole("region", { name: "Файлы месяца" }).locator("tbody tr")).toHaveCount(
     1,
   );
@@ -466,7 +524,7 @@ test("one selection applies two XML files and an exact depository payout PDF", a
     timeout: 30000,
   });
   expect(statementApplyAckDropped).toBe(true);
-  await expect(result.getByRole("rowheader")).toHaveCount(4);
+  await expect(result.getByRole("rowheader")).toHaveCount(5);
   expect(writes.filter((path) => path.endsWith("/broker-sources"))).toHaveLength(1);
   expect(writes.filter((path) => path.endsWith("/statement-import/apply"))).toHaveLength(1);
   const sources = await (await request.get(`/api/months/${month.id}/broker-sources`)).json();
@@ -516,7 +574,10 @@ test("one selection applies two XML files and an exact depository payout PDF", a
 });
 
 async function openDisclosure(page: Page, name: string) {
-  const summary = page.getByText(name, { exact: true });
+  const summary =
+    name === "Подробности"
+      ? page.getByTestId("broker-sources-technical-details").locator(":scope > summary")
+      : page.getByText(name, { exact: true });
   await expect(summary).toBeVisible();
   if (!(await summary.evaluate((element) => element.closest("details")?.open)))
     await summary.click();
@@ -712,13 +773,13 @@ test("Owner October workspace: one area, two XML accounts auto-apply and Close A
     expect(uploaded.results[index].item.intake_id).toEqual(expect.any(Number));
   }
   const savedFiles = page.getByRole("region", { name: "Файлы месяца" });
-  await expect(savedFiles.getByText("broken.xml", { exact: true })).toBeVisible();
+  await expect(savedFiles.getByText("broken.xml", { exact: true })).toHaveCount(0);
   for (const filename of [
     "Брокерский 7313171 (01.10.40-31.10.40).xml",
     "Брокерский 7313172 (01.10.40-31.10.40).xml",
   ])
     await expect(savedFiles.getByText(filename, { exact: true })).toHaveCount(1);
-  await openDisclosure(page, "Технические подробности");
+  await openDisclosure(page, "Подробности");
   // Upload ACK also retires the pending-write history sentinel. Wait for its
   // asynchronous POP before starting a new account navigation (as after Save).
   await expect
@@ -877,7 +938,7 @@ for (const width of [1280, 1440, 1920])
       await expect(table.getByLabel(/^Баланс —/)).toHaveValue("12 345 678,9");
       await expect(table.getByLabel(/^Получено —/)).toHaveValue("12 345,67");
       await tile(page, /Брокерские выписки/);
-      const sourceDetails = page.getByText("Технические подробности", { exact: true });
+      const sourceDetails = page.getByText("Подробности", { exact: true });
       await expect(sourceDetails).toBeVisible();
       await expect(sourceDetails.locator("..")).not.toHaveAttribute("open");
       await expect(page.getByRole("button", { name: /Загрузить файлы/ })).toBeVisible();

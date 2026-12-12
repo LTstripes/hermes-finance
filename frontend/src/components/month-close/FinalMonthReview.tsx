@@ -255,7 +255,7 @@ function ReadinessDetails({ review }: { review: FinalMonthReviewModel }) {
       <div className="final-review__status-grid">
         <DataValue
           label="Закрытие"
-          value={review.month_header.status === "closed" ? "Месяц закрыт" : "По вашему решению"}
+          value={review.month_header.status === "closed" ? "Месяц закрыт" : "По твоему решению"}
         />
         <DataValue label="Предупреждений" value={itemsBySeverity("warning").length} />
         <DataValue

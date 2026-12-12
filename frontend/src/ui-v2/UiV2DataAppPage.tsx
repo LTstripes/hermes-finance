@@ -2,6 +2,7 @@ import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { Link, useLocation } from "react-router";
 
 import { ApiClientError, formatApiError } from "../api/client";
+import { Button } from "../components/ui";
 import {
   type AppSettings,
   type AppSettingsUpdate,
@@ -32,7 +33,13 @@ function settingsFieldErrors(error: unknown): Record<string, string> {
   return result;
 }
 
-function SettingsPanel() {
+function SettingsPanel({
+  refreshSignal,
+  onBusyChange,
+}: {
+  refreshSignal: number;
+  onBusyChange: (busy: boolean) => void;
+}) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [locale, setLocale] = useState("");
   const [timezone, setTimezone] = useState("");
@@ -81,6 +88,14 @@ function SettingsPanel() {
     (normalizedLocale !== settings.locale ||
       normalizedTimezone !== settings.timezone ||
       historyStartMonth !== savedHistoryStartMonth);
+
+  useEffect(() => {
+    if (refreshSignal > 0) void load();
+  }, [load, refreshSignal]);
+
+  useEffect(() => {
+    onBusyChange(loading || saving || dirty);
+  }, [dirty, loading, onBusyChange, saving]);
 
   function validate(): boolean {
     const nextErrors: Record<string, string> = {};
@@ -195,17 +210,17 @@ function SettingsPanel() {
                 type="month"
                 value={historyStartMonth}
               />
-              <button
+              <Button
                 className={styles.ghostButton}
+                variant="ghost"
                 disabled={historyStartMonth === "" || saving}
                 onClick={() => {
                   setHistoryStartMonth("");
                   setSuccess(null);
                 }}
-                type="button"
               >
                 Сбросить
-              </button>
+              </Button>
             </div>
             <p className={styles.fieldHint}>
               Пустое значение учитывает всю доступную историю. Граница включается в расчёт.
@@ -252,9 +267,14 @@ function SettingsPanel() {
           ) : null}
 
           <div className={styles.actions}>
-            <button className={styles.primaryButton} disabled={!dirty || saving} type="submit">
+            <Button
+              className={styles.primaryButton}
+              disabled={!dirty || saving}
+              type="submit"
+              variant="primary"
+            >
               {saving ? "Сохраняем…" : "Сохранить настройки"}
-            </button>
+            </Button>
           </div>
         </form>
       )}
@@ -263,6 +283,8 @@ function SettingsPanel() {
 }
 
 export default function UiV2DataAppPage() {
+  const [refreshSignal, setRefreshSignal] = useState(0);
+  const [settingsBusy, setSettingsBusy] = useState(true);
   const location = useLocation();
   const diagnostics = location.hash === "#diagnostics";
   useEffect(() => {
@@ -272,7 +294,12 @@ export default function UiV2DataAppPage() {
     target?.focus({ preventScroll: true });
   }, [diagnostics, location.hash]);
   return (
-    <UiV2DataFrame active="app" title="Приложение">
+    <UiV2DataFrame
+      active="app"
+      busy={settingsBusy}
+      onRefresh={() => setRefreshSignal((value) => value + 1)}
+      title="Приложение"
+    >
       <nav aria-label="Настройки и диагностика" className={dataStyles.chips}>
         <Link
           aria-current={!diagnostics ? "location" : undefined}
@@ -297,7 +324,7 @@ export default function UiV2DataAppPage() {
           hidden={diagnostics}
         >
           <div className={styles.stack}>
-            <SettingsPanel />
+            <SettingsPanel onBusyChange={setSettingsBusy} refreshSignal={refreshSignal} />
 
             <div className={styles.compatPanel} data-testid="data-app-tax">
               <TaxBracketsPanel />

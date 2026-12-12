@@ -1,7 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { listAllSourceIntakes } from "../api/sourceIntake";
 import { getSourceInstrumentReturns, getSourceMonthlyReturns } from "../api/sourceReturns";
-import { SourceIntakeUpload } from "../components/month-close/SourceIntakeUpload";
 import { SourceReturnProofPanel } from "./SourceReturnProofPanel";
 import { UiV2BondSlice } from "./UiV2BondSlice";
 import { UiV2Loading, UiV2Notice, isQueryReady } from "./UiV2StateBlocks";
@@ -49,9 +48,6 @@ export default function ReturnsSourceDiagnostics({ account }: { account: string 
     ]);
   return (
     <>
-      <SourceIntakeUpload
-        onSaved={() => void client.invalidateQueries({ queryKey: ["returns"] })}
-      />
       <SourceReturnProofPanel
         key={JSON.stringify([
           account,
@@ -64,12 +60,7 @@ export default function ReturnsSourceDiagnostics({ account }: { account: string 
         account={account}
         expected={expected}
         proof={proof}
-        loading={
-          intakes.isFetching ||
-          monthly.isFetching ||
-          !isQueryReady(intakes) ||
-          !isQueryReady(monthly)
-        }
+        loading={intakes.isPending || monthly.isPending}
         unavailable={unavailable}
         refresh={refresh}
       />

@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
+import { readBrokerSources } from "../api/brokerSources";
 import { formatApiError } from "../api/client";
 import type { MonthChecklistStep } from "../api/monthCloseWorkflow";
 import { listAllSourceIntakes, type SourceIntake } from "../api/sourceIntake";
@@ -9,7 +10,6 @@ import { BrokerMonthReview } from "../components/month-close/BrokerMonthReview";
 import { BrokerSourcesIntake } from "../components/month-close/BrokerSourcesIntake";
 import { useBrokerOriginalSession } from "../components/month-close/brokerOriginalSession";
 import { useSourceIntakeRecovery } from "../components/month-close/SourceIntakeJournal";
-import { SourceIntakeUpload } from "../components/month-close/SourceIntakeUpload";
 import { ConfirmDialog } from "../components/ui";
 import { formatDate } from "../lib/format";
 import { brokerSourceTitle } from "../lib/ownerCopy";
@@ -48,7 +48,6 @@ export function UiV2MonthSources({
   const client = useQueryClient();
   const { session, original } = useBrokerOriginalSession();
   const [reviewExpanded, setReviewExpanded] = useState(Boolean(original.file));
-  const [reportXmlFiles, setReportXmlFiles] = useState<File[]>([]);
   const savedFiles = useRef(new Map<number, File>());
   const savedSources = useRef(new Map<number, SourceIntake>());
   type SourceSelection = {
@@ -56,6 +55,7 @@ export function UiV2MonthSources({
     file?: File;
     account: string;
     snapshot: SourceIntake;
+    replaceSourceIntakeId?: number;
     autoPreview?: boolean;
   };
   const sourceAfterNavigation = useRef<SourceSelection | null>(null);
@@ -65,11 +65,10 @@ export function UiV2MonthSources({
   );
   const [nextAccount, setNextAccount] = useState<string | null>(null);
   const [uploadPending, setUploadPending] = useState(false);
-  const [historicalUploadPending, setHistoricalUploadPending] = useState(false);
   useEffect(() => {
-    onPendingChange?.(uploadPending || historicalUploadPending);
+    onPendingChange?.(uploadPending);
     return () => onPendingChange?.(false);
-  }, [uploadPending, historicalUploadPending, onPendingChange]);
+  }, [uploadPending, onPendingChange]);
   const [journalDirty, setJournalDirty] = useState(false);
   const [pdfDirty, setPdfDirty] = useState(false);
   useEffect(() => {
@@ -79,9 +78,6 @@ export function UiV2MonthSources({
   const reportDirty = useCallback((dirty: boolean) => setJournalDirty(dirty), []);
   const reportUploadPending = useCallback((pending: boolean) => {
     setUploadPending(pending);
-  }, []);
-  const reportHistoricalPending = useCallback((pending: boolean) => {
-    setHistoricalUploadPending(pending);
   }, []);
   const { command: journalCommand } = useSourceIntakeRecovery();
   // Raw URL values distinguish invalid/duplicate scopes, including A→invalid→A.
@@ -102,6 +98,7 @@ export function UiV2MonthSources({
       id: number;
       file?: File;
       snapshot?: SourceIntake;
+      replaceSourceIntakeId?: number;
       preserveDraft?: boolean;
       autoPreview?: boolean;
     } | null,
@@ -116,6 +113,10 @@ export function UiV2MonthSources({
   const list = useQuery({
     queryKey: ["source-intakes", month.id, "month-overview"],
     queryFn: ({ signal }) => listAllSourceIntakes(signal),
+  });
+  const brokerSources = useQuery({
+    queryKey: ["broker-sources", month.id],
+    queryFn: ({ signal }) => readBrokerSources(month.id, signal),
   });
   const sourceForReview = useCallback(
     (id: number, fallback?: SourceIntake) => {
@@ -145,7 +146,13 @@ export function UiV2MonthSources({
       generation: previous.generation + 1,
       selection:
         selected && snapshot
-          ? { id: selected.id, file: selected.file, snapshot, autoPreview: selected.autoPreview }
+          ? {
+              id: selected.id,
+              file: selected.file,
+              snapshot,
+              replaceSourceIntakeId: selected.replaceSourceIntakeId,
+              autoPreview: selected.autoPreview,
+            }
           : null,
     }));
   }, [changingScope, unresolved, scope, month.id, session, sourceForReview]);
@@ -218,6 +225,7 @@ export function UiV2MonthSources({
           id: target.id,
           file: target.file,
           snapshot: target.snapshot,
+          replaceSourceIntakeId: target.replaceSourceIntakeId,
           autoPreview: target.autoPreview,
         },
       }));
@@ -242,6 +250,22 @@ export function UiV2MonthSources({
       return;
     }
     const sourceScope = sourceAccounts(source);
+    const brokerSourceItems = Array.isArray(brokerSources.data?.items)
+      ? brokerSources.data.items
+      : [];
+    const brokerSource = brokerSourceItems.find(
+      (item) => item.intake_id === source.id && item.document_sha256 === source.document_sha256,
+    );
+    const priorSlotSources = brokerSource
+      ? brokerSourceItems.filter(
+          (item) =>
+            item.kind === "mybroker_xml" &&
+            item.slot === brokerSource.slot &&
+            item.document_sha256 !== brokerSource.document_sha256,
+        )
+      : [];
+    const replaceSourceIntakeId =
+      priorSlotSources.length === 1 ? (priorSlotSources[0].intake_id ?? undefined) : undefined;
     const targetAccount =
       (autoPreview === undefined && !account) || sourceScope.includes(account)
         ? account
@@ -265,6 +289,7 @@ export function UiV2MonthSources({
       file: savedFiles.current.get(id),
       account: targetAccount,
       snapshot: source,
+      replaceSourceIntakeId,
       autoPreview,
     };
     if ((journalDirty || original.file) && (selectedId !== id || targetAccount !== account))
@@ -323,9 +348,7 @@ export function UiV2MonthSources({
           <div className={styles.actions}>
             <button
               type="button"
-              disabled={
-                changingScope || unresolved || uploadPending || historicalUploadPending || pdfDirty
-              }
+              disabled={changingScope || unresolved || uploadPending || pdfDirty}
               onClick={() => openSource(intake.id)}
             >
               {month.status === "closed" ? "Просмотреть разбор" : "Разобрать и исправить"} #
@@ -396,54 +419,41 @@ export function UiV2MonthSources({
             accountByIntake={Object.fromEntries(
               history.map((intake) => [intake.id, intake.state.account_id]),
             )}
-            reportXmlFiles={reportXmlFiles}
-            onXmlFilesChange={setReportXmlFiles}
             onDirtyChange={setPdfDirty}
             onPendingChange={reportUploadPending}
-            disabled={unresolved || uploadWouldDiscard || historicalUploadPending}
+            disabled={unresolved || uploadWouldDiscard}
             onSaved={rememberSource}
             onReview={openSource}
-            reviewDisabled={historicalUploadPending || pdfDirty || changingScope}
+            reviewDisabled={pdfDirty || changingScope}
             monthReview={
               <div id="month-source-review" tabIndex={-1}>
-                <details open={reviewExpanded || unresolved}>
-                  {/* biome-ignore lint/a11y/noStaticElementInteractions: native summary supports keyboard activation; controlled click avoids delayed toggle events hiding GET recovery. */}
-                  <summary
-                    onClick={(event) => {
-                      event.preventDefault();
-                      setReviewExpanded((value) => !value);
-                    }}
-                  >
-                    Подробности разбора и сохранение месяца
-                  </summary>
-                  {changingScope && unresolved && (
-                    <p role="alert">
-                      Переключение счёта отложено. Разбор остаётся в прежнем контексте:{" "}
-                      {original.pending?.preview.document.filename_account ||
-                        JSON.parse(review.scope).join(" / ") ||
-                        "Все счета"}{" "}
-                      · месяц #{review.monthId}. Заверши чтение результата исходного запроса.
-                      Изменения заблокированы; новый POST не выполняется.
-                    </p>
-                  )}
-                  {(!changingScope || unresolved) && (
-                    <BrokerMonthReview
-                      key={review.generation}
-                      monthId={review.monthId}
-                      closed={month.status === "closed"}
-                      scopeBlocked={changingScope || pdfDirty}
-                      sourceAccount={
-                        changingScope
-                          ? (JSON.parse(review.scope)[0] ?? "")
-                          : invalidAccount
-                            ? null
-                            : account
-                      }
-                      intakeSelection={review.selection}
-                      onDirtyChange={reportDirty}
-                    />
-                  )}
-                </details>
+                {changingScope && unresolved && (
+                  <p role="alert">
+                    Переключение счёта отложено. Разбор остаётся в прежнем контексте:{" "}
+                    {original.pending?.preview.document.filename_account ||
+                      JSON.parse(review.scope).join(" / ") ||
+                      "Все счета"}{" "}
+                    · месяц #{review.monthId}. Заверши чтение результата исходного запроса.
+                    Изменения заблокированы; новый запрос не выполняется.
+                  </p>
+                )}
+                {(!changingScope || unresolved) && (
+                  <BrokerMonthReview
+                    key={review.generation}
+                    monthId={review.monthId}
+                    closed={month.status === "closed"}
+                    scopeBlocked={changingScope || pdfDirty}
+                    sourceAccount={
+                      changingScope
+                        ? (JSON.parse(review.scope)[0] ?? "")
+                        : invalidAccount
+                          ? null
+                          : account
+                    }
+                    intakeSelection={review.selection}
+                    onDirtyChange={reportDirty}
+                  />
+                )}
               </div>
             }
           >
@@ -486,10 +496,10 @@ export function UiV2MonthSources({
                   <summary>Подробнее о данных и закрытии</summary>
                   <p>
                     {month.status === "closed"
-                      ? "Финансовый месяц CLOSED · только чтение."
+                      ? "Месяц закрыт · только чтение."
                       : canClose === true
-                        ? "Финансовый DRAFT · серверная проверка допускает явное закрытие."
-                        : "Финансовый DRAFT · готовность к закрытию проверяется отдельно."}{" "}
+                        ? "Месяц открыт · итоговая проверка допускает закрытие."
+                        : "Месяц открыт · готовность к закрытию проверяется отдельно."}{" "}
                     Сохранение выписки и предварительная доходность не означают финансового
                     принятия.{" "}
                     <Link to={monthWorkspacePath(month.id, "final_review_close")}>
@@ -503,32 +513,16 @@ export function UiV2MonthSources({
                   Перед следующей загрузкой сохрани текущий разбор или явно выбери другую выписку.
                 </p>
               )}
-              <details>
-                <summary>Исходники и повторный выбор файла</summary>{" "}
-                <p className={styles.note}>
-                  Загрузка сохраняет наблюдения без привязки к финансовому месяцу или счёту в
-                  приложении. Неизвестный ISIN требует явного разбора. Оригиналы после Reload нужно
-                  выбрать заново. Другие периоды доступны в{" "}
-                  <Link to="/v2/data/source-intake">общем журнале источников</Link>.
+              <p className={styles.note}>
+                Загрузи выписку в разделе «Брокерские выписки» этого месяца. Сохранённые источники
+                других периодов можно посмотреть в{" "}
+                <Link to="/v2/data/source-intake">журнале источников</Link>.
+              </p>
+              {month.status !== "closed" && (
+                <p>
+                  <Link to={`/v2/close?month=${month.id}&panel=brokers`}>Загрузить в месяце…</Link>
                 </p>
-                {month.status !== "closed" && (
-                  <section aria-label="XML других периодов и повторный выбор оригинала">
-                    <h3>XML других периодов и повторный выбор оригинала</h3>
-                    <SourceIntakeUpload
-                      key={month.id}
-                      compact
-                      showReports={false}
-                      onFilesChange={setReportXmlFiles}
-                      knownSources={list.data}
-                      onPendingChange={reportHistoricalPending}
-                      disabled={unresolved || uploadWouldDiscard || uploadPending || pdfDirty}
-                      reviewDisabled={unresolved || uploadPending || pdfDirty}
-                      onSaved={rememberSource}
-                      onReview={openSource}
-                    />
-                  </section>
-                )}
-              </details>
+              )}
               {list.isPending ? (
                 <UiV2Skeleton label="Читаем источники месяца…" expectedTime />
               ) : list.isError ? (
@@ -544,7 +538,7 @@ export function UiV2MonthSources({
                     Счёт источника месяца
                     <select
                       aria-label="Счёт источника месяца"
-                      disabled={uploadPending || historicalUploadPending || pdfDirty}
+                      disabled={uploadPending || pdfDirty}
                       value={account}
                       onChange={(event) => {
                         const value = event.target.value;
@@ -567,8 +561,9 @@ export function UiV2MonthSources({
                     </p>
                   ) : !visible.length ? (
                     <p>
-                      Для выбранного счёта выписок этого периода нет. Нужен оригинал с границами
-                      отчётного месяца; выписки других периодов не становятся его EOD.
+                      Для выбранного счёта выписок этого периода нет. Нужна выписка с границами
+                      отчётного месяца; документы за другие периоды не подтверждают остаток на конец
+                      месяца.
                     </p>
                   ) : (
                     <>

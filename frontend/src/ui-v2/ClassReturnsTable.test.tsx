@@ -218,7 +218,7 @@ describe("class returns in existing Performance detail", () => {
         .some((element) => !element.closest("[hidden]")),
     ).toBe(true);
     expect(screen.getByText(/Метод XIRR не может выбрать однозначный корень/)).toBeVisible();
-    expect(screen.queryByText(/Добавьте.*операци/i)).toBeNull();
+    expect(screen.queryByText(/Добавь.*операци/i)).toBeNull();
   });
 
   it.each([

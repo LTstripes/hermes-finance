@@ -115,7 +115,7 @@ test("focus preserves evidence; explicit read invalidates late hypothetical resp
   await focusRefresh();
   await expect(panel.getByText("Условно: +50,00 ₽ / +5% за период")).toBeVisible();
   await read.click();
-  await expect(parent.getByText("Не удалось проверить выплаты. Повторите чтение.")).toBeVisible();
+  await expect(parent.getByText("Не удалось проверить выплаты. Повтори чтение.")).toBeVisible();
   await expect(parent.getByText(/Условно:/)).toHaveCount(0);
   await expect(panel).toHaveCount(0);
   await parent.screenshot({

@@ -47,8 +47,9 @@ export function SourceMonthReturn({ account, period }: { account: string; period
         <p role="status">{formatApiError(result.error)}</p>
       ) : !row ? (
         <p>
-          Доходность недоступна: нет доказанных границ этого месяца — EOD {opening} и {closing}.
-          Нужен полный месячный оригинал; историческая или промежуточная выписка его не заменяет.
+          Доходность пока не посчитать: нет подтверждённого остатка на начало месяца ({opening}) и
+          конец месяца ({closing}). Нужна выписка за полный месяц; документ за часть периода эти
+          границы не подтверждает.
         </p>
       ) : (
         <>
@@ -59,7 +60,8 @@ export function SourceMonthReturn({ account, period }: { account: string; period
           </p>
           {row.missing_endpoint && (
             <p>
-              Нужны подтверждённые EOD {opening} и {closing}; отсутствующая граница не равна нулю.
+              Нужны подтверждённые остатки на начало месяца ({opening}) и конец месяца ({closing});
+              отсутствие данных не означает нулевой остаток.
             </p>
           )}
           <details>

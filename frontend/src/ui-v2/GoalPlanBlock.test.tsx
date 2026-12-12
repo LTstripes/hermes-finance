@@ -42,7 +42,7 @@ describe("goal plan presentation", () => {
   it("opens by default, preserves blank versus zero and sends exact Russian money and dates", async () => {
     const user = userEvent.setup();
     render(<GoalPlanBlock goal={goal} monthId={1} />);
-    await screen.findByText("Введите взнос в месяц (0 — без взносов).");
+    await screen.findByText("Введи взнос в месяц (0 — без взносов).");
     expect(screen.getByText("План достижения").parentElement).toHaveAttribute("open");
     expect(vi.mocked(getGoalPlan).mock.calls[0][2]).not.toHaveProperty("monthly_contribution");
     await user.type(screen.getByLabelText("Взнос в месяц"), "0");
@@ -89,7 +89,7 @@ describe("goal plan presentation", () => {
   });
 
   it.each([
-    ["contribution_missing", "Введите взнос в месяц (0 — без взносов)."],
+    ["contribution_missing", "Введи взнос в месяц (0 — без взносов)."],
     ["not_reached", "При этих условиях цель не достигается за 100 лет."],
   ] as const)("keeps backend deadline payments visible below %s", async (status, text) => {
     vi.mocked(getGoalPlan).mockResolvedValue({ ...base, status });

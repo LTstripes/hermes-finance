@@ -158,7 +158,7 @@ test("zero is a known conditional result; each nullable estimate metric is gated
   estimate.modified_dietz.value = null;
   estimate.modified_dietz.reason_codes = ["non_positive_dietz_denominator"];
   setup(data);
-  expect(card("Условный результат, ₽").getByText("0,00 ₽")).toBeVisible();
+  expect(card("Условный результат, ₽").getByText("0 ₽")).toBeVisible();
   expect(
     card("Условный Modified Dietz · приблизительно, за период").getByText("Недоступен"),
   ).toBeVisible();

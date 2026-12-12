@@ -1020,14 +1020,14 @@ it("explains the month through income minus expenses and flags unrecorded card s
             instrument_id: null,
             amount: null,
             reason_codes: ["x"],
-            unavailable_hint: "Сверьте позиции и деньги в капитале с выписками на 30.09.2026.",
+            unavailable_hint: "Сверь позиции и деньги в капитале с выписками на 30.09.2026.",
           },
           {
             account_id: 4,
             instrument_id: null,
             amount: null,
             reason_codes: ["x"],
-            unavailable_hint: "Сверьте позиции и деньги в капитале с выписками на 30.09.2026.",
+            unavailable_hint: "Сверь позиции и деньги в капитале с выписками на 30.09.2026.",
           },
         ],
         reason_codes: ["x"],
@@ -1061,7 +1061,7 @@ it("explains the month through income minus expenses and flags unrecorded card s
   ).toBeVisible();
   const hints = screen.getByTestId("capital-market-hints");
   expect(within(hints).getAllByRole("listitem")).toHaveLength(1);
-  expect(hints).toHaveTextContent("Сверьте позиции и деньги в капитале с выписками на 30.09.2026.");
+  expect(hints).toHaveTextContent("Сверь позиции и деньги в капитале с выписками на 30.09.2026.");
   expect(screen.getByTestId("capital-card-hint")).toHaveTextContent(
     /Долг по кредитке вырос на 300 ₽, а расходов за месяц внесено 50 ₽/,
   );

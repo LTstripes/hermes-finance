@@ -315,7 +315,7 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
           )}
           {card.mapping.state === "unmapped" && (
             <p className={styles.note}>
-              Выберите бумагу только при точном совпадении ISIN и типа. Рыночная котировка для
+              Выбери бумагу только при точном совпадении ISIN и типа. Рыночная котировка для
               привязки не требуется.
             </p>
           )}
