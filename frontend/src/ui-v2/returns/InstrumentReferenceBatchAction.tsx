@@ -1,8 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import {
-  refreshInstrumentReferenceBatch,
   type InstrumentReferenceBatchResult,
+  refreshInstrumentReferenceBatch,
 } from "../../api/instrumentReference";
 import styles from "./InstrumentReferencePanel.module.css";
 
@@ -26,9 +26,14 @@ export function InstrumentReferenceBatchAction({ isins }: { isins: string[] }) {
       await queryClient.invalidateQueries({ queryKey: ["instrument-reference"] });
     },
   });
+  const skipped = results?.filter((item) => item.reason_code === "mapping_required") ?? [];
   const failed =
-    results?.filter((item) => item.status === "failed" || item.status === "partial") ?? [];
-  const completed = results?.filter((item) => item.status !== "failed").length ?? 0;
+    results?.filter(
+      (item) =>
+        item.reason_code !== "mapping_required" &&
+        (item.status === "failed" || item.status === "partial"),
+    ) ?? [];
+  const completed = results?.filter((item) => item.status === "current").length ?? 0;
 
   return (
     <div className={styles.batch}>
@@ -49,7 +54,8 @@ export function InstrumentReferenceBatchAction({ isins }: { isins: string[] }) {
       )}
       {results && (
         <p role="status" className={styles.note}>
-          Обработано {completed} из {results.length}; ошибок: {failed.length}.
+          Успешно обработано {completed} из {results.length}; пропущено без привязки:{" "}
+          {skipped.length}; ошибок: {failed.length}.
           {failed.length > 0 && (
             <>
               {" "}

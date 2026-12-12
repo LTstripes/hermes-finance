@@ -750,24 +750,48 @@ def _money_operation_issues(session, view, money_classifications, account_id):
         if account_id is None:
             reason = "Сначала сопоставь счёт выписки со счётом месяца."
             action = "account"
+            reference_suggestion_id = None
         elif role in {"coupon", "dividend"} and instrument_id is None:
             reason = "Сначала сопоставь выплату с конкретной бумагой."
             action = "instrument"
+            reference_suggestion_id = None
         elif role in {"coupon", "dividend"}:
             reason = "Операция распознана, но ещё не записана в выплаты месяца."
             action = "accept"
+            reference_suggestion_id = None
+            if role == "dividend":
+                # A T-Invest reference number is a useful preliminary match,
+                # but dividend evidence still requires an explicit owner alias
+                # or crosswalk before the financial writer may accept it.
+                from hermes_finance.domain.money_security import parse_money_security
+                from hermes_finance.services.money_instrument_links import MoneyInstrumentResolver
+
+                security = parse_money_security(narrative or "")
+                explicit_id, _ = (
+                    MoneyInstrumentResolver(session).resolve(security)
+                    if security is not None
+                    else (None, "not_parsed")
+                )
+                if explicit_id != instrument_id:
+                    reason = "Справочник предложил бумагу по госномеру. Подтверди привязку до записи дивиденда."
+                    action = "instrument"
+                    reference_suggestion_id = instrument_id
         elif role == "external_deposit":
             reason = "Сопоставь пополнение с внешним источником средств."
             action = "review"
+            reference_suggestion_id = None
         elif role == "internal_transfer":
             reason = "Укажи счёт, на который поступил перевод."
             action = "review"
+            reference_suggestion_id = None
         elif role == "external_withdrawal":
             reason = "Проверь назначение списания перед учётом."
             action = "review"
+            reference_suggestion_id = None
         else:
             reason = "Не удалось однозначно определить тип операции."
             action = "review"
+            reference_suggestion_id = None
 
         issues.append(
             {
@@ -785,7 +809,10 @@ def _money_operation_issues(session, view, money_classifications, account_id):
                 "reason": reason,
                 "action": action,
                 "instrument_id": (
-                    instrument_id if role in {"coupon", "dividend"} and action == "accept" else None
+                    instrument_id
+                    if role in {"coupon", "dividend"}
+                    and (action == "accept" or reference_suggestion_id is not None)
+                    else None
                 ),
                 "narrative": narrative,
                 "security_reg_number": security_reg_number,

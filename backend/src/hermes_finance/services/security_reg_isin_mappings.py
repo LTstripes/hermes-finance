@@ -1,6 +1,7 @@
 """Explicit local crosswalk edits and derived-link refresh; no identity inference."""
 
 import csv
+import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +17,7 @@ from hermes_finance.persistence import (
     MyBrokerImport,
     ReportingMonth,
     SecurityRegIsinMapping,
+    SourceIntakeObservation,
     SourceIntakeOriginal,
     SourceMoneyClassification,
 )
@@ -152,15 +154,35 @@ def import_csv(session, path: Path):
         raise
 
 
-def relink_in_reserved_transaction(session, *, reg_number=None):
+def relink_in_reserved_transaction(
+    session,
+    *,
+    reg_number=None,
+    registration_numbers=None,
+    reference_drafts_only=False,
+):
     """Refresh derived links without reserving or committing a transaction.
 
     Bulk relink keeps its global behavior. Inline confirmation can restrict the
     refresh to the registration number the owner just confirmed.
     """
-    target_reg = normalize_registration_number(reg_number) if reg_number is not None else None
-    resolver = MoneyInstrumentResolver(session)
+    target_regs = set()
+    if reg_number is not None:
+        target_regs.add(normalize_registration_number(reg_number))
+    if registration_numbers is not None:
+        for value in registration_numbers:
+            if not value:
+                continue
+            try:
+                target_regs.add(normalize_registration_number(value))
+            except ValueError:
+                continue
+    if not target_regs:
+        target_regs = None
+    resolver = MoneyInstrumentResolver(session, include_reference_data=True)
     editable = {}
+    imports = {}
+    source_rows = {}
     processed = changed = skipped_closed = 0
     reporting_months = list(
         session.scalars(select(ReportingMonth).execution_options(populate_existing=True))
@@ -177,6 +199,63 @@ def relink_in_reserved_transaction(session, *, reg_number=None):
 
     def intake_is_editable(intake_id, original, state):
         month_id = state["reporting_month_id"]
+        if reference_drafts_only:
+            if original is None:
+                return False
+            if month_id is not None and month_statuses.get(month_id) != "draft":
+                return False
+            if month_id is None and any(
+                start <= original.covered_to and end >= original.covered_from
+                for start, end in closed_periods
+            ):
+                return False
+            imported = session.scalar(
+                select(MyBrokerImport).where(
+                    MyBrokerImport.document_sha256 == original.document_sha256
+                )
+            )
+            imports[intake_id] = imported
+            if imported is None:
+                return month_id is not None and month_statuses.get(month_id) == "draft"
+            from hermes_finance.services import broker_month_journal as journal
+            from hermes_finance.services.broker_sources import (
+                _retired_source_ids,
+                retired_import_ids,
+                superseded_receipt_ids,
+            )
+
+            if imported.id in retired_import_ids(session) or intake_id in _retired_source_ids(
+                session
+            ):
+                return False
+            superseded = superseded_receipt_ids(session)
+            active_receipts = [
+                receipt
+                for receipt in session.scalars(
+                    select(BrokerMonthApply).where(BrokerMonthApply.import_id == imported.id)
+                )
+                if receipt.request_id not in superseded and journal.kind(receipt) == journal.SOURCE
+            ]
+            active_months = {receipt.reporting_month_id for receipt in active_receipts}
+            if month_id is not None:
+                active_months.add(month_id)
+            if not active_months or len(active_months) != 1:
+                return False
+            active_month = next(iter(active_months))
+            if month_statuses.get(active_month) != "draft":
+                return False
+            if month_id is None and not active_receipts:
+                return False
+            if any(
+                start <= original.covered_to and end >= original.covered_from
+                for start, end in closed_periods
+            ):
+                return False
+            source_document = json.loads(imported.normalized_json)
+            source_rows[intake_id] = {
+                item.get("ordinal"): item for item in source_document.get("money", [])
+            }
+            return True
         if month_id is not None:
             return month_statuses.get(month_id) == "draft"
 
@@ -212,7 +291,7 @@ def relink_in_reserved_transaction(session, *, reg_number=None):
     for row in session.scalars(
         select(SourceMoneyClassification).order_by(SourceMoneyClassification.id)
     ):
-        if target_reg is not None:
+        if target_regs is not None:
             if row.classification not in {"coupon", "dividend"}:
                 continue
             parsed = parse_money_security(row.narrative)
@@ -221,7 +300,7 @@ def relink_in_reserved_transaction(session, *, reg_number=None):
                 row_reg = normalize_registration_number(row_reg or "")
             except ValueError:
                 continue
-            if row_reg != target_reg:
+            if row_reg not in target_regs:
                 continue
         if row.intake_id not in editable:
             original = session.get(SourceIntakeOriginal, row.intake_id)
@@ -232,6 +311,20 @@ def relink_in_reserved_transaction(session, *, reg_number=None):
         if not editable[row.intake_id]:
             skipped_closed += 1
             continue
+        if reference_drafts_only:
+            imported = imports.get(row.intake_id)
+            if imported is not None:
+                observation = session.get(SourceIntakeObservation, row.observation_id)
+                ordinal = observation.ordinal if observation is not None else None
+                native_row = source_rows.get(row.intake_id, {}).get(ordinal)
+                if native_row is None:
+                    skipped_closed += 1
+                    continue
+                from hermes_finance.services.broker_money import effective_occurrence
+
+                if effective_occurrence(session, imported.id, native_row):
+                    skipped_closed += 1
+                    continue
         before = (
             row.security_reg_number,
             row.security_issuer,
@@ -248,6 +341,15 @@ def relink_in_reserved_transaction(session, *, reg_number=None):
         changed += before != after
         processed += 1
     return {"processed": processed, "changed": changed, "skipped_closed": skipped_closed}
+
+
+def relink_reference_drafts_in_reserved_transaction(session, *, registration_numbers):
+    """Refresh only current DRAFT payout occurrences that have not been applied."""
+    return relink_in_reserved_transaction(
+        session,
+        registration_numbers=registration_numbers,
+        reference_drafts_only=True,
+    )
 
 
 def relink(session):

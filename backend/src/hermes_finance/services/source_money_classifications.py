@@ -323,7 +323,7 @@ def persist_money_classifications(session, intake_id, document):
     if len(observations) != len(narratives):
         raise MyBrokerError("source_intake_parser_revision_changed")
     now = datetime.now(UTC)
-    resolver = MoneyInstrumentResolver(session)
+    resolver = MoneyInstrumentResolver(session, include_reference_data=True)
     for observation, (operation, narrative, _) in zip(observations, narratives, strict=True):
         row = json.loads(observation.facts_json)
         reference = source_reference(intake_id, row)
@@ -509,7 +509,9 @@ def choose_classification(session, intake_id, reference, classification):
             row.origin = "user_choice"
             row.status = "confirmed"
             row.updated_at = datetime.now(UTC)
-        apply_money_instrument_link(row, MoneyInstrumentResolver(session))
+        apply_money_instrument_link(
+            row, MoneyInstrumentResolver(session, include_reference_data=True)
+        )
         session.flush()
         result = classification_dict(row)
         session.commit()
