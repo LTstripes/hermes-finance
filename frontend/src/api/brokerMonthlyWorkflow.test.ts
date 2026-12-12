@@ -167,6 +167,36 @@ function source(identity: string, sha: string): BrokerSource {
   };
 }
 
+function monthPreview(overrides: Partial<BrokerMonthPreview> = {}): BrokerMonthPreview {
+  return {
+    reporting_month_id: month.id,
+    account_id: 41,
+    contract_version: "broker_month_v1",
+    confirmation_digest: "synthetic-preview",
+    account_bindings: [],
+    account_aliases: [
+      {
+        identity: "A",
+        hermes_id: 41,
+        origins: ["filename_account"],
+        target_name: null,
+        action: "reuse",
+        mapping_id: 1,
+      },
+    ],
+    document: { document_sha256: "a" },
+    identity: { instruments: [], evidence_gaps: [] },
+    conflicts: [],
+    exceptions: [],
+    can_apply: true,
+    bookkeeping_ready: true,
+    cash_control_difference_kopecks: null,
+    opening_date: "2030-01-01",
+    ending_date: "2030-01-31",
+    ...overrides,
+  } as BrokerMonthPreview;
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   vi.stubGlobal("crypto", webcrypto);
@@ -460,30 +490,44 @@ it("processes two mapped XML accounts and an investment PDF after one batch uplo
   expect(api.reports).toHaveBeenCalledTimes(1);
 });
 
-it("leaves a bookkeeping-incomplete XML for explicit month review", async () => {
-  api.previewMonth.mockResolvedValueOnce({
-    reporting_month_id: month.id,
-    account_id: 41,
-    contract_version: "broker_month_v1",
-    confirmation_digest: "incomplete-preview",
-    account_bindings: [],
-    account_aliases: [
-      {
-        identity: "A",
-        hermes_id: 41,
-        origins: ["filename_account"],
-        target_name: null,
-        action: "reuse",
-        mapping_id: 1,
-      },
-    ],
-    document: { document_sha256: "a" },
-    identity: { instruments: [], evidence_gaps: [] },
-    conflicts: [],
-    exceptions: ["money_semantics_unsupported"],
-    can_apply: true,
-    bookkeeping_ready: false,
-  } as unknown as BrokerMonthPreview);
+it("auto-applies a monthly XML whose only exception is unsupported money semantics", async () => {
+  api.previewMonth.mockResolvedValueOnce(
+    monthPreview({
+      confirmation_digest: "money-only-preview",
+      exceptions: ["money_semantics_unsupported"],
+      bookkeeping_ready: false,
+    }),
+  );
+  sourceMoney = [
+    { kind: "coupon", trade_identity: null },
+    { kind: "dividend", trade_identity: null },
+    { kind: "external_deposit", trade_identity: null },
+  ];
+  const file = new File(["A"], "a.xml");
+  const item = source("A", "a");
+
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(output.status).toBe("success");
+  expect(output.files[0].status).toBe("processed");
+  expect(api.applyMonth).toHaveBeenCalledTimes(1);
+  expect(api.readMonth).toHaveBeenCalledTimes(1);
+  expect(api.prepareMoney).toHaveBeenCalledTimes(1);
+  expect(api.previewMoney).toHaveBeenCalledTimes(1);
+  expect(api.applyMoney).toHaveBeenCalledTimes(1);
+  expect(api.readMoney).toHaveBeenCalledTimes(1);
+});
+
+it("leaves a month preview with non-money exceptions for explicit review", async () => {
+  api.previewMonth.mockResolvedValueOnce(
+    monthPreview({
+      confirmation_digest: "structural-exception-preview",
+      exceptions: ["money_semantics_unsupported", "quantity_control_mismatch"],
+      bookkeeping_ready: false,
+    }),
+  );
   const file = new File(["A"], "a.xml");
   const item = source("A", "a");
 
@@ -492,13 +536,46 @@ it("leaves a bookkeeping-incomplete XML for explicit month review", async () => 
   ]);
 
   expect(output.status).toBe("partial");
-  expect(output.files[0]).toMatchObject({
-    status: "partial",
-    summary: expect.stringContaining("явно сохрани данные месяца"),
-    details: ["money_semantics_unsupported"],
-  });
   expect(api.applyMonth).not.toHaveBeenCalled();
-  expect(api.readMonth).not.toHaveBeenCalled();
+  expect(api.prepareMoney).not.toHaveBeenCalled();
+});
+
+it("leaves a cash-reconciliation preview for explicit review", async () => {
+  api.previewMonth.mockResolvedValueOnce(
+    monthPreview({
+      confirmation_digest: "cash-reconciliation-preview",
+      cash_reconciliation: {
+        balance_id: 41,
+        recorded_amount: "100.00",
+        statement_amount: "125.00",
+      },
+    }),
+  );
+  const file = new File(["A"], "a.xml");
+  const item = source("A", "a");
+
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(output.status).toBe("partial");
+  expect(api.applyMonth).not.toHaveBeenCalled();
+  expect(api.prepareMoney).not.toHaveBeenCalled();
+});
+
+it("requires an explicit month review before automatic source replacement", async () => {
+  const item = { ...source("A", "new"), intake_id: 2 };
+  const previous = { ...source("A", "old"), intake_id: 1 };
+  const file = new File(["A"], "a.xml");
+
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [previous, item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(output.status).toBe("partial");
+  expect(output.files[0].summary).toContain("перед заменой выписки №1");
+  expect(api.previewMonth).not.toHaveBeenCalled();
+  expect(api.applyMonth).not.toHaveBeenCalled();
   expect(api.prepareMoney).not.toHaveBeenCalled();
 });
 

@@ -164,8 +164,9 @@ test("accepted XML can be replaced and deleted from the month file list", async 
   expect(originalSources.items).toHaveLength(1);
   const originalSource = originalSources.items[0];
 
-  // Change the original bytes while preserving the same exact financial value;
-  // a routine replacement remains eligible for the one-click monthly route.
+  // Change the original bytes while preserving the same exact financial value.
+  // Replacing an accepted source requires an explicit month review because
+  // Apply withdraws the prior intake's deals and exclusively owned payouts.
   const correctedXml = originalXml.replace('real_rest="10"', 'real_rest="10.00"');
   expect(correctedXml).not.toBe(originalXml);
   const correctedFile = {
@@ -175,19 +176,69 @@ test("accepted XML can be replaced and deleted from the month file list", async 
   };
   await input.setInputFiles(correctedFile);
   const correctedRow = filesTable.getByRole("row").filter({ hasText: correctedFile.name });
-  await expect(correctedRow).toContainText("Принят", { timeout: 30_000 });
-  await expect(filesTable.locator("tbody tr")).toHaveCount(1);
+  await expect(correctedRow).toContainText("Нужна проверка", { timeout: 30_000 });
+  await expect(correctedRow).toContainText(
+    /перед заменой выписки №\d+ нужно проверить и подтвердить замену/,
+  );
   const correctedSources = await (await request.get(sourcesUrl)).json();
-  expect(correctedSources.items).toHaveLength(1);
-  expect(correctedSources.items[0].intake_id).not.toBe(originalSource.intake_id);
-  expect(correctedSources.items[0].document_sha256).not.toBe(originalSource.document_sha256);
+  expect(correctedSources.items).toHaveLength(2);
+  const pendingReplacementSource = correctedSources.items.find(
+    (item: { filename: string; intake_id: number | null; document_sha256: string }) =>
+      item.filename === correctedFile.name &&
+      item.document_sha256 !== originalSource.document_sha256,
+  );
+  expect(pendingReplacementSource?.intake_id).toEqual(expect.any(Number));
+  expect(pendingReplacementSource?.document_sha256).not.toBe(originalSource.document_sha256);
+
+  await page
+    .getByRole("button", {
+      name: `Разобрать и исправить #${pendingReplacementSource.intake_id}`,
+    })
+    .click();
+  const replacementPreviewResponse = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/broker-months/preview") &&
+      response.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "Проверить изменения", exact: true }).click();
+  expect((await replacementPreviewResponse).ok()).toBe(true);
+  const replacementConfirmation = page.getByRole("checkbox", {
+    name: `Подтверждаю замену предыдущей выписки №${originalSource.intake_id}.`,
+  });
+  const accountConfirmation = page.getByRole("checkbox", {
+    name: /Я подтверждаю, что номера договоров в таблице относятся к выбранному счёту\./,
+  });
+  const cashConfirmation = page.getByRole("checkbox", { name: /Заменить денежный остаток/ });
+  const saveMonth = page.getByRole("button", { name: "Сохранить данные месяца" });
+  await expect(replacementConfirmation).not.toBeChecked();
+  await expect(saveMonth).toBeDisabled();
+  if (await accountConfirmation.count()) await accountConfirmation.check();
+  if (await cashConfirmation.count()) await cashConfirmation.check();
+  await expect(saveMonth).toBeDisabled();
+  await replacementConfirmation.check();
+  await expect(saveMonth).toBeEnabled();
+  const replacementApplyResponse = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/broker-months/apply") && response.request().method() === "POST",
+  );
+  await saveMonth.click();
+  const appliedReplacement = await (await replacementApplyResponse).json();
+  expect(appliedReplacement.accepted).toMatchObject({
+    replaced_source_intake_id: originalSource.intake_id,
+    document: { document_sha256: pendingReplacementSource.document_sha256 },
+  });
+  await expect(filesTable.locator("tbody tr")).toHaveCount(1);
+  const acceptedSources = await (await request.get(sourcesUrl)).json();
+  expect(acceptedSources.items).toHaveLength(1);
+  expect(acceptedSources.items[0].intake_id).not.toBe(originalSource.intake_id);
+  expect(acceptedSources.items[0].document_sha256).toBe(pendingReplacementSource.document_sha256);
   const receipts = await (
     await request.get(`/api/broker-months?reporting_month_id=${month.id}`)
   ).json();
   expect(receipts).toHaveLength(2);
   const replacementReceipt = receipts.find(
     (receipt: { accepted?: { document?: { document_sha256?: string } } }) =>
-      receipt.accepted?.document?.document_sha256 === correctedSources.items[0].document_sha256,
+      receipt.accepted?.document?.document_sha256 === pendingReplacementSource.document_sha256,
   );
   expect(replacementReceipt).toBeDefined();
   const replacementRead = await (
@@ -195,7 +246,7 @@ test("accepted XML can be replaced and deleted from the month file list", async 
   ).json();
   expect(replacementRead.accepted).toMatchObject({
     replaced_source_intake_id: originalSource.intake_id,
-    document: { document_sha256: correctedSources.items[0].document_sha256 },
+    document: { document_sha256: pendingReplacementSource.document_sha256 },
   });
 
   const deleteButton = correctedRow.getByRole("button", { name: "Удалить файл" });

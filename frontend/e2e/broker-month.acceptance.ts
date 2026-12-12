@@ -1384,8 +1384,21 @@ test("exceptions-first known account needs only original plus explicit черн�
   );
   const cashReview = page.getByRole("checkbox", { name: /Заменить денежный остаток/ });
   await expect(cashReview).toHaveAccessibleName(/400\s+₽.*400\s+₽.*по выписке/);
+  const replacementReview = page.getByRole("checkbox", {
+    name: /Подтверждаю замену предыдущей выписки №\d+/,
+  });
+  await expect(
+    page.getByText(
+      /Замена предыдущей выписки №\d+ отзовёт её сделки и удалит выплаты, принадлежащие только этой выписке\./,
+    ),
+  ).toBeVisible();
+  await expect(replacementReview).toBeVisible();
+  await expect(replacementReview).not.toBeChecked();
   await expect(save).toBeDisabled();
   await cashReview.check();
+  await expect(save).toBeDisabled();
+  expect(applies).toBe(1);
+  await replacementReview.check();
   await expect(save).toBeEnabled();
   await page.screenshot({
     path: info.outputPath("source-draft-replacement-review-1280-125.png"),

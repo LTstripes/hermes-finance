@@ -267,6 +267,7 @@ export function BrokerMonthReview({
   const confirmedRequestId = readback?.request_id;
   const [bindingsReviewed, setBindingsReviewed] = useState(false);
   const [cashReviewed, setCashReviewed] = useState(false);
+  const [replacementReviewed, setReplacementReviewed] = useState(false);
   const cashReconciliation = preview?.cash_reconciliation;
   const [checking, setBusy] = useState(false);
   const busy = checking || original.busy;
@@ -285,6 +286,7 @@ export function BrokerMonthReview({
     setPreview(null);
     setBindingsReviewed(false);
     setCashReviewed(false);
+    setReplacementReviewed(false);
     setError(null);
     setNotice(null);
     request.current = null;
@@ -487,13 +489,20 @@ export function BrokerMonthReview({
       return;
     if (
       (preview.account_bindings.length && !bindingsReviewed) ||
-      (cashReconciliation && !cashReviewed)
+      (cashReconciliation && !cashReviewed) ||
+      (preview.replace_source_intake_id != null && !replacementReviewed)
     )
       return;
     setBindingsReviewed(false);
     setCashReviewed(false);
+    setReplacementReviewed(false);
     setPreview(null);
-    await session.start(preview, request.current, cashReconciliation?.balance_id);
+    await session.start(
+      preview,
+      request.current,
+      cashReconciliation?.balance_id,
+      replacementReviewed ? preview.replace_source_intake_id : undefined,
+    );
   }
   const currentBatches = batches.data ?? [];
   const saved = Array.from(
@@ -673,6 +682,23 @@ export function BrokerMonthReview({
                 </label>
               </>
             ) : null}
+            {preview.replace_source_intake_id != null ? (
+              <>
+                <p role="alert">
+                  Замена предыдущей выписки №{preview.replace_source_intake_id} отзовёт её сделки и
+                  удалит выплаты, принадлежащие только этой выписке.
+                </p>
+                <label className={styles.review}>
+                  <input
+                    type="checkbox"
+                    checked={replacementReviewed}
+                    disabled={busy || !preview.can_apply}
+                    onChange={(e) => setReplacementReviewed(e.target.checked)}
+                  />{" "}
+                  Подтверждаю замену предыдущей выписки №{preview.replace_source_intake_id}.
+                </label>
+              </>
+            ) : null}
             {cashReconciliation && (
               <label className={styles.review}>
                 <input
@@ -693,7 +719,8 @@ export function BrokerMonthReview({
                 busy ||
                 !preview.can_apply ||
                 (preview.account_bindings.length > 0 && !bindingsReviewed) ||
-                (cashReconciliation !== undefined && !cashReviewed)
+                (cashReconciliation !== undefined && !cashReviewed) ||
+                (preview.replace_source_intake_id != null && !replacementReviewed)
               }
             >
               Сохранить данные месяца

@@ -31,6 +31,7 @@ type Pending = {
   id: string;
   preview: BrokerMonthPreview;
   reviewedCashBalanceId?: number;
+  reviewedReplacementSourceIntakeId?: number;
   committed: BrokerMonthReadback | null;
   replayAllowed: boolean;
 };
@@ -227,19 +228,33 @@ export class BrokerOriginalSession {
       (!plan.cash_reconciliation || value.accepted.cash_id === plan.cash_reconciliation.balance_id)
     );
   }
-  start(preview: BrokerMonthPreview, id: string, reviewedCashBalanceId?: number) {
+  start(
+    preview: BrokerMonthPreview,
+    id: string,
+    reviewedCashBalanceId?: number,
+    reviewedReplacementSourceIntakeId?: number,
+  ) {
     if (
       this.state.busy ||
       this.state.pending ||
       !this.state.file ||
       !preview.can_apply ||
       reviewedCashBalanceId !== preview.cash_reconciliation?.balance_id ||
+      (preview.replace_source_intake_id != null &&
+        reviewedReplacementSourceIntakeId !== preview.replace_source_intake_id) ||
       preview.reporting_month_id !== this.state.monthId ||
       String(preview.account_id) !== this.state.accountId
     )
       return;
     this.update({
-      pending: { id, preview, reviewedCashBalanceId, committed: null, replayAllowed: false },
+      pending: {
+        id,
+        preview,
+        reviewedCashBalanceId,
+        reviewedReplacementSourceIntakeId,
+        committed: null,
+        replayAllowed: false,
+      },
       confirmed: null,
       error: null,
     });
@@ -319,6 +334,11 @@ export class BrokerOriginalSession {
   private async send() {
     const { pending, file, epoch, busy } = this.state;
     if (!pending || pending.committed || !file || busy) return;
+    if (
+      pending.preview.replace_source_intake_id != null &&
+      pending.reviewedReplacementSourceIntakeId !== pending.preview.replace_source_intake_id
+    )
+      return;
     this.update({ busy: true, error: null });
     try {
       let acknowledged = pending;

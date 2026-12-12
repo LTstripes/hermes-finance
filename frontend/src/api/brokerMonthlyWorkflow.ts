@@ -208,10 +208,15 @@ function usableMonthPreview(
         instrument.evidence_gaps.length === 0 &&
         instrument.action === "reuse",
     ) === true;
+  const onlyUnsupportedMoney =
+    preview.exceptions.length > 0 &&
+    preview.exceptions.every((code) => code === "money_semantics_unsupported");
   return (
     preview.can_apply &&
-    preview.bookkeeping_ready &&
+    (preview.bookkeeping_ready || onlyUnsupportedMoney) &&
     !preview.conflicts.length &&
+    preview.cash_reconciliation == null &&
+    !preview.exceptions.some((code) => code !== "money_semantics_unsupported") &&
     aliasesMatchSource &&
     aliasesResolved &&
     instrumentsResolved
@@ -1345,22 +1350,15 @@ export async function processBrokerMonthlyFiles(
             ? { replace_source_intake_id: priorSlotSources[0].intake_id }
             : {}),
         };
+        if (intent.replace_source_intake_id != null) {
+          row.status = "partial";
+          row.summary = `Оригинал сохранён; перед заменой выписки №${intent.replace_source_intake_id} нужно проверить и подтвердить замену в разборе месяца.`;
+          continue;
+        }
         preview ??= await previewBrokerMonth(file, intent);
         const expectedIdentities = [
           ...new Set([source.filename_account, ...source.source_accounts].filter(Boolean)),
         ] as string[];
-        if (!preview.bookkeeping_ready) {
-          row.status = "partial";
-          row.summary =
-            "Оригинал сохранён; часть операций требует проверки. Сверь результат и явно сохрани данные месяца.";
-          row.details = [
-            ...new Set([
-              ...preview.exceptions,
-              ...(preview.identity?.evidence_gaps.map((gap) => gap.code) ?? []),
-            ]),
-          ];
-          continue;
-        }
         if (!usableMonthPreview(preview, account.id, mappings, expectedIdentities)) {
           row.status = "partial";
           row.summary = "Оригинал сохранён; счёт или бумаги требуют проверки.";

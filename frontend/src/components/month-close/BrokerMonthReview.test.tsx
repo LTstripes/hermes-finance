@@ -281,12 +281,13 @@ it("discloses every new alias and sends the exact batch decision only after expl
   expect(vi.mocked(applyBrokerMonth).mock.calls[0][4]).toEqual(decisions);
 });
 
-it("shows both cash amounts and requires a fresh confirmation before saving", async () => {
+it("requires fresh cash and source replacement confirmations before saving", async () => {
   const cash_reconciliation = {
     balance_id: 13,
     recorded_amount: "0.00",
     statement_amount: "400.00",
   };
+  const replaceSourceIntakeId = 73;
   const result = (requestId: string) => {
     const saved = persisted(requestId);
     return { ...saved, accepted: { ...saved.accepted, cash_reconciliation } };
@@ -298,22 +299,40 @@ it("shows both cash amounts and requires a fresh confirmation before saving", as
     vi.mocked(listBrokerMonths).mockResolvedValue([saved]);
     return saved;
   });
-  const user = show();
+  const { user } = mounted(false, replaceSourceIntakeId);
   await inspect(user);
-  const confirmation = { name: /Заменить денежный остаток 0\s*₽ на 400\s*₽ по выписке/ };
+  const cashConfirmation = { name: /Заменить денежный остаток 0\s*₽ на 400\s*₽ по выписке/ };
+  const replacementConfirmation = {
+    name: new RegExp(`Подтверждаю замену предыдущей выписки №${replaceSourceIntakeId}`),
+  };
   const save = () => screen.getByRole("button", { name: "Сохранить данные месяца" });
+  expect(
+    screen.getByText(
+      `Замена предыдущей выписки №${replaceSourceIntakeId} отзовёт её сделки и удалит выплаты, принадлежащие только этой выписке.`,
+    ),
+  ).toBeVisible();
+  expect(screen.getByRole("checkbox", replacementConfirmation)).not.toBeChecked();
   expect(save()).toBeDisabled();
-  await user.click(screen.getByRole("checkbox", confirmation));
+  await user.click(screen.getByRole("checkbox", cashConfirmation));
+  expect(save()).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", replacementConfirmation));
   expect(save()).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "Проверить изменения" }));
-  const fresh = await screen.findByRole("checkbox", confirmation);
-  expect(fresh).not.toBeChecked();
+  const freshCash = await screen.findByRole("checkbox", cashConfirmation);
+  const freshReplacement = screen.getByRole("checkbox", replacementConfirmation);
+  expect(freshCash).not.toBeChecked();
+  expect(freshReplacement).not.toBeChecked();
   expect(save()).toBeDisabled();
   expect(applyBrokerMonth).not.toHaveBeenCalled();
-  await user.click(fresh);
+  await user.click(freshCash);
+  expect(save()).toBeDisabled();
+  await user.click(freshReplacement);
   await user.click(save());
   await screen.findByText(/Сохранённый результат подтверждён независимым чтением/);
   expect(vi.mocked(applyBrokerMonth).mock.calls[0][5]).toBe(13);
+  expect(vi.mocked(applyBrokerMonth).mock.calls[0][1]).toMatchObject({
+    replace_source_intake_id: replaceSourceIntakeId,
+  });
 });
 
 it("reinspection invalidates alias confirmation and stale Apply cannot claim success", async () => {
@@ -486,9 +505,14 @@ it.each([true, false])(
 );
 
 const originalSelections = new WeakMap<ReturnType<typeof userEvent.setup>, (file: File) => void>();
-function mounted(initialClosed = false) {
+function mounted(initialClosed = false, replaceSourceIntakeId?: number) {
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  let selection: { id: number; file: File; snapshot: SourceIntake } | null = null;
+  let selection: {
+    id: number;
+    file: File;
+    snapshot: SourceIntake;
+    replaceSourceIntakeId?: number;
+  } | null = null;
   let selectionId = 0;
   let monthId = 1;
   let closed = initialClosed;
@@ -506,7 +530,12 @@ function mounted(initialClosed = false) {
   const user = userEvent.setup();
   originalSelections.set(user, (file) => {
     selectionId++;
-    selection = { id: selectionId, file, snapshot: { ...workspaceIntake, id: selectionId } };
+    selection = {
+      id: selectionId,
+      file,
+      snapshot: { ...workspaceIntake, id: selectionId },
+      replaceSourceIntakeId,
+    };
     view.rerender(node());
   });
   return {
@@ -993,6 +1022,16 @@ function sessionFixture() {
   session.select(file, 1, "7");
   return { session, client, file };
 }
+it("session refuses an unconfirmed or mismatched source replacement", () => {
+  const { session } = sessionFixture();
+  const replacementPreview = { ...preview, replace_source_intake_id: 73 };
+
+  session.start(replacementPreview, "unconfirmed-replacement");
+  session.start(replacementPreview, "mismatched-replacement", undefined, 72);
+
+  expect(session.snapshot().pending).toBeNull();
+  expect(applyBrokerMonth).not.toHaveBeenCalled();
+});
 const missing = () =>
   new ApiClientError(404, { code: "not_found", message: "not found", details: [] });
 it.each(["timeout", "404", "account", "month", "request", "digest", "payload"])(
