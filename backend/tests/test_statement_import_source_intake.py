@@ -4305,10 +4305,10 @@ def test_unbound_multimonth_xml_rejects_classification_in_closed_month(database)
 
 
 def _broker_source_refusal_case(database, *, overlap=False):
-    from test_money_preparation_service import review_prepared
     from test_statement_import_mybroker import apply, preview
     from test_statement_import_mybroker_endpoints import _money_setup, money_batch_xml
 
+    from hermes_finance.domain.broker_money import MoneyIntentV2
     from hermes_finance.persistence import SourceMoneyClassification
     from hermes_finance.services.broker_money import preview_money
 
@@ -4341,18 +4341,30 @@ def _broker_source_refusal_case(database, *, overlap=False):
             for item in preview_money(session, base, originals)["inventory"]
             if item["candidate_kind"] == "coupon_paid_candidate"
         )
-        intent = {
-            **base.model_dump(),
-            "contract_version": "broker_money_v2",
-            "money_decisions": [
-                {
-                    "role": "coupon",
-                    "instrument_id": bond,
-                    "seed": {key: seed[key] for key in ("import_id", "section", "ordinal")},
-                }
-            ],
+        decision = {
+            "role": "coupon",
+            "instrument_id": bond,
+            "seed": {key: seed[key] for key in ("import_id", "section", "ordinal")},
         }
-        reviewed = review_prepared(session, {"intent": intent}, originals)
+        unreviewed = MoneyIntentV2.model_validate(
+            {
+                **base.model_dump(),
+                "contract_version": "broker_money_v2",
+                "money_decisions": [decision],
+            }
+        )
+        initial_plan = preview_money(session, unreviewed, originals)
+        decision["coupon_claims"] = {
+            "reference": "synthetic-explicit-original-review",
+            "review_context_digest": initial_plan["decisions"][0]["review_context_digest"],
+            "complete_occurrence_set_is_one_event": True,
+            "existing_target_is_same_payment": True,
+            "actual_coupon_payment": True,
+            "exact_row_instrument_link": True,
+        }
+        reviewed = MoneyIntentV2.model_validate(
+            {**unreviewed.model_dump(), "money_decisions": [decision]}
+        )
         plan = preview_money(session, reviewed, originals)
         assert plan["can_apply"], plan["blockers"]
         assert len(plan["decisions"][0]["occurrences"]) == len(originals)
