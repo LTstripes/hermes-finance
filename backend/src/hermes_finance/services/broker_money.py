@@ -779,6 +779,9 @@ def _plan(session, intent, originals):
         blockers.add("source_projection_changed")
     inventory, sources, union_blockers = _union(session, intent, originals)
     blockers.update(union_blockers)
+    declined_occurrences = source_declined_occurrences(
+        session, (source["import_id"] for source in sources)
+    )
     if base.import_id not in {s["import_id"] for s in sources}:
         blockers.add("base_source_missing")
     dependencies = _dependencies(session)
@@ -880,6 +883,11 @@ def _plan(session, intent, originals):
                 target_plan.update(dividend_evidence)
         else:
             target_plan = _funding(session, intent, decision, observation, occurrences, reasons)
+        if any(
+            (occurrence["import_id"], occurrence["ordinal"]) in declined_occurrences
+            for occurrence in occurrences
+        ):
+            reasons.add("broker_source_payout_occurrence_declined")
         target_identity = (decision.role, target_plan["target_id"])
         if target_plan["target_id"] is not None:
             if target_identity in selected_targets:
@@ -1442,16 +1450,18 @@ def apply_money(
                     )
                 else:
                     raise MyBrokerError("broker_source_occurrence_stale")
-            for decision in intent.money_decisions:
-                if decision.role in {
-                    "coupon",
-                    "dividend",
-                    "account_funding",
-                } and source_occurrence_declined(
-                    session, decision.seed.import_id, decision.seed.ordinal
-                ):
-                    raise MyBrokerError("broker_source_payout_occurrence_declined")
             plan = _plan(session, intent, originals)
+            if (
+                any(
+                    source_occurrence_declined(
+                        session, occurrence["import_id"], occurrence["ordinal"]
+                    )
+                    for decision in plan["decisions"]
+                    for occurrence in decision["occurrences"]
+                )
+                or "broker_source_payout_occurrence_declined" in plan["blockers"]
+            ):
+                raise MyBrokerError("broker_source_payout_occurrence_declined")
             if source_expected_instrument_id is not None:
                 if (
                     source_guard_decision is None

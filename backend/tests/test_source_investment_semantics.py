@@ -71,8 +71,8 @@ SEMANTIC_MODULES = (
 # Historical XML/PDF proofs retain their exact prior account calculations.
 # Current file-list names and PDF proof retirement change evidence display only;
 # positions, cash flows, parser output, and account calculations stay unchanged.
-# V32 honors persisted source-money exclusions during automatic Money Apply;
-# exact unchanged proof receipts retain their earlier derivation.
+# V32 enforces saved declines across complete source cohorts and refuses late
+# declines after effective booking; unchanged proof receipts retain prior derivation.
 # V26 opts into existing pending-trade captions for month DRAFT only.
 # V25 accepts signed second trade IDs with a numeric-only v24 receipt compatibility edge.
 # Investment proof derivation and inputs are unchanged from V23.
@@ -86,7 +86,7 @@ SEMANTIC_MODULES = (
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
     "source_investment_semantics_v32",
-    "3888c09b4a4a1dc8bc53bc8050cbe140b6801fa33aa18461af088c587526d865",
+    "ae1a0f76feabeeb8efc62bb9c6e50e8a8ad6e42bb97ddb8cd43b13453b68af6e",
 )
 
 
