@@ -359,7 +359,7 @@ async function openMonthPdf(page: Page) {
     mimeType: "application/pdf",
     buffer: SYNTHETIC_PDF,
   });
-  const details = page.getByText("Технические подробности", { exact: true });
+  const details = page.getByText("Подробности", { exact: true });
   await expect(details).toBeVisible();
   if (!(await details.evaluate((element) => element.closest("details")?.open)))
     await details.click();

@@ -380,7 +380,7 @@ export default function UiV2ReturnsAccountPage() {
           <UiV2Skeleton label="Загружаем доходность…" expectedTime />
         ) : !selectionValid ? (
           <p className={styles.status}>
-            Выберите счёт и корректный период.
+            Выбери счёт и корректный период.
             {!context.data?.default_period && " Закрытых месяцев пока нет."}
           </p>
         ) : null}

@@ -10,12 +10,12 @@ import {
   type MoneyPreview,
   type MoneyReadback,
   type BrokerSourceMoneyGuard,
-  ownerCashClaimsFor,
   prepareBrokerMoney,
   previewBrokerMoney,
   previewStatementMoney,
   readBrokerMoney,
 } from "./brokerMoney";
+import { ownerCashClaimsFor } from "./brokerMoneyClaims";
 import {
   applyBrokerMonth,
   type BrokerMonthReadback,
@@ -35,6 +35,7 @@ import { listCashBalances } from "./cash";
 import { ApiClientError } from "./client";
 import { listInstruments } from "./instruments";
 import { listInvestmentFlows } from "./investmentFlows";
+import { formatMoney } from "../lib/format";
 import {
   confirmInvestmentReport,
   getInvestmentProofRequest,
@@ -66,6 +67,8 @@ export type BrokerWorkflowFileResult = {
   trades?: number;
   endingCash?: string | null;
   payouts?: string;
+  payoutsStatus?: "ready" | "needs_review" | "unavailable";
+  fundingTransferStatus?: "needs_review" | "none";
 };
 
 export type BrokerWorkflowResult = {
@@ -77,6 +80,16 @@ export type BrokerWorkflowResult = {
 
 export function payoutCountLabel(count: number): string {
   return count === 0 ? "0" : `${count} записано`;
+}
+
+export function splitBrokerOperationIssues(issues: readonly BrokerSourceOperation[]) {
+  const payoutIssues = issues.filter(
+    (operation) => operation.classification === "coupon" || operation.classification === "dividend",
+  );
+  return {
+    payoutIssues,
+    fundingTransferIssues: issues.filter((operation) => !payoutIssues.includes(operation)),
+  };
 }
 
 class UnconfirmedWriteError extends Error {
@@ -195,9 +208,15 @@ function usableMonthPreview(
         instrument.evidence_gaps.length === 0 &&
         instrument.action === "reuse",
     ) === true;
+  const onlyUnsupportedMoney =
+    preview.exceptions.length > 0 &&
+    preview.exceptions.every((code) => code === "money_semantics_unsupported");
   return (
     preview.can_apply &&
+    (preview.bookkeeping_ready || onlyUnsupportedMoney) &&
     !preview.conflicts.length &&
+    preview.cash_reconciliation == null &&
+    !preview.exceptions.some((code) => code !== "money_semantics_unsupported") &&
     aliasesMatchSource &&
     aliasesResolved &&
     instrumentsResolved
@@ -1331,6 +1350,11 @@ export async function processBrokerMonthlyFiles(
             ? { replace_source_intake_id: priorSlotSources[0].intake_id }
             : {}),
         };
+        if (intent.replace_source_intake_id != null) {
+          row.status = "partial";
+          row.summary = `Оригинал сохранён; перед заменой выписки №${intent.replace_source_intake_id} нужно проверить и подтвердить замену в разборе месяца.`;
+          continue;
+        }
         preview ??= await previewBrokerMonth(file, intent);
         const expectedIdentities = [
           ...new Set([source.filename_account, ...source.source_accounts].filter(Boolean)),
@@ -1491,18 +1515,21 @@ export async function processBrokerMonthlyFiles(
           // reconciliation. Leave the amount unconfirmed when it cannot be read.
         }
       }
-      const payoutState = row.operationIssues.length
-        ? "Требует проверки"
-        : payoutCountLabel(payoutCount);
+      const { payoutIssues, fundingTransferIssues } = splitBrokerOperationIssues(
+        row.operationIssues,
+      );
+      const payoutState = payoutIssues.length ? "Нужна проверка" : payoutCountLabel(payoutCount);
       row.accountId = account.id;
       row.accountName = account.name;
       row.positions = base.accepted.position_ids.length;
       row.trades = base.accepted.trade_ids.length;
       row.endingCash = endingCash;
       row.payouts = payoutState;
+      row.payoutsStatus = payoutIssues.length ? "needs_review" : "ready";
+      row.fundingTransferStatus = fundingTransferIssues.length ? "needs_review" : "none";
       const verifiedSummary = [
         `позиции: ${base.accepted.position_ids.length}`,
-        `остаток: ${endingCash == null ? "не подтверждён" : `${endingCash} ₽`}`,
+        `остаток: ${endingCash == null ? "не подтверждён" : formatMoney(endingCash)}`,
         `сделки: ${base.accepted.trade_ids.length}`,
         `выплаты: ${payoutState}`,
       ].join(" · ");
@@ -1555,17 +1582,26 @@ export async function processBrokerMonthlyFiles(
           (item) => item.document_sha256 === outcome?.item?.document_sha256,
         );
         row.operationIssues = sourceItem?.operation_issues ?? [];
+        const { payoutIssues, fundingTransferIssues } = splitBrokerOperationIssues(
+          row.operationIssues,
+        );
         row.accountId = accountReadback.id;
         row.accountName = accountReadback.name;
         row.positions = readback.accepted.position_ids.length;
         row.trades = readback.accepted.trade_ids.length;
         row.endingCash = endingCash;
-        row.payouts = row.operationIssues.length
-          ? "Требует проверки"
+        row.payouts = payoutIssues.length
+          ? "Нужна проверка"
           : payoutCount === null
             ? "не подтверждены чтением"
             : payoutCountLabel(payoutCount);
-        row.summary = `Счёт «${accountReadback.name}»: позиции ${readback.accepted.position_ids.length}; остаток ${endingCash == null ? "не подтверждён" : `${endingCash} ₽`}; сделки ${readback.accepted.trade_ids.length}; выплаты ${row.payouts}.`;
+        row.payoutsStatus = payoutIssues.length
+          ? "needs_review"
+          : payoutCount === null
+            ? "unavailable"
+            : "ready";
+        row.fundingTransferStatus = fundingTransferIssues.length ? "needs_review" : "none";
+        row.summary = `Счёт «${accountReadback.name}»: позиции ${readback.accepted.position_ids.length}; остаток ${endingCash == null ? "не подтверждён" : formatMoney(endingCash)}; сделки ${readback.accepted.trade_ids.length}; выплаты ${row.payouts}.`;
       }
     }
   }

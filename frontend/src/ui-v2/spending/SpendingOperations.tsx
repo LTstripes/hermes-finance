@@ -153,7 +153,7 @@ export function Operations({
       {!inline && detached.length > 0 && (
         <details className={styles.detachedNotes}>
           <summary>Пометки без покупки · {detached.length}</summary>
-          <p>Выберите покупку в ленте и восстановите связь с прежней пометкой.</p>
+          <p>Выбери покупку в ленте и восстановите связь с прежней пометкой.</p>
           <ul>
             {detached.map((rule) => (
               <li key={rule.id}>
@@ -176,7 +176,7 @@ export function Operations({
         </details>
       )}
       {archive.isError && (
-        <p role="alert">Не удалось подтвердить архивирование. Обновите список пометок.</p>
+        <p role="alert">Не удалось подтвердить архивирование. Обнови список пометок.</p>
       )}
       <OperationTable items={items} rules={rules.data ?? []} select={setSelected} />
       {selected && (

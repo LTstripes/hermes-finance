@@ -408,7 +408,7 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
         ) : (
           <form onSubmit={(event) => void save(event)}>
             {needsConfirmation && !readOnly ? (
-              <p>Перенесено из другого месяца — подтвердите или измените.</p>
+              <p>Перенесено из другого месяца — подтверди или измени.</p>
             ) : null}
             <div className="editor-grid">
               <Field htmlFor="salary-gross" label="Зарплата до вычета налогов">

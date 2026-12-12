@@ -67,7 +67,7 @@ beforeEach(() => {
   vi.mocked(readSourceIntake).mockResolvedValue(structuredClone(intake));
 });
 
-it("selects an existing unbound intake and reattaches the exact original without a month", async () => {
+it("reads a saved unbound intake and uses its exact original for provisional preview", async () => {
   const user = userEvent.setup();
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -81,9 +81,7 @@ it("selects an existing unbound intake and reattaches the exact original without
   );
   expect(await screen.findByRole("heading", { name: "Разбор источника" })).toBeVisible();
   await user.selectOptions(await screen.findByLabelText("Сохранённый разбор"), "1");
-  expect(
-    await screen.findByText(/без привязки к счёту в приложении или отчётному месяцу/),
-  ).toBeVisible();
+  expect(await screen.findByText(/без привязки к счёту или месяцу/)).toBeVisible();
   await user.upload(
     screen.getByLabelText("Точный оригинал XML"),
     new File(["<synthetic/>"], "synthetic.xml", { type: "application/xml" }),
@@ -91,4 +89,31 @@ it("selects an existing unbound intake and reattaches the exact original without
   expect(await screen.findByTestId("provisional-panel")).toHaveTextContent("1:synthetic.xml");
   expect(vi.mocked(listAllSourceIntakes)).toHaveBeenCalledOnce();
   expect(vi.mocked(readSourceIntake)).toHaveBeenCalledWith(1, expect.any(AbortSignal));
+  expect(screen.getByRole("link", { name: "Загрузить в месяце…" })).toHaveAttribute(
+    "href",
+    "/v2/close?panel=brokers",
+  );
+  expect(screen.getByRole("link", { name: "Источники данных" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+});
+
+it("keeps the month upload link available when there are no saved intakes", async () => {
+  vi.mocked(listAllSourceIntakes).mockResolvedValueOnce([]);
+  render(
+    <MemoryRouter>
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <UiV2SourceIntakePage />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText("Сохранённых разборов пока нет")).toBeVisible();
+  expect(screen.getByRole("link", { name: "Загрузить в месяце…" })).toHaveAttribute(
+    "href",
+    "/v2/close?panel=brokers",
+  );
 });

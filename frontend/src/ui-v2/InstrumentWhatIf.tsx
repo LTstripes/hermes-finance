@@ -118,10 +118,10 @@ export function InstrumentWhatIf({ scope }: { scope: PayoutScope }) {
         <p role="status">Перечитываем оценки, выплаты и сделки в одном снимке…</p>
       ) : null}
       {request && query.isError ? (
-        <p role="alert">Не удалось проверить сценарий. Повторите расчёт.</p>
+        <p role="alert">Не удалось проверить сценарий. Повтори расчёт.</p>
       ) : null}
       {data && !fresh ? (
-        <p role="alert">Ответ не соответствует выбранному сценарию. Повторите расчёт.</p>
+        <p role="alert">Ответ не соответствует выбранному сценарию. Повтори расчёт.</p>
       ) : null}
       {fresh && h ? (
         <div data-testid="instrument-what-if-result" aria-live="polite">

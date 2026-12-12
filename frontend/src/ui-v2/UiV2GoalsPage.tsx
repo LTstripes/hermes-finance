@@ -17,7 +17,7 @@ export default function UiV2GoalsPage() {
     rawMonth === undefined ? undefined : monthValues.length === 1 ? parseMonthId(rawMonth) : null;
   const monthContextError =
     monthValues.length > 1 || (rawMonth !== undefined && monthContext === null)
-      ? "В ссылке указан некорректный месяц. Выберите доступный отчётный месяц."
+      ? "В ссылке указан некорректный месяц. Выбери доступный отчётный месяц."
       : null;
   const returnQuery = searchParams.toString();
   const incomeReturnTo = `/v2/income${returnQuery ? `?${returnQuery}` : ""}`;

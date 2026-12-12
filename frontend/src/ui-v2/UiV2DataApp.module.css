@@ -4,6 +4,10 @@
   min-width: 0;
 }
 
+.sourceIntakeContent {
+  margin-top: 20px;
+}
+
 .form {
   display: grid;
   gap: 18px;

@@ -1,5 +1,6 @@
 import { reasonCopy } from "../lib/reasonCopy";
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router";
 import { formatApiError } from "../api/client";
 import {
   confirmSourceReturnProof,
@@ -180,6 +181,10 @@ export function SourceReturnProofPanel({
         Сохраняется только доказательство источника. XML, рассчитанные суммы и проценты не
         сохраняются. Это не финансовое принятие. Месяцы с неизвестным погашением и аннулированием
         остаются недоступны.
+      </p>
+      <p>
+        Новые брокерские выписки добавляй в выбранном месяце:{" "}
+        <Link to="/v2/close?panel=brokers">Загрузить в месяце…</Link>
       </p>
       <label>
         Оригиналы для подтверждения{" "}

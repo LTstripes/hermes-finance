@@ -13,7 +13,7 @@ import { Money, shortDate } from "./common";
 import styles from "./Spending.module.css";
 
 const groups = [
-  ["transfer", "Переводы", "Перевод — не трата, пока вы не решите иначе."],
+  ["transfer", "Переводы", "Перевод не считается тратой, пока ты не решишь иначе."],
   [
     "possible_duplicate",
     "Может быть, это одна трата",
@@ -115,7 +115,7 @@ function CategoryPicker({
             } else setCategory(event.target.value);
           }}
         >
-          <option value="">Выберите категорию</option>
+          <option value="">Выбери категорию</option>
           {category && !categories.some((item) => item.name === category) && (
             <option>{category}</option>
           )}
@@ -128,7 +128,7 @@ function CategoryPicker({
       <ConfirmDialog
         open={open}
         title="Новая категория…"
-        description="Введите имя категории."
+        description="Введи имя категории."
         confirmLabel="Создать категорию"
         confirmDisabled={!name.trim()}
         onCancel={() => setOpen(false)}
@@ -278,8 +278,8 @@ function ExceptionRow({
             <Badge>решение не перенесено</Badge>{" "}
             <HelpTip label="Предыдущее решение">
               {previousAction && labels[previousAction]
-                ? `Раньше вы решили: „${labels[previousAction].toLowerCase()}“. Операция изменилась после проводки, проверьте ещё раз.`
-                : "Операция изменилась после проводки, проверьте ещё раз."}
+                ? `Твоё предыдущее решение: „${labels[previousAction].toLowerCase()}“. Операция изменилась после проводки, проверь ещё раз.`
+                : "Операция изменилась после проводки, проверь ещё раз."}
             </HelpTip>
           </>
         )}

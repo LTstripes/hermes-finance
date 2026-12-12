@@ -15,7 +15,8 @@ import type { SourceIntake } from "../../api/sourceIntake";
 import { getMonth } from "../../api/months";
 import type { InstrumentLabel, MyBrokerDocument } from "../../api/mybrokerImport";
 import { previewOriginalContext } from "../../api/mybrokerPreflight";
-import { formatDate, formatMoney } from "../../lib/format";
+import { formatDate } from "../../lib/format";
+import { moneyText } from "../../ui-v2/valueFormat";
 import { queryKeys } from "../../queryClient";
 import { Button, Panel, Table, Td, Th } from "../ui";
 import { BrokerMoneyReview } from "./BrokerMoneyReview";
@@ -24,6 +25,10 @@ import styles from "./BrokerMonthReview.module.css";
 import { BrokerMonthSummary, sourceTotal } from "./BrokerMonthSummary";
 import { useBrokerOriginalSession } from "./brokerOriginalSession";
 import { SourceIntakeJournal, useSourceIntakeRecovery } from "./SourceIntakeJournal";
+
+function formatMoney(value: string | null | undefined) {
+  return moneyText(value == null ? null : { amount: value, currency: "RUB" });
+}
 
 function SourceInventory({
   document,
@@ -40,7 +45,7 @@ function SourceInventory({
         Начальная оценка относится к предыдущему дню, конечная — к последнему дню отчёта.
       </p>
       <p>
-        Общая оценка источника, включая отдельный RUB cash:{" "}
+        Общая оценка источника, включая отдельный денежный остаток в рублях:{" "}
         {formatMoney(sourceTotal(document, "beginning"))} →{" "}
         {formatMoney(sourceTotal(document, "ending"))}. Это оценки брокера; полнота движений
         проверяется отдельно.
@@ -73,9 +78,10 @@ function SourceInventory({
         </tbody>
       </Table>
       <p>
-        Отдельный RUB cash: {formatMoney(document.rub_money?.[0]?.beginning_amount ?? null)} →{" "}
+        Отдельный денежный остаток в рублях:{" "}
+        {formatMoney(document.rub_money?.[0]?.beginning_amount ?? null)} →{" "}
         {formatMoney(document.rub_money?.[0]?.ending_amount ?? null)}. Денежные проводки повторно в
-        cash не добавляются.
+        повторно не добавляются.
       </p>
       <p>
         Сделки: {document.trades.length}. Денежные строки: {document.money.length}. Себестоимость,
@@ -120,7 +126,7 @@ function SourceInventory({
         <summary>Все денежные строки и секции источника</summary>
         <Table>
           <caption>
-            Money: полный состав, без автоматической классификации неизвестных строк
+            Денежные операции: полный состав, без автоматической классификации неизвестных строк
           </caption>
           <thead>
             <tr>
@@ -142,9 +148,7 @@ function SourceInventory({
                       ? "Расчёты по сделке"
                       : "Комиссия по сделке"}
                 </Td>
-                <Td numeric>
-                  {m.currency === "RUB" ? formatMoney(m.amount) : `${m.amount} ${m.currency}`}
-                </Td>
+                <Td numeric>{moneyText({ amount: m.amount, currency: m.currency })}</Td>
               </tr>
             ))}
           </tbody>
@@ -237,6 +241,7 @@ export function BrokerMonthReview({
     id: number;
     file?: File;
     snapshot?: SourceIntake;
+    replaceSourceIntakeId?: number;
     preserveDraft?: boolean;
     autoPreview?: boolean;
   } | null;
@@ -262,6 +267,7 @@ export function BrokerMonthReview({
   const confirmedRequestId = readback?.request_id;
   const [bindingsReviewed, setBindingsReviewed] = useState(false);
   const [cashReviewed, setCashReviewed] = useState(false);
+  const [replacementReviewed, setReplacementReviewed] = useState(false);
   const cashReconciliation = preview?.cash_reconciliation;
   const [checking, setBusy] = useState(false);
   const busy = checking || original.busy;
@@ -280,6 +286,7 @@ export function BrokerMonthReview({
     setPreview(null);
     setBindingsReviewed(false);
     setCashReviewed(false);
+    setReplacementReviewed(false);
     setError(null);
     setNotice(null);
     request.current = null;
@@ -387,22 +394,22 @@ export function BrokerMonthReview({
         target = String(context.accountId);
         session.identify(target);
       }
-      const result = await previewBrokerMonth(
-        original,
-        {
-          reporting_month_id: monthId,
-          account_id: Number(target),
-          ...(decisions.length ? { instrument_decisions: decisions } : {}),
-        },
-        abort.signal,
-      );
+      const intent = {
+        reporting_month_id: monthId,
+        account_id: Number(target),
+        ...(decisions.length ? { instrument_decisions: decisions } : {}),
+        ...(intakeSelection?.replaceSourceIntakeId
+          ? { replace_source_intake_id: intakeSelection.replaceSourceIntakeId }
+          : {}),
+      };
+      const result = await previewBrokerMonth(original, intent, abort.signal);
       if (!current()) return;
       if (
         result.contract_version !== "broker_month_v1" ||
         result.reporting_month_id !== monthId ||
         result.account_id !== Number(target)
       )
-        throw new Error("Получен Preview другого счёта или месяца.");
+        throw new Error("Сверка относится к другому счёту или месяцу.");
       if (
         sourceAccount &&
         ![result.document.filename_account, ...(result.document.source_accounts ?? [])].includes(
@@ -411,7 +418,9 @@ export function BrokerMonthReview({
       )
         throw new Error("Оригинал не соответствует выбранному счёту источника месяца.");
       setPreviewEpoch(session.snapshot().epoch);
-      setPreview(result);
+      // The preview endpoint does not echo replacement intent; retain it with
+      // the reviewed plan so Apply uses the exact source slot the user saw.
+      setPreview({ ...result, replace_source_intake_id: intent.replace_source_intake_id });
       request.current = crypto.randomUUID();
     } catch (e) {
       if (current()) {
@@ -453,7 +462,7 @@ export function BrokerMonthReview({
         if (!current()) return;
         if (identity.document_sha256 !== expected.document_sha256) {
           setError(
-            "Этот XML отличается от выбранной выписки. Выбери её оригинал или загрузи новую версию в шаге 1.",
+            "Этот XML отличается от выбранной выписки. Выбери её оригинал или загрузи новую версию в разделе «Брокерские выписки» этого месяца.",
           );
           return;
         }
@@ -480,13 +489,20 @@ export function BrokerMonthReview({
       return;
     if (
       (preview.account_bindings.length && !bindingsReviewed) ||
-      (cashReconciliation && !cashReviewed)
+      (cashReconciliation && !cashReviewed) ||
+      (preview.replace_source_intake_id != null && !replacementReviewed)
     )
       return;
     setBindingsReviewed(false);
     setCashReviewed(false);
+    setReplacementReviewed(false);
     setPreview(null);
-    await session.start(preview, request.current, cashReconciliation?.balance_id);
+    await session.start(
+      preview,
+      request.current,
+      cashReconciliation?.balance_id,
+      replacementReviewed ? preview.replace_source_intake_id : undefined,
+    );
   }
   const currentBatches = batches.data ?? [];
   const saved = Array.from(
@@ -543,14 +559,14 @@ export function BrokerMonthReview({
     />
   );
   return (
-    <Panel title="Проверка выписки">
+    <Panel headingLevel={4} title="Проверка выписки">
       <div className={styles.stack}>
         <details>
           <summary>Подробнее о проверке выписки</summary>
           <p>
-            Выбери оригинальный XML: для известного счёта и точного месяца Preview появится
-            автоматически. Проверь сводку и явно сохрани source-DRAFT. После независимого чтения
-            используй общую итоговую проверку и закрытие месяца.
+            Выбери исходный файл выписки: для известного счёта и точного месяца предварительная
+            сверка появится автоматически. Проверь сводку и явно сохрани черновик месяца. После
+            независимого чтения используй общую итоговую проверку и закрытие месяца.
           </p>
           <p>
             Полнота всего портфеля этим отчётом не подтверждается. Неразобранные движения остаются
@@ -560,19 +576,9 @@ export function BrokerMonthReview({
         {!readOnly && showOriginalForm ? (
           <>
             {!file && (
-              <label className={styles.field}>
-                Выбрать файл XML для проверки
-                <input
-                  type="file"
-                  accept=".xml,application/xml"
-                  disabled={busy || Boolean(original.pending) || journalPending}
-                  onChange={(event) => {
-                    const selectedFile = event.target.files?.[0];
-                    event.target.value = "";
-                    if (selectedFile) void reselectOriginal(selectedFile);
-                  }}
-                />
-              </label>
+              <p>
+                <a href={`/v2/close?month=${monthId}&panel=brokers`}>Загрузить в месяце…</a>
+              </p>
             )}
             {(file || !intakeSelection) && (
               <label className={styles.field}>
@@ -676,6 +682,23 @@ export function BrokerMonthReview({
                 </label>
               </>
             ) : null}
+            {preview.replace_source_intake_id != null ? (
+              <>
+                <p role="alert">
+                  Замена предыдущей выписки №{preview.replace_source_intake_id} отзовёт её сделки и
+                  удалит выплаты, принадлежащие только этой выписке.
+                </p>
+                <label className={styles.review}>
+                  <input
+                    type="checkbox"
+                    checked={replacementReviewed}
+                    disabled={busy || !preview.can_apply}
+                    onChange={(e) => setReplacementReviewed(e.target.checked)}
+                  />{" "}
+                  Подтверждаю замену предыдущей выписки №{preview.replace_source_intake_id}.
+                </label>
+              </>
+            ) : null}
             {cashReconciliation && (
               <label className={styles.review}>
                 <input
@@ -696,7 +719,8 @@ export function BrokerMonthReview({
                 busy ||
                 !preview.can_apply ||
                 (preview.account_bindings.length > 0 && !bindingsReviewed) ||
-                (cashReconciliation !== undefined && !cashReviewed)
+                (cashReconciliation !== undefined && !cashReviewed) ||
+                (preview.replace_source_intake_id != null && !replacementReviewed)
               }
             >
               Сохранить данные месяца

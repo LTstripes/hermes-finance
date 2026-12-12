@@ -110,11 +110,11 @@ export function UiV2BondSlice({
           </label>
           {scopeMismatch ? (
             <UiV2Notice title="Счёт ответа не совпадает с выбранным">
-              Обновите чтение источников.
+              Обнови чтение источников.
             </UiV2Notice>
           ) : period !== "history" && !selectedMonth ? (
             <UiV2Notice title="Период больше не доступен в источниках">
-              Выберите другой период.
+              Выбери другой период.
             </UiV2Notice>
           ) : period !== "history" && selected.isPending ? (
             <UiV2Loading label="Читаем период облигаций…" />
@@ -182,7 +182,7 @@ export function UiV2BondSlice({
               {chosenIsin !== null && !instrument ? (
                 <UiV2Notice title="Выбранная облигация недоступна">
                   ISIN <code>{chosenIsin || "(пустой ISIN)"}</code> не найден в выбранном счёте и
-                  периоде. Выберите облигацию в таблице или проверьте ISIN в ссылке.
+                  периоде. Выбери облигацию в таблице или проверь ISIN в ссылке.
                 </UiV2Notice>
               ) : instrument ? (
                 <section aria-label={`Детали облигации ${instrument.isin}`}>

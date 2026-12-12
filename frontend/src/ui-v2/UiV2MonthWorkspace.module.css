@@ -73,6 +73,15 @@
   margin: 6px 0 0;
   color: var(--muted);
 }
+.closeFindingCounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin-top: 10px;
+}
+.closeStatus .closeFindingCounts p {
+  margin: 0;
+}
 .closeStatus .sourceNav {
   align-items: center;
 }

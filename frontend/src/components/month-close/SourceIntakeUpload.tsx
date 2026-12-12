@@ -111,7 +111,7 @@ export function SourceIntakeUpload({
     } catch (error) {
       updateUpload(id, {
         state: "Сохранен · не удалось прочитать",
-        detail: `Сохранение подтверждено. Повторите чтение без повторной загрузки. ${formatApiError(error)}`,
+        detail: `Сохранение подтверждено. Повтори чтение без повторной загрузки. ${formatApiError(error)}`,
         readbackFailed: true,
       });
     }

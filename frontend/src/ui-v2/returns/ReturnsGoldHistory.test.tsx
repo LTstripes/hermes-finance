@@ -124,7 +124,7 @@ test("gold preview binds exact intent; confirmation waits for independent GET be
   expect(preview).toHaveTextContent("30.03.2044");
   expect(preview).toHaveTextContent("снимок месяца 31.03.2044");
   expect(preview).toHaveTextContent("Комиссии и налоги не входят в результат");
-  expect(preview).toHaveTextContent("1 000,00 ₽");
+  expect(preview).toHaveTextContent("1 000 ₽");
   fireEvent.click(within(preview).getByRole("button", { name: "Подтвердить сохранение истории" }));
   await waitFor(() => expect(api.calls.some((call) => call.path.endsWith("/50"))).toBe(true));
   expect(screen.queryByText(/подтверждена независимым чтением/)).toBeNull();
@@ -230,9 +230,7 @@ test("gold correction explicitly loads existing revision and requires reason wit
   expect(screen.getByLabelText("Сумма операции без отдельной комиссии, ₽")).toHaveValue("");
   const correction = screen.getByRole("button", { name: "Исправить" });
   expect(correction).toHaveAttribute("aria-expanded", "false");
-  expect(screen.getByRole("table", { name: "Сохранённые операции" })).toHaveTextContent(
-    "5 000,00 ₽",
-  );
+  expect(screen.getByRole("table", { name: "Сохранённые операции" })).toHaveTextContent("5 000 ₽");
   fireEvent.click(correction);
   expect(correction).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByLabelText("Сумма операции без отдельной комиссии, ₽")).toHaveValue("5000.00");
@@ -257,7 +255,7 @@ test("gold saved operations keep unknown fees distinct from an explicit zero", a
   const table = await screen.findByRole("table", { name: "Сохранённые операции" });
   const rows = within(table).getAllByRole("row");
   expect(rows).toHaveLength(3);
-  expect(within(rows[1]).getAllByRole("cell").at(-1)).toHaveTextContent("0,00 ₽");
+  expect(within(rows[1]).getAllByRole("cell").at(-1)).toHaveTextContent("0 ₽");
   expect(within(rows[2]).getAllByRole("cell").at(-1)).toHaveTextContent("Неизвестна");
 });
 
@@ -312,7 +310,7 @@ test("gold missing quote preserves known trade amounts without inventing a resul
   install({ histories: [history] });
   setup();
   const sales = await screen.findByText("Продажи");
-  expect(sales.nextElementSibling).toHaveTextContent("0,00 ₽");
+  expect(sales.nextElementSibling).toHaveTextContent("0 ₽");
   expect(screen.getByText(/Операции учтены по/)).toHaveTextContent("оценка не подтверждена");
   expect(screen.queryByText("Изменение стоимости остатка")).toBeNull();
   expect(screen.queryByText("Общий результат", { selector: "dt" })).toBeNull();

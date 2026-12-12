@@ -22,7 +22,7 @@ test("capital goal plan uses explicit assumptions and preserves actual progress"
   const progress = card.getByRole("progressbar");
   const actual = await progress.getAttribute("value");
   await expect(
-    card.getByText("Введите взнос в месяц (0 — без взносов).", { exact: true }),
+    card.getByText("Введи взнос в месяц (0 — без взносов).", { exact: true }),
   ).toBeVisible();
   const required = card.locator(".data-value").filter({ hasText: "Нужно в месяц к сроку" });
   await expect(required).toBeVisible();
@@ -92,7 +92,7 @@ test("capital goal plan uses explicit assumptions and preserves actual progress"
   await plan.getByText("Подробнее", { exact: true }).click();
   await expect(card.getByRole("table")).toBeVisible();
   await card.getByLabel("Первый взнос").fill("31.02.2032");
-  await expect(card.getByRole("alert")).toHaveText("Введите дату в формате ДД.ММ.ГГГГ.");
+  await expect(card.getByRole("alert")).toHaveText("Введи дату в формате ДД.ММ.ГГГГ.");
   await expect(chart).toHaveCount(0);
   await card.getByLabel("Первый взнос").fill("29.02.2032");
   await expect(chart).toBeVisible();

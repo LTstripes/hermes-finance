@@ -162,6 +162,10 @@ export function UiV2StatementImportSection({
         приложение повторно загружает этот месяц, его инвестиционные потоки и готовность к закрытию;
         запись без активной связи со строкой отчёта не считается применённой.
       </p>
+      <p>
+        Для загрузки брокерской выписки в выбранный месяц перейди к месячным выпискам:{" "}
+        <Link to={`/v2/close?month=${month.id}&panel=brokers`}>Загрузить в месяце…</Link>
+      </p>
       <StatementImportPanel
         accounts={accounts}
         instruments={instruments}

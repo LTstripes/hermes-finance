@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
+import { Link } from "react-router";
 
 import { formatApiError } from "../api/client";
 import { listAllSourceIntakes, readSourceIntake } from "../api/sourceIntake";
@@ -7,8 +8,9 @@ import { BrokerProvisionalEstimate } from "../components/month-close/BrokerProvi
 import { formatDate } from "../lib/format";
 import { UiV2DataFrame } from "./UiV2DataShell";
 import { UiV2Loading, UiV2Notice } from "./UiV2StateBlocks";
+import styles from "./UiV2DataApp.module.css";
 
-/** Zero-metadata desktop entry for an existing unbound source-intake journal. */
+/** Read-only browser for saved source records; new originals are uploaded in their month. */
 export default function UiV2SourceIntakePage() {
   const list = useQuery({
     queryKey: ["source-intakes", "all"],
@@ -29,14 +31,18 @@ export default function UiV2SourceIntakePage() {
     content = <UiV2Loading label="Читаем сохранённые разборы источника…" />;
   } else if (list.isError) {
     content = (
-      <UiV2Notice title="Не удалось прочитать разборы источника" retry={() => void list.refetch()}>
+      <UiV2Notice
+        title="Не удалось прочитать сохранённые разборы"
+        retry={() => void list.refetch()}
+      >
         {formatApiError(list.error)}
       </UiV2Notice>
     );
   } else if (intakes.length === 0) {
     content = (
-      <UiV2Notice title="Сохранённых разборов нет">
-        Сохрани разбор в разделе «Брокерские выписки» нужного месяца.
+      <UiV2Notice title="Сохранённых разборов пока нет">
+        Загрузи выписку в выбранном финансовом месяце. В этом журнале можно будет посмотреть её
+        сохранённый разбор. <Link to="/v2/close?panel=brokers">Загрузить в месяце…</Link>
       </UiV2Notice>
     );
   } else {
@@ -56,7 +62,7 @@ export default function UiV2SourceIntakePage() {
             {intakes.map((intake) => (
               <option key={intake.id} value={intake.id}>
                 #{intake.id} · {formatDate(intake.covered_from)} — {formatDate(intake.covered_to)} ·{" "}
-                {intake.state.reporting_month_id === null ? "без привязки" : "привязан"} ·{" "}
+                {intake.state.reporting_month_id === null ? "без привязки" : "привязан к месяцу"} ·{" "}
                 {intake.observations.length} наблюдений
               </option>
             ))}
@@ -79,8 +85,8 @@ export default function UiV2SourceIntakePage() {
               #{selected.id} · {formatDate(selected.covered_from)} —{" "}
               {formatDate(selected.covered_to)} ·{" "}
               {selected.state.reporting_month_id === null
-                ? "без привязки к счёту в приложении или отчётному месяцу"
-                : `привязан к отчётному месяцу #${selected.state.reporting_month_id}`}{" "}
+                ? "без привязки к счёту или месяцу"
+                : `привязан к месяцу #${selected.state.reporting_month_id}`}{" "}
               · наблюдений: {selected.observations.length} · исключений:{" "}
               {selected.exceptions.length}
             </p>
@@ -93,6 +99,10 @@ export default function UiV2SourceIntakePage() {
                 onChange={(event) => setFile(event.target.files?.[0] ?? null)}
               />
             </label>
+            <p>
+              Для новой выписки перейди к брокерским выпискам выбранного месяца:{" "}
+              <Link to="/v2/close?panel=brokers">Загрузить в месяце…</Link>
+            </p>
             <BrokerProvisionalEstimate
               key={`${selected.id}:${selected.head_seq}:${selected.manifest_digest}`}
               intake={selected}
@@ -109,12 +119,12 @@ export default function UiV2SourceIntakePage() {
       active="source-intake"
       subtitle={
         intakes.length > 0
-          ? "Выбери сохранённый разбор и приложи исходную выписку, чтобы посмотреть предварительную оценку."
+          ? "Здесь можно прочитать сохранённые разборы источников. Новые выписки загружай в разделе брокерских выписок месяца."
           : undefined
       }
       title="Разбор источника"
     >
-      {content}
+      <div className={styles.sourceIntakeContent}>{content}</div>
     </UiV2DataFrame>
   );
 }

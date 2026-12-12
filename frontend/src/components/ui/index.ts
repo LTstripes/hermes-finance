@@ -1,5 +1,5 @@
 export { Badge } from "./Badge";
-export { Button } from "./Button";
+export { Button, ButtonLink } from "./Button";
 export { CloneMonthDialog } from "./CloneMonthDialog";
 export { ConfirmDialog } from "./ConfirmDialog";
 export { DataValue } from "./DataValue";

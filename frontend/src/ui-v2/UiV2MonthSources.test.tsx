@@ -16,11 +16,8 @@ vi.mock("../components/month-close/BrokerSourcesIntake", () => ({
     monthReview?: import("react").ReactNode;
   }) => (
     <>
-      {monthReview}
-      <details>
-        <summary>Подробнее о разборе файлов</summary>
-        {children}
-      </details>
+      {monthReview ? <section aria-label="Что сделать">{monthReview}</section> : null}
+      {children}
     </>
   ),
 }));
@@ -47,7 +44,6 @@ function mount(
   path = "/v2/close?month=12&step=readiness",
   closed = false,
   extras: ReturnType<typeof intake>[] = [],
-  disclose = true,
 ) {
   const onReview = vi.fn();
   const fetcher = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) =>
@@ -110,15 +106,12 @@ function mount(
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  if (disclose) {
-    fireEvent.click(screen.getByText("Подробнее о разборе файлов"));
-  }
   return { onReview, fetcher };
 }
 afterEach(() => vi.unstubAllGlobals());
 
-it("distinguishes long historical overlap from a complete month and names the absent closing EOD", async () => {
-  mount("/v2/close?month=12&source_account=LONG", false, [
+it("distinguishes long historical overlap from a complete month and names the missing month-end balance", async () => {
+  const { onReview } = mount("/v2/close?month=12&source_account=LONG", false, [
     intake(5, "LONG", { covered_from: "2024-01-01", covered_to: "2031-08-04" }),
   ]);
   const status = await screen.findByRole("region", { name: "Состояние источников месяца" });
@@ -133,13 +126,8 @@ it("distinguishes long historical overlap from a complete month and names the ab
   expect(
     screen.getByRole("list", { name: "Исторические и частичные источники" }),
   ).toHaveTextContent("Историческое или частичное пересечение");
-  expect(
-    screen.getByText("Подробности разбора и сохранение месяца").closest("details"),
-  ).not.toHaveAttribute("open");
   fireEvent.click(screen.getByRole("button", { name: "Разобрать и исправить #5" }));
-  expect(
-    screen.getByText("Подробности разбора и сохранение месяца").closest("details"),
-  ).toHaveAttribute("open");
+  expect(onReview).toHaveBeenCalledWith(5);
 });
 
 it("keeps both accounts, calendar scope, precise review and the accepted bond link", async () => {
@@ -197,9 +185,13 @@ it("retains historical source-account selection without treating its original as
     "Нет полного месячного оригинала. Нужны остатки на 2031-08-31; историческое пересечение не доказывает конец месяца.",
   );
   const result = screen.getByRole("region", { name: "Предварительная доходность месяца" });
-  const unavailable = await within(result).findByText(/нет доказанных границ этого месяца/);
+  const unavailable = await within(result).findByText(
+    /нет подтверждённого остатка на начало месяца/,
+  );
   expect(unavailable).toBeVisible();
-  expect(unavailable).toHaveTextContent("EOD 2031-07-31 и 2031-08-31");
+  expect(unavailable).toHaveTextContent(
+    "остатка на начало месяца (2031-07-31) и конец месяца (2031-08-31)",
+  );
   expect(result).not.toHaveTextContent(/[%₽]/);
   expect(screen.getByRole("link", { name: "Инструменты, сделки и выплаты" })).toHaveAttribute(
     "href",
@@ -214,30 +206,22 @@ it("retains historical source-account selection without treating its original as
 });
 
 it("keeps technical source panels collapsed on ordinary entry", async () => {
-  mount("/v2/close?month=12", false, [], false);
+  mount("/v2/close?month=12", false, []);
   await screen.findByText("Источник #1 · ACCOUNT-A / ACCOUNT-A-native");
   const sources = screen.getByRole("region", { name: "Брокерские выписки" });
   expect(within(sources).queryByRole("heading", { name: "Брокерские выписки" })).toBeNull();
   expect(screen.queryByText("Подробнее о разборе")).not.toBeInTheDocument();
-  expect(screen.getByText("Подробнее о разборе файлов")).toBeVisible();
-  expect(screen.getByText("Подробнее о разборе файлов").closest("details")).not.toHaveAttribute(
-    "open",
-  );
-  expect(screen.getByText("Подробности разбора и сохранение месяца")).toBeVisible();
-  expect(
-    screen.getByText("Подробности разбора и сохранение месяца").closest("details"),
-  ).not.toHaveAttribute("open");
 });
 
-it("retains historical XML intake behind details without a second investment-report form", async () => {
-  mount("/v2/close?month=12", false, [], false);
+it("routes new uploads to the month intake and keeps saved sources readable", async () => {
+  mount("/v2/close?month=12", false, []);
   await screen.findByText("Источник #1 · ACCOUNT-A / ACCOUNT-A-native");
-  const upload = screen.getByLabelText("XML-файлы");
-  expect(upload).not.toBeVisible();
-  fireEvent.click(screen.getByText("Подробнее о разборе файлов"));
-  expect(upload).not.toBeVisible();
-  fireEvent.click(screen.getByText("Исходники и повторный выбор файла"));
-  expect(upload).toBeVisible();
-  expect(upload).toBeEnabled();
+  const uploadLinks = screen.getAllByRole("link", { name: "Загрузить в месяце…" });
+  expect(uploadLinks.length).toBeGreaterThan(0);
+  expect(
+    uploadLinks.every((link) => link.getAttribute("href") === "/v2/close?month=12&panel=brokers"),
+  ).toBe(true);
+  expect(screen.queryByLabelText("XML-файлы")).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Загрузить PDF Альфы")).not.toBeInTheDocument();
+  expect(screen.getByRole("list", { name: "Источники и исключения месяца" })).toBeVisible();
 });

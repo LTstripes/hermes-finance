@@ -84,7 +84,7 @@ function PaymentForm({
       acknowledged = true;
       const current = await paymentApi.card(purchase);
       if (current.token !== response.token)
-        throw new Error("Карточка уже изменилась. Откройте её ещё раз.");
+        throw new Error("Карточка уже изменилась. Открой её ещё раз.");
       setSaved(current);
       setDraft(initialEdit(current));
       setAttach("");
@@ -93,7 +93,7 @@ function PaymentForm({
     } catch (cause) {
       setError(
         acknowledged
-          ? "Запись принята. Закройте и откройте карточку для повторной проверки."
+          ? "Запись принята. Закройте и открой карточку для повторной проверки."
           : formatApiError(cause),
       );
     } finally {
@@ -258,7 +258,7 @@ function PaymentForm({
                     value={scheduleId}
                     onChange={(e) => setScheduleId(e.target.value)}
                   >
-                    <option value="">Выберите график</option>
+                    <option value="">Выбери график</option>
                     {saved.schedules.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.title} · {formatMonthKey(s.month)} ·{" "}
@@ -334,7 +334,7 @@ function PaymentForm({
                 value={attach}
                 onChange={(e) => setAttach(e.target.value)}
               >
-                <option value="">Выберите пометку</option>
+                <option value="">Выбери пометку</option>
                 {detached.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.title} · {r.note || "Без заметки"}

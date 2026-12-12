@@ -146,7 +146,7 @@ export default function UiV2ScenarioLabPage() {
     if (running || downloading) return;
     if (!selectedMonth || !shock) {
       setInputError(
-        !selectedMonth ? "Выберите отчётный месяц." : "Введите допустимое значение параметра.",
+        !selectedMonth ? "Выбери отчётный месяц." : "Введи допустимое значение параметра.",
       );
       return;
     }
@@ -235,7 +235,7 @@ export default function UiV2ScenarioLabPage() {
               <>
                 {selection.kind === "invalid" || selection.kind === "missing" ? (
                   <p className={styles.error} role="alert">
-                    Указанный месяц недействителен или отсутствует. Выберите отчётный месяц.
+                    Указанный месяц недействителен или отсутствует. Выбери отчётный месяц.
                   </p>
                 ) : null}
                 <div className={styles.fields}>
@@ -245,7 +245,7 @@ export default function UiV2ScenarioLabPage() {
                       onChange={(event) => changeMonth(event.target.value)}
                       value={selectedMonth?.id ?? ""}
                     >
-                      {!selectedMonth ? <option value="">Выберите месяц</option> : null}
+                      {!selectedMonth ? <option value="">Выбери месяц</option> : null}
                       {months.map((month) => (
                         <option key={month.id} value={month.id}>
                           {formatMonth(month.year, month.month)} ·{" "}

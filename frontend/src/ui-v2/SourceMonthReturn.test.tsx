@@ -82,12 +82,12 @@ it.each([
   { months: [{ ...monthly, closing_date: "2030-10-20", growth_kopecks: 123456 }] },
   { months: [{ ...monthly, opening_date: "2030-08-31", growth_kopecks: 123456 }] },
 ])(
-  "requires exact October EOD boundaries rather than displaying a historical or partial result (%j)",
+  "requires exact October boundaries rather than displaying a historical or partial result (%j)",
   async ({ months }) => {
     renderReturn(months);
-    expect(await screen.findByText(/нет доказанных границ этого месяца/)).toHaveTextContent(
-      "2030-09-30 и 2030-10-31",
-    );
+    const missingBoundary = await screen.findByText(/нет подтверждённого остатка на начало месяца/);
+    expect(missingBoundary).toHaveTextContent("2030-09-30");
+    expect(missingBoundary).toHaveTextContent("2030-10-31");
     expect(screen.queryByText(/1\s234,56/)).not.toBeInTheDocument();
     expect(screen.queryByText(/0,00%/)).not.toBeInTheDocument();
   },
@@ -103,7 +103,9 @@ it("keeps a supported zero separate from NULL and states the missing evidence", 
     },
   ]);
   expect(await screen.findByText(/0.*₽.*Доходность недоступна/)).toBeVisible();
-  expect(screen.getByText(/Нужны подтверждённые EOD/)).toHaveTextContent("2030-10-31");
+  expect(screen.getByText(/Нужны подтверждённые остатки на начало месяца/)).toHaveTextContent(
+    "2030-10-31",
+  );
   fireEvent.click(screen.getByText("Подробнее о предварительном расчёте"));
   expect(screen.getByText("Есть нераспознанная денежная операция.")).toBeVisible();
 });

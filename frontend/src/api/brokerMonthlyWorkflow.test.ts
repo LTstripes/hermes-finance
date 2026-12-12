@@ -6,9 +6,11 @@ import {
   confirmBrokerSourceFunding,
   payoutCountLabel,
   processBrokerMonthlyFiles,
+  splitBrokerOperationIssues,
 } from "./brokerMonthlyWorkflow";
 import type { BrokerMonthPreview, BrokerMonthReadback } from "./brokerMonths";
 import type { BrokerSource } from "./brokerSources";
+import type { BrokerSourceOperation } from "./brokerSources";
 import { ApiClientError } from "./client";
 
 const api = vi.hoisted(() => ({
@@ -36,6 +38,7 @@ const api = vi.hoisted(() => ({
   applyStatement: vi.fn(),
   verifyStatement: vi.fn(),
   flows: vi.fn(),
+  cash: vi.fn(),
 }));
 const readbacks = new Map<string, BrokerMonthReadback>();
 const accountByRequest = new Map<string, number>();
@@ -98,6 +101,7 @@ vi.mock("./brokerSources", () => ({
 }));
 vi.mock("./instruments", () => ({ listInstruments: api.instruments }));
 vi.mock("./investmentFlows", () => ({ listInvestmentFlows: api.flows }));
+vi.mock("./cash", () => ({ listCashBalances: api.cash }));
 vi.mock("./statementImport", () => ({
   inspectStatement: api.inspectStatement,
   prepareStatement: api.prepareStatement,
@@ -108,6 +112,43 @@ vi.mock("../ui-v2/UiV2StatementImportSection", () => ({
 }));
 
 const month = { id: 12, year: 2030, month: 1, status: "draft" as const };
+
+it("keeps coupon and dividend issues in payouts and routes other cash issues to funding and transfers", () => {
+  const operations = [
+    "coupon",
+    "dividend",
+    "external_deposit",
+    "internal_transfer",
+    "external_withdrawal",
+    "unknown",
+  ].map(
+    (classification, ordinal): BrokerSourceOperation => ({
+      occurrence: { import_id: 1, section: "money", ordinal },
+      description: "synthetic operation",
+      account_id: null,
+      date: null,
+      signed_amount: null,
+      currency: "RUB",
+      classification,
+      reason: "synthetic test row",
+      action: "review",
+    }),
+  );
+
+  const split = splitBrokerOperationIssues(operations);
+
+  expect(split.payoutIssues.map((operation) => operation.classification)).toEqual([
+    "coupon",
+    "dividend",
+  ]);
+  expect(split.fundingTransferIssues.map((operation) => operation.classification)).toEqual([
+    "external_deposit",
+    "internal_transfer",
+    "external_withdrawal",
+    "unknown",
+  ]);
+});
+
 function source(identity: string, sha: string): BrokerSource {
   return {
     intake_id: 1,
@@ -124,6 +165,36 @@ function source(identity: string, sha: string): BrokerSource {
     head_seq: 1,
     request_ids: ["save"],
   };
+}
+
+function monthPreview(overrides: Partial<BrokerMonthPreview> = {}): BrokerMonthPreview {
+  return {
+    reporting_month_id: month.id,
+    account_id: 41,
+    contract_version: "broker_month_v1",
+    confirmation_digest: "synthetic-preview",
+    account_bindings: [],
+    account_aliases: [
+      {
+        identity: "A",
+        hermes_id: 41,
+        origins: ["filename_account"],
+        target_name: null,
+        action: "reuse",
+        mapping_id: 1,
+      },
+    ],
+    document: { document_sha256: "a" },
+    identity: { instruments: [], evidence_gaps: [] },
+    conflicts: [],
+    exceptions: [],
+    can_apply: true,
+    bookkeeping_ready: true,
+    cash_control_difference_kopecks: null,
+    opening_date: "2030-01-01",
+    ending_date: "2030-01-31",
+    ...overrides,
+  } as BrokerMonthPreview;
 }
 
 beforeEach(() => {
@@ -342,6 +413,7 @@ beforeEach(() => {
   api.reports.mockResolvedValue({ reports: [{ proof_id: 8, status: "current", interval: {} }] });
   api.instruments.mockResolvedValue([{ id: 91, isin: "RU000A0TEST1", is_active: true }]);
   api.flows.mockResolvedValue([]);
+  api.cash.mockResolvedValue([]);
   api.saveProofName.mockResolvedValue({ saved_proofs: 1, financial_effects: 0 });
   api.inspectStatement.mockResolvedValue({
     status: "applicable",
@@ -387,6 +459,13 @@ it("processes two mapped XML accounts and an investment PDF after one batch uplo
   const a = source("A", "a");
   const b = source("B", "b");
   const input = [xmlA, xmlB, pdf];
+  api.cash.mockResolvedValue([
+    {
+      id: 41,
+      reporting_month_id: month.id,
+      amount: { amount: "1686.39", currency: "RUB" },
+    },
+  ]);
   const output = await processBrokerMonthlyFiles(month, input, { items: [a, b] }, [
     { index: 0, item: a, error: null },
     { index: 1, item: b, error: null },
@@ -397,6 +476,9 @@ it("processes two mapped XML accounts and an investment PDF after one batch uplo
   expect(output.files.filter((file) => file.accountId != null).map((file) => file.payouts)).toEqual(
     ["0", "0"],
   );
+  expect(output.files.find((file) => file.accountId === 41)?.summary).toContain(
+    "1\u00a0686,39\u00a0₽",
+  );
   expect(api.previewMonth).toHaveBeenCalledTimes(2);
   expect(api.applyMonth).toHaveBeenCalledTimes(2);
   expect(api.readMonth).toHaveBeenCalledTimes(2);
@@ -406,6 +488,95 @@ it("processes two mapped XML accounts and an investment PDF after one batch uplo
   expect(api.confirmProof).toHaveBeenCalledTimes(1);
   expect(api.readProof).toHaveBeenCalledTimes(1);
   expect(api.reports).toHaveBeenCalledTimes(1);
+});
+
+it("auto-applies a monthly XML whose only exception is unsupported money semantics", async () => {
+  api.previewMonth.mockResolvedValueOnce(
+    monthPreview({
+      confirmation_digest: "money-only-preview",
+      exceptions: ["money_semantics_unsupported"],
+      bookkeeping_ready: false,
+    }),
+  );
+  sourceMoney = [
+    { kind: "coupon", trade_identity: null },
+    { kind: "dividend", trade_identity: null },
+    { kind: "external_deposit", trade_identity: null },
+  ];
+  const file = new File(["A"], "a.xml");
+  const item = source("A", "a");
+
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(output.status).toBe("success");
+  expect(output.files[0].status).toBe("processed");
+  expect(api.applyMonth).toHaveBeenCalledTimes(1);
+  expect(api.readMonth).toHaveBeenCalledTimes(1);
+  expect(api.prepareMoney).toHaveBeenCalledTimes(1);
+  expect(api.previewMoney).toHaveBeenCalledTimes(1);
+  expect(api.applyMoney).toHaveBeenCalledTimes(1);
+  expect(api.readMoney).toHaveBeenCalledTimes(1);
+});
+
+it("leaves a month preview with non-money exceptions for explicit review", async () => {
+  api.previewMonth.mockResolvedValueOnce(
+    monthPreview({
+      confirmation_digest: "structural-exception-preview",
+      exceptions: ["money_semantics_unsupported", "quantity_control_mismatch"],
+      bookkeeping_ready: false,
+    }),
+  );
+  const file = new File(["A"], "a.xml");
+  const item = source("A", "a");
+
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(output.status).toBe("partial");
+  expect(api.applyMonth).not.toHaveBeenCalled();
+  expect(api.prepareMoney).not.toHaveBeenCalled();
+});
+
+it("leaves a cash-reconciliation preview for explicit review", async () => {
+  api.previewMonth.mockResolvedValueOnce(
+    monthPreview({
+      confirmation_digest: "cash-reconciliation-preview",
+      cash_reconciliation: {
+        balance_id: 41,
+        recorded_amount: "100.00",
+        statement_amount: "125.00",
+      },
+    }),
+  );
+  const file = new File(["A"], "a.xml");
+  const item = source("A", "a");
+
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(output.status).toBe("partial");
+  expect(api.applyMonth).not.toHaveBeenCalled();
+  expect(api.prepareMoney).not.toHaveBeenCalled();
+});
+
+it("requires an explicit month review before automatic source replacement", async () => {
+  const item = { ...source("A", "new"), intake_id: 2 };
+  const previous = { ...source("A", "old"), intake_id: 1 };
+  const file = new File(["A"], "a.xml");
+
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [previous, item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(output.status).toBe("partial");
+  expect(output.files[0].summary).toContain("перед заменой выписки №1");
+  expect(api.previewMonth).not.toHaveBeenCalled();
+  expect(api.applyMonth).not.toHaveBeenCalled();
+  expect(api.prepareMoney).not.toHaveBeenCalled();
 });
 
 it("labels an empty payout count as zero while keeping positive counts explicit", () => {
@@ -495,7 +666,9 @@ it("applies each prepared money row when a sibling needs review", async () => {
   expect(api.applyPrepared).toHaveBeenCalledTimes(1);
   expect(api.applyPrepared.mock.calls[0][1].money_decisions).toHaveLength(1);
   expect(output.files[0].operationIssues?.map((row) => row.occurrence.ordinal)).toEqual([3]);
-  expect(output.files[0].payouts).toBe("Требует проверки");
+  expect(output.files[0].payouts).toBe("0");
+  expect(output.files[0].payoutsStatus).toBe("ready");
+  expect(output.files[0].fundingTransferStatus).toBe("needs_review");
 });
 
 it("reuses the exact Money v2 receipt when the same XML is imported again", async () => {
@@ -1493,7 +1666,9 @@ it("keeps an unresolved money row visible without blocking other prepared rows",
   expect(output.status).toBe("partial");
   expect(api.applyPrepared).not.toHaveBeenCalled();
   expect(output.files[0].operationIssues).toHaveLength(1);
-  expect(output.files[0].payouts).toBe("Требует проверки");
+  expect(output.files[0].payouts).toBe("0");
+  expect(output.files[0].payoutsStatus).toBe("ready");
+  expect(output.files[0].fundingTransferStatus).toBe("needs_review");
 });
 
 it("does not automatically apply an OAO coupon saved as declined on XML reupload", async () => {

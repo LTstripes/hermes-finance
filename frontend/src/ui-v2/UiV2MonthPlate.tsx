@@ -7,11 +7,7 @@ import { queryKeys } from "../queryClient";
 import { monthWorkspacePath } from "./monthSelection";
 import styles from "./UiV2Page.module.css";
 
-/**
- * Sidebar entry to the working month. It reads only the narrow working-status
- * endpoint: the close workflow is too heavy to load on every page (#1067).
- * Without a loaded month it stays a plain link to the month workspace.
- */
+/** Sidebar link to the current working month and its completed section count. */
 export function UiV2MonthPlate({ loadStatus = true }: { loadStatus?: boolean }) {
   const { pathname, search } = useLocation();
   const statusQuery = useQuery({
@@ -43,9 +39,8 @@ export function UiV2MonthPlate({ loadStatus = true }: { loadStatus?: boolean }) 
   const { month } = status;
   const closed = month.status === "closed";
   const title = formatMonth(month.year, month.month);
-  const state = closed
-    ? `Закрыт · снимок ${formatDate(month.snapshot_date)}`
-    : `${status.completed_steps} из ${status.total_steps} шагов`;
+  const progress = `${status.completed_steps} из ${status.total_steps} шагов`;
+  const state = closed ? `Закрыт · снимок ${formatDate(month.snapshot_date)}` : progress;
   return (
     <Link
       aria-current={ariaCurrent}
@@ -59,7 +54,7 @@ export function UiV2MonthPlate({ loadStatus = true }: { loadStatus?: boolean }) 
         {state}
       </span>
       <span className={styles.monthPlateCompact} aria-hidden="true">
-        {title} · {closed ? "закрыт" : "черновик"}
+        {title} · {closed ? "Закрыт" : progress}
       </span>
     </Link>
   );

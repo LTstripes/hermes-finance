@@ -100,6 +100,22 @@
   min-width: 180px;
   overflow-wrap: anywhere;
 }
+.filenameCell strong {
+  display: block;
+}
+.filenameCell small {
+  display: block;
+  margin-top: 4px;
+}
+.statusBadge {
+  white-space: nowrap;
+}
+.fileError {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
 .actionCell {
   white-space: nowrap;
 }
@@ -137,7 +153,9 @@
 }
 .resultTable thead th:not(:first-child) {
   font-variant-numeric: tabular-nums;
+  min-width: max-content;
   text-align: right;
+  white-space: nowrap;
 }
 .decisionList {
   display: grid;

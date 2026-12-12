@@ -308,7 +308,7 @@ test("synthetic real-backend native Close: edit, reread, report, reopen and rest
   await page.getByRole("button", { name: "Действия месяца" }).click();
   await page.getByRole("menuitem", { name: "Открыть месяц заново" }).click();
   await page.getByRole("button", { name: "Открыть заново" }).click();
-  await expect(page.getByText("Черновик", { exact: true })).toBeVisible();
+  await expect(page.getByText(/^Черновик\s*·\s*снимок/)).toBeVisible();
   expect((await (await request.get("/api/months/1")).json()).status).toBe("draft");
 
   const backup = await (await request.post("/api/backups")).json();

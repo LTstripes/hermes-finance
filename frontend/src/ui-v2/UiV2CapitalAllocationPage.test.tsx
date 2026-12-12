@@ -217,6 +217,10 @@ describe("UiV2CapitalAllocationPage", () => {
       screen.getByText("По классам активов", { selector: "span" }).closest("details"),
     ).toHaveAttribute("open");
     const classes = screen.getByRole("table", { name: "По классам активов" });
+    expect(classes.querySelector("caption")?.className).toMatch(/visuallyHidden/);
+    const snapshot = screen.getByRole("region", { name: "Контекст снимка" });
+    const draftBadge = within(snapshot).getByText("Черновик");
+    expect(draftBadge.parentElement).toHaveClass(/monthSummary/);
     expect(within(classes).getByText("Облигации")).toBeInTheDocument();
     expect(within(classes).getByText("Неизвестный класс активов")).toBeInTheDocument();
     const classDetails = classes.closest("details") as HTMLElement;

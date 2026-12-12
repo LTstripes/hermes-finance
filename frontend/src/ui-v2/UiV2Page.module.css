@@ -225,7 +225,7 @@
 .backToTop {
   position: fixed;
   right: max(16px, env(safe-area-inset-right, 0px));
-  bottom: max(16px, env(safe-area-inset-bottom, 0px));
+  bottom: max(88px, calc(env(safe-area-inset-bottom, 0px) + 72px));
   z-index: 20;
   min-width: 44px;
   min-height: 44px;
@@ -250,6 +250,10 @@
 
 .header {
   margin-bottom: 22px;
+}
+
+.main > nav + :is(div, section, p, form) {
+  margin-block-start: 18px;
 }
 
 .header h1 {
@@ -1011,7 +1015,7 @@
 @media (max-width: 550px) {
   .backToTop {
     right: max(12px, env(safe-area-inset-right, 0px));
-    bottom: max(12px, env(safe-area-inset-bottom, 0px));
+    bottom: max(88px, calc(env(safe-area-inset-bottom, 0px) + 72px));
     max-width: calc(100vw - 24px);
     padding-right: 13px;
     padding-left: 13px;

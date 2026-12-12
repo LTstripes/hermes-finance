@@ -136,9 +136,9 @@ it("reports unsaved currency/default changes even after Reload without File", as
   expect(screen.getByLabelText("Сохранённый разбор")).toBeDisabled();
   await user.clear(screen.getByLabelText("Валюта предложения счёта"));
   await waitFor(() => expect(dirty).toHaveBeenLastCalledWith(false));
-  await user.click(screen.getByRole("checkbox", { name: /RUB по умолчанию/ }));
+  await user.click(screen.getByRole("checkbox", { name: /Рубли по умолчанию/ }));
   await waitFor(() => expect(dirty).toHaveBeenLastCalledWith(true));
-  await user.click(screen.getByRole("checkbox", { name: /RUB по умолчанию/ }));
+  await user.click(screen.getByRole("checkbox", { name: /Рубли по умолчанию/ }));
   expect(screen.getByLabelText("Валюта предложения RU000A000001")).toBeDisabled();
   expect(saveSourceIntake).not.toHaveBeenCalled();
   expect(confirmIntakeReview).not.toHaveBeenCalled();
@@ -302,7 +302,7 @@ it("retains the grouped queue after reload without bytes; no browser storage or 
   const user = userEvent.setup();
   setup(null);
   await user.selectOptions(await screen.findByLabelText("Сохранённый разбор"), "1");
-  expect(screen.getByText(/RUB — допущение Owner/)).toBeVisible();
+  expect(screen.getByText(/Рубли — допущение владельца/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Проверить изменения разбора" })).toBeDisabled();
   expect(screen.getByLabelText("Валюта предложения RU000A000001")).toHaveValue("");
   expect(saveSourceIntake).not.toHaveBeenCalled();

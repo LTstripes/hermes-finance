@@ -10,16 +10,18 @@ from the production database.
 from collections.abc import Generator
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, update
+from sqlalchemy import update
 
 from hermes_finance.api import month_close_workflow as workflow_api
 from hermes_finance.database import Database, create_database
 from hermes_finance.domain.instruments import InstrumentType
 from hermes_finance.main import create_app
 from hermes_finance.persistence import Base, IncomeEntry
+from hermes_finance.services import broker_sources, month_working_status
 from hermes_finance.services.accounts import create_account
 from hermes_finance.services.close_readiness import (
     CloseReadinessItem,
@@ -259,7 +261,7 @@ def _working_status(client: TestClient) -> dict:
     assert response.status_code == 200
     body = response.json()
     assert set(body) == {"month", "completed_steps", "total_steps"}
-    assert body["total_steps"] == 10
+    assert body["total_steps"] == 9
     return body
 
 
@@ -284,7 +286,7 @@ def _add_income(client: TestClient, month_id: int) -> None:
 
 
 def test_working_status_without_months(client: TestClient) -> None:
-    assert _working_status(client) == {"month": None, "completed_steps": 0, "total_steps": 10}
+    assert _working_status(client) == {"month": None, "completed_steps": 0, "total_steps": 9}
 
 
 def test_working_status_follows_the_close_page_month(client: TestClient) -> None:
@@ -304,7 +306,9 @@ def test_working_status_follows_the_close_page_month(client: TestClient) -> None
     _assert_month_body(body["month"], year=2031, month=3, snapshot_date="2031-03-31")
 
 
-def test_working_status_counts_saved_sections(client: TestClient, database: Database) -> None:
+def test_working_status_counts_done_sections_without_close_step(
+    client: TestClient, database: Database
+) -> None:
     month_id = _create(client, 2031, 1, "2031-01-31")["id"]
     assert _working_status(client)["completed_steps"] == 1
 
@@ -322,29 +326,31 @@ def test_working_status_counts_saved_sections(client: TestClient, database: Data
     assert _working_status(client)["completed_steps"] == 2
 
     _close(client, month_id)
-    assert _working_status(client)["completed_steps"] == 3
+    assert _working_status(client)["completed_steps"] == 2
 
 
-def test_working_status_stays_one_month_query_and_one_facts_query(
-    client: TestClient, database: Database
+def test_working_status_does_not_count_sections_with_attention(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    month_id = _create(client, 2031, 1, "2031-01-31")["id"]
-    _add_income(client, month_id)
-    statements: list[str] = []
+    _create(client, 2031, 1, "2031-01-31")
 
-    def record(_conn, _cursor, statement, *_args) -> None:
-        statements.append(statement)
+    monkeypatch.setattr(
+        month_working_status,
+        "build_close_readiness",
+        lambda _session, _month_id, *, today: SimpleNamespace(
+            items=[
+                SimpleNamespace(
+                    severity=SimpleNamespace(value="warning"),
+                    code="snapshot_date_required",
+                    context={},
+                )
+            ]
+        ),
+    )
 
-    event.listen(database.engine, "before_cursor_execute", record)
-    try:
-        assert _working_status(client)["completed_steps"] == 2
-    finally:
-        event.remove(database.engine, "before_cursor_execute", record)
-
-    selects = [item for item in statements if item.lstrip().upper().startswith("SELECT")]
-    assert len(selects) == 2
-    assert "FROM reporting_months" in selects[0]
-    assert "EXISTS" in selects[1]
+    # The snapshot date is saved, but the checklist puts its section in
+    # attention. Only the other eight sections are eligible for the count.
+    assert _working_status(client)["completed_steps"] == 0
 
 
 # Month page checklist inside the close workflow read (#1079, stage 2). It is
@@ -412,7 +418,7 @@ def test_empty_month_lists_ten_steps_without_figures(client: TestClient) -> None
         "plan",
         "close",
     ]
-    assert checklist["total_count"] == 10
+    assert checklist["total_count"] == 9
     assert checklist["completed_count"] == 1
     steps = _checklist_steps({"checklist": checklist})
     assert steps["general"]["state"] == "done"
@@ -461,6 +467,32 @@ def test_checklist_count_matches_the_sidebar_plate(client: TestClient) -> None:
     assert steps["assets"]["figure"]["amount"] == _money("10.00")
     assert steps["note"]["state"] == "done"
     assert steps["note"]["figure"] == {"kind": "count", "amount": None, "day": None, "count": 1}
+
+
+def test_checklist_broker_file_count_includes_saved_pdfs(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    month_id = _checklist_month(client)
+    source_read = {
+        "reporting_month_id": month_id,
+        "items": [{"kind": "investment_pdf"}, {"kind": "income_pdf"}],
+        "confirmation_count": 0,
+        "status": "ok",
+        "severity": None,
+        "financial_effects": 0,
+    }
+    monkeypatch.setattr(
+        broker_sources,
+        "read_sources",
+        lambda _session, requested_month: (
+            source_read if requested_month == month_id else {**source_read, "items": []}
+        ),
+    )
+
+    checklist = _checklist_workflow(client, month_id)["checklist"]
+    brokers = _checklist_steps({"checklist": checklist})["brokers"]
+    assert checklist["total_count"] == 9
+    assert brokers["figure"]["count"] == 2
 
 
 def test_expenses_keep_mandatory_and_other_totals_apart(client: TestClient) -> None:
@@ -517,7 +549,7 @@ def test_closed_month_completes_the_close_step(client: TestClient) -> None:
 
     body = _checklist_workflow(client, month_id)
     assert _checklist_steps(body)["close"]["state"] == "done"
-    assert body["checklist"]["completed_count"] == 3
+    assert body["checklist"]["completed_count"] == 2
     assert readiness_before["can_close"] is True
     checklist = body["checklist"]
     assert checklist["remark_count"] == len(checklist["remarks"])
@@ -664,7 +696,7 @@ def test_checklist_is_built_only_for_the_month_page(
     assert plain.json()["checklist"] is None
     assert calls == []
 
-    assert _checklist_workflow(client, month_id)["checklist"]["total_count"] == 10
+    assert _checklist_workflow(client, month_id)["checklist"]["total_count"] == 9
     assert calls == [1]
 
 

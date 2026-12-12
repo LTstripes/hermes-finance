@@ -82,7 +82,7 @@ export function CategoryTrendChart({
         ))}
       </fieldset>
       {visible.length === 0 ? (
-        <p>Выберите категории для сравнения.</p>
+        <p>Выбери категории для сравнения.</p>
       ) : (
         <>
           <CssResponsiveContainer height={270}>

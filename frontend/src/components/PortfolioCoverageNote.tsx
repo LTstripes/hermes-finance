@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { Button } from "./ui";
 import { listAccounts } from "../api/accounts";
 import type { PortfolioSourceCoverage } from "../api/types";
 import { formatMonth } from "../lib/format";
@@ -122,7 +123,7 @@ function CoverageNote({
   const futureValuation = coverage.reason_codes.includes("future_dated_valuation");
   const label = futureValuation
     ? "Часть позиций оценена после даты снимка. Капитал на эту дату неизвестен." +
-      (missing ? " Также " + missingLabel + suffix + "." : "")
+      (missing ? ` Также ${missingLabel}${suffix}.` : "")
     : coverage.status === "unavailable"
       ? `Нет снимков капитала${names ? `; ${missingLabel}${suffix}` : ""}`
       : pending
@@ -136,13 +137,15 @@ function CoverageNote({
       {(!futureValuation || missing || pending) && coverage.status !== "unavailable" && (
         <span>
           {" "}
-          <button
+          <Button
+            variant="ghost"
+            size="sm"
             type="button"
             aria-expanded={expanded}
             onClick={() => setExpanded((open) => !open)}
           >
             Подробнее
-          </button>
+          </Button>
           {expanded && (
             <span>
               {" "}

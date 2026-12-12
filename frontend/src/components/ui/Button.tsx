@@ -1,4 +1,5 @@
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { Link, type LinkProps } from "react-router";
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 type ButtonSize = "md" | "sm";
@@ -44,3 +45,34 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     </button>
   );
 });
+
+type ButtonLinkProps = {
+  children: ReactNode;
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  block?: boolean;
+  className?: string;
+} & Omit<LinkProps, "className" | "children">;
+
+export function ButtonLink({
+  children,
+  variant = "secondary",
+  size = "md",
+  block = false,
+  className = "",
+  ...rest
+}: ButtonLinkProps) {
+  const classes = [
+    variantClass[variant],
+    size === "sm" ? "btn--sm" : "",
+    block ? "btn--block" : "",
+    className,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return (
+    <Link className={classes} {...rest}>
+      {children}
+    </Link>
+  );
+}

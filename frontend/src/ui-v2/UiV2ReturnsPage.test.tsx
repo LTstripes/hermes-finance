@@ -996,7 +996,7 @@ test("portfolio composition preserves scope, period and return link while reveal
     ),
   ).toBe(true);
   fireEvent.click(screen.getByLabelText("Акции"));
-  expect(await screen.findByText("Выберите хотя бы один класс активов.")).toBeVisible();
+  expect(await screen.findByText("Выбери хотя бы один класс активов.")).toBeVisible();
   expect(screen.queryByText("Известная часть результата")).not.toBeInTheDocument();
   const n = calls.filter((s) => s.startsWith("/api/returns/asset-result")).length;
   fireEvent.click(screen.getByLabelText("Вклады"));
@@ -1059,7 +1059,7 @@ test("composition remembers the mode and scope, and keeps independent zero and u
 test("does not fetch portfolio history for a malformed requested interval", async () => {
   const calls = install();
   setup("/v2/returns?view=portfolio&start=2026-02-31&end=2026-04-01");
-  expect(await screen.findByText(/Проверьте границы периода/)).toBeVisible();
+  expect(await screen.findByText(/Проверь границы периода/)).toBeVisible();
   expect(calls.some((s) => s.startsWith("/api/returns/asset-result"))).toBe(false);
 });
 

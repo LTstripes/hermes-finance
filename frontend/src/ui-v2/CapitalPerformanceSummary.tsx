@@ -270,7 +270,7 @@ export function CapitalPerformanceSummary({
       </p>
       <div className={styles.metricGrid}>
         <CompactMetric
-          label="Доходность ваших вложений · XIRR, годовых"
+          label="Доходность твоих вложений · XIRR, годовых"
           requestError={failed}
           ready={!loading}
           retry={retry}

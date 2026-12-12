@@ -60,13 +60,11 @@ test("synthetic zero-metadata desktop: unbound intake → 211 RUB / 2.01%", asyn
   await page.goto("/v2/data/source-intake");
   await expect(page.getByRole("heading", { name: "Разбор источника" })).toBeVisible();
   await expect(
-    page.getByText(/Выбери сохранённый разбор и приложи исходную выписку/),
+    page.getByText(/Новые выписки загружай в разделе брокерских выписок месяца/),
   ).toBeVisible();
   const picker = page.getByLabel("Сохранённый разбор");
   await picker.selectOption(String(intake.id));
-  await expect(
-    page.getByText(/без привязки к счёту в приложении или отчётному месяцу/),
-  ).toBeVisible();
+  await expect(page.getByText(/без привязки к счёту или месяцу/)).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: "наблюдений:" })).toBeVisible();
 
   const panel = page.getByRole("region", {
@@ -131,7 +129,7 @@ test("synthetic zero-metadata desktop: unbound intake → 211 RUB / 2.01%", asyn
   expect(errors).toEqual([]);
 });
 
-test("renamed XML and second account upload, reload and blocked provisional result", async ({
+test("renamed XML and second-account saved intakes, reload and blocked provisional result", async ({
   page,
   request,
 }, info) => {
@@ -144,18 +142,39 @@ test("renamed XML and second account upload, reload and blocked provisional resu
   if (!account) throw new Error("Synthetic account missing from fixture");
   const second = first.replaceAll(account, "7654321");
   const stateBefore = await (await request.get("/api/synthetic-provisional-state")).json();
-  await page.goto(`/v2/returns/account?scope=source:${account}&period=history&diagnostics=1`);
-  await page.getByLabel("XML-файлы", { exact: true }).setInputFiles([
-    { name: "renamed.xml", mimeType: "application/xml", buffer: Buffer.from(first) },
+  const originals = [
+    { name: "renamed.xml", buffer: Buffer.from(first) },
     {
       name: "Брокерский 7654321 (01.04.30-30.04.30).xml",
-      mimeType: "application/xml",
       buffer: Buffer.from(second),
     },
-  ]);
-  await expect(page.getByText(/renamed.xml: Сохранен/)).toBeVisible();
-  await expect(page.getByText(/7654321.*Сохранен/)).toBeVisible();
-  await page.reload();
+  ];
+  const saved = await Promise.all(
+    originals.map((file, index) =>
+      request.post("/api/broker-months/intakes", {
+        multipart: {
+          file: { name: file.name, mimeType: "application/xml", buffer: file.buffer },
+          intent: JSON.stringify({
+            request_id: `provisional-seed-${index}`,
+            reporting_month_id: null,
+            account_id: null,
+          }),
+        },
+      }),
+    ),
+  );
+  const savedRows = await Promise.all(
+    saved.map(async (response) => {
+      expect(response.status()).toBe(200);
+      const ack = await response.json();
+      expect(ack.request_id).toMatch(/^provisional-seed-[01]$/);
+      const readback = await request.get(`/api/broker-months/intakes/${ack.intake_id}`);
+      expect(readback.status()).toBe(200);
+      return readback.json();
+    }),
+  );
+  expect(savedRows[0].document.warnings).toContain("period_inferred_from_content");
+  expect(savedRows[1].document.filename_account).toBe("7654321");
   const intakes = await (
     await request.get("/api/broker-months/intakes?include_unbound=true")
   ).json();

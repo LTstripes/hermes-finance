@@ -53,7 +53,7 @@ test("personal summary keeps exact money, dated zero closing position and second
     </MemoryRouter>,
   );
   expect(card("Мой результат за период, ₽").getByText("9 007 199 254 740 993,01 ₽")).toBeVisible();
-  expect(card("Позиция на 31.05.2030").getByText("0,00 ₽")).toBeVisible();
+  expect(card("Позиция на 31.05.2030").getByText("0 ₽")).toBeVisible();
   expect(screen.getByText("Позиция закрыта на эту дату")).toBeVisible();
   expect(screen.getByText("10 %")).not.toBeVisible();
   fireEvent.click(screen.getByText("Доходность в процентах · Modified Dietz за период"));

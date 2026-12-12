@@ -105,7 +105,7 @@ function MonthFigures({ data }: { data: SpendingMonth }) {
             {data.partial &&
               "Выписка покрывает часть месяца. Можно загрузить выписку за остальные дни. "}
             {data.has_manual
-              ? "Ручной файл учитывает те расходы, которые вы записали сами. "
+              ? "Ручной файл учитывает расходы, внесённые тобой. "
               : "Ручной файл не загружен. Отдельно записанные наличные покупки и покупки по карте Сбера сюда не попали. "}
             {!data.has_statement && "Выписка Альфы не загружена. "}
             {data.has_statement &&
@@ -493,7 +493,7 @@ export default function SpendingPage() {
             ) : (
               <>
                 <UiV2Notice title={`${monthName}: файлы расходов не загружены`}>
-                  Загрузите выписку Альфа-Банка в CSV и ручной файл Markdown, если вели его.
+                  Загрузи выписку Альфа-Банка в CSV и ручной файл Markdown, если вели его.
                 </UiV2Notice>
                 <div className={styles.actions}>
                   <TemplateButton month={month} />

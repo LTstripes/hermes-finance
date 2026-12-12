@@ -187,7 +187,7 @@ describe("unified months list at the reports address", () => {
     await screen.findByText(/Часть сумм недоступна/);
     expect(screen.getByTestId("months-table")).not.toHaveTextContent("2 761 300 ₽");
     state.compositionError = false;
-    fireEvent.click(screen.getByRole("button", { name: "Обновить список" }));
+    fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
     await waitFor(() =>
       expect(screen.getByTestId("reports-row-90")).toHaveTextContent("2 761 300 ₽"),
     );
@@ -217,7 +217,7 @@ describe("unified months list at the reports address", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Список месяцев недоступен");
     expect(reads.some((read) => read.includes("/api/analytics/"))).toBe(false);
     state.monthsError = false;
-    fireEvent.click(screen.getByRole("button", { name: "Обновить список" }));
+    fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
     await screen.findByTestId("reports-row-90");
   });
   it("shows known zero as zero and never as missing capital", async () => {

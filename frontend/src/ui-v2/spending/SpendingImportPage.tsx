@@ -42,7 +42,7 @@ type Files = Partial<Record<FileKind, File>>;
 type Request = "preview" | "decide" | "apply" | "verify";
 type Failure = "preview" | "decide" | "stale" | "readback";
 const excelWarning =
-  "Это файл Excel. В Альфа-Банке выгрузите выписку в формате CSV и выберите её здесь.";
+  "Это файл Excel. В Альфа-Банке выгрузите выписку в формате CSV и выбери её здесь.";
 const backTitle = "Выйти без применения?";
 const backCopy = "Решения на этой странице не сохранятся. Загруженные ранее траты не изменятся.";
 
@@ -208,7 +208,7 @@ function SavedReview({ month }: { month: string }) {
       </div>
       {failed && (
         <UiV2Notice title="Не удалось подтвердить сохранение" alert>
-          Проверьте траты {spendingMonthForm(month, "genitive")}.
+          Проверь траты {spendingMonthForm(month, "genitive")}.
         </UiV2Notice>
       )}
       {exceptions.isError || categories.isError ? (
@@ -441,21 +441,21 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
       />
       {failure === "preview" && (
         <UiV2Notice title="Проверка не выполнена" retry={() => void check(hasPreview)}>
-          Файлы не загружены, данные не изменились. Попробуйте ещё раз.
+          Файлы не загружены, данные не изменились. Попробуй ещё раз.
         </UiV2Notice>
       )}
       {failure === "decide" && (
         <UiV2Notice title="Не удалось принять решение" alert>
-          Попробуйте ещё раз.
+          Попробуй ещё раз.
         </UiV2Notice>
       )}
       {stale && (
         <>
           <UiV2Notice
-            title={`Расходы ${spendingMonthForm(month, "genitive")} изменились, пока вы разбирали файл`}
+            title={`Расходы ${spendingMonthForm(month, "genitive")} изменились во время разбора файла`}
             alert
           >
-            Проверьте файлы ещё раз.
+            Проверь файлы ещё раз.
           </UiV2Notice>
           <Button disabled={busy !== null} onClick={() => void check(true)}>
             Проверить заново
@@ -557,10 +557,10 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
                 </div>
               </div>
               {preview.blocking.needs_removal_confirmation && !confirmed && (
-                <p className={sheet.muted}>Подтвердите, что операции будут удалены.</p>
+                <p className={sheet.muted}>Подтверди, что операции будут удалены.</p>
               )}
               {!preview.applicable && manualRows.length > 0 && (
-                <p className={sheet.muted}>Подтвердите пропуск нечитаемых строк.</p>
+                <p className={sheet.muted}>Подтверди пропуск нечитаемых строк.</p>
               )}
               {preview.applicable && missingManual && (
                 <p className={sheet.muted}>Будет применена только выписка</p>

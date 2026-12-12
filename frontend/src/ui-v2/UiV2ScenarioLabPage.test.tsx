@@ -216,7 +216,7 @@ describe("native Scenario Lab", () => {
     await user.clear(fxPct);
     await user.type(fxPct, "-101");
     await user.click(calculate);
-    expect(screen.getByText("Введите допустимое значение параметра.")).toBeVisible();
+    expect(screen.getByText("Введи допустимое значение параметра.")).toBeVisible();
     expect(evaluateScenarioLab).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("radio", { name: /^Ставка по вкладам/ }));

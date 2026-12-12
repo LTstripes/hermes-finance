@@ -102,11 +102,12 @@ export function IncomeFactBars({
             const negative = value !== null && value < 0;
             return (
               <button
-                aria-label={`${formatMonth(point.year, point.month)}: ${moneyText(point.passive_income_actual)}${point.included_in_average_window ? "" : ", не входит в среднее"}`}
+                aria-label={`${formatMonth(point.year, point.month)}: ${moneyText(point.passive_income_actual)}${point.included_in_average_window ? "" : ", вне окна среднего значения"}`}
                 aria-pressed={selected}
                 className={styles.bar}
                 data-outside={point.included_in_average_window ? undefined : "true"}
                 data-selected={selected}
+                data-last={index === points.length - 1 ? "true" : undefined}
                 data-testid={`income-history-${point.reporting_month_id}`}
                 key={point.reporting_month_id}
                 onClick={() => onSelect(point.reporting_month_id)}
@@ -137,7 +138,7 @@ export function IncomeFactBars({
         ) : null}
         {goalValue !== null && goalValue > 0 ? (
           <span aria-hidden="true" className={styles.goal} style={{ bottom: percent(goalValue) }}>
-            <small>цель {axisMoney(goalValue)}</small>
+            <small>Цель {axisMoney(goalValue)}</small>
           </span>
         ) : null}
       </div>
@@ -176,7 +177,7 @@ export function IncomeFactBars({
         {outsideWindow ? (
           <li>
             <i className={styles.keyOutside} />
-            Не входит в среднее
+            Вне окна среднего значения
           </li>
         ) : null}
       </ul>

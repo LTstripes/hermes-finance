@@ -14,7 +14,7 @@ export function InstrumentUatPage() {
       <p>Изолированный режим только для чтения. Снимок не обновляется из рабочего приложения.</p>
       {accounts.isPending ? <p role="status">Читаем список счетов…</p> : null}
       {accounts.isError ? (
-        <p role="alert">Не удалось прочитать счета. Перезагрузите страницу.</p>
+        <p role="alert">Не удалось прочитать счета. Перезагрузи страницу.</p>
       ) : null}
       {accounts.isSuccess && !accounts.isFetching ? (
         <InstrumentCashIncome accounts={accounts.data} start="" end="" accountId={null} />

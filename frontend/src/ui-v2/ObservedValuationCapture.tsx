@@ -168,7 +168,7 @@ function CaptureForm({
               value={relation}
               onChange={(event) => setRelation(event.target.value as ValuationCaptureRelation | "")}
             >
-              <option value="">Выберите явно</option>
+              <option value="">Выбери явно</option>
               {relations.map((candidate) => (
                 <option key={candidate} value={candidate}>
                   {relationLabel(candidate)}
@@ -233,8 +233,8 @@ function CaptureForm({
         </label>
         {target.reporting_month_status === "closed" ? (
           <p role="alert">
-            Отчёт закрыт: сначала явно откройте его, затем введите наблюдение и закройте отчёт
-            заново. Автоматического reopen нет.
+            Отчёт закрыт: сначала явно открой его, затем введи наблюдение и закройте отчёт заново.
+            Автоматического reopen нет.
           </p>
         ) : null}
         <button type="submit" className={styles.inlineButton} disabled={!valid || !attested}>
@@ -296,8 +296,8 @@ function TargetBlock({
       {canCapture ? <CaptureForm target={target} locked={locked} save={save} /> : null}
       {capability === "requires_reopen" ? (
         <p role="status">
-          Отчёт закрыт. Явно откройте затронутые отчёты, перечитайте данные, введите наблюдение и
-          закройте отчёты заново. Автоматического reopen/reclose нет.
+          Отчёт закрыт. Явно открой затронутые отчёты, перечитай данные, введи наблюдение и закройте
+          отчёты заново. Автоматического reopen/reclose нет.
         </p>
       ) : null}
       {capability === "not_implemented" || capability === "unsupported" ? (
@@ -433,10 +433,10 @@ export function ObservedValuationCapture({ context }: { context: PerformanceCont
       await client.invalidateQueries();
       setNotice(
         writeAcknowledged
-          ? "Сервер принял запись, но повторная проверка не завершилась. Перечитайте данные и проверьте результат перед следующим действием."
+          ? "Сервер принял запись, но повторная проверка не завершилась. Перечитай данные и проверь результат перед следующим действием."
           : error instanceof ApiClientError && error.status === 409
-            ? "Форма устарела, отчёт закрыт или такая сторона уже записана. Вслепую не повторяйте: перечитайте данные и проверьте состояние."
-            : "Результат записи не подтверждён. Не повторяйте запись вслепую: перечитайте данные и проверьте наличие изменения.",
+            ? "Форма устарела, отчёт закрыт или такая сторона уже записана. Вслепую не повторяйте: перечитай данные и проверь состояние."
+            : "Результат записи не подтверждён. Не повторяйте запись вслепую: перечитай данные и проверь наличие изменения.",
       );
     } finally {
       busy.current = false;
@@ -466,7 +466,7 @@ export function ObservedValuationCapture({ context }: { context: PerformanceCont
             if (!result.isError && result.data && fresh(result.data)) {
               setLocked(false);
               setNotice(
-                "Данные перечитаны. Проверьте результат предыдущей записи перед новым подтверждением.",
+                "Данные перечитаны. Проверь результат предыдущей записи перед новым подтверждением.",
               );
             }
           })

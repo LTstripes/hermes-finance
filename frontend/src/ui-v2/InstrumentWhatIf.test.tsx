@@ -316,7 +316,7 @@ it.each(["revised proof", "identical evidence", "failure"])(
       else b.resolve(revised);
     });
     if (outcome === "failure") {
-      await screen.findByText("Не удалось проверить выплаты. Повторите чтение.");
+      await screen.findByText("Не удалось проверить выплаты. Повтори чтение.");
       // React Query retains the old data on failed refresh; it must not re-authorize A.
       expect(
         client

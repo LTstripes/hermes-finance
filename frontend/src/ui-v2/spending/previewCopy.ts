@@ -13,7 +13,7 @@ export function previewProblem(problem: FileProblem, month: string, count = 1) {
     if (problem.code === "no_month_rows")
       return {
         title: `В выписке нет операций за ${formatMonthKey(month).toLowerCase()}`,
-        text: `${problem.from && problem.to ? `Файл покрывает ${shortDate(problem.from)}–${shortDate(problem.to, true)}. ` : ""}Выберите другой месяц или другой файл.`,
+        text: `${problem.from && problem.to ? `Файл покрывает ${shortDate(problem.from)}–${shortDate(problem.to, true)}. ` : ""}Выбери другой месяц или другой файл.`,
       };
     return {
       title: "Не удалось прочитать выписку",
@@ -26,7 +26,7 @@ export function previewProblem(problem: FileProblem, month: string, count = 1) {
   if (problem.code === "month_mismatch")
     return {
       title: "Ручной файл за другой месяц",
-      text: `В файле указан ${formatMonthKey(problem.file_month, { empty: "другой месяц" }).toLowerCase()}, а загружается ${formatMonthKey(month).toLowerCase()}. Исправьте строку month в начале файла или выберите другой месяц.`,
+      text: `В файле указан ${formatMonthKey(problem.file_month, { empty: "другой месяц" }).toLowerCase()}, а загружается ${formatMonthKey(month).toLowerCase()}. Исправь строку month в начале файла или выбери другой месяц.`,
     };
   return {
     title: "Не удалось прочитать ручной файл",

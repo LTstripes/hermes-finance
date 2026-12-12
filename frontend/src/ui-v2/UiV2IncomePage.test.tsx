@@ -496,7 +496,7 @@ describe("UI v2 Income and plans", () => {
 
       expect(await screen.findByTestId("income-average")).toHaveTextContent("15 300 ₽");
       expect(screen.getByTestId("income-history-panel")).toHaveTextContent(
-        "Выберите только закрытый отчёт для фактической разбивки",
+        "Выбери только закрытый отчёт для фактической разбивки",
       );
       expect(
         reads.some((read) =>

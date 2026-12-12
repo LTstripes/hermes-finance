@@ -698,9 +698,6 @@ export default function UiV2DataCatalogsPage() {
               Счета, которые участвуют в финансовой картине и постоянных сопоставлениях с брокером.
             </p>
           </div>
-          <Button onClick={() => void loadAccounts()} disabled={accountsLoading} size="sm">
-            Обновить
-          </Button>
         </div>
         {accountsLoading ? (
           <UiV2Loading label="Загружаем счета…" />
@@ -733,7 +730,7 @@ export default function UiV2DataCatalogsPage() {
         )}
         {accountParamInvalid ? (
           <UiV2Notice title="Некорректный счёт ИИС">
-            Укажите один существующий идентификатор счёта.
+            Укажи один существующий идентификатор счёта.
           </UiV2Notice>
         ) : accountId !== null && !accountsLoading && !accountsError ? (
           selectedIisAccount?.account_type === "iis" && selectedIisAccount.status === "active" ? (
@@ -765,9 +762,6 @@ export default function UiV2DataCatalogsPage() {
               явно.
             </p>
           </div>
-          <Button onClick={() => void loadInstruments()} disabled={instrumentsLoading} size="sm">
-            Обновить
-          </Button>
         </div>
         {instrumentsLoading ? (
           <UiV2Loading label="Загружаем инструменты и сохранённые источники…" />
@@ -870,6 +864,7 @@ export default function UiV2DataCatalogsPage() {
       active="catalogs"
       busy={accountsLoading || instrumentsLoading || monthsQuery.isFetching}
       monthId={monthId}
+      onRefresh={() => Promise.all([loadAccounts(), loadInstruments()])}
       title="Счета и инструменты"
     >
       <div className={styles.catalogs} data-testid="catalogs-page">

@@ -79,7 +79,7 @@ function AlfaDepositForm({ monthId, monthLabel, disabled, onConfirm }: Props) {
     setReading(Boolean(file));
     if (!file) return;
     if (file.size > 8 * 1024 * 1024) {
-      setError("Файл больше 8 МБ. Выберите выписку за один месяц.");
+      setError("Файл больше 8 МБ. Выбери выписку за один месяц.");
       setReading(false);
       return;
     }
@@ -89,7 +89,7 @@ function AlfaDepositForm({ monthId, monthLabel, disabled, onConfirm }: Props) {
         setRequest({ month_id: monthId, csv, full_month: false, bindings: {} });
     } catch {
       if (choice === fileChoice.current)
-        setError("Не удалось прочитать файл. Выберите CSV Альфы в кодировке UTF-8.");
+        setError("Не удалось прочитать файл. Выбери CSV Альфы в кодировке UTF-8.");
     } finally {
       if (choice === fileChoice.current) setReading(false);
     }
@@ -163,7 +163,7 @@ function AlfaDepositForm({ monthId, monthLabel, disabled, onConfirm }: Props) {
         <>
           <p className={styles.hint}>
             При подтверждении сохраняются остаток, проценты и распознанные даты и суммы переводов
-            для расчёта доходности. Подтвердите каждый счёт отдельно.
+            для расчёта доходности. Подтверди каждый счёт отдельно.
           </p>
           {data.rows.length === 0 && <p>В выписке нет подходящих операций за этот месяц.</p>}
           {data.rows.map((row) => (
@@ -190,7 +190,7 @@ function AlfaDepositForm({ monthId, monthLabel, disabled, onConfirm }: Props) {
                     change({ ...request, bindings });
                   }}
                 >
-                  <option value="">Выберите накопительный счёт</option>
+                  <option value="">Выбери накопительный счёт</option>
                   {data.accounts.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name}

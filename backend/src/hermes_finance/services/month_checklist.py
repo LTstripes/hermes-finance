@@ -21,7 +21,6 @@ from hermes_finance.domain.expenses import ExpenseType
 from hermes_finance.domain.monthly_summary import MonthlySummaryResult
 from hermes_finance.domain.values import RubleAmount
 from hermes_finance.persistence import (
-    BrokerMonthApply,
     ExpenseEntry,
     IncomeEntry,
     InvestmentCashFlow,
@@ -185,14 +184,9 @@ def _count(session: Session, model: type, month_id: int, *criteria: object) -> i
 
 
 def _brokers_count(session: Session, month_id: int) -> int:
-    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
+    from hermes_finance.services.broker_sources import read_sources
 
-    criteria = []
-    if superseded := superseded_receipt_ids(session):
-        criteria.append(BrokerMonthApply.request_id.notin_(sorted(superseded)))
-    if retired := retired_import_ids(session):
-        criteria.append(BrokerMonthApply.import_id.notin_(sorted(retired)))
-    return _count(session, BrokerMonthApply, month_id, *criteria)
+    return len(read_sources(session, month_id)["items"])
 
 
 def _plus(*amounts: RubleAmount) -> RubleAmount:
@@ -351,13 +345,18 @@ def build_month_checklist(
                 attention_count=count,
                 remark_count=remark_counts.get(step_id, 0),
                 # A figure of an empty section would read as a zero fact.
-                figure=figure if has_facts else None,
+                figure=(
+                    figure
+                    if has_facts
+                    or (step_id == "brokers" and figure is not None and (figure.count or 0) > 0)
+                    else None
+                ),
                 secondary_count=secondary if has_facts else None,
             )
         )
     return MonthChecklist(
-        completed_count=sum(facts.values()),
-        total_count=len(facts),
+        completed_count=sum(step.state == "done" for step in steps if step.id != "close"),
+        total_count=sum(step.id != "close" for step in steps),
         attention_count=sum(attention.values()),
         remarks=remarks,
         has_statement_positions=session.scalar(

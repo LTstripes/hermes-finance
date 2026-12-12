@@ -1218,7 +1218,11 @@ test("purchases start at five per account, follow account rates and retain exact
   expect(within(table).getAllByRole("row")).toHaveLength(6);
   expect(within(table).getAllByText("+11 ₽")).toHaveLength(5);
   expect(within(table).getAllByText("+10,4%")).toHaveLength(5);
-  expect(table.querySelector('td[title="10,50 ₽"]')).toBeTruthy();
+  expect(
+    [...table.querySelectorAll("td[title]")].some(
+      (cell) => cell.getAttribute("title") === "10,50\u00a0₽",
+    ),
+  ).toBe(true);
   fireEvent.click(within(purchases).getByRole("button", { name: "Показать все 12" }));
   expect(within(table).getAllByRole("row")).toHaveLength(13);
   fireEvent.click(within(purchases).getByRole("button", { name: "Свернуть покупки" }));

@@ -200,6 +200,6 @@ for (const viewport of [{ name: "desktop", width: 1366, height: 900 }]) {
     await expect(page.getByRole("alert")).toContainText("недействителен");
     await expect(page.getByRole("button", { name: "Рассчитать сценарий" })).toBeEnabled();
     await page.getByRole("button", { name: "Рассчитать сценарий" }).click();
-    await expect(page.getByText("Выберите отчётный месяц.", { exact: true })).toBeVisible();
+    await expect(page.getByText("Выбери отчётный месяц.", { exact: true })).toBeVisible();
   });
 }

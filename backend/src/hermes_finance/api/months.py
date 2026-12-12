@@ -11,10 +11,11 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
+from hermes_finance.api.market_data import moscow_today
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.database import coherent_read_snapshot
 from hermes_finance.services.intentional_empty_close import (
@@ -84,10 +85,11 @@ def list_months(
 # Declared before ``/{month_id}`` so the literal path is not read as a month ID.
 @router.get("/working-status", response_model=MonthWorkingStatusResponse)
 def get_month_working_status(
+    request: Request,
     session: Session = Depends(session_for_request),
 ) -> MonthWorkingStatusResponse:
     with coherent_read_snapshot(session):
-        working = build_month_working_status(session)
+        working = build_month_working_status(session, today=moscow_today(request))
         month = (
             None if working.month is None else ReportingMonthResponse.model_validate(working.month)
         )

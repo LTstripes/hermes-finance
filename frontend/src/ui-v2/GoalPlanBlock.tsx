@@ -42,13 +42,13 @@ export function GoalPlanBlock({
   const normalizedFirst = firstDate(first);
   const inputError =
     payment !== "" && (normalizedPayment === null || toKopecks(normalizedPayment) < 0n)
-      ? "Введите взнос от 0 ₽, не больше двух знаков после запятой."
+      ? "Введи взнос от 0 ₽, не больше двух знаков после запятой."
       : normalizedRate === null ||
           toKopecks(normalizedRate) < 0n ||
           toKopecks(normalizedRate) > 10000n
-        ? "Введите доходность от 0 до 100%."
+        ? "Введи доходность от 0 до 100%."
         : normalizedFirst === null
-          ? "Введите дату в формате ДД.ММ.ГГГГ."
+          ? "Введи дату в формате ДД.ММ.ГГГГ."
           : null;
   useEffect(() => {
     if (!open) return;
@@ -190,7 +190,7 @@ export function GoalPlanBlock({
     >
       <summary>План достижения</summary>
       <p className="goal-plan-note">
-        Условный расчёт: взнос в начале месяца, доходность — ваше допущение (0% — без роста)
+        Условный расчёт: взнос в начале месяца, доходность — твоё допущение (0% — без роста)
       </p>
       <div className="goal-plan-fields">
         <Field label="Взнос в месяц" htmlFor={`payment-${goal.id}`}>
@@ -225,7 +225,7 @@ function PlanResult({ plan, payment }: { plan: GoalPlanWithBase; payment: string
         : plan.status === "not_reached"
           ? "При этих условиях цель не достигается за 100 лет."
           : plan.status === "contribution_missing"
-            ? "Введите взнос в месяц (0 — без взносов)."
+            ? "Введи взнос в месяц (0 — без взносов)."
             : null;
   const stateMessage = state ? (
     <p className="goal-plan-state" role="status">
@@ -266,7 +266,7 @@ function PlanResult({ plan, payment }: { plan: GoalPlanWithBase; payment: string
           ) : null}
           {payment !== null ? (
             <DataValue
-              label="Ваш взнос"
+              label="Твой взнос"
               value={money(payment)}
               meta={
                 difference != null ? (

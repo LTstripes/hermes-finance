@@ -12,9 +12,8 @@ import {
 import type { Goal, GoalPlanWithBase } from "../api/goals";
 import { CssResponsiveContainer } from "../components/charts/CssResponsiveContainer";
 import { formatDate, formatMoney } from "../lib/format";
-import { moneyToChartNumber, rub } from "../lib/money";
+import { moneyToChartNumber } from "../lib/money";
 import { rubleAxisTick } from "./rubleAxis";
-import { moneyWholeText } from "./valueFormat";
 
 const stamp = (date: string) => Date.parse(`${date}T00:00:00Z`);
 const tick = { fill: "var(--muted)", fontSize: "var(--t-xs)" };
@@ -44,11 +43,11 @@ export function GoalPlanChart({ plan, goal }: { plan: GoalPlanWithBase; goal: Go
       <figcaption className="goal-plan-chart-values num">
         <span>
           Старт · {formatDate(start.date)}
-          <strong>{moneyWholeText(rub(start.capital))}</strong>
+          <strong>{formatMoney(start.capital)}</strong>
         </span>
         <span>
           Конец · {formatDate(end.date)}
-          <strong>{moneyWholeText(rub(end.capital))}</strong>
+          <strong>{formatMoney(end.capital)}</strong>
         </span>
       </figcaption>
       <CssResponsiveContainer height={260}>
@@ -102,7 +101,7 @@ export function GoalPlanChart({ plan, goal }: { plan: GoalPlanWithBase; goal: Go
             stroke="var(--muted)"
             strokeDasharray="5 5"
             label={{
-              value: `Цель ${moneyWholeText(goal.target_value)}`,
+              value: `Цель ${formatMoney(goal.target_value.amount)}`,
               position: "insideTopLeft",
               ...tick,
             }}

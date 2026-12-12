@@ -75,10 +75,10 @@ export function InstrumentTrades({
         <p role="status">Проверяем сделки и денежные подтверждения…</p>
       ) : null}
       {request && result.isError ? (
-        <p role="alert">Не удалось прочитать сделки. Повторите чтение выбранного периода.</p>
+        <p role="alert">Не удалось прочитать сделки. Повтори чтение выбранного периода.</p>
       ) : null}
       {data && !fresh ? (
-        <p role="alert">Ответ сделок не соответствует выбранному контексту. Повторите чтение.</p>
+        <p role="alert">Ответ сделок не соответствует выбранному контексту. Повтори чтение.</p>
       ) : null}
       {fresh ? (
         <div data-testid="known-trades-result">

@@ -84,6 +84,7 @@ export function UiV2Shell({
   busy = false,
   children,
   header,
+  onRefresh,
   showRefresh = true,
   loadMonthStatus = true,
   sidebarExtra,
@@ -93,7 +94,8 @@ export function UiV2Shell({
   busy?: boolean;
   children: ReactNode;
   header: ReactNode;
-  /** Pages with a native refresh action keep that single control. */
+  /** Optional page-specific refresh action, displayed in the shared header position. */
+  onRefresh?: () => void | Promise<unknown>;
   showRefresh?: boolean;
   loadMonthStatus?: boolean;
   sidebarExtra?: ReactNode;
@@ -205,7 +207,7 @@ export function UiV2Shell({
               <Button
                 type="button"
                 disabled={busy || fetching > 0}
-                onClick={() => void queryClient.invalidateQueries()}
+                onClick={() => void (onRefresh ? onRefresh() : queryClient.invalidateQueries())}
               >
                 Обновить
               </Button>

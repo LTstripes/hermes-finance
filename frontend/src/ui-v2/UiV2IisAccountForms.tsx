@@ -179,7 +179,7 @@ export function UiV2IisAccountForms({ account, plannerPath }: Props) {
         )
       ) {
         setLocked(true);
-        setError("Счёт больше не является активным ИИС. Обновите каталог счетов.");
+        setError("Счёт больше не является активным ИИС. Обнови каталог счетов.");
         return;
       }
       const rejection = preflight(before);
@@ -209,9 +209,7 @@ export function UiV2IisAccountForms({ account, plannerPath }: Props) {
         !confirmedAccounts.some((row) => row.id === account.id && row.account_type === "iis")
       ) {
         setLocked(true);
-        setError(
-          "Запись не подтверждена повторным чтением. Обновите данные перед новым действием.",
-        );
+        setError("Запись не подтверждена повторным чтением. Обнови данные перед новым действием.");
         return;
       }
       setSnapshot(next);
@@ -226,7 +224,7 @@ export function UiV2IisAccountForms({ account, plannerPath }: Props) {
       if (ambiguous) {
         setLocked(true);
         setError(
-          "Результат записи неясен. Проверьте сохранённые данные ИИС; новый запрос в этой форме заблокирован до повторного открытия страницы.",
+          "Результат записи неясен. Проверь сохранённые данные ИИС; новый запрос в этой форме заблокирован до повторного открытия страницы.",
         );
       } else {
         setError(formatApiError(cause));
@@ -240,7 +238,7 @@ export function UiV2IisAccountForms({ account, plannerPath }: Props) {
   function saveProfile(event: FormEvent) {
     event.preventDefault();
     if (!validDate(openedAt)) {
-      setError("Укажите существующую дату открытия ИИС.");
+      setError("Укажи существующую дату открытия ИИС.");
       return;
     }
     const type = iisType;
@@ -249,7 +247,7 @@ export function UiV2IisAccountForms({ account, plannerPath }: Props) {
       (before) =>
         sameProfile(before.profile, snapshot?.profile ?? null)
           ? null
-          : "Профиль ИИС изменился. Проверьте обновлённые данные перед сохранением.",
+          : "Профиль ИИС изменился. Проверь обновлённые данные перед сохранением.",
       (before) =>
         upsertIisProfile(account.id, {
           iis_type: type,
@@ -267,7 +265,7 @@ export function UiV2IisAccountForms({ account, plannerPath }: Props) {
     const year = taxYear(contributionYear);
     const value = amount(contributionAmount);
     if (year === null || value === null) {
-      setError("Укажите налоговый год 1900–9999 и неотрицательную сумму с точностью до копеек.");
+      setError("Укажи налоговый год 1900–9999 и неотрицательную сумму с точностью до копеек.");
       return;
     }
     void runWrite(
@@ -295,7 +293,7 @@ export function UiV2IisAccountForms({ account, plannerPath }: Props) {
     const year = taxYear(benefitYear);
     const value = amount(benefitAmount);
     if (year === null || value === null) {
-      setError("Укажите налоговый год 1900–9999 и неотрицательную сумму с точностью до копеек.");
+      setError("Укажи налоговый год 1900–9999 и неотрицательную сумму с точностью до копеек.");
       return;
     }
     const status = benefitStatus;
@@ -343,7 +341,7 @@ export function UiV2IisAccountForms({ account, plannerPath }: Props) {
   const unchanged = (target: RowRef) => (before: Snapshot) =>
     JSON.stringify(findRow(before, target)) === JSON.stringify(target.row)
       ? null
-      : "Запись изменилась или удалена. Проверьте обновлённые данные перед сохранением.";
+      : "Запись изменилась или удалена. Проверь обновлённые данные перед сохранением.";
 
   function saveEdit(event: FormEvent) {
     event.preventDefault();
@@ -351,7 +349,7 @@ export function UiV2IisAccountForms({ account, plannerPath }: Props) {
     const target = editing;
     const value = amount(editAmount);
     if (value === null) {
-      setError("Укажите неотрицательную сумму с точностью до копеек.");
+      setError("Укажи неотрицательную сумму с точностью до копеек.");
       return;
     }
     const year = target.row.tax_year;
@@ -379,7 +377,7 @@ export function UiV2IisAccountForms({ account, plannerPath }: Props) {
     const status = editStatus;
     const receivedAt = status === "received" ? editReceivedAt : "";
     if (receivedAt && !validDate(receivedAt)) {
-      setError("Укажите существующую дату получения вычета.");
+      setError("Укажи существующую дату получения вычета.");
       return;
     }
     void runWrite(
@@ -602,7 +600,7 @@ export function UiV2IisAccountForms({ account, plannerPath }: Props) {
             </form>
             {snapshot.profile ? (
               <p className={styles.hint}>
-                Указанная вами контрольная дата:{" "}
+                Указанная тобой контрольная дата:{" "}
                 {snapshot.profile.eligible_close_at ?? "не указана"}
               </p>
             ) : null}

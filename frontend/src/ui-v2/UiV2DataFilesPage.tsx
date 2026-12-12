@@ -2,7 +2,7 @@ import { triggerDownload } from "../lib/download";
 import { brokerOriginalSession } from "../components/month-close/brokerOriginalSession";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { useSearchParams } from "react-router";
 import { createBackup, listBackups, restoreBackup } from "../api/backups";
 import { ApiClientError, formatApiError } from "../api/client";
 import {
@@ -16,7 +16,13 @@ import { listMonths } from "../api/months";
 import type { BackupMetadata, ReportingMonth, RestoreResponse } from "../api/types";
 import { MyBrokerImportPanel } from "../components/MyBrokerImportPanel";
 import { PortfolioReviewPackagePanel } from "../components/PortfolioReviewPackagePanel";
-import { ConfirmDialog, OverflowMenu, OverflowMenuItem } from "../components/ui";
+import {
+  Button,
+  ButtonLink,
+  ConfirmDialog,
+  OverflowMenu,
+  OverflowMenuItem,
+} from "../components/ui";
 import { formatDate, formatMonth } from "../lib/format";
 import { labelOf, MONTH_STATUS_LABELS } from "../lib/labels";
 import { queryKeys } from "../queryClient";
@@ -201,9 +207,9 @@ function MonthExportState({
         Сначала создай хотя бы один отчётный месяц. Экспорт полной истории и локальные копии базы
         остаются отдельными операциями.
         <div className={styles.buttonRow}>
-          <Link className={styles.secondaryButton} to="/v2/data/months">
+          <ButtonLink className={styles.secondaryButton} to="/v2/data/months" variant="secondary">
             Открыть месяцы →
-          </Link>
+          </ButtonLink>
         </div>
       </div>
     );
@@ -256,22 +262,20 @@ function MonthExportState({
         </div>
       ) : null}
       <div className={styles.buttonRow}>
-        <button
-          className={styles.primaryButton}
+        <Button
+          variant="primary"
           disabled={downloadKind !== null || selectedMonth === null}
           onClick={() => onDownload("markdown")}
-          type="button"
         >
           {downloadKind === "month-markdown" ? "Готовим Markdown…" : "Скачать Markdown"}
-        </button>
-        <button
-          className={styles.secondaryButton}
+        </Button>
+        <Button
+          variant="secondary"
           disabled={downloadKind !== null || selectedMonth === null}
           onClick={() => onDownload("json")}
-          type="button"
         >
           {downloadKind === "month-json" ? "Готовим JSON…" : "Скачать JSON"}
-        </button>
+        </Button>
       </div>
     </>
   );
@@ -542,14 +546,13 @@ export default function UiV2DataFilesPage() {
             </div>
             <div className={styles.backupHeaderAction}>
               {isQueryReady(backupsQuery) && latestBackup ? backupActions(latestBackup) : null}
-              <button
-                className={noBackups ? styles.primaryButton : styles.secondaryButton}
+              <Button
+                variant={noBackups ? "primary" : "secondary"}
                 disabled={creatingBackup || restoringBackupId !== null}
                 onClick={() => void handleCreateBackup()}
-                type="button"
               >
                 {creatingBackup ? "Создаём резервную копию…" : "Создать копию"}
-              </button>
+              </Button>
             </div>
           </header>
 
@@ -652,14 +655,13 @@ export default function UiV2DataFilesPage() {
                 Включить историю покупок
               </label>
               <div className={styles.buttonRow}>
-                <button
-                  className={styles.primaryButton}
+                <Button
+                  variant="primary"
                   disabled={downloadKind !== null}
                   onClick={() => void downloadAiReview()}
-                  type="button"
                 >
                   {downloadKind === "ai-review" ? "Готовим отчёт…" : "Выгрузить отчёт для AI"}
-                </button>
+                </Button>
               </div>
             </article>
 
@@ -693,26 +695,24 @@ export default function UiV2DataFilesPage() {
                   файл; перед ручной передачей проверь его состав.
                 </p>
                 <div className={styles.buttonRow}>
-                  <button
-                    className={styles.primaryButton}
+                  <Button
+                    variant="primary"
                     disabled={downloadKind !== null}
                     onClick={() => void downloadBundle("json")}
-                    type="button"
                   >
                     {downloadKind === "bundle-json"
                       ? "Готовим JSON…"
                       : "Скачать пакет анализа (JSON)"}
-                  </button>
-                  <button
-                    className={styles.secondaryButton}
+                  </Button>
+                  <Button
+                    variant="secondary"
                     disabled={downloadKind !== null}
                     onClick={() => void downloadBundle("markdown")}
-                    type="button"
                   >
                     {downloadKind === "bundle-markdown"
                       ? "Готовим Markdown…"
                       : "Скачать Markdown-компаньон"}
-                  </button>
+                  </Button>
                 </div>
               </section>
               <PortfolioReviewPackagePanel />

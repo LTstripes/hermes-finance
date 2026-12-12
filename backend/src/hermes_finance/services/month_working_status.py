@@ -1,16 +1,16 @@
-"""Cheap status of the working reporting month for the sidebar plate (#1079).
+"""Working reporting month and completed-section count for the sidebar plate.
 
-Every page renders the plate, so this read must stay away from the close
-workflow, readiness, freshness and dashboard builders. It answers only which
-month is being worked on and how many of the month workspace sections hold
-saved facts: one SELECT for the months and one EXISTS statement for the facts.
-It is presentation of row presence, not a close decision or a financial value.
+The sidebar and close checklist share the same read-only readiness projection:
+only sections whose checklist state is ``done`` count as completed. This is
+presentation of existing rows and findings, not a close decision or a financial
+value.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import date
 
 from sqlalchemy import exists, func, literal, select
 from sqlalchemy.orm import Session
@@ -35,6 +35,7 @@ from hermes_finance.persistence import (
     SourceIntakeRevision,
 )
 from hermes_finance.services.applied_payouts import AppliedPayoutLifecycle
+from hermes_finance.services.close_readiness import build_close_readiness
 from hermes_finance.services.reporting_months import list_reporting_months
 
 _SAVED_ACTUAL_ORIGIN = "saved_actual_v1"
@@ -94,8 +95,9 @@ def _section_conditions(month_id: int) -> dict[str, ColumnElement[bool]]:
     }
 
 
-# Month identity and the Close decision complete the ten workspace sections.
-TOTAL_STEPS = len(_section_conditions(0)) + 2
+# ``general`` is the snapshot date; ``close`` remains a visible checklist row,
+# but the Owner-approved progress denominator covers the other nine sections.
+TOTAL_STEPS = len(_section_conditions(0)) + 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,12 +152,29 @@ def saved_section_facts(session: Session, month: ReportingMonth) -> dict[str, bo
     }
 
 
-def _completed_steps(session: Session, month: ReportingMonth) -> int:
-    return sum(saved_section_facts(session, month).values())
+def _completed_steps(session: Session, month: ReportingMonth, *, today: date) -> int:
+    # Import here to avoid the checklist -> working-status facts dependency
+    # becoming a module cycle. The same attention mapping also builds checklist
+    # section states.
+    from hermes_finance.services.month_checklist import attention_step
+
+    readiness = build_close_readiness(session, month.id, today=today)
+    attention = {
+        step_id for item in readiness.items if (step_id := attention_step(item)) is not None
+    }
+    facts = saved_section_facts(session, month)
+    return sum(
+        has_facts
+        for section_id, has_facts in facts.items()
+        if section_id != "close" and section_id not in attention
+    )
 
 
-def build_month_working_status(session: Session) -> MonthWorkingStatus:
+def build_month_working_status(session: Session, *, today: date) -> MonthWorkingStatus:
     month = select_working_month(list_reporting_months(session))
     if month is None:
         return MonthWorkingStatus(month=None, completed_steps=0)
-    return MonthWorkingStatus(month=month, completed_steps=_completed_steps(session, month))
+    return MonthWorkingStatus(
+        month=month,
+        completed_steps=_completed_steps(session, month, today=today),
+    )

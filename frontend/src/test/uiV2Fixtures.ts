@@ -1287,10 +1287,11 @@ export function makeUiV2Checklist({
     const brokers = steps.find((item) => item.id === "brokers");
     if (brokers) Object.assign(brokers, { state: "attention", attention_count: 1 });
   }
-  const completed = steps.filter((item) => item.has_saved_facts).length;
+  const sections = steps.filter((item) => item.id !== "close");
+  const completed = sections.filter((item) => item.state === "done").length;
   return {
     completed_count: completed,
-    total_count: steps.length,
+    total_count: sections.length,
     attention_count: attention ? 1 : 0,
     steps,
     expenses: {

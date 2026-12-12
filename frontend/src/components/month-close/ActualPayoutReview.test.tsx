@@ -87,6 +87,11 @@ beforeEach(() => {
     request_id: request,
   }));
 });
+it("explains payout reconciliation in plain Russian", () => {
+  show();
+  expect(screen.getByText(/Фактическая сумма берётся из принятых денежных операций/)).toBeVisible();
+  expect(screen.queryByText(/\bMoney\b/)).not.toBeInTheDocument();
+});
 function show(accountId = 1, closed = false) {
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },

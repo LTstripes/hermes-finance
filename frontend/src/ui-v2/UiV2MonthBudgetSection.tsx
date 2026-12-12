@@ -244,7 +244,7 @@ export function UiV2MonthBudgetSection({ context }: { context: MonthEditorContex
           freshSavings.some((row) => row.reporting_month_id !== target) ||
           freshPlan.some((row) => row.reporting_month_id !== target)
         ) {
-          throw new Error("Получены записи другого месяца. Обновите раздел.");
+          throw new Error("Получены записи другого месяца. Обнови раздел.");
         }
         setExpenses(freshExpenses);
         setSavings(freshSavings);
@@ -404,7 +404,7 @@ export function UiV2MonthBudgetSection({ context }: { context: MonthEditorContex
     if (freshStatus === statusAtSubmit) return null;
     return (
       `Запись подтверждена, но статус месяца изменился ` +
-      `(${statusAtSubmit} → ${freshStatus}). Обновите раздел.`
+      `(${statusAtSubmit} → ${freshStatus}). Обнови раздел.`
     );
   }
 
@@ -879,7 +879,7 @@ export function UiV2MonthBudgetSection({ context }: { context: MonthEditorContex
 
       {!readOnly && templates.length > 0 ? (
         <div>
-          <p>Перенесено из другого месяца — подтвердите или измените.</p>
+          <p>Перенесено из другого месяца — подтверди или измени.</p>
           <Button
             variant="secondary"
             type="button"
