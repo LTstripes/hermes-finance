@@ -421,7 +421,7 @@ export default function UiV2ClosePage() {
               ) : null}
               <Link to={panelPath(null)}>← К месяцу</Link>
             </header>
-            {closed && panel !== "close" ? (
+            {closed && panel !== "close" && panel !== "brokers" ? (
               <p className={monthStyles.viewOnly}>Месяц закрыт — только просмотр.</p>
             ) : null}
             {!closed &&

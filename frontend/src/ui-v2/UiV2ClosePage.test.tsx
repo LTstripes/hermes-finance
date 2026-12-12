@@ -249,6 +249,7 @@ describe("native Monthly Close work mode", () => {
       },
     ];
     mount();
+    expect(screen.queryByText("Месяц закрыт — только просмотр.", { exact: true })).toBeNull();
     const details = await screen.findByText("Подробности");
     expect(details.closest("details")).not.toHaveAttribute("open");
     fireEvent.click(details);
