@@ -10,7 +10,15 @@ from sqlalchemy.orm import Session
 from hermes_finance.api.mybroker_import import _bytes
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.api.uploads import BoundedUploadRoute
-from hermes_finance.services import broker_sources, source_intake_pdf, source_investment_proofs
+from hermes_finance.domain.money_security import normalize_registration_number
+from hermes_finance.persistence import Instrument
+from hermes_finance.services import (
+    broker_sources,
+    security_reg_isin_mappings,
+    source_intake,
+    source_intake_pdf,
+    source_investment_proofs,
+)
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 from hermes_finance.statement_import.dto import ExtractStatus
 from hermes_finance.statement_import.extract import extract_pdf_text_layer
@@ -21,6 +29,13 @@ router = APIRouter(route_class=BoundedUploadRoute, prefix="/api/months", tags=["
 
 class InvestmentProofDisplayName(BaseModel):
     display_filename: str = Field(min_length=1, max_length=255)
+
+
+class BrokerSourceInstrumentLink(BaseModel):
+    intake_id: int = Field(gt=0, strict=True)
+    ordinal: int = Field(ge=0, strict=True)
+    reg_number: str = Field(min_length=1, max_length=32)
+    instrument_id: int = Field(gt=0, strict=True)
 
 
 def _has_investment_cover(document: bytes) -> bool:
@@ -39,6 +54,64 @@ def read(month_id: int, session: Session = Depends(session_for_request)):
     try:
         with source_read_snapshot(session):
             return broker_sources.read_sources(session, month_id)
+    except MyBrokerError as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@router.post("/{month_id}/broker-sources/instrument-link")
+def link_instrument(
+    month_id: int,
+    body: BrokerSourceInstrumentLink,
+    session: Session = Depends(session_for_request),
+):
+    try:
+        source_intake._reserve(session)
+        broker_sources._month(session, month_id, editable=True)
+        issue = broker_sources.unresolved_instrument_issue(
+            session, month_id, body.intake_id, body.ordinal
+        )
+        reg_number = normalize_registration_number(body.reg_number)
+        if issue["security_reg_number"] != reg_number:
+            raise MyBrokerError("broker_source_instrument_reg_number_mismatch")
+        instrument = session.get(Instrument, body.instrument_id, populate_existing=True)
+        if instrument is None:
+            raise MyBrokerError("instrument_not_found")
+        if not instrument.is_active:
+            raise MyBrokerError("instrument_inactive")
+        if not instrument.isin or not instrument.isin.strip():
+            raise MyBrokerError("instrument_isin_required")
+        if (instrument.currency or "").strip().upper() != "RUB":
+            raise MyBrokerError("instrument_currency_unsupported")
+        expected_type = "bond" if issue["classification"] == "coupon" else "stock"
+        if instrument.instrument_type != expected_type:
+            raise MyBrokerError("instrument_type_mismatch")
+        mapping = security_reg_isin_mappings.set_mapping_in_reserved_transaction(
+            session, reg_number, instrument.isin, create_only=True
+        )
+        security_reg_isin_mappings.relink_in_reserved_transaction(session, reg_number=reg_number)
+        linked_row = broker_sources.money_classification_for_occurrence(
+            session, body.intake_id, body.ordinal
+        )
+        if (
+            linked_row["instrument_link_status"] != "linked"
+            or linked_row["instrument_id"] != body.instrument_id
+        ):
+            raise MyBrokerError("broker_source_instrument_link_unresolved")
+        session.commit()
+    except (ValueError, MyBrokerError) as error:
+        session.rollback()
+        raise HTTPException(409, str(error)) from None
+    except BaseException:
+        session.rollback()
+        raise
+    try:
+        with source_read_snapshot(session):
+            return {
+                "linked": mapping,
+                **broker_sources.read_sources(session, month_id),
+            }
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from None
     except MyBrokerError as error:
         raise HTTPException(409, str(error)) from None
 

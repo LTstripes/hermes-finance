@@ -5,8 +5,12 @@ import { listBrokerIdentityMappings } from "./brokerIdentityMappings";
 import {
   applyBrokerMoney,
   applyStatementMoney,
+  type MoneyDecision,
+  type MoneyIntent,
   type MoneyPreview,
   type MoneyReadback,
+  type BrokerSourceMoneyGuard,
+  ownerCashClaimsFor,
   prepareBrokerMoney,
   previewBrokerMoney,
   previewStatementMoney,
@@ -571,6 +575,7 @@ async function moneyRequestId(
   file: File,
   intent: Awaited<ReturnType<typeof prepareBrokerMoney>>["intent"],
   preview: MoneyPreview,
+  sourceGuard?: BrokerSourceMoneyGuard,
 ) {
   const identity = await brokerFileIdentity(file);
   const decisions = preview.decisions
@@ -590,6 +595,7 @@ async function moneyRequestId(
     document_sha256: identity.document_sha256,
     filename_digest: identity.filename_digest,
     decisions,
+    ...(sourceGuard ? { source_guard: sourceGuard } : {}),
   });
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
   return [...new Uint8Array(bytes)].map((value) => value.toString(16).padStart(2, "0")).join("");
@@ -599,6 +605,8 @@ async function applyPreparedMoney(
   file: File,
   intent: Awaited<ReturnType<typeof prepareBrokerMoney>>["intent"],
   preview: MoneyPreview,
+  sourceGuard?: BrokerSourceMoneyGuard,
+  requestIdOverride?: string,
 ) {
   if (!intent.money_decisions.length) return null;
   if (!preview.can_apply)
@@ -612,7 +620,7 @@ async function applyPreparedMoney(
     )
   )
     throw new Error("Предварительный расчёт не подтвердил точный набор подготовленных строк.");
-  const requestId = await moneyRequestId(file, intent, preview);
+  const requestId = requestIdOverride ?? (await moneyRequestId(file, intent, preview, sourceGuard));
   let prior: MoneyReadback | null = null;
   try {
     prior = await readBrokerMoney(requestId);
@@ -634,10 +642,40 @@ async function applyPreparedMoney(
   let accepted: MoneyReadback | null = null;
   let applyError: unknown = null;
   try {
-    accepted = await applyBrokerMoney([file], intent, preview.confirmation_digest, requestId);
+    accepted = await applyBrokerMoney(
+      [file],
+      intent,
+      preview.confirmation_digest,
+      requestId,
+      sourceGuard,
+    );
   } catch (error) {
     applyError = error;
   }
+  if (
+    sourceGuard &&
+    applyError instanceof ApiClientError &&
+    `${applyError.code}:${applyError.message}`.includes("broker_source_funding_occurrence_stale")
+  )
+    throw new Error(
+      "Строка пополнения была снята с рассмотрения или изменилась. Перечитай выписку; запись не выполнена.",
+    );
+  if (
+    sourceGuard &&
+    applyError instanceof ApiClientError &&
+    `${applyError.code}:${applyError.message}`.includes("broker_source_payout_occurrence_stale")
+  )
+    throw new Error(
+      "Решение по выплате изменилось или строка снята с рассмотрения. Перечитай выписку; запись не выполнена.",
+    );
+  if (
+    sourceGuard?.expected_instrument_id !== undefined &&
+    applyError instanceof ApiClientError &&
+    `${applyError.code}:${applyError.message}`.includes("broker_source_payout_instrument_mismatch")
+  )
+    throw new Error(
+      "Связь выплаты с бумагой изменилась. Перечитай выписку и выбери бумагу заново.",
+    );
   if (
     accepted &&
     (accepted.request_id !== requestId ||
@@ -709,6 +747,7 @@ export async function acceptBrokerSourceOperation(
   source: BrokerSource,
   operation: BrokerSourceOperation,
   file: File,
+  expectedInstrumentId?: number,
 ) {
   if (operation.action !== "accept")
     throw new Error(operation.reason || "Сначала исправь сопоставление операции.");
@@ -750,6 +789,8 @@ export async function acceptBrokerSourceOperation(
   );
   if (!decision) throw new Error("Для этой строки не найдено безопасное решение.");
   const intent = { ...preparation.intent, money_decisions: [decision] };
+  if (operation.classification === "coupon" || operation.classification === "dividend")
+    expectedInstrumentId ??= operation.instrument_id ?? undefined;
   const preview = await previewBrokerMoney([file], intent);
   if (
     preview.reporting_month_id !== monthId ||
@@ -765,9 +806,270 @@ export async function acceptBrokerSourceOperation(
     )
   )
     throw new Error("Операция изменилась или требует проверки; запись не выполнена.");
+  if (operation.classification === "coupon" || operation.classification === "dividend") {
+    if (source.intake_id === null)
+      throw new Error("Не найдена сохранённая строка выплаты. Перечитай выписку.");
+    return applyPreparedMoney(file, intent, preview, {
+      intake_id: source.intake_id,
+      import_id: operation.occurrence.import_id,
+      ordinal: operation.occurrence.ordinal,
+      ...(expectedInstrumentId !== undefined
+        ? { expected_instrument_id: expectedInstrumentId }
+        : {}),
+    });
+  }
   return applyPreparedMoney(file, intent, preview);
 }
 
+export type BrokerSourceFundingReview = {
+  monthId: number;
+  intakeId: number;
+  sourceDocumentSha256: string;
+  file: File;
+  operation: BrokerSourceOperation;
+  baseRequestId: string;
+  intent: MoneyIntent;
+  decision: MoneyDecision;
+  proposed: MoneyPreview["decisions"][number];
+};
+
+export type BrokerSourceFundingAttestation = {
+  externalSourceConfirmed: boolean;
+  debitAccountConfirmed: boolean;
+  postingDateConfirmed: boolean;
+  amountDirectionConfirmed: boolean;
+};
+
+export type BrokerSourceFundingResult =
+  | { status: "confirmation_required"; review: BrokerSourceFundingReview }
+  | { status: "applied"; readback: MoneyReadback | null };
+
+export async function acceptBrokerSourceFunding(
+  monthId: number,
+  source: BrokerSource,
+  operation: BrokerSourceOperation,
+  file: File,
+): Promise<BrokerSourceFundingResult> {
+  if (operation.action !== "review" || operation.classification !== "external_deposit")
+    throw new Error(operation.reason || "Эта строка не подтверждена как внешнее пополнение.");
+  const sourceIntakeId = source.intake_id;
+  if (sourceIntakeId === null)
+    throw new Error("Не найден сохранённый источник этой строки; перечитай выписку.");
+  const identity = await brokerFileIdentity(file);
+  if (
+    identity.document_sha256 !== source.document_sha256 ||
+    identity.filename_digest !== source.filename_digest
+  )
+    throw new Error("Выбран другой файл. Для принятия выбери тот же XML с тем же именем.");
+  const account = operation.account_id;
+  if (account === null) throw new Error("Сначала сопоставь счёт выписки со счётом месяца.");
+  const base = (await listBrokerMonths(monthId)).find(
+    (candidate) =>
+      candidate.account_id === account &&
+      candidate.accepted.document?.document_sha256 === source.document_sha256,
+  );
+  if (!base) throw new Error("Сначала прими XML в месяц и перечитай сохранённые позиции.");
+  validateMonthReadback(base, monthId, account, source.document_sha256);
+  const exactBase = await readBrokerMonth(base.request_id);
+  validateMonthReadback(exactBase, monthId, account, source.document_sha256, base.request_id);
+  const preparation = await prepareBrokerMoney(file, {
+    contract_version: "broker_money_v2",
+    base_request_id: exactBase.request_id,
+    reporting_month_id: monthId,
+    account_id: account,
+    money_decisions: [],
+  });
+  if (
+    preparation.intent.reporting_month_id !== monthId ||
+    preparation.intent.account_id !== account ||
+    preparation.intent.base_request_id !== exactBase.request_id
+  )
+    throw new Error("Подготовка пополнения относится к другой выписке.");
+  const row = preparation.rows.find(
+    (candidate) =>
+      moneyOccurrenceKey(candidate.occurrence) === moneyOccurrenceKey(operation.occurrence),
+  );
+  if (row?.classification !== "external_deposit")
+    throw new Error("В подготовленной выписке не найдена эта строка внешнего пополнения.");
+
+  const decision: MoneyDecision = { role: "account_funding", seed: operation.occurrence };
+  const initialIntent: MoneyIntent = { ...preparation.intent, money_decisions: [decision] };
+  const initial = await previewBrokerMoney([file], initialIntent);
+  if (
+    initial.reporting_month_id !== monthId ||
+    initial.account_id !== account ||
+    initial.base_request_id !== exactBase.request_id
+  )
+    throw new Error("Предварительная проверка пополнения относится к другой выписке.");
+  const proposed = initial.decisions.find(
+    (candidate) =>
+      candidate.decision.role === "account_funding" &&
+      candidate.occurrences.some(
+        (occurrence) => moneyOccurrenceKey(occurrence) === moneyOccurrenceKey(operation.occurrence),
+      ),
+  );
+  if (
+    !proposed ||
+    !exactOccurrenceSet(proposed.occurrences.map(moneyOccurrenceKey), [
+      moneyOccurrenceKey(operation.occurrence),
+    ]) ||
+    initial.decisions.length !== 1
+  )
+    throw new Error("Не удалось подтвердить точную строку и границу внешнего пополнения.");
+
+  const blockers = [...new Set([...(initial.blockers ?? []), ...(proposed.blockers ?? [])])];
+
+  if (proposed.funding_source_automatic !== true) {
+    if (initial.can_apply || blockers.length !== 1 || blockers[0] !== "owner_cash_claims_missing") {
+      if (blockers.includes("tracked_funding_source_requires_transfer"))
+        throw new Error(
+          "В выписке указан счёт, уже учтённый в Hermes. Такой перевод нельзя записать как внешнее пополнение; разбери операцию вручную.",
+        );
+      throw new Error(
+        `Для этой строки есть дополнительные ограничения${
+          blockers.length ? `: ${blockers.join(", ")}` : ""
+        }. Запись как внешнего пополнения остановлена; разбери операцию вручную.`,
+      );
+    }
+    if (
+      !proposed.h2_plan?.source_set_fingerprint ||
+      !proposed.h2_plan.review_context_digest ||
+      !proposed.owner_flow_intent
+    )
+      throw new Error("Не удалось подтвердить точную строку и границу внешнего пополнения.");
+    return {
+      status: "confirmation_required",
+      review: {
+        monthId,
+        intakeId: sourceIntakeId,
+        sourceDocumentSha256: source.document_sha256,
+        file,
+        operation,
+        baseRequestId: exactBase.request_id,
+        intent: initialIntent,
+        decision,
+        proposed,
+      },
+    };
+  }
+  if (!initial.can_apply)
+    throw new Error("Пополнение изменилось или требует проверки; запись не выполнена.");
+  return {
+    status: "applied",
+    readback: await applyPreparedMoney(file, initialIntent, initial, {
+      intake_id: sourceIntakeId,
+      import_id: operation.occurrence.import_id,
+      ordinal: operation.occurrence.ordinal,
+    }),
+  };
+}
+
+export async function confirmBrokerSourceFunding(
+  review: BrokerSourceFundingReview,
+  attestation: BrokerSourceFundingAttestation,
+  attemptRequestId = crypto.randomUUID().replaceAll("-", ""),
+): Promise<MoneyReadback | null> {
+  const {
+    monthId,
+    intakeId,
+    sourceDocumentSha256,
+    file,
+    operation,
+    baseRequestId,
+    intent,
+    decision,
+    proposed,
+  } = review;
+  if (
+    !attestation.externalSourceConfirmed ||
+    !attestation.debitAccountConfirmed ||
+    !attestation.postingDateConfirmed ||
+    !attestation.amountDirectionConfirmed
+  )
+    throw new Error("Подтверди источник, дату зачисления и сумму с направлением операции.");
+  if (
+    proposed.funding_source_automatic ||
+    !proposed.h2_plan?.source_set_fingerprint ||
+    !proposed.h2_plan.review_context_digest ||
+    !proposed.owner_flow_intent
+  )
+    throw new Error("Подтверждение внешнего источника недоступно для этой строки.");
+  const occurrenceKey = moneyOccurrenceKey(operation.occurrence);
+  let prior: MoneyReadback | null = null;
+  try {
+    prior = await readBrokerMoney(attemptRequestId);
+  } catch (error) {
+    if (!(error instanceof ApiClientError) || error.status !== 404)
+      throw new UnconfirmedWriteError(
+        "Денежные операции",
+        "Не удалось проверить по request ID, сохранилась ли ранее начатая операция.",
+      );
+  }
+  if (prior) {
+    if (!preparedMoneyReadbackIsCurrent(prior, attemptRequestId, intent, [occurrenceKey]))
+      throw new UnconfirmedWriteError(
+        "Денежные операции",
+        "Найденная операция не подтвердила точный текущий финансовый результат.",
+      );
+    return prior;
+  }
+  const savedSources = await readBrokerSources(monthId);
+  const savedSource = savedSources.items.find(
+    (item) => item.intake_id === intakeId && item.document_sha256 === sourceDocumentSha256,
+  );
+  const savedOperation = savedSource?.operation_issues?.find(
+    (candidate) =>
+      candidate.occurrence.import_id === operation.occurrence.import_id &&
+      candidate.occurrence.ordinal === operation.occurrence.ordinal,
+  );
+  if (
+    savedSources.reporting_month_id !== monthId ||
+    savedOperation?.action !== "review" ||
+    savedOperation.classification !== "external_deposit" ||
+    savedOperation.account_id !== operation.account_id ||
+    savedOperation.date !== operation.date ||
+    savedOperation.signed_amount !== operation.signed_amount ||
+    savedOperation.currency !== operation.currency ||
+    savedOperation.narrative !== operation.narrative
+  )
+    throw new Error(
+      "Решение по этому пополнению изменилось или строка уже снята с рассмотрения. Перечитай выписку; запись не выполнена.",
+    );
+  const confirmedIntent: MoneyIntent = {
+    ...intent,
+    money_decisions: [
+      {
+        ...decision,
+        owner_flow_intent: {
+          ...proposed.owner_flow_intent,
+          claims: ownerCashClaimsFor(proposed.h2_plan),
+        },
+      },
+    ],
+  };
+  const preview = await previewBrokerMoney([file], confirmedIntent);
+  if (
+    preview.reporting_month_id !== monthId ||
+    preview.account_id !== operation.account_id ||
+    preview.base_request_id !== baseRequestId ||
+    !preview.can_apply ||
+    preview.decisions.length !== 1 ||
+    preview.decisions[0].decision.role !== "account_funding" ||
+    !exactOccurrenceSet(preview.decisions[0].occurrences.map(moneyOccurrenceKey), [occurrenceKey])
+  )
+    throw new Error("Пополнение изменилось или требует проверки; запись не выполнена.");
+  return applyPreparedMoney(
+    file,
+    confirmedIntent,
+    preview,
+    {
+      intake_id: intakeId,
+      import_id: operation.occurrence.import_id,
+      ordinal: operation.occurrence.ordinal,
+    },
+    attemptRequestId,
+  );
+}
 async function persistInvestmentProof(
   monthId: number,
   xmlFiles: File[],
@@ -1288,8 +1590,11 @@ export async function processBrokerMonthlyFiles(
             (count, interval) => count + interval.reconciliation.linked_payout_occurrences,
             0,
           );
-          row.summary = `PDF: сверка выплат ${linkedPayouts}/${xmlPayouts}; подтверждение сверки сохранено.`;
+          const linkedPdfRows = preview.pdf_linked_payout_rows;
+          const totalPdfRows = preview.pdf_payout_rows;
+          row.summary = `PDF: ${linkedPdfRows}/${totalPdfRows} строк совпали; XML: ${linkedPayouts}/${xmlPayouts} выплат связаны. Сверка сохранена.`;
           if (
+            linkedPdfRows !== totalPdfRows ||
             preview.intervals.some(
               (interval) =>
                 interval.reconciliation.xml_payout_occurrences !==
@@ -1303,8 +1608,7 @@ export async function processBrokerMonthlyFiles(
               ...(interval.unresolved_movements ?? []).map((movement) => movement.reason),
               ...interval.unallocated_payouts.map((payout) => payout.reason),
             ]);
-            row.summary =
-              "Сверка PDF сохранена и перечитана; часть выплат или операций осталась без однозначной связи.";
+            row.summary = `Сверка PDF сохранена и перечитана; PDF ${linkedPdfRows}/${totalPdfRows} строк, XML ${linkedPayouts}/${xmlPayouts} выплат связаны. Часть данных требует сверки.`;
           }
         } catch (error) {
           if (error instanceof UnconfirmedWriteError) {

@@ -7,8 +7,13 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from hermes_finance.domain.money_security import normalize_registration_number
+from hermes_finance.domain.money_security import (
+    normalize_registration_number,
+    parse_money_security,
+)
 from hermes_finance.persistence import (
+    BrokerMonthApply,
+    MyBrokerImport,
     ReportingMonth,
     SecurityRegIsinMapping,
     SourceIntakeOriginal,
@@ -67,22 +72,31 @@ def _upsert(session, reg_number, isin, note):
     return row, changed
 
 
-def set_mapping(session, reg_number, isin, note=None, *, create_only=False):
+def set_mapping_in_reserved_transaction(session, reg_number, isin, note=None, *, create_only=False):
+    """Set a mapping after the caller has reserved the write transaction.
+
+    The helper deliberately neither reserves nor commits so occurrence checks,
+    mapping creation, and derived link refresh can share one SQLite write lock.
+    """
     values = _validated(reg_number, isin, note)
+    if create_only:
+        current = session.scalar(
+            select(SecurityRegIsinMapping).where(SecurityRegIsinMapping.reg_number == values[0])
+        )
+        if current is not None:
+            if current.isin != values[1]:
+                raise ValueError("security_reg_mapping_conflict")
+            return _as_dict(current)
+    row, _ = _upsert(session, *values)
+    return _as_dict(row)
+
+
+def set_mapping(session, reg_number, isin, note=None, *, create_only=False):
     source_intake._reserve(session)
     try:
-        if create_only:
-            current = session.scalar(
-                select(SecurityRegIsinMapping).where(SecurityRegIsinMapping.reg_number == values[0])
-            )
-            if current is not None:
-                if current.isin != values[1]:
-                    raise ValueError("security_reg_mapping_conflict")
-                result = _as_dict(current)
-                session.rollback()
-                return result
-        row, _ = _upsert(session, *values)
-        result = _as_dict(row)
+        result = set_mapping_in_reserved_transaction(
+            session, reg_number, isin, note, create_only=create_only
+        )
         session.commit()
         return result
     except BaseException:
@@ -138,50 +152,111 @@ def import_csv(session, path: Path):
         raise
 
 
-def relink(session):
-    """Refresh existing provisional link fields only; skip CLOSED bound months.
+def relink_in_reserved_transaction(session, *, reg_number=None):
+    """Refresh derived links without reserving or committing a transaction.
 
-    The reserved write transaction pins mappings, catalog, effective identities
-    and month state together. No classification rows or journal events are added.
+    Bulk relink keeps its global behavior. Inline confirmation can restrict the
+    refresh to the registration number the owner just confirmed.
     """
+    target_reg = normalize_registration_number(reg_number) if reg_number is not None else None
+    resolver = MoneyInstrumentResolver(session)
+    editable = {}
+    processed = changed = skipped_closed = 0
+    reporting_months = list(
+        session.scalars(select(ReportingMonth).execution_options(populate_existing=True))
+    )
+    month_statuses = {month.id: month.status for month in reporting_months}
+    closed_periods = [
+        (month.period_start, month.period_end)
+        for month in reporting_months
+        if month.status != "draft"
+    ]
+
+    def date_is_closed(value):
+        return any(start <= value <= end for start, end in closed_periods)
+
+    def intake_is_editable(intake_id, original, state):
+        month_id = state["reporting_month_id"]
+        if month_id is not None:
+            return month_statuses.get(month_id) == "draft"
+
+        if any(
+            start <= original.covered_to and end >= original.covered_from
+            for start, end in closed_periods
+        ):
+            return False
+        imported = session.scalar(
+            select(MyBrokerImport).where(MyBrokerImport.document_sha256 == original.document_sha256)
+        )
+        if imported is not None:
+            from hermes_finance.services import broker_month_journal as journal
+            from hermes_finance.services.broker_sources import superseded_receipt_ids
+
+            superseded = superseded_receipt_ids(session)
+            for receipt in session.scalars(
+                select(BrokerMonthApply).where(BrokerMonthApply.import_id == imported.id)
+            ):
+                if receipt.request_id in superseded or journal.kind(receipt) != journal.SOURCE:
+                    continue
+                status = month_statuses.get(receipt.reporting_month_id)
+                if status is not None and status != "draft":
+                    return False
+
+        row_dates = session.scalars(
+            select(SourceMoneyClassification.date).where(
+                SourceMoneyClassification.intake_id == intake_id
+            )
+        )
+        return not any(date_is_closed(row_date) for row_date in row_dates)
+
+    for row in session.scalars(
+        select(SourceMoneyClassification).order_by(SourceMoneyClassification.id)
+    ):
+        if target_reg is not None:
+            if row.classification not in {"coupon", "dividend"}:
+                continue
+            parsed = parse_money_security(row.narrative)
+            row_reg = parsed.reg_number if parsed is not None else row.security_reg_number
+            try:
+                row_reg = normalize_registration_number(row_reg or "")
+            except ValueError:
+                continue
+            if row_reg != target_reg:
+                continue
+        if row.intake_id not in editable:
+            original = session.get(SourceIntakeOriginal, row.intake_id)
+            state = source_intake._view(session, original, include_money_classifications=False)[
+                "state"
+            ]
+            editable[row.intake_id] = intake_is_editable(row.intake_id, original, state)
+        if not editable[row.intake_id]:
+            skipped_closed += 1
+            continue
+        before = (
+            row.security_reg_number,
+            row.security_issuer,
+            row.instrument_id,
+            row.instrument_link_status,
+        )
+        apply_money_instrument_link(row, resolver)
+        after = (
+            row.security_reg_number,
+            row.security_issuer,
+            row.instrument_id,
+            row.instrument_link_status,
+        )
+        changed += before != after
+        processed += 1
+    return {"processed": processed, "changed": changed, "skipped_closed": skipped_closed}
+
+
+def relink(session):
+    """Refresh existing provisional link fields only; skip CLOSED bound months."""
     source_intake._reserve(session)
     try:
-        resolver = MoneyInstrumentResolver(session)
-        editable = {}
-        processed = changed = skipped_closed = 0
-        for row in session.scalars(
-            select(SourceMoneyClassification).order_by(SourceMoneyClassification.id)
-        ):
-            if row.intake_id not in editable:
-                original = session.get(SourceIntakeOriginal, row.intake_id)
-                state = source_intake._view(session, original, include_money_classifications=False)[
-                    "state"
-                ]
-                month_id = state["reporting_month_id"]
-                month = session.get(ReportingMonth, month_id) if month_id is not None else None
-                editable[row.intake_id] = month_id is None or (
-                    month is not None and month.status == "draft"
-                )
-            if not editable[row.intake_id]:
-                skipped_closed += 1
-                continue
-            before = (
-                row.security_reg_number,
-                row.security_issuer,
-                row.instrument_id,
-                row.instrument_link_status,
-            )
-            apply_money_instrument_link(row, resolver)
-            after = (
-                row.security_reg_number,
-                row.security_issuer,
-                row.instrument_id,
-                row.instrument_link_status,
-            )
-            changed += before != after
-            processed += 1
+        result = relink_in_reserved_transaction(session)
         session.commit()
-        return {"processed": processed, "changed": changed, "skipped_closed": skipped_closed}
+        return result
     except BaseException:
         session.rollback()
         raise

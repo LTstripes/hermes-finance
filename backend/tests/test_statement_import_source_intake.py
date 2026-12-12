@@ -1982,6 +1982,713 @@ def test_month_broker_sources_rebuilds_unresolved_money_rows_after_reload(databa
     )
 
 
+def _prepare_oao_instrument_link_target(database):
+    from test_statement_import_mybroker_endpoints import (
+        _broker_month_apply,
+        _broker_month_preview,
+        money_batch_xml,
+    )
+
+    from hermes_finance.persistence import Instrument, SourceMoneyClassification
+
+    scope = _broker_month_setup(database, bond=True)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{scope['reporting_month_id']}/broker-sources"
+    narrative = 'погашение купона 4B02-44-65045-D-001P (облигации ОАО "РЖД") д.ф.20.11.26'
+    root = ET.fromstring(money_batch_xml(coupons=("1000.00",)))
+    for comment in root.findall(".//{MyBroker}comment"):
+        narrative_text = comment.get("comment", "")
+        if "погашение купона" in narrative_text:
+            comment.set(
+                "comment",
+                narrative_text.replace("SYNTHETIC-TOKEN", "4B02-44-65045-D-001P")
+                .replace("Synthetic issuer", 'ОАО "РЖД"')
+                .replace("д.ф.16.01.30", "д.ф.20.11.26"),
+            )
+    xml = ET.tostring(root, encoding="utf-8")
+    saved = client.post(
+        path,
+        files={"files": (FILENAME, xml, "application/xml")},
+        data={"request_id": "oao-inline-link"},
+    )
+    assert saved.status_code == 200, saved.text
+    reviewed = _broker_month_preview(client, scope, xml)
+    applied = _broker_month_apply(client, scope, reviewed, xml, request_id="oao-inline-link")
+    assert applied.status_code == 200, applied.text
+
+    with database.session_factory() as session:
+        instrument = session.scalar(select(Instrument).where(Instrument.instrument_type == "bond"))
+        row = session.scalar(
+            select(SourceMoneyClassification).where(
+                SourceMoneyClassification.classification == "coupon"
+            )
+        )
+        assert instrument is not None and row is not None
+        instrument_id = instrument.id
+        instrument_isin = instrument.isin
+        row.security_reg_number = None
+        row.security_issuer = None
+        row.instrument_id = None
+        row.instrument_link_status = "not_parsed"
+        session.commit()
+
+    before_link = client.get(path).json()
+    issue_item = next(
+        item
+        for item in before_link["items"]
+        if any(issue["classification"] == "coupon" for issue in item.get("operation_issues", []))
+    )
+    issue = next(
+        issue for issue in issue_item["operation_issues"] if issue["classification"] == "coupon"
+    )
+    return {
+        "scope": scope,
+        "client": client,
+        "path": path,
+        "issue_item": issue_item,
+        "issue": issue,
+        "intake_id": issue_item["intake_id"],
+        "instrument_id": instrument_id,
+        "isin": instrument_isin,
+        "narrative": narrative,
+        "xml": xml,
+    }
+
+
+def _instrument_link_body(target, **updates):
+    issue = target["issue"]
+    body = {
+        "intake_id": target["intake_id"],
+        "ordinal": issue["occurrence"]["ordinal"],
+        "reg_number": "4B02-44-65045-D-001P",
+        "instrument_id": target["instrument_id"],
+    }
+    return {**body, **updates}
+
+
+def test_month_broker_sources_exposes_oao_narrative_and_links_instrument(database, monkeypatch):
+    from hermes_finance.persistence import SecurityRegIsinMapping, SourceMoneyClassification
+    from hermes_finance.services import security_reg_isin_mappings
+
+    target = _prepare_oao_instrument_link_target(database)
+    original_relink = security_reg_isin_mappings.relink_in_reserved_transaction
+    relinked_registrations = []
+
+    def scoped_relink(session, *, reg_number=None):
+        relinked_registrations.append(reg_number)
+        return original_relink(session, reg_number=reg_number)
+
+    monkeypatch.setattr(security_reg_isin_mappings, "relink_in_reserved_transaction", scoped_relink)
+    issue = target["issue"]
+    assert issue["narrative"] == target["narrative"]
+    assert issue["security_reg_number"] == "4B02-44-65045-D-001P"
+    assert issue["security_issuer"] == 'ОАО "РЖД"'
+    assert issue["action"] == "instrument"
+
+    linked = target["client"].post(
+        f"{target['path']}/instrument-link",
+        json=_instrument_link_body(target),
+    )
+    assert linked.status_code == 200, linked.text
+    assert relinked_registrations == ["4B02-44-65045-D-001P"]
+    result = linked.json()
+    assert result["linked"]["reg_number"] == "4B02-44-65045-D-001P"
+    assert result["linked"]["isin"] == target["isin"]
+    linked_issue = next(
+        row
+        for item in result["items"]
+        for row in item.get("operation_issues", [])
+        if row["classification"] == "coupon"
+    )
+    assert linked_issue["action"] == "accept"
+    assert linked_issue["instrument_id"] == target["instrument_id"]
+    assert linked_issue["security_reg_number"] == "4B02-44-65045-D-001P"
+    with database.session_factory() as session:
+        mapping = session.scalar(
+            select(SecurityRegIsinMapping).where(
+                SecurityRegIsinMapping.reg_number == "4B02-44-65045-D-001P"
+            )
+        )
+        row = session.scalar(
+            select(SourceMoneyClassification).where(
+                SourceMoneyClassification.classification == "coupon"
+            )
+        )
+        assert mapping is not None and mapping.isin == target["isin"]
+        assert row is not None and row.instrument_id == target["instrument_id"]
+        assert row.instrument_link_status == "linked"
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "closed",
+        "inactive",
+        "missing_isin",
+        "invalid_reg",
+        "missing_instrument",
+        "wrong_type",
+        "currency",
+        "mapping_conflict",
+        "missing_intake",
+        "stale_ordinal",
+        "declined",
+        "retired",
+    ],
+)
+def test_month_broker_source_instrument_link_rejects_stale_or_invalid_requests(database, invalid):
+    from hermes_finance.persistence import (
+        Instrument,
+        ReportingMonth,
+        SecurityRegIsinMapping,
+        SourceMoneyClassification,
+    )
+
+    target = _prepare_oao_instrument_link_target(database)
+    body = _instrument_link_body(target)
+    with database.session_factory() as session:
+        if invalid == "closed":
+            session.get(ReportingMonth, target["scope"]["reporting_month_id"]).status = "closed"
+        if invalid in {"inactive", "missing_isin"}:
+            instrument = Instrument(
+                name="Synthetic invalid bond",
+                instrument_type="bond",
+                isin="RU000A099991" if invalid == "inactive" else None,
+                is_active=invalid != "inactive",
+            )
+            session.add(instrument)
+            session.flush()
+            body["instrument_id"] = instrument.id
+        elif invalid in {"wrong_type", "currency"}:
+            instrument = Instrument(
+                name="Synthetic incompatible instrument",
+                instrument_type="stock" if invalid == "wrong_type" else "bond",
+                isin="RU000A099992" if invalid == "wrong_type" else "RU000A099994",
+                currency="RUB" if invalid == "wrong_type" else "USD",
+                is_active=True,
+            )
+            session.add(instrument)
+            session.flush()
+            body["instrument_id"] = instrument.id
+        elif invalid == "missing_instrument":
+            body["instrument_id"] = 999999
+        elif invalid == "invalid_reg":
+            body["reg_number"] = "not-a-registration"
+        elif invalid == "missing_intake":
+            body["intake_id"] = 999999
+        elif invalid == "stale_ordinal":
+            body["ordinal"] += 999
+        elif invalid == "declined":
+            row = session.scalar(
+                select(SourceMoneyClassification).where(
+                    SourceMoneyClassification.intake_id == target["intake_id"],
+                    SourceMoneyClassification.classification == "coupon",
+                )
+            )
+            assert row is not None
+            row.classification = "unknown"
+            row.origin = "user_choice"
+            row.status = "confirmed"
+            row.security_reg_number = None
+            row.security_issuer = None
+            row.instrument_id = None
+            row.instrument_link_status = "not_applicable"
+        elif invalid == "mapping_conflict":
+            session.add(
+                SecurityRegIsinMapping(
+                    reg_number="4B02-44-65045-D-001P",
+                    isin="US0378331005",
+                    note="different owner mapping",
+                    created_at=datetime.now(UTC),
+                    updated_at=datetime.now(UTC),
+                )
+            )
+        session.commit()
+
+    if invalid == "retired":
+        retired = target["client"].delete(f"{target['path']}/xml/{target['intake_id']}")
+        assert retired.status_code == 200, retired.text
+
+    before = _tables(database)
+    response = target["client"].post(
+        f"{target['path']}/instrument-link",
+        json=body,
+    )
+    assert response.status_code == 409, response.text
+    assert _tables(database) == before
+
+
+def test_month_broker_source_instrument_link_preserves_same_isin_mapping_note(database):
+    from hermes_finance.persistence import SecurityRegIsinMapping
+
+    target = _prepare_oao_instrument_link_target(database)
+    with database.session_factory() as session:
+        now = datetime.now(UTC)
+        session.add(
+            SecurityRegIsinMapping(
+                reg_number="4B02-44-65045-D-001P",
+                isin=target["isin"],
+                note="existing owner note",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        session.commit()
+
+    response = target["client"].post(
+        f"{target['path']}/instrument-link",
+        json=_instrument_link_body(target),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["linked"]["note"] == "existing owner note"
+    with database.session_factory() as session:
+        mapping = session.scalar(
+            select(SecurityRegIsinMapping).where(
+                SecurityRegIsinMapping.reg_number == "4B02-44-65045-D-001P"
+            )
+        )
+        assert mapping is not None and mapping.note == "existing owner note"
+
+
+def test_instrument_link_reserves_before_rejecting_a_closed_month(database, monkeypatch):
+    from hermes_finance.persistence import ReportingMonth
+    from hermes_finance.services import broker_sources as broker_source_service
+
+    target = _prepare_oao_instrument_link_target(database)
+    with database.session_factory() as session:
+        session.get(ReportingMonth, target["scope"]["reporting_month_id"]).status = "closed"
+        session.commit()
+
+    reserved = False
+    original_reserve = source_intake._reserve
+    original_month = broker_source_service._month
+
+    def reserve(session):
+        nonlocal reserved
+        original_reserve(session)
+        reserved = True
+
+    def month(session, month_id, *, editable=False):
+        assert reserved, "the write lock must precede the editable-month read"
+        return original_month(session, month_id, editable=editable)
+
+    monkeypatch.setattr(source_intake, "_reserve", reserve)
+    monkeypatch.setattr(broker_source_service, "_month", month)
+    before = _tables(database)
+    response = target["client"].post(
+        f"{target['path']}/instrument-link",
+        json=_instrument_link_body(target),
+    )
+    assert response.status_code == 409, response.text
+    assert _tables(database) == before
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("intake_id", 1.0), ("ordinal", 0.0), ("instrument_id", "1")],
+)
+def test_instrument_link_requires_strict_integer_occurrence_fields(database, field, value):
+    target = _prepare_oao_instrument_link_target(database)
+    body = _instrument_link_body(target)
+    body[field] = value
+    before = _tables(database)
+    response = target["client"].post(f"{target['path']}/instrument-link", json=body)
+    assert response.status_code == 422, response.text
+    assert _tables(database) == before
+
+
+def test_instrument_link_rolls_back_mapping_when_relink_fails(database, monkeypatch):
+    from hermes_finance.services import security_reg_isin_mappings
+
+    target = _prepare_oao_instrument_link_target(database)
+
+    def fail_relink(_session, *, reg_number=None):
+        assert reg_number == "4B02-44-65045-D-001P"
+        raise RuntimeError("synthetic relink failure")
+
+    monkeypatch.setattr(security_reg_isin_mappings, "relink_in_reserved_transaction", fail_relink)
+    before = _tables(database)
+    with pytest.raises(RuntimeError, match="synthetic relink failure"):
+        target["client"].post(
+            f"{target['path']}/instrument-link",
+            json=_instrument_link_body(target),
+        )
+    assert _tables(database) == before
+
+
+def test_instrument_link_rolls_back_mapping_when_alias_resolution_stays_ambiguous(database):
+    from hermes_finance.persistence import BrokerIdentityMapping, Instrument
+    from hermes_finance.statement_import.mybroker import PROVIDER
+
+    target = _prepare_oao_instrument_link_target(database)
+    with database.session_factory() as session:
+        ambiguous = Instrument(
+            name="Synthetic ambiguous alias bond",
+            instrument_type="bond",
+            isin="RU000A099993",
+            is_active=True,
+        )
+        session.add(ambiguous)
+        session.flush()
+        session.add(
+            BrokerIdentityMapping(
+                provider=PROVIDER,
+                subject_kind="instrument",
+                provider_identity="SYNTHETIC-AMBIGUOUS-ALIAS",
+                hermes_instrument_id=ambiguous.id,
+                status="effective",
+                observed_isin=target["isin"],
+                confirmed_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
+
+    before = _tables(database)
+    response = target["client"].post(
+        f"{target['path']}/instrument-link",
+        json=_instrument_link_body(target),
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["message"] == "broker_source_instrument_link_unresolved"
+    assert _tables(database) == before
+
+
+def test_oao_payout_decline_excludes_automatic_reimport_and_write(database):
+    target = _prepare_oao_instrument_link_target(database)
+    linked = target["client"].post(
+        f"{target['path']}/instrument-link",
+        json=_instrument_link_body(target),
+    )
+    assert linked.status_code == 200, linked.text
+    base_intent = {
+        "contract_version": "broker_money_v2",
+        "base_request_id": "oao-inline-link",
+        "reporting_month_id": target["scope"]["reporting_month_id"],
+        "account_id": target["scope"]["account_id"],
+        "money_decisions": [],
+    }
+    prepared = target["client"].post(
+        "/api/broker-months/money-prepare",
+        files={"file": (FILENAME, target["xml"], "application/xml")},
+        data={"intent": json.dumps(base_intent)},
+    )
+    assert prepared.status_code == 200, prepared.text
+    pre_decline = prepared.json()
+    decision = next(
+        row
+        for row in pre_decline["intent"]["money_decisions"]
+        if row["seed"] == target["issue"]["occurrence"]
+    )
+    payout_intent = {**pre_decline["intent"], "money_decisions": [decision]}
+    preview = target["client"].post(
+        "/api/broker-months/preview",
+        files={"file": (FILENAME, target["xml"], "application/xml")},
+        data={"intent": json.dumps(payout_intent)},
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["can_apply"] is True, preview.json()
+
+    from hermes_finance.persistence import SourceMoneyClassification
+
+    with database.session_factory() as session:
+        classification = session.scalar(
+            select(SourceMoneyClassification).where(
+                SourceMoneyClassification.intake_id == target["intake_id"],
+                SourceMoneyClassification.classification == "coupon",
+            )
+        )
+        assert classification is not None
+        reference = classification.source_reference
+    declined = target["client"].put(
+        f"/api/source-intakes/{target['intake_id']}/money-classifications/{reference}",
+        json={"classification": "unknown"},
+    )
+    assert declined.status_code == 200, declined.text
+
+    reimport_preparation = target["client"].post(
+        "/api/broker-months/money-prepare",
+        files={"file": (FILENAME, target["xml"], "application/xml")},
+        data={"intent": json.dumps(base_intent)},
+    )
+    assert reimport_preparation.status_code == 200, reimport_preparation.text
+    assert all(
+        row["seed"] != target["issue"]["occurrence"]
+        for row in reimport_preparation.json()["intent"]["money_decisions"]
+    )
+    assert all(
+        row["occurrence"] != target["issue"]["occurrence"]
+        for row in reimport_preparation.json()["rows"]
+    )
+
+    before_apply = _tables(database)
+    old_confirmation = {
+        **payout_intent,
+        "request_id": "oao-declined-payout-reimport",
+        "confirmation_digest": preview.json()["confirmation_digest"],
+    }
+    refused = target["client"].post(
+        "/api/broker-months/apply",
+        files={"file": (FILENAME, target["xml"], "application/xml")},
+        data={"confirmation": json.dumps(old_confirmation)},
+    )
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"]["message"] == "broker_source_payout_occurrence_declined"
+    assert _tables(database) == before_apply
+
+
+def test_inline_payout_apply_rejects_changed_resolved_instrument(database):
+    from hermes_finance.persistence import Instrument, SourceMoneyClassification
+
+    target = _prepare_oao_instrument_link_target(database)
+    linked = target["client"].post(
+        f"{target['path']}/instrument-link",
+        json=_instrument_link_body(target),
+    )
+    assert linked.status_code == 200, linked.text
+    base_intent = {
+        "contract_version": "broker_money_v2",
+        "base_request_id": "oao-inline-link",
+        "reporting_month_id": target["scope"]["reporting_month_id"],
+        "account_id": target["scope"]["account_id"],
+        "money_decisions": [],
+    }
+    prepared = target["client"].post(
+        "/api/broker-months/money-prepare",
+        files={"file": (FILENAME, target["xml"], "application/xml")},
+        data={"intent": json.dumps(base_intent)},
+    )
+    assert prepared.status_code == 200, prepared.text
+    decision = next(
+        row
+        for row in prepared.json()["intent"]["money_decisions"]
+        if row["seed"] == target["issue"]["occurrence"]
+    )
+    intent = {**prepared.json()["intent"], "money_decisions": [decision]}
+    preview = target["client"].post(
+        "/api/broker-months/preview",
+        files={"file": (FILENAME, target["xml"], "application/xml")},
+        data={"intent": json.dumps(intent)},
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["can_apply"] is True, preview.json()
+    with database.session_factory() as session:
+        other = Instrument(
+            name="Synthetic replacement bond",
+            instrument_type="bond",
+            isin="RU000A099995",
+            currency="RUB",
+            is_active=True,
+        )
+        session.add(other)
+        session.flush()
+        classification = session.scalar(
+            select(SourceMoneyClassification).where(
+                SourceMoneyClassification.intake_id == target["intake_id"],
+                SourceMoneyClassification.classification == "coupon",
+            )
+        )
+        assert classification is not None
+        classification.instrument_id = other.id
+        session.commit()
+
+    before_apply = _tables(database)
+    request = {
+        **intent,
+        "request_id": "oao-payout-instrument-mismatch",
+        "confirmation_digest": preview.json()["confirmation_digest"],
+    }
+    response = target["client"].post(
+        "/api/broker-months/apply",
+        files={"file": (FILENAME, target["xml"], "application/xml")},
+        data={
+            "confirmation": json.dumps(request),
+            "source_intake_id": str(target["intake_id"]),
+            "source_import_id": str(target["issue"]["occurrence"]["import_id"]),
+            "source_occurrence_ordinal": str(target["issue"]["occurrence"]["ordinal"]),
+            "source_expected_instrument_id": str(target["instrument_id"]),
+        },
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["message"] == "broker_source_payout_instrument_mismatch"
+    assert _tables(database) == before_apply
+
+
+@pytest.mark.parametrize("invalid", ["declined", "missing", "retired"])
+def test_inline_funding_apply_rejects_declined_missing_or_retired_source_occurrences(
+    database, invalid
+):
+    from test_statement_import_mybroker_endpoints import money_batch_xml
+
+    from hermes_finance.persistence import SourceIntakeOriginal, SourceMoneyClassification
+    from hermes_finance.services.source_money_classifications import source_reference
+
+    scope = _broker_month_setup(database, bond=True)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{scope['reporting_month_id']}/broker-sources"
+    xml = money_batch_xml()
+    saved = client.post(
+        path,
+        files={"files": (FILENAME, xml, "application/xml")},
+        data={"request_id": "inline-funding-source-guard"},
+    )
+    assert saved.status_code == 200, saved.text
+    reviewed = _broker_month_preview(client, scope, xml)
+    applied = _broker_month_apply(
+        client, scope, reviewed, xml, request_id="inline-funding-source-base"
+    )
+    assert applied.status_code == 200, applied.text
+    item = next(
+        item
+        for item in client.get(path).json()["items"]
+        if any(row["classification"] == "external_deposit" for row in item["operation_issues"])
+    )
+    issue = next(
+        row for row in item["operation_issues"] if row["classification"] == "external_deposit"
+    )
+    with database.session_factory() as session:
+        original = session.get(SourceIntakeOriginal, item["intake_id"])
+        raw = next(
+            row
+            for row in source_intake._view(session, original, include_money_classifications=False)[
+                "document"
+            ]["money"]
+            if row["ordinal"] == issue["occurrence"]["ordinal"]
+        )
+        classification = session.scalar(
+            select(SourceMoneyClassification).where(
+                SourceMoneyClassification.intake_id == item["intake_id"],
+                SourceMoneyClassification.source_reference
+                == source_reference(item["intake_id"], raw),
+            )
+        )
+        assert classification is not None
+        if invalid == "missing":
+            session.delete(classification)
+        else:
+            classification.classification = "unknown"
+            classification.origin = "user_choice"
+            classification.status = "confirmed"
+        session.commit()
+
+    if invalid == "retired":
+        retired = client.delete(f"{path}/xml/{item['intake_id']}")
+        assert retired.status_code == 200, retired.text
+
+    request = {
+        "contract_version": "broker_money_v2",
+        "base_request_id": "inline-funding-source-base",
+        "reporting_month_id": scope["reporting_month_id"],
+        "account_id": scope["account_id"],
+        "money_decisions": [
+            {
+                "role": "account_funding",
+                "seed": issue["occurrence"],
+            }
+        ],
+        "request_id": f"stale-inline-funding-{invalid}",
+        "confirmation_digest": "a" * 64,
+    }
+    before = _tables(database)
+    response = client.post(
+        "/api/broker-months/apply",
+        files={"file": (FILENAME, xml, "application/xml")},
+        data={
+            "confirmation": json.dumps(request),
+            "source_intake_id": str(item["intake_id"]),
+            "source_import_id": str(issue["occurrence"]["import_id"]),
+            "source_occurrence_ordinal": str(issue["occurrence"]["ordinal"]),
+        },
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["message"] == "broker_source_funding_occurrence_stale"
+    assert _tables(database) == before
+
+
+def test_inline_payout_apply_rejects_occurrence_declined_after_preview(database):
+    from hermes_finance.persistence import SourceIntakeOriginal, SourceMoneyClassification
+    from hermes_finance.services.source_money_classifications import source_reference
+
+    target = _prepare_oao_instrument_link_target(database)
+    issue = target["issue"]
+    linked = target["client"].post(
+        f"{target['path']}/instrument-link",
+        json=_instrument_link_body(target),
+    )
+    assert linked.status_code == 200, linked.text
+    xml = target["xml"]
+    base_intent = {
+        "contract_version": "broker_money_v2",
+        "base_request_id": "oao-inline-link",
+        "reporting_month_id": target["scope"]["reporting_month_id"],
+        "account_id": target["scope"]["account_id"],
+        "money_decisions": [],
+    }
+    prepared = target["client"].post(
+        "/api/broker-months/money-prepare",
+        files={"file": (FILENAME, xml, "application/xml")},
+        data={"intent": json.dumps(base_intent)},
+    )
+    assert prepared.status_code == 200, prepared.text
+    prepared_intent = prepared.json()["intent"]
+    decision = next(
+        row for row in prepared_intent["money_decisions"] if row["seed"] == issue["occurrence"]
+    )
+    intent = {**prepared_intent, "money_decisions": [decision]}
+    preview = target["client"].post(
+        "/api/broker-months/preview",
+        files={"file": (FILENAME, xml, "application/xml")},
+        data={"intent": json.dumps(intent)},
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["can_apply"] is True, preview.json()
+
+    with database.session_factory() as session:
+        original = session.get(SourceIntakeOriginal, target["intake_id"])
+        raw = next(
+            row
+            for row in source_intake._view(session, original, include_money_classifications=False)[
+                "document"
+            ]["money"]
+            if row["ordinal"] == issue["occurrence"]["ordinal"]
+        )
+        classification = session.scalar(
+            select(SourceMoneyClassification).where(
+                SourceMoneyClassification.intake_id == target["intake_id"],
+                SourceMoneyClassification.source_reference
+                == source_reference(target["intake_id"], raw),
+            )
+        )
+        assert classification is not None
+        classification.classification = "unknown"
+        classification.origin = "user_choice"
+        classification.status = "confirmed"
+        classification.security_reg_number = None
+        classification.security_issuer = None
+        classification.instrument_id = None
+        classification.instrument_link_status = "not_applicable"
+        session.commit()
+
+    request = {
+        **intent,
+        "request_id": "declined-payout-after-preview",
+        "confirmation_digest": preview.json()["confirmation_digest"],
+    }
+    before = _tables(database)
+    response = target["client"].post(
+        "/api/broker-months/apply",
+        files={"file": (FILENAME, xml, "application/xml")},
+        data={
+            "confirmation": json.dumps(request),
+            "source_intake_id": str(target["intake_id"]),
+            "source_import_id": str(issue["occurrence"]["import_id"]),
+            "source_occurrence_ordinal": str(issue["occurrence"]["ordinal"]),
+        },
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["message"] == "broker_source_payout_occurrence_stale"
+    assert _tables(database) == before
+
+
 def test_month_broker_sources_readback_exposes_delete_block_reason(database, monkeypatch):
     from hermes_finance.services import broker_sources
     from hermes_finance.statement_import.mybroker import MyBrokerError
@@ -2072,6 +2779,168 @@ def test_month_broker_investment_pdf_periods_are_scoped_per_report(database, mon
         "2030-01-01",
         "2030-01-31",
     )
+
+
+def test_month_broker_investment_pdf_reconciliation_counts_pdf_rows_and_xml_occurrences(
+    database, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from hermes_finance.services import broker_sources
+    from hermes_finance.services.source_report_preview import _payout_reconciliation_counts
+
+    payout_day = date(2030, 1, 17)
+    source_account = "1234567-000"
+    filename_account = "1234567"
+    isin = "RU000A000001"
+    report = SimpleNamespace(
+        payouts=(
+            SimpleNamespace(
+                account=filename_account,
+                kind="COUPON",
+                date=payout_day,
+                currency="RUB",
+                isin=isin,
+                net_kopecks=100_000,
+            ),
+        )
+    )
+    money = [
+        {
+            "classification": "coupon",
+            "source_account": source_account,
+            "day": payout_day,
+            "currency": "RUB",
+            "minor": amount,
+            "ref": ref,
+        }
+        for ref, amount in (("coupon-a", 40_000), ("coupon-b", 60_000))
+    ]
+    reconciliation = _payout_reconciliation_counts(
+        report,
+        filename_account,
+        money,
+        {row["ref"]: (isin, "4B02-44-65045-D-001P") for row in money},
+    )
+    assert reconciliation == {
+        "pdf_payout_rows": 1,
+        "pdf_linked_payout_rows": 1,
+        "xml_payout_occurrences": 2,
+        "linked_payout_occurrences": 2,
+    }
+
+    scope = _broker_month_setup(database)
+
+    def reports(_session, **_kwargs):
+        return [
+            {
+                "pdf_sha256": "a" * 64,
+                "pdf_period": {"covered_from": "2030-01-01", "covered_to": "2030-01-31"},
+                "source_account": filename_account,
+                "proof_id": 1,
+                "filename": "synthetic-investments.pdf",
+                "status": "current",
+                "reason_codes": [],
+                "pdf_payout_rows": reconciliation["pdf_payout_rows"],
+                "pdf_linked_payout_rows": reconciliation["pdf_linked_payout_rows"],
+                "interval": {
+                    "reconciliation": {
+                        "xml_payout_occurrences": reconciliation["xml_payout_occurrences"],
+                        "linked_payout_occurrences": reconciliation["linked_payout_occurrences"],
+                    }
+                },
+            }
+        ]
+
+    monkeypatch.setattr(broker_sources.source_investment_proofs, "read_reports", reports)
+    with database.session_factory() as session:
+        readback = broker_sources.read_sources(session, scope["reporting_month_id"])
+    pdf = next(item for item in readback["items"] if item["kind"] == "investment_pdf")
+    assert pdf["row_count"] == 1
+    assert pdf["accepted_count"] == 1
+    assert pdf["xml_count"] == pdf["xml_linked_count"] == 2
+
+
+def test_month_broker_current_pdf_with_partial_reconciliation_is_not_stale(database, monkeypatch):
+    from hermes_finance.services import broker_sources
+
+    scope = _broker_month_setup(database)
+    reconciliation = {
+        "pdf_payout_rows": 2,
+        "pdf_linked_payout_rows": 1,
+        "xml_payout_occurrences": 2,
+        "linked_payout_occurrences": 1,
+    }
+    monkeypatch.setattr(
+        broker_sources.source_investment_proofs,
+        "read_reports",
+        lambda *_args, **_kwargs: [
+            {
+                "pdf_sha256": "b" * 64,
+                "pdf_period": {"covered_from": "2030-01-01", "covered_to": "2030-01-31"},
+                "source_account": "1234567",
+                "proof_id": 2,
+                "filename": "partial-current.pdf",
+                "status": "current",
+                "reason_codes": [],
+                "pdf_payout_rows": reconciliation["pdf_payout_rows"],
+                "pdf_linked_payout_rows": reconciliation["pdf_linked_payout_rows"],
+                "interval": {
+                    "reconciliation": {
+                        "xml_payout_occurrences": reconciliation["xml_payout_occurrences"],
+                        "linked_payout_occurrences": reconciliation["linked_payout_occurrences"],
+                    }
+                },
+            }
+        ],
+    )
+    with database.session_factory() as session:
+        readback = broker_sources.read_sources(session, scope["reporting_month_id"])
+
+    pdf = next(item for item in readback["items"] if item["kind"] == "investment_pdf")
+    assert pdf["proof_state"] == "current"
+    assert (pdf["row_count"], pdf["accepted_count"]) == (2, 1)
+    assert (pdf["xml_count"], pdf["xml_linked_count"]) == (2, 1)
+    assert pdf["exceptions"] == ["investment_report_reconciliation_incomplete"]
+
+
+@pytest.mark.parametrize("reason_location", ["report", "interval"])
+def test_current_pdf_with_invalid_payout_row_keeps_reconciliation_incomplete(
+    database, monkeypatch, reason_location
+):
+    from hermes_finance.services import broker_sources
+
+    scope = _broker_month_setup(database)
+    report = {
+        "pdf_sha256": "c" * 64,
+        "pdf_period": {"covered_from": "2030-01-01", "covered_to": "2030-01-31"},
+        "source_account": "1234567",
+        "proof_id": 3,
+        "filename": "unreadable-payout.pdf",
+        "status": "current",
+        "reason_codes": ["pdf_payout_row_invalid"] if reason_location == "report" else [],
+        "pdf_payout_rows": 1,
+        "pdf_linked_payout_rows": 1,
+        "interval": {
+            "reason_codes": ["pdf_payout_row_invalid"] if reason_location == "interval" else [],
+            "reconciliation": {
+                "xml_payout_occurrences": 1,
+                "linked_payout_occurrences": 1,
+            },
+        },
+    }
+    monkeypatch.setattr(
+        broker_sources.source_investment_proofs,
+        "read_reports",
+        lambda *_args, **_kwargs: [report],
+    )
+    with database.session_factory() as session:
+        readback = broker_sources.read_sources(session, scope["reporting_month_id"])
+
+    pdf = next(item for item in readback["items"] if item["kind"] == "investment_pdf")
+    assert pdf["proof_state"] == "current"
+    assert (pdf["row_count"], pdf["accepted_count"]) == (1, 1)
+    assert pdf["exceptions"] == ["pdf_payout_row_invalid"]
 
 
 def test_month_broker_replaces_an_applied_xml_and_retains_old_version_on_failure(database):

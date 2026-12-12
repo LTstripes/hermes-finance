@@ -22,7 +22,7 @@ class MoneySecurity(NamedTuple):
 
 # Deliberately bounded registration grammars, not arbitrary parenthesized tokens.
 _REG = r"(?a:(?:(?:[0-9][A-Z][0-9]{2}|[0-9])-[0-9]{2}-[0-9]{5}-[A-Z](?:-[0-9]{3}[A-Z])?|[0-9]{8}[A-Z]))"
-_ISSUER = r'(?:ПАО|АО|ООО) (?:"[^"()\r\n]+"|«[^«»()\r\n]+»|[^"«»()\r\n]+)'
+_ISSUER = r'(?:ПАО|ОАО|АО|ООО) (?:"[^"()\r\n]+"|«[^«»()\r\n]+»|[^"«»()\r\n]+)'
 _DIVIDEND_ISSUER = rf"(?:{_ISSUER}|Банк [А-ЯЁA-Z][А-ЯЁа-яёA-Za-z -]* \(ПАО\))"
 _COUPON = re.compile(
     rf"погашение купона (?P<reg>{_REG}) \(облигации (?P<issuer>{_ISSUER})\) "
@@ -65,7 +65,7 @@ def parse_money_security(narrative: str) -> MoneySecurity | None:
                 return None
         issuer = match["issuer"].strip()
         # Legal-form prefixes and empty quotes are not an issuer name.
-        name = re.sub(r"^(?:ПАО|АО|ООО)\s*", "", issuer, flags=re.IGNORECASE)
+        name = re.sub(r"^(?:ПАО|ОАО|АО|ООО)\s*", "", issuer, flags=re.IGNORECASE)
         if not name.strip('"«»').strip():
             return None
         return MoneySecurity(match["reg"].upper(), issuer, kind)

@@ -18,6 +18,7 @@ from hermes_finance.persistence import (
     ReportingMonth,
     SourceIntakeOriginal,
     SourceIntakeRevision,
+    SourceMoneyClassification,
 )
 from hermes_finance.services import (
     mybroker_import,
@@ -702,6 +703,23 @@ def _money_operation_issues(session, view, money_classifications, account_id):
             operation = classification["operation"]
             narrative = classification["narrative"]
             status = classification["status"]
+        narrative = narrative or row.get("narrative") or None
+        security_reg_number = classification.get("security_reg_number") if classification else None
+        security_issuer = classification.get("security_issuer") if classification else None
+        if (
+            classification
+            and not security_reg_number
+            and classification.get("instrument_link_status") == "not_parsed"
+            and role in {"coupon", "dividend"}
+            and amount_kopecks is not None
+            and amount_kopecks > 0
+        ):
+            from hermes_finance.domain.money_security import parse_money_security
+
+            parsed_security = parse_money_security(narrative or "")
+            if parsed_security is not None and parsed_security.kind == role:
+                security_reg_number = parsed_security.reg_number
+                security_issuer = parsed_security.issuer_name
         if classification and status == "confirmed" and role == "unknown":
             # A source-bound user choice to leave this occurrence unaccepted is final.
             continue
@@ -766,6 +784,12 @@ def _money_operation_issues(session, view, money_classifications, account_id):
                 "classification": role,
                 "reason": reason,
                 "action": action,
+                "instrument_id": (
+                    instrument_id if role in {"coupon", "dividend"} and action == "accept" else None
+                ),
+                "narrative": narrative,
+                "security_reg_number": security_reg_number,
+                "security_issuer": security_issuer,
             }
         )
     return issues
@@ -861,6 +885,161 @@ def _item(session, view, filename_digest=None, money_classifications=None, month
     }
 
 
+def active_source_operation_issue(session, month_id, intake_id, ordinal):
+    """Read the exact active occurrence while the caller holds its write lock."""
+    month = _month(session, month_id, editable=True)
+    if intake_id in _retired_source_ids(session):
+        raise MyBrokerError("broker_source_instrument_occurrence_stale")
+    original = session.get(SourceIntakeOriginal, intake_id, populate_existing=True)
+    if original is None:
+        raise MyBrokerError("broker_source_instrument_occurrence_stale")
+    view = source_intake._view(session, original, include_money_classifications=False)
+    source_month_id = view["state"]["reporting_month_id"]
+    belongs_to_month = source_month_id == month_id
+    if source_month_id is None:
+        source = session.scalar(
+            select(MyBrokerImport).where(MyBrokerImport.document_sha256 == view["document_sha256"])
+        )
+        if source is not None:
+            from hermes_finance.services import broker_month_journal as journal
+
+            superseded = superseded_receipt_ids(session)
+            receipts = session.scalars(
+                select(BrokerMonthApply).where(
+                    BrokerMonthApply.import_id == source.id,
+                    BrokerMonthApply.reporting_month_id == month_id,
+                )
+            )
+            belongs_to_month = any(
+                receipt.request_id not in superseded and journal.kind(receipt) == journal.SOURCE
+                for receipt in receipts
+            )
+    if (
+        not belongs_to_month
+        or view["covered_from"] != month.period_start.isoformat()
+        or view["covered_to"] != month.period_end.isoformat()
+    ):
+        raise MyBrokerError("broker_source_instrument_occurrence_stale")
+    from hermes_finance.services.source_money_classifications import list_classifications
+
+    item = _item(
+        session,
+        view,
+        original.filename_digest,
+        list_classifications(session, intake_id),
+        month_id=month_id,
+    )
+    issue = next(
+        (row for row in item["operation_issues"] if row["occurrence"]["ordinal"] == ordinal),
+        None,
+    )
+    return issue
+
+
+def unresolved_instrument_issue(session, month_id, intake_id, ordinal):
+    """Resolve the current exact payout issue while the caller holds its write lock."""
+    issue = active_source_operation_issue(session, month_id, intake_id, ordinal)
+    if (
+        issue is None
+        or issue["action"] != "instrument"
+        or issue["classification"] not in {"coupon", "dividend"}
+        or not issue.get("security_reg_number")
+    ):
+        raise MyBrokerError("broker_source_instrument_occurrence_stale")
+    return issue
+
+
+def unresolved_external_funding_issue(session, month_id, intake_id, import_id, ordinal):
+    try:
+        issue = active_source_operation_issue(session, month_id, intake_id, ordinal)
+    except MyBrokerError as error:
+        if str(error) == "broker_source_instrument_occurrence_stale":
+            raise MyBrokerError("broker_source_funding_occurrence_stale") from error
+        raise
+    if (
+        issue is None
+        or issue["occurrence"]["import_id"] != import_id
+        or issue["action"] != "review"
+        or issue["classification"] != "external_deposit"
+    ):
+        raise MyBrokerError("broker_source_funding_occurrence_stale")
+    original = session.get(SourceIntakeOriginal, intake_id, populate_existing=True)
+    from hermes_finance.services.source_money_classifications import source_reference
+
+    raw = next(
+        (
+            row
+            for row in source_intake._view(session, original, include_money_classifications=False)[
+                "document"
+            ]["money"]
+            if row["ordinal"] == ordinal
+        ),
+        None,
+    )
+    classification = (
+        session.scalar(
+            select(SourceMoneyClassification).where(
+                SourceMoneyClassification.intake_id == intake_id,
+                SourceMoneyClassification.source_reference == source_reference(intake_id, raw),
+            )
+        )
+        if raw is not None
+        else None
+    )
+    if classification is None or classification.classification != "external_deposit":
+        raise MyBrokerError("broker_source_funding_occurrence_stale")
+    return issue
+
+
+def unresolved_payout_issue(session, month_id, intake_id, import_id, ordinal):
+    try:
+        issue = active_source_operation_issue(session, month_id, intake_id, ordinal)
+    except MyBrokerError as error:
+        if str(error) == "broker_source_instrument_occurrence_stale":
+            raise MyBrokerError("broker_source_payout_occurrence_stale") from error
+        raise
+    if (
+        issue is None
+        or issue["occurrence"]["import_id"] != import_id
+        or issue["action"] != "accept"
+        or issue["classification"] not in {"coupon", "dividend"}
+    ):
+        raise MyBrokerError("broker_source_payout_occurrence_stale")
+    return issue
+
+
+def money_classification_for_occurrence(session, intake_id, ordinal):
+    original = session.get(SourceIntakeOriginal, intake_id, populate_existing=True)
+    if original is None:
+        raise MyBrokerError("broker_source_instrument_occurrence_stale")
+    from hermes_finance.services.source_money_classifications import (
+        classification_dict,
+        source_reference,
+    )
+
+    raw = next(
+        (
+            row
+            for row in source_intake._view(session, original, include_money_classifications=False)[
+                "document"
+            ]["money"]
+            if row["ordinal"] == ordinal
+        ),
+        None,
+    )
+    if raw is None:
+        raise MyBrokerError("broker_source_instrument_occurrence_stale")
+    row = session.scalar(
+        select(SourceMoneyClassification).where(
+            SourceMoneyClassification.intake_id == intake_id,
+            SourceMoneyClassification.source_reference == source_reference(intake_id, raw),
+        )
+    )
+    if row is None:
+        raise MyBrokerError("broker_source_instrument_occurrence_stale")
+    return classification_dict(row)
+
+
 def read_sources(session, month_id):
     with coherent_read_snapshot(session):
         month = _month(session, month_id)
@@ -918,6 +1097,23 @@ def read_sources(session, month_id):
                 for interval in intervals
                 if interval
             )
+            pdf_count = sum(report["pdf_payout_rows"] for report in scoped)
+            pdf_matched_count = sum(report.get("pdf_linked_payout_rows") or 0 for report in scoped)
+            reconciliation_reasons = {
+                code
+                for report, interval in zip(scoped, intervals, strict=True)
+                for code in (
+                    set(report.get("reason_codes", []))
+                    | set((interval or {}).get("reason_codes", []))
+                )
+            }
+            invalid_pdf_payout_rows = "pdf_payout_row_invalid" in reconciliation_reasons
+            reconciliation_complete = (
+                current
+                and not invalid_pdf_payout_rows
+                and linked_count == xml_count
+                and pdf_matched_count == pdf_count
+            )
             items.append(
                 {
                     "intake_id": None,
@@ -941,15 +1137,17 @@ def read_sources(session, month_id):
                     "kind": "investment_pdf",
                     "slot": "investment_pdf:" + sha,
                     "state": "file_saved",
-                    "proof_state": "current" if current and linked_count == xml_count else "stale",
+                    "proof_state": "current" if current else "stale",
                     "exceptions": []
-                    if current and linked_count == xml_count
-                    else sorted({code for report in scoped for code in report["reason_codes"]})
+                    if reconciliation_complete
+                    else sorted(reconciliation_reasons)
                     or ["investment_report_reconciliation_incomplete"],
                     "review_issues": [],
                     "information_codes": [],
-                    "row_count": sum(report["pdf_payout_rows"] for report in scoped),
-                    "accepted_count": linked_count if current else None,
+                    "row_count": pdf_count,
+                    "accepted_count": pdf_matched_count if current else None,
+                    "xml_count": xml_count if current else None,
+                    "xml_linked_count": linked_count if current else None,
                     "head_seq": max(report["proof_id"] for report in scoped),
                     "request_ids": [],
                     "pdf_scopes": [report["source_account"] for report in scoped],

@@ -2396,7 +2396,8 @@ complete account number in the recognized `из АО … со счёта` form. 
 explicit funding confirmation can be reused for a later matching row while its
 Money authority remains effective in the same physical database. The receiving
 account, bank and complete account identifier bind that reuse. A bank name alone
-requires the Owner to verify the account of debit. Known tracked accounts go
+requires the Owner to check the exact debit account against the bank statement
+and confirm that it is not a tracked Hermes account. Known tracked accounts go
 through the existing internal-transfer rules. Statement evidence can reconcile
 a credit with an already booked, uniquely identified pair on exact source and
 destination accounts, date, currency and amount. Its receipt binds the original
@@ -2452,6 +2453,14 @@ proofs keep their previous calculations and remain readable only after their
 exact historical dependencies and eligible grammar recompute. The read-only
 compatibility path does not validate a pending historical write. No schema
 migration or historical receipt rewrite is required.
+
+Investment semantics v31 widens exact financial payout attribution to include
+annual dividends naming an ОАО issuer. Earlier proof receipts that contain one
+of these newly recognized payout rows are not accepted through the read-only
+compatibility path; they remain stale until the owner confirms a fresh proof.
+Unchanged earlier proofs retain their existing compatibility rules. This is a
+read-time dependency contract change only and does not require a database
+migration or historical receipt rewrite.
 
 The bounded XML/investment-PDF payout adapter emits ordinary `broker_money_v2`
 intents, not a new writer or receipt format. It requires exact account, period,
@@ -6720,6 +6729,9 @@ Defaults have `origin=default_rule,status=assumed`. Exact original re-save with 
 new request ID re-evaluates only those assumed default rules and may capture
 missing legacy rows. It preserves occurrence identity, creation time and all
 user/confirmed choices; unchanged classifications retain their update time.
+An explicit confirmed `unknown` choice excludes that exact occurrence from
+automatic Money preparation and Apply on reupload; reconsideration requires a new
+explicit classification choice.
 Migration `0061_money_instrument_links` adds nullable `security_reg_number`,
 `security_issuer`, `instrument_id` (restricted foreign key to `instruments`) and
 `instrument_link_status` to these provisional rows. Existing rows remain NULL

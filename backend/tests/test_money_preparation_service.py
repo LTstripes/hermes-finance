@@ -285,6 +285,120 @@ def test_preparation_accepts_strict_external_bank_credit_with_safe_coupon(databa
         assert session.scalar(select(func.count()).select_from(HistoricalOwnerFlow)) == 1
 
 
+def test_explicit_external_deposit_claims_accept_alfa_bank_row(database):
+    from copy import deepcopy
+
+    from hermes_finance.domain.historical_owner_flows import CLAIMS, OwnerCashClaims
+    from hermes_finance.services.broker_money import apply_money
+
+    root = ET.fromstring(coupon_xml())
+    collection = root.find(".//{MyBroker}rn_Collection")
+    coupon = next(
+        node
+        for node in collection.findall("{MyBroker}rn")
+        if "погашение купона"
+        in node.find("{MyBroker}oper_type/{MyBroker}comment").get("comment", "")
+    )
+    topup = deepcopy(coupon)
+    topup.find("{MyBroker}oper_type").set("oper_type", "Перевод")
+    topup.find("{MyBroker}oper_type/{MyBroker}comment").set("comment", 'из АО "Альфа-Банк"')
+    topup.find(".//{MyBroker}p_code[@volume]").set("volume", "500.00")
+    topup.set("last_update", "2030-01-17T10:00:12")
+    collection.append(topup)
+    xml = ET.tostring(root, encoding="utf-8")
+    _, xml, intent, _ = setup_coupon(database, xml)
+    originals = [(FILENAME, xml)]
+
+    before = database_bytes(database)
+    with database.session_factory() as session:
+        prepared = prepare_money(session, intent, originals)
+        funding_row = next(
+            row for row in prepared["rows"] if row["classification"] == "external_deposit"
+        )
+        assert funding_row["status"] == "needs_confirmation"
+        occurrence = {
+            key: funding_row["occurrence"][key] for key in ("import_id", "section", "ordinal")
+        }
+        decision = {"role": "account_funding", "seed": occurrence}
+        initial_intent = MoneyIntentV2.model_validate(
+            {**prepared["intent"], "money_decisions": [decision]}
+        )
+        initial = preview_money(session, initial_intent, originals)
+        proposed = initial["decisions"][0]
+        assert "owner_cash_claims_missing" in proposed["blockers"]
+        assert proposed["h2_plan"]["review_context_digest"]
+        reviewed_intent = MoneyIntentV2.model_validate(
+            {
+                **prepared["intent"],
+                "money_decisions": [
+                    {
+                        **decision,
+                        "owner_flow_intent": {
+                            **proposed["owner_flow_intent"],
+                            "claims": OwnerCashClaims(
+                                provenance_kind="owner_attested_source_row",
+                                reference="desktop-account-boundary-review",
+                                direction="contribution",
+                                source_set_fingerprint=proposed["h2_plan"][
+                                    "source_set_fingerprint"
+                                ],
+                                review_context_digest=proposed["h2_plan"]["review_context_digest"],
+                                **dict.fromkeys(CLAIMS, True),
+                            ).model_dump(mode="json"),
+                        },
+                    }
+                ],
+            }
+        )
+        reviewed = preview_money(session, reviewed_intent, originals)
+        assert reviewed["can_apply"], reviewed["blockers"]
+        assert [item["decision"]["seed"] for item in reviewed["decisions"]] == [occurrence]
+        assert database_bytes(database) == before
+        accepted = apply_money(
+            session,
+            reviewed_intent,
+            originals,
+            request_id="explicit-alfa-external-deposit",
+            confirmation_digest=reviewed["confirmation_digest"],
+        )
+        assert accepted["targets"][0]["role"] == "account_funding"
+        assert accepted["targets"][0]["effective"]
+
+
+def test_apply_money_rechecks_saved_funding_decline_under_write_lock(database, monkeypatch):
+    from hermes_finance.services import broker_money
+
+    _, xml, base_intent, _ = setup_coupon(database, money_batch_xml(coupons=("1000.00",)))
+    originals = [(FILENAME, xml)]
+    with database.session_factory() as session:
+        prepared = prepare_money(session, base_intent, originals)
+        funding_row = next(
+            row for row in prepared["rows"] if row["classification"] == "external_deposit"
+        )
+        seed = {key: funding_row["occurrence"][key] for key in ("import_id", "section", "ordinal")}
+        intent = MoneyIntentV2.model_validate(
+            {**prepared["intent"], "money_decisions": [{"role": "account_funding", "seed": seed}]}
+        )
+        preview = preview_money(session, intent, originals)
+        checked = []
+
+        def declined(write_session, import_id, ordinal):
+            assert write_session.in_transaction()
+            checked.append((import_id, ordinal))
+            return True
+
+        monkeypatch.setattr(broker_money, "source_occurrence_declined", declined)
+        with pytest.raises(MyBrokerError, match="broker_source_payout_occurrence_declined"):
+            apply_money(
+                session,
+                intent,
+                originals,
+                request_id="declined-funding-after-preview",
+                confirmation_digest=preview["confirmation_digest"],
+            )
+        assert checked == [(seed["import_id"], seed["ordinal"])]
+
+
 @pytest.mark.parametrize("amounts", [("0",), ("-1000",), ("1000", "1000")])
 def test_ambiguous_or_wrong_direction_never_prepares_income(database, amounts):
     _, xml, intent, _ = setup_coupon(database, coupon_xml(amounts=amounts))

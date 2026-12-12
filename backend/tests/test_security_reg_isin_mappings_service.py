@@ -21,6 +21,7 @@ from hermes_finance.services.money_instrument_links import MoneyInstrumentResolv
 REG = "1-01-99999-Z"
 ISIN = "ZZ0000000011"
 OTHER_ISIN = "ZZ0000000022"
+OTHER_REG = "1-01-88888-A"
 
 
 def test_csv_import_normalizes_upserts_and_is_idempotent(db, tmp_path):
@@ -302,6 +303,132 @@ def test_relink_skips_closed_bound_month_until_reopened(db):
         reopen_reporting_month(session, month_id)
         assert mappings.relink(session)["changed"] == 1
     assert saved_rows(db, ack["intake_id"])[0].instrument_id == target_id
+
+
+def test_inline_relink_skips_unbound_closed_period_while_refreshing_draft_period(db):
+    from sqlalchemy import event
+
+    from hermes_finance.services.reporting_months import create_reporting_month
+    from hermes_finance.services.source_intake import _reserve
+
+    with db.session_factory() as session:
+        _security_instrument(session, isin=ISIN)
+        april = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        may = create_reporting_month(session, year=2030, month=5, snapshot_date=date(2030, 5, 31))
+        closed_month_id, draft_month_id = april.id, may.id
+        session.commit()
+
+    closed_intake, _ = save_month(
+        db, month=4, candidate_count=0, extra=(("Перевод", DIVIDEND_SECURITY, "12.34"),)
+    )
+    draft_intake, _ = save_month(
+        db, month=5, candidate_count=0, extra=(("Перевод", DIVIDEND_SECURITY, "12.34"),)
+    )
+    from hermes_finance.services.source_money_classifications import choose_classification
+
+    for intake_id in (closed_intake, draft_intake):
+        payout = next(
+            row for row in saved_rows(db, intake_id) if row.narrative == DIVIDEND_SECURITY
+        )
+        with db.session_factory() as session:
+            choose_classification(session, intake_id, payout.source_reference, "dividend")
+    with db.session_factory() as session:
+        session.get(ReportingMonth, closed_month_id).status = "closed"
+        session.commit()
+    before = {
+        closed_intake: saved_rows(db, closed_intake),
+        draft_intake: saved_rows(db, draft_intake),
+    }
+    month_queries = []
+
+    def count_reporting_month_queries(_conn, _cursor, statement, _parameters, _context, _many):
+        if "from reporting_months" in statement.casefold():
+            month_queries.append(statement)
+
+    with db.session_factory() as session:
+        _reserve(session)
+        mappings.set_mapping_in_reserved_transaction(session, REG, ISIN, create_only=True)
+        engine = session.get_bind()
+        event.listen(engine, "before_cursor_execute", count_reporting_month_queries)
+        try:
+            result = mappings.relink_in_reserved_transaction(session, reg_number=REG)
+            session.commit()
+        finally:
+            event.remove(engine, "before_cursor_execute", count_reporting_month_queries)
+
+    assert result["skipped_closed"] >= 1
+    assert len(month_queries) == 1
+    closed_row = next(
+        row for row in saved_rows(db, closed_intake) if row.classification == "dividend"
+    )
+    draft_row = next(
+        row for row in saved_rows(db, draft_intake) if row.classification == "dividend"
+    )
+    before_closed_row = next(
+        row for row in before[closed_intake] if row.classification == "dividend"
+    )
+    assert (closed_row.instrument_id, closed_row.instrument_link_status) == (
+        before_closed_row.instrument_id,
+        before_closed_row.instrument_link_status,
+    )
+    assert draft_row.instrument_link_status == "linked"
+    with db.session_factory() as session:
+        assert session.get(ReportingMonth, closed_month_id).status == "closed"
+        assert session.get(ReportingMonth, draft_month_id).status == "draft"
+
+
+def test_inline_relink_does_not_rewrite_an_unrelated_draft_registration(db):
+    from hermes_finance.services.reporting_months import create_reporting_month
+    from hermes_finance.services.source_intake import _reserve
+    from hermes_finance.services.source_money_classifications import choose_classification
+
+    unrelated_security = DIVIDEND_SECURITY.replace(REG, OTHER_REG)
+    with db.session_factory() as session:
+        _security_instrument(session, isin=ISIN)
+        _security_instrument(session, isin=OTHER_ISIN)
+        create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        create_reporting_month(session, year=2030, month=5, snapshot_date=date(2030, 5, 31))
+        session.commit()
+        mappings.set_mapping(session, OTHER_REG, OTHER_ISIN)
+
+    target_intake, _ = save_month(
+        db, month=4, candidate_count=0, extra=(("Перевод", DIVIDEND_SECURITY, "12.34"),)
+    )
+    other_intake, _ = save_month(
+        db, month=5, candidate_count=0, extra=(("Перевод", unrelated_security, "12.34"),)
+    )
+    for intake_id, narrative in (
+        (target_intake, DIVIDEND_SECURITY),
+        (other_intake, unrelated_security),
+    ):
+        row = next(item for item in saved_rows(db, intake_id) if item.narrative == narrative)
+        with db.session_factory() as session:
+            choose_classification(session, intake_id, row.source_reference, "dividend")
+
+    other_row = next(row for row in saved_rows(db, other_intake) if OTHER_REG in row.narrative)
+    with db.session_factory() as session:
+        row = session.get(type(other_row), other_row.id)
+        row.security_reg_number = None
+        row.security_issuer = None
+        row.instrument_id = None
+        row.instrument_link_status = "not_parsed"
+        session.commit()
+
+    with db.session_factory() as session:
+        _reserve(session)
+        mappings.set_mapping_in_reserved_transaction(session, REG, ISIN, create_only=True)
+        mappings.relink_in_reserved_transaction(session, reg_number=REG)
+        session.commit()
+
+    linked_target = next(
+        row for row in saved_rows(db, target_intake) if row.classification == "dividend"
+    )
+    untouched_other = next(
+        row for row in saved_rows(db, other_intake) if OTHER_REG in row.narrative
+    )
+    assert linked_target.instrument_link_status == "linked"
+    assert untouched_other.instrument_link_status == "not_parsed"
+    assert untouched_other.security_reg_number is None and untouched_other.instrument_id is None
 
 
 def test_relink_failure_rolls_back_all_link_changes(db, monkeypatch):

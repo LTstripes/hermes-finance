@@ -26,6 +26,7 @@ function result(): SourceReportPreview {
     close_available: false,
     pdf_period: { covered_from: "2030-01-01", covered_to: "2030-09-30" },
     pdf_payout_rows: 1,
+    pdf_linked_payout_rows: 1,
     source_accounts: ["1234567"],
     comparison: [
       {
@@ -88,6 +89,7 @@ function readback() {
         pdf_sha256: "a".repeat(64),
         pdf_period: result().pdf_period,
         pdf_payout_rows: 1,
+        pdf_linked_payout_rows: 1,
         proof_id: 42,
         source_account: "1234567",
         covered_from: "2030-01-01",

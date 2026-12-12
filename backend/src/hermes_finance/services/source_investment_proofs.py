@@ -37,7 +37,12 @@ VERSION = "source_return_investment_v1"
 # payout linking / _interval, XIRR / Decimal / money helpers, or proof evidence format.
 # The semantic-module list and SHA256 guard live in test_source_investment_semantics.py.
 _ACCOUNT_ADJUSTMENTS_REVISION = "source_investment_semantics_v29"
-SEMANTICS_REVISION = _ACCOUNT_ADJUSTMENTS_REVISION
+_PAYOUT_RECONCILIATION_REVISION = "source_investment_semantics_v30"
+_MONEY_SECURITY_REVISION = "source_investment_semantics_v31"
+_SOURCE_EXCLUSION_REVISION = "source_investment_semantics_v32"
+SEMANTICS_REVISION = _SOURCE_EXCLUSION_REVISION
+_V29_COMPAT_CODE = _ACCOUNT_ADJUSTMENTS_REVISION
+_V30_COMPAT_CODE = _PAYOUT_RECONCILIATION_REVISION
 _V28_COMPAT_CODE = "source_investment_semantics_v28"
 _PREVIOUS_ACCOUNT_ADJUSTMENTS_CODE = "source_investment_semantics_v27"
 _PENDING_CAPTIONS_CODE = "source_investment_semantics_v26"
@@ -252,7 +257,59 @@ def _legacy_trade_ids_only(document):
     return True
 
 
-def _snapshot(session, account, start, end, *, reserved=False, read_dependency=None):
+def _has_new_oao_annual_dividend(selected, start, end, *, source_sha256=None):
+    """Detect OAO annual rows newly recognized by the strict v31 grammar.
+
+    Freeze the v29 investment fallback grammar here. It already parsed
+    abbreviated-year OAO rows without a final period after the tax note. Only
+    rows outside that exact shape can change historical payout attribution.
+    """
+    from hermes_finance.domain.money_security import parse_money_security
+
+    v29_registration = (
+        r"(?a:(?:[0-9][A-Z][0-9]{2}|[0-9])-[0-9]{2,3}-[0-9]{5}-"
+        r"[A-Z](?:-[0-9]{3}[A-Z])?|[0-9]{8}[A-Z])"
+    )
+    v29_issuer = (
+        r"(?:\u041c\u041a\u041f\u0410\u041e|\u041f\u0410\u041e|\u0410\u041e|\u041e\u0410\u041e) "
+        r'(?:\u041c\u041a\u041a )?(?:"[^"()\r\n]+"|[^"()\r\n]+)'
+    )
+    annual_oao = re.compile(
+        r"^\u0414\u0438\u0432\u0438\u0434\u0435\u043d\u0434\u044b \u0437\u0430 [0-9]{4} "
+        r"(?:\u0433\.|\u0433\u043e\u0434) \u043f\u043e \u0430\u043a\u0446\u0438\u044f\u043c \u041e\u0410\u041e\b",
+        re.IGNORECASE,
+    )
+    v29_oao_annual = re.compile(
+        rf"\u0414\u0438\u0432\u0438\u0434\u0435\u043d\u0434\u044b \u0437\u0430 "
+        rf"(?:[1-4] \u043a\u0432 |[1-9] \u043c\u0435\u0441\u044f\u0446\u0435\u0432 |"
+        rf"(?:[12] )?\u043f\u043e\u043b\u0443\u0433\u043e\u0434\u0438\u0435 )?"
+        rf"[0-9]{{4}} \u0433\. \u043f\u043e \u0430\u043a\u0446\u0438\u044f\u043c "
+        rf"{v29_issuer} \({v29_registration}\)\. "
+        r"\(\u0423\u0434\u0435\u0440\u0436\u0430\u043d \u043d\u0430\u043b\u043e\u0433 "
+        r"[0-9]+(?:[.,][0-9]{1,2})? \u0440\u0443\u0431\.\)",
+        re.IGNORECASE,
+    )
+    return any(
+        parsed is not None
+        and parsed.kind == "dividend"
+        and parsed.issuer_name.upper().startswith("\u041e\u0410\u041e ")
+        and annual_oao.match(narrative)
+        and not v29_oao_annual.fullmatch(narrative)
+        for original, view, error in selected
+        if view is not None
+        and not error
+        and (source_sha256 is None or original.document_sha256 == source_sha256)
+        and original.covered_to >= start
+        and original.covered_from <= end
+        for row in view["money_classifications"]
+        if isinstance((narrative := row.get("narrative")), str)
+        for parsed in (parse_money_security(narrative),)
+    )
+
+
+def _snapshot(
+    session, account, start, end, *, reserved=False, read_dependency=None, bound_source_sha256=None
+):
     from hermes_finance.services.source_monthly_returns import _source_read_inputs
 
     selected, native = (
@@ -361,6 +418,9 @@ def _snapshot(session, account, start, end, *, reserved=False, read_dependency=N
         for original, view, error in selected
         if view and not error and original.covered_to >= start and original.covered_from <= end
     )
+    unchanged_money_security_scope = not _has_new_oao_annual_dividend(
+        selected, start, end, source_sha256=bound_source_sha256
+    )
     if (
         not reserved
         and read_dependency is not None
@@ -370,6 +430,9 @@ def _snapshot(session, account, start, end, *, reserved=False, read_dependency=N
             _PREVIOUS_ACCOUNT_ADJUSTMENTS_CODE,
             _V28_COMPAT_CODE,
             _ACCOUNT_ADJUSTMENTS_REVISION,
+            _PAYOUT_RECONCILIATION_REVISION,
+            _MONEY_SECURITY_REVISION,
+            _SOURCE_EXCLUSION_REVISION,
         }
     ):
         # V9 retains additional uncounted native Money observations and marks
@@ -435,14 +498,27 @@ def _snapshot(session, account, start, end, *, reserved=False, read_dependency=N
         # readable only through exact unchanged dependencies and operands.
         # V29 hardens broker source delete/restore lifecycle and retired-receipt
         # scoping without altering historical v28 investment-proof operands.
+        # V30 adds same-side PDF and XML payout reconciliation counts only. It
+        # preserves v29 financial proof operands and accepts unchanged v29 proofs.
+        # V31 broadens exact financial attribution for annual ОАО dividends;
+        # earlier receipts containing those newly recognized rows are stale.
+        # V32 makes explicit source-money exclusions effective in Money Apply;
+        # proof derivation is unchanged and exact unchanged v31 receipts remain compatible.
         # V26 and V25 both support signed IDs; all older guards still apply.
         compatible_codes = (
-            _PENDING_CAPTIONS_CODE,
-            _SIGNED_ID_COMPAT_CODE,
-            _PREVIOUS_ACCOUNT_ADJUSTMENTS_CODE,
-            _V28_COMPAT_CODE,
+            (
+                _PENDING_CAPTIONS_CODE,
+                _SIGNED_ID_COMPAT_CODE,
+                _PREVIOUS_ACCOUNT_ADJUSTMENTS_CODE,
+                _V28_COMPAT_CODE,
+                _V29_COMPAT_CODE,
+                _V30_COMPAT_CODE,
+                _MONEY_SECURITY_REVISION,
+            )
+            if unchanged_money_security_scope
+            else ()
         )
-        if legacy_id_scope:
+        if unchanged_money_security_scope and legacy_id_scope:
             compatible_codes += codes + (older_codes if unchanged_scope else ())
         for code in compatible_codes:
             previous = mybroker.digest({**operands, "code": code})
@@ -563,7 +639,11 @@ def prepare(session, documents, payloads, filenames, report, intervals, comparis
                 },
                 "dependency": dependency,
             }
-            if SEMANTICS_REVISION == _ACCOUNT_ADJUSTMENTS_REVISION:
+            if SEMANTICS_REVISION in {
+                _ACCOUNT_ADJUSTMENTS_REVISION,
+                _PAYOUT_RECONCILIATION_REVISION,
+                _SOURCE_EXCLUSION_REVISION,
+            }:
                 from hermes_finance.services.source_return_evidence import (
                     statement_account_adjustments,
                 )
@@ -633,8 +713,13 @@ def _derive(
     requested_isin=None,
     include_xirr=True,
     include_instruments=True,
+    payout_reconciliation=None,
 ):
-    from hermes_finance.services.source_report_preview import _interval, _payout_links
+    from hermes_finance.services.source_report_preview import (
+        _interval,
+        _payout_links,
+        _payout_reconciliation_counts,
+    )
 
     dependency, selected, _ = _snapshot(
         session,
@@ -642,6 +727,7 @@ def _derive(
         date.fromisoformat(plan["covered_from"]),
         date.fromisoformat(plan["covered_to"]),
         read_dependency=plan["dependency"],
+        bound_source_sha256=plan["source_sha256"],
     )
     if (
         _evidence_digest(plan) != row.dependency_digest
@@ -657,6 +743,10 @@ def _derive(
     money = _captured_money(session, document, view)
     report = _restore_report(plan["report"])
     links, issues = _payout_links([document], {plan["source_sha256"]: money}, report)
+    if payout_reconciliation is not None:
+        payout_reconciliation.update(
+            _payout_reconciliation_counts(report, plan["source_account"], money, links)
+        )
     return _interval(
         document,
         None,
@@ -867,6 +957,7 @@ def read_reports(
                 "covered_to": plan["report"]["end"],
             },
             "pdf_payout_rows": len(plan["report"]["payouts"]),
+            "pdf_linked_payout_rows": None,
             "status": "current",
             "reason_codes": [],
             "interval": None,
@@ -874,6 +965,7 @@ def read_reports(
         }
         try:
             derived = {} if analyses is not None or captured is not None else None
+            payout_reconciliation = {}
             item["interval"] = _derive(
                 session,
                 row,
@@ -882,7 +974,9 @@ def read_reports(
                 requested_isin=requested_isin,
                 include_xirr=include_xirr,
                 include_instruments=include_instruments,
+                payout_reconciliation=payout_reconciliation,
             )
+            item["pdf_linked_payout_rows"] = payout_reconciliation["pdf_linked_payout_rows"]
             if analyses is not None:
                 analyses[row.id] = derived
             if captured is not None:

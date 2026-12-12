@@ -62,6 +62,7 @@ export type SourceReportPreview = {
   close_available: false;
   pdf_period: { covered_from: string; covered_to: string };
   pdf_payout_rows: number;
+  pdf_linked_payout_rows: number;
   source_accounts: string[];
   intervals: SourceIntervalResult[];
   comparison: {
@@ -88,6 +89,7 @@ export type SavedInvestmentReport = {
   pdf_sha256: string;
   pdf_period: { covered_from: string; covered_to: string };
   pdf_payout_rows: number;
+  pdf_linked_payout_rows: number | null;
   proof_id: number;
   source_account: string;
   filename?: string | null;
@@ -188,6 +190,8 @@ function savedReport(v: unknown) {
     text(v.covered_to) &&
     bounds(v.pdf_period) &&
     count(v.pdf_payout_rows) &&
+    ((v.status === "stale" && v.pdf_linked_payout_rows === null) ||
+      (v.status === "current" && count(v.pdf_linked_payout_rows))) &&
     text(v.pdf_sha256) &&
     v.financial_authority === "none" &&
     texts(v.reason_codes) &&

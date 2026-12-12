@@ -1,7 +1,9 @@
 import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  acceptBrokerSourceFunding,
   acceptBrokerSourceOperation,
+  confirmBrokerSourceFunding,
   payoutCountLabel,
   processBrokerMonthlyFiles,
 } from "./brokerMonthlyWorkflow";
@@ -51,6 +53,30 @@ vi.mock("./brokerMonths", () => ({
 vi.mock("./brokerMoney", () => ({
   previewStatementMoney: api.previewMoney,
   prepareBrokerMoney: api.prepareMoney,
+  ownerCashClaimsFor: (
+    plan: { source_set_fingerprint: string; review_context_digest: string },
+    reference?: string,
+  ) => ({
+    provenance_kind: "owner_attested_source_row",
+    reference: reference ?? "desktop-account-boundary-review",
+    direction: "contribution",
+    source_set_fingerprint: plan.source_set_fingerprint,
+    review_context_digest: plan.review_context_digest,
+    ...Object.fromEntries(
+      [
+        "original_row_identifiable",
+        "posted_cash_date_confirmed",
+        "signed_cash_convention_confirmed",
+        "owner_capital_crossing",
+        "not_income_tax_promotion_or_internal_cash",
+        "not_settlement_or_commission",
+        "cash_not_in_kind",
+        "not_tracked_account_transfer",
+        "counterparty_outside_account_boundary",
+        "complete_occurrence_set_is_one_event",
+      ].map((name) => [name, true]),
+    ),
+  }),
   previewBrokerMoney: api.previewBroker,
   applyStatementMoney: api.applyMoney,
   applyBrokerMoney: api.applyPrepared,
@@ -276,12 +302,16 @@ beforeEach(() => {
     close_available: false,
     pdf_period: { covered_from: "2030-01-01", covered_to: "2030-01-31" },
     pdf_payout_rows: 2,
+    pdf_linked_payout_rows: 2,
     source_accounts: ["A", "B"],
     intervals: [
       {
         source_account: "A",
         closing_date: "2030-01-31",
-        reconciliation: { xml_payout_occurrences: 1, linked_payout_occurrences: 1 },
+        reconciliation: {
+          xml_payout_occurrences: 1,
+          linked_payout_occurrences: 1,
+        },
         unresolved_movements: [],
         unallocated_payouts: [],
       },
@@ -642,6 +672,733 @@ it("directly accepts only the selected saved money occurrence through Money v2",
   expect(api.readMoney).toHaveBeenCalledTimes(2);
 });
 
+it("binds an accepted payout to its exact source intake, import, and ordinal", async () => {
+  const baseId = "accepted-payout-base";
+  const base = {
+    contract_version: "broker_month_v1",
+    reporting_month_id: 12,
+    account_id: 41,
+    request_id: baseId,
+    confirmation_digest: "a".repeat(64),
+    import_id: 41,
+    status: "draft",
+    exceptions: [],
+    bookkeeping_ready: true,
+    accepted: {
+      document: { document_sha256: "PDF-SHA", money: [], trades: [] },
+      position_ids: [],
+      cash_id: 41,
+      trade_ids: [],
+      source_digest: "source-digest",
+      projection_digest: "projection-digest",
+    },
+  } as unknown as BrokerMonthReadback;
+  api.batches.mockResolvedValue([base]);
+  readbacks.set(baseId, base);
+  accountByRequest.set(baseId, 41);
+  const selected = {
+    role: "coupon",
+    seed: { import_id: 41, section: "money" as const, ordinal: 7 },
+    instrument_id: 7,
+    coupon_claims: { actual_coupon_payment: true },
+  };
+  api.prepareMoney.mockResolvedValueOnce({
+    contract_version: "broker_money_preparation_v1",
+    intent: {
+      contract_version: "broker_money_v2",
+      base_request_id: baseId,
+      reporting_month_id: 12,
+      account_id: 41,
+      money_decisions: [selected],
+    },
+    rows: [
+      {
+        occurrence: selected.seed,
+        classification: "coupon",
+        status: "prepared",
+        requires_confirmation: false,
+        review_findings: [],
+        existing_payout_candidate_ids: [],
+        reason_codes: [],
+      },
+    ],
+    preview: { confirmation_digest: "b".repeat(64), can_apply: true, decisions: [] },
+    can_apply: true,
+  });
+  api.previewBroker.mockResolvedValueOnce({
+    contract_version: "broker_money_v2",
+    confirmation_digest: "c".repeat(64),
+    account_id: 41,
+    reporting_month_id: 12,
+    base_request_id: baseId,
+    can_apply: true,
+    blockers: [],
+    exceptions: [],
+    sources: [],
+    inventory: [],
+    decisions: [{ decision: selected, occurrences: [selected.seed] }],
+  });
+  const item = {
+    ...source("A", "PDF-SHA"),
+    intake_id: 73,
+    filename_digest: "FILE-NAME-SHA",
+    account_id: 41,
+  };
+  const operation = {
+    occurrence: selected.seed,
+    description: "Coupon",
+    account_id: 41,
+    date: "2030-01-15",
+    signed_amount: "1000.00",
+    currency: "RUB",
+    classification: "coupon",
+    instrument_id: 7,
+    security_reg_number: "4B02-09-99999-Z-001P",
+    reason: "Reviewed payout.",
+    action: "accept" as const,
+  };
+
+  await acceptBrokerSourceOperation(12, item, operation, new File(["A"], "a.xml"));
+
+  expect(api.applyPrepared).toHaveBeenCalledTimes(1);
+  expect(api.applyPrepared.mock.calls[0][4]).toEqual({
+    intake_id: 73,
+    import_id: 41,
+    ordinal: 7,
+    expected_instrument_id: 7,
+  });
+});
+
+it("waits for owner confirmation before attesting and applying external funding", async () => {
+  const baseId = "accepted-funding-base";
+  const base = {
+    contract_version: "broker_month_v1",
+    reporting_month_id: 12,
+    account_id: 41,
+    request_id: baseId,
+    confirmation_digest: "a".repeat(64),
+    import_id: 41,
+    status: "draft",
+    exceptions: [],
+    bookkeeping_ready: true,
+    accepted: {
+      document: { document_sha256: "PDF-SHA", money: [], trades: [] },
+      position_ids: [],
+      cash_id: 41,
+      trade_ids: [],
+      source_digest: "source-digest",
+      projection_digest: "projection-digest",
+    },
+  } as unknown as BrokerMonthReadback;
+  api.batches.mockResolvedValue([base]);
+  readbacks.set(baseId, base);
+  accountByRequest.set(baseId, 41);
+  const occurrence = { import_id: 41, section: "money" as const, ordinal: 9 };
+  const sourceItem = {
+    ...source("A", "PDF-SHA"),
+    filename_digest: "FILE-NAME-SHA",
+    account_id: 41,
+  };
+  const operation = {
+    occurrence,
+    description: "Пополнение",
+    account_id: 41,
+    date: "2030-01-17",
+    signed_amount: "500.00",
+    currency: "RUB",
+    classification: "external_deposit",
+    reason: "Сопоставь пополнение с внешним источником средств.",
+    action: "review" as const,
+    narrative: 'из АО "Альфа-Банк"',
+  };
+  api.readSources.mockResolvedValue({
+    reporting_month_id: 12,
+    items: [{ ...sourceItem, operation_issues: [operation] }],
+  });
+  const decision = { role: "account_funding", seed: occurrence };
+  const file = new File(["A"], "a.xml");
+  api.prepareMoney.mockResolvedValueOnce({
+    contract_version: "broker_money_preparation_v1",
+    intent: {
+      contract_version: "broker_money_v2",
+      base_request_id: baseId,
+      reporting_month_id: 12,
+      account_id: 41,
+      money_decisions: [],
+    },
+    rows: [
+      {
+        occurrence,
+        classification: "external_deposit",
+        status: "needs_confirmation",
+        requires_confirmation: true,
+        review_findings: [],
+        existing_payout_candidate_ids: [],
+        reason_codes: ["owner_cash_claims_missing"],
+      },
+    ],
+    preview: { can_apply: false, decisions: [] },
+    can_apply: false,
+  });
+  api.previewBroker
+    .mockResolvedValueOnce({
+      contract_version: "broker_money_v2",
+      confirmation_digest: "b".repeat(64),
+      account_id: 41,
+      reporting_month_id: 12,
+      base_request_id: baseId,
+      can_apply: false,
+      blockers: ["owner_cash_claims_missing"],
+      exceptions: [],
+      sources: [],
+      inventory: [],
+      decisions: [
+        {
+          decision,
+          occurrences: [occurrence],
+          target_id: null,
+          action: "create",
+          blockers: ["owner_cash_claims_missing"],
+          owner_flow_intent: { account_id: 41, seed: occurrence },
+          funding_source_automatic: false,
+          h2_plan: {
+            source_set_fingerprint: "set-fingerprint",
+            review_context_digest: "context-digest",
+          },
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      contract_version: "broker_money_v2",
+      confirmation_digest: "c".repeat(64),
+      account_id: 41,
+      reporting_month_id: 12,
+      base_request_id: baseId,
+      can_apply: true,
+      blockers: [],
+      exceptions: [],
+      sources: [],
+      inventory: [],
+      decisions: [{ decision, occurrences: [occurrence], blockers: [] }],
+    });
+
+  const staged = await acceptBrokerSourceFunding(12, sourceItem, operation, file);
+  expect(staged.status).toBe("confirmation_required");
+  expect(api.previewBroker).toHaveBeenCalledTimes(1);
+  expect(api.applyPrepared).not.toHaveBeenCalled();
+
+  if (staged.status !== "confirmation_required") throw new Error("expected owner confirmation");
+  const accepted = await confirmBrokerSourceFunding(staged.review, {
+    externalSourceConfirmed: true,
+    debitAccountConfirmed: true,
+    postingDateConfirmed: true,
+    amountDirectionConfirmed: true,
+  });
+  expect(accepted).not.toBeNull();
+  expect(api.previewBroker).toHaveBeenCalledTimes(2);
+  const confirmedIntent = api.previewBroker.mock.calls[1][1];
+  const claims = confirmedIntent.money_decisions[0].owner_flow_intent.claims;
+  expect(claims).toMatchObject({
+    reference: "desktop-account-boundary-review",
+    direction: "contribution",
+    source_set_fingerprint: "set-fingerprint",
+    review_context_digest: "context-digest",
+    not_tracked_account_transfer: true,
+    counterparty_outside_account_boundary: true,
+    complete_occurrence_set_is_one_event: true,
+  });
+  expect(api.applyPrepared).toHaveBeenCalledTimes(1);
+  expect(api.applyPrepared.mock.calls[0][1].money_decisions[0].seed).toEqual(occurrence);
+  expect(api.applyPrepared.mock.calls[0][4]).toEqual({
+    intake_id: 1,
+    import_id: 41,
+    ordinal: 9,
+  });
+  expect(api.readMoney).toHaveBeenCalledTimes(3);
+});
+
+async function stageFundingConfirmationForRetry() {
+  const baseId = "funding-retry-base";
+  const occurrence = { import_id: 41, section: "money" as const, ordinal: 9 };
+  const base = {
+    contract_version: "broker_month_v1",
+    reporting_month_id: 12,
+    account_id: 41,
+    request_id: baseId,
+    confirmation_digest: "a".repeat(64),
+    import_id: 41,
+    status: "draft",
+    exceptions: [],
+    bookkeeping_ready: true,
+    accepted: { document: { document_sha256: "PDF-SHA", money: [], trades: [] } },
+  } as unknown as BrokerMonthReadback;
+  const sourceItem = {
+    ...source("A", "PDF-SHA"),
+    filename_digest: "FILE-NAME-SHA",
+    account_id: 41,
+  };
+  const operation = {
+    occurrence,
+    description: "Funding",
+    account_id: 41,
+    date: "2030-01-17",
+    signed_amount: "500.00",
+    currency: "RUB",
+    classification: "external_deposit" as const,
+    reason: "Review funding source",
+    action: "review" as const,
+    narrative: "external bank transfer",
+  };
+  const decision = { role: "account_funding", seed: occurrence };
+  const file = new File(["A"], "a.xml");
+  api.batches.mockResolvedValue([base]);
+  readbacks.set(baseId, base);
+  accountByRequest.set(baseId, 41);
+  api.prepareMoney.mockResolvedValueOnce({
+    intent: {
+      contract_version: "broker_money_v2",
+      base_request_id: baseId,
+      reporting_month_id: 12,
+      account_id: 41,
+      money_decisions: [],
+    },
+    rows: [{ occurrence, classification: "external_deposit" }],
+  });
+  api.previewBroker.mockResolvedValueOnce({
+    confirmation_digest: "b".repeat(64),
+    account_id: 41,
+    reporting_month_id: 12,
+    base_request_id: baseId,
+    can_apply: false,
+    blockers: ["owner_cash_claims_missing"],
+    decisions: [
+      {
+        decision,
+        occurrences: [occurrence],
+        blockers: ["owner_cash_claims_missing"],
+        owner_flow_intent: { account_id: 41, seed: occurrence },
+        funding_source_automatic: false,
+        h2_plan: { source_set_fingerprint: "set", review_context_digest: "context" },
+      },
+    ],
+  });
+  const staged = await acceptBrokerSourceFunding(12, sourceItem, operation, file);
+  if (staged.status !== "confirmation_required") throw new Error("expected owner confirmation");
+  api.readSources.mockResolvedValue({
+    reporting_month_id: 12,
+    items: [{ ...sourceItem, operation_issues: [operation] }],
+  });
+  return { review: staged.review, requestId: "f".repeat(32) };
+}
+
+it("recovers a committed funding receipt before re-reading the source row on retry", async () => {
+  const { review, requestId } = await stageFundingConfirmationForRetry();
+  const readMoney = api.readMoney.getMockImplementation();
+  if (!readMoney) throw new Error("expected the default money readback");
+  let readCount = 0;
+  api.readMoney.mockImplementation(async (id: string) => {
+    readCount += 1;
+    if (readCount === 3)
+      throw new ApiClientError(503, {
+        code: "read_unavailable",
+        message: "post-apply read unavailable",
+        details: [],
+      });
+    return readMoney(id);
+  });
+  api.previewBroker.mockResolvedValueOnce({
+    confirmation_digest: "c".repeat(64),
+    account_id: 41,
+    reporting_month_id: 12,
+    base_request_id: review.baseRequestId,
+    can_apply: true,
+    blockers: [],
+    decisions: [
+      {
+        decision: review.decision,
+        occurrences: [review.operation.occurrence],
+        blockers: [],
+      },
+    ],
+  });
+  const attestation = {
+    externalSourceConfirmed: true,
+    debitAccountConfirmed: true,
+    postingDateConfirmed: true,
+    amountDirectionConfirmed: true,
+  };
+  await expect(confirmBrokerSourceFunding(review, attestation, requestId)).rejects.toThrow();
+  expect(api.applyPrepared).toHaveBeenCalledTimes(1);
+  expect(api.applyPrepared.mock.calls[0][3]).toBe(requestId);
+
+  const recovered = await confirmBrokerSourceFunding(review, attestation, requestId);
+  expect(recovered?.request_id).toBe(requestId);
+  expect(api.readSources).toHaveBeenCalledTimes(1);
+  expect(api.applyPrepared).toHaveBeenCalledTimes(1);
+  expect(readCount).toBe(4);
+});
+
+it("translates the backend funding stale code found in the API error message", async () => {
+  const { review, requestId } = await stageFundingConfirmationForRetry();
+  api.previewBroker.mockResolvedValueOnce({
+    confirmation_digest: "c".repeat(64),
+    account_id: 41,
+    reporting_month_id: 12,
+    base_request_id: review.baseRequestId,
+    can_apply: true,
+    blockers: [],
+    decisions: [
+      {
+        decision: review.decision,
+        occurrences: [review.operation.occurrence],
+        blockers: [],
+      },
+    ],
+  });
+  api.applyPrepared.mockRejectedValueOnce(
+    new ApiClientError(409, {
+      code: "conflict",
+      message: "broker_source_funding_occurrence_stale",
+      details: [],
+    }),
+  );
+  await expect(
+    confirmBrokerSourceFunding(
+      review,
+      {
+        externalSourceConfirmed: true,
+        debitAccountConfirmed: true,
+        postingDateConfirmed: true,
+        amountDirectionConfirmed: true,
+      },
+      requestId,
+    ),
+  ).rejects.toMatchObject({
+    message: expect.stringContaining(
+      "\u041f\u0435\u0440\u0435\u0447\u0438\u0442\u0430\u0439 \u0432\u044b\u043f\u0438\u0441\u043a\u0443",
+    ),
+  });
+  expect(api.applyPrepared).toHaveBeenCalledTimes(1);
+});
+
+it("rejects external funding confirmation when its source occurrence was declined", async () => {
+  const baseId = "declined-funding-base";
+  const base = {
+    contract_version: "broker_month_v1",
+    reporting_month_id: 12,
+    account_id: 41,
+    request_id: baseId,
+    confirmation_digest: "a".repeat(64),
+    import_id: 41,
+    status: "draft",
+    exceptions: [],
+    bookkeeping_ready: true,
+    accepted: { document: { document_sha256: "PDF-SHA", money: [], trades: [] } },
+  } as unknown as BrokerMonthReadback;
+  api.batches.mockResolvedValue([base]);
+  readbacks.set(baseId, base);
+  accountByRequest.set(baseId, 41);
+  const occurrence = { import_id: 41, section: "money" as const, ordinal: 9 };
+  const sourceItem = {
+    ...source("A", "PDF-SHA"),
+    filename_digest: "FILE-NAME-SHA",
+    account_id: 41,
+  };
+  const operation = {
+    occurrence,
+    description: "Пополнение",
+    account_id: 41,
+    date: "2030-01-17",
+    signed_amount: "500.00",
+    currency: "RUB",
+    classification: "external_deposit",
+    reason: "Сопоставь пополнение с внешним источником средств.",
+    action: "review" as const,
+    narrative: 'из АО "Альфа-Банк"',
+  };
+  const decision = { role: "account_funding", seed: occurrence };
+  const file = new File(["A"], "a.xml");
+  api.prepareMoney.mockResolvedValueOnce({
+    intent: {
+      contract_version: "broker_money_v2",
+      base_request_id: baseId,
+      reporting_month_id: 12,
+      account_id: 41,
+      money_decisions: [],
+    },
+    rows: [{ occurrence, classification: "external_deposit" }],
+  });
+  api.previewBroker.mockResolvedValueOnce({
+    confirmation_digest: "b".repeat(64),
+    account_id: 41,
+    reporting_month_id: 12,
+    base_request_id: baseId,
+    can_apply: false,
+    blockers: ["owner_cash_claims_missing"],
+    decisions: [
+      {
+        decision,
+        occurrences: [occurrence],
+        blockers: ["owner_cash_claims_missing"],
+        owner_flow_intent: { account_id: 41, seed: occurrence },
+        funding_source_automatic: false,
+        h2_plan: { source_set_fingerprint: "set", review_context_digest: "context" },
+      },
+    ],
+  });
+  const staged = await acceptBrokerSourceFunding(12, sourceItem, operation, file);
+  if (staged.status !== "confirmation_required") throw new Error("expected owner confirmation");
+
+  api.readSources.mockResolvedValueOnce({
+    reporting_month_id: 12,
+    items: [{ ...sourceItem, operation_issues: [] }],
+  });
+  await expect(
+    confirmBrokerSourceFunding(staged.review, {
+      externalSourceConfirmed: true,
+      debitAccountConfirmed: true,
+      postingDateConfirmed: true,
+      amountDirectionConfirmed: true,
+    }),
+  ).rejects.toThrow("Решение по этому пополнению изменилось");
+  expect(api.readSources).toHaveBeenCalledTimes(1);
+  expect(api.previewBroker).toHaveBeenCalledTimes(1);
+  expect(api.applyPrepared).not.toHaveBeenCalled();
+});
+
+it("applies automatically identified external funding after one allowed preview", async () => {
+  const baseId = "automatic-funding-base";
+  const base = {
+    contract_version: "broker_month_v1",
+    reporting_month_id: 12,
+    account_id: 41,
+    request_id: baseId,
+    confirmation_digest: "a".repeat(64),
+    import_id: 41,
+    status: "draft",
+    exceptions: [],
+    bookkeeping_ready: true,
+    accepted: { document: { document_sha256: "PDF-SHA", money: [], trades: [] } },
+  } as unknown as BrokerMonthReadback;
+  api.batches.mockResolvedValue([base]);
+  readbacks.set(baseId, base);
+  accountByRequest.set(baseId, 41);
+  const occurrence = { import_id: 41, section: "money" as const, ordinal: 9 };
+  const item = { ...source("A", "PDF-SHA"), filename_digest: "FILE-NAME-SHA", account_id: 41 };
+  const operation = {
+    occurrence,
+    description: "Пополнение",
+    account_id: 41,
+    date: "2030-01-17",
+    signed_amount: "500.00",
+    currency: "RUB",
+    classification: "external_deposit",
+    reason: "Проверь источник пополнения.",
+    action: "review" as const,
+    narrative: 'из АО "Альфа-Банк"',
+  };
+  const decision = { role: "account_funding", seed: occurrence };
+  const file = new File(["A"], "a.xml");
+  api.prepareMoney.mockResolvedValueOnce({
+    intent: {
+      contract_version: "broker_money_v2",
+      base_request_id: baseId,
+      reporting_month_id: 12,
+      account_id: 41,
+      money_decisions: [],
+    },
+    rows: [{ occurrence, classification: "external_deposit" }],
+  });
+  api.previewBroker.mockResolvedValueOnce({
+    confirmation_digest: "d".repeat(64),
+    account_id: 41,
+    reporting_month_id: 12,
+    base_request_id: baseId,
+    can_apply: true,
+    decisions: [
+      {
+        decision,
+        occurrences: [occurrence],
+        funding_source_automatic: true,
+      },
+    ],
+  });
+
+  const result = await acceptBrokerSourceFunding(12, item, operation, file);
+
+  expect(result.status).toBe("applied");
+  expect(api.previewBroker).toHaveBeenCalledTimes(1);
+  expect(api.applyPrepared).toHaveBeenCalledTimes(1);
+  expect(api.applyPrepared.mock.calls[0][1].money_decisions[0]).not.toHaveProperty(
+    "owner_flow_intent",
+  );
+});
+
+it("does not apply an inline external deposit when the final preview blocks it", async () => {
+  const baseId = "blocked-funding-base";
+  const occurrence = { import_id: 41, section: "money" as const, ordinal: 9 };
+  const base = {
+    contract_version: "broker_month_v1",
+    reporting_month_id: 12,
+    account_id: 41,
+    request_id: baseId,
+    confirmation_digest: "a".repeat(64),
+    import_id: 41,
+    status: "draft",
+    exceptions: [],
+    bookkeeping_ready: true,
+    accepted: { document: { document_sha256: "PDF-SHA", money: [], trades: [] } },
+  } as unknown as BrokerMonthReadback;
+  api.batches.mockResolvedValue([base]);
+  readbacks.set(baseId, base);
+  accountByRequest.set(baseId, 41);
+  api.prepareMoney.mockResolvedValueOnce({
+    intent: {
+      contract_version: "broker_money_v2",
+      base_request_id: baseId,
+      reporting_month_id: 12,
+      account_id: 41,
+      money_decisions: [],
+    },
+    rows: [{ occurrence, classification: "external_deposit" }],
+  });
+  const decision = { role: "account_funding", seed: occurrence };
+  api.previewBroker
+    .mockResolvedValueOnce({
+      account_id: 41,
+      reporting_month_id: 12,
+      base_request_id: baseId,
+      can_apply: false,
+      blockers: ["owner_cash_claims_missing"],
+      decisions: [
+        {
+          decision,
+          occurrences: [occurrence],
+          blockers: ["owner_cash_claims_missing"],
+          owner_flow_intent: { account_id: 41, seed: occurrence },
+          funding_source_automatic: false,
+          h2_plan: { source_set_fingerprint: "set", review_context_digest: "context" },
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      account_id: 41,
+      reporting_month_id: 12,
+      base_request_id: baseId,
+      can_apply: false,
+      decisions: [{ decision, occurrences: [occurrence] }],
+    });
+  const staged = await acceptBrokerSourceFunding(
+    12,
+    { ...source("A", "PDF-SHA"), filename_digest: "FILE-NAME-SHA", account_id: 41 },
+    {
+      occurrence,
+      description: "Пополнение",
+      account_id: 41,
+      date: "2030-01-17",
+      signed_amount: "500.00",
+      currency: "RUB",
+      classification: "external_deposit",
+      reason: "Сопоставь пополнение с внешним источником средств.",
+      action: "review",
+      narrative: 'из АО "Альфа-Банк"',
+    },
+    new File(["A"], "a.xml"),
+  );
+  expect(staged.status).toBe("confirmation_required");
+  if (staged.status !== "confirmation_required") throw new Error("expected owner confirmation");
+  api.readSources.mockResolvedValueOnce({
+    reporting_month_id: 12,
+    items: [
+      {
+        ...source("A", "PDF-SHA"),
+        filename_digest: "FILE-NAME-SHA",
+        account_id: 41,
+        operation_issues: [staged.review.operation],
+      },
+    ],
+  });
+  await expect(
+    confirmBrokerSourceFunding(staged.review, {
+      externalSourceConfirmed: true,
+      debitAccountConfirmed: true,
+      postingDateConfirmed: true,
+      amountDirectionConfirmed: true,
+    }),
+  ).rejects.toThrow("Пополнение изменилось или требует проверки; запись не выполнена.");
+  expect(api.applyPrepared).not.toHaveBeenCalled();
+});
+
+it("does not request external-funding attestation for a tracked Hermes transfer blocker", async () => {
+  const baseId = "tracked-transfer-base";
+  const occurrence = { import_id: 41, section: "money" as const, ordinal: 9 };
+  const base = {
+    contract_version: "broker_month_v1",
+    reporting_month_id: 12,
+    account_id: 41,
+    request_id: baseId,
+    confirmation_digest: "a".repeat(64),
+    import_id: 41,
+    status: "draft",
+    exceptions: [],
+    bookkeeping_ready: true,
+    accepted: { document: { document_sha256: "PDF-SHA", money: [], trades: [] } },
+  } as unknown as BrokerMonthReadback;
+  api.batches.mockResolvedValue([base]);
+  readbacks.set(baseId, base);
+  accountByRequest.set(baseId, 41);
+  const operation = {
+    occurrence,
+    description: "Пополнение",
+    account_id: 41,
+    date: "2030-01-17",
+    signed_amount: "500.00",
+    currency: "RUB",
+    classification: "external_deposit",
+    reason: "Сопоставь пополнение с внешним источником средств.",
+    action: "review" as const,
+    narrative: "перевод со счёта, уже учтённого в Hermes",
+  };
+  api.prepareMoney.mockResolvedValueOnce({
+    intent: {
+      contract_version: "broker_money_v2",
+      base_request_id: baseId,
+      reporting_month_id: 12,
+      account_id: 41,
+      money_decisions: [],
+    },
+    rows: [{ occurrence, classification: "external_deposit" }],
+  });
+  api.previewBroker.mockResolvedValueOnce({
+    account_id: 41,
+    reporting_month_id: 12,
+    base_request_id: baseId,
+    can_apply: false,
+    blockers: ["owner_cash_claims_missing", "tracked_funding_source_requires_transfer"],
+    decisions: [
+      {
+        decision: { role: "account_funding", seed: occurrence },
+        occurrences: [occurrence],
+        blockers: ["owner_cash_claims_missing", "tracked_funding_source_requires_transfer"],
+        owner_flow_intent: { account_id: 41, seed: occurrence },
+        funding_source_automatic: false,
+        h2_plan: { source_set_fingerprint: "set", review_context_digest: "context" },
+      },
+    ],
+  });
+
+  await expect(
+    acceptBrokerSourceFunding(
+      12,
+      { ...source("A", "PDF-SHA"), filename_digest: "FILE-NAME-SHA", account_id: 41 },
+      operation,
+      new File(["A"], "a.xml"),
+    ),
+  ).rejects.toThrow("уже учтённый в Hermes");
+  expect(api.previewBroker).toHaveBeenCalledTimes(1);
+  expect(api.applyPrepared).not.toHaveBeenCalled();
+});
+
 it("does not auto-apply when a security has no exact matched instrument", async () => {
   api.previewMonth.mockResolvedValueOnce({
     reporting_month_id: 12,
@@ -737,6 +1494,32 @@ it("keeps an unresolved money row visible without blocking other prepared rows",
   expect(api.applyPrepared).not.toHaveBeenCalled();
   expect(output.files[0].operationIssues).toHaveLength(1);
   expect(output.files[0].payouts).toBe("Требует проверки");
+});
+
+it("does not automatically apply an OAO coupon saved as declined on XML reupload", async () => {
+  const file = new File(["synthetic OAO coupon XML"], "a.xml");
+  const item: BrokerSource = { ...source("A", "a"), operation_issues: [] };
+  api.prepareMoney.mockResolvedValueOnce({
+    contract_version: "broker_money_preparation_v1",
+    intent: {
+      contract_version: "broker_money_v2",
+      base_request_id: "month-request",
+      reporting_month_id: 12,
+      account_id: 41,
+      money_decisions: [],
+    },
+    rows: [],
+    preview: { confirmation_digest: "d".repeat(64), can_apply: true, decisions: [] },
+    can_apply: true,
+  });
+
+  const result = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(result.status).toBe("partial");
+  expect(api.prepareMoney).toHaveBeenCalledTimes(1);
+  expect(api.applyPrepared).not.toHaveBeenCalled();
 });
 
 it("does not treat a clean caller-supplied Preview as account identity evidence", async () => {
@@ -1253,12 +2036,16 @@ it("reuses the exact current investment proof after Reload without another confi
     close_available: false,
     pdf_period: { covered_from: "2030-01-01", covered_to: "2030-01-31" },
     pdf_payout_rows: 2,
+    pdf_linked_payout_rows: 2,
     source_accounts: ["A"],
     intervals: [
       {
         source_account: "A",
         closing_date: "2030-01-31",
-        reconciliation: { xml_payout_occurrences: 1, linked_payout_occurrences: 1 },
+        reconciliation: {
+          xml_payout_occurrences: 1,
+          linked_payout_occurrences: 1,
+        },
         unresolved_movements: [],
         unallocated_payouts: [],
       },
@@ -1275,6 +2062,7 @@ it("reuses the exact current investment proof after Reload without another confi
       {
         proof_id: 8,
         pdf_sha256: "PDF-SHA",
+        pdf_linked_payout_rows: 1,
         status: "current",
         financial_authority: "none",
         covered_to: "2030-01-31",
@@ -1287,6 +2075,7 @@ it("reuses the exact current investment proof after Reload without another confi
       {
         proof_id: 9,
         pdf_sha256: "PDF-SHA",
+        pdf_linked_payout_rows: 1,
         filename: "investment.pdf",
         status: "current",
         financial_authority: "none",
@@ -1307,6 +2096,55 @@ it("reuses the exact current investment proof after Reload without another confi
   expect(api.saveProofName).toHaveBeenCalledWith(12, "PDF-SHA", "investment.pdf");
   expect(api.reports).toHaveBeenCalledTimes(2);
 });
+
+it.each([
+  { pdfRows: 2, pdfLinked: 1, xmlCount: 1, xmlLinked: 1, pdfText: "1/2", xmlText: "1/1" },
+  { pdfRows: 1, pdfLinked: 1, xmlCount: 2, xmlLinked: 1, pdfText: "1/1", xmlText: "1/2" },
+])(
+  "keeps PDF Apply partial for a one-sided reconciliation gap: $pdfText / $xmlText",
+  async (counts) => {
+    api.previewProof.mockResolvedValueOnce({
+      contract: "xml-pdf-source-return-preview-v1",
+      financial_apply_available: false,
+      close_available: false,
+      pdf_period: { covered_from: "2030-01-01", covered_to: "2030-01-31" },
+      pdf_payout_rows: counts.pdfRows,
+      pdf_linked_payout_rows: counts.pdfLinked,
+      source_accounts: ["A"],
+      intervals: [
+        {
+          source_account: "A",
+          closing_date: "2030-01-31",
+          reconciliation: {
+            xml_payout_occurrences: counts.xmlCount,
+            linked_payout_occurrences: counts.xmlLinked,
+          },
+          unresolved_movements: [],
+          unallocated_payouts: [],
+        },
+      ],
+      persistence: {
+        available: true,
+        reason_codes: [],
+        preview_digest: "proof-digest",
+        form_token: "synthetic-form-token",
+        replacements: [],
+      },
+    });
+    const xml = new File(["A"], "a.xml");
+    const pdf = new File(["PDF"], "investment.pdf");
+    const item = source("A", "a");
+    const output = await processBrokerMonthlyFiles(month, [xml, pdf], { items: [item] }, [
+      { index: 0, item, error: null },
+      { index: 1, item: null, error: { code: "broker_source_investment_pdf", message: "PDF" } },
+    ]);
+    const pdfFile = output.files.find((row) => row.name === "investment.pdf");
+    expect(pdfFile?.status).toBe("partial");
+    expect(pdfFile?.summary).toContain(`PDF ${counts.pdfLinked}/${counts.pdfRows}`);
+    expect(pdfFile?.summary).toContain(`XML ${counts.xmlLinked}/${counts.xmlCount}`);
+    expect(output.status).toBe("partial");
+  },
+);
 
 it("reconciles the backend-selected current Money receipt despite a regenerated no-op digest", async () => {
   api.batches.mockImplementationOnce(async () => {
