@@ -21,6 +21,12 @@ test("backend month remarks, securities result and dated position result fit des
   const workflow = makeUiV2Workflow();
   workflow.checklist = makeUiV2Checklist({ closed: true });
   workflow.checklist.remark_count = 3;
+  workflow.checklist.remarks = Array.from({ length: 3 }, (_, index) => ({
+    severity: "warning" as const,
+    code: `synthetic_close_remark_${index + 1}`,
+    message: `Синтетическое замечание ${index + 1}.`,
+    context: {},
+  }));
   const positions = workflow.checklist.steps.find((step) => step.id === "positions");
   if (!positions) throw new Error("Missing fixture");
   positions.remark_count = 3;
@@ -184,7 +190,14 @@ test("incomplete month draft keeps honest KPIs, next steps and panel findings at
           if (!panel)
             await expect(
               page.getByRole("navigation", { name: "Что осталось" }).getByRole("link"),
-            ).toHaveCount(3);
+            ).toHaveCount(4);
+          if (!panel)
+            await expect(
+              page.getByRole("navigation", { name: "Что осталось" }).getByRole("link", {
+                name: "и ещё 1",
+                exact: true,
+              }),
+            ).toBeVisible();
         }
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
@@ -599,12 +612,14 @@ test("browser Back keeps an unsaved month until the user confirms", async ({ pag
   await page.getByRole("menuitem", { name: "Открыть месяц заново" }).click();
   await page.getByRole("button", { name: "Открыть заново", exact: true }).click();
   await page.getByLabel("Дата снимка").fill("2030-04-29");
-  page.once("dialog", (dialog) => void dialog.dismiss());
   await page.evaluate(() => window.history.back());
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await page.getByRole("button", { name: "Остаться", exact: true }).click();
   await expect(page.getByLabel("Дата снимка")).toHaveValue("2030-04-29");
   await expect(page).toHaveURL(/\/v2\/close\?month=7&panel=general$/);
-  page.once("dialog", (dialog) => void dialog.accept());
   await page.evaluate(() => window.history.back());
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await page.getByRole("button", { name: "Перейти без сохранения", exact: true }).click();
   await expect(page).toHaveURL(/\/v2\/data\/months$/);
 });
 
@@ -808,11 +823,15 @@ test("dirty leaf guards link, tab, beforeunload and browser Back", async ({ page
     .toBe(true);
   await page.getByRole("link", { name: "← К месяцу" }).click();
   await page.getByRole("button", { name: "Остаться", exact: true }).click();
-  page.once("dialog", (dialog) => void dialog.dismiss());
   await page.evaluate(() => window.history.back());
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await page.getByRole("button", { name: "Остаться", exact: true }).click();
   await expect(page.getByLabel("Категория расхода", { exact: true })).toHaveValue("Черновик");
-  page.once("dialog", (dialog) => void dialog.accept());
+  await expect(page).toHaveURL(/\/v2\/close\?month=7&panel=budget$/);
   await page.evaluate(() => window.history.back());
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await page.getByRole("button", { name: "Перейти без сохранения", exact: true }).click();
+  await expect(page).toHaveURL(/\/v2\/close\?month=7&panel=general$/);
   await expect(page.getByLabel("Дата снимка")).toBeVisible();
   await page
     .getByRole("navigation", { name: "Разделы месяца" })
@@ -1405,7 +1424,7 @@ test("ui-v2 Month payout entry source actual forecast historical date Back Reloa
     );
   expect(order.indexOf("brokers")).toBeLessThan(order.indexOf("positions"));
   await nav.getByRole("link", { name: /Брокерские выписки/ }).click();
-  const instrumentDetails = page.getByText("Технические подробности", { exact: true });
+  const instrumentDetails = page.getByText("Подробности", { exact: true });
   await expect(instrumentDetails.locator("..")).not.toHaveAttribute("open");
   await expect(instrumentDetails).toBeVisible();
   await instrumentDetails.click();
@@ -1438,10 +1457,11 @@ test("ui-v2 Month payout entry source actual forecast historical date Back Reloa
   await nav.getByRole("link", { name: /Брокерские выписки/ }).click();
   if (!(await instrumentDetails.evaluate((element) => element.closest("details")?.open)))
     await instrumentDetails.click();
-  const accountDetails = page.getByText("Подробности разбора и сохранение месяца", {
+  const durableReview = page.getByRole("region", {
+    name: "Долговечный разбор источника",
     exact: true,
   });
-  await accountDetails.click();
+  await expect(durableReview).toBeVisible();
   await page.getByLabel("Сохранённый разбор").selectOption("1");
   await page.getByLabel("Валюта предложения счёта").fill("RUB");
   await nav.getByRole("link", { name: /^Выплаты/ }).click();
@@ -1454,7 +1474,7 @@ test("ui-v2 Month payout entry source actual forecast historical date Back Reloa
   await expect(page).toHaveURL(/panel=brokers/);
   if (!(await instrumentDetails.evaluate((element) => element.closest("details")?.open)))
     await instrumentDetails.click();
-  await accountDetails.click();
+  await expect(durableReview).toBeVisible();
   await expect(page.getByLabel("Валюта предложения счёта")).toHaveValue("");
   await nav.getByRole("link", { name: /^Выплаты/ }).click();
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
@@ -1464,7 +1484,7 @@ test("ui-v2 Month payout entry source actual forecast historical date Back Reloa
   await expect(page.getByRole("button", { name: "Обновить прогноз Т-Инвест" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Календарь выплат", exact: true })).toBeVisible();
   await expect(
-    page.getByText("Подробности разбора и сохранение месяца", { exact: true }),
+    page.getByRole("region", { name: "Долговечный разбор источника", exact: true }),
   ).toHaveCount(0);
   await expect(page.locator('input[type="file"]')).toHaveCount(0);
   await page.screenshot({
@@ -1570,7 +1590,7 @@ test("month sources collapse historical overlaps and isolate saved draft payouts
   for (const width of [1440, 1280]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto("/v2/close?month=7&panel=brokers");
-    const sourceDetails = page.getByText("Технические подробности", { exact: true });
+    const sourceDetails = page.getByText("Подробности", { exact: true });
     await expect(sourceDetails).toBeVisible();
     await expect(sourceDetails.locator("..")).not.toHaveAttribute("open");
     await sourceDetails.focus();
@@ -1835,8 +1855,8 @@ test("closed statement remarks and file counts stay explicit at desktop zoom @vi
     const files = page.getByRole("region", { name: "Файлы месяца" });
     await expect(files.getByRole("row")).toHaveCount(4);
     await expect(files.getByText("Депозитарный PDF", { exact: true })).toHaveCount(1);
-    await expect(files.getByText("✓ Загружен", { exact: true })).toHaveCount(3);
-    const details = page.getByText("Технические подробности", { exact: true });
+    await expect(files.getByText("Принят", { exact: true })).toHaveCount(3);
+    const details = page.getByText("Подробности", { exact: true });
     await expect(details.locator("..")).not.toHaveAttribute("open");
     await details.click();
     const remarks = page.getByRole("region", { name: "Замечания к выпискам" });
