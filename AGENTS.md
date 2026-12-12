@@ -1,6 +1,6 @@
 # AGENTS.md — Finance
 
-Read the current issue and latest applicable accepted Integrator notes, then only the five-book sections needed for this task.
+Start with the assignment, its issue and latest accepted Integrator notes when available. Read only the sections needed for the task. For a question about supplied material, answer from that material without starting a delivery workflow.
 
 - Product/user journey: [P](docs/MASTER_SPEC.md).
 - Financial/data/API/source authority: [C](docs/ARCHITECTURE_AND_CONTRACTS.md).
@@ -26,23 +26,27 @@ Owner-requested relevant data reads and ordinary presentation follow D1; secrets
 <a id="default-execution-mode"></a><a id="task-prompt-authority"></a>
 ## Scope
 
-Default one accountable Worker completes the assigned result. Routine reversible implementation choices proceed; stop only at a concrete contract/authority failure or material scope expansion (D1). No implicit queue or model accounting.
+Follow the assigned role for this invocation ([D6](docs/DEVELOPMENT.md#d6)). A change request defaults to one Worker. A review request is read-only. The same CLI can serve either role in separate sessions. Neither role grants integration authority.
+
+Make routine reversible choices within scope. If one part is blocked, finish the independent parts and report the obstacle. Escalate decisions outside D1 authority before proceeding with the affected part. Do not silently substitute a different outcome.
 
 <a id="sync-before-a-new-task"></a><a id="one-writer-isolated-task-branch"></a>
 <a id="parallel-task-isolation--physical-workspace-invariant"></a>
 ## Workspace
 
-Fetch and pin the authorized baseline (`main` unless assigned otherwise). One active writer/local verification task owns one isolated physical checkout (an independent clone or a linked `git worktree` of `main`, never of `Stable` or `Test`). Never switch, reset, or clean sibling worktrees or runtime roots. When coordinating across external clients, the optional `cleanup-workspaces.ps1` (`Invoke-WorkerLifecycle`) helper may be used; ordinary isolated branches/worktrees under a single orchestrator do not require it.
+For implementation or local verification, use the isolated checkout and pinned baseline from [D2](docs/DEVELOPMENT.md#d2). Verify an assigned checkout before reuse. Never switch, reset, or clean sibling worktrees or runtime roots. For a read-only review, inspect the assigned base and candidate without changing the writer's checkout.
 
 <a id="canonical-main-and-integration-workstreams"></a><a id="preferred-ownerintegrator-execution-route"></a>
 <a id="staged-integration-for-parallel-slices"></a><a id="documentation-synchronization"></a>
 <a id="accepted-and-integrated-task"></a><a id="published-release"></a>
 ## Delivery
 
-Worker may commit/push its assigned branch and complete its work end-to-end without unnecessary handoffs. `main` alone is canonical/releasable; `staging` is not release. Merge, force-push, destructive Git/ref operations, release, and settings remain Owner/Integrator-controlled unless explicitly delegated. D5 owns guarded integration, PR CI, exact-main push CI, and affected-document maintenance.
+The Worker owns changes on its assigned branch. Follow [D5](docs/DEVELOPMENT.md#d5) for publication and integration. Only `main` is releasable. Merge, force-push, destructive Git/ref operations, release and settings remain Owner/Integrator-controlled.
 
 ## Verification and completion
 
 For cosmetic-only work, use the [cosmetic scope rule](docs/DEVELOPMENT.md#proportionate-cosmetic-changes).
 
-Use D4's proportional checks and actual exact-candidate evidence; do not repeat full suites across handoffs when the candidate has not changed. For UI or user-journey changes, verify the real application behavior in a live browser before handing off to Owner UAT; green unit tests alone do not prove UX readiness. Required independent review (for financial, migration, data-safety, or runtime risk) and Owner UAT remain separate. Never report pending checks as passed. Return baseline/target, exact candidate SHA, branch/workspace, changed files, actual checks/limits, and final HEAD/working-tree status. Use existing issue/PR receipts; no new ledger or model telemetry.
+Use [D4](docs/DEVELOPMENT.md#d4) checks for the exact candidate. Reuse applicable evidence for unchanged work. UI and user journeys require a live browser walkthrough before Owner UAT. Keep independent review and Owner UAT separate. Never report pending or skipped checks as passed.
+
+Use the role-specific handoff in D6. For advice or analysis only, give the conclusion, supporting evidence and material limits. Use existing issues and PRs for records. No implicit queue, separate ledger or model telemetry.
