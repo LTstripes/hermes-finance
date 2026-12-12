@@ -1,0 +1,166 @@
+import type { BrokerSource } from "../../api/brokerSources";
+import { Badge, Button, Table, Td, Th } from "../ui";
+import styles from "./SourceIntakeUpload.module.css";
+
+export type BrokerSourceDisplayStatus = "accepted" | "needs_review" | "error" | "stale";
+
+export type BrokerSourceFileRow = {
+  key: string;
+  source: BrokerSource;
+  kindLabel: string;
+  filename: string | null;
+  status: BrokerSourceDisplayStatus;
+  summary?: string;
+  accountMapping: boolean;
+  accountMappingDisabled: boolean;
+  deletionReason?: string;
+  deleteDisabled: boolean;
+};
+
+export type BrokerSourceAttentionRow = {
+  key: string;
+  name: string;
+  status: "error" | "needs_review";
+  summary: string;
+};
+
+const STATUS_COPY: Record<BrokerSourceDisplayStatus, string> = {
+  accepted: "Принят",
+  needs_review: "Нужна проверка",
+  error: "Ошибка",
+  stale: "Устарел",
+};
+
+const STATUS_TONE = {
+  accepted: "ok",
+  needs_review: "unknown",
+  error: "missing",
+  stale: "stale",
+} as const;
+
+function pluralFiles(count: number) {
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  const noun =
+    mod100 >= 11 && mod100 <= 14
+      ? "файлов"
+      : mod10 === 1
+        ? "файл"
+        : mod10 >= 2 && mod10 <= 4
+          ? "файла"
+          : "файлов";
+  return `${count} ${noun}`;
+}
+
+export function BrokerSourcesFileTable({
+  rows,
+  attentionRows,
+  pending,
+  error,
+  onMapAccount,
+  onDelete,
+}: {
+  rows: BrokerSourceFileRow[];
+  attentionRows: BrokerSourceAttentionRow[];
+  pending: boolean;
+  error: boolean;
+  onMapAccount: (source: BrokerSource) => void;
+  onDelete: (source: BrokerSource) => void;
+}) {
+  return (
+    <>
+      <section aria-label="Файлы месяца">
+        <h3>Файлы · {pluralFiles(rows.length)}</h3>
+        <div className={styles.tableScroll}>
+          <Table className={styles.fileTable}>
+            <thead>
+              <tr>
+                <Th scope="col">Файл</Th>
+                <Th scope="col">Статус</Th>
+                <Th scope="col">Действия</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {pending ? (
+                <tr>
+                  <Td colSpan={3}>Загружаем файлы…</Td>
+                </tr>
+              ) : error ? null : (
+                <>
+                  {rows.map((row) => (
+                    <tr key={row.key}>
+                      <Td className={styles.filenameCell}>
+                        <strong>{row.kindLabel}</strong>
+                        {row.filename ? <small>{row.filename}</small> : null}
+                      </Td>
+                      <Td>
+                        <Badge tone={STATUS_TONE[row.status]}>{STATUS_COPY[row.status]}</Badge>
+                        {row.summary ? (
+                          <small className={styles.deleteReason}>{row.summary}</small>
+                        ) : null}
+                        {row.accountMapping ? (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={row.accountMappingDisabled}
+                            onClick={() => onMapAccount(row.source)}
+                          >
+                            Сопоставить счёт
+                          </Button>
+                        ) : null}
+                        {row.deletionReason ? (
+                          <small className={styles.deleteReason}>{row.deletionReason}</small>
+                        ) : null}
+                      </Td>
+                      <Td className={styles.actionCell}>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className={styles.deleteButton}
+                          aria-label={`Удалить файл ${row.filename ?? row.kindLabel}`}
+                          disabled={row.deleteDisabled}
+                          onClick={() => onDelete(row.source)}
+                        >
+                          <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16">
+                            <path
+                              d="M4 6h12m-10 0 .6 10h6.8L14 6M8 6V4h4v2m-3 3v4m2-4v4"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              strokeWidth="1.5"
+                            />
+                          </svg>
+                        </Button>
+                      </Td>
+                    </tr>
+                  ))}
+                  {!rows.length ? (
+                    <tr>
+                      <Td colSpan={3}>Для месяца ещё нет файлов.</Td>
+                    </tr>
+                  ) : null}
+                </>
+              )}
+            </tbody>
+          </Table>
+        </div>
+      </section>
+      {attentionRows.length ? (
+        <section aria-label="Последняя загрузка">
+          <h3>Последняя загрузка</h3>
+          <ul>
+            {attentionRows.map((row) => (
+              <li key={row.key}>
+                {row.name} · <Badge tone={STATUS_TONE[row.status]}>{STATUS_COPY[row.status]}</Badge>
+                <p>{row.summary}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+    </>
+  );
+}

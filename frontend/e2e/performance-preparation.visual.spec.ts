@@ -481,7 +481,7 @@ for (const width of [1366]) {
     closed = true;
     await page.getByRole("button", { name: "Перечитать подготовку класса" }).click();
     await expect(page.getByTestId("class-return-stock")).toContainText("+10,13%");
-    await expect(page.getByText(/Сначала явно откройте все CLOSED/)).toBeVisible();
+    await expect(page.getByText(/Сначала явно открой все CLOSED/)).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Сохранить подтверждение класса" }),
     ).toBeDisabled();

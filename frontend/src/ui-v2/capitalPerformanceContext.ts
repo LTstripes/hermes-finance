@@ -56,7 +56,7 @@ export function parsePerformanceContext(
         context: null,
         error: {
           code: "repeated_param",
-          message: `Параметр «${name}» задан несколько раз: оставьте одно значение.`,
+          message: `Параметр «${name}» задан несколько раз: оставь одно значение.`,
         },
       };
     }
@@ -93,7 +93,7 @@ export function parsePerformanceContext(
       context: null,
       error: {
         code: "missing_interval",
-        message: "Выберите начальную и конечную даты снимков для расчёта доходности.",
+        message: "Выбери начальную и конечную даты снимков для расчёта доходности.",
       },
     };
   }
@@ -151,7 +151,7 @@ export function parsePerformanceContext(
         context: null,
         error: {
           code: "missing_account",
-          message: "Для охвата «счёт» выберите конкретный счёт.",
+          message: "Для охвата «счёт» выбери конкретный счёт.",
         },
       };
     }
@@ -183,8 +183,7 @@ export function parsePerformanceContext(
       context: null,
       error: {
         code: "portfolio_account_mismatch",
-        message:
-          "Охват «портфель» не сочетается со счётом: уберите счёт или выберите охват «счёт».",
+        message: "Охват «портфель» не сочетается со счётом: уберите счёт или выбери охват «счёт».",
       },
     };
   }

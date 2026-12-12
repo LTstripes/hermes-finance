@@ -157,7 +157,7 @@ function MetricPanel({
       <div className={styles.metricGrid}>
         {renderMetric(
           xirr,
-          "Доходность ваших вложений · XIRR, годовых",
+          "Доходность твоих вложений · XIRR, годовых",
           "годовых",
           "performance-detail-xirr",
         )}
@@ -532,7 +532,7 @@ export default function ReturnsPerformanceDiagnostics() {
         title="Ответ не соответствует запросу"
         retry={() => void readinessQuery.refetch()}
       >
-        Получен ответ для другого интервала или охвата; он скрыт. Повторите чтение.
+        Получен ответ для другого интервала или охвата; он скрыт. Повтори чтение.
       </UiV2Notice>
     );
   } else {
@@ -663,7 +663,7 @@ export default function ReturnsPerformanceDiagnostics() {
                     : ""
                 }
               >
-                <option value="">Выберите счёт</option>
+                <option value="">Выбери счёт</option>
                 {(accounts ?? []).map((account) => (
                   <option key={account.id} value={account.id}>
                     {account.name}

@@ -27,11 +27,11 @@ import {
 import { listCashBalances } from "../../api/cash";
 import { listInstruments } from "../../api/instruments";
 import { listInvestmentFlows } from "../../api/investmentFlows";
-import { listPositions } from "../../api/positions";
 import type { MonthChecklistStep } from "../../api/monthCloseWorkflow";
 import { readSourceIntake, type SourceIntake } from "../../api/sourceIntake";
 import type { CloseReadinessItem, ReportingMonth } from "../../api/types";
-import { formatDate, formatMoney } from "../../lib/format";
+import { formatDate } from "../../lib/format";
+import { moneyText } from "../../ui-v2/valueFormat";
 import { brokerSourceTitle } from "../../lib/ownerCopy";
 import { UNAVAILABLE_REASON } from "../../lib/reasonCopy";
 import workspaceStyles from "../../ui-v2/UiV2MonthWorkspace.module.css";
@@ -40,6 +40,11 @@ import { SavedInvestmentReports } from "../SavedInvestmentReports";
 import { SourceReportPreviewPanel } from "../SourceReportPreviewPanel";
 import { StatementImportPanel } from "../StatementImportPanel";
 import { Button, ConfirmDialog } from "../ui";
+import { UiV2Loading } from "../../ui-v2/UiV2StateBlocks";
+import { BrokerSourcesFileTable } from "./BrokerSourcesFileTable";
+import { BrokerSourcesResult } from "./BrokerSourcesResult";
+import { BrokerSourcesDecisionList } from "./BrokerSourcesDecisionList";
+import { BrokerSourcesFundingDialog } from "./BrokerSourcesFundingDialog";
 import { brokerMonthQuery } from "./BrokerMonthReview";
 import { closedFindingCopy, brokerIntakeCopy as copy } from "./ownerCopy";
 import styles from "./SourceIntakeUpload.module.css";
@@ -78,113 +83,6 @@ function clearFundingAttempt(
   if (key) window.sessionStorage.removeItem(key);
 }
 
-function validIsin(value: string | null | undefined): value is string {
-  return typeof value === "string" && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(value);
-}
-
-function InlineInstrumentLink({
-  monthId,
-  operation,
-  busy,
-  hasOriginal,
-  onLink,
-}: {
-  monthId: number;
-  operation: BrokerSourceOperation;
-  busy: boolean;
-  hasOriginal: boolean;
-  onLink: (instrumentId: number) => void;
-}) {
-  const accountId = operation.account_id;
-  const catalog = useQuery({
-    queryKey: ["broker-source-instrument-link-catalog"],
-    queryFn: ({ signal }) => listInstruments({ active: true }, signal),
-    networkMode: "always",
-    retry: 1,
-  });
-  const positions = useQuery({
-    queryKey: ["broker-source-instrument-link-positions", monthId, accountId],
-    queryFn: ({ signal }) => listPositions(monthId, accountId ?? undefined, signal),
-    enabled: accountId !== null,
-    networkMode: "always",
-    retry: 1,
-  });
-  const [selectedId, setSelectedId] = useState("");
-  const validCatalog = (catalog.data ?? []).filter(
-    (instrument) =>
-      instrument.is_active &&
-      validIsin(instrument.isin) &&
-      (instrument.currency ?? "").trim().toUpperCase() === "RUB",
-  );
-  const expectedType = operation.classification === "coupon" ? "bond" : "stock";
-  const matchingType = validCatalog.filter(
-    (instrument) => instrument.instrument_type === expectedType,
-  );
-  const choices = matchingType;
-  const holdingsLabel = expectedType === "bond" ? "Облигации этого счёта" : "Акции этого счёта";
-  const heldIds = new Set((positions.data ?? []).map((position) => position.instrument_id));
-  const holdings = choices.filter((instrument) => heldIds.has(instrument.id));
-  const others = choices.filter((instrument) => !heldIds.has(instrument.id));
-  const selected = choices.find((instrument) => String(instrument.id) === selectedId);
-
-  return (
-    <div className={styles.instrumentLink}>
-      {catalog.isError ? (
-        <p>Не удалось загрузить каталог бумаг.</p>
-      ) : catalog.isPending ? (
-        <p>Загружаем каталог бумаг…</p>
-      ) : choices.length === 0 ? (
-        <p>
-          {expectedType === "bond"
-            ? "Нет активных облигаций с корректным ISIN."
-            : "Нет активных акций с корректным ISIN."}
-        </p>
-      ) : (
-        <>
-          <label>
-            Бумага
-            <select
-              aria-label="Бумага для сопоставления"
-              value={selectedId}
-              onChange={(event) => setSelectedId(event.target.value)}
-              disabled={busy || catalog.isPending}
-            >
-              <option value="">Выбери бумагу</option>
-              {holdings.length > 0 && (
-                <optgroup label={holdingsLabel}>
-                  {holdings.map((instrument) => (
-                    <option key={instrument.id} value={instrument.id}>
-                      {instrument.name} · {instrument.isin}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {others.length > 0 && (
-                <optgroup label="Остальные бумаги каталога">
-                  {others.map((instrument) => (
-                    <option key={instrument.id} value={instrument.id}>
-                      {instrument.name} · {instrument.isin}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
-          </label>
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            disabled={busy || !selected}
-            onClick={() => selected && onLink(selected.id)}
-          >
-            {hasOriginal ? "Привязать и записать" : "Привязать бумагу"}
-          </Button>
-        </>
-      )}
-    </div>
-  );
-}
-
 function Issue({ issue, onResolve }: { issue: BrokerSourceIssue; onResolve?: () => void }) {
   const message = brokerSourceTitle(issue.code);
   return (
@@ -199,7 +97,7 @@ function Issue({ issue, onResolve }: { issue: BrokerSourceIssue; onResolve?: () 
           : ""}
       {issue.quantity != null && `Количество: ${issue.quantity}. `}
       {issue.amount != null &&
-        `Сумма: ${formatMoney(issue.amount, { currency: issue.currency ?? "валюта неизвестна" })}. `}
+        `Сумма: ${moneyText({ amount: issue.amount, currency: issue.currency ?? "валюта неизвестна" })}. `}
       {issue.code === "source_intake_receipt_authority_changed"
         ? "Сохранённое решение больше не соответствует данным. Сверь изменения перед новым подтверждением."
         : issue.code === "5_UFSR_unsupported"
@@ -225,8 +123,6 @@ export function BrokerSourcesIntake({
   monthReview,
   reviewDisabled = false,
   readinessRemarks = [],
-  reportXmlFiles,
-  onXmlFilesChange,
   onSaved,
   onReview,
   onPendingChange,
@@ -240,8 +136,6 @@ export function BrokerSourcesIntake({
   monthReview?: ReactNode;
   reviewDisabled?: boolean;
   readinessRemarks?: CloseReadinessItem[];
-  reportXmlFiles?: File[];
-  onXmlFilesChange?: (files: File[]) => void;
   onSaved: (file: File, intake: SourceIntake) => void;
   onReview: (id: number, autoPreview?: boolean) => void;
   onPendingChange?: (pending: boolean) => void;
@@ -269,12 +163,7 @@ export function BrokerSourcesIntake({
     operation: BrokerSourceOperation;
     requestId: string;
   } | null>(null);
-  const [fundingAttestation, setFundingAttestation] = useState({
-    externalSourceConfirmed: false,
-    debitAccountConfirmed: false,
-    postingDateConfirmed: false,
-    amountDirectionConfirmed: false,
-  });
+  const [fundingAttestation, setFundingAttestation] = useState(false);
   const [confirmingFunding, setConfirmingFunding] = useState(false);
   const [pendingOperation, setPendingOperationState] = useState<{
     source: BrokerSource;
@@ -444,7 +333,7 @@ export function BrokerSourcesIntake({
         );
         if (!receipt) {
           files.push({
-            name: item.filename || "XML-выписка",
+            name: item.filename || "Выписка",
             status: item.operation_issues?.length ? "partial" : "saved",
             summary: "Оригинал сохранён; финансовая запись для этой версии не подтверждена.",
             intakeId: item.intake_id ?? undefined,
@@ -477,9 +366,15 @@ export function BrokerSourcesIntake({
             (choice) => choice.classification === "unknown" && choice.status === "confirmed",
           ).length ?? 0;
         const operationIssues = item.operation_issues ?? [];
-        if (operationIssues.length) payouts = "Требует проверки";
+        const payoutIssues = operationIssues.filter(
+          (operation) => operation.classification !== "external_deposit",
+        );
+        const externalFundingIssues = operationIssues.filter(
+          (operation) => operation.classification === "external_deposit",
+        );
+        if (payoutIssues.length) payouts = "Нужна проверка";
         files.push({
-          name: item.filename || "XML-выписка",
+          name: item.filename || "Выписка",
           intakeId: item.intake_id ?? undefined,
           status: operationIssues.length ? "partial" : "processed",
           summary: `Счёт «${account?.name ?? "определённый счёт"}»: позиции ${receipt.accepted.position_ids.length}; остаток ${endingCash == null ? "не подтверждён" : `${endingCash} ₽`}; сделки ${receipt.accepted.trade_ids.length}; выплаты ${payouts}${declinedOperations ? `; отклонено операций: ${declinedOperations}` : ""}.`,
@@ -491,6 +386,8 @@ export function BrokerSourcesIntake({
           trades: receipt.accepted.trade_ids.length,
           endingCash,
           payouts,
+          payoutsStatus: payoutIssues.length ? "needs_review" : "ready",
+          externalFundingStatus: externalFundingIssues.length ? "needs_review" : "none",
         });
       }
       if (reports.length) {
@@ -498,7 +395,11 @@ export function BrokerSourcesIntake({
         const pdfMatched = reports.reduce((total, item) => total + (item.accepted_count ?? 0), 0);
         const xmlPayouts = reports.reduce((total, item) => total + (item.xml_count ?? 0), 0);
         const xmlLinked = reports.reduce((total, item) => total + (item.xml_linked_count ?? 0), 0);
-        const stale = reports.some((item) => item.proof_state === "stale");
+        const stale = reports.some(
+          (item) =>
+            item.proof_state === "stale" ||
+            item.exceptions.includes("investment_proof_dependencies_changed"),
+        );
         const invalidPayoutRows = reports.some((item) =>
           item.exceptions.includes("pdf_payout_row_invalid"),
         );
@@ -603,7 +504,6 @@ export function BrokerSourcesIntake({
       .flatMap((item) => originals.current.find((original) => matches(item, original))?.file ?? []);
     if (savedXml.length) {
       setXmlFiles(savedXml);
-      onXmlFilesChange?.(savedXml);
     }
     client.setQueryData(["broker-sources", month.id], result);
     await client.invalidateQueries({ queryKey: ["source-intakes"] });
@@ -686,10 +586,20 @@ export function BrokerSourcesIntake({
                 ),
               }));
               row.operationIssues = issues;
+              const payoutIssues = issues.filter(
+                (operation) => operation.classification !== "external_deposit",
+              );
+              const externalFundingIssues = issues.filter(
+                (operation) => operation.classification === "external_deposit",
+              );
+              row.payoutsStatus = payoutIssues.length ? "needs_review" : "ready";
+              row.externalFundingStatus = externalFundingIssues.length ? "needs_review" : "none";
               if (issues.length > 0) {
                 row.status = "partial";
-                row.payouts = "Требует проверки";
-              } else if (row.payouts === "Требует проверки") {
+                if (payoutIssues.length > 0) {
+                  row.payouts = "Нужна проверка";
+                }
+              } else if (row.payoutsStatus === "needs_review") {
                 if (row.accountId != null) {
                   try {
                     const flows = await listInvestmentFlows(month.id, row.accountId);
@@ -698,8 +608,10 @@ export function BrokerSourcesIntake({
                         (flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend",
                       ).length,
                     );
+                    row.payoutsStatus = "ready";
                   } catch {
                     row.payouts = "не подтверждены чтением";
+                    row.payoutsStatus = "unavailable";
                   }
                 }
                 if (!row.details?.length && !row.issues?.length) row.status = "processed";
@@ -709,7 +621,42 @@ export function BrokerSourcesIntake({
         } catch {
           // The workflow's exact write readbacks remain visible if source-list refresh is down.
         }
-        setWorkflow(processed);
+        const failedNames = new Set(
+          failed.map((row) => attempt.originals[row.index]?.file.name).filter(Boolean),
+        );
+        const unreported = attempt.originals.flatMap(({ file }, index) => {
+          if (processed.files.some((row) => row.name === file.name) || failedNames.has(file.name))
+            return [];
+          return [
+            {
+              name: file.name,
+              status: "partial" as const,
+              summary:
+                ack.results[index]?.error?.message ??
+                "Файл принят, но его результат не подтверждён повторным чтением.",
+            },
+          ];
+        });
+        const failedRows = failed.map((row) => ({
+          name: attempt.originals[row.index].file.name,
+          status: "failed" as const,
+          summary: row.error?.message ?? copy.readFailed,
+        }));
+        const extraRows = [...unreported, ...failedRows];
+        setWorkflow(
+          extraRows.length
+            ? {
+                ...processed,
+                status: "partial",
+                title: "Часть файлов не сохранена",
+                summary: `${processed.summary} ${extraRows.length} файла требуют проверки.`,
+                files: [
+                  ...processed.files.filter((file) => file.status !== "failed"),
+                  ...extraRows,
+                ],
+              }
+            : processed,
+        );
         // BrokerMonth/Money/proof writes happen after the initial upload GET.
         // Refresh the persisted file list only after those writers finish so a
         // newly current PDF proof does not remain displayed as stale in cache.
@@ -818,12 +765,7 @@ export function BrokerSourcesIntake({
       if (mode === "external_deposit") {
         const result = await acceptBrokerSourceFunding(month.id, source, operation, file);
         if (result.status === "confirmation_required") {
-          setFundingAttestation({
-            externalSourceConfirmed: false,
-            debitAccountConfirmed: false,
-            postingDateConfirmed: false,
-            amountDirectionConfirmed: false,
-          });
+          setFundingAttestation(false);
           setFundingConfirmation({
             review: result.review,
             source,
@@ -865,21 +807,21 @@ export function BrokerSourcesIntake({
   }
   async function confirmExternalFunding() {
     const pending = fundingConfirmation;
-    if (
-      !pending ||
-      confirmingFunding ||
-      month.status !== "draft" ||
-      !fundingAttestation.externalSourceConfirmed ||
-      !fundingAttestation.debitAccountConfirmed ||
-      !fundingAttestation.postingDateConfirmed ||
-      !fundingAttestation.amountDirectionConfirmed
-    )
-      return;
+    if (!pending || confirmingFunding || month.status !== "draft" || !fundingAttestation) return;
     setConfirmingFunding(true);
     setAcceptingOperation(`${pending.source.intake_id}:${pending.operation.occurrence.ordinal}`);
     setMessages([]);
     try {
-      await confirmBrokerSourceFunding(pending.review, fundingAttestation, pending.requestId);
+      await confirmBrokerSourceFunding(
+        pending.review,
+        {
+          externalSourceConfirmed: true,
+          debitAccountConfirmed: true,
+          postingDateConfirmed: true,
+          amountDirectionConfirmed: true,
+        },
+        pending.requestId,
+      );
       await refreshAcceptedOperation(pending.source, pending.operation);
       clearFundingAttempt(month.id, pending.source, pending.operation);
       setFundingConfirmation(null);
@@ -909,7 +851,7 @@ export function BrokerSourcesIntake({
       expectedInstrumentId: operation.instrument_id ?? undefined,
     });
     setMessages([
-      "Выбери тот же XML-файл с прежним именем: после сверки будет принята только эта операция.",
+      "Выбери тот же файл выписки с прежним именем: после сверки будет принята только эта операция.",
     ]);
     requestPendingOperationXml();
   }
@@ -920,7 +862,7 @@ export function BrokerSourcesIntake({
       return;
     }
     if (files.length !== 1) {
-      setMessages(["Для принятия выбери один XML-файл."]);
+      setMessages(["Для принятия выбери один файл выписки."]);
       return;
     }
     try {
@@ -943,7 +885,7 @@ export function BrokerSourcesIntake({
         identity.filename_digest !== activeOperation.source.filename_digest
       ) {
         setMessages([
-          "Выбран другой файл. Операция не записана; выбери исходный XML с прежним именем.",
+          "Выбран другой файл. Операция не записана; выбери исходную выписку с прежним именем.",
         ]);
         return;
       }
@@ -976,7 +918,7 @@ export function BrokerSourcesIntake({
     if (item.kind === "income_pdf") return "Депозитарный PDF";
     if (item.kind === "investment_pdf") return "Инвестиционный отчёт PDF";
     const account = recognizedAccount(item);
-    return account ? `XML-выписка · ${account.name}` : "XML-выписка";
+    return account ? `Выписка · ${account.name}` : "Выписка";
   };
   const groups = new Map<string, BrokerSource[]>();
   for (const item of [...items].sort((a, b) => (b.intake_id ?? 0) - (a.intake_id ?? 0))) {
@@ -1031,7 +973,7 @@ export function BrokerSourcesIntake({
     }
     setPendingOperation({ source, operation, mode: "external_deposit" });
     setMessages([
-      "Выбери тот же XML с прежним именем: после проверки будет записано только это внешнее пополнение.",
+      "Выбери тот же файл выписки с прежним именем: после проверки будет записано только это внешнее пополнение.",
     ]);
     requestPendingOperationXml();
   }
@@ -1078,7 +1020,7 @@ export function BrokerSourcesIntake({
         );
       } else {
         setMessages([
-          "Связка бумаги сохранена. Выбери исходный XML, чтобы записать выплату в месяц.",
+          "Связка бумаги сохранена. Выбери исходную выписку, чтобы записать выплату в месяц.",
         ]);
       }
     } catch (error) {
@@ -1159,12 +1101,6 @@ export function BrokerSourcesIntake({
       setDecliningOperation(null);
     }
   }
-  const resultByAccount = new Map<number, NonNullable<typeof workflow>["files"][number]>();
-  for (const row of workflow?.files ?? [])
-    if (row.accountId !== undefined) resultByAccount.set(row.accountId, row);
-  const resultAccounts = [...resultByAccount.values()].sort((a, b) =>
-    (a.accountName ?? "").localeCompare(b.accountName ?? "", "ru"),
-  );
   const decisionRows: {
     source: BrokerSource;
     operation: NonNullable<BrokerSource["operation_issues"]>[number];
@@ -1190,6 +1126,31 @@ export function BrokerSourcesIntake({
       }
     }
   }
+  const decisionDisplayRows = decisionRows.map(({ source, operation }) => {
+    const key = `${source.intake_id}:${operation.occurrence.ordinal}`;
+    const accountName =
+      (operation.account_id === null
+        ? null
+        : accounts.data?.find((account) => account.id === operation.account_id)?.name) ??
+      recognizedAccount(source)?.name ??
+      "Счёт не сопоставлен";
+    const actionLabel =
+      operation.action === "account"
+        ? "Сопоставить счёт"
+        : operation.action === "instrument"
+          ? "Сопоставить бумагу"
+          : operation.classification === "external_deposit"
+            ? "Сопоставить источник пополнения"
+            : "Разобрать вручную";
+    return {
+      key,
+      source,
+      operation,
+      accountName,
+      actionLabel,
+      hasOriginal: originals.current.some((candidate) => matches(source, candidate)),
+    };
+  });
   function workflowFileFor(item: BrokerSource) {
     return workflow?.files.find(
       (file) =>
@@ -1199,12 +1160,18 @@ export function BrokerSourcesIntake({
         (!!item.filename && file.name === item.filename),
     );
   }
-  function sourceStatus(item: BrokerSource) {
+  type SourceStatus = "accepted" | "needs_review" | "error" | "stale";
+  function sourceStatus(item: BrokerSource): SourceStatus {
     const workflowRow = workflowFileFor(item);
-    if (workflowRow?.status === "unconfirmed") return "Файл сохранён · запись не подтверждена";
+    if (workflowRow?.status === "failed") return "error";
+    if (workflowRow?.status === "unconfirmed") return "needs_review";
     if (item.kind === "investment_pdf") {
-      if (item.exceptions.includes("pdf_payout_row_invalid")) return "Нужна проверка данных";
-      if (item.proof_state !== "current") return "Сверка устарела";
+      if (item.exceptions.includes("pdf_payout_row_invalid")) return "needs_review";
+      if (
+        item.proof_state !== "current" ||
+        item.exceptions.includes("investment_proof_dependencies_changed")
+      )
+        return "stale";
       if (
         workflowRow?.status === "partial" ||
         ((item.row_count ?? 0) > 0 && (item.accepted_count ?? 0) < (item.row_count ?? 0)) ||
@@ -1212,20 +1179,20 @@ export function BrokerSourcesIntake({
           item.xml_linked_count != null &&
           item.xml_linked_count < item.xml_count)
       ) {
-        return "Нужна проверка данных";
+        return "needs_review";
       }
-      return "✓ Загружен";
+      return "accepted";
     }
-    if (workflowRow?.status === "partial") return "Нужна проверка данных";
-    if (item.operation_issues?.length) return "Требует проверки";
+    if (workflowRow?.status === "partial") return "needs_review";
+    if (item.operation_issues?.length) return "needs_review";
     const acceptedReceipt = batches.data?.some(
       (batch) =>
         (batch.status === "draft" || batch.status === "closed") &&
         batch.accepted.document?.document_sha256 === item.document_sha256,
     );
     return item.state === "financial_data_accepted" || acceptedReceipt
-      ? "✓ Загружен"
-      : "Файл сохранён · данные не подтверждены";
+      ? "accepted"
+      : "needs_review";
   }
   function needsAccountMapping(item: BrokerSource) {
     return (
@@ -1267,6 +1234,42 @@ export function BrokerSourcesIntake({
       messagesByCode[code] ?? "Удаление остановлено: сначала проверь связанные финансовые записи."
     );
   }
+  const fileRows = items.map((item) => {
+    const workflowRow = workflowFileFor(item);
+    const status = sourceStatus(item);
+    return {
+      key: `${item.kind}:${item.document_sha256}`,
+      source: item,
+      kindLabel: slotLabel(item),
+      filename: item.filename?.trim() || null,
+      status,
+      summary:
+        workflowRow?.status === "unconfirmed" || workflowRow?.status === "partial"
+          ? (workflowRow.summary ?? undefined)
+          : item.kind === "investment_pdf" && item.exceptions.includes("pdf_payout_row_invalid")
+            ? "Сверка неполная: в инвестиционном PDF есть неразборчивые строки выплат."
+            : item.kind === "investment_pdf" && item.proof_state === "stale"
+              ? "Сверка устарела после изменения источников."
+              : undefined,
+      accountMapping: needsAccountMapping(item),
+      accountMappingDisabled: blocked || reviewDisabled,
+      deletionReason:
+        item.kind === "mybroker_xml" && item.deletable === false
+          ? deleteBlockCopy(item.delete_block_reason ?? "")
+          : undefined,
+      deleteDisabled:
+        blocked ||
+        deletingProof ||
+        month.status !== "draft" ||
+        (item.kind === "mybroker_xml" && item.deletable === false),
+    };
+  });
+  const attentionRows = attentionUploads.map((file) => ({
+    key: `${file.status}:${file.name}`,
+    name: file.name,
+    status: file.status === "failed" ? ("error" as const) : ("needs_review" as const),
+    summary: file.summary,
+  }));
   const pdfCount = investmentPdfs.reduce((sum, item) => sum + (item.row_count ?? 0), 0);
   const pdfMatched = investmentPdfs.reduce((sum, item) => sum + (item.accepted_count ?? 0), 0);
   const xmlPayoutCount = investmentPdfs.reduce((sum, item) => sum + (item.xml_count ?? 0), 0);
@@ -1305,7 +1308,8 @@ export function BrokerSourcesIntake({
         amount:
           fundingConfirmation.operation.signed_amount === null
             ? "Сумма не определена"
-            : formatMoney(fundingConfirmation.operation.signed_amount, {
+            : moneyText({
+                amount: fundingConfirmation.operation.signed_amount,
                 currency: fundingConfirmation.operation.currency ?? "валюта не известна",
               }),
         narrative: fundingConfirmation.operation.narrative || "В выписке не указано",
@@ -1338,7 +1342,7 @@ export function BrokerSourcesIntake({
             }}
           >
             <span>Загрузить файлы</span>
-            <span>или перетащи сюда XML и PDF</span>
+            <span>или перетащи сюда выписку или отчёт PDF</span>
           </Button>
         )}
         {month.status !== "closed" && (
@@ -1356,10 +1360,10 @@ export function BrokerSourcesIntake({
             }}
           />
         )}
-        {busy && <p role="status">Проверяем файлы…</p>}
+        {busy && <UiV2Loading label="Проверяем файлы…" />}
         {pendingOperation && (
           <p ref={pendingOperationPrompt} role="status">
-            Ожидается исходный XML для операции.{" "}
+            Ожидается исходный файл выписки для операции.{" "}
             <Button
               type="button"
               variant="ghost"
@@ -1389,185 +1393,22 @@ export function BrokerSourcesIntake({
           </Button>
         )}
 
-        <section aria-label="Файлы месяца">
-          <h4>Файлы</h4>
-          <div className={styles.tableScroll}>
-            <table className={styles.fileTable}>
-              <thead>
-                <tr>
-                  <th scope="col">Файл</th>
-                  <th scope="col">Статус</th>
-                  <th scope="col" aria-label="Действия" />
-                </tr>
-              </thead>
-              <tbody>
-                {query.isPending ? (
-                  <tr>
-                    <td colSpan={3}>Загружаем файлы…</td>
-                  </tr>
-                ) : query.isError ? (
-                  <tr>
-                    <td colSpan={3}>{copy.readFailed}</td>
-                  </tr>
-                ) : items.length ? (
-                  items.map((item) => {
-                    const workflowRow = workflowFileFor(item);
-                    const statusLabel = sourceStatus(item);
-                    return (
-                      <tr key={`${item.kind}:${item.document_sha256}`}>
-                        <td className={styles.filenameCell}>
-                          {item.filename?.trim() || slotLabel(item)}
-                        </td>
-                        <td>
-                          <span
-                            className={
-                              statusLabel === "✓ Загружен" ? styles.loaded : styles.needsReview
-                            }
-                          >
-                            {statusLabel}
-                          </span>
-                          {(workflowRow?.status === "unconfirmed" ||
-                            workflowRow?.status === "partial") &&
-                            workflowRow.summary && (
-                              <small className={styles.deleteReason}>{workflowRow.summary}</small>
-                            )}
-                          {needsAccountMapping(item) && (
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              size="sm"
-                              disabled={blocked || reviewDisabled}
-                              onClick={() => review(item)}
-                            >
-                              Сопоставить счёт
-                            </Button>
-                          )}
-                          {item.kind === "mybroker_xml" && item.deletable === false && (
-                            <small className={styles.deleteReason}>
-                              {deleteBlockCopy(item.delete_block_reason ?? "")}
-                            </small>
-                          )}
-                        </td>
-                        <td className={styles.actionCell}>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className={styles.deleteButton}
-                            aria-label="Удалить файл"
-                            disabled={
-                              blocked ||
-                              deletingProof ||
-                              month.status !== "draft" ||
-                              (item.kind === "mybroker_xml" && item.deletable === false)
-                            }
-                            onClick={() => setDeleteFile(item)}
-                          >
-                            <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16">
-                              <path
-                                d="M4 6h12m-10 0 .6 10h6.8L14 6M8 6V4h4v2m-3 3v4m2-4v4"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                strokeWidth="1.5"
-                              />
-                            </svg>
-                          </Button>
-                        </td>
-                      </tr>
-                    );
-                  })
-                ) : null}
-                {attentionUploads.map((file) => (
-                  <tr key={`${file.status}:${file.name}`}>
-                    <td className={styles.filenameCell}>{file.name}</td>
-                    <td>
-                      <span
-                        className={file.status === "failed" ? styles.failed : styles.needsReview}
-                      >
-                        {file.status === "failed"
-                          ? "Ошибка"
-                          : file.status === "unconfirmed"
-                            ? "Не подтверждён"
-                            : "Частично"}
-                      </span>
-                      <small className={styles.deleteReason}>{file.summary}</small>
-                    </td>
-                    <td className={styles.actionCell} />
-                  </tr>
-                ))}
-                {!query.isPending &&
-                  !query.isError &&
-                  !items.length &&
-                  !attentionUploads.length && (
-                    <tr>
-                      <td colSpan={3}>Для месяца ещё нет файлов.</td>
-                    </tr>
-                  )}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        {monthReview && (
+          <section aria-label="Что сделать">
+            <h3>Что сделать</h3>
+            {monthReview}
+          </section>
+        )}
 
-        <section aria-label="Результат">
-          <h4>Результат</h4>
-          {resultAccounts.length ? (
-            <div className={styles.tableScroll}>
-              <table className={styles.resultTable}>
-                <thead>
-                  <tr>
-                    <th scope="col">Данные</th>
-                    {resultAccounts.map((account) => (
-                      <th scope="col" key={account.accountId}>
-                        {account.accountName}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <th scope="row">Позиций</th>
-                    {resultAccounts.map((account) => (
-                      <td key={account.accountId}>{account.positions ?? 0}</td>
-                    ))}
-                  </tr>
-                  <tr>
-                    <th scope="row">Сделок</th>
-                    {resultAccounts.map((account) => (
-                      <td key={account.accountId}>{account.trades ?? 0}</td>
-                    ))}
-                  </tr>
-                  <tr>
-                    <th scope="row">Остаток</th>
-                    {resultAccounts.map((account) => (
-                      <td key={account.accountId}>
-                        {account.endingCash == null
-                          ? "Не подтверждён"
-                          : formatMoney(account.endingCash, { currency: "RUB" })}
-                      </td>
-                    ))}
-                  </tr>
-                  <tr>
-                    <th scope="row">Выплаты</th>
-                    {resultAccounts.map((account) => (
-                      <td
-                        key={account.accountId}
-                        className={
-                          account.payouts === "Требует проверки" ? styles.needsReview : undefined
-                        }
-                      >
-                        {account.payouts ?? "0"}
-                      </td>
-                    ))}
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p>После обработки здесь появятся позиции, сделки, остатки и выплаты.</p>
-          )}
-        </section>
+        <BrokerSourcesFileTable
+          attentionRows={attentionRows}
+          error={query.isError}
+          onDelete={setDeleteFile}
+          onMapAccount={(item) => review(item)}
+          pending={query.isPending}
+          rows={fileRows}
+        />
+        <BrokerSourcesResult fileCount={items.length} files={workflow?.files ?? []} />
 
         {investmentPdfs.length > 0 && (
           <section aria-label="Сверка выплат">
@@ -1599,142 +1440,37 @@ export function BrokerSourcesIntake({
                           : allXmlPayoutsLinked
                             ? `✓ ${pdfMatched} из ${pdfCount} совпали`
                             : xmlReconciliationAvailable
-                              ? `PDF: ${pdfMatched} из ${pdfCount} строк · XML: ${xmlLinkedPayoutCount} из ${xmlPayoutCount} выплат связаны`
+                              ? `PDF: ${pdfMatched} из ${pdfCount} строк · выписка: ${xmlLinkedPayoutCount} из ${xmlPayoutCount} выплат связаны`
                               : "Сверка PDF ещё не подтверждена"
                     : "Сверка PDF ещё не подтверждена"}
             </p>
           </section>
         )}
 
-        {decisionRows.length > 0 && (
-          <section aria-label="Требуется решение">
-            <h4>Требуется решение</h4>
-            <ul className={styles.decisionList}>
-              {decisionRows.map(({ source, operation }) => {
-                const accountName =
-                  (operation.account_id === null
-                    ? null
-                    : accounts.data?.find((account) => account.id === operation.account_id)
-                        ?.name) ??
-                  recognizedAccount(source)?.name ??
-                  "Счёт не сопоставлен";
-                const actionLabel =
-                  operation.action === "account"
-                    ? "Сопоставить счёт"
-                    : operation.action === "instrument"
-                      ? "Сопоставить бумагу"
-                      : operation.classification === "external_deposit"
-                        ? "Сопоставить источник пополнения"
-                        : "Разобрать вручную";
-                const operationKey = `${source.intake_id}:${operation.occurrence.ordinal}`;
-                return (
-                  <li key={operationKey}>
-                    <div>
-                      <strong>{operation.description || "Денежная операция"}</strong>
-                      <span> · {accountName}</span>
-                      {operation.date && <span> · {formatDate(operation.date)}</span>}
-                      <span>
-                        {" "}
-                        ·{" "}
-                        {operation.signed_amount === null
-                          ? "сумма не определена"
-                          : formatMoney(operation.signed_amount, {
-                              currency: operation.currency ?? "валюта неизвестна",
-                            })}
-                      </span>
-                    </div>
-                    {operation.narrative && (
-                      <p className={styles.narrative}>Из выписки: {operation.narrative}</p>
-                    )}
-                    <p>{operation.reason}</p>
-                    <div className={styles.decisionActions}>
-                      {operation.action === "accept" ? (
-                        <Button
-                          type="button"
-                          variant="primary"
-                          size="sm"
-                          disabled={blocked || acceptingOperation !== null}
-                          onClick={() => void acceptFromSource(source, operation)}
-                        >
-                          {acceptingOperation === operationKey
-                            ? "Записываем…"
-                            : "Записать из выписки"}
-                        </Button>
-                      ) : operation.action === "instrument" && operation.security_reg_number ? (
-                        <InlineInstrumentLink
-                          monthId={month.id}
-                          operation={operation}
-                          busy={blocked || acceptingOperation !== null || month.status !== "draft"}
-                          hasOriginal={originals.current.some((candidate) =>
-                            matches(source, candidate),
-                          )}
-                          onLink={(instrumentId) =>
-                            void linkSourceInstrument(source, operation, instrumentId)
-                          }
-                        />
-                      ) : operation.action === "review" &&
-                        operation.classification === "external_deposit" ? (
-                        <>
-                          <Button
-                            type="button"
-                            variant="primary"
-                            size="sm"
-                            disabled={blocked || month.status !== "draft"}
-                            onClick={() => void acceptFundingFromSource(source, operation)}
-                          >
-                            {acceptingOperation === operationKey
-                              ? "Записываем…"
-                              : "Записать как внешнее пополнение"}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            disabled={blocked || reviewDisabled}
-                            onClick={() => openManualReview(source, true)}
-                          >
-                            Разобрать вручную
-                          </Button>
-                        </>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          disabled={blocked || reviewDisabled}
-                          onClick={() => void acceptFromSource(source, operation)}
-                        >
-                          {actionLabel}
-                        </Button>
-                      )}
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        disabled={
-                          blocked ||
-                          acceptingOperation !== null ||
-                          decliningOperation !== null ||
-                          month.status !== "draft"
-                        }
-                        onClick={() => void declineOperation(source, operation)}
-                      >
-                        Не принимать
-                      </Button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        )}
-
-        <ConfirmDialog
+        <BrokerSourcesDecisionList
+          rows={decisionDisplayRows}
+          monthId={month.id}
+          monthStatus={month.status}
+          blocked={blocked}
+          reviewDisabled={reviewDisabled}
+          acceptingOperation={acceptingOperation}
+          decliningOperation={decliningOperation}
+          onAccept={(source, operation) => void acceptFromSource(source, operation)}
+          onAcceptFunding={(source, operation) => void acceptFundingFromSource(source, operation)}
+          onManualReview={(source) => openManualReview(source, true)}
+          onDecline={(source, operation) => void declineOperation(source, operation)}
+          onLinkInstrument={(source, operation, instrumentId) =>
+            void linkSourceInstrument(source, operation, instrumentId)
+          }
+        />
+        <BrokerSourcesFundingDialog
           open={fundingConfirmation !== null}
-          title="Подтвердить внешнее пополнение?"
-          description="Подтверди, что перевод пришёл с твоего собственного внешнего счёта за пределами Hermes. Это не должен быть перевод между твоими счетами в Hermes, выплата или возврат."
-          confirmLabel="Подтвердить и записать"
           busy={confirmingFunding}
+          confirmDisabled={month.status !== "draft" || !fundingAttestation}
+          attested={fundingAttestation}
+          facts={fundingFacts}
+          messages={messages}
+          onAttestedChange={setFundingAttestation}
           onCancel={() => {
             if (!confirmingFunding) {
               if (fundingConfirmation)
@@ -1744,102 +1480,12 @@ export function BrokerSourcesIntake({
                   fundingConfirmation.operation,
                 );
               setFundingConfirmation(null);
-              setFundingAttestation({
-                externalSourceConfirmed: false,
-                debitAccountConfirmed: false,
-                postingDateConfirmed: false,
-                amountDirectionConfirmed: false,
-              });
+              setFundingAttestation(false);
               setMessages([]);
             }
           }}
-          confirmDisabled={
-            month.status !== "draft" ||
-            !fundingAttestation.externalSourceConfirmed ||
-            !fundingAttestation.debitAccountConfirmed ||
-            !fundingAttestation.postingDateConfirmed ||
-            !fundingAttestation.amountDirectionConfirmed
-          }
           onConfirm={() => void confirmExternalFunding()}
-        >
-          {fundingFacts && (
-            <dl className={styles.fundingFacts}>
-              <div>
-                <dt>Дата</dt>
-                <dd>{fundingFacts.date}</dd>
-              </div>
-              <div>
-                <dt>Счёт</dt>
-                <dd>{fundingFacts.account}</dd>
-              </div>
-              <div>
-                <dt>Сумма</dt>
-                <dd>{fundingFacts.amount}</dd>
-              </div>
-              <div>
-                <dt>Из выписки</dt>
-                <dd>{fundingFacts.narrative}</dd>
-              </div>
-            </dl>
-          )}
-          <div className={styles.fundingAttestations}>
-            <label>
-              <input
-                type="checkbox"
-                checked={fundingAttestation.externalSourceConfirmed}
-                onChange={(event) =>
-                  setFundingAttestation((current) => ({
-                    ...current,
-                    externalSourceConfirmed: event.target.checked,
-                  }))
-                }
-              />
-              Подтверждаю, что источник средств находится вне Hermes, это не внутренний перевод,
-              выплата или возврат.
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={fundingAttestation.debitAccountConfirmed}
-                onChange={(event) =>
-                  setFundingAttestation((current) => ({
-                    ...current,
-                    debitAccountConfirmed: event.target.checked,
-                  }))
-                }
-              />
-              Проверяю по банковской выписке точный счёт списания: это мой счёт вне Hermes, а не
-              учтённый здесь счёт.
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={fundingAttestation.postingDateConfirmed}
-                onChange={(event) =>
-                  setFundingAttestation((current) => ({
-                    ...current,
-                    postingDateConfirmed: event.target.checked,
-                  }))
-                }
-              />
-              Подтверждаю, что дата зачисления совпадает с датой в выписке.
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={fundingAttestation.amountDirectionConfirmed}
-                onChange={(event) =>
-                  setFundingAttestation((current) => ({
-                    ...current,
-                    amountDirectionConfirmed: event.target.checked,
-                  }))
-                }
-              />
-              Подтверждаю сумму и направление зачисления по выписке.
-            </label>
-          </div>
-          {messages.length > 0 && <p role="alert">{messages.join(" ")}</p>}
-        </ConfirmDialog>
+        />
         <ConfirmDialog
           open={deleteFile !== null}
           title="Удалить сохранённый файл?"
@@ -1883,7 +1529,7 @@ export function BrokerSourcesIntake({
         />
 
         <details ref={technicalDetails}>
-          <summary>Технические подробности</summary>
+          <summary>Подробности</summary>
           <div className={styles.technicalDetails}>
             {groups.size > 0 && (
               <section aria-label="Ручной разбор XML">
@@ -1914,7 +1560,6 @@ export function BrokerSourcesIntake({
                 })}
               </section>
             )}
-            {monthReview}
             {items.some(
               (item) => item.kind === "income_pdf" && item.state !== "financial_data_accepted",
             ) && (
@@ -1979,7 +1624,7 @@ export function BrokerSourcesIntake({
                 >
                   <SourceReportPreviewPanel
                     monthPdf={investmentPdf}
-                    xmlFiles={reportXmlFiles ?? xmlFiles}
+                    xmlFiles={xmlFiles}
                     onPendingChange={setProofPending}
                     onSaved={() => {
                       void client.invalidateQueries({ queryKey: ["source-returns"] });
@@ -2021,9 +1666,9 @@ export function BrokerSourcesIntake({
                 )}
               </section>
             )}
-            {children}
           </div>
         </details>
+        {children}
         <ConfirmDialog
           open={finishPdf}
           title={copy.finishReview}

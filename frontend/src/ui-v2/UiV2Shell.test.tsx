@@ -29,7 +29,7 @@ const draftStatus: MonthWorkingStatus = {
     source: "manual",
   },
   completed_steps: 4,
-  total_steps: 10,
+  total_steps: 9,
 };
 
 function closedStatus(): MonthWorkingStatus {
@@ -386,8 +386,8 @@ describe("UiV2MonthPlate", () => {
     respondWith(draftStatus);
     renderShell();
     const plate = await screen.findByRole("link", { name: /Рабочий месяц/ });
-    expect(plate).toHaveAccessibleName(/^Рабочий месяц: Ноябрь.2031, 4 из 10 шагов$/);
-    expect(plate).toHaveTextContent("4 из 10 шагов");
+    expect(plate).toHaveAccessibleName(/^Рабочий месяц: Ноябрь.2031, 4 из 9 шагов$/);
+    expect(plate).toHaveTextContent("4 из 9 шагов");
     expect(plate).toHaveAttribute("href", "/v2/close?month=7");
   });
 

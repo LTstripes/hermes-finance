@@ -67,7 +67,7 @@ beforeEach(() => {
   vi.mocked(readSourceIntake).mockResolvedValue(structuredClone(intake));
 });
 
-it("selects an existing unbound intake and reattaches the exact original without a month", async () => {
+it("reads a saved unbound intake and routes new uploads to a month", async () => {
   const user = userEvent.setup();
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -81,14 +81,13 @@ it("selects an existing unbound intake and reattaches the exact original without
   );
   expect(await screen.findByRole("heading", { name: "Разбор источника" })).toBeVisible();
   await user.selectOptions(await screen.findByLabelText("Сохранённый разбор"), "1");
-  expect(
-    await screen.findByText(/без привязки к счёту в приложении или отчётному месяцу/),
-  ).toBeVisible();
-  await user.upload(
-    screen.getByLabelText("Точный оригинал XML"),
-    new File(["<synthetic/>"], "synthetic.xml", { type: "application/xml" }),
-  );
-  expect(await screen.findByTestId("provisional-panel")).toHaveTextContent("1:synthetic.xml");
+  expect(await screen.findByText(/без привязки к счёту или месяцу/)).toBeVisible();
+  expect(await screen.findByTestId("provisional-panel")).toHaveTextContent("1:no-file");
   expect(vi.mocked(listAllSourceIntakes)).toHaveBeenCalledOnce();
   expect(vi.mocked(readSourceIntake)).toHaveBeenCalledWith(1, expect.any(AbortSignal));
+  expect(screen.getByRole("link", { name: "Загрузить в месяце…" })).toHaveAttribute(
+    "href",
+    "/v2/close?panel=brokers",
+  );
+  expect(screen.queryByLabelText("Точный оригинал XML")).not.toBeInTheDocument();
 });

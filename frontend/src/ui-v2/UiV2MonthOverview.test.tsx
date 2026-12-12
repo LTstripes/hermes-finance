@@ -51,11 +51,16 @@ describe("Month overview (#1079 stage 2)", () => {
       expect(tile).toHaveTextContent(amount === null ? "—" : amount === "0.00" ? "0" : "0,01");
     },
   );
-  it("uses the backend remark counts in closed steps and total instead of raw diagnostics", () => {
+  it("uses the deduplicated backend remarks in the closed warning total", () => {
     const workflow = makeUiV2Workflow();
     workflow.month.status = "closed";
     workflow.checklist = makeUiV2Checklist({ closed: true, attention: true });
     workflow.checklist.remark_count = 3;
+    workflow.checklist.remarks = [
+      { severity: "hard_blocker", code: "same", message: "First", context: {} },
+      { severity: "hard_blocker", code: "blocker", message: "Second", context: {} },
+      { severity: "warning", code: "warning", message: "Third", context: {} },
+    ];
     const positions = workflow.checklist.steps.find((step) => step.id === "positions");
     if (!positions) throw new Error("Fixture missing");
     positions.remark_count = 3;
@@ -140,7 +145,7 @@ describe("Month overview (#1079 stage 2)", () => {
     expect(isIncompleteMonthDraft(workflow)).toBe(false);
   });
 
-  it("keeps Close available, with progress and three checklist-ordered next steps without expenses", () => {
+  it("keeps Close available and links the remaining checklist steps", () => {
     const workflow = makeUiV2Workflow();
     workflow.checklist = makeUiV2Checklist();
     const brokers = workflow.checklist.steps.find((step) => step.id === "brokers");
@@ -150,11 +155,15 @@ describe("Month overview (#1079 stage 2)", () => {
     renderOverview(workflow);
     expect(screen.getByText(INCOMPLETE_MONTH_COPY)).toBeVisible();
     const remaining = screen.getByRole("navigation", { name: "Что осталось" });
-    expect(
-      within(remaining)
-        .getAllByRole("link")
-        .map((link) => link.getAttribute("href")),
-    ).toEqual([pathFor("income"), pathFor("budget"), pathFor("brokers")]);
+    const links = within(remaining).getAllByRole("link");
+    expect(links.slice(0, 3).map((link) => link.getAttribute("href"))).toEqual([
+      pathFor("income"),
+      pathFor("budget"),
+      pathFor("brokers"),
+    ]);
+    expect(links).toHaveLength(4);
+    expect(links[3]).toHaveTextContent("и ещё 1");
+    expect(links[3]).toHaveAttribute("href", pathFor(""));
     expect(screen.getByRole("progressbar")).toHaveAttribute(
       "value",
       String(workflow.checklist.completed_count),
@@ -203,12 +212,12 @@ describe("Month overview (#1079 stage 2)", () => {
     const nav = screen.getByRole("navigation", { name: "Разделы месяца" });
     expect(within(nav).getAllByRole("link")).toHaveLength(10);
     expect(within(nav).getByRole("heading", { level: 2 })).toHaveTextContent("Что требует решения");
-    expect(within(nav).getByText("5 из 10")).toBeVisible();
+    expect(within(nav).getAllByText("Готово 4 из 9")).toHaveLength(2);
 
     const brokers = within(nav).getByRole("link", { name: /Брокерские выписки/ });
     expect(brokers).toHaveAccessibleName(/требует решения/);
     expect(brokers).toHaveTextContent("1 замечание требует решения");
-    expect(brokers).toHaveTextContent("2 выписки");
+    expect(brokers).toHaveTextContent("2 файла");
 
     const income = within(nav).getByRole("link", { name: /Зарплата и другие доходы/ });
     expect(income).toHaveTextContent("Не заполнено");
@@ -221,7 +230,6 @@ describe("Month overview (#1079 stage 2)", () => {
       "Ожидается ещё 4 выплаты",
     );
 
-    expect(within(nav).getByText("Готово 5 из 10")).toBeVisible();
     expect(within(nav).getByRole("link", { name: "Закрыть месяц" })).toHaveAttribute(
       "href",
       pathFor("close"),
@@ -326,7 +334,7 @@ describe("Month overview (#1079 stage 2)", () => {
       expect(link).toHaveAttribute("data-state", "noted");
       expect(link).not.toHaveTextContent("1 замечание");
       expect(link).not.toHaveTextContent(/!|требует решения|требуют решения/);
-      expect(link.querySelector('[aria-hidden="true"]')).toHaveTextContent("✓");
+      expect(link.querySelector('[aria-hidden="true"]')).toHaveTextContent("·");
     }
   });
 

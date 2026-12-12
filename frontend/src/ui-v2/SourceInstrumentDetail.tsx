@@ -5,7 +5,8 @@ import type {
   InstrumentEvent,
   InstrumentMetric,
 } from "../api/sourceReturns";
-import { formatDate } from "../lib/format";
+import { formatDate, formatMoney, formatPercent } from "../lib/format";
+import { fromKopecks } from "../lib/money";
 import { reasonCopy } from "../lib/reasonCopy";
 import styles from "./UiV2BondSlice.module.css";
 
@@ -23,28 +24,31 @@ export function money(value: number | string | null): string {
   if (value === null) return "Неизвестно";
   if ((typeof value === "number" && !Number.isSafeInteger(value)) || !/^-?\d+$/.test(String(value)))
     return "Недоступна точная сумма";
-  const minor = BigInt(value);
-  const abs = minor < 0n ? -minor : minor;
-  return `${minor < 0n ? "−" : ""}${new Intl.NumberFormat("ru-RU").format(abs / 100n)},${String(abs % 100n).padStart(2, "0")} ₽`;
+  return formatMoney(fromKopecks(BigInt(value)));
 }
 /** Decimal fraction to percentage display, HALF_UP at four places, without binary floats. */
 export function rate(value: string | null): string {
   const match = value?.match(/^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/);
   if (!match) return "Недоступен";
   const negative = match[1] === "-";
-  const major = match[2];
-  const fraction = match[3] ?? "";
+  const digits = `${match[2]}${match[3] ?? ""}`.replace(/^0+(?=\d)/, "");
   const exponent = Number(match[4] ?? "0");
   if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 1000) return "Недоступен";
-  const places = fraction.length - exponent;
-  const denominator = 10n ** BigInt(Math.max(0, places));
-  const numerator = BigInt(major + fraction) * 1000000n * 10n ** BigInt(Math.max(0, -places));
-  const scaled =
-    numerator / denominator + ((numerator % denominator) * 2n >= denominator ? 1n : 0n);
-  const tail = String(scaled % 10000n)
-    .padStart(4, "0")
-    .replace(/0+$/, "");
-  return `${negative && scaled !== 0n ? "−" : ""}${new Intl.NumberFormat("ru-RU").format(scaled / 10000n)}${tail ? `,${tail}` : ""} %`;
+  const places = (match[3]?.length ?? 0) - exponent - 2;
+  let percentage: string;
+  if (places <= 0) {
+    if (-places > 1000) return "Недоступен";
+    percentage = `${digits}${"0".repeat(-places)}`;
+  } else {
+    const point = digits.length - places;
+    percentage =
+      point > 0
+        ? `${digits.slice(0, point)}.${digits.slice(point)}`
+        : `0.${"0".repeat(-point)}${digits}`;
+  }
+  return formatPercent(`${negative ? "-" : ""}${percentage}`, { digits: 4, empty: "Недоступен" })
+    .replace(/,?0+%$/, "%")
+    .replace("%", " %");
 }
 export const observed = (value: string | null) => value ?? "Неизвестно";
 export const statusLabel = (value: InstrumentMetric<unknown>["status"]) =>

@@ -253,7 +253,7 @@ it("rejects a response that does not match the requested evaluation", async () =
   await user.click(screen.getByRole("button", { name: "Рассчитать условный результат" }));
   await waitFor(() => expect(readSourceIntakeResult).toHaveBeenCalledOnce());
   expect(
-    await screen.findByText("Ответ не соответствует выбранному сценарию. Повторите расчёт."),
+    await screen.findByText("Ответ не соответствует выбранному сценарию. Повтори расчёт."),
   ).toBeVisible();
   expect(screen.queryByTestId("source-intake-result")).toBeNull();
 });

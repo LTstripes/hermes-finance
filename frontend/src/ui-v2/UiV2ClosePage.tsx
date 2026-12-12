@@ -23,9 +23,10 @@ import {
   parseAlfaStatementTransientOutcome,
 } from "../components/month-close/statementOutcome";
 import { useMonthCloseLifecycle } from "../components/month-close/useMonthCloseLifecycle";
-import { Button, ConfirmDialog } from "../components/ui";
+import { Badge, Button, ConfirmDialog } from "../components/ui";
 import { OverflowMenu, OverflowMenuItem } from "../components/ui/OverflowMenu";
 import { formatDate, formatMonth } from "../lib/format";
+import { MONTH_STATUS_LABELS } from "../lib/labels";
 import { queryKeys } from "../queryClient";
 import { MonthDraftPayouts } from "./MonthDraftPayouts";
 import { MonthNavigationGuard } from "./MonthNavigationGuard";
@@ -103,10 +104,10 @@ function MonthStatusChip({
 }) {
   const closed = month.status === "closed";
   return (
-    <span className={overviewStyles.chip} data-state={closed ? "closed" : "draft"}>
-      <span>{closed ? "Месяц закрыт" : "Черновик"}</span>
-      <span>· снимок {month.snapshot_date ? formatDate(month.snapshot_date) : "не указан"}</span>
-    </span>
+    <Badge className={overviewStyles.chip} tone={closed ? "closed" : "draft"}>
+      {MONTH_STATUS_LABELS[month.status]}
+      {month.snapshot_date ? ` · снимок ${formatDate(month.snapshot_date)}` : ""}
+    </Badge>
   );
 }
 
@@ -347,15 +348,21 @@ export default function UiV2ClosePage() {
         : []);
     const blocked = !closed && !workflow.readiness.can_close;
     const incomplete = isIncompleteMonthDraft(workflow);
-    const blockers = blocked ? findings.filter((item) => item.severity === "hard_blocker") : [];
-    const remaining = blocked
-      ? findings.filter((item) => item.severity !== "hard_blocker")
-      : findings;
-    const findingCount =
-      workflow.checklist?.remark_count ??
-      (workflow.final_review.available
-        ? findings.length
-        : workflow.readiness.hard_blocker_count + workflow.readiness.warning_count);
+    const blockerFindings = findings.filter((item) => item.severity === "hard_blocker");
+    const warningFindings = findings.filter((item) => item.severity === "warning");
+    const blockerCount = workflow.checklist
+      ? blockerFindings.length
+      : workflow.final_review.available
+        ? blockerFindings.length
+        : workflow.readiness.hard_blocker_count;
+    const warningCount = workflow.checklist
+      ? warningFindings.length
+      : workflow.final_review.available
+        ? warningFindings.length
+        : workflow.readiness.warning_count;
+    const blockers = blocked ? blockerFindings : [];
+    const remaining = blocked ? warningFindings : findings;
+    const findingCount = blockerCount + warningCount;
     const panelLabel =
       panel && panel in MONTH_STEP_COPY
         ? panel === "close" && closed
@@ -494,9 +501,9 @@ export default function UiV2ClosePage() {
                         : incomplete
                           ? INCOMPLETE_MONTH_COPY
                           : blocked
-                            ? `Нужно исправить: ${workflow.readiness.hard_blocker_count}`
-                            : findingCount
-                              ? `Можно закрыть с замечаниями: ${findingCount}`
+                            ? `Нужно исправить: ${blockerCount}`
+                            : warningCount
+                              ? `Можно закрыть с замечаниями: ${warningCount}`
                               : "Можно закрывать"}
                     </h2>
                     {closed ? (
@@ -513,6 +520,12 @@ export default function UiV2ClosePage() {
                       <>
                         {!incomplete ? <p>Закрытие не подтверждает полноту данных.</p> : null}
                         <MonthReadiness checklist={workflow.checklist} />
+                        {blockerCount > 0 || warningCount > 0 ? (
+                          <div className={monthStyles.closeFindingCounts}>
+                            <p>Мешает закрыть: {blockerCount}</p>
+                            <p>Замечания: {warningCount}</p>
+                          </div>
+                        ) : null}
                       </>
                     )}
                   </div>
@@ -613,7 +626,7 @@ export default function UiV2ClosePage() {
         <>
           <div className={overviewStyles.headingMeta}>
             <p className={styles.eyebrow}>Месяц</p>
-            <Link className={overviewStyles.allMonths} to="/v2/data/months">
+            <Link className={overviewStyles.allMonths} to="/v2/reports">
               Все месяцы →
             </Link>
           </div>

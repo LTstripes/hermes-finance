@@ -138,7 +138,7 @@ export function ReturnsBasket({
         ))}
       </fieldset>
       {!valid ? (
-        <p role="status">Выберите корректный период и категории.</p>
+        <p role="status">Выбери корректный период и категории.</p>
       ) : !parts.length ? (
         <p role="status">Выбери хотя бы одну категорию</p>
       ) : contextError || query.isError ? (

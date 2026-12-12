@@ -56,7 +56,7 @@ function ReserveSettings({ data }: { data: ReserveView }) {
         ...plan.categories.map((row) => row.estimate),
       ].some((value) => value !== null && !currencyPattern.test(value))
     ) {
-      setError("Проверьте суммы. Допустимы до 14 цифр и до двух знаков после запятой.");
+      setError("Проверь суммы. Допустимы до 14 цифр и до двух знаков после запятой.");
       return;
     }
     setPending(true);
@@ -181,9 +181,8 @@ function ReserveSettings({ data }: { data: ReserveView }) {
         <fieldset disabled={pending} className={styles.reserveFields}>
           <legend>Переменные обязательные расходы</legend>
           <p>
-            Для ручной оценки укажите только переменную часть расходов. Регулярные платежи с
-            отдельным правилом прибавятся к ней. Оставьте поле пустым для среднего по выбранным
-            месяцам.
+            Для ручной оценки укажи только переменную часть расходов. Регулярные платежи с отдельным
+            правилом прибавятся к ней. Оставь поле пустым для среднего по выбранным месяцам.
           </p>
           {categories.map((row) => {
             const sel = plan.categories.find((c) => c.id === row.id);
@@ -354,7 +353,7 @@ export default function SpendingReservePage() {
         ) : (
           <>
             {!hasPlan && !settingsOpen && (
-              <p>Выберите счета для резерва и укажите обязательные расходы в настройках подушки.</p>
+              <p>Выбери счета для резерва и укажи обязательные расходы в настройках подушки.</p>
             )}
             <div
               id="reserve-settings"
@@ -554,7 +553,7 @@ export default function SpendingReservePage() {
                           <Td>{row.name}</Td>
                           <Td>
                             {row.method === "estimate"
-                              ? "Ваша оценка переменных расходов"
+                              ? "Твоя оценка переменных расходов"
                               : data.plan.months.length
                                 ? `Переменные расходы · среднее за ${data.plan.months.map((m) => formatMonthKey(m)).join(", ")}`
                                 : "Месяцы для среднего не выбраны"}
@@ -571,8 +570,8 @@ export default function SpendingReservePage() {
                 {data.basis.some((c) => c.method === "history") && (
                   <p className={sheet.gapNote}>
                     Среднее исключает покупки с отдельным графиком и подтверждённые оплаты по нему.
-                    Для других оплат по тому же графику подтвердите связь в карточке покупки или
-                    укажите переменную часть вручную.
+                    Для других оплат по тому же графику подтверди связь в карточке покупки или укажи
+                    переменную часть вручную.
                   </p>
                 )}
                 {data.history_coverage.length > 0 && (

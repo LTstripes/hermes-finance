@@ -11,7 +11,7 @@ describe("diagnosticCopy", () => {
     const copy = diagnosticCopy(key);
     expect(copy.title).toContain(label);
     expect(copy.detail).not.toContain("не умеет подробнее");
-    expect(copy.detail).not.toMatch(/нажмите|автоматически|счёт \d+|\d{4}-\d{2}-\d{2}/i);
+    expect(copy.detail).not.toMatch(/нажми|автоматически|счёт \d+|\d{4}-\d{2}-\d{2}/i);
     expect(hasWorkingAction("source_required")).toBe(false);
   });
   it("maps exact keys without substring heuristics", () => {

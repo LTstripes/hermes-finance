@@ -13,8 +13,9 @@ import {
   type RiskSupportIssue,
 } from "../api/riskAllocation";
 import type { ReportingMonth } from "../api/types";
-import { HelpTip, Table, Td, Th } from "../components/ui";
+import { Badge, HelpTip, Table, Td, Th } from "../components/ui";
 import { formatDate, formatMoney, formatMonth, formatPercent } from "../lib/format";
+import { MONTH_STATUS_LABELS } from "../lib/labels";
 import {
   ASSET_CLASS_LABELS,
   sourceKindLabel,
@@ -387,7 +388,7 @@ export default function UiV2CapitalAllocationPage() {
             {sortReportingMonths(monthsQuery.data ?? []).map((candidate) => (
               <option key={candidate.id} value={candidate.id}>
                 {formatMonth(candidate.year, candidate.month)} ·{" "}
-                {candidate.status === "closed" ? "закрыт" : "черновик"}
+                {MONTH_STATUS_LABELS[candidate.status]}
               </option>
             ))}
           </select>
@@ -397,7 +398,7 @@ export default function UiV2CapitalAllocationPage() {
             <span>Месяц</span>
             <strong>
               {formatMonth(month.year, month.month)} ·{" "}
-              {month.status === "closed" ? "закрыт" : "черновик"}
+              <Badge tone={month.status}>{MONTH_STATUS_LABELS[month.status]}</Badge>
             </strong>
           </div>
           <div>
@@ -413,7 +414,6 @@ export default function UiV2CapitalAllocationPage() {
         </section>
         {portfolioEmpty ? <UiV2WidgetState title="Портфель пуст" /> : null}
         <PortfolioCoverageNote coverage={data.portfolio_source_coverage} />
-        <h2 className={styles.groupTitle}>Распределение</h2>
         <div className={styles.grid}>
           <Allocation metric={data.allocation_by_asset_class} title="По классам активов" />
           <Allocation account metric={data.allocation_by_account} title="По счетам" />

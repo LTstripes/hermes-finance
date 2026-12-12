@@ -137,7 +137,7 @@ describe("UiV2IisAccountForms", () => {
     };
     const user = userEvent.setup();
     renderForms();
-    await screen.findByText("Указанная вами контрольная дата: 2031-01-12");
+    await screen.findByText("Указанная тобой контрольная дата: 2031-01-12");
     await user.selectOptions(screen.getByLabelText("Тип ИИС"), "type_b");
     await user.click(screen.getByRole("button", { name: "Сохранить профиль" }));
     await waitFor(() =>

@@ -208,7 +208,7 @@ export async function getInvestmentReports(
     { signal },
   );
   if (!object(response) || !list(response.reports, savedReport)) {
-    throw new Error("Сохранённые PDF-связи не удалось проверить. Обновите чтение; числа скрыты.");
+    throw new Error("Сохранённые PDF-связи не удалось проверить. Обнови чтение; числа скрыты.");
   }
   return response as { reports: SavedInvestmentReport[] };
 }

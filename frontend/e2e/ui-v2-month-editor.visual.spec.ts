@@ -1417,7 +1417,7 @@ test("ui-v2 Month payout entry source actual forecast historical date Back Reloa
   const dates = page.getByLabel("Сохранённая дата количества");
   await dates.selectOption("2030-04-30");
   await expect(page).toHaveURL(/payout_as_of=2030-04-30/);
-  await expect(page.getByText(/не заменяет закрывающий EOD 2030-05-31/)).toBeVisible();
+  await expect(page.getByText(/не заменяет остаток на конец месяца 2030-05-31/)).toBeVisible();
   expect(previewBodies).toEqual([]);
   await expect(
     page.getByRole("button", { name: "Запросить предварительные выплаты Т-Инвест" }),

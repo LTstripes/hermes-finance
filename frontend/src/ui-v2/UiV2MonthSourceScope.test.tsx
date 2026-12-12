@@ -321,7 +321,11 @@ it("late Preview from A cannot revive after B→A", async () => {
   chooseAccount("A");
   await act(async () => late.resolve(preview));
   expect(screen.queryByRole("button", { name: /Сохранить данные месяца/ })).toBeNull();
-  expect(screen.getByLabelText("Выбрать файл XML для проверки")).toBeEnabled();
+  expect(
+    screen
+      .getAllByRole("link", { name: "Загрузить в этом месяце…" })
+      .every((link) => link.getAttribute("href") === "/v2/close?month=1&panel=brokers"),
+  ).toBe(true);
 });
 it.each([false, true])(
   "pending Apply / lost ACK (%s) retains same intent and GET recovers before B is exposed",

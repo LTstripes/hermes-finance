@@ -352,7 +352,7 @@ function IisAccountCard({
       <p className={styles.accountMeta}>
         Открыт {formatDate(account.opened_at)}
         {account.eligible_close_at ? (
-          <> · Указанная вами контрольная дата · {formatDate(account.eligible_close_at)}</>
+          <> · Указанная тобой контрольная дата · {formatDate(account.eligible_close_at)}</>
         ) : null}
       </p>
       <Link
@@ -437,7 +437,7 @@ export default function UiV2TaxIisPage() {
     rawMonth === undefined ? undefined : monthValues.length === 1 ? parseMonthId(rawMonth) : null;
   const monthContextError =
     monthValues.length > 1 || (rawMonth !== undefined && monthContext === null)
-      ? "В ссылке указан некорректный месяц. Выберите доступный отчётный месяц."
+      ? "В ссылке указан некорректный месяц. Выбери доступный отчётный месяц."
       : null;
   const returnQuery = searchParams.toString();
   const incomeReturnTo = `/v2/income${returnQuery ? `?${returnQuery}` : ""}`;
@@ -534,9 +534,9 @@ export default function UiV2TaxIisPage() {
 
   return (
     <UiV2Shell
-      showRefresh={false}
       active="income"
       busy={monthsLoading || plannerLoading}
+      onRefresh={() => setRefreshSequence((sequence) => sequence + 1)}
       header={<h1>Доход и планы</h1>}
     >
       <IncomeTabs active="tax" monthId={selectedMonthId} />
@@ -558,9 +558,7 @@ export default function UiV2TaxIisPage() {
                 }}
                 value={selectedMonthId ?? ""}
               >
-                {selectedMonthId === null ? (
-                  <option value="">Выберите отчётный месяц</option>
-                ) : null}
+                {selectedMonthId === null ? <option value="">Выбери отчётный месяц</option> : null}
                 {selectedMonthIsUnavailable ? (
                   <option value={selectedMonthId ?? ""}>Выбранный месяц недоступен в списке</option>
                 ) : null}
@@ -575,14 +573,6 @@ export default function UiV2TaxIisPage() {
           ) : (
             <span className={sharedStyles.loading}>Нет отчётных месяцев в списке.</span>
           )}
-          <button
-            className={styles.toolbarButton}
-            disabled={plannerLoading || monthContextError !== null}
-            onClick={() => setRefreshSequence((sequence) => sequence + 1)}
-            type="button"
-          >
-            Обновить
-          </button>
           <Link className={styles.backLink} to={incomeReturnTo}>
             ← Доход и планы
           </Link>

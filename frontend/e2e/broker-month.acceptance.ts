@@ -31,46 +31,31 @@ async function uploadOriginal(
   )
     await monthPanel(page, "brokers");
   let intakeId: number;
-  if (historical) {
-    await openDisclosure(page, "Подробнее о разборе файлов");
-    const uploaded = page.waitForResponse(
-      (r) => r.url().endsWith("/api/broker-months/intakes") && r.request().method() === "POST",
-    );
-    await openDisclosure(page, "Исходники и повторный выбор файла");
-    await page.getByLabel("XML-файлы", { exact: true }).setInputFiles(file);
-    const response = await uploaded;
-    expect(response.ok()).toBe(true);
-    intakeId = (await response.json()).intake_id;
-    await page
-      .getByRole("button", { name: `Открыть разбор загрузки #${intakeId}`, exact: true })
-      .click();
-  } else {
-    const uploaded = page.waitForResponse(
-      (r) =>
-        /\/api\/months\/\d+\/broker-sources$/.test(new URL(r.url()).pathname) &&
-        r.request().method() === "POST",
-    );
-    const input = page.getByLabel("Загрузить файлы", { exact: true });
-    await expect(input).toBeEnabled();
-    await input.setInputFiles(file);
-    const response = await uploaded;
-    expect(response.ok()).toBe(true);
-    const ack = await response.json();
-    expect(ack.financial_effects).toBe(0);
-    expect(ack.results).toHaveLength(1);
-    expect(ack.results[0].error).toBeNull();
-    intakeId = ack.results[0].item.intake_id;
-    expect(intakeId).toEqual(expect.any(Number));
-    // The saved-source list identifies this exact original even when two
-    // uploads have the same account. Opening it carries the retained File.
-    await openDisclosure(page, "Подробнее о разборе файлов");
-    const review = page.getByRole("button", {
-      name: `Разобрать и исправить #${intakeId}`,
-      exact: true,
-    });
-    await expect(review).toBeEnabled();
-    await review.click();
-  }
+  const uploaded = page.waitForResponse(
+    (r) =>
+      /\/api\/months\/\d+\/broker-sources$/.test(new URL(r.url()).pathname) &&
+      r.request().method() === "POST",
+  );
+  const input = page.getByLabel("Загрузить файлы", { exact: true });
+  await expect(input).toBeEnabled();
+  await input.setInputFiles(file);
+  const response = await uploaded;
+  expect(response.ok()).toBe(true);
+  const ack = await response.json();
+  expect(ack.financial_effects).toBe(0);
+  expect(ack.results).toHaveLength(1);
+  expect(ack.results[0].error).toBeNull();
+  intakeId = ack.results[0].item.intake_id;
+  expect(intakeId).toEqual(expect.any(Number));
+  // Opening a saved source uses the same retained original from the sole
+  // broker-statements upload point.
+  await openDisclosure(page, "Подробнее о разборе файлов");
+  const review = page.getByRole("button", {
+    name: `Разобрать и исправить #${intakeId}`,
+    exact: true,
+  });
+  await expect(review).toBeEnabled();
+  await review.click();
   await waitForSourceSelection(page, intakeId, historical ? file.name : undefined);
   await expect(
     page.getByText(`Оригинал в текущем сеансе: ${file.name}.`, { exact: false }),
@@ -123,13 +108,16 @@ function expectFinancialInventoryUnchanged(
   }
 }
 async function openDisclosure(page: Page, name: string) {
-  const technical = page.getByText("Технические подробности", { exact: true });
+  const technical = page.getByText("Подробности", { exact: true });
   const count = await technical.count();
   const actualName =
     name === "Подробнее о разборе файлов" ||
     name === "Подробности источников и исправление сопоставлений"
-      ? "Технические подробности"
-      : name;
+      ? "Подробности"
+      : name === "Подробности разбора и сохранение месяца" ||
+          name === "Исходники и повторный выбор файла"
+        ? "Подробнее о данных и закрытии"
+        : name;
   if (count && !(await technical.evaluate((element) => element.closest("details")?.open)))
     await technical.click();
   const summary = page.getByText(actualName, { exact: true });
@@ -138,8 +126,16 @@ async function openDisclosure(page: Page, name: string) {
     await summary.click();
   await expect(summary.locator("..")).toHaveAttribute("open", "");
 }
+async function stayIfDiscardPromptOpen(page: Page) {
+  const stay = page.getByRole("button", {
+    name: "Остаться",
+    exact: true,
+  });
+  if (await stay.isVisible()) await stay.click();
+}
 async function showSourceReview(page: Page) {
   await openDisclosure(page, "Подробнее о разборе файлов");
+  await stayIfDiscardPromptOpen(page);
   await openDisclosure(page, "Подробности разбора и сохранение месяца");
 }
 async function selectSourceAccount(page: Page, value: string) {
@@ -162,7 +158,9 @@ async function selectSourceAccount(page: Page, value: string) {
 async function reloadWorkspace(page: Page) {
   await page.reload();
   if (new URL(page.url()).searchParams.get("panel") === "brokers") {
+    await stayIfDiscardPromptOpen(page);
     await openDisclosure(page, "Подробнее о разборе файлов");
+    await stayIfDiscardPromptOpen(page);
     await showSourceReview(page);
   }
 }
@@ -209,10 +207,11 @@ test("October primary entry exposes saved sources and historical stock/bond quan
   await monthPanel(page, "brokers");
   const sources = page.getByTestId("month-month-sources");
   await expect(sources.getByRole("region", { name: "Брокерские выписки" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Проверка выписки", level: 4 })).toBeVisible();
   await expect(page.getByLabel("Загрузить файлы", { exact: true })).toBeHidden();
-  await expect(
-    sources.getByText("Технические подробности", { exact: true }).locator(".."),
-  ).not.toHaveAttribute("open");
+  await expect(sources.getByText("Подробности", { exact: true }).locator("..")).not.toHaveAttribute(
+    "open",
+  );
   await openDisclosure(page, "Подробнее о разборе файлов");
   await expect(sources.getByText(/Для выбранного счёта выписок этого периода нет/)).toBeVisible();
   const manual = async () =>
@@ -231,10 +230,36 @@ test("October primary entry exposes saved sources and historical stock/bond quan
       ).body(),
     })),
   );
-  await openDisclosure(page, "Исходники и повторный выбор файла");
-  await sources.getByLabel("XML-файлы").setInputFiles(files);
-  for (const file of files)
-    await expect(sources.getByText(`${file.name}: Сохранен`, { exact: true })).toBeVisible();
+  await expect(sources.getByLabel("XML-файлы")).toHaveCount(0);
+  const uploadLink = sources.getByRole("link", { name: "Загрузить в этом месяце…" });
+  await expect(uploadLink).toHaveCount(2);
+  await expect(uploadLink.first()).toHaveAttribute(
+    "href",
+    `/v2/close?month=${month.id}&panel=brokers`,
+  );
+  await expect(uploadLink.last()).toHaveAttribute(
+    "href",
+    `/v2/close?month=${month.id}&panel=brokers`,
+  );
+  for (const [index, file] of files.entries()) {
+    const requestId = `issue1325-source-${index}`;
+    const saved = await request.post("/api/broker-months/intakes", {
+      multipart: {
+        file: { name: file.name, mimeType: file.mimeType, buffer: file.buffer },
+        intent: JSON.stringify({
+          request_id: requestId,
+          account_id: null,
+          reporting_month_id: null,
+        }),
+      },
+    });
+    expect(saved.ok()).toBe(true);
+    const ack = await saved.json();
+    expect(ack.request_id).toBe(requestId);
+    expect((await request.get(`/api/broker-months/intakes/${ack.intake_id}`)).ok()).toBe(true);
+  }
+  await page.reload();
+  await openDisclosure(page, "Подробнее о разборе файлов");
   const picker = sources.getByLabel("Счёт источника месяца");
   // The source status is immediate; the return card waits for a separate account read.
   // Synchronize on that exact response before asserting its missing-month branch.
@@ -261,9 +286,11 @@ test("October primary entry exposes saved sources and historical stock/bond quan
   ).toEqual([]);
   await openDisclosure(page, "Подробнее о разборе файлов");
   const monthlyReturn = page.getByRole("region", { name: "Предварительная доходность месяца" });
-  const unavailable = monthlyReturn.getByText(/нет доказанных границ этого месяца/);
+  const unavailable = monthlyReturn.getByText(
+    /Доходность пока не посчитать: нет подтверждённого остатка на начало месяца \(2035-09-30\) и конец месяца \(2035-10-31\)/,
+  );
   await expect(unavailable).toBeVisible();
-  await expect(unavailable).toContainText("EOD 2035-09-30 и 2035-10-31");
+  await expect(unavailable).toContainText("Нужна выписка за полный месяц");
   await expect(monthlyReturn).not.toContainText(/[%₽]/);
   const sourceStatus = sources.getByRole("region", { name: "Состояние источников месяца" });
   await expect(sourceStatus).toContainText("Полных месячных оригиналов: 0");
@@ -307,7 +334,9 @@ test("October primary entry exposes saved sources and historical stock/bond quan
   ).toBeVisible();
   await dates.selectOption("2035-09-30");
   await expect(instruments.getByText(/Наблюдаемое количество: 2 на 2035-09-30/)).toBeVisible();
-  await expect(instruments.getByText(/не заменяет закрывающий EOD 2035-10-31/)).toBeVisible();
+  await expect(
+    instruments.getByText(/не заменяет остаток на конец месяца 2035-10-31/),
+  ).toBeVisible();
   expect(await manual()).toEqual(before);
   expect(forbidden).toEqual([]);
   expect(previews).toHaveLength(0);
@@ -1408,7 +1437,7 @@ test("automatic DRAFT Apply recovers a lost acknowledgement by exact GET without
   await expect(result.getByRole("rowheader", { name: "Позиций" })).toBeVisible({
     timeout: 30_000,
   });
-  await expect(result.getByRole("rowheader")).toHaveCount(4);
+  await expect(result.getByRole("rowheader")).toHaveCount(5);
   const fileRow = page
     .getByRole("region", { name: "Файлы месяца" })
     .getByRole("row")
@@ -1668,7 +1697,7 @@ test("durable full source observations survive reload and reviewed currency over
   ).toEqual({ RU000A008815: "USD" });
 });
 
-test("Month workspace: two accounts, valid/broken/valid XML, replay, Back/Reload, corrections and Close with warnings", async ({
+test("Month workspace: saved sources filter by account, Back/Reload, corrections and Close with warnings", async ({
   page,
   request,
 }, info) => {
@@ -1771,11 +1800,9 @@ test("Month workspace: two accounts, valid/broken/valid XML, replay, Back/Reload
     mimeType: "application/xml",
     buffer: Buffer.from("<broken>"),
   };
-  let saves = 0;
   const financialPosts: string[] = [];
   page.on("request", (sent) => {
     const path = new URL(sent.url()).pathname;
-    if (sent.method() === "POST" && path === "/api/broker-months/intakes") saves++;
     if (sent.method() === "POST" && (path.endsWith("/apply") || path.endsWith("/close")))
       financialPosts.push(path);
   });
@@ -1785,23 +1812,49 @@ test("Month workspace: two accounts, valid/broken/valid XML, replay, Back/Reload
   await monthPanel(page, "brokers");
   const sourcePanel = page.getByRole("region", { name: "Брокерские выписки", exact: true });
   await openDisclosure(page, "Подробнее о разборе файлов");
-  let failedRead = false;
-  await page.route(/\/api\/broker-months\/intakes\/\d+$/, async (route) => {
-    if (!failedRead && route.request().method() === "GET") {
-      failedRead = true;
-      await route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
-    } else await route.continue();
-  });
-  await openDisclosure(page, "Исходники и повторный выбор файла");
-  await sourcePanel.getByLabel("XML-файлы").setInputFiles([fileA, fileBad, fileB]);
-  const retry = sourcePanel.getByRole("button", { name: /^Повторить чтение / });
-  await expect(retry).toBeEnabled();
-  expect(saves).toBe(3);
-  await expect(sourcePanel.getByText("broken.xml: Не сохранен", { exact: true })).toBeVisible();
+  await expect(sourcePanel.getByLabel("XML-файлы")).toHaveCount(0);
+  const uploadLink = sourcePanel.getByRole("link", { name: "Загрузить в этом месяце…" });
+  await expect(uploadLink).toHaveCount(2);
+  await expect(uploadLink.first()).toHaveAttribute(
+    "href",
+    `/v2/close?month=${month.id}&panel=brokers`,
+  );
+  await expect(uploadLink.nth(1)).toHaveAttribute(
+    "href",
+    `/v2/close?month=${month.id}&panel=brokers`,
+  );
   const currentIntakes = async () =>
     (await (await request.get("/api/broker-months/intakes?include_unbound=true")).json()).filter(
       (row: { covered_from: string }) => row.covered_from === "2034-05-01",
     );
+  for (const [index, file] of [fileA, fileB].entries()) {
+    const requestId = `month-workspace-source-${index}`;
+    const savedResponse = await request.post("/api/broker-months/intakes", {
+      multipart: {
+        file: { name: file.name, mimeType: file.mimeType, buffer: file.buffer },
+        intent: JSON.stringify({
+          request_id: requestId,
+          account_id: null,
+          reporting_month_id: null,
+        }),
+      },
+    });
+    expect(savedResponse.ok()).toBe(true);
+    const ack = await savedResponse.json();
+    expect(ack.request_id).toBe(requestId);
+    expect((await request.get(`/api/broker-months/intakes/${ack.intake_id}`)).ok()).toBe(true);
+  }
+  const rejected = await request.post("/api/broker-months/intakes", {
+    multipart: {
+      file: { name: fileBad.name, mimeType: fileBad.mimeType, buffer: fileBad.buffer },
+      intent: JSON.stringify({
+        request_id: "month-workspace-broken-source",
+        account_id: null,
+        reporting_month_id: null,
+      }),
+    },
+  });
+  expect(rejected.status()).toBe(409);
   const saved = await currentIntakes();
   expect(saved).toHaveLength(2);
   for (const row of saved) {
@@ -1811,20 +1864,8 @@ test("Month workspace: two accounts, valid/broken/valid XML, replay, Back/Reload
   }
   expect(await manual()).toEqual(before);
   expect(await (await request.get("/api/instruments")).json()).toEqual(instrumentsBefore);
-  await expect(sourcePanel.getByLabel("XML-файлы")).toBeEnabled();
-  await expect(retry).toBeEnabled();
-  await retry.click();
-  expect(saves).toBe(3);
-  await expect(sourcePanel.getByLabel("XML-файлы")).toBeEnabled();
-  await sourcePanel.getByLabel("XML-файлы").setInputFiles([fileA, fileB]);
-  await expect.poll(() => saves).toBe(5);
-  await expect(
-    sourcePanel.getByText(`${fileA.name}: Сохранен`, { exact: true }).first(),
-  ).toBeVisible();
-  await expect(
-    sourcePanel.getByText(`${fileB.name}: Сохранен`, { exact: true }).first(),
-  ).toBeVisible();
-  expect(await currentIntakes()).toHaveLength(2);
+  await page.reload();
+  await openDisclosure(page, "Подробнее о разборе файлов");
   const picker = sourcePanel.getByLabel("Счёт источника месяца");
   const list = sourcePanel.getByRole("list", { name: "Источники и исключения месяца" });
   const sourceAccountAUrl = (url: URL) =>
@@ -1878,6 +1919,9 @@ test("Month workspace: two accounts, valid/broken/valid XML, replay, Back/Reload
   await page.getByLabel("Дата снимка", { exact: true }).fill("2034-05-31");
   await page.getByRole("button", { name: "Сохранить общие данные", exact: true }).click();
   await expect(page.getByText("Сохранено", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Перейти без сохранения", exact: true }),
+  ).toBeHidden();
   await monthPanel(page, "brokers");
   await expect(page.getByText(/снимок 31.05.2034/i)).toBeVisible();
   const sourceA = (await currentIntakes()).find(
@@ -1944,6 +1988,18 @@ test("Month workspace: two accounts, valid/broken/valid XML, replay, Back/Reload
   await selectSourceAccount(page, "");
   await expect(journal.getByLabel("Сохранённый разбор")).toHaveValue("");
   await page.goBack();
+  const discardNavigation = page.getByRole("button", {
+    name: "Перейти без сохранения",
+    exact: true,
+  });
+  await expect
+    .poll(
+      async () =>
+        new URL(page.url()).searchParams.get("source_account") === "7452034" ||
+        (await discardNavigation.isVisible()),
+    )
+    .toBe(true);
+  if (await discardNavigation.isVisible()) await discardNavigation.click();
   await expect(page).toHaveURL(sourceAccountAUrl);
   await openDisclosure(page, "Подробнее о разборе файлов");
   await expect(picker).toHaveValue("7452034");

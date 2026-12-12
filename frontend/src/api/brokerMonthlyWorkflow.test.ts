@@ -495,7 +495,7 @@ it("applies each prepared money row when a sibling needs review", async () => {
   expect(api.applyPrepared).toHaveBeenCalledTimes(1);
   expect(api.applyPrepared.mock.calls[0][1].money_decisions).toHaveLength(1);
   expect(output.files[0].operationIssues?.map((row) => row.occurrence.ordinal)).toEqual([3]);
-  expect(output.files[0].payouts).toBe("Требует проверки");
+  expect(output.files[0].payouts).toBe("Нужна проверка");
 });
 
 it("reuses the exact Money v2 receipt when the same XML is imported again", async () => {
@@ -1493,7 +1493,7 @@ it("keeps an unresolved money row visible without blocking other prepared rows",
   expect(output.status).toBe("partial");
   expect(api.applyPrepared).not.toHaveBeenCalled();
   expect(output.files[0].operationIssues).toHaveLength(1);
-  expect(output.files[0].payouts).toBe("Требует проверки");
+  expect(output.files[0].payouts).toBe("Нужна проверка");
 });
 
 it("does not automatically apply an OAO coupon saved as declined on XML reupload", async () => {

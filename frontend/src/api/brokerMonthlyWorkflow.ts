@@ -10,12 +10,12 @@ import {
   type MoneyPreview,
   type MoneyReadback,
   type BrokerSourceMoneyGuard,
-  ownerCashClaimsFor,
   prepareBrokerMoney,
   previewBrokerMoney,
   previewStatementMoney,
   readBrokerMoney,
 } from "./brokerMoney";
+import { ownerCashClaimsFor } from "./brokerMoneyClaims";
 import {
   applyBrokerMonth,
   type BrokerMonthReadback,
@@ -66,6 +66,8 @@ export type BrokerWorkflowFileResult = {
   trades?: number;
   endingCash?: string | null;
   payouts?: string;
+  payoutsStatus?: "ready" | "needs_review" | "unavailable";
+  externalFundingStatus?: "needs_review" | "none";
 };
 
 export type BrokerWorkflowResult = {
@@ -1491,15 +1493,21 @@ export async function processBrokerMonthlyFiles(
           // reconciliation. Leave the amount unconfirmed when it cannot be read.
         }
       }
-      const payoutState = row.operationIssues.length
-        ? "Требует проверки"
-        : payoutCountLabel(payoutCount);
+      const payoutIssues = row.operationIssues.filter(
+        (operation) => operation.classification !== "external_deposit",
+      );
+      const externalFundingIssues = row.operationIssues.filter(
+        (operation) => operation.classification === "external_deposit",
+      );
+      const payoutState = payoutIssues.length ? "Нужна проверка" : payoutCountLabel(payoutCount);
       row.accountId = account.id;
       row.accountName = account.name;
       row.positions = base.accepted.position_ids.length;
       row.trades = base.accepted.trade_ids.length;
       row.endingCash = endingCash;
       row.payouts = payoutState;
+      row.payoutsStatus = payoutIssues.length ? "needs_review" : "ready";
+      row.externalFundingStatus = externalFundingIssues.length ? "needs_review" : "none";
       const verifiedSummary = [
         `позиции: ${base.accepted.position_ids.length}`,
         `остаток: ${endingCash == null ? "не подтверждён" : `${endingCash} ₽`}`,
@@ -1555,16 +1563,28 @@ export async function processBrokerMonthlyFiles(
           (item) => item.document_sha256 === outcome?.item?.document_sha256,
         );
         row.operationIssues = sourceItem?.operation_issues ?? [];
+        const payoutIssues = row.operationIssues.filter(
+          (operation) => operation.classification !== "external_deposit",
+        );
+        const externalFundingIssues = row.operationIssues.filter(
+          (operation) => operation.classification === "external_deposit",
+        );
         row.accountId = accountReadback.id;
         row.accountName = accountReadback.name;
         row.positions = readback.accepted.position_ids.length;
         row.trades = readback.accepted.trade_ids.length;
         row.endingCash = endingCash;
-        row.payouts = row.operationIssues.length
-          ? "Требует проверки"
+        row.payouts = payoutIssues.length
+          ? "Нужна проверка"
           : payoutCount === null
             ? "не подтверждены чтением"
             : payoutCountLabel(payoutCount);
+        row.payoutsStatus = payoutIssues.length
+          ? "needs_review"
+          : payoutCount === null
+            ? "unavailable"
+            : "ready";
+        row.externalFundingStatus = externalFundingIssues.length ? "needs_review" : "none";
         row.summary = `Счёт «${accountReadback.name}»: позиции ${readback.accepted.position_ids.length}; остаток ${endingCash == null ? "не подтверждён" : `${endingCash} ₽`}; сделки ${readback.accepted.trade_ids.length}; выплаты ${row.payouts}.`;
       }
     }

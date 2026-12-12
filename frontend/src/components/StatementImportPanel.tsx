@@ -84,7 +84,7 @@ const APPLIED_ACTION_LABELS: Record<string, string> = {
 
 function reportMessage(status: string, reason: string | null): string | null {
   if (reason === "wrong_report_family") {
-    return "Этот тип отчёта пока не поддерживается. Выберите «Отчет о произведенных выплатах доходов по ценным бумагам».";
+    return "Этот тип отчёта пока не поддерживается. Выбери «Отчет о произведенных выплатах доходов по ценным бумагам».";
   }
   if (reason === "missing_required_schema") {
     return "Приложение не смогло распознать структуру отчёта Alfa. Данные не были импортированы.";
@@ -93,7 +93,7 @@ function reportMessage(status: string, reason: string | null): string | null {
     return "Файл отчёта Alfa не удалось безопасно прочитать. Данные не были импортированы.";
   }
   if (status === "non_applicable") {
-    return "Этот отчёт нельзя импортировать. Выберите поддерживаемый отчёт Alfa.";
+    return "Этот отчёт нельзя импортировать. Выбери поддерживаемый отчёт Alfa.";
   }
   return reason ? "Не удалось подготовить отчёт к импорту." : null;
 }
@@ -794,7 +794,7 @@ export function StatementImportPanel({
       ) : null}
       {reviewError ? (
         <p role="alert">
-          Выплаты сохранены. Повторите подготовку PDF, чтобы обновить сверку прогноза.
+          Выплаты сохранены. Повтори подготовку PDF, чтобы обновить сверку прогноза.
         </p>
       ) : null}
       {inspected ? (

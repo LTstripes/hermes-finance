@@ -455,7 +455,7 @@ describe("GoalsWorkspace R03-09 cards", () => {
     );
     expect(
       await screen.findByText(
-        "В ссылке указан некорректный месяц. Выберите доступный отчётный месяц.",
+        "В ссылке указан некорректный месяц. Выбери доступный отчётный месяц.",
       ),
     ).toBeVisible();
     expect(screen.getByTestId("test-location")).toHaveTextContent(

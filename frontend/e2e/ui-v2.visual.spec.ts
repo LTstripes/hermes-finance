@@ -1240,7 +1240,7 @@ for (const width of [1440]) {
       await page.keyboard.press("Enter");
       await expect(page.getByRole("button", { name: "Скрыть полный список" })).toBeFocused();
       await expect(
-        page.getByText("Выберите другую конечную дату либо откройте отчёт из данных границы."),
+        page.getByText("Выбери другую конечную дату либо открой отчёт из данных границы."),
       ).toBeVisible();
       await expect(page.getByText(explanation)).toBeVisible();
       expect(

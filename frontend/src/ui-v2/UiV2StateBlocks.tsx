@@ -19,15 +19,18 @@ export function UiV2Notice({
   children,
   retry,
   alert = false,
+  headingLevel = 2,
 }: {
   title: string;
   children: ReactNode;
   retry?: () => void;
   alert?: boolean;
+  headingLevel?: 2 | 3 | 4;
 }) {
+  const Heading = `h${headingLevel}` as "h2" | "h3" | "h4";
   return (
     <section className={styles.notice} role={retry || alert ? "alert" : undefined}>
-      <h2>{title}</h2>
+      <Heading>{title}</Heading>
       <p>{children}</p>
       {retry ? (
         <button className={styles.secondaryButton} onClick={retry} type="button">

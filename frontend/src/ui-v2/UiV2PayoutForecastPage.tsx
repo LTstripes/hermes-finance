@@ -37,7 +37,6 @@ import {
   withMonthlyCloseReturn,
   withSelectedReturnMonth,
 } from "../components/month-close/navigation";
-import type { AlfaStatementTransientOutcome } from "../components/month-close/statementOutcome";
 import {
   TInvestBatchItemStatus,
   TInvestBatchSummary,
@@ -1604,32 +1603,6 @@ export default function UiV2PayoutForecastPage() {
   else alternateForecastParams.delete("forecast");
   const returnPath = close && close.monthId === month?.id ? monthlyCloseReturnPath(close) : null;
   const [payoutWriteActive, setPayoutWriteActive] = useState(false);
-  const [statementWriteActive, setStatementWriteActive] = useState(false);
-  const statementDisclosure = useRef<HTMLDetailsElement>(null);
-  const [statementOutcomeByMonth, setStatementOutcomeByMonth] = useState<{
-    monthId: number;
-    outcome: AlfaStatementTransientOutcome;
-  } | null>(null);
-  const closeStepActive =
-    close !== null && close.step === "actual_payouts" && close.monthId === month?.id;
-  const statementOutcome =
-    statementOutcomeByMonth?.monthId === month?.id
-      ? (statementOutcomeByMonth?.outcome ?? null)
-      : null;
-  const handleStatementOutcome = useCallback(
-    (next: AlfaStatementTransientOutcome | null) => {
-      if (!closeStepActive || month === null) return;
-      setStatementOutcomeByMonth(next ? { monthId: month.id, outcome: next } : null);
-    },
-    [closeStepActive, month],
-  );
-
-  useEffect(() => {
-    if (location.hash !== "#statement-import" || !month || !statementDisclosure.current) return;
-    const disclosure = statementDisclosure.current;
-    disclosure.open = true;
-    disclosure.scrollIntoView?.({ block: "start" });
-  }, [location.hash, month]);
   const monthOptions = useMemo(() => {
     const rows = months.data ?? [];
     const fallback = latestClosedMonth(rows);
@@ -1646,7 +1619,7 @@ export default function UiV2PayoutForecastPage() {
       <div className={styles.context}>
         <label htmlFor="payout-forecast-month">Отчётный месяц</label>
         <select
-          disabled={payoutWriteActive || statementWriteActive}
+          disabled={payoutWriteActive}
           id="payout-forecast-month"
           value={month?.id ?? ""}
           onChange={(event) =>
@@ -1692,7 +1665,7 @@ export default function UiV2PayoutForecastPage() {
       ) : (
         <>
           <DataMonthContext month={month} automatic={selection.kind === "automatic"} />
-          <div inert={statementWriteActive}>
+          <div inert={payoutWriteActive}>
             <PayoutForecastTool
               key={`${month.id}:${location.search}`}
               monthId={month.id}
@@ -1701,23 +1674,10 @@ export default function UiV2PayoutForecastPage() {
               close={close && close.monthId === month.id ? close : null}
             />
           </div>
-          <details
-            className={styles.individual}
-            id="statement-import"
-            inert={payoutWriteActive}
-            key={month.id}
-            ref={statementDisclosure}
-          >
-            <summary>Импорт выписок (старый)</summary>
-            <UiV2StatementImportSection
-              closeStepActive={closeStepActive}
-              month={month}
-              onApplyingChange={setStatementWriteActive}
-              onOutcome={handleStatementOutcome}
-              outcome={statementOutcome}
-              returnPath={returnPath}
-            />
-          </details>
+          <section className={styles.individual} id="statement-import" inert={payoutWriteActive}>
+            <h2>Брокерские выписки</h2>
+            <UiV2StatementImportSection month={month} />
+          </section>
         </>
       )}
     </UiV2DataFrame>

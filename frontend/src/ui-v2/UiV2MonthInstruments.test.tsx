@@ -265,7 +265,7 @@ test("selects a saved historical quantity without substituting the month's closi
   fireEvent.change(dates, { target: { value: "2030-04-30" } });
   expect(screen.getByLabelText("Дата количества из выписки")).toHaveValue("2030-04-30");
   expect(screen.getByText(/Наблюдаемое количество: 2.5 на 2030-04-30/)).toBeVisible();
-  expect(screen.getByText(/не заменяет закрывающий EOD 2030-05-31/)).toBeVisible();
+  expect(screen.getByText(/не заменяет остаток на конец месяца 2030-05-31/)).toBeVisible();
   expect(posts(fetcher)).toHaveLength(0);
   fireEvent.click(
     screen.getByRole("button", { name: "Запросить предварительные выплаты Т-Инвест" }),
@@ -436,8 +436,8 @@ test("read refresh discards provider preview; 409 and wrong scope fail closed wi
 });
 
 test("integer money and Decimal rate formatting preserve zero, large exact values and unavailable inputs", () => {
-  expect(money("9007199254740993")).toBe("90 071 992 547 409,93 ₽");
-  expect(money(0)).toBe("0,00 ₽");
+  expect(money("9007199254740993")).toBe("90 071 992 547 409,93 ₽");
+  expect(money(0)).toBe(`0\u00a0₽`);
   expect(money(null)).toBe("Неизвестно");
   expect(money(Number.MAX_SAFE_INTEGER + 1)).toBe("Недоступна точная сумма");
   expect(rate("6.17e-3")).toBe("0,617 %");

@@ -3,7 +3,9 @@ import type { ReactNode } from "react";
 import { useLocation } from "react-router";
 
 import type { ReportingMonth } from "../api/types";
+import { Badge } from "../components/ui";
 import { formatDate, formatMonth } from "../lib/format";
+import { MONTH_STATUS_LABELS } from "../lib/labels";
 import {
   type DataAppSection,
   dataAppPath,
@@ -66,6 +68,7 @@ export function UiV2DataFrame({
   busy = false,
   children,
   monthId,
+  onRefresh,
   subtitle,
   title,
 }: {
@@ -73,14 +76,16 @@ export function UiV2DataFrame({
   busy?: boolean;
   children: ReactNode;
   monthId?: number;
+  onRefresh?: () => void | Promise<unknown>;
   subtitle?: string;
   title: string;
 }) {
   return (
     <UiV2Shell
-      showRefresh={active !== "app" && active !== "payouts"}
+      showRefresh={active !== "payouts"}
       active={active === "payouts" ? "income" : "data"}
       busy={busy}
+      onRefresh={onRefresh}
       header={
         <>
           <p className={styles.eyebrow}>{active === "payouts" ? "Доход и планы" : "Настройки"}</p>
@@ -110,9 +115,9 @@ export function DataMonthContext({
 }) {
   return (
     <div className={styles.reportContext} data-testid="data-month-context">
-      <span className={styles.closedBadge}>
-        {month.status === "draft" ? "Черновик" : "Закрытый отчёт"}
-      </span>
+      <Badge className={styles.closedBadge} tone={month.status === "closed" ? "closed" : "draft"}>
+        {MONTH_STATUS_LABELS[month.status]}
+      </Badge>
       <span>{formatMonth(month.year, month.month)}</span>
       <span className={styles.contextDivider} aria-hidden="true">
         ·

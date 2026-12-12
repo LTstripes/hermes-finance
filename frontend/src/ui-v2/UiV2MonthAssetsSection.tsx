@@ -550,7 +550,7 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
       !row.token ||
       row.account_id === null
     ) {
-      throw new Error("Сначала завершите редактирование и обновите предложения.");
+      throw new Error("Сначала завершите редактирование и обнови предложения.");
     }
     const token = ++operation.current;
     busyRef.current = true;
@@ -569,7 +569,7 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
           throw cause;
         }
         throw new Error(
-          "Не удалось подтвердить результат записи. Перечитайте список вкладов и предложение перед повторным подтверждением.",
+          "Не удалось подтвердить результат записи. Перечитай список вкладов и предложение перед повторным подтверждением.",
         );
       }
       await markDataStale();
@@ -578,7 +578,7 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
         saved.reporting_month_id !== monthId ||
         (row.snapshot_id !== null && saved.id !== row.snapshot_id)
       ) {
-        throw new Error("Ответ сохранения относится к другому вкладу. Обновите данные.");
+        throw new Error("Ответ сохранения относится к другому вкладу. Обнови данные.");
       }
       const fresh = (await refetchDepositRows()).find((item) => item.id === saved.id);
       if (
@@ -596,7 +596,7 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
       ) {
         setDepositTotalsUnconfirmed(true);
         throw new Error(
-          "Запись принята, но значения не подтверждены перечитыванием. Обновите список вкладов.",
+          "Запись принята, но значения не подтверждены перечитыванием. Обнови список вкладов.",
         );
       }
     } finally {

@@ -81,7 +81,7 @@ function countText(count: number, forms: [string, string, string]): string {
 }
 
 const COUNT_FORMS: Partial<Record<MonthChecklistStepId, [string, string, string]>> = {
-  brokers: ["выписка", "выписки", "выписок"],
+  brokers: ["файл", "файла", "файлов"],
   payouts: ["выплата", "выплаты", "выплат"],
   note: ["комментарий", "комментария", "комментариев"],
 };
@@ -107,7 +107,7 @@ function hintText(
       ? countText(step.remark_count, ["замечание", "замечания", "замечаний"])
       : base;
   }
-  if (step.has_templates) return "Перенесено из другого месяца — подтвердите или измените";
+  if (step.has_templates) return "Перенесено из другого месяца — подтверди или измени";
   if (step.state === "attention") {
     const count = step.remark_count ?? step.attention_count;
     return `${countText(count, ["замечание", "замечания", "замечаний"])} ${count === 1 ? "требует" : "требуют"} решения`;
@@ -140,13 +140,12 @@ function StateMark({
   state: MonthChecklistStep["state"] | undefined;
   closed?: boolean;
 }) {
-  const symbol =
-    closed || state === "done" ? "✓" : state === "attention" ? (closed ? "·" : "!") : "";
+  const symbol = state === "done" ? "✓" : state === "attention" ? (closed ? "·" : "!") : "";
   return (
     <span
       aria-hidden="true"
       className={styles.mark}
-      data-state={closed ? "done" : (presentationState(state, closed) ?? "unknown")}
+      data-state={presentationState(state, closed) ?? "unknown"}
     >
       {symbol}
     </span>
@@ -446,14 +445,25 @@ function CloseBanner({
 }) {
   const checklist = workflow.checklist;
   const closed = workflow.month.status === "closed";
+  const findings =
+    checklist?.remarks ??
+    (workflow.final_review.available
+      ? closeOwnerActionFindings(workflow.final_review.close_readiness.items).filter(
+          (item) => item.severity === "hard_blocker" || item.severity === "warning",
+        )
+      : []);
+  const blockerCount = checklist
+    ? findings.filter((item) => item.severity === "hard_blocker").length
+    : workflow.final_review.available
+      ? findings.filter((item) => item.severity === "hard_blocker").length
+      : workflow.readiness.hard_blocker_count;
+  const warningCount = checklist
+    ? findings.filter((item) => item.severity === "warning").length
+    : workflow.final_review.available
+      ? findings.filter((item) => item.severity === "warning").length
+      : workflow.readiness.warning_count;
   if (closed) {
-    const count =
-      checklist?.remark_count ??
-      (workflow.final_review.available
-        ? closeOwnerActionFindings(workflow.final_review.close_readiness.items).filter(
-            (item) => item.severity === "hard_blocker" || item.severity === "warning",
-          ).length
-        : workflow.readiness.hard_blocker_count + workflow.readiness.warning_count);
+    const count = blockerCount + warningCount;
     return (
       <div className={styles.banner} data-state="closed">
         <StateMark state="done" />
@@ -469,13 +479,12 @@ function CloseBanner({
   }
   const readiness = workflow.readiness;
   const incomplete = isIncompleteMonthDraft(workflow);
-  const remarkCount = checklist?.remark_count ?? checklist?.attention_count;
   const reason = incomplete
     ? INCOMPLETE_MONTH_COPY
-    : !readiness.can_close
-      ? `Закрытие заблокировано: ${countText(readiness.hard_blocker_count, ["замечание", "замечания", "замечаний"])}`
-      : remarkCount
-        ? `Требуют решения: ${countText(remarkCount, ["замечание", "замечания", "замечаний"])}. Закрыть можно, замечания сохранятся.`
+    : blockerCount
+      ? `Закрытие заблокировано: ${blockerCount}`
+      : warningCount
+        ? `Есть замечания: ${warningCount}. Закрыть можно, они сохранятся.`
         : "Закрытие не подтверждает полноту данных.";
   return (
     <div className={styles.banner} data-state="open">
@@ -486,6 +495,8 @@ function CloseBanner({
           <strong>Итоговая проверка</strong>
         )}
         <p>{reason}</p>
+        {blockerCount > 0 ? <p>Мешает закрыть: {blockerCount}</p> : null}
+        {warningCount > 0 ? <p>Замечания: {warningCount}</p> : null}
       </div>
       <Link
         className={incomplete ? styles.secondaryAction : styles.primaryAction}
@@ -510,16 +521,20 @@ export function MonthOverview({
   const steps = stepsById(checklist);
   const closed = workflow.month.status === "closed";
   const hasExpenses = Boolean(checklist?.expenses.mandatory_items.length);
-  const remaining = closed
+  const unfinished = closed
     ? []
-    : STEP_ORDER.map((id) => steps.get(id))
-        .filter(
-          (step): step is MonthChecklistStep =>
-            step != null &&
-            step.id !== "close" &&
-            (step.state === "empty" || step.state === "attention"),
-        )
-        .slice(0, 3);
+    : STEP_ORDER.map((id) => steps.get(id)).filter(
+        (step): step is MonthChecklistStep =>
+          step != null &&
+          step.id !== "close" &&
+          (step.state === "empty" || step.state === "attention"),
+      );
+  const remaining = [
+    ...unfinished.filter((step) => step.state === "attention"),
+    ...unfinished.filter((step) => step.state === "empty"),
+  ];
+  const visibleRemaining = remaining.slice(0, 3);
+  const remainingMore = Math.max(0, remaining.length - visibleRemaining.length);
   const allDone =
     checklist != null &&
     checklist.completed_count === checklist.total_count &&
@@ -544,7 +559,7 @@ export function MonthOverview({
               <p className={styles.eyebrow}>Закрытие месяца</p>
               {checklist ? (
                 <span className={styles.counter}>
-                  {checklist.completed_count} из {checklist.total_count}
+                  Готово {checklist.completed_count} из {checklist.total_count}
                 </span>
               ) : null}
               <h2 id="month-checklist-title">{title}</h2>
@@ -609,13 +624,13 @@ export function MonthOverview({
           ))}
           <CloseBanner pathFor={pathFor} workflow={workflow} />
         </nav>
-        {checklist && (hasExpenses || remaining.length) ? (
+        {checklist && (hasExpenses || visibleRemaining.length) ? (
           <aside className={styles.side}>
-            {remaining.length ? (
+            {visibleRemaining.length ? (
               <nav aria-label="Что осталось" className={styles.remaining}>
                 <h2>Что осталось</h2>
                 <ul>
-                  {remaining.map((step) => (
+                  {visibleRemaining.map((step) => (
                     <li key={step.id}>
                       <Link to={pathFor(step.id)}>
                         <strong>{MONTH_STEP_COPY[step.id].label}</strong>
@@ -623,6 +638,11 @@ export function MonthOverview({
                       </Link>
                     </li>
                   ))}
+                  {remainingMore > 0 ? (
+                    <li>
+                      <Link to={pathFor("")}>и ещё {remainingMore}</Link>
+                    </li>
+                  ) : null}
                 </ul>
               </nav>
             ) : null}

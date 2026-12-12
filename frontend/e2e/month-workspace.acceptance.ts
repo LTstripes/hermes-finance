@@ -48,7 +48,9 @@ test("one selection processes two XML accounts and reconciles the investment PDF
   await expect(result.getByRole("rowheader", { name: "Позиций" })).toBeVisible({
     timeout: 30_000,
   });
-  await expect(result.getByRole("rowheader")).toHaveCount(4);
+  await expect(result.getByRole("rowheader")).toHaveCount(5);
+  await expect(result.getByRole("rowheader", { name: "Выплаты" })).toBeVisible();
+  await expect(result.getByRole("rowheader", { name: "Пополнения" })).toBeVisible();
   const filesTable = page.getByRole("region", { name: "Файлы месяца" });
   await expect(filesTable.locator("tbody tr")).toHaveCount(3);
   const payoutReconciliation = page.getByRole("region", { name: "Сверка выплат" });
@@ -333,7 +335,7 @@ test("an exact native account code enables one-action acceptance of a first-seen
   await expect(result.getByRole("rowheader", { name: "Позиций" })).toBeVisible({
     timeout: 30_000,
   });
-  await expect(result.getByRole("rowheader")).toHaveCount(4);
+  await expect(result.getByRole("rowheader")).toHaveCount(5);
   await expect(page.getByRole("region", { name: "Файлы месяца" }).locator("tbody tr")).toHaveCount(
     1,
   );
@@ -466,7 +468,7 @@ test("one selection applies two XML files and an exact depository payout PDF", a
     timeout: 30000,
   });
   expect(statementApplyAckDropped).toBe(true);
-  await expect(result.getByRole("rowheader")).toHaveCount(4);
+  await expect(result.getByRole("rowheader")).toHaveCount(5);
   expect(writes.filter((path) => path.endsWith("/broker-sources"))).toHaveLength(1);
   expect(writes.filter((path) => path.endsWith("/statement-import/apply"))).toHaveLength(1);
   const sources = await (await request.get(`/api/months/${month.id}/broker-sources`)).json();

@@ -1,7 +1,8 @@
 import type { BrokerMonthPreview } from "../../api/brokerMonths";
 import type { MyBrokerDocument } from "../../api/mybrokerImport";
-import { formatDate, formatMoney } from "../../lib/format";
+import { formatDate } from "../../lib/format";
 import { normalizeMoneyInput, sumMoneyAmounts } from "../../lib/money";
+import { moneyText } from "../../ui-v2/valueFormat";
 import { brokerSourceTitle } from "../../lib/ownerCopy";
 import styles from "./BrokerMonthReview.module.css";
 
@@ -25,7 +26,9 @@ export function sourceTotal(document: MyBrokerDocument, side: Side, includeCash 
     : null;
 }
 const amount = (value: string | null) =>
-  value === null || normalizeMoneyInput(value) === null ? "Неизвестно" : formatMoney(value);
+  value === null || normalizeMoneyInput(value) === null
+    ? "Неизвестно"
+    : moneyText({ amount: value, currency: "RUB" });
 
 const COPY: Record<string, { title: string; action: string }> = {
   instrument_currency_unproven: {

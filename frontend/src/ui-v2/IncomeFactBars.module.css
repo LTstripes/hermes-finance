@@ -9,7 +9,7 @@
 .plot {
   position: relative;
   height: 220px;
-  margin: 18px 0 0 52px;
+  margin: 18px 18px 0 52px;
 }
 
 .grid span {
@@ -96,6 +96,17 @@
   white-space: nowrap;
 }
 
+.bar:first-child .value {
+  left: 0;
+  transform: none;
+}
+
+.bar[data-last="true"] .value {
+  right: 0;
+  left: auto;
+  transform: none;
+}
+
 .average,
 .goal {
   position: absolute;
@@ -126,7 +137,7 @@
 .labels {
   display: grid;
   gap: clamp(4px, 1.2vw, 14px);
-  margin-left: 52px;
+  margin: 0 18px 0 52px;
 }
 
 .labels span {
@@ -153,7 +164,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px 18px;
-  margin: 6px 0 0 52px;
+  margin: 6px 18px 0 52px;
   padding: 0;
   color: var(--muted);
   font-size: var(--t-xs);

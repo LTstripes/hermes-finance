@@ -55,7 +55,7 @@ export class UiV2ErrorBoundary extends Component<{ children: ReactNode }, { fail
       return (
         <section className="state-block" role="alert">
           <h1>Основной интерфейс не загрузился</h1>
-          <p>Обновите страницу, чтобы повторить загрузку. Сохранённые данные не изменены.</p>
+          <p>Обнови страницу, чтобы повторить загрузку. Сохранённые данные не изменены.</p>
           <button onClick={() => window.location.reload()} type="button">
             Повторить загрузку
           </button>

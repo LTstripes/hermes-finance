@@ -116,12 +116,12 @@ export function formatMoneyDelta(
 }
 
 /**
- * Percent display, max 1–2 fraction digits.
+ * Percent display. Use 0–2 digits for general metrics, or 4 for source rates.
  * Input is percentage points (e.g. "2.4" → "2,4%").
  */
 export function formatPercent(
   value: string | number | null | undefined,
-  options: { digits?: 0 | 1 | 2; empty?: string; signed?: boolean; share?: boolean } = {},
+  options: { digits?: 0 | 1 | 2 | 4; empty?: string; signed?: boolean; share?: boolean } = {},
 ): string {
   const { digits = 1 } = options;
   const { signed = false, empty = "—" } = options;

@@ -3,7 +3,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   applyBrokerMoney,
   applyStatementMoney,
-  ownerCashClaimsFor,
   type MoneyDecision,
   type MoneyIntent,
   type MoneyPreview,
@@ -12,13 +11,18 @@ import {
   previewStatementMoney,
   readBrokerMoney,
 } from "../../api/brokerMoney";
+import { ownerCashClaimsFor } from "../../api/brokerMoneyClaims";
 import { formatApiError } from "../../api/client";
 import { listInstruments } from "../../api/instruments";
-import { formatDate, formatMoney } from "../../lib/format";
+import { formatDate } from "../../lib/format";
+import { moneyText } from "../../ui-v2/valueFormat";
 import { Button, Table, Td, Th } from "../ui";
 import styles from "./BrokerMonthReview.module.css";
 
 const identity = (row: { import_id: number; ordinal: number }) => `${row.import_id}:${row.ordinal}`;
+function formatMoney(value: string | null | undefined, options: { empty?: string } = {}) {
+  return moneyText(value == null ? null : { amount: value, currency: "RUB" }, options.empty);
+}
 const roleLabel = (role: string) =>
   role === "account_fee"
     ? "Комиссия по счёту"

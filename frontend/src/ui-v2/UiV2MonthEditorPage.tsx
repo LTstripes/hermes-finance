@@ -50,6 +50,7 @@ export type MonthEditorContext = {
   readOnly: boolean;
   refresh: () => Promise<ReportingMonth>;
   setDirty: (section: string, dirty: boolean) => void;
+  onNavigationStateChange?: (state: { dirty: boolean; pending: boolean }) => void;
   returnToClose: string | null;
   workspace?: boolean;
   incompleteDraft?: boolean;
@@ -174,6 +175,7 @@ export default function UiV2MonthEditorPage({
           return result.data;
         },
         setDirty,
+        onNavigationStateChange,
         returnToClose,
         workspace: embedded,
         incompleteDraft: embedded && month.status === "draft" && incompleteDraft,
@@ -456,6 +458,8 @@ function GeneralSection({
         throw new Error("Сохранение не подтверждено повторной загрузкой месяца.");
       if (operation.current === token) {
         setBaseline(fresh.snapshot_date);
+        setDirty("general", false);
+        context.onNavigationStateChange?.({ dirty: false, pending: false });
         setNotice("Общие данные сохранены и подтверждены.");
       }
     } catch (cause) {

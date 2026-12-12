@@ -15,7 +15,8 @@ import type { SourceIntake } from "../../api/sourceIntake";
 import { getMonth } from "../../api/months";
 import type { InstrumentLabel, MyBrokerDocument } from "../../api/mybrokerImport";
 import { previewOriginalContext } from "../../api/mybrokerPreflight";
-import { formatDate, formatMoney } from "../../lib/format";
+import { formatDate } from "../../lib/format";
+import { moneyText } from "../../ui-v2/valueFormat";
 import { queryKeys } from "../../queryClient";
 import { Button, Panel, Table, Td, Th } from "../ui";
 import { BrokerMoneyReview } from "./BrokerMoneyReview";
@@ -24,6 +25,10 @@ import styles from "./BrokerMonthReview.module.css";
 import { BrokerMonthSummary, sourceTotal } from "./BrokerMonthSummary";
 import { useBrokerOriginalSession } from "./brokerOriginalSession";
 import { SourceIntakeJournal, useSourceIntakeRecovery } from "./SourceIntakeJournal";
+
+function formatMoney(value: string | null | undefined) {
+  return moneyText(value == null ? null : { amount: value, currency: "RUB" });
+}
 
 function SourceInventory({
   document,
@@ -142,9 +147,7 @@ function SourceInventory({
                       ? "Расчёты по сделке"
                       : "Комиссия по сделке"}
                 </Td>
-                <Td numeric>
-                  {m.currency === "RUB" ? formatMoney(m.amount) : `${m.amount} ${m.currency}`}
-                </Td>
+                <Td numeric>{moneyText({ amount: m.amount, currency: m.currency })}</Td>
               </tr>
             ))}
           </tbody>
@@ -402,7 +405,7 @@ export function BrokerMonthReview({
         result.reporting_month_id !== monthId ||
         result.account_id !== Number(target)
       )
-        throw new Error("Получен Preview другого счёта или месяца.");
+        throw new Error("Сверка относится к другому счёту или месяцу.");
       if (
         sourceAccount &&
         ![result.document.filename_account, ...(result.document.source_accounts ?? [])].includes(
@@ -453,7 +456,7 @@ export function BrokerMonthReview({
         if (!current()) return;
         if (identity.document_sha256 !== expected.document_sha256) {
           setError(
-            "Этот XML отличается от выбранной выписки. Выбери её оригинал или загрузи новую версию в шаге 1.",
+            "Этот XML отличается от выбранной выписки. Выбери её оригинал или загрузи новую версию в разделе «Брокерские выписки» этого месяца.",
           );
           return;
         }
@@ -543,14 +546,14 @@ export function BrokerMonthReview({
     />
   );
   return (
-    <Panel title="Проверка выписки">
+    <Panel headingLevel={4} title="Проверка выписки">
       <div className={styles.stack}>
         <details>
           <summary>Подробнее о проверке выписки</summary>
           <p>
-            Выбери оригинальный XML: для известного счёта и точного месяца Preview появится
-            автоматически. Проверь сводку и явно сохрани source-DRAFT. После независимого чтения
-            используй общую итоговую проверку и закрытие месяца.
+            Выбери исходный файл выписки: для известного счёта и точного месяца предварительная
+            сверка появится автоматически. Проверь сводку и явно сохрани черновик месяца. После
+            независимого чтения используй общую итоговую проверку и закрытие месяца.
           </p>
           <p>
             Полнота всего портфеля этим отчётом не подтверждается. Неразобранные движения остаются
@@ -560,19 +563,9 @@ export function BrokerMonthReview({
         {!readOnly && showOriginalForm ? (
           <>
             {!file && (
-              <label className={styles.field}>
-                Выбрать файл XML для проверки
-                <input
-                  type="file"
-                  accept=".xml,application/xml"
-                  disabled={busy || Boolean(original.pending) || journalPending}
-                  onChange={(event) => {
-                    const selectedFile = event.target.files?.[0];
-                    event.target.value = "";
-                    if (selectedFile) void reselectOriginal(selectedFile);
-                  }}
-                />
-              </label>
+              <p>
+                <a href={`/v2/close?month=${monthId}&panel=brokers`}>Загрузить в этом месяце…</a>
+              </p>
             )}
             {(file || !intakeSelection) && (
               <label className={styles.field}>

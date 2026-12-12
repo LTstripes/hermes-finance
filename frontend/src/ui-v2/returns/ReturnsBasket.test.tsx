@@ -115,7 +115,7 @@ test.each(["gold,gold", "other", "gold&categories=iis"])(
   "invalid categories %s never fetch or show a result",
   async (raw) => {
     const { calls } = setup(`/v2/returns?start=${may.start}&end=${may.end}&categories=${raw}`);
-    expect(screen.getByText("Выберите корректный период и категории.")).toBeVisible();
+    expect(screen.getByText("Выбери корректный период и категории.")).toBeVisible();
     expect(calls).toHaveLength(0);
   },
 );
