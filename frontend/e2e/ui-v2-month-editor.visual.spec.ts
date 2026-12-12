@@ -1857,7 +1857,8 @@ test("closed statement remarks and file counts stay explicit at desktop zoom @vi
     await expect(page.locator("#month-panel-total")).toHaveCount(0);
     const files = page.getByRole("region", { name: "Файлы месяца" });
     await expect(files.getByRole("row")).toHaveCount(4);
-    await expect(files.getByText("Депозитарный PDF", { exact: true })).toHaveCount(1);
+    const depositoryPdf = files.getByRole("row").filter({ hasText: "Депозитарный отчёт" });
+    await expect(depositoryPdf.locator("strong")).toHaveText("Депозитарный отчёт");
     await expect(files.getByText("Принят", { exact: true })).toHaveCount(3);
     const details = page.getByTestId("broker-sources-technical-details");
     const summary = details.locator(":scope > summary");
