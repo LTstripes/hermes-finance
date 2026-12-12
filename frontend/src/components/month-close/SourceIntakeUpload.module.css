@@ -18,6 +18,26 @@
   color: var(--muted);
   font-weight: var(--w-regular);
 }
+.primaryStatus {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  padding: 2px 0;
+}
+.primaryStatus p {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+.primaryStatus strong {
+  font-weight: var(--w-medium);
+}
+.readOnly {
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
 .upload label {
   display: grid;
   gap: 8px;
@@ -96,6 +116,12 @@
   padding-right: 4px;
   text-align: right;
 }
+.fileTableClosed th:last-child,
+.fileTableClosed td:last-child {
+  width: auto;
+  padding-right: 10px;
+  text-align: left;
+}
 .filenameCell {
   min-width: 180px;
   overflow-wrap: anywhere;
@@ -106,6 +132,7 @@
 .filenameCell small {
   display: block;
   margin-top: 4px;
+  color: var(--muted);
 }
 .statusBadge {
   white-space: nowrap;
@@ -142,6 +169,21 @@
   max-width: 520px;
   margin-top: 4px;
   color: var(--muted);
+}
+.fileSummary {
+  display: block;
+  max-width: 520px;
+  margin-top: 4px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.resultDetails {
+  display: grid;
+  gap: 14px;
+  padding-top: 12px;
+}
+.resultDetails h3 {
+  margin-top: 0;
 }
 .resultTable th:first-child {
   min-width: 120px;

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { BrokerWorkflowFileResult } from "../../api/brokerMonthlyWorkflow";
 import { Badge, Table, Td, Th } from "../ui";
 import { moneyText } from "../../ui-v2/valueFormat";
@@ -18,12 +19,32 @@ function pluralFiles(count: number) {
   return `${count} ${noun}`;
 }
 
+function countLabel(rows: BrokerWorkflowFileResult[], key: "positions" | "trades") {
+  if (rows.some((row) => row[key] == null || !Number.isSafeInteger(row[key])))
+    return "не подтверждено";
+  return rows.reduce((sum, row) => sum + (row[key] ?? 0), 0).toLocaleString("ru-RU");
+}
+
+function payoutSummary(rows: BrokerWorkflowFileResult[]) {
+  if (rows.some((row) => row.payoutsStatus === "needs_review")) return "нужна проверка";
+  if (rows.every((row) => row.payoutsStatus === "unavailable")) return "нет данных";
+  const values = rows
+    .filter((row) => row.payoutsStatus === "ready")
+    .map((row) => row.payouts?.trim())
+    .filter((value): value is string => !!value);
+  return values.length === rows.length ? values.join(", ") : "не подтверждено";
+}
+
 export function BrokerSourcesResult({
   files,
   fileCount,
+  pdfSummary,
+  children,
 }: {
   files: BrokerWorkflowFileResult[];
   fileCount: number;
+  pdfSummary?: string;
+  children?: ReactNode;
 }) {
   const grouped = new Map<number, BrokerWorkflowFileResult[]>();
   for (const row of files) {
@@ -52,110 +73,97 @@ export function BrokerSourcesResult({
     })
     .filter((account): account is NonNullable<typeof account> => account !== null)
     .sort((a, b) => (a.accountName ?? "").localeCompare(b.accountName ?? "", "ru"));
-  const fileStatuses = {
-    processed: { label: "Принят", tone: "ok" },
-    saved: { label: "Нужна проверка", tone: "unknown" },
-    partial: { label: "Нужна проверка", tone: "unknown" },
-    failed: { label: "Ошибка", tone: "missing" },
-    unconfirmed: { label: "Нужна проверка", tone: "unknown" },
-  } as const;
+
+  if (accounts.length === 0 && !children) return null;
+
+  const accountSummary = accounts.length
+    ? `Счета: ${accounts.length} · позиций: ${countLabel(accounts, "positions")} · выплат: ${payoutSummary(accounts)}`
+    : null;
+  const summary = [accountSummary, pdfSummary, pluralFiles(fileCount)].filter(Boolean).join(" · ");
 
   return (
-    <section aria-label="Результат">
-      <h3>Результат</h3>
-      <p>{pluralFiles(fileCount)} в месяце</p>
-      {files.length ? (
-        <ul aria-label="Файлы результата">
-          {files.map((file) => {
-            const status = fileStatuses[file.status];
-            return (
-              <li
-                key={JSON.stringify([
-                  file.name,
-                  file.status,
-                  file.intakeId ?? null,
-                  file.accountId ?? null,
-                  file.summary,
-                ])}
-              >
-                <span>{file.name}</span> · <Badge tone={status.tone}>{status.label}</Badge>
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
-      {accounts.length ? (
-        <div className={styles.tableScroll}>
-          <Table className={styles.resultTable}>
-            <thead>
-              <tr>
-                <Th scope="col">Данные</Th>
-                {accounts.map((account) => (
-                  <Th scope="col" key={account.accountId}>
-                    {account.accountName}
-                  </Th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <Th scope="row">Позиций</Th>
-                {accounts.map((account) => (
-                  <Td key={account.accountId}>{account.positions ?? 0}</Td>
-                ))}
-              </tr>
-              <tr>
-                <Th scope="row">Сделок</Th>
-                {accounts.map((account) => (
-                  <Td key={account.accountId}>{account.trades ?? 0}</Td>
-                ))}
-              </tr>
-              <tr>
-                <Th scope="row">Остаток</Th>
-                {accounts.map((account) => (
-                  <Td key={account.accountId}>
-                    {account.endingCash == null
-                      ? "Не подтверждён"
-                      : moneyText({ amount: account.endingCash, currency: "RUB" })}
-                  </Td>
-                ))}
-              </tr>
-              <tr>
-                <Th scope="row">Выплаты</Th>
-                {accounts.map((account) => (
-                  <Td key={account.accountId}>
-                    {account.payoutsStatus === "needs_review" ? (
-                      <Badge className={styles.statusBadge} tone="unknown">
-                        Нужна проверка
-                      </Badge>
-                    ) : account.payoutsStatus === "unavailable" ? (
-                      "Нет данных"
-                    ) : (
-                      (account.payouts ?? "0")
-                    )}
-                  </Td>
-                ))}
-              </tr>
-              <tr>
-                <Th scope="row">Пополнения и переводы</Th>
-                {accounts.map((account) => (
-                  <Td key={account.accountId}>
-                    {account.fundingTransferStatus === "needs_review" ? (
-                      <Badge className={styles.statusBadge} tone="unknown">
-                        Нужна проверка
-                      </Badge>
-                    ) : (
-                      "Нет к подтверждению"
-                    )}
-                  </Td>
-                ))}
-              </tr>
-            </tbody>
-          </Table>
-        </div>
-      ) : (
-        <p>После обработки здесь появятся позиции, сделки, остатки, выплаты и пополнения.</p>
-      )}
-    </section>
+    <details data-testid="broker-sources-result-details">
+      <summary>{`Подробная сводка по счетам · ${summary}`}</summary>
+      <div className={styles.resultDetails}>
+        {accounts.length ? (
+          <section aria-label="Результат">
+            <h3>Сводка по счетам</h3>
+            <div className={styles.tableScroll}>
+              <Table className={styles.resultTable}>
+                <thead>
+                  <tr>
+                    <Th scope="col">Данные</Th>
+                    {accounts.map((account) => (
+                      <Th scope="col" key={account.accountId}>
+                        {account.accountName}
+                      </Th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <Th scope="row">Позиций</Th>
+                    {accounts.map((account) => (
+                      <Td key={account.accountId}>
+                        {account.positions == null ? "Не подтверждено" : account.positions}
+                      </Td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <Th scope="row">Сделок</Th>
+                    {accounts.map((account) => (
+                      <Td key={account.accountId}>
+                        {account.trades == null ? "Не подтверждено" : account.trades}
+                      </Td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <Th scope="row">Остаток</Th>
+                    {accounts.map((account) => (
+                      <Td key={account.accountId}>
+                        {account.endingCash == null
+                          ? "Не подтверждён"
+                          : moneyText({ amount: account.endingCash, currency: "RUB" })}
+                      </Td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <Th scope="row">Выплаты</Th>
+                    {accounts.map((account) => (
+                      <Td key={account.accountId}>
+                        {account.payoutsStatus === "needs_review" ? (
+                          <Badge className={styles.statusBadge} tone="unknown">
+                            Нужна проверка
+                          </Badge>
+                        ) : account.payoutsStatus === "unavailable" ? (
+                          "Нет данных"
+                        ) : (
+                          (account.payouts ?? "Не подтверждено")
+                        )}
+                      </Td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <Th scope="row">Пополнения и переводы</Th>
+                    {accounts.map((account) => (
+                      <Td key={account.accountId}>
+                        {account.fundingTransferStatus === "needs_review" ? (
+                          <Badge className={styles.statusBadge} tone="unknown">
+                            Нужна проверка
+                          </Badge>
+                        ) : (
+                          "Нет к подтверждению"
+                        )}
+                      </Td>
+                    ))}
+                  </tr>
+                </tbody>
+              </Table>
+            </div>
+          </section>
+        ) : null}
+        {children}
+      </div>
+    </details>
   );
 }

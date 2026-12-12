@@ -100,6 +100,7 @@ function mount(
   monthReview?: ReactNode,
   onDirtyChange?: (dirty: boolean) => void,
   onPendingChange?: (pending: boolean) => void,
+  children?: ReactNode,
 ) {
   const onSaved = vi.fn();
   const onReview = vi.fn();
@@ -110,6 +111,7 @@ function mount(
       <BrokerSourcesIntake
         month={{ ...month, status: closed ? "closed" : "draft" }}
         monthReview={monthReview}
+        children={children}
         onSaved={onSaved}
         onReview={onReview}
         onDirtyChange={onDirtyChange}
@@ -118,6 +120,13 @@ function mount(
     </QueryClientProvider>,
   );
   return { ...view, onSaved, onReview };
+}
+function openTechnicalDetails() {
+  fireEvent.click(screen.getByText("Ручной разбор и технические детали"));
+}
+async function openResultDetails() {
+  const details = await screen.findByTestId("broker-sources-result-details");
+  fireEvent.click(within(details).getByText(/Подробная сводка по счетам/));
 }
 beforeEach(() => {
   vi.resetAllMocks();
@@ -190,6 +199,9 @@ it("lists saved investment PDF coverage and retires only its proof after confirm
   mount();
   const files = await screen.findByRole("region", { name: "Файлы месяца" });
   expect(await within(files).findByText("investment.pdf")).toBeInTheDocument();
+  expect(screen.getByTestId("broker-sources-result-details")).not.toHaveAttribute("open");
+  expect(screen.getByText("✓ 10 из 10 совпали")).not.toBeVisible();
+  await openResultDetails();
   expect(screen.getByText("✓ 10 из 10 совпали")).toBeInTheDocument();
   fireEvent.click(within(files).getByRole("button", { name: /Удалить файл/ }));
   const dialog = await screen.findByRole("alertdialog", {
@@ -233,6 +245,11 @@ it("restores the verified PDF summary from saved state after a reload", async ()
     ]),
   );
   mount();
+  const details = await screen.findByTestId("broker-sources-result-details");
+  expect(details).not.toHaveAttribute("open");
+  expect(await screen.findByText(/PDF: 10 из 10/)).toBeVisible();
+  expect(screen.getByText("✓ 10 из 10 совпали")).not.toBeVisible();
+  await openResultDetails();
   expect(await screen.findByText("✓ 10 из 10 совпали")).toBeInTheDocument();
   expect(screen.queryByText(/Это сверка, не денежная запись/)).not.toBeInTheDocument();
 });
@@ -247,7 +264,7 @@ it("shows a retryable file-read error without reporting zero files", async () =>
     "Не удалось прочитать файлы месяца.",
   );
   expect(within(files).getByRole("button", { name: "Повторить" })).toBeVisible();
-  expect(within(files).getByRole("heading", { name: "Файлы" })).toBeVisible();
+  expect(within(files).getByRole("heading", { name: "Загруженные файлы" })).toBeVisible();
   expect(within(files).queryByText(/0 файлов/)).toBeNull();
 
   const readsBeforeRetry = api.read.mock.calls.length;
@@ -257,11 +274,141 @@ it("shows a retryable file-read error without reporting zero files", async () =>
   expect(api.read.mock.calls.length).toBeGreaterThan(readsBeforeRetry);
 });
 
-it("keeps the month save action in the primary what-to-do area", () => {
+it("keeps the month review inside the collapsed manual details", () => {
   mount(false, <button type="button">Сохранить данные месяца</button>);
   const action = screen.getByRole("button", { name: "Сохранить данные месяца" });
-  expect(action.closest("details")).toBeNull();
-  expect(action.closest("section")).toHaveAccessibleName("Что сделать");
+  const details = screen.getByTestId("broker-sources-technical-details");
+  expect(action.closest("details")).toBe(details);
+  expect(details).not.toHaveAttribute("open");
+});
+
+it("keeps stored review tables collapsed below files and pending decisions", async () => {
+  const operation = {
+    occurrence: { import_id: 41, section: "money" as const, ordinal: 7 },
+    description: "Пополнение",
+    account_id: 41,
+    date: "2030-01-17",
+    signed_amount: "500.00",
+    currency: "RUB",
+    classification: "external_deposit",
+    reason: "Сопоставь пополнение с внешним источником средств.",
+    action: "review" as const,
+  };
+  const xml = {
+    ...source("first.xml", 1),
+    filename: "first.xml",
+    state: "needs_decision" as const,
+    operation_issues: [operation],
+  };
+  const otherXml = {
+    ...source("second.xml", 2),
+    filename: "second.xml",
+    state: "financial_data_accepted" as const,
+  };
+  const pdf = {
+    ...source("investment.pdf", null),
+    kind: "investment_pdf" as const,
+    filename: "investment.pdf",
+    proof_state: "current" as const,
+    row_count: 3,
+    accepted_count: 2,
+    xml_count: 3,
+    xml_linked_count: 2,
+  };
+  api.read.mockResolvedValue(state([xml, otherXml, pdf]));
+  const { onReview } = mount(
+    false,
+    <div id="month-source-review" tabIndex={-1}>
+      <table aria-label="Сохранённые денежные операции и доказательства покупки" />
+    </div>,
+    undefined,
+    undefined,
+    <section aria-label="Источники месяца">
+      <h3>Сохранённые источники месяца</h3>
+    </section>,
+  );
+
+  expect(await screen.findByText("Нужно решение: 1")).toBeVisible();
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(within(files).getByRole("heading", { name: "Загруженные файлы · 3 файла" })).toBeVisible();
+  expect(within(files).getAllByRole("row")).toHaveLength(4);
+  expect(within(files).getByText(/PDF 2\/3 · XML 2\/3 выплат связаны/)).toBeVisible();
+  expect(screen.getByRole("region", { name: "Требуется решение" })).toBeVisible();
+  const technical = screen.getByTestId("broker-sources-technical-details");
+  const summary = within(technical).getByText("Ручной разбор и технические детали");
+  expect(technical).not.toHaveAttribute("open");
+  const savedMoney = screen.getByRole("table", {
+    name: "Сохранённые денежные операции и доказательства покупки",
+  });
+  expect(savedMoney.closest("details")).toBe(technical);
+  expect(savedMoney).not.toBeVisible();
+  expect(screen.getByRole("heading", { name: "Сохранённые источники месяца" })).not.toBeVisible();
+  expect(screen.getByTestId("broker-sources-result-details")).not.toHaveAttribute("open");
+
+  fireEvent.click(
+    within(screen.getByRole("region", { name: "Требуется решение" })).getByRole("button", {
+      name: "Разобрать вручную",
+    }),
+  );
+  expect(onReview).toHaveBeenCalledWith(1, true);
+  expect(technical).toHaveAttribute("open");
+  await waitFor(() =>
+    expect(document.activeElement).toBe(document.getElementById("month-source-review")),
+  );
+  expect(summary).toBeVisible();
+});
+
+it("shows closed files read-only with the review details still collapsed", async () => {
+  const operation = {
+    occurrence: { import_id: 41, section: "money" as const, ordinal: 7 },
+    description: "Пополнение",
+    account_id: 41,
+    date: "2030-01-17",
+    signed_amount: "500.00",
+    currency: "RUB",
+    classification: "external_deposit",
+    reason: "Сопоставь пополнение с внешним источником средств.",
+    action: "accept" as const,
+  };
+  api.read.mockResolvedValue(
+    state([
+      {
+        ...source("closed.xml", 1),
+        filename: "closed.xml",
+        state: "needs_decision",
+        operation_issues: [operation],
+      },
+    ]),
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <BrokerSourcesIntake
+        month={{ ...month, status: "closed" }}
+        onSaved={vi.fn()}
+        onReview={vi.fn()}
+      />
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByText("Нужно решение: 1")).toBeVisible();
+  expect(screen.getByRole("status")).toHaveTextContent("Месяц закрыт · только просмотр");
+  const files = screen.getByRole("region", { name: "Файлы месяца" });
+  expect(within(files).getByText("closed.xml")).toBeVisible();
+  expect(within(files).queryByRole("button", { name: /Удалить файл/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Загрузить файлы/ })).not.toBeInTheDocument();
+  expect(screen.getByTestId("broker-sources-technical-details")).not.toHaveAttribute("open");
+  expect(screen.getByRole("button", { name: "Записать из выписки" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Не принимать" })).toBeDisabled();
+});
+
+it("shows a short no-files message for an empty closed month", async () => {
+  api.read.mockResolvedValue(state());
+  mount(true);
+
+  expect(await screen.findByText("Выписки за этот месяц не загружены")).toBeVisible();
+  expect(screen.queryByRole("region", { name: "Файлы месяца" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Загрузить файлы/ })).not.toBeInTheDocument();
 });
 
 it("drops XML and PDF together, keeps successful siblings and retries only the PDF", async () => {
@@ -269,7 +416,8 @@ it("drops XML and PDF together, keeps successful siblings and retries only the P
   const second = source("second.xml", 2);
   const pdf = source("income.pdf", null);
   mount();
-  await screen.findByText("Для месяца ещё нет файлов.");
+  expect(await screen.findByText("Пока ничего не загружено")).toBeVisible();
+  expect(screen.queryByRole("region", { name: "Файлы месяца" })).not.toBeInTheDocument();
   expect(screen.getAllByLabelText("Загрузить файлы")).toHaveLength(1);
   api.read.mockResolvedValue(state([first, second]));
   api.upload.mockResolvedValueOnce({
@@ -296,7 +444,7 @@ it("drops XML and PDF together, keeps successful siblings and retries only the P
     results: [{ index: 0, item: pdf, error: null, duplicate: false }],
   });
   fireEvent.click(screen.getByRole("button", { name: "Повторить проблемные файлы" }));
-  fireEvent.click(screen.getByText("Подробности"));
+  fireEvent.click(screen.getByText("Ручной разбор и технические детали"));
   await screen.findByRole("button", { name: "Проверить выплаты" });
   expect(api.upload.mock.calls[1][1]).toEqual([files[2]]);
   expect(api.upload.mock.calls[1][2]).toEqual(api.upload.mock.calls[0][2]);
@@ -381,11 +529,10 @@ it("shows partial XML facts without repeating the confirmed readback", async () 
     target: { files: [file] },
   });
 
+  const files = screen.getByRole("region", { name: "Файлы месяца" });
+  expect(await within(files).findByText("first.xml")).toBeVisible();
   expect(
-    within(screen.getByRole("region", { name: "Файлы месяца" })).getByText("first.xml"),
-  ).toBeVisible();
-  expect(
-    within(screen.getByRole("region", { name: "Результат" })).getByText("first.xml"),
+    await within(files).findByText("Позиции, остаток и сделки XML записаны и перечитаны."),
   ).toBeVisible();
   expect(
     screen.queryByText(/файлов получили проверенный финансовый результат/),
@@ -395,7 +542,7 @@ it("shows partial XML facts without repeating the confirmed readback", async () 
 
 it("recovers a lost upload response through GET without replaying POST", async () => {
   mount();
-  await screen.findByText("Для месяца ещё нет файлов.");
+  expect(await screen.findByText("Пока ничего не загружено")).toBeVisible();
   api.upload.mockRejectedValueOnce(new Error("lost ACK"));
   fireEvent.change(screen.getByLabelText("Загрузить файлы"), {
     target: { files: [new File(["a"], "first.xml")] },
@@ -424,7 +571,7 @@ it("keeps non-actionable reviewer remarks out of the decision status after remou
   const second = mount();
   await screen.findByText("Нужна проверка");
   expect(screen.queryByText("Требует проверки")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByText("Подробности"));
+  fireEvent.click(screen.getByText("Ручной разбор и технические детали"));
   fireEvent.click(screen.getByRole("button", { name: "Проверить и принять" }));
   expect(second.onReview).toHaveBeenCalledWith(1, true);
   expect(
@@ -437,7 +584,7 @@ it("requires the original PDF after reload and reuses it in the existing selecte
   const pdf = source("income.pdf", null);
   api.read.mockResolvedValue(state([pdf]));
   mount();
-  fireEvent.click(await screen.findByText("Подробности"));
+  fireEvent.click(await screen.findByText("Ручной разбор и технические детали"));
   await screen.findByRole("button", { name: "Проверить выплаты" });
   fireEvent.click(screen.getByRole("button", { name: "Проверить выплаты" }));
   await screen.findByText(
@@ -478,7 +625,7 @@ it("keeps recognized structure information in details after remount without requ
   first.unmount();
   mount();
   await screen.findByText("Нужна проверка");
-  fireEvent.click(screen.getByText("Подробности"));
+  fireEvent.click(screen.getByText("Ручной разбор и технические детали"));
   expect(screen.getByRole("button", { name: "Проверить и принять" })).toBeEnabled();
   expect(screen.queryByText(/Нужен разбор файлов/)).not.toBeInTheDocument();
   expect(api.upload).not.toHaveBeenCalled();
@@ -494,7 +641,7 @@ it("keeps all closed-month file remarks under the details", async () => {
   }));
   api.read.mockResolvedValue(state([item]));
   mount(true);
-  fireEvent.click(screen.getByText("Подробности"));
+  fireEvent.click(screen.getByText("Ручной разбор и технические детали"));
   const remarks = await screen.findByRole("region", { name: "Замечания к выпискам" });
   expect(within(remarks).getByRole("heading")).toHaveTextContent("Замечания к выпискам");
   expect(within(remarks).getAllByRole("listitem")).toHaveLength(7);
@@ -583,6 +730,7 @@ it("keeps non-payout unknown operations out of payouts and recovers the saved pa
   fireEvent.change(await screen.findByLabelText("Загрузить файлы"), {
     target: { files: [new File(["xml"], "first.xml")] },
   });
+  await openResultDetails();
   const result = await screen.findByRole("region", { name: "Результат" });
   const payouts = () =>
     within(within(result).getByRole("table")).getByRole("row", { name: /Выплаты/ });
@@ -620,7 +768,7 @@ it("opens technical details and scrolls to manual review for an unprepared depos
     configurable: true,
     value: scrollIntoView,
   });
-  const { onReview } = mount(false, <div id="month-source-review" />);
+  const { onReview } = mount(false, <div id="month-source-review" tabIndex={-1} />);
   const decisions = await screen.findByRole("region", { name: "Требуется решение" });
 
   fireEvent.click(within(decisions).getByRole("button", { name: "Разобрать вручную" }));
@@ -631,6 +779,7 @@ it("opens technical details and scrolls to manual review for an unprepared depos
   await waitFor(() =>
     expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" }),
   );
+  expect(document.activeElement).toBe(document.getElementById("month-source-review"));
   expect(api.acceptOperation).not.toHaveBeenCalled();
 });
 
@@ -801,7 +950,7 @@ it("links and records a payout in one click when the original XML is still in th
   });
   mount();
 
-  await screen.findByText("Для месяца ещё нет файлов.");
+  expect(await screen.findByText("Пока ничего не загружено")).toBeVisible();
   const file = new File(["xml"], "first.xml");
   fireEvent.change(screen.getByLabelText("Загрузить файлы"), { target: { files: [file] } });
   const decisions = await screen.findByRole("region", { name: "Требуется решение" });
@@ -1077,6 +1226,7 @@ it("distinguishes incomplete PDF reconciliation from changed proof dependencies"
   };
   api.read.mockResolvedValue(state([xml, report]));
   let view = mount();
+  await openResultDetails();
 
   let reconciliation = await screen.findByRole("region", {
     name: "\u0421\u0432\u0435\u0440\u043a\u0430 \u0432\u044b\u043f\u043b\u0430\u0442",
@@ -1098,13 +1248,14 @@ it("distinguishes incomplete PDF reconciliation from changed proof dependencies"
   expect(within(files).getAllByText("Нужна проверка")).toHaveLength(2);
   expect(
     within(files).getByText(
-      /PDF 10\/10 \u0441\u0442\u0440\u043e\u043a; XML 1\/2 \u0432\u044b\u043f\u043b\u0430\u0442 \u0441\u0432\u044f\u0437\u0430\u043d\u044b/,
+      /PDF 10\/10 · XML 1\/2 \u0432\u044b\u043f\u043b\u0430\u0442 \u0441\u0432\u044f\u0437\u0430\u043d\u044b/,
     ),
   ).toBeVisible();
 
   api.read.mockResolvedValue(state([xml, { ...report, accepted_count: 7, exceptions: [] }]));
   view.unmount();
   view = mount();
+  await openResultDetails();
   reconciliation = await screen.findByRole("region", {
     name: "\u0421\u0432\u0435\u0440\u043a\u0430 \u0432\u044b\u043f\u043b\u0430\u0442",
   });
@@ -1118,7 +1269,7 @@ it("distinguishes incomplete PDF reconciliation from changed proof dependencies"
   ).toBeVisible();
   expect(
     within(files).getByText(
-      /PDF 7\/10 \u0441\u0442\u0440\u043e\u043a; XML 1\/2 \u0432\u044b\u043f\u043b\u0430\u0442 \u0441\u0432\u044f\u0437\u0430\u043d\u044b/,
+      /PDF 7\/10 · XML 1\/2 \u0432\u044b\u043f\u043b\u0430\u0442 \u0441\u0432\u044f\u0437\u0430\u043d\u044b/,
     ),
   ).toBeVisible();
   expect(
@@ -1140,11 +1291,12 @@ it("distinguishes incomplete PDF reconciliation from changed proof dependencies"
   );
   view.unmount();
   view = mount();
+  await openResultDetails();
   const filesAfterPdfGap = await screen.findByRole("region", {
     name: "\u0424\u0430\u0439\u043b\u044b \u043c\u0435\u0441\u044f\u0446\u0430",
   });
   await within(filesAfterPdfGap).findByText(
-    /PDF 7\/10 \u0441\u0442\u0440\u043e\u043a; XML 2\/2 \u0432\u044b\u043f\u043b\u0430\u0442 \u0441\u0432\u044f\u0437\u0430\u043d\u044b/,
+    /PDF 7\/10 · XML 2\/2 \u0432\u044b\u043f\u043b\u0430\u0442 \u0441\u0432\u044f\u0437\u0430\u043d\u044b/,
   );
   expect(
     within(filesAfterPdfGap).getAllByText(
@@ -1160,6 +1312,7 @@ it("distinguishes incomplete PDF reconciliation from changed proof dependencies"
   );
   view.unmount();
   view = mount();
+  await openResultDetails();
   expect(
     await screen.findByText(
       "\u0421\u0432\u0435\u0440\u043a\u0430 PDF \u0443\u0441\u0442\u0430\u0440\u0435\u043b\u0430 \u043f\u043e\u0441\u043b\u0435 \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u044f \u0438\u0441\u0442\u043e\u0447\u043d\u0438\u043a\u043e\u0432 \u2014 \u043f\u043e\u0441\u043b\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u0438\u044f \u0440\u0430\u0437\u0431\u043e\u0440\u0430 \u0437\u0430\u0433\u0440\u0443\u0437\u0438 \u0438\u043d\u0432\u0435\u0441\u0442\u0438\u0446\u0438\u043e\u043d\u043d\u044b\u0439 PDF \u043f\u043e\u0432\u0442\u043e\u0440\u043d\u043e.",
@@ -1181,6 +1334,7 @@ it("keeps a current PDF with an unreadable payout row out of green reconciliatio
   api.read.mockResolvedValue(state([pdf]));
 
   mount();
+  await openResultDetails();
 
   const reconciliation = await screen.findByRole("region", { name: "Сверка выплат" });
   expect(
@@ -1299,7 +1453,7 @@ it("shows a green saved status without a decision section when no operation is u
   expect(await within(files).findByText("Принят")).toBeVisible();
   expect(screen.queryByText("123456789-000")).not.toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Требуется решение" })).not.toBeInTheDocument();
-  expect(container.querySelectorAll("h3")).toHaveLength(2);
+  expect(container.querySelectorAll("h3")).toHaveLength(1);
   expect(container.querySelector("#month-panel-total")?.textContent).toBe("");
 });
 
@@ -1414,8 +1568,11 @@ it("shows closed-month accepted XML as loaded and formats 0-row PDF + delete cop
   const closedView = mount(true);
   const files = await screen.findByRole("region", { name: "Файлы месяца" });
   expect(await within(files).findAllByText("Принят")).toHaveLength(2);
+  expect(within(files).queryByRole("button", { name: /Удалить файл/ })).not.toBeInTheDocument();
+  expect(screen.getByTestId("broker-sources-result-details")).not.toHaveAttribute("open");
+  await openResultDetails();
   expect(screen.getByText("Выплат для сверки в PDF не найдено")).toBeVisible();
-  expect(screen.queryByText(/✓ 0 из 0 совпали/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/✓ 0 из 0/)).not.toBeInTheDocument();
 
   closedView.unmount();
   mount(false);
@@ -1465,7 +1622,7 @@ it("keeps the source prompt after native cancel and routes a dropped XML to the 
 
   fireEvent.drop(
     screen.getByRole("button", {
-      name: /\u0417\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u0444\u0430\u0439\u043b\u044b/,
+      name: /\u0417\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c.*\u0444\u0430\u0439\u043b\u044b/,
     }),
     {
       dataTransfer: { files: [new File(["x"], "op.xml")] },
@@ -1585,18 +1742,20 @@ it("keeps pending prompts after native picker cancel and resets on explicit canc
     ],
   });
   fireEvent.click(screen.getByRole("button", { name: "Записать из выписки" }));
-  fireEvent.click(screen.getByRole("button", { name: /Загрузить файлы/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Загрузить.*файлы/ }));
   expect(
     screen.queryByText(/Ожидается исходный файл выписки для операции/),
   ).not.toBeInTheDocument();
 
-  const dropZone = screen.getByRole("button", { name: /Загрузить файлы/ });
+  const dropZone = screen.getByRole("button", { name: /Загрузить.*файлы/ });
   fireEvent.drop(dropZone, {
     dataTransfer: { files: [new File(["x"], "clean.xml"), partialPdf] },
   });
-  expect(await screen.findByText("inv-only.pdf")).toBeVisible();
+  await expect(await screen.findByRole("region", { name: "Последняя загрузка" })).toHaveTextContent(
+    "inv-only.pdf",
+  );
   expect(
-    within(screen.getByRole("list", { name: "Файлы результата" })).getAllByText("Нужна проверка")
+    within(screen.getByRole("region", { name: "Файлы месяца" })).getAllByText("Нужна проверка")
       .length,
   ).toBeGreaterThan(0);
   expect(screen.getAllByText("Счёт по внешнему коду").length).toBeGreaterThan(0);
@@ -1660,6 +1819,7 @@ it("does not mask unconfirmed/partial attempt on saved file, omits checkmark on 
   });
 
   mount();
+  await openResultDetails();
   expect(await screen.findByText("0 из 2 совпали · 2 требуют сверки")).toBeVisible();
   expect(screen.queryByText(/✓ 0 из 2/)).not.toBeInTheDocument();
 

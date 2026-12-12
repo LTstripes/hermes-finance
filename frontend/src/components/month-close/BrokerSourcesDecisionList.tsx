@@ -77,7 +77,7 @@ export function BrokerSourcesDecisionList({
                   type="button"
                   variant="primary"
                   size="sm"
-                  disabled={blocked || acceptingOperation !== null}
+                  disabled={blocked || acceptingOperation !== null || monthStatus !== "draft"}
                   onClick={() => onAccept(source, operation)}
                 >
                   {acceptingOperation === key ? "Записываем…" : "Записать из выписки"}

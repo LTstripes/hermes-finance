@@ -65,6 +65,34 @@ function fundingAttemptKey(
   return `broker-source-funding:${monthId}:${source.intake_id}:${operation.occurrence.import_id}:${operation.occurrence.ordinal}`;
 }
 
+function operationCountLabel(count: number) {
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  const noun =
+    mod100 >= 11 && mod100 <= 14
+      ? "операций"
+      : mod10 === 1
+        ? "операция"
+        : mod10 >= 2 && mod10 <= 4
+          ? "операции"
+          : "операций";
+  return `${count} ${noun}`;
+}
+
+function payoutDecisionLabel(count: number) {
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  const noun =
+    mod100 >= 11 && mod100 <= 14
+      ? "выплат"
+      : mod10 === 1
+        ? "выплата"
+        : mod10 >= 2 && mod10 <= 4
+          ? "выплаты"
+          : "выплат";
+  return `${count} ${noun} ${count === 1 ? "ждёт" : "ждут"} решения ниже`;
+}
+
 function fundingAttemptId(monthId: number, source: BrokerSource, operation: BrokerSourceOperation) {
   const key = fundingAttemptKey(monthId, source, operation);
   if (!key) return crypto.randomUUID().replaceAll("-", "");
@@ -952,11 +980,11 @@ export function BrokerSourcesIntake({
     }
     if (technicalDetails.current) technicalDetails.current.open = true;
     onReview(item.intake_id, autoPreview);
-    window.requestAnimationFrame(() =>
-      document
-        .getElementById("month-source-review")
-        ?.scrollIntoView?.({ behavior: "smooth", block: "start" }),
-    );
+    window.requestAnimationFrame(() => {
+      const reviewTarget = document.getElementById("month-source-review");
+      reviewTarget?.focus({ preventScroll: true });
+      reviewTarget?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    });
   }
 
   async function acceptFundingFromSource(source: BrokerSource, operation: BrokerSourceOperation) {
@@ -1100,9 +1128,24 @@ export function BrokerSourcesIntake({
     operation: NonNullable<BrokerSource["operation_issues"]>[number];
   }[] = [];
   const decisionKeys = new Set<string>();
+  function isPendingDecision(
+    source: BrokerSource,
+    operation: BrokerSourceOperation & { declined?: boolean },
+  ) {
+    return (
+      !operation.declined &&
+      !source.money_decisions?.some(
+        (choice) =>
+          choice.ordinal === operation.occurrence.ordinal &&
+          choice.classification === "unknown" &&
+          choice.status === "confirmed",
+      )
+    );
+  }
   for (const source of items) {
     for (const operation of source.operation_issues ?? []) {
-      const key = `${source.intake_id}:${operation.occurrence.ordinal}`;
+      if (!isPendingDecision(source, operation)) continue;
+      const key = `${source.document_sha256}:${operation.occurrence.ordinal}`;
       if (!decisionKeys.has(key)) {
         decisionRows.push({ source, operation });
         decisionKeys.add(key);
@@ -1113,13 +1156,18 @@ export function BrokerSourcesIntake({
     const source = items.find((item) => item.intake_id === row.intakeId);
     if (!source) continue;
     for (const operation of row.operationIssues ?? []) {
-      const key = `${source.intake_id}:${operation.occurrence.ordinal}`;
+      if (!isPendingDecision(source, operation)) continue;
+      const key = `${source.document_sha256}:${operation.occurrence.ordinal}`;
       if (!decisionKeys.has(key)) {
         decisionRows.push({ source, operation });
         decisionKeys.add(key);
       }
     }
   }
+  const pendingPayoutDecisions = decisionRows.filter(
+    ({ operation }) =>
+      operation.classification === "coupon" || operation.classification === "dividend",
+  ).length;
   const decisionDisplayRows = decisionRows.map(({ source, operation }) => {
     const key = `${source.intake_id}:${operation.occurrence.ordinal}`;
     const accountName =
@@ -1178,7 +1226,8 @@ export function BrokerSourcesIntake({
       return "accepted";
     }
     if (workflowRow?.status === "partial") return "needs_review";
-    if (item.operation_issues?.length) return "needs_review";
+    if (item.operation_issues?.some((operation) => isPendingDecision(item, operation)))
+      return "needs_review";
     const acceptedReceipt = batches.data?.some(
       (batch) =>
         (batch.status === "draft" || batch.status === "closed") &&
@@ -1231,31 +1280,89 @@ export function BrokerSourcesIntake({
   const fileRows = items.map((item) => {
     const workflowRow = workflowFileFor(item);
     const status = sourceStatus(item);
+    const pendingOperationCount = decisionRows.filter(
+      (decision) => decision.source.intake_id === item.intake_id,
+    ).length;
+    const workflowIssueSummary =
+      workflowRow?.status === "failed"
+        ? workflowRow.summary.trim() || "Файл не сохранён."
+        : workflowRow?.status === "unconfirmed"
+          ? workflowRow.summary.trim() || "Результат обработки не подтверждён чтением."
+          : "";
+    const pdfStatusSummary = () => {
+      if (item.exceptions.includes("pdf_payout_row_invalid"))
+        return "Сверка неполная: в инвестиционном PDF есть неразборчивые строки выплат.";
+      if (
+        item.proof_state === "stale" ||
+        item.exceptions.includes("investment_proof_dependencies_changed")
+      )
+        return "Сверка PDF устарела после изменения источников.";
+      if (item.row_count === 0) return "В PDF нет строк выплат для сверки.";
+      const pdfCounts =
+        item.accepted_count != null && item.row_count != null
+          ? `PDF ${item.accepted_count}/${item.row_count}`
+          : "Сверка PDF не подтверждена";
+      const xmlCounts =
+        item.xml_linked_count != null && item.xml_count != null
+          ? `XML ${item.xml_linked_count}/${item.xml_count} выплат связаны`
+          : "Связи с XML не подтверждены";
+      const waiting = pendingPayoutDecisions ? payoutDecisionLabel(pendingPayoutDecisions) : "";
+      return [pdfCounts, xmlCounts, waiting].filter(Boolean).join(" · ");
+    };
+    const incomePdfSummary = () => {
+      if (item.row_count === 0) return "В депозитарном PDF нет выплат для проверки.";
+      if (item.accepted_count == null || item.row_count == null)
+        return "Итог сверки депозитарного PDF не подтверждён.";
+      return item.accepted_count === item.row_count
+        ? `${item.accepted_count} из ${item.row_count} записей подтверждены.`
+        : `${item.accepted_count} из ${item.row_count} записей подтверждены · остальные ждут сверки.`;
+    };
+    const xmlSummary = () => {
+      if (workflowRow?.status === "processed") {
+        const payouts =
+          workflowRow.payoutsStatus === "needs_review"
+            ? "нужна проверка"
+            : workflowRow.payoutsStatus === "ready"
+              ? (workflowRow.payouts ?? "не подтверждены чтением")
+              : "не подтверждены чтением";
+        return `${workflowRow.positions == null ? "позиции не подтверждены" : `${workflowRow.positions} поз.`} · ${workflowRow.trades == null ? "сделки не подтверждены" : `${workflowRow.trades} сделок`} · остаток ${workflowRow.endingCash == null ? "не подтверждён" : moneyText({ amount: workflowRow.endingCash, currency: "RUB" })} · выплаты ${payouts}${workflowRow.fundingTransferStatus === "needs_review" ? " · пополнения требуют проверки" : ""}`;
+      }
+      if (pendingOperationCount > 0)
+        return `Нужно решение: ${operationCountLabel(pendingOperationCount)}.`;
+      if (item.state === "financial_data_accepted") return "Финансовые данные выписки приняты.";
+      if (item.review_issues?.length)
+        return `Есть замечания по строкам: ${item.review_issues.length}.`;
+      return "Оригинал сохранён; финансовый итог ещё не подтверждён.";
+    };
+    const sourceSummary =
+      item.kind === "investment_pdf"
+        ? pdfStatusSummary()
+        : item.kind === "income_pdf"
+          ? incomePdfSummary()
+          : xmlSummary();
+    const workflowPartialSummary =
+      workflowRow?.status === "partial" && workflowRow.summary.trim()
+        ? workflowRow.summary.trim()
+        : "";
+    const summary =
+      workflowIssueSummary ||
+      (workflowPartialSummary && item.kind === "mybroker_xml"
+        ? workflowPartialSummary
+        : sourceSummary);
     return {
       key: `${item.kind}:${item.document_sha256}`,
       source: item,
+      fileType: item.kind === "mybroker_xml" ? ("XML" as const) : ("PDF" as const),
       kindLabel: slotLabel(item),
       filename: item.filename?.trim() || null,
       status,
-      summary:
-        workflowRow?.status === "unconfirmed" || workflowRow?.status === "partial"
-          ? (workflowRow.summary ?? undefined)
-          : item.kind === "investment_pdf" && item.exceptions.includes("pdf_payout_row_invalid")
-            ? "Сверка неполная: в инвестиционном PDF есть неразборчивые строки выплат."
-            : item.kind === "investment_pdf" && item.proof_state === "stale"
-              ? "Сверка устарела после изменения источников."
-              : undefined,
+      summary,
       accountMapping: needsAccountMapping(item),
       accountMappingDisabled: blocked || reviewDisabled,
       deletionReason:
-        item.kind === "mybroker_xml" && item.deletable === false
-          ? deleteBlockCopy(item.delete_block_reason ?? "")
-          : undefined,
+        item.deletable === false ? deleteBlockCopy(item.delete_block_reason ?? "") : undefined,
       deleteDisabled:
-        blocked ||
-        deletingProof ||
-        month.status !== "draft" ||
-        (item.kind === "mybroker_xml" && item.deletable === false),
+        blocked || deletingProof || month.status !== "draft" || item.deletable === false,
     };
   });
   const attentionRows = attentionUploads.map((file) => ({
@@ -1272,23 +1379,63 @@ export function BrokerSourcesIntake({
     0,
   );
   const pdfReconciliationAvailable =
-    investmentPdfs.length > 0 && investmentPdfs.every((item) => item.accepted_count != null);
+    investmentPdfs.length > 0 &&
+    investmentPdfs.every((item) => item.accepted_count != null && item.row_count != null);
   const xmlReconciliationAvailable =
     investmentPdfs.length > 0 &&
     investmentPdfs.every((item) => item.xml_count != null && item.xml_linked_count != null);
   const allXmlPayoutsLinked = xmlReconciliationAvailable && xmlLinkedPayoutCount === xmlPayoutCount;
-  const pendingPayoutDecisions = decisionRows.filter(
-    ({ operation }) =>
-      operation.classification === "coupon" || operation.classification === "dividend",
-  ).length;
   const staleDependencies = investmentPdfs.some(
     (item) =>
-      item.accepted_count === null ||
+      item.accepted_count == null ||
       item.exceptions.includes("investment_proof_dependencies_changed"),
   );
   const invalidPdfPayoutRows = investmentPdfs.some((item) =>
     item.exceptions.includes("pdf_payout_row_invalid"),
   );
+  const checklistAttentionCount =
+    month.status === "closed"
+      ? (step?.remark_count ?? step?.attention_count ?? 0)
+      : (step?.attention_count ?? step?.remark_count ?? 0);
+  const unresolvedFileCount =
+    fileRows.filter((row) => row.status !== "accepted").length + attentionRows.length;
+  const supportingReadsPending =
+    items.length > 0 &&
+    ((accounts.isPending && !accounts.data) ||
+      (mappings.isPending && !mappings.data) ||
+      (batches.isPending && !batches.data));
+  const supportingReadError =
+    items.length > 0 && (accounts.isError || mappings.isError || batches.isError);
+  const emptyMonthStatus =
+    month.status === "closed" ? "Выписки за этот месяц не загружены" : "Пока ничего не загружено";
+  const primaryStatus = query.isError
+    ? "Список выписок не подтверждён"
+    : supportingReadError
+      ? "Сводку по выпискам не удалось подтвердить"
+      : (query.isPending && !query.data) || supportingReadsPending
+        ? "Проверяем сохранённые выписки…"
+        : !items.length && !attentionRows.length
+          ? checklistAttentionCount > 0
+            ? `${emptyMonthStatus} · есть замечания: ${checklistAttentionCount}`
+            : emptyMonthStatus
+          : decisionRows.length
+            ? `Нужно решение: ${decisionRows.length}`
+            : checklistAttentionCount > 0
+              ? `Есть замечания: ${checklistAttentionCount}`
+              : unresolvedFileCount > 0
+                ? `Нужно проверить: ${unresolvedFileCount}`
+                : "✓ Все выписки приняты, вопросов нет";
+  const pdfSummary = investmentPdfs.length
+    ? invalidPdfPayoutRows
+      ? "Сверка PDF неполная"
+      : staleDependencies
+        ? "Сверка PDF устарела"
+        : pdfReconciliationAvailable
+          ? investmentPdfs.every((item) => item.row_count === 0)
+            ? "В PDF нет выплат для сверки"
+            : `PDF: ${pdfMatched} из ${pdfCount}`
+          : "Сверка PDF не подтверждена"
+    : undefined;
   const fundingFacts = fundingConfirmation
     ? {
         account:
@@ -1311,7 +1458,25 @@ export function BrokerSourcesIntake({
     : null;
   return (
     <div className={workspaceStyles.stack}>
-      <section aria-label="Брокерские выписки" className={workspaceStyles.workArea}>
+      <div className={styles.primaryStatus}>
+        <p role="status">
+          <strong>{primaryStatus}</strong>
+          {month.status === "closed" ? (
+            <span className={styles.readOnly}>Месяц закрыт · только просмотр</span>
+          ) : null}
+        </p>
+        {supportingReadError ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() =>
+              void Promise.all([accounts.refetch(), mappings.refetch(), batches.refetch()])
+            }
+          >
+            Повторить проверку
+          </Button>
+        ) : null}
         {month.status !== "closed" && (
           <Button
             type="button"
@@ -1335,25 +1500,31 @@ export function BrokerSourcesIntake({
               if (!blocked) void choose(files);
             }}
           >
-            <span>Загрузить файлы</span>
-            <span>или перетащи сюда выписку или отчёт PDF</span>
+            <span>
+              {items.length || attentionRows.length
+                ? "Загрузить или заменить файлы"
+                : "Загрузить файлы (XML и PDF)"}
+            </span>
+            <span>Перетащи XML или PDF сюда</span>
           </Button>
         )}
-        {month.status !== "closed" && (
-          <input
-            ref={uploadInput}
-            type="file"
-            multiple
-            accept=".xml,.pdf,application/xml,application/pdf"
-            aria-label="Загрузить файлы"
-            hidden
-            onChange={(event) => {
-              const files = Array.from(event.target.files ?? []);
-              event.target.value = "";
-              void onSelectedFiles(files);
-            }}
-          />
-        )}
+      </div>
+      {month.status !== "closed" && (
+        <input
+          ref={uploadInput}
+          type="file"
+          multiple
+          accept=".xml,.pdf,application/xml,application/pdf"
+          aria-label="Загрузить файлы"
+          hidden
+          onChange={(event) => {
+            const files = Array.from(event.target.files ?? []);
+            event.target.value = "";
+            void onSelectedFiles(files);
+          }}
+        />
+      )}
+      <>
         {busy && <UiV2Loading label="Проверяем файлы…" />}
         {pendingOperation && (
           <p ref={pendingOperationPrompt} role="status">
@@ -1387,61 +1558,16 @@ export function BrokerSourcesIntake({
           </Button>
         )}
 
-        {monthReview && (
-          <section aria-label="Что сделать">
-            <h3>Что сделать</h3>
-            {monthReview}
-          </section>
-        )}
-
         <BrokerSourcesFileTable
           attentionRows={attentionRows}
           error={query.isError}
+          closed={month.status === "closed"}
           onRetry={() => void query.refetch()}
           onDelete={setDeleteFile}
           onMapAccount={(item) => review(item)}
           pending={query.isPending}
           rows={fileRows}
         />
-        <BrokerSourcesResult fileCount={items.length} files={workflow?.files ?? []} />
-
-        {investmentPdfs.length > 0 && (
-          <section aria-label="Сверка выплат">
-            <h4>Сверка выплат</h4>
-            <p
-              className={
-                !staleDependencies &&
-                !invalidPdfPayoutRows &&
-                pdfReconciliationAvailable &&
-                allXmlPayoutsLinked &&
-                pdfCount > 0 &&
-                pdfMatched === pdfCount &&
-                pendingPayoutDecisions === 0
-                  ? styles.loaded
-                  : undefined
-              }
-            >
-              {invalidPdfPayoutRows
-                ? "Сверка неполная: в инвестиционном PDF есть неразборчивые строки выплат."
-                : staleDependencies
-                  ? "Сверка PDF устарела после изменения источников — после завершения разбора загрузи инвестиционный PDF повторно."
-                  : pdfReconciliationAvailable
-                    ? pdfCount === 0
-                      ? "Выплат для сверки в PDF не найдено"
-                      : pdfMatched === pdfCount && pendingPayoutDecisions > 0
-                        ? `По PDF-отчёту: ${pdfCount} выплат · ещё ждут решения ниже: ${pendingPayoutDecisions}`
-                        : pdfMatched < pdfCount
-                          ? `${pdfMatched} из ${pdfCount} совпали · ${pdfCount - pdfMatched} требуют сверки`
-                          : allXmlPayoutsLinked
-                            ? `✓ ${pdfMatched} из ${pdfCount} совпали`
-                            : xmlReconciliationAvailable
-                              ? `PDF: ${pdfMatched} из ${pdfCount} строк · выписка: ${xmlLinkedPayoutCount} из ${xmlPayoutCount} выплат связаны`
-                              : "Сверка PDF ещё не подтверждена"
-                    : "Сверка PDF ещё не подтверждена"}
-            </p>
-          </section>
-        )}
-
         <BrokerSourcesDecisionList
           rows={decisionDisplayRows}
           monthId={month.id}
@@ -1458,6 +1584,48 @@ export function BrokerSourcesIntake({
             void linkSourceInstrument(source, operation, instrumentId)
           }
         />
+        <BrokerSourcesResult
+          fileCount={items.length}
+          files={workflow?.files ?? []}
+          pdfSummary={pdfSummary}
+        >
+          {investmentPdfs.length > 0 ? (
+            <section aria-label="Сверка выплат">
+              <h4>Сверка выплат</h4>
+              <p
+                className={
+                  !staleDependencies &&
+                  !invalidPdfPayoutRows &&
+                  pdfReconciliationAvailable &&
+                  allXmlPayoutsLinked &&
+                  pdfCount > 0 &&
+                  pdfMatched === pdfCount &&
+                  pendingPayoutDecisions === 0
+                    ? styles.loaded
+                    : undefined
+                }
+              >
+                {invalidPdfPayoutRows
+                  ? "Сверка неполная: в инвестиционном PDF есть неразборчивые строки выплат."
+                  : staleDependencies
+                    ? "Сверка PDF устарела после изменения источников — после завершения разбора загрузи инвестиционный PDF повторно."
+                    : pdfReconciliationAvailable
+                      ? pdfCount === 0
+                        ? "Выплат для сверки в PDF не найдено"
+                        : pdfMatched === pdfCount && pendingPayoutDecisions > 0
+                          ? `По PDF-отчёту: ${pdfCount} выплат · ещё ждут решения ниже: ${pendingPayoutDecisions}`
+                          : pdfMatched < pdfCount
+                            ? `${pdfMatched} из ${pdfCount} совпали · ${pdfCount - pdfMatched} требуют сверки`
+                            : allXmlPayoutsLinked
+                              ? `✓ ${pdfMatched} из ${pdfCount} совпали`
+                              : xmlReconciliationAvailable
+                                ? `PDF: ${pdfMatched} из ${pdfCount} строк · выписка: ${xmlLinkedPayoutCount} из ${xmlPayoutCount} выплат связаны`
+                                : "Сверка PDF ещё не подтверждена"
+                      : "Сверка PDF ещё не подтверждена"}
+              </p>
+            </section>
+          ) : null}
+        </BrokerSourcesResult>
         <BrokerSourcesFundingDialog
           open={fundingConfirmation !== null}
           busy={confirmingFunding}
@@ -1524,8 +1692,12 @@ export function BrokerSourcesIntake({
         />
 
         <details ref={technicalDetails} data-testid="broker-sources-technical-details">
-          <summary>Подробности</summary>
+          <summary>Ручной разбор и технические детали</summary>
           <div className={styles.technicalDetails}>
+            {monthReview ? (
+              <section aria-label="Ручной разбор месяца">{monthReview}</section>
+            ) : null}
+            {children}
             {groups.size > 0 && (
               <section aria-label="Ручной разбор XML">
                 <h4>Ручной разбор XML</h4>
@@ -1609,7 +1781,6 @@ export function BrokerSourcesIntake({
               aria-label="Сверка выплат с инвестиционным PDF"
               ref={investmentStep}
               tabIndex={-1}
-              className={workspaceStyles.workArea}
             >
               <h4>Сверка выплат с инвестиционным PDF</h4>
               {month.status !== "closed" && (
@@ -1635,7 +1806,7 @@ export function BrokerSourcesIntake({
               />
             </section>
             {pdf && (
-              <section className={workspaceStyles.workArea}>
+              <section>
                 <h4>{copy.pdfReview}</h4>
                 <Button type="button" disabled={applying} onClick={() => setFinishPdf(true)}>
                   {copy.finishReview}
@@ -1663,7 +1834,6 @@ export function BrokerSourcesIntake({
             )}
           </div>
         </details>
-        {children}
         <ConfirmDialog
           open={finishPdf}
           title={copy.finishReview}
@@ -1676,7 +1846,7 @@ export function BrokerSourcesIntake({
             setFinishPdf(false);
           }}
         />
-      </section>
+      </>
     </div>
   );
 }

@@ -231,9 +231,31 @@ original lets the existing idempotent readers resolve that state without a
 blind replay. The detailed source and reconciliation diagnostics remain
 expandable; replacing existing evidence still requires explicit confirmation.
 
-The source and readiness findings, historical XML intake, account filter and
-read-only source estimates remain under **Подробнее о разборе файлов**. The
-**Выплаты** panel retains the provider forecast action. Saving a source and
+The **Брокерские выписки** panel leads with the step status and, when saved
+files exist, a compact **Загруженные файлы · N** table: account/type, filename,
+status, a short result from the saved DTO and an available delete action with a
+plain reason when the server blocks deletion. Empty drafts show only the upload
+prompt; closed empty months say that no statements were uploaded. Closed months
+show the read-only status, saved file list and any checklist remarks, without
+upload or delete actions. Pending operation decisions follow the file table and
+remain available in the ordinary path. Unknown values stay unknown; a successful
+file row uses its own saved positions, trades, ending cash and payout counts,
+while errors, stale evidence and unconfirmed readbacks keep their explanations.
+
+**Подробная сводка по счетам** is collapsed by default and opens the account
+table and PDF reconciliation. **Ручной разбор и технические детали** is also
+collapsed by default and contains `BrokerMonthReview` and its saved-money tables,
+the saved month sources and account filter, instrument links and provisional
+results, plus manual XML/PDF forms, `SourceReportPreviewPanel` and
+`SavedInvestmentReports`. It opens only after an explicit click or when an
+available manual-review action routes the user there and focuses the review.
+For preliminary instrument identification, a saved registration-to-ISIN
+reference may supply a candidate only when resolution is unambiguous and has no
+conflicting evidence; an issuer name cannot choose a target. A unique issuer
+match in this account's monthly holdings may preselect an instrument. Saving it
+requires an explicit user click. See the [C5 MyBroker identity and
+candidate rules](ARCHITECTURE_AND_CONTRACTS.md#c5-mybroker_money_candidates-1).
+The **Выплаты** panel retains the provider forecast action. Saving a source and
 accepting a financial month use their existing separate writers and readbacks.
 The Close checklist keeps its backend-owned readiness.
 
