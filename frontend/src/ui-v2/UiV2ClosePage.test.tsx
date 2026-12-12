@@ -221,7 +221,7 @@ describe("native Monthly Close work mode", () => {
     expect(screen.queryByRole("heading", { name: "Что осталось" })).toBeNull();
   });
 
-  it("shows closed-month source readiness remarks without opening technical tools or changing readiness", async () => {
+  it("shows closed-month source readiness remarks in read-only details without changing readiness", async () => {
     const { mount, state } = setup("/v2/close?month=12&panel=brokers");
     state.workflow = closedFrom(state.workflow);
     state.months = state.months.map((month) =>
@@ -250,9 +250,10 @@ describe("native Monthly Close work mode", () => {
     ];
     mount();
     expect(screen.queryByText("Месяц закрыт — только просмотр.", { exact: true })).toBeNull();
-    const details = await screen.findByText("Подробности");
-    expect(details.closest("details")).not.toHaveAttribute("open");
-    fireEvent.click(details);
+    const details = await screen.findByTestId("broker-sources-technical-details");
+    expect(details).not.toHaveAttribute("open");
+    fireEvent.click(details.querySelector(":scope > summary") as HTMLElement);
+    expect(details).toHaveAttribute("open", "");
     const remarks = await screen.findByRole("region", { name: "Замечания к выпискам" });
     expect(within(remarks).getByRole("heading")).toHaveTextContent("Замечания к выпискам");
     expect(remarks).toHaveTextContent("Synthetic account 0");

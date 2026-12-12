@@ -213,14 +213,15 @@ test("October primary entry exposes saved sources and historical stock/bond quan
   await expect(page).toHaveURL(new RegExp(`/v2/close\\?month=${month.id}$`));
   await monthPanel(page, "brokers");
   const sources = page.getByTestId("month-month-sources");
-  await expect(sources.getByRole("region", { name: "Брокерские выписки" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Проверка выписки", level: 4 })).toBeVisible();
+  await expect(sources).toHaveAttribute("aria-label", "Брокерские выписки");
+  await expect(page.getByRole("heading", { name: "Проверка выписки", level: 4 })).toBeHidden();
   await expect(page.getByLabel("Загрузить файлы", { exact: true })).toBeHidden();
   await expect(sources.getByTestId("broker-sources-technical-details")).not.toHaveAttribute("open");
   await expect(
     sources.getByRole("region", { name: "Сохранённые источники месяца" }),
   ).not.toBeVisible();
   await openDisclosure(page, "Ручной разбор и технические детали");
+  await expect(page.getByRole("heading", { name: "Проверка выписки", level: 4 })).toBeVisible();
   await expect(sources.getByText(/Для выбранного счёта выписок этого периода нет/)).toBeVisible();
   const manual = async () =>
     Promise.all(

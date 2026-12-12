@@ -937,8 +937,8 @@ export function BrokerSourcesIntake({
     );
   }
   const slotLabel = (item: BrokerSource) => {
-    if (item.kind === "income_pdf") return "Депозитарный PDF";
-    if (item.kind === "investment_pdf") return "Инвестиционный отчёт PDF";
+    if (item.kind === "income_pdf") return "Депозитарный отчёт";
+    if (item.kind === "investment_pdf") return "Инвестиционный отчёт";
     const account = recognizedAccount(item);
     return account ? `Выписка · ${account.name}` : "Выписка";
   };
@@ -1325,7 +1325,7 @@ export function BrokerSourcesIntake({
             : workflowRow.payoutsStatus === "ready"
               ? (workflowRow.payouts ?? "не подтверждены чтением")
               : "не подтверждены чтением";
-        return `${workflowRow.positions == null ? "позиции не подтверждены" : `${workflowRow.positions} поз.`} · ${workflowRow.trades == null ? "сделки не подтверждены" : `${workflowRow.trades} сделок`} · остаток ${workflowRow.endingCash == null ? "не подтверждён" : moneyText({ amount: workflowRow.endingCash, currency: "RUB" })} · выплаты ${payouts}${workflowRow.fundingTransferStatus === "needs_review" ? " · пополнения требуют проверки" : ""}`;
+        return `${workflowRow.positions == null ? "позиции не подтверждены" : `${workflowRow.positions} поз.`} · ${workflowRow.trades == null ? "сделки не подтверждены" : `сделки: ${workflowRow.trades}`} · остаток ${workflowRow.endingCash == null ? "не подтверждён" : moneyText({ amount: workflowRow.endingCash, currency: "RUB" })} · выплаты ${payouts}${workflowRow.fundingTransferStatus === "needs_review" ? " · пополнения требуют проверки" : ""}`;
       }
       if (pendingOperationCount > 0)
         return `Нужно решение: ${operationCountLabel(pendingOperationCount)}.`;
@@ -1425,17 +1425,6 @@ export function BrokerSourcesIntake({
               : unresolvedFileCount > 0
                 ? `Нужно проверить: ${unresolvedFileCount}`
                 : "✓ Все выписки приняты, вопросов нет";
-  const pdfSummary = investmentPdfs.length
-    ? invalidPdfPayoutRows
-      ? "Сверка PDF неполная"
-      : staleDependencies
-        ? "Сверка PDF устарела"
-        : pdfReconciliationAvailable
-          ? investmentPdfs.every((item) => item.row_count === 0)
-            ? "В PDF нет выплат для сверки"
-            : `PDF: ${pdfMatched} из ${pdfCount}`
-          : "Сверка PDF не подтверждена"
-    : undefined;
   const fundingFacts = fundingConfirmation
     ? {
         account:
@@ -1584,11 +1573,7 @@ export function BrokerSourcesIntake({
             void linkSourceInstrument(source, operation, instrumentId)
           }
         />
-        <BrokerSourcesResult
-          fileCount={items.length}
-          files={workflow?.files ?? []}
-          pdfSummary={pdfSummary}
-        >
+        <BrokerSourcesResult files={workflow?.files ?? []}>
           {investmentPdfs.length > 0 ? (
             <section aria-label="Сверка выплат">
               <h4>Сверка выплат</h4>

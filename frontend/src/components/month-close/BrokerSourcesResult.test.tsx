@@ -5,7 +5,6 @@ import { BrokerSourcesResult } from "./BrokerSourcesResult";
 it("keeps funding and transfer review separate from accepted payout status", () => {
   render(
     <BrokerSourcesResult
-      fileCount={2}
       files={[
         {
           name: "statement.xml",
@@ -34,7 +33,9 @@ it("keeps funding and transfer review separate from accepted payout status", () 
   const details = screen.getByTestId("broker-sources-result-details");
   expect(details).not.toHaveAttribute("open");
   expect(
-    within(details).getByText(/Счета: 1 · позиций: не подтверждено · выплат: 3/),
+    within(details).getByText(
+      /Счета: 1 · позиций: не подтверждено · сделок: не подтверждено · выплат: 3/,
+    ),
   ).toBeVisible();
   fireEvent.click(within(details).getByText(/Подробная сводка по счетам/));
   const result = screen.getByRole("region", { name: "Результат" });
@@ -47,4 +48,42 @@ it("keeps funding and transfer review separate from accepted payout status", () 
   expect(payouts).toHaveTextContent("3 записано");
   expect(within(payouts).queryByText("Нужна проверка")).not.toBeInTheDocument();
   expect(within(funding).getByText("Нужна проверка")).toBeVisible();
+});
+
+it("sums only confirmed account counters in the collapsed summary", () => {
+  render(
+    <BrokerSourcesResult
+      files={[
+        {
+          name: "broker-a.xml",
+          status: "processed",
+          summary: "",
+          accountId: 41,
+          accountName: "Account A",
+          positions: 2,
+          trades: 0,
+          endingCash: "100.00",
+          payouts: "0",
+          payoutsStatus: "ready",
+          fundingTransferStatus: "none",
+        },
+        {
+          name: "broker-b.xml",
+          status: "processed",
+          summary: "",
+          accountId: 42,
+          accountName: "Account B",
+          positions: 3,
+          trades: 1,
+          endingCash: "200.00",
+          payouts: "0",
+          payoutsStatus: "ready",
+          fundingTransferStatus: "none",
+        },
+      ]}
+    />,
+  );
+
+  expect(screen.getByTestId("broker-sources-result-details")).not.toHaveAttribute("open");
+  expect(screen.getByText(/Счета: 2 · позиций: 5 · сделок: 1 · выплат: 0/)).toBeVisible();
 });

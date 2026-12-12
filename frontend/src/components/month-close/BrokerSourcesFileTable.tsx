@@ -39,20 +39,6 @@ const STATUS_TONE = {
   stale: "stale",
 } as const;
 
-function pluralFiles(count: number) {
-  const mod100 = count % 100;
-  const mod10 = count % 10;
-  const noun =
-    mod100 >= 11 && mod100 <= 14
-      ? "файлов"
-      : mod10 === 1
-        ? "файл"
-        : mod10 >= 2 && mod10 <= 4
-          ? "файла"
-          : "файлов";
-  return `${count} ${noun}`;
-}
-
 export function BrokerSourcesFileTable({
   rows,
   attentionRows,
@@ -77,7 +63,7 @@ export function BrokerSourcesFileTable({
     <>
       {hasFileList ? (
         <section aria-label="Файлы месяца">
-          <h3>Загруженные файлы{error ? "" : ` · ${pluralFiles(rows.length)}`}</h3>
+          <h3>Загруженные файлы{error ? "" : ` · ${rows.length}`}</h3>
           <div className={styles.tableScroll}>
             <Table
               className={

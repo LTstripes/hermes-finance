@@ -2,6 +2,13 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { displayMetric } from "../src/ui-v2/returns/model";
 
 async function openDisclosure(page: Page, name: string) {
+  const technicalDetails = page.getByTestId("broker-sources-technical-details");
+  if (await technicalDetails.count()) {
+    const technicalSummary = technicalDetails.locator(":scope > summary");
+    if (!(await technicalDetails.evaluate((element) => (element as HTMLDetailsElement).open)))
+      await technicalSummary.click();
+    if (name === "Подробности") return;
+  }
   const parsing = page.getByText("Подробности", { exact: true });
   if (
     name !== "Подробности" &&

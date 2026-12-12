@@ -65,7 +65,17 @@ test("one selection processes two XML accounts and reconciles the investment PDF
   await expect(technicalDetails).not.toHaveAttribute("open");
   const filesTable = page.getByRole("region", { name: "Файлы месяца" });
   await expect(filesTable.locator("tbody tr")).toHaveCount(3);
-  await expect(page.getByRole("status")).toBeVisible();
+  await expect(filesTable.getByRole("heading", { name: "Загруженные файлы · 3" })).toBeVisible();
+  await expect(filesTable).toContainText("сделки: 1");
+  await expect(filesTable).not.toContainText("1 сделок");
+  const pdfRow = filesTable.getByRole("row").filter({ hasText: "Инвестиционный отчёт" });
+  await expect(pdfRow.locator("strong")).toHaveText("Инвестиционный отчёт");
+  await expect(resultDetails.locator(":scope > summary")).toContainText(
+    "Счета: 2 · позиций: 4 · сделок: 2 · выплат: 0",
+  );
+  await expect(
+    page.getByRole("status").filter({ hasText: "Все выписки приняты, вопросов нет" }),
+  ).toBeVisible();
   await fits(page);
   await page.screenshot({
     path: info.outputPath("broker-filled-collapsed-1440.png"),
@@ -220,6 +230,7 @@ test("accepted XML can be replaced and deleted from the month file list", async 
   expect(pendingReplacementSource?.intake_id).toEqual(expect.any(Number));
   expect(pendingReplacementSource?.document_sha256).not.toBe(originalSource.document_sha256);
 
+  await openDisclosure(page, "Ручной разбор и технические детали");
   await page
     .getByRole("button", {
       name: `Разобрать и исправить #${pendingReplacementSource.intake_id}`,
@@ -287,7 +298,7 @@ test("accepted XML can be replaced and deleted from the month file list", async 
     "Ручные и разделяемые позиции, остатки и операции останутся на месте.",
   );
   await confirmation.getByRole("button", { name: "Удалить файл" }).click();
-  await expect(filesTable.getByText("Для месяца ещё нет файлов.")).toBeVisible({ timeout: 30_000 });
+  await expect(filesTable).toHaveCount(0, { timeout: 30_000 });
   const deletedSources = await (await request.get(sourcesUrl)).json();
   expect(
     deletedSources.items.filter((item: { kind: string }) => item.kind === "mybroker_xml"),
@@ -605,7 +616,7 @@ test("one selection applies two XML files and an exact depository payout PDF", a
 
 async function openBrokerResult(page: Page) {
   const details = page.getByTestId("broker-sources-result-details");
-  await expect(details).toBeVisible();
+  await expect(details).toBeVisible({ timeout: 30_000 });
   const summary = details.locator(":scope > summary");
   if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open)))
     await summary.click();

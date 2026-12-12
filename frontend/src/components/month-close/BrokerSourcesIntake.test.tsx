@@ -111,12 +111,13 @@ function mount(
       <BrokerSourcesIntake
         month={{ ...month, status: closed ? "closed" : "draft" }}
         monthReview={monthReview}
-        children={children}
         onSaved={onSaved}
         onReview={onReview}
         onDirtyChange={onDirtyChange}
         onPendingChange={onPendingChange}
-      />
+      >
+        {children}
+      </BrokerSourcesIntake>
     </QueryClientProvider>,
   );
   return { ...view, onSaved, onReview };
@@ -126,7 +127,7 @@ function openTechnicalDetails() {
 }
 async function openResultDetails() {
   const details = await screen.findByTestId("broker-sources-result-details");
-  fireEvent.click(within(details).getByText(/Подробная сводка по счетам/));
+  fireEvent.click(details.querySelector(":scope > summary") as HTMLElement);
 }
 beforeEach(() => {
   vi.resetAllMocks();
@@ -247,7 +248,6 @@ it("restores the verified PDF summary from saved state after a reload", async ()
   mount();
   const details = await screen.findByTestId("broker-sources-result-details");
   expect(details).not.toHaveAttribute("open");
-  expect(await screen.findByText(/PDF: 10 из 10/)).toBeVisible();
   expect(screen.getByText("✓ 10 из 10 совпали")).not.toBeVisible();
   await openResultDetails();
   expect(await screen.findByText("✓ 10 из 10 совпали")).toBeInTheDocument();
@@ -330,7 +330,7 @@ it("keeps stored review tables collapsed below files and pending decisions", asy
 
   expect(await screen.findByText("Нужно решение: 1")).toBeVisible();
   const files = await screen.findByRole("region", { name: "Файлы месяца" });
-  expect(within(files).getByRole("heading", { name: "Загруженные файлы · 3 файла" })).toBeVisible();
+  expect(within(files).getByRole("heading", { name: "Загруженные файлы · 3" })).toBeVisible();
   expect(within(files).getAllByRole("row")).toHaveLength(4);
   expect(within(files).getByText(/PDF 2\/3 · XML 2\/3 выплат связаны/)).toBeVisible();
   expect(screen.getByRole("region", { name: "Требуется решение" })).toBeVisible();
