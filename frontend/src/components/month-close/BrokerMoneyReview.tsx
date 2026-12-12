@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   applyBrokerMoney,
   applyStatementMoney,
+  ownerCashClaimsFor,
   type MoneyDecision,
   type MoneyIntent,
   type MoneyPreview,
@@ -17,18 +18,6 @@ import { formatDate, formatMoney } from "../../lib/format";
 import { Button, Table, Td, Th } from "../ui";
 import styles from "./BrokerMonthReview.module.css";
 
-const ownerClaims = [
-  "original_row_identifiable",
-  "posted_cash_date_confirmed",
-  "signed_cash_convention_confirmed",
-  "owner_capital_crossing",
-  "not_income_tax_promotion_or_internal_cash",
-  "not_settlement_or_commission",
-  "cash_not_in_kind",
-  "not_tracked_account_transfer",
-  "counterparty_outside_account_boundary",
-  "complete_occurrence_set_is_one_event",
-];
 const identity = (row: { import_id: number; ordinal: number }) => `${row.import_id}:${row.ordinal}`;
 const roleLabel = (role: string) =>
   role === "account_fee"
@@ -442,14 +431,7 @@ export function BrokerMoneyReview({
         )
           decision.owner_flow_intent = {
             ...proposed.owner_flow_intent,
-            claims: {
-              provenance_kind: "owner_attested_source_row",
-              reference: "desktop-account-boundary-review",
-              direction: "contribution",
-              source_set_fingerprint: proposed.h2_plan.source_set_fingerprint,
-              review_context_digest: proposed.h2_plan.review_context_digest,
-              ...Object.fromEntries(ownerClaims.map((name) => [name, true])),
-            },
+            claims: ownerCashClaimsFor(proposed.h2_plan),
           };
         if (decision.role === "trade" && proposed.action !== "reuse") {
           if (stockSeed(decision.seed)) {

@@ -212,6 +212,51 @@ def _payout_links(documents, money_by_document, report):
     return links, issues
 
 
+def _payout_reconciliation_counts(report, account, money, links):
+    """Count matched rows on both sides of the aggregate payout reconciliation."""
+    pdf_groups = defaultdict(list)
+    for payout in report.payouts:
+        if payout.account == account:
+            pdf_groups[
+                (payout.account, payout.kind, payout.date, payout.currency, payout.isin)
+            ].append(payout)
+
+    linked_money = defaultdict(int)
+    xml_count = 0
+    xml_linked = 0
+    for row in money:
+        if row["classification"] not in {"coupon", "dividend"}:
+            continue
+        xml_count += 1
+        link = links.get(row["ref"])
+        if link is None:
+            continue
+        xml_linked += 1
+        linked_money[
+            (
+                # `_payout_links` reconciles XML aliases under the filename
+                # account, which is also the key used by PDF payout rows.
+                account,
+                row["classification"].upper(),
+                row["day"],
+                row["currency"],
+                link[0],
+            )
+        ] += row["minor"]
+
+    pdf_matched = sum(
+        len(rows)
+        for key, rows in pdf_groups.items()
+        if key in linked_money and sum(row.net_kopecks for row in rows) == linked_money[key]
+    )
+    return {
+        "pdf_payout_rows": sum(len(rows) for rows in pdf_groups.values()),
+        "pdf_linked_payout_rows": pdf_matched,
+        "xml_payout_occurrences": xml_count,
+        "linked_payout_occurrences": xml_linked,
+    }
+
+
 def _native(document, payload, *, display_names=None):
     root = ET.fromstring(payload.decode("utf-8-sig"))
     nodes = root.findall("m:Trades/m:Report/m:Tablix2/m:Details_Collection/m:Details", NS)
@@ -1208,6 +1253,7 @@ def _interval(
         account_reasons.add("non_rub_money_valuation_unknown")
     adjustment = -sum(row["minor"] for row in money if row["ref"] in account_adjustments)
     analytical_closing = None if v1total is None else v1total + adjustment
+    linked_rows = sum(row["ref"] in links for row in money)
     rates = _rates(
         start,
         end,
@@ -1254,7 +1300,6 @@ def _interval(
         if m["value"] is not None and account_reasons:
             m["status"] = "partial"
             m["reason_codes"] = sorted(account_reasons)
-    linked_rows = sum(r["ref"] in links for r in money)
     result = {
         "source_account": account,
         "source_sha256": document["document_sha256"],
@@ -1311,7 +1356,7 @@ def _interval(
             "pdf_closing_delta_kopecks": None if pdf_delta is None else str(pdf_delta),
             "pdf_pnl_delta_kopecks": None if pnl_delta is None else str(pnl_delta),
             "xml_payout_occurrences": sum(
-                r["classification"] in {"coupon", "dividend"} for r in money
+                row["classification"] in {"coupon", "dividend"} for row in money
             ),
             "linked_payout_occurrences": linked_rows,
             "native_trades": len(trades),
@@ -1364,6 +1409,9 @@ def preview_source_reports(session, entries, originals, income_report, *, histor
     money = {d["document_sha256"]: _money(d, payloads[d["document_sha256"]]) for d in documents}
     from hermes_finance.services.source_investment_proofs import (
         _ACCOUNT_ADJUSTMENTS_REVISION,
+        _MONEY_SECURITY_REVISION,
+        _PAYOUT_RECONCILIATION_REVISION,
+        _SOURCE_EXCLUSION_REVISION,
         SEMANTICS_REVISION,
         prepare,
     )
@@ -1384,11 +1432,30 @@ def preview_source_reports(session, entries, originals, income_report, *, histor
             money[d["document_sha256"]] = apply_cash_gifts(
                 session, matches[0], money[d["document_sha256"]]
             )
-            if SEMANTICS_REVISION == _ACCOUNT_ADJUSTMENTS_REVISION:
+            if SEMANTICS_REVISION in {
+                _ACCOUNT_ADJUSTMENTS_REVISION,
+                _PAYOUT_RECONCILIATION_REVISION,
+                _MONEY_SECURITY_REVISION,
+                _SOURCE_EXCLUSION_REVISION,
+            }:
                 adjustments[d["document_sha256"]] = statement_account_adjustments(
                     session, matches[0]
                 )
     links, issues = _payout_links(documents, money, report)
+    pdf_linked_payout_rows = sum(
+        _payout_reconciliation_counts(
+            report,
+            account,
+            [
+                row
+                for document in documents
+                if document["filename_account"] == account
+                for row in money[document["document_sha256"]]
+            ],
+            links,
+        )["pdf_linked_payout_rows"]
+        for account in accounts
+    )
     intervals = []
     comparison = []
     dependencies = []
@@ -1505,6 +1572,7 @@ def preview_source_reports(session, entries, originals, income_report, *, histor
         "pdf_sha256": report.sha256,
         "pdf_period": {"covered_from": str(report.start), "covered_to": str(report.end)},
         "pdf_payout_rows": len(report.payouts),
+        "pdf_linked_payout_rows": pdf_linked_payout_rows,
         "context_fingerprint": digest(
             [
                 sorted((name, hashlib.sha256(raw).hexdigest()) for name, raw in originals),

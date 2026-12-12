@@ -59,6 +59,33 @@ export type MoneyIntent = {
   account_id: number;
   money_decisions: MoneyDecision[];
 };
+
+const ownerCashClaimNames = [
+  "original_row_identifiable",
+  "posted_cash_date_confirmed",
+  "signed_cash_convention_confirmed",
+  "owner_capital_crossing",
+  "not_income_tax_promotion_or_internal_cash",
+  "not_settlement_or_commission",
+  "cash_not_in_kind",
+  "not_tracked_account_transfer",
+  "counterparty_outside_account_boundary",
+  "complete_occurrence_set_is_one_event",
+] as const;
+
+export function ownerCashClaimsFor(
+  plan: { source_set_fingerprint: string; review_context_digest: string },
+  reference = "desktop-account-boundary-review",
+) {
+  return {
+    provenance_kind: "owner_attested_source_row",
+    reference,
+    direction: "contribution",
+    source_set_fingerprint: plan.source_set_fingerprint,
+    review_context_digest: plan.review_context_digest,
+    ...Object.fromEntries(ownerCashClaimNames.map((name) => [name, true])),
+  };
+}
 export type MoneyPreview = {
   contract_version: "broker_money_v1" | "broker_money_v2";
   confirmation_digest: string;
@@ -163,12 +190,31 @@ export type MoneyReadback = {
   bookkeeping_ready: boolean;
 };
 
-function form(files: File[], intent: unknown, field: "intent" | "confirmation") {
+export type BrokerSourceMoneyGuard = {
+  intake_id: number;
+  import_id: number;
+  ordinal: number;
+  expected_instrument_id?: number;
+};
+
+function form(
+  files: File[],
+  intent: unknown,
+  field: "intent" | "confirmation",
+  sourceGuard?: BrokerSourceMoneyGuard,
+) {
   const data = new FormData();
   files.forEach((file, index) => {
     data.append(index === 0 ? "file" : "originals", file);
   });
   data.append(field, JSON.stringify(intent));
+  if (sourceGuard) {
+    data.append("source_intake_id", String(sourceGuard.intake_id));
+    data.append("source_import_id", String(sourceGuard.import_id));
+    data.append("source_occurrence_ordinal", String(sourceGuard.ordinal));
+    if (sourceGuard.expected_instrument_id !== undefined)
+      data.append("source_expected_instrument_id", String(sourceGuard.expected_instrument_id));
+  }
   return data;
 }
 export function previewBrokerMoney(files: File[], intent: MoneyIntent) {
@@ -185,6 +231,7 @@ export function applyBrokerMoney(
   intent: MoneyIntent,
   digest: string,
   requestId: string,
+  sourceGuard?: BrokerSourceMoneyGuard,
 ) {
   return apiMultipart<MoneyReadback>(
     "/api/broker-months/apply",
@@ -196,6 +243,7 @@ export function applyBrokerMoney(
         request_id: requestId,
       },
       "confirmation",
+      sourceGuard,
     ),
   );
 }

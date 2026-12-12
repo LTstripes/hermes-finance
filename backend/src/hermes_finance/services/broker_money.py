@@ -44,6 +44,9 @@ from hermes_finance.persistence import (
     InvestmentCashFlow,
     MyBrokerImport,
     ReportingMonth,
+    SourceIntakeObservation,
+    SourceIntakeOriginal,
+    SourceMoneyClassification,
 )
 from hermes_finance.services import broker_months
 from hermes_finance.services import historical_owner_flows as h2
@@ -79,6 +82,42 @@ def material(row):
         if row is not None
         else None
     )
+
+
+def source_declined_occurrences(session, import_ids):
+    """Return imported occurrences with a saved explicit UNKNOWN choice."""
+    selected_ids = set(import_ids)
+    if not selected_ids:
+        return set()
+    rows = session.execute(
+        select(MyBrokerImport.id, SourceIntakeObservation.ordinal)
+        .select_from(SourceMoneyClassification)
+        .join(
+            SourceIntakeObservation,
+            SourceIntakeObservation.id == SourceMoneyClassification.observation_id,
+        )
+        .join(
+            SourceIntakeOriginal,
+            SourceIntakeOriginal.id == SourceMoneyClassification.intake_id,
+        )
+        .join(
+            MyBrokerImport,
+            MyBrokerImport.document_sha256 == SourceIntakeOriginal.document_sha256,
+        )
+        .where(
+            MyBrokerImport.id.in_(selected_ids),
+            SourceIntakeObservation.section == "money",
+            SourceMoneyClassification.classification == "unknown",
+            SourceMoneyClassification.origin == "user_choice",
+            SourceMoneyClassification.status == "confirmed",
+        )
+    )
+    return {(import_id, ordinal) for import_id, ordinal in rows}
+
+
+def source_occurrence_declined(session, import_id, ordinal):
+    """Return whether this imported money row has a saved explicit UNKNOWN choice."""
+    return (import_id, ordinal) in source_declined_occurrences(session, [import_id])
 
 
 def receipts(session):
@@ -740,6 +779,9 @@ def _plan(session, intent, originals):
         blockers.add("source_projection_changed")
     inventory, sources, union_blockers = _union(session, intent, originals)
     blockers.update(union_blockers)
+    declined_occurrences = source_declined_occurrences(
+        session, (source["import_id"] for source in sources)
+    )
     if base.import_id not in {s["import_id"] for s in sources}:
         blockers.add("base_source_missing")
     dependencies = _dependencies(session)
@@ -841,6 +883,11 @@ def _plan(session, intent, originals):
                 target_plan.update(dividend_evidence)
         else:
             target_plan = _funding(session, intent, decision, observation, occurrences, reasons)
+        if any(
+            (occurrence["import_id"], occurrence["ordinal"]) in declined_occurrences
+            for occurrence in occurrences
+        ):
+            reasons.add("broker_source_payout_occurrence_declined")
         target_identity = (decision.role, target_plan["target_id"])
         if target_plan["target_id"] is not None:
             if target_identity in selected_targets:
@@ -1332,18 +1379,30 @@ def stage_money(session, intent, plan, base, *, request_id, fingerprint, confirm
     return receipt
 
 
-def apply_money(session, intent, originals, *, confirmation_digest, request_id):
+def apply_money(
+    session,
+    intent,
+    originals,
+    *,
+    confirmation_digest,
+    request_id,
+    source_guard=None,
+    source_expected_instrument_id=None,
+):
     if session.new or session.dirty or session.deleted:
         raise MyBrokerError("clean_session_required")
-    fingerprint = digest(
-        [
-            intent.model_dump(mode="json"),
-            confirmation_digest,
-            sorted(
-                [filename, hashlib.sha256(document).hexdigest()] for filename, document in originals
-            ),
-        ]
-    )
+    fingerprint_payload = [
+        intent.model_dump(mode="json"),
+        confirmation_digest,
+        sorted(
+            [filename, hashlib.sha256(document).hexdigest()] for filename, document in originals
+        ),
+    ]
+    if source_guard is not None:
+        fingerprint_payload.append({"source_guard": list(source_guard)})
+    if source_expected_instrument_id is not None:
+        fingerprint_payload.append({"source_expected_instrument_id": source_expected_instrument_id})
+    fingerprint = digest(fingerprint_payload)
     if intent.contract_version == CONTRACT_V2:
         with coherent_read_snapshot(session):
             prior = session.get(BrokerMonthApply, request_id, populate_existing=True)
@@ -1366,7 +1425,61 @@ def apply_money(session, intent, originals, *, confirmation_digest, request_id):
                 raise MyBrokerError("idempotency_conflict")
             session.rollback()
         else:
+            source_guard_decision = None
+            if source_guard is not None:
+                intake_id, import_id, ordinal = source_guard
+                if intent.contract_version != "broker_money_v2" or len(intent.money_decisions) != 1:
+                    raise MyBrokerError("broker_source_occurrence_stale")
+                decision = intent.money_decisions[0]
+                source_guard_decision = decision
+                if (
+                    decision.seed.import_id != import_id
+                    or decision.seed.ordinal != ordinal
+                    or decision.seed.section != "money"
+                ):
+                    raise MyBrokerError("broker_source_occurrence_stale")
+                from hermes_finance.services import broker_sources
+
+                if decision.role == "account_funding":
+                    broker_sources.unresolved_external_funding_issue(
+                        session, intent.reporting_month_id, intake_id, import_id, ordinal
+                    )
+                elif decision.role in {"coupon", "dividend"}:
+                    broker_sources.unresolved_payout_issue(
+                        session, intent.reporting_month_id, intake_id, import_id, ordinal
+                    )
+                else:
+                    raise MyBrokerError("broker_source_occurrence_stale")
             plan = _plan(session, intent, originals)
+            if (
+                any(
+                    source_occurrence_declined(
+                        session, occurrence["import_id"], occurrence["ordinal"]
+                    )
+                    for decision in plan["decisions"]
+                    for occurrence in decision["occurrences"]
+                )
+                or "broker_source_payout_occurrence_declined" in plan["blockers"]
+            ):
+                raise MyBrokerError("broker_source_payout_occurrence_declined")
+            if source_expected_instrument_id is not None:
+                if (
+                    source_guard_decision is None
+                    or source_guard_decision.role not in {"coupon", "dividend"}
+                    or source_guard_decision.instrument_id != source_expected_instrument_id
+                ):
+                    raise MyBrokerError("broker_source_payout_instrument_mismatch")
+                from hermes_finance.services import broker_sources
+
+                linked = broker_sources.money_classification_for_occurrence(
+                    session, source_guard[0], source_guard[2]
+                )
+                if (
+                    linked["instrument_id"] != source_expected_instrument_id
+                    or len(plan["decisions"]) != 1
+                    or plan["decisions"][0]["instrument_id"] != source_expected_instrument_id
+                ):
+                    raise MyBrokerError("broker_source_payout_instrument_mismatch")
             if plan["confirmation_digest"] != confirmation_digest:
                 raise MyBrokerError("money_preview_stale")
             if not plan["can_apply"]:

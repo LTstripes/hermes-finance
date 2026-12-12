@@ -1,7 +1,9 @@
 """Review tripwire for derived investment semantics; never a runtime dependency."""
 
 import hashlib
+from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 from hermes_finance.services import source_investment_proofs as proofs
 
@@ -69,6 +71,8 @@ SEMANTIC_MODULES = (
 # Historical XML/PDF proofs retain their exact prior account calculations.
 # Current file-list names and PDF proof retirement change evidence display only;
 # positions, cash flows, parser output, and account calculations stay unchanged.
+# V32 enforces saved declines across complete source cohorts and refuses late
+# declines after effective booking; unchanged proof receipts retain prior derivation.
 # V26 opts into existing pending-trade captions for month DRAFT only.
 # V25 accepts signed second trade IDs with a numeric-only v24 receipt compatibility edge.
 # Investment proof derivation and inputs are unchanged from V23.
@@ -81,8 +85,8 @@ SEMANTIC_MODULES = (
 # compatibility with older proofs
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v29",
-    "3ad1def0614d9db5846c4f7184f2140929c92c35099b712cbcac0a2f39562d05",
+    "source_investment_semantics_v32",
+    "ae1a0f76feabeeb8efc62bb9c6e50e8a8ad6e42bb97ddb8cd43b13453b68af6e",
 )
 
 
@@ -97,6 +101,46 @@ def test_investment_semantic_modules_match_revision_pin():
     assert actual == SEMANTICS_PIN, (
         "Investment semantic modules changed: bump SEMANTICS_REVISION and update "
         f"SEMANTICS_PIN after reviewing the semantic module list. Actual: {actual!r}"
+    )
+
+
+def test_oao_annual_invalidation_is_bound_to_the_proof_original():
+    narrative = (
+        'Дивиденды за 2030 год по акциям ОАО "Synthetic issuer" '
+        "(1-01-00000-A). (Удержан налог 13.00 руб.)."
+    )
+    october = SimpleNamespace(
+        document_sha256="october-bound",
+        covered_from=date(2030, 10, 1),
+        covered_to=date(2030, 10, 31),
+    )
+    longer = SimpleNamespace(
+        document_sha256="october-through-november",
+        covered_from=date(2030, 10, 1),
+        covered_to=date(2030, 11, 30),
+    )
+    selected = [
+        (october, {"money_classifications": []}, None),
+        (longer, {"money_classifications": [{"narrative": narrative}]}, None),
+    ]
+
+    assert (
+        proofs._has_new_oao_annual_dividend(
+            selected, date(2030, 10, 1), date(2030, 10, 31), source_sha256="october-bound"
+        )
+        is False
+    )
+    assert (
+        proofs._has_new_oao_annual_dividend(
+            selected,
+            date(2030, 10, 1),
+            date(2030, 10, 31),
+            source_sha256="october-through-november",
+        )
+        is True
+    )
+    assert (
+        proofs._has_new_oao_annual_dividend(selected, date(2030, 10, 1), date(2030, 10, 31)) is True
     )
 
 

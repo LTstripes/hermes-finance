@@ -95,6 +95,10 @@ def test_bank_legal_suffix_dividend_is_bounded(suffix):
     [
         (COUPON_SECURITY, ("4B02-09-99999-Z-001P", 'АО "Синтетический Ландыш"', "coupon")),
         (
+            'погашение купона 4B02-44-65045-D-001P (облигации ОАО "РЖД") д.ф.20.11.26',
+            ("4B02-44-65045-D-001P", 'ОАО "РЖД"', "coupon"),
+        ),
+        (
             COUPON_SECURITY.replace('АО "Синтетический Ландыш"', "АО Синтетический Ландыш"),
             ("4B02-09-99999-Z-001P", "АО Синтетический Ландыш", "coupon"),
         ),
@@ -123,6 +127,38 @@ def test_money_security_parser_strict_shapes(text, expected):
     from hermes_finance.domain.money_security import parse_money_security
 
     assert parse_money_security(text) == expected
+
+
+def test_oao_coupon_metadata_is_relinked_for_an_existing_unparsed_row(db, monkeypatch):
+    from hermes_finance.services import money_instrument_links, security_reg_isin_mappings
+
+    narrative = 'погашение купона 4B02-44-65045-D-001P (облигации ОАО "РЖД") д.ф.20.11.26'
+    with db.session_factory() as session:
+        instrument = _security_instrument(session, name='ОАО "РЖД"', isin="RU000A012345")
+        instrument.instrument_type = "bond"
+        instrument_id = instrument.id
+        session.commit()
+        security_reg_isin_mappings.set_mapping(session, "4B02-44-65045-D-001P", instrument.isin)
+
+    # Model the saved row from before ОАО was part of the bounded parser.
+    with monkeypatch.context() as patch:
+        patch.setattr(money_instrument_links, "parse_money_security", lambda _: None)
+        intake, _ = save_month(db, candidate_count=0, extra=(("Перевод", narrative, "12.34"),))
+    original = saved_rows(db, intake)[0]
+    assert original.instrument_link_status == "not_parsed"
+    assert original.security_reg_number is None
+
+    with db.session_factory() as session:
+        assert security_reg_isin_mappings.relink(session) == {
+            "processed": 1,
+            "changed": 1,
+            "skipped_closed": 0,
+        }
+    linked = saved_rows(db, intake)[0]
+    assert linked.classification == "coupon"
+    assert linked.security_reg_number == "4B02-44-65045-D-001P"
+    assert linked.security_issuer == 'ОАО "РЖД"'
+    assert (linked.instrument_id, linked.instrument_link_status) == (instrument_id, "linked")
 
 
 @pytest.mark.parametrize("year_label", ["г.", "год"])

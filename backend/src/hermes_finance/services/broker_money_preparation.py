@@ -64,10 +64,17 @@ def prepare_money(session, intent: MoneyIntentV2, originals):
             ):
                 narratives[(source["import_id"], row["ordinal"])] = (operation, narrative)
         payouts = list(session.scalars(select(InvestmentCashFlow).order_by(InvestmentCashFlow.id)))
+        declined_occurrences = broker_money.source_declined_occurrences(
+            session, [source["import_id"] for source in initial["sources"]]
+        )
         candidates, rows, row_by_key, seen = [], [], {}, set()
         for observation in initial["inventory"]:
             occurrence = observation["occurrence"]
             row = observation["row"]
+            if (occurrence["import_id"], occurrence["ordinal"]) in declined_occurrences:
+                # A saved explicit UNKNOWN is an exclusion. Reupload must not
+                # reinterpret the same immutable occurrence from its narrative.
+                continue
             operation, narrative = narratives[(occurrence["import_id"], occurrence["ordinal"])]
             classification = default_classification(
                 operation,

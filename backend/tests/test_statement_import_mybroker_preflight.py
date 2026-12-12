@@ -1824,6 +1824,150 @@ def save_semantics_proof(database, monkeypatch, revision, request_id, *, raw=Non
     return reports
 
 
+def oao_annual_dividend_original(narrative):
+    from copy import deepcopy
+
+    root = ET.fromstring(investment_original())
+    rows = root.findall(".//{MyBroker}rn_Collection/{MyBroker}rn")
+    payout = deepcopy(rows[-1])
+    operation = payout.find("{MyBroker}oper_type")
+    assert operation is not None
+    operation.set("oper_type", "\u041f\u0435\u0440\u0435\u0432\u043e\u0434")
+    comment = operation.find("{MyBroker}comment")
+    assert comment is not None
+    comment.set("comment", narrative)
+    amount = payout.find(".//{MyBroker}p_code[@volume]")
+    assert amount is not None
+    amount.set("volume", "10.00")
+    root.find(".//{MyBroker}rn_Collection").append(payout)
+    return ET.tostring(root, encoding="utf-8")
+
+
+def test_v31_preview_and_saved_proof_keep_statement_account_adjustments(database, monkeypatch):
+    import sys
+
+    from hermes_finance.services import source_investment_proofs as proofs
+    from hermes_finance.services import source_return_evidence
+
+    service, document, raw, report, money = investment_case()
+    reference = f"{document['document_sha256']}:money:{document['money'][0]['ordinal']}"
+    adjustment = {reference: "broker_fee_excluded"}
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "investment_case",
+        lambda: (service, document, raw, report, money),
+    )
+    monkeypatch.setattr(
+        source_return_evidence,
+        "statement_account_adjustments",
+        lambda _session, _view: adjustment,
+    )
+
+    preview = saved_investment_preview(database, monkeypatch, raw=raw)
+    expected = str(-money[0]["minor"])
+    assert preview["intervals"][0]["analytical_closing_adjustment_kopecks"] == expected
+    plan = preview["persistence"]
+    assert plan["available"] is True
+    with database.session_factory() as session:
+        proofs.confirm(
+            session,
+            **{key: plan[key] for key in ("form_token", "preview_digest")},
+            request_id="v31-adjustment-proof",
+        )
+        saved = proofs.read_reports(session)
+    assert saved[0]["interval"]["analytical_closing_adjustment_kopecks"] == expected
+
+
+@pytest.mark.parametrize(
+    ("year_label", "terminal_period", "stale"),
+    [
+        ("\u0433\u043e\u0434", True, True),
+        ("\u0433.", True, True),
+        ("\u0433.", False, False),
+    ],
+    ids=["full-year-new", "abbreviated-final-period-new", "v29-compatible"],
+)
+def test_v29_oao_annual_dividend_proof_compatibility_after_parser_widening(
+    database, monkeypatch, year_label, terminal_period, stale
+):
+    import sys
+    from dataclasses import replace
+
+    from hermes_finance.persistence import SourceMoneyClassification
+    from hermes_finance.services import source_investment_proofs as proofs
+    from hermes_finance.statement_import import investment_money
+    from hermes_finance.statement_import.investment_report import parse_investment_report
+
+    tax_close = ")" + ("." if terminal_period else "")
+    narrative = (
+        f"\u0414\u0438\u0432\u0438\u0434\u0435\u043d\u0434\u044b \u0437\u0430 2029 {year_label} "
+        f'\u043f\u043e \u0430\u043a\u0446\u0438\u044f\u043c \u041e\u0410\u041e "\u0421\u0438\u043d\u0442\u0435\u0442\u0438\u043a\u0430" '
+        f"(1-01-99999-Z). (\u0423\u0434\u0435\u0440\u0436\u0430\u043d \u043d\u0430\u043b\u043e\u0433 1 \u0440\u0443\u0431.{tax_close}"
+    )
+    service, document, _, report, _ = investment_case()
+    raw = oao_annual_dividend_original(narrative)
+    document = parse_mybroker(raw, FILENAME)
+    report_with_payout = replace(
+        report,
+        payouts=tuple(
+            replace(payout, date=date(2030, 1, 17))
+            for payout in parse_investment_report(investment_text(), {"1234567"}).payouts
+        ),
+    )
+    money = service._money(document, raw)
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "investment_case",
+        lambda: (service, document, raw, report_with_payout, money),
+    )
+
+    # The v29 fallback did not parse the strict-parser forms with a final
+    # period; its exact abbreviated-year form without that period stays current.
+    strict_parser = investment_money.parse_money_security
+
+    def v29_parser(value):
+        if "\u0430\u043a\u0446\u0438\u044f\u043c \u041e\u0410\u041e " in value:
+            return None
+        return strict_parser(value)
+
+    with monkeypatch.context() as old_parser:
+        old_parser.setattr(investment_money, "parse_money_security", v29_parser)
+        original = save_semantics_proof(
+            database,
+            monkeypatch,
+            "source_investment_semantics_v29",
+            "oao-annual-v29",
+            raw=raw,
+        )
+    assert original[0]["status"] == "current"
+    assert original[0]["pdf_linked_payout_rows"] == (0 if terminal_period else 1)
+
+    fresh = saved_investment_preview(database, monkeypatch, raw=raw)
+    assert fresh["pdf_linked_payout_rows"] == 1
+    assert "pdf_payout_rows" not in fresh["intervals"][0]["reconciliation"]
+    assert "pdf_linked_payout_rows" not in fresh["intervals"][0]["reconciliation"]
+    with database.session_factory() as session:
+        payout = session.scalar(
+            select(SourceMoneyClassification).where(
+                SourceMoneyClassification.narrative == narrative
+            )
+        )
+        assert payout is not None
+
+    before = snapshot(database)
+    before_bytes = database.database_path.read_bytes()
+    with database.session_factory() as session:
+        current = proofs.read_reports(session)
+        if stale:
+            assert current[0]["status"] == "stale"
+            assert current[0]["interval"] is None
+        else:
+            assert current[0]["status"] == "current"
+            assert current[0]["pdf_linked_payout_rows"] == 1
+    assert snapshot(database) == before
+    assert database.database_path.read_bytes() == before_bytes
+
+
 def test_draft_investment_pdf_retirement_is_append_only_and_has_no_financial_effects(
     database, monkeypatch
 ):

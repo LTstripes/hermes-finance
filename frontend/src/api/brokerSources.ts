@@ -20,8 +20,12 @@ export type BrokerSourceOperation = {
   signed_amount: string | null;
   currency: string | null;
   classification: string;
+  instrument_id?: number | null;
   reason: string;
   action: "accept" | "account" | "instrument" | "review";
+  narrative?: string | null;
+  security_reg_number?: string | null;
+  security_issuer?: string | null;
 };
 
 export type BrokerSource = {
@@ -45,6 +49,8 @@ export type BrokerSource = {
   information_codes?: string[];
   row_count?: number;
   accepted_count?: number | null;
+  xml_count?: number | null;
+  xml_linked_count?: number | null;
   proof_state?: "current" | "stale";
   deletable?: boolean;
   delete_block_reason?: string | null;
@@ -68,6 +74,14 @@ export type BrokerSourceResult = {
 };
 export const readBrokerSources = (monthId: number, signal?: AbortSignal) =>
   apiRequest<BrokerSources>(`/api/months/${monthId}/broker-sources`, { signal });
+export const linkBrokerSourceInstrument = (
+  monthId: number,
+  payload: { intake_id: number; ordinal: number; reg_number: string; instrument_id: number },
+) =>
+  apiRequest<BrokerSources & { linked: { reg_number: string; isin: string } }>(
+    `/api/months/${monthId}/broker-sources/instrument-link`,
+    { method: "POST", body: payload },
+  );
 export const deleteInvestmentProof = (monthId: number, sha256: string) =>
   apiRequest<{ retired_proofs: number; financial_effects: 0 }>(
     `/api/months/${monthId}/broker-sources/investment/${encodeURIComponent(sha256)}`,

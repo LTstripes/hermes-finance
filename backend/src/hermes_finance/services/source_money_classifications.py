@@ -429,6 +429,27 @@ def choose_classification(session, intake_id, reference, classification):
         )
         if row is None:
             raise MyBrokerError("money_classification_not_found")
+        if classification == "unknown":
+            observation = session.get(SourceIntakeObservation, row.observation_id)
+            source = session.scalar(
+                select(MyBrokerImport).where(
+                    MyBrokerImport.document_sha256 == original.document_sha256
+                )
+            )
+            if observation is not None and source is not None:
+                source_row = next(
+                    (
+                        candidate
+                        for candidate in json.loads(source.normalized_json)["money"]
+                        if candidate["ordinal"] == observation.ordinal
+                    ),
+                    None,
+                )
+                if source_row is not None:
+                    from hermes_finance.services.broker_money import effective_occurrence
+
+                    if effective_occurrence(session, source.id, source_row):
+                        raise MyBrokerError("broker_source_occurrence_already_recorded")
         view = source_intake._view(session, original)
         month_id = view["state"]["reporting_month_id"]
         if month_id is not None:

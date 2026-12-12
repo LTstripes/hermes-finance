@@ -3,25 +3,31 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { listAccounts } from "../../api/accounts";
 import { listBrokerIdentityMappings } from "../../api/brokerIdentityMappings";
 import {
+  acceptBrokerSourceFunding,
   acceptBrokerSourceOperation,
   accountFor,
+  confirmBrokerSourceFunding,
   type BrokerWorkflowResult,
+  type BrokerSourceFundingReview,
   payoutCountLabel,
   processBrokerMonthlyFiles,
 } from "../../api/brokerMonthlyWorkflow";
 import {
   type BrokerSource,
   type BrokerSourceIssue,
+  type BrokerSourceOperation,
   type BrokerSources,
   brokerFileIdentity,
   declineSourceMoneyOperation,
   deleteBrokerSourceFile,
+  linkBrokerSourceInstrument,
   readBrokerSources,
   uploadBrokerSources,
 } from "../../api/brokerSources";
 import { listCashBalances } from "../../api/cash";
 import { listInstruments } from "../../api/instruments";
 import { listInvestmentFlows } from "../../api/investmentFlows";
+import { listPositions } from "../../api/positions";
 import type { MonthChecklistStep } from "../../api/monthCloseWorkflow";
 import { readSourceIntake, type SourceIntake } from "../../api/sourceIntake";
 import type { CloseReadinessItem, ReportingMonth } from "../../api/types";
@@ -43,6 +49,141 @@ type Attempt = { originals: Original[]; requestId: string };
 const matches = (item: BrokerSource, original: Original) =>
   item.document_sha256 === original.document_sha256 &&
   item.filename_digest === original.filename_digest;
+
+function fundingAttemptKey(
+  monthId: number,
+  source: BrokerSource,
+  operation: BrokerSourceOperation,
+) {
+  if (source.intake_id === null) return null;
+  return `broker-source-funding:${monthId}:${source.intake_id}:${operation.occurrence.import_id}:${operation.occurrence.ordinal}`;
+}
+
+function fundingAttemptId(monthId: number, source: BrokerSource, operation: BrokerSourceOperation) {
+  const key = fundingAttemptKey(monthId, source, operation);
+  if (!key) return crypto.randomUUID().replaceAll("-", "");
+  const saved = window.sessionStorage.getItem(key);
+  if (saved) return saved;
+  const created = crypto.randomUUID().replaceAll("-", "");
+  window.sessionStorage.setItem(key, created);
+  return created;
+}
+
+function clearFundingAttempt(
+  monthId: number,
+  source: BrokerSource,
+  operation: BrokerSourceOperation,
+) {
+  const key = fundingAttemptKey(monthId, source, operation);
+  if (key) window.sessionStorage.removeItem(key);
+}
+
+function validIsin(value: string | null | undefined): value is string {
+  return typeof value === "string" && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(value);
+}
+
+function InlineInstrumentLink({
+  monthId,
+  operation,
+  busy,
+  hasOriginal,
+  onLink,
+}: {
+  monthId: number;
+  operation: BrokerSourceOperation;
+  busy: boolean;
+  hasOriginal: boolean;
+  onLink: (instrumentId: number) => void;
+}) {
+  const accountId = operation.account_id;
+  const catalog = useQuery({
+    queryKey: ["broker-source-instrument-link-catalog"],
+    queryFn: ({ signal }) => listInstruments({ active: true }, signal),
+    networkMode: "always",
+    retry: 1,
+  });
+  const positions = useQuery({
+    queryKey: ["broker-source-instrument-link-positions", monthId, accountId],
+    queryFn: ({ signal }) => listPositions(monthId, accountId ?? undefined, signal),
+    enabled: accountId !== null,
+    networkMode: "always",
+    retry: 1,
+  });
+  const [selectedId, setSelectedId] = useState("");
+  const validCatalog = (catalog.data ?? []).filter(
+    (instrument) =>
+      instrument.is_active &&
+      validIsin(instrument.isin) &&
+      (instrument.currency ?? "").trim().toUpperCase() === "RUB",
+  );
+  const expectedType = operation.classification === "coupon" ? "bond" : "stock";
+  const matchingType = validCatalog.filter(
+    (instrument) => instrument.instrument_type === expectedType,
+  );
+  const choices = matchingType;
+  const holdingsLabel = expectedType === "bond" ? "Облигации этого счёта" : "Акции этого счёта";
+  const heldIds = new Set((positions.data ?? []).map((position) => position.instrument_id));
+  const holdings = choices.filter((instrument) => heldIds.has(instrument.id));
+  const others = choices.filter((instrument) => !heldIds.has(instrument.id));
+  const selected = choices.find((instrument) => String(instrument.id) === selectedId);
+
+  return (
+    <div className={styles.instrumentLink}>
+      {catalog.isError ? (
+        <p>Не удалось загрузить каталог бумаг.</p>
+      ) : catalog.isPending ? (
+        <p>Загружаем каталог бумаг…</p>
+      ) : choices.length === 0 ? (
+        <p>
+          {expectedType === "bond"
+            ? "Нет активных облигаций с корректным ISIN."
+            : "Нет активных акций с корректным ISIN."}
+        </p>
+      ) : (
+        <>
+          <label>
+            Бумага
+            <select
+              aria-label="Бумага для сопоставления"
+              value={selectedId}
+              onChange={(event) => setSelectedId(event.target.value)}
+              disabled={busy || catalog.isPending}
+            >
+              <option value="">Выбери бумагу</option>
+              {holdings.length > 0 && (
+                <optgroup label={holdingsLabel}>
+                  {holdings.map((instrument) => (
+                    <option key={instrument.id} value={instrument.id}>
+                      {instrument.name} · {instrument.isin}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {others.length > 0 && (
+                <optgroup label="Остальные бумаги каталога">
+                  {others.map((instrument) => (
+                    <option key={instrument.id} value={instrument.id}>
+                      {instrument.name} · {instrument.isin}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </label>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            disabled={busy || !selected}
+            onClick={() => selected && onLink(selected.id)}
+          >
+            {hasOriginal ? "Привязать и записать" : "Привязать бумагу"}
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
 
 function Issue({ issue, onResolve }: { issue: BrokerSourceIssue; onResolve?: () => void }) {
   const message = brokerSourceTitle(issue.code);
@@ -122,22 +263,48 @@ export function BrokerSourcesIntake({
   const [deletingProof, setDeletingProof] = useState(false);
   const [decliningOperation, setDecliningOperation] = useState<string | null>(null);
   const [acceptingOperation, setAcceptingOperation] = useState<string | null>(null);
+  const [fundingConfirmation, setFundingConfirmation] = useState<{
+    review: BrokerSourceFundingReview;
+    source: BrokerSource;
+    operation: BrokerSourceOperation;
+    requestId: string;
+  } | null>(null);
+  const [fundingAttestation, setFundingAttestation] = useState({
+    externalSourceConfirmed: false,
+    debitAccountConfirmed: false,
+    postingDateConfirmed: false,
+    amountDirectionConfirmed: false,
+  });
+  const [confirmingFunding, setConfirmingFunding] = useState(false);
   const [pendingOperation, setPendingOperationState] = useState<{
     source: BrokerSource;
-    operation: NonNullable<BrokerSource["operation_issues"]>[number];
+    operation: BrokerSourceOperation;
+    mode?: "external_deposit";
+    expectedInstrumentId?: number;
   } | null>(null);
   const pendingOperationRef = useRef<{
     source: BrokerSource;
-    operation: NonNullable<BrokerSource["operation_issues"]>[number];
+    operation: BrokerSourceOperation;
+    mode?: "external_deposit";
+    expectedInstrumentId?: number;
   } | null>(null);
+  const pendingOperationPrompt = useRef<HTMLParagraphElement>(null);
   function setPendingOperation(
     next: {
       source: BrokerSource;
-      operation: NonNullable<BrokerSource["operation_issues"]>[number];
+      operation: BrokerSourceOperation;
+      mode?: "external_deposit";
+      expectedInstrumentId?: number;
     } | null,
   ) {
     pendingOperationRef.current = next;
     setPendingOperationState(next);
+  }
+  function requestPendingOperationXml() {
+    window.requestAnimationFrame(() =>
+      pendingOperationPrompt.current?.scrollIntoView?.({ behavior: "smooth", block: "center" }),
+    );
+    uploadInput.current?.click();
   }
   const [pdf, setPdf] = useState<{ file: File; key: number } | null>(null);
   const [investmentFiles, setInvestmentFiles] = useState<Original[]>([]);
@@ -192,21 +359,36 @@ export function BrokerSourcesIntake({
     };
   }, []);
   useEffect(() => {
-    onPendingChange?.(busy || applying || proofPending || uncertain !== null);
+    onPendingChange?.(
+      busy ||
+        applying ||
+        proofPending ||
+        uncertain !== null ||
+        confirmingFunding ||
+        acceptingOperation !== null,
+    );
     return () => onPendingChange?.(false);
-  }, [busy, applying, proofPending, uncertain, onPendingChange]);
+  }, [
+    busy,
+    applying,
+    proofPending,
+    uncertain,
+    confirmingFunding,
+    acceptingOperation,
+    onPendingChange,
+  ]);
   useEffect(() => {
-    onDirtyChange?.(pdf !== null);
+    onDirtyChange?.(pdf !== null || fundingConfirmation !== null);
     return () => onDirtyChange?.(false);
-  }, [pdf, onDirtyChange]);
+  }, [pdf, fundingConfirmation, onDirtyChange]);
   useEffect(() => {
     const input = uploadInput.current;
     if (!input || !pendingOperation) return;
     const handleCancel = () => {
       if (!mounted.current) return;
-      pendingOperationRef.current = null;
-      setPendingOperationState(null);
-      setMessages([]);
+      window.requestAnimationFrame(() =>
+        pendingOperationPrompt.current?.scrollIntoView?.({ behavior: "smooth", block: "center" }),
+      );
     };
     input.addEventListener("cancel", handleCancel);
     return () => input.removeEventListener("cancel", handleCancel);
@@ -312,18 +494,36 @@ export function BrokerSourcesIntake({
         });
       }
       if (reports.length) {
-        const count = reports.reduce((total, item) => total + (item.row_count ?? 0), 0);
-        const linked = reports.reduce((total, item) => total + (item.accepted_count ?? 0), 0);
+        const pdfRows = reports.reduce((total, item) => total + (item.row_count ?? 0), 0);
+        const pdfMatched = reports.reduce((total, item) => total + (item.accepted_count ?? 0), 0);
+        const xmlPayouts = reports.reduce((total, item) => total + (item.xml_count ?? 0), 0);
+        const xmlLinked = reports.reduce((total, item) => total + (item.xml_linked_count ?? 0), 0);
         const stale = reports.some((item) => item.proof_state === "stale");
+        const invalidPayoutRows = reports.some((item) =>
+          item.exceptions.includes("pdf_payout_row_invalid"),
+        );
+        const countsAvailable = reports.every(
+          (item) =>
+            item.accepted_count != null && item.xml_count != null && item.xml_linked_count != null,
+        );
+        const complete =
+          !invalidPayoutRows &&
+          countsAvailable &&
+          pdfMatched === pdfRows &&
+          xmlLinked === xmlPayouts;
         files.push({
           name:
             reports.length === 1
               ? reports[0].filename || "Инвестиционный PDF"
               : "Инвестиционные PDF",
-          status: stale || linked !== count ? "partial" : "processed",
-          summary: stale
-            ? `Сверка PDF устарела после изменения источника; текущее число связей не подтверждено (${count} строк в отчётах).`
-            : `Сверка выплат по ${reports.length} PDF: ${linked}/${count} связей подтверждено. Это сверка, не денежная запись.`,
+          status: stale || !complete ? "partial" : "processed",
+          summary: invalidPayoutRows
+            ? "Сверка неполная: в инвестиционном PDF есть неразборчивые строки выплат."
+            : stale
+              ? `Сверка PDF устарела после изменения источника; текущее число связей не подтверждено (${pdfRows} строк в отчётах).`
+              : countsAvailable
+                ? `Сверка выплат по ${reports.length} PDF: PDF ${pdfMatched}/${pdfRows} строк; XML ${xmlLinked}/${xmlPayouts} выплат связаны. Это сверка, не денежная запись.`
+                : "Сверка PDF сохранена, но число совпадений ещё не подтверждено. Это сверка, не денежная запись.",
         });
       }
       for (const item of incomeReports) {
@@ -606,29 +806,36 @@ export function BrokerSourcesIntake({
     source: BrokerSource,
     operation: NonNullable<BrokerSource["operation_issues"]>[number],
     file: File,
+    mode?: "external_deposit",
+    allowBusy = false,
+    expectedInstrumentId?: number,
   ) {
-    if (blocked || acceptingOperation || month.status !== "draft") return;
+    if ((!allowBusy && (blocked || acceptingOperation)) || month.status !== "draft") return;
     const key = `${source.intake_id}:${operation.occurrence.ordinal}`;
     setAcceptingOperation(key);
     setMessages([]);
     try {
-      await acceptBrokerSourceOperation(month.id, source, operation, file);
-      const refreshed = await readBrokerSources(month.id);
-      if (refreshed.reporting_month_id !== month.id) throw new Error(copy.readFailed);
-      const updated = refreshed.items.find((item) => item.intake_id === source.intake_id);
-      if (
-        updated?.operation_issues?.some(
-          (row) => row.occurrence.ordinal === operation.occurrence.ordinal,
-        )
-      )
-        throw new Error("Независимое чтение ещё показывает эту операцию как нерешённую.");
-      client.setQueryData(["broker-sources", month.id], refreshed);
-      setWorkflow(null);
-      await Promise.all([
-        client.invalidateQueries({ queryKey: ["broker-sources", month.id] }),
-        client.invalidateQueries({ queryKey: ["broker-months", month.id] }),
-        client.invalidateQueries({ queryKey: ["source-intakes"] }),
-      ]);
+      if (mode === "external_deposit") {
+        const result = await acceptBrokerSourceFunding(month.id, source, operation, file);
+        if (result.status === "confirmation_required") {
+          setFundingAttestation({
+            externalSourceConfirmed: false,
+            debitAccountConfirmed: false,
+            postingDateConfirmed: false,
+            amountDirectionConfirmed: false,
+          });
+          setFundingConfirmation({
+            review: result.review,
+            source,
+            operation,
+            requestId: fundingAttemptId(month.id, source, operation),
+          });
+          return;
+        }
+      } else
+        await acceptBrokerSourceOperation(month.id, source, operation, file, expectedInstrumentId);
+      await refreshAcceptedOperation(source, operation);
+      if (mode === "external_deposit") clearFundingAttempt(month.id, source, operation);
     } catch (error) {
       setMessages([error instanceof Error ? error.message : copy.readFailed]);
     } finally {
@@ -636,13 +843,59 @@ export function BrokerSourcesIntake({
       setPendingOperation(null);
     }
   }
+  async function refreshAcceptedOperation(source: BrokerSource, operation: BrokerSourceOperation) {
+    const refreshed = await readBrokerSources(month.id);
+    if (refreshed.reporting_month_id !== month.id) throw new Error(copy.readFailed);
+    const updated = refreshed.items.find((item) => item.intake_id === source.intake_id);
+    if (
+      updated?.operation_issues?.some(
+        (row) =>
+          row.occurrence.import_id === operation.occurrence.import_id &&
+          row.occurrence.ordinal === operation.occurrence.ordinal,
+      )
+    )
+      throw new Error("Независимое чтение ещё показывает эту операцию как нерешённую.");
+    client.setQueryData(["broker-sources", month.id], refreshed);
+    setWorkflow(null);
+    await Promise.all([
+      client.invalidateQueries({ queryKey: ["broker-sources", month.id] }),
+      client.invalidateQueries({ queryKey: ["broker-months", month.id] }),
+      client.invalidateQueries({ queryKey: ["source-intakes"] }),
+    ]);
+  }
+  async function confirmExternalFunding() {
+    const pending = fundingConfirmation;
+    if (
+      !pending ||
+      confirmingFunding ||
+      month.status !== "draft" ||
+      !fundingAttestation.externalSourceConfirmed ||
+      !fundingAttestation.debitAccountConfirmed ||
+      !fundingAttestation.postingDateConfirmed ||
+      !fundingAttestation.amountDirectionConfirmed
+    )
+      return;
+    setConfirmingFunding(true);
+    setAcceptingOperation(`${pending.source.intake_id}:${pending.operation.occurrence.ordinal}`);
+    setMessages([]);
+    try {
+      await confirmBrokerSourceFunding(pending.review, fundingAttestation, pending.requestId);
+      await refreshAcceptedOperation(pending.source, pending.operation);
+      clearFundingAttempt(month.id, pending.source, pending.operation);
+      setFundingConfirmation(null);
+    } catch (error) {
+      setMessages([error instanceof Error ? error.message : copy.readFailed]);
+    } finally {
+      setConfirmingFunding(false);
+      setAcceptingOperation(null);
+    }
+  }
   async function acceptFromSource(
     source: BrokerSource,
     operation: NonNullable<BrokerSource["operation_issues"]>[number],
   ) {
     if (operation.action !== "accept") {
-      if (source.intake_id !== null) onReview(source.intake_id, true);
-      else setMessages([operation.reason]);
+      openManualReview(source, true);
       return;
     }
     const original = originals.current.find((candidate) => matches(source, candidate));
@@ -650,11 +903,15 @@ export function BrokerSourcesIntake({
       await applyOperation(source, operation, original.file);
       return;
     }
-    setPendingOperation({ source, operation });
+    setPendingOperation({
+      source,
+      operation,
+      expectedInstrumentId: operation.instrument_id ?? undefined,
+    });
     setMessages([
       "Выбери тот же XML-файл с прежним именем: после сверки будет принята только эта операция.",
     ]);
-    uploadInput.current?.click();
+    requestPendingOperationXml();
   }
   async function onSelectedFiles(files: File[]) {
     const activeOperation = pendingOperationRef.current ?? pendingOperation;
@@ -669,6 +926,18 @@ export function BrokerSourcesIntake({
     try {
       const file = files[0];
       const identity = await brokerFileIdentity(file);
+      const currentOperation = pendingOperationRef.current;
+      if (
+        !currentOperation ||
+        currentOperation.source.intake_id !== activeOperation.source.intake_id ||
+        currentOperation.operation.occurrence.import_id !==
+          activeOperation.operation.occurrence.import_id ||
+        currentOperation.operation.occurrence.ordinal !==
+          activeOperation.operation.occurrence.ordinal ||
+        currentOperation.mode !== activeOperation.mode ||
+        currentOperation.expectedInstrumentId !== activeOperation.expectedInstrumentId
+      )
+        return;
       if (
         identity.document_sha256 !== activeOperation.source.document_sha256 ||
         identity.filename_digest !== activeOperation.source.filename_digest
@@ -682,7 +951,14 @@ export function BrokerSourcesIntake({
         ...originals.current.filter((candidate) => !matches(activeOperation.source, candidate)),
         { file, ...identity },
       ];
-      await applyOperation(activeOperation.source, activeOperation.operation, file);
+      await applyOperation(
+        activeOperation.source,
+        activeOperation.operation,
+        file,
+        activeOperation.mode,
+        false,
+        activeOperation.expectedInstrumentId,
+      );
     } catch (error) {
       setMessages([error instanceof Error ? error.message : copy.fileReadFailed]);
     }
@@ -720,8 +996,7 @@ export function BrokerSourcesIntake({
   function review(item: BrokerSource, autoPreview?: boolean) {
     if (blocked) return;
     if (item.intake_id !== null) {
-      if (technicalDetails.current) technicalDetails.current.open = true;
-      onReview(item.intake_id, autoPreview);
+      openManualReview(item, autoPreview);
       return;
     }
     const original = originals.current.find((value) => matches(item, value));
@@ -731,6 +1006,86 @@ export function BrokerSourcesIntake({
       return;
     }
     setPdf({ file: original.file, key: Date.now() });
+  }
+
+  function openManualReview(item: BrokerSource, autoPreview?: boolean) {
+    if (item.intake_id === null) {
+      const operation = item.operation_issues?.[0];
+      setMessages([operation?.reason ?? copy.reselectPdf]);
+      return;
+    }
+    if (technicalDetails.current) technicalDetails.current.open = true;
+    onReview(item.intake_id, autoPreview);
+    window.requestAnimationFrame(() =>
+      document
+        .getElementById("month-source-review")
+        ?.scrollIntoView?.({ behavior: "smooth", block: "start" }),
+    );
+  }
+
+  async function acceptFundingFromSource(source: BrokerSource, operation: BrokerSourceOperation) {
+    const original = originals.current.find((candidate) => matches(source, candidate));
+    if (original) {
+      await applyOperation(source, operation, original.file, "external_deposit");
+      return;
+    }
+    setPendingOperation({ source, operation, mode: "external_deposit" });
+    setMessages([
+      "Выбери тот же XML с прежним именем: после проверки будет записано только это внешнее пополнение.",
+    ]);
+    requestPendingOperationXml();
+  }
+
+  async function linkSourceInstrument(
+    source: BrokerSource,
+    operation: BrokerSourceOperation,
+    instrumentId: number,
+  ) {
+    if (!operation.security_reg_number || source.intake_id === null || blocked) return;
+    const key = `${source.intake_id}:${operation.occurrence.ordinal}`;
+    const original = originals.current.find((candidate) => matches(source, candidate));
+    setAcceptingOperation(key);
+    setMessages([]);
+    try {
+      const linked = await linkBrokerSourceInstrument(month.id, {
+        intake_id: source.intake_id,
+        ordinal: operation.occurrence.ordinal,
+        reg_number: operation.security_reg_number,
+        instrument_id: instrumentId,
+      });
+      if (linked.reporting_month_id !== month.id) throw new Error(copy.readFailed);
+      const refreshed = await readBrokerSources(month.id);
+      if (refreshed.reporting_month_id !== month.id) throw new Error(copy.readFailed);
+      client.setQueryData(["broker-sources", month.id], refreshed);
+      setWorkflow(null);
+      await client.invalidateQueries({ queryKey: ["broker-sources", month.id] });
+      const currentSource = refreshed.items.find((item) => item.intake_id === source.intake_id);
+      const currentOperation = currentSource?.operation_issues?.find(
+        (candidate) =>
+          candidate.occurrence.import_id === operation.occurrence.import_id &&
+          candidate.occurrence.ordinal === operation.occurrence.ordinal,
+      );
+      if (original) {
+        if (!currentSource || currentOperation?.action !== "accept")
+          throw new Error("Связка сохранена, но выплата ещё требует проверки перед записью.");
+        await applyOperation(
+          currentSource,
+          currentOperation,
+          original.file,
+          undefined,
+          true,
+          instrumentId,
+        );
+      } else {
+        setMessages([
+          "Связка бумаги сохранена. Выбери исходный XML, чтобы записать выплату в месяц.",
+        ]);
+      }
+    } catch (error) {
+      setMessages([error instanceof Error ? error.message : copy.readFailed]);
+    } finally {
+      setAcceptingOperation(null);
+    }
   }
 
   function statementState(item: BrokerSource) {
@@ -848,10 +1203,14 @@ export function BrokerSourcesIntake({
     const workflowRow = workflowFileFor(item);
     if (workflowRow?.status === "unconfirmed") return "Файл сохранён · запись не подтверждена";
     if (item.kind === "investment_pdf") {
+      if (item.exceptions.includes("pdf_payout_row_invalid")) return "Нужна проверка данных";
       if (item.proof_state !== "current") return "Сверка устарела";
       if (
         workflowRow?.status === "partial" ||
-        ((item.row_count ?? 0) > 0 && (item.accepted_count ?? 0) < (item.row_count ?? 0))
+        ((item.row_count ?? 0) > 0 && (item.accepted_count ?? 0) < (item.row_count ?? 0)) ||
+        (item.xml_count != null &&
+          item.xml_linked_count != null &&
+          item.xml_linked_count < item.xml_count)
       ) {
         return "Нужна проверка данных";
       }
@@ -910,8 +1269,48 @@ export function BrokerSourcesIntake({
   }
   const pdfCount = investmentPdfs.reduce((sum, item) => sum + (item.row_count ?? 0), 0);
   const pdfMatched = investmentPdfs.reduce((sum, item) => sum + (item.accepted_count ?? 0), 0);
+  const xmlPayoutCount = investmentPdfs.reduce((sum, item) => sum + (item.xml_count ?? 0), 0);
+  const xmlLinkedPayoutCount = investmentPdfs.reduce(
+    (sum, item) => sum + (item.xml_linked_count ?? 0),
+    0,
+  );
   const pdfReconciliationAvailable =
-    investmentPdfs.length > 0 && investmentPdfs.every((item) => item.accepted_count !== null);
+    investmentPdfs.length > 0 && investmentPdfs.every((item) => item.accepted_count != null);
+  const xmlReconciliationAvailable =
+    investmentPdfs.length > 0 &&
+    investmentPdfs.every((item) => item.xml_count != null && item.xml_linked_count != null);
+  const allXmlPayoutsLinked = xmlReconciliationAvailable && xmlLinkedPayoutCount === xmlPayoutCount;
+  const pendingPayoutDecisions = decisionRows.filter(
+    ({ operation }) =>
+      operation.classification === "coupon" || operation.classification === "dividend",
+  ).length;
+  const staleDependencies = investmentPdfs.some(
+    (item) =>
+      item.accepted_count === null ||
+      item.exceptions.includes("investment_proof_dependencies_changed"),
+  );
+  const invalidPdfPayoutRows = investmentPdfs.some((item) =>
+    item.exceptions.includes("pdf_payout_row_invalid"),
+  );
+  const fundingFacts = fundingConfirmation
+    ? {
+        account:
+          accounts.data?.find((account) => account.id === fundingConfirmation.operation.account_id)
+            ?.name ??
+          recognizedAccount(fundingConfirmation.source)?.name ??
+          "Счёт не сопоставлен",
+        date: fundingConfirmation.operation.date
+          ? formatDate(fundingConfirmation.operation.date)
+          : "Дата не указана",
+        amount:
+          fundingConfirmation.operation.signed_amount === null
+            ? "Сумма не определена"
+            : formatMoney(fundingConfirmation.operation.signed_amount, {
+                currency: fundingConfirmation.operation.currency ?? "валюта не известна",
+              }),
+        narrative: fundingConfirmation.operation.narrative || "В выписке не указано",
+      }
+    : null;
   return (
     <div className={workspaceStyles.stack}>
       <section aria-label="Брокерские выписки" className={workspaceStyles.workArea}>
@@ -929,8 +1328,13 @@ export function BrokerSourcesIntake({
             onDragOver={(event) => event.preventDefault()}
             onDrop={(event) => {
               event.preventDefault();
+              const files = Array.from(event.dataTransfer.files);
+              if (pendingOperationRef.current ?? pendingOperation) {
+                void onSelectedFiles(files);
+                return;
+              }
               setPendingOperation(null);
-              if (!blocked) void choose(Array.from(event.dataTransfer.files));
+              if (!blocked) void choose(files);
             }}
           >
             <span>Загрузить файлы</span>
@@ -954,7 +1358,7 @@ export function BrokerSourcesIntake({
         )}
         {busy && <p role="status">Проверяем файлы…</p>}
         {pendingOperation && (
-          <p role="status">
+          <p ref={pendingOperationPrompt} role="status">
             Ожидается исходный XML для операции.{" "}
             <Button
               type="button"
@@ -1170,18 +1574,34 @@ export function BrokerSourcesIntake({
             <h4>Сверка выплат</h4>
             <p
               className={
-                pdfReconciliationAvailable && pdfCount > 0 && pdfMatched === pdfCount
+                !staleDependencies &&
+                !invalidPdfPayoutRows &&
+                pdfReconciliationAvailable &&
+                allXmlPayoutsLinked &&
+                pdfCount > 0 &&
+                pdfMatched === pdfCount &&
+                pendingPayoutDecisions === 0
                   ? styles.loaded
                   : undefined
               }
             >
-              {pdfReconciliationAvailable
-                ? pdfCount === 0
-                  ? "Выплат для сверки в PDF не найдено"
-                  : `${pdfMatched === pdfCount ? "✓ " : ""}${pdfMatched} из ${pdfCount} совпали${
-                      pdfMatched < pdfCount ? ` · ${pdfCount - pdfMatched} требуют сверки` : ""
-                    }`
-                : "Сверка PDF ещё не подтверждена"}
+              {invalidPdfPayoutRows
+                ? "Сверка неполная: в инвестиционном PDF есть неразборчивые строки выплат."
+                : staleDependencies
+                  ? "Сверка PDF устарела после изменения источников — после завершения разбора загрузи инвестиционный PDF повторно."
+                  : pdfReconciliationAvailable
+                    ? pdfCount === 0
+                      ? "Выплат для сверки в PDF не найдено"
+                      : pdfMatched === pdfCount && pendingPayoutDecisions > 0
+                        ? `По PDF-отчёту: ${pdfCount} выплат · ещё ждут решения ниже: ${pendingPayoutDecisions}`
+                        : pdfMatched < pdfCount
+                          ? `${pdfMatched} из ${pdfCount} совпали · ${pdfCount - pdfMatched} требуют сверки`
+                          : allXmlPayoutsLinked
+                            ? `✓ ${pdfMatched} из ${pdfCount} совпали`
+                            : xmlReconciliationAvailable
+                              ? `PDF: ${pdfMatched} из ${pdfCount} строк · XML: ${xmlLinkedPayoutCount} из ${xmlPayoutCount} выплат связаны`
+                              : "Сверка PDF ещё не подтверждена"
+                    : "Сверка PDF ещё не подтверждена"}
             </p>
           </section>
         )}
@@ -1223,6 +1643,9 @@ export function BrokerSourcesIntake({
                             })}
                       </span>
                     </div>
+                    {operation.narrative && (
+                      <p className={styles.narrative}>Из выписки: {operation.narrative}</p>
+                    )}
                     <p>{operation.reason}</p>
                     <div className={styles.decisionActions}>
                       {operation.action === "accept" ? (
@@ -1235,8 +1658,44 @@ export function BrokerSourcesIntake({
                         >
                           {acceptingOperation === operationKey
                             ? "Записываем…"
-                            : "Принять из выписки"}
+                            : "Записать из выписки"}
                         </Button>
+                      ) : operation.action === "instrument" && operation.security_reg_number ? (
+                        <InlineInstrumentLink
+                          monthId={month.id}
+                          operation={operation}
+                          busy={blocked || acceptingOperation !== null || month.status !== "draft"}
+                          hasOriginal={originals.current.some((candidate) =>
+                            matches(source, candidate),
+                          )}
+                          onLink={(instrumentId) =>
+                            void linkSourceInstrument(source, operation, instrumentId)
+                          }
+                        />
+                      ) : operation.action === "review" &&
+                        operation.classification === "external_deposit" ? (
+                        <>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="sm"
+                            disabled={blocked || month.status !== "draft"}
+                            onClick={() => void acceptFundingFromSource(source, operation)}
+                          >
+                            {acceptingOperation === operationKey
+                              ? "Записываем…"
+                              : "Записать как внешнее пополнение"}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={blocked || reviewDisabled}
+                            onClick={() => openManualReview(source, true)}
+                          >
+                            Разобрать вручную
+                          </Button>
+                        </>
                       ) : (
                         <Button
                           type="button"
@@ -1252,7 +1711,12 @@ export function BrokerSourcesIntake({
                         type="button"
                         variant="secondary"
                         size="sm"
-                        disabled={decliningOperation !== null || month.status !== "draft"}
+                        disabled={
+                          blocked ||
+                          acceptingOperation !== null ||
+                          decliningOperation !== null ||
+                          month.status !== "draft"
+                        }
                         onClick={() => void declineOperation(source, operation)}
                       >
                         Не принимать
@@ -1265,6 +1729,117 @@ export function BrokerSourcesIntake({
           </section>
         )}
 
+        <ConfirmDialog
+          open={fundingConfirmation !== null}
+          title="Подтвердить внешнее пополнение?"
+          description="Подтверди, что перевод пришёл с твоего собственного внешнего счёта за пределами Hermes. Это не должен быть перевод между твоими счетами в Hermes, выплата или возврат."
+          confirmLabel="Подтвердить и записать"
+          busy={confirmingFunding}
+          onCancel={() => {
+            if (!confirmingFunding) {
+              if (fundingConfirmation)
+                clearFundingAttempt(
+                  month.id,
+                  fundingConfirmation.source,
+                  fundingConfirmation.operation,
+                );
+              setFundingConfirmation(null);
+              setFundingAttestation({
+                externalSourceConfirmed: false,
+                debitAccountConfirmed: false,
+                postingDateConfirmed: false,
+                amountDirectionConfirmed: false,
+              });
+              setMessages([]);
+            }
+          }}
+          confirmDisabled={
+            month.status !== "draft" ||
+            !fundingAttestation.externalSourceConfirmed ||
+            !fundingAttestation.debitAccountConfirmed ||
+            !fundingAttestation.postingDateConfirmed ||
+            !fundingAttestation.amountDirectionConfirmed
+          }
+          onConfirm={() => void confirmExternalFunding()}
+        >
+          {fundingFacts && (
+            <dl className={styles.fundingFacts}>
+              <div>
+                <dt>Дата</dt>
+                <dd>{fundingFacts.date}</dd>
+              </div>
+              <div>
+                <dt>Счёт</dt>
+                <dd>{fundingFacts.account}</dd>
+              </div>
+              <div>
+                <dt>Сумма</dt>
+                <dd>{fundingFacts.amount}</dd>
+              </div>
+              <div>
+                <dt>Из выписки</dt>
+                <dd>{fundingFacts.narrative}</dd>
+              </div>
+            </dl>
+          )}
+          <div className={styles.fundingAttestations}>
+            <label>
+              <input
+                type="checkbox"
+                checked={fundingAttestation.externalSourceConfirmed}
+                onChange={(event) =>
+                  setFundingAttestation((current) => ({
+                    ...current,
+                    externalSourceConfirmed: event.target.checked,
+                  }))
+                }
+              />
+              Подтверждаю, что источник средств находится вне Hermes, это не внутренний перевод,
+              выплата или возврат.
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={fundingAttestation.debitAccountConfirmed}
+                onChange={(event) =>
+                  setFundingAttestation((current) => ({
+                    ...current,
+                    debitAccountConfirmed: event.target.checked,
+                  }))
+                }
+              />
+              Проверяю по банковской выписке точный счёт списания: это мой счёт вне Hermes, а не
+              учтённый здесь счёт.
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={fundingAttestation.postingDateConfirmed}
+                onChange={(event) =>
+                  setFundingAttestation((current) => ({
+                    ...current,
+                    postingDateConfirmed: event.target.checked,
+                  }))
+                }
+              />
+              Подтверждаю, что дата зачисления совпадает с датой в выписке.
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={fundingAttestation.amountDirectionConfirmed}
+                onChange={(event) =>
+                  setFundingAttestation((current) => ({
+                    ...current,
+                    amountDirectionConfirmed: event.target.checked,
+                  }))
+                }
+              />
+              Подтверждаю сумму и направление зачисления по выписке.
+            </label>
+          </div>
+          {messages.length > 0 && <p role="alert">{messages.join(" ")}</p>}
+        </ConfirmDialog>
         <ConfirmDialog
           open={deleteFile !== null}
           title="Удалить сохранённый файл?"

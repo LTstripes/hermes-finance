@@ -298,12 +298,36 @@ async def apply(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     confirmation: str = Form(...),
+    source_intake_id: int | None = Form(default=None),
+    source_import_id: int | None = Form(default=None),
+    source_occurrence_ordinal: int | None = Form(default=None),
+    source_expected_instrument_id: int | None = Form(default=None),
     supporting: list[UploadFile] = File(default=[]),
     originals: list[UploadFile] = File(default=[]),
     session: Session = Depends(session_for_request),
 ):
     try:
-        if json.loads(confirmation).get("contract_version") == broker_sections.CONTRACT:
+        confirmation_data = json.loads(confirmation)
+        contract_version = confirmation_data.get("contract_version")
+        has_source_guard = any(
+            value is not None
+            for value in (source_intake_id, source_import_id, source_occurrence_ordinal)
+        )
+        if has_source_guard and (
+            source_intake_id is None
+            or source_import_id is None
+            or source_occurrence_ordinal is None
+            or contract_version != journal.MONEY_V2
+            or source_intake_id <= 0
+            or source_import_id <= 0
+            or source_occurrence_ordinal < 0
+        ):
+            raise MyBrokerError("broker_source_guard_invalid")
+        if source_expected_instrument_id is not None and (
+            not has_source_guard or source_expected_instrument_id <= 0
+        ):
+            raise MyBrokerError("broker_source_guard_invalid")
+        if contract_version == broker_sections.CONTRACT:
             requested_sections = SectionConfirmation.model_validate_json(confirmation)
             if supporting or originals:
                 raise MyBrokerError("section_originals_invalid")
@@ -317,8 +341,8 @@ async def apply(
                 confirmation_digest=requested_sections.confirmation_digest,
                 request_id=requested_sections.request_id,
             )
-        if json.loads(confirmation).get("contract_version") in journal.MONEY_KINDS:
-            v2 = json.loads(confirmation)["contract_version"] == journal.MONEY_V2
+        if contract_version in journal.MONEY_KINDS:
+            v2 = contract_version == journal.MONEY_V2
             requested_money = (
                 MoneyConfirmationV2 if v2 else MoneyConfirmation
             ).model_validate_json(confirmation)
@@ -332,6 +356,10 @@ async def apply(
                 [(f.filename or "", await _bytes(f)) for f in [file, *originals]],
                 confirmation_digest=requested_money.confirmation_digest,
                 request_id=requested_money.request_id,
+                source_guard=(source_intake_id, source_import_id, source_occurrence_ordinal)
+                if has_source_guard
+                else None,
+                source_expected_instrument_id=source_expected_instrument_id,
             )
         if originals:
             raise MyBrokerError("money_intent_required")
