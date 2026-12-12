@@ -1,5 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link, useLocation } from "react-router";
 
 import { createAccount, listAccounts } from "../api/accounts";
@@ -969,6 +977,18 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                 Number(showAllTimeResult) +
                 Number(showActions) +
                 Number(compact);
+              const groupValueColumn = 3 + Number(showAverage) + Number(showPrice);
+              const groupColumns = [
+                "minmax(0, 1fr)",
+                "92px",
+                ...(showAverage ? ["128px"] : []),
+                ...(showPrice ? ["128px"] : []),
+                "138px",
+                ...(showResult ? ["138px"] : []),
+                ...(showAllTimeResult ? ["214px"] : []),
+                ...(compact ? ["88px"] : []),
+                ...(showActions ? ["52px"] : []),
+              ].join(" ");
               const source = [
                 ...new Set(
                   group.rows.map((row) =>
@@ -986,8 +1006,17 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                   className={`month-positions-table${editingId != null ? " is-editing" : ""}`}
                 >
                   <caption className={styles.groupCaption}>
-                    <span className={styles.groupHeading}>
-                      <span>
+                    <span
+                      className={styles.groupHeading}
+                      style={
+                        {
+                          "--group-columns": groupColumns,
+                          "--group-value-column": String(groupValueColumn),
+                          "--group-share-column": showActions ? "-2" : "-1",
+                        } as CSSProperties
+                      }
+                    >
+                      <span className={styles.groupName}>
                         {accountById.get(group.accountId)?.name ?? `#${group.accountId}`}{" "}
                         <small>
                           {group.rows.length} поз. · {source}
@@ -995,13 +1024,13 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                       </span>
                       <span className={styles.groupValue} title={formatMoney(group.total)}>
                         {group.total === null ? "" : moneyWholeText(rub(group.total))}{" "}
-                        <small>
-                          {displayShare(
-                            group.total === null ? null : rub(group.total),
-                            totals.market,
-                          )}
-                        </small>
                       </span>
+                      <small className={styles.groupShare}>
+                        {displayShare(
+                          group.total === null ? null : rub(group.total),
+                          totals.market,
+                        )}
+                      </small>
                     </span>
                   </caption>
                   <colgroup>

@@ -195,6 +195,14 @@ describe("native month positions leaf", () => {
     });
     const table = resultHeader.closest("table");
     expect(table?.querySelector(`col.${styles.allTimeResultColumn}`)).toBeInTheDocument();
+    const groupHeading = table?.querySelector<HTMLElement>(`caption .${styles.groupHeading}`);
+    expect(groupHeading?.style.getPropertyValue("--group-columns")).toBe(
+      "minmax(0, 1fr) 92px 128px 128px 138px 214px",
+    );
+    expect(groupHeading?.style.getPropertyValue("--group-value-column")).toBe("5");
+    expect(groupHeading?.style.getPropertyValue("--group-share-column")).toBe("-1");
+    expect(table?.querySelector(`caption .${styles.groupValue}`)).toBeInTheDocument();
+    expect(table?.querySelector(`caption .${styles.groupShare}`)).toBeInTheDocument();
     const numericHeaders = table?.querySelectorAll("thead th.num") ?? [];
     expect(numericHeaders.length).toBeGreaterThan(0);
     expect(

@@ -55,7 +55,7 @@ a.instrumentTitle:hover {
 }
 
 .groupCaption {
-  padding: 16px 8px 10px;
+  padding: 16px 6px 10px 8px;
   text-align: left;
   color: var(--ink);
   font-weight: var(--w-semibold);
@@ -127,8 +127,6 @@ a.instrumentTitle:hover {
   font-weight: var(--w-semibold);
 }
 
-.groupHeading,
-.groupValue,
 .knownTotals {
   display: flex;
   align-items: baseline;
@@ -136,11 +134,18 @@ a.instrumentTitle:hover {
 }
 
 .groupHeading {
-  justify-content: space-between;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: var(--group-columns);
+  align-items: baseline;
+  min-width: 0;
 }
 
-.groupHeading small {
+.groupName {
+  grid-column: 1 / var(--group-value-column);
+  min-width: 0;
+}
+
+.groupName small {
   margin-left: 8px;
   white-space: nowrap;
 }
@@ -150,6 +155,21 @@ a.instrumentTitle:hover {
 .share {
   font-family: var(--f-num);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.groupValue {
+  grid-column: var(--group-value-column);
+  justify-self: end;
+}
+
+.groupShare {
+  grid-column: var(--group-share-column);
+  justify-self: end;
+  margin-left: 0 !important;
+  color: var(--muted);
+  font-size: var(--t-xs);
+  font-weight: var(--w-regular);
   white-space: nowrap;
 }
 
@@ -301,7 +321,19 @@ a.instrumentTitle:hover {
   .addGrid {
     grid-template-columns: minmax(0, 1fr);
   }
+  .groupHeading {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px 16px;
+  }
+  .groupName {
+    grid-column: 1 / -1;
+  }
   .groupValue {
-    flex-wrap: wrap;
+    grid-column: 1;
+    justify-self: start;
+  }
+  .groupShare {
+    grid-column: 2;
+    justify-self: end;
   }
 }
