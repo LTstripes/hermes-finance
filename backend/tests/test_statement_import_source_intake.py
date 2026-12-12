@@ -4302,3 +4302,137 @@ def test_unbound_multimonth_xml_rejects_classification_in_closed_month(database)
     )
     assert rejected.status_code == 409, rejected.text
     assert rejected.json()["error"]["message"] == "source_intake_editable_period_required"
+
+
+def _broker_source_refusal_case(database, *, overlap=False):
+    from test_statement_import_mybroker import apply, preview
+    from test_statement_import_mybroker_endpoints import _money_setup, money_batch_xml
+
+    from hermes_finance.domain.broker_money import MoneyIntentV2
+    from hermes_finance.persistence import SourceMoneyClassification
+    from hermes_finance.services.broker_money import preview_money
+
+    first = money_batch_xml(coupons=("1000.00",))
+    client, _, base, bond, _ = _money_setup(database, first)
+    originals = [(FILENAME, first)]
+    if overlap:
+        second = money_batch_xml(coupons=("1000.00",), stamp="11")
+        with database.session_factory() as session:
+            apply(session, second, preview(session, second))
+        originals.append((FILENAME, second))
+    response = client.post(
+        f"/api/months/{base.reporting_month_id}/broker-sources",
+        files={"files": (FILENAME, originals[-1][1], "application/xml")},
+        data={"request_id": "source-refusal-save"},
+    )
+    assert response.status_code == 200, response.text
+    with database.session_factory() as session:
+        classification = session.scalars(
+            select(SourceMoneyClassification).where(
+                SourceMoneyClassification.classification == "coupon"
+            )
+        ).one()
+        path = (
+            f"/api/source-intakes/{classification.intake_id}/money-classifications/"
+            f"{classification.source_reference}"
+        )
+        seed = next(
+            item["occurrence"]
+            for item in preview_money(session, base, originals)["inventory"]
+            if item["candidate_kind"] == "coupon_paid_candidate"
+        )
+        decision = {
+            "role": "coupon",
+            "instrument_id": bond,
+            "seed": {key: seed[key] for key in ("import_id", "section", "ordinal")},
+        }
+        unreviewed = MoneyIntentV2.model_validate(
+            {
+                **base.model_dump(),
+                "contract_version": "broker_money_v2",
+                "money_decisions": [decision],
+            }
+        )
+        initial_plan = preview_money(session, unreviewed, originals)
+        decision["coupon_claims"] = {
+            "reference": "synthetic-explicit-original-review",
+            "review_context_digest": initial_plan["decisions"][0]["review_context_digest"],
+            "complete_occurrence_set_is_one_event": True,
+            "existing_target_is_same_payment": True,
+            "actual_coupon_payment": True,
+            "exact_row_instrument_link": True,
+        }
+        reviewed = MoneyIntentV2.model_validate(
+            {**unreviewed.model_dump(), "money_decisions": [decision]}
+        )
+        plan = preview_money(session, reviewed, originals)
+        assert plan["can_apply"], plan["blockers"]
+        assert len(plan["decisions"][0]["occurrences"]) == len(originals)
+        return client, path, reviewed, originals, plan["confirmation_digest"]
+
+
+def test_preview_blocks_an_explicitly_declined_payout_occurrence(database):
+    from hermes_finance.services.broker_money import preview_money
+
+    client, path, intent, originals, _ = _broker_source_refusal_case(database)
+    response = client.put(path, json={"classification": "unknown"})
+    assert response.status_code == 200, response.text
+    with database.session_factory() as session:
+        plan = preview_money(session, intent, originals)
+    assert plan["can_apply"] is False
+    assert "broker_source_payout_occurrence_declined" in plan["blockers"]
+
+
+def test_apply_checks_declines_on_every_overlapping_payout_occurrence(database):
+    from hermes_finance.persistence import BrokerMoneyOccurrenceOwner, InvestmentCashFlow
+    from hermes_finance.services.broker_money import apply_money
+    from hermes_finance.statement_import.mybroker import MyBrokerError
+
+    client, path, intent, originals, confirmation_digest = _broker_source_refusal_case(
+        database, overlap=True
+    )
+    response = client.put(path, json={"classification": "unknown"})
+    assert response.status_code == 200, response.text
+    with database.session_factory() as session:
+        with pytest.raises(MyBrokerError, match="broker_source_payout_occurrence_declined"):
+            apply_money(
+                session,
+                intent,
+                originals,
+                request_id="source-refusal-overlap-apply",
+                confirmation_digest=confirmation_digest,
+            )
+    with database.session_factory() as session:
+        assert session.scalar(select(InvestmentCashFlow)) is None
+        assert session.scalar(select(BrokerMoneyOccurrenceOwner)) is None
+
+
+def test_decline_is_refused_after_payout_is_effectively_recorded(database):
+    from hermes_finance.persistence import (
+        BrokerMoneyOccurrenceOwner,
+        InvestmentCashFlow,
+        SourceMoneyClassification,
+    )
+    from hermes_finance.services.broker_money import apply_money
+
+    client, path, intent, originals, confirmation_digest = _broker_source_refusal_case(database)
+    with database.session_factory() as session:
+        apply_money(
+            session,
+            intent,
+            originals,
+            request_id="source-refusal-recorded-apply",
+            confirmation_digest=confirmation_digest,
+        )
+    response = client.put(path, json={"classification": "unknown"})
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["message"] == "broker_source_occurrence_already_recorded"
+    with database.session_factory() as session:
+        assert session.scalar(select(InvestmentCashFlow)) is not None
+        assert session.scalar(select(BrokerMoneyOccurrenceOwner)) is not None
+        classification = session.scalar(
+            select(SourceMoneyClassification).where(
+                SourceMoneyClassification.classification == "coupon"
+            )
+        )
+        assert classification is not None

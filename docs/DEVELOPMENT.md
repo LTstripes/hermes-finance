@@ -11,7 +11,7 @@ Finance is a local single-user Windows app (`127.0.0.1:8000` by default). Keep t
 
 - **Owner**: sets product direction, makes business/UX decisions, and performs private/live UAT.
 - **Integrator**: plans work, coordinates execution, reviews diffs/contracts, merges accepted PRs to `main`, and keeps affected durable docs in sync.
-- **Worker**: one accountable writer takes a task end-to-end (investigation, implementation, tests, live UI check where applicable, and remediation on its own branch). Cannot self-accept or merge to `main`.
+- **Worker**: one accountable writer investigates, implements, tests and fixes its own candidate. Coordinate the D4 live UI check with the Integrator where applicable. Cannot self-accept or merge to `main`.
 - **Reviewer**: independent check in a separate context (e.g., another model via CLI or a separate review agent) without implementation ownership. Required only when real risk warrants it.
 
 ### Scope discipline and product invariants
@@ -39,7 +39,7 @@ Finance is a local single-user Windows app (`127.0.0.1:8000` by default). Keep t
 <a id="d2"></a>
 ## 2. Workspace and environment
 
-- Fetch canonical refs and pin the authorized baseline (`main` unless assigned otherwise).
+- Before implementation or local verification, fetch canonical refs and pin the authorized baseline (`main` unless assigned otherwise). When the Integrator already prepared the checkout, verify its path, branch, baseline and working state against the assignment. Reuse it if they match. Resolve unexpected changes with the Integrator without discarding them.
 - Each active writing/verification task uses one isolated checkout: an independent clone or a linked `git worktree` of `main`, never a linked worktree of `Stable` or `Test`. Never switch, reset, or clean sibling worktrees or runtime roots (`Stable`, `Test`, `Owner`, `Ops`).
 - For coordinated external-client runs, the optional `scripts/cleanup-workspaces.ps1` (`Invoke-WorkerLifecycle`) helper may be used; single-orchestrator subagent `git worktree` isolation does not require it.
 - Development setup in an isolated checkout:
@@ -107,7 +107,7 @@ A separate `Test` environment (`scripts/prepare-preview.ps1`, `scripts/start-loc
 ### Delivery flow
 
 - Fix release/task scope upfront; keep independent tasks parallel on separate branches/worktrees and merge related fixes cleanly.
-- Workers commit and push only their own task branch and open a PR to `main` (or an `integration/<package>` staging branch only when multiple interdependent slices genuinely need joint testing before `main`).
+- Agree who publishes the candidate. By default the Worker commits and pushes only its assigned task branch and opens a PR to `main` (or an `integration/<package>` staging branch only for interdependent slices that need joint testing). If the Integrator reserves any of these steps, hand off at that boundary. Avoid duplicate PRs.
 - Integrator verifies diff, privacy, contracts, applicable independent review, and required PR checks, then merges to `main`.
 - Only `main` is canonical and releasable. Release publication uses `scripts/prepare_release_version.py X.Y.Z`, requires a green full canonical `main` push CI on the exact release SHA, and follows [OWNER_RUNTIME_OPERATIONS.md](OWNER_RUNTIME_OPERATIONS.md#o3).
 - Force-push, destructive reset/rebase, branch/tag deletion, repo settings, and release publication remain Owner/Integrator-controlled.
@@ -127,6 +127,11 @@ Update only the documentation whose meaning actually changed. Do not create per-
 <a id="d6"></a>
 ## 6. Orchestration and clients
 
-- Default execution is one orchestrator/Integrator + one Worker per task, using independent review (such as another model via `codex` CLI or an independent review subagent) for High-risk changes.
-- All clients (Antigravity, Codex, Claude Code, etc.) follow `AGENTS.md` and the five-book contracts above.
-- Keep machine-local client settings, model selections, and personal workflow preferences in local client config (such as workspace `GEMINI.md`), not in tracked repository rules.
+Roles follow the assignment. In the usual Antigravity / Codex CLI workflow, Antigravity is the Integrator. One Codex session implements the change and a separate session can review it. Other clients follow the same [repository instructions](../AGENTS.md). Keep local paths, model choices and personal preferences in client configuration.
+
+1. **Assign.** The Integrator specifies the role, outcome, acceptance criteria, scope, checkout, base and branch or candidate SHA. Identify any reserved publishing steps and who runs the live browser check. Link applicable decisions and existing evidence.
+2. **Implement.** The Worker follows D1–D4. Return fixes to the same Worker when possible. Report the baseline/target, workspace, branch, changed files, checks and limits, final HEAD and working-tree status. Identify uncommitted work explicitly. A HEAD SHA alone cannot identify uncommitted changes.
+3. **Review.** For required independent review or a requested second opinion, start a fresh read-only session on the exact base and candidate SHAs. Do not resume the implementation session as Reviewer. Return findings by severity with location, impact and reproduction or evidence, plus coverage gaps. If no issues were found, say what was examined. The Reviewer does not edit, publish or accept the candidate.
+4. **Accept.** The Integrator checks the actual diff and D4 evidence, routes actionable findings back to the Worker, and verifies fixes on the updated candidate. Reassess affected checks and review after changes. Follow D5 for authorized integration. Owner UAT remains separate.
+
+If a required check cannot run, state the missing check, cause and effect on acceptance. Finish independent work. A substitute check can provide partial evidence but cannot silently satisfy the original requirement.

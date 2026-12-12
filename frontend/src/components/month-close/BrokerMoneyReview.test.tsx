@@ -31,13 +31,17 @@ vi.mock("../../api/instruments", () => ({
     },
   ],
 }));
-vi.mock("../../api/brokerMoney", () => ({
-  previewBrokerMoney: vi.fn(),
-  applyBrokerMoney: vi.fn(),
-  previewStatementMoney: vi.fn(),
-  applyStatementMoney: vi.fn(),
-  readBrokerMoney: vi.fn(),
-}));
+vi.mock("../../api/brokerMoney", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../api/brokerMoney")>();
+  return {
+    ...actual,
+    previewBrokerMoney: vi.fn(),
+    applyBrokerMoney: vi.fn(),
+    previewStatementMoney: vi.fn(),
+    applyStatementMoney: vi.fn(),
+    readBrokerMoney: vi.fn(),
+  };
+});
 const inventory: MoneyPreview["inventory"] = [
   {
     occurrence: { import_id: 10, section: "money", ordinal: 1 },
