@@ -1,5 +1,11 @@
 .root {
   min-width: 0;
+  --month-position-quantity-width: 92px;
+  --month-position-price-width: 128px;
+  --month-position-value-width: 138px;
+  --month-position-all-time-result-width: 214px;
+  --month-position-share-width: 88px;
+  --month-position-actions-width: 52px;
 }
 
 .root :global(.panel) {
@@ -62,27 +68,27 @@ a.instrumentTitle:hover {
 }
 
 .quantityColumn {
-  width: 92px;
+  width: var(--month-position-quantity-width);
 }
 
 .priceColumn {
-  width: 128px;
+  width: var(--month-position-price-width);
 }
 
 .valueColumn {
-  width: 138px;
+  width: var(--month-position-value-width);
 }
 
 .allTimeResultColumn {
-  width: 214px;
+  width: var(--month-position-all-time-result-width);
 }
 
 .shareColumn {
-  width: 88px;
+  width: var(--month-position-share-width);
 }
 
 .actionsColumn {
-  width: 52px;
+  width: var(--month-position-actions-width);
 }
 
 .numericHeader {

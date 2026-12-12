@@ -980,14 +980,14 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
               const groupValueColumn = 3 + Number(showAverage) + Number(showPrice);
               const groupColumns = [
                 "minmax(0, 1fr)",
-                "92px",
-                ...(showAverage ? ["128px"] : []),
-                ...(showPrice ? ["128px"] : []),
-                "138px",
-                ...(showResult ? ["138px"] : []),
-                ...(showAllTimeResult ? ["214px"] : []),
-                ...(compact ? ["88px"] : []),
-                ...(showActions ? ["52px"] : []),
+                "var(--month-position-quantity-width)",
+                ...(showAverage ? ["var(--month-position-price-width)"] : []),
+                ...(showPrice ? ["var(--month-position-price-width)"] : []),
+                "var(--month-position-value-width)",
+                ...(showResult ? ["var(--month-position-value-width)"] : []),
+                ...(showAllTimeResult ? ["var(--month-position-all-time-result-width)"] : []),
+                ...(compact ? ["var(--month-position-share-width)"] : []),
+                ...(showActions ? ["var(--month-position-actions-width)"] : []),
               ].join(" ");
               const source = [
                 ...new Set(
@@ -1012,7 +1012,7 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                         {
                           "--group-columns": groupColumns,
                           "--group-value-column": String(groupValueColumn),
-                          "--group-share-column": showActions ? "-2" : "-1",
+                          "--group-share-column": showActions ? "-3 / -2" : "-2 / -1",
                         } as CSSProperties
                       }
                     >
