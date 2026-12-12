@@ -2,12 +2,13 @@ import { type ReactNode, useEffect, useState } from "react";
 import { formatApiError } from "../api/client";
 import { type Goal, type GoalPlan, type GoalPlanWithBase, getGoalPlan } from "../api/goals";
 import { DataValue, Field, Input } from "../components/ui";
-import { formatDate, formatMoney, formatMonthKey, formatPercent } from "../lib/format";
-import { fromKopecks, moneySharePercent, normalizeMoneyInput, toKopecks } from "../lib/money";
+import { formatDate, formatMonthKey, formatPercent } from "../lib/format";
+import { fromKopecks, moneySharePercent, normalizeMoneyInput, rub, toKopecks } from "../lib/money";
 import { GoalPlanChart } from "./GoalPlanChart";
 import { MonthMoneyInput } from "./MonthMoneyInput";
+import { moneyWholeText } from "./valueFormat";
 
-const money = (amount: string) => formatMoney(amount);
+const money = (amount: string) => moneyWholeText(rub(amount));
 
 function firstDate(value: string): string | null {
   if (!value) return "";
