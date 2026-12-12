@@ -498,6 +498,73 @@ def test_reference_refresh_relinks_only_unrecorded_row_in_accepted_draft_file(da
         assert second_row.instrument_id == second_id
         assert second_row.instrument_link_status == "linked"
         assert third_row.instrument_id is None
+        provider_mapping = session.scalar(
+            select(InstrumentMarketMapping).where(
+                InstrumentMarketMapping.instrument_id == second_id,
+                InstrumentMarketMapping.provider == "t_invest",
+            )
+        )
+        assert provider_mapping is not None
+        session.commit()
+
+        def second_coupon_issue(payload):
+            matches = [
+                operation
+                for item in payload["items"]
+                for operation in item["operation_issues"]
+                if operation["security_reg_number"] == REG_BOND_SECOND
+            ]
+            assert len(matches) == 1
+            return matches[0]
+
+        confirmed_issue = second_coupon_issue(client.get(path).json())
+        assert confirmed_issue["action"] == "accept"
+        assert confirmed_issue["instrument_id"] == second_id
+
+        replacement = Instrument(
+            name="АО Synthetic replacement issuer",
+            instrument_type="bond",
+            isin="ZZ000A000005",
+            currency="RUB",
+        )
+        session.add(replacement)
+        session.flush()
+        _reference_data(
+            session,
+            replacement,
+            REG_BOND_SECOND,
+            uid="synthetic-replacement-reference",
+            provider_type="INSTRUMENT_TYPE_BOND",
+        )
+        session.flush()
+        replacement_id = replacement.id
+        replacement_mapping = session.scalar(
+            select(InstrumentMarketMapping).where(
+                InstrumentMarketMapping.instrument_id == replacement_id,
+                InstrumentMarketMapping.provider == "t_invest",
+            )
+        )
+        assert replacement_mapping is not None
+
+        provider_mapping.provider_instrument_id = "synthetic-replaced-reference"
+        session.commit()
+        changed_mapping_issue = second_coupon_issue(client.get(path).json())
+        assert changed_mapping_issue["action"] == "instrument"
+        assert changed_mapping_issue["instrument_id"] == replacement_id
+        assert changed_mapping_issue["description"] == replacement.name
+
+        session.delete(replacement_mapping)
+        session.commit()
+        deleted_mapping_issue = second_coupon_issue(client.get(path).json())
+        assert deleted_mapping_issue["action"] == "instrument"
+        assert deleted_mapping_issue["instrument_id"] is None
+        assert deleted_mapping_issue["description"] == "Купон"
+
+        provider_mapping.provider_instrument_id = provider.uid
+        session.commit()
+        restored_issue = second_coupon_issue(client.get(path).json())
+        assert restored_issue["action"] == "accept"
+        assert restored_issue["instrument_id"] == second_id
 
         provider.registration_number = REG_BOND_THIRD
         card = refresh_instrument_reference(
@@ -587,13 +654,24 @@ def test_dividend_reference_suggestion_keeps_explicit_confirmation_action(databa
         session.add(stock)
         session.flush()
         stock_id = stock.id
-        _reference_data(
-            session,
-            stock,
-            REG_STOCK,
+        session.commit()
+        provider = SyntheticAssetReferenceClient(
             uid="synthetic-reference-stock",
-            provider_type="INSTRUMENT_TYPE_SHARE",
+            isin=stock.isin,
+            instrument_type="INSTRUMENT_TYPE_SHARE",
+            registration_number=REG_STOCK,
+            field_name="gosRegCode",
         )
+        confirm_reference_mapping(
+            session, instrument_id=stock_id, uid=provider.uid, client=provider
+        )
+        card = refresh_instrument_reference(
+            session,
+            instrument_id=stock_id,
+            client=provider,
+            today=date(2030, 1, 31),
+        )
+        assert card["data"]["registration_number"] == REG_STOCK
         payout = session.scalar(
             select(SourceMoneyClassification)
             .where(
@@ -629,6 +707,29 @@ def test_dividend_reference_suggestion_keeps_explicit_confirmation_action(databa
     assert suggestions[0]["action"] == "instrument"
     assert suggestions[0]["instrument_id"] == stock_id
     assert "Подтверди привязку" in suggestions[0]["reason"]
+
+    with database.session_factory() as session:
+        provider_mapping = session.scalar(
+            select(InstrumentMarketMapping).where(
+                InstrumentMarketMapping.instrument_id == stock_id,
+                InstrumentMarketMapping.provider == "t_invest",
+            )
+        )
+        assert provider_mapping is not None
+        session.delete(provider_mapping)
+        session.commit()
+
+    after_provider_mapping_removed = client.get(path).json()
+    stale_suggestions = [
+        operation
+        for item in after_provider_mapping_removed["items"]
+        for operation in item["operation_issues"]
+        if operation["classification"] == "dividend"
+    ]
+    assert len(stale_suggestions) == 1
+    assert stale_suggestions[0]["action"] == "instrument"
+    assert stale_suggestions[0]["instrument_id"] is None
+    assert stale_suggestions[0]["description"] == "Дивиденд"
 
     linked = client.post(
         f"{path}/instrument-link",

@@ -660,9 +660,13 @@ def retire_source_file(
 
 def _money_operation_issues(session, view, money_classifications, account_id):
     """Rebuild only actual unresolved money rows from saved source evidence."""
+    from hermes_finance.domain.money_security import parse_money_security
     from hermes_finance.services import broker_money
+    from hermes_finance.services.money_instrument_links import MoneyInstrumentResolver
     from hermes_finance.services.source_money_classifications import _is_promo_gift
 
+    identity_resolver = None
+    explicit_identity_resolver = None
     source = session.scalar(
         select(MyBrokerImport).where(MyBrokerImport.document_sha256 == view["document_sha256"])
     )
@@ -703,6 +707,8 @@ def _money_operation_issues(session, view, money_classifications, account_id):
             operation = classification["operation"]
             narrative = classification["narrative"]
             status = classification["status"]
+        saved_instrument_id = instrument_id
+        identity_changed = False
         narrative = narrative or row.get("narrative") or None
         security_reg_number = classification.get("security_reg_number") if classification else None
         security_issuer = classification.get("security_issuer") if classification else None
@@ -714,8 +720,6 @@ def _money_operation_issues(session, view, money_classifications, account_id):
             and amount_kopecks is not None
             and amount_kopecks > 0
         ):
-            from hermes_finance.domain.money_security import parse_money_security
-
             parsed_security = parse_money_security(narrative or "")
             if parsed_security is not None and parsed_security.kind == role:
                 security_reg_number = parsed_security.reg_number
@@ -729,6 +733,21 @@ def _money_operation_issues(session, view, money_classifications, account_id):
             continue
         if row.get("state") == "pending" and not row.get("calculation_cache"):
             continue
+
+        if role in {"coupon", "dividend"} and instrument_id is not None:
+            security = parse_money_security(narrative or "")
+            if security is None or security.kind != role:
+                instrument_id = None
+            else:
+                if identity_resolver is None:
+                    identity_resolver = MoneyInstrumentResolver(
+                        session, include_reference_data=True
+                    )
+                # This is a read-only projection: saved derived IDs are never
+                # trusted after their current provider/owner identity stops resolving.
+                resolved_instrument_id, _ = identity_resolver.resolve(security)
+                identity_changed = resolved_instrument_id != saved_instrument_id
+                instrument_id = resolved_instrument_id
 
         if role == "coupon":
             label = "Купон"
@@ -763,12 +782,11 @@ def _money_operation_issues(session, view, money_classifications, account_id):
                 # A T-Invest reference number is a useful preliminary match,
                 # but dividend evidence still requires an explicit owner alias
                 # or crosswalk before the financial writer may accept it.
-                from hermes_finance.domain.money_security import parse_money_security
-                from hermes_finance.services.money_instrument_links import MoneyInstrumentResolver
-
                 security = parse_money_security(narrative or "")
+                if explicit_identity_resolver is None:
+                    explicit_identity_resolver = MoneyInstrumentResolver(session)
                 explicit_id, _ = (
-                    MoneyInstrumentResolver(session).resolve(security)
+                    explicit_identity_resolver.resolve(security)
                     if security is not None
                     else (None, "not_parsed")
                 )
@@ -792,6 +810,15 @@ def _money_operation_issues(session, view, money_classifications, account_id):
             reason = "Не удалось однозначно определить тип операции."
             action = "review"
             reference_suggestion_id = None
+
+        if identity_changed and account_id is not None:
+            reason = (
+                "Актуальная связь отличается от сохранённой. Подтверди выбранную бумагу перед записью."
+                if instrument_id is not None
+                else "Сохранённая связь больше не подтверждается. Выбери бумагу перед записью."
+            )
+            action = "instrument"
+            reference_suggestion_id = instrument_id
 
         issues.append(
             {
