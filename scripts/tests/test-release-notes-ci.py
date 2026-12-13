@@ -1,4 +1,4 @@
-"""Synthetic, read-only tests for the narrowly scoped release-notes PR path."""
+"""Synthetic tests for release-note and prepared-package CI boundaries."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from ci_paths import AREAS, classify_repo, main_push_mode, release_notes_only_path
+from prepare_release_version import prepare as prepare_release_version
 from release_notes_ci import (
     release_notes_fast_path_ok,
     validate_release_notes,
@@ -112,6 +114,49 @@ class ReleaseNotesTests(unittest.TestCase):
             self.assertIsNone(release_notes_only_path(self.root, self.base, head))
             with self.assertRaisesRegex(ValueError, "outside the accepted"):
                 validate_release_notes(self.root, path)
+
+    def test_prepare_release_diff_is_exact_and_keeps_full_pr_coverage(self) -> None:
+        target = "1.31.1"
+        expected = [
+            "backend/pyproject.toml",
+            "backend/uv.lock",
+            "backend/src/hermes_finance/__init__.py",
+            "frontend/package.json",
+            "frontend/package-lock.json",
+            f"docs/release-notes-{target}.md",
+        ]
+        prep_base = self._git("rev-parse", "HEAD")
+
+        self.assertEqual(prepare_release_version(self.root, target), expected)
+        raw_status = subprocess.check_output(
+            ["git", "-C", str(self.root), "status", "--porcelain=v1", "--untracked-files=all"],
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        status_paths = {line[3:] for line in raw_status.splitlines()}
+        self.assertEqual(status_paths, set(expected))
+        self.assertEqual(
+            (self.root / expected[-1]).read_text(encoding="utf-8").splitlines()[0],
+            f"# Finance {target}",
+        )
+
+        self._git("add", *expected)
+        self._git("commit", "-m", "synthetic prepared release package")
+        prep_head = self._git("rev-parse", "HEAD")
+        self.assertEqual(
+            set(self._git("diff", "--name-only", f"{prep_base}..{prep_head}").splitlines()),
+            set(expected),
+        )
+        self.assertIsNone(release_notes_only_path(self.root, prep_base, prep_head))
+        self.assertEqual(classify_repo(self.root, prep_base, prep_head), frozenset(AREAS))
+        self.assertEqual(main_push_mode(self.root, prep_base, prep_head), "full")
+
+        self._write("CHANGELOG.md", "Unexpected extra package file.\n")
+        self._git("add", "CHANGELOG.md")
+        self._git("commit", "-m", "synthetic unexpected release file")
+        extra_head = self._git("rev-parse", "HEAD")
+        self.assertIsNone(release_notes_only_path(self.root, prep_base, extra_head))
+        self.assertEqual(classify_repo(self.root, prep_base, extra_head), frozenset(AREAS))
 
     def test_missing_failed_or_unexpectedly_skipped_evidence_refuses(self) -> None:
         jobs = {**RETAINED, **OMITTED}

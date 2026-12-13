@@ -835,7 +835,7 @@ Codex Desktop/Work permissions are scoped by the host's current permission mode 
 <a id="o3-owner_runtime_operations-124-9-normal-future-release-sequence"></a>
 #### 9. Normal future release sequence
 
-Prepare one exact canonical candidate and pass its final CI → perform isolated Test and manual acceptance when required by the change or an explicit accepted gate → guarded publication through #124 → independent tag/release read-back → guided DryRun with Start environment preflight → stop owned Stable → explicit backup-first OPS02 → target pin/preparation read-back → explicit Start → health/version and data-continuity check. The backup must be verified before Stable changes. Record any UAT not performed; an existing task-specific UAT requirement is not silently discharged by this general rule.
+For a release batch with product work, prepare the exact candidate in its final product PR. After committing the product changes to a clean task branch, run `python scripts/prepare_release_version.py X.Y.Z`, complete the generated versioned release notes, and include the version metadata and notes in that PR. A release without a product PR may use a separate version PR. In either case, run the full required CI for the PR. After authorized integration, require a successful full canonical `ci.yml` push run on the exact release SHA before guarded publication. The main release-SHA CI remains mandatory. Then perform isolated Test and manual acceptance when required by the change or an explicit accepted gate → guarded publication through #124 → independent tag/release read-back → guided DryRun with Start environment preflight → stop owned Stable → explicit backup-first OPS02 → target pin/preparation read-back → explicit Start → health/version and data-continuity check. The backup must be verified before Stable changes. Prepare `CURRENT_STATUS.md` S2/S3 for the package before release. After publication, update only S1 with verified release, installation, and UAT status. Record any UAT not performed. An existing task-specific UAT requirement is not silently discharged by this general rule.
 
 Do not call a GitHub merge a release or a runtime update. Filesystem relocation and janitor deployment do not promote code versions.
 
@@ -888,18 +888,12 @@ This is the **normal release route** when the active integrator has direct GitHu
 
 For the normal chat-driven path the owner can ask the integrator to release a prepared version. The integrator should:
 
-1. read current GitHub `main` and capture its exact 40-character SHA;
-2. confirm canonical `ci.yml` has a completed successful `push` run for that exact `main` SHA;
-3. verify repository release identity and `docs/release-notes-X.Y.Z.md` are present;
-   prepare a version bump with `python scripts/prepare_release_version.py X.Y.Z`
-   from a clean task tree. It requires a greater stable version, synchronizes
-   backend/frontend manifests and locks, and creates missing canonical notes as a
-   guarded `UAT-PENDING` skeleton. Complete those notes before publication.
-   Current-release tests derive expectations from manifests and check agreement;
-   historical version fixtures stay unchanged;
+1. identify whether the release batch has a final product PR. When it does, after product changes are committed and the task tree is clean, run `python scripts/prepare_release_version.py X.Y.Z` on that candidate branch. If the batch has no product PR, a separate version PR is valid. The script requires a greater stable version and synchronizes backend/frontend manifests and locks. It creates canonical notes as a guarded `UAT-PENDING` skeleton when they are missing. Complete the notes with publication-ready facts and commit the version metadata and notes. Run the full required CI for whichever PR carries them;
+2. after authorized integration, read GitHub `main` and capture its exact 40-character SHA. Confirm canonical `ci.yml` has a completed successful full `push` run for that exact SHA. This main release-SHA check is required even when the PR passed;
+3. verify repository release identity and `docs/release-notes-X.Y.Z.md` are present on that exact SHA. Current-release tests derive expectations from manifests and check agreement. Historical version fixtures stay unchanged;
 4. create the exact `/release` request comment on control issue #124 itself;
 5. read the Guarded Release run and its job summary;
-6. independently read back the tag object, peeled commit and published GitHub Release before reporting success.
+6. independently read back the tag object, peeled commit and published GitHub Release before reporting success. After publication and the authorized installation/readbacks, update only S1 in `CURRENT_STATUS.md`. S2/S3 already describe the package.
 
 For the PowerShell/gh route, run
 `pwsh -NoProfile -File scripts/request-release.ps1 -Version X.Y.Z -DryRun`
