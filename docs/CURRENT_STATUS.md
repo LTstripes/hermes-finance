@@ -5,11 +5,11 @@
 <a id="s1"></a>
 ## 1. Code, release, installation and UAT
 
-Актуальная опубликованная и установленная версия — `1.31.0`. Релиз `v1.31.0` создан из SHA `1af96e7f22de6e4163ed10283d1e018ddee56cbf` после объединения PR [#1341](https://github.com/LTstripes/hermes-finance/pull/1341). Полный push CI на точном SHA прошёл: [CI #49002136099](https://github.com/LTstripes/hermes-finance/actions/runs/49002136099). Guarded-релиз завершился успешно: [run #49003758087](https://github.com/LTstripes/hermes-finance/actions/runs/49003758087).
+Выпущена Finance `1.31.1` (`v1.31.1`) из точного SHA `58e7e3955ca8b255c58885b492e2435f318137ca` после объединения PR [#1349](https://github.com/LTstripes/hermes-finance/pull/1349). Полный CI `main` [#49103972026](https://github.com/LTstripes/hermes-finance/actions/runs/49103972026) и Guarded Release [#49107683490](https://github.com/LTstripes/hermes-finance/actions/runs/49107683490) прошли успешно. Аннотированный тег совпал с указанным SHA.
 
-Последняя зафиксированная read-only проверка Stable и Test выполнена 12 декабря. Обе среды работали на `1.31.0` со схемой `0081`. Проверка обеих БД дала `integrity_check=ok`, FK violations=0 и revision `0081_broker_money_occurrence_reupload_index`. `/api/health` и `/api/months` возвращали `200` и `version=1.31.0`. Stable использует `127.0.0.1:8000`, Test — `127.0.0.1:18869`.
+Сначала обновлён Test (`127.0.0.1:18869`), затем Stable (`127.0.0.1:8000`) до `1.31.1`. `/api/health` и `/api/months` отвечают `200` в обеих средах. Перед обновлением Stable создана и проверена копия. У обеих БД и копии `integrity_check=ok`, FK violations=0, revision `0081_broker_money_occurrence_reupload_index`. Миграций не было. Сверка 11 финансовых таблиц не выявила изменений относительно исходной базы каждого окружения.
 
-Owner UAT остаётся `pending`. Личная проверка на Test и Stable не заменяется инженерными результатами.
+В браузере в режиме чтения проверены выписки и позиции на ширинах 1440 и 1920 пикселей. В Test проверены заполненный черновик и закрытый месяц. В Stable проверен закрытый месяц. Проверку черновика на Stable пропустили, поскольку черновика там не было. Личная приёмка владельца остаётся `pending`. Реальный T-Invest не вызывался. Медленное открытие отслеживается в [#1351](https://github.com/LTstripes/hermes-finance/issues/1351).
 
 <a id="s2"></a>
 ## 2. Integrated code and limitations
