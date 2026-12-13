@@ -29,7 +29,7 @@
 1. Провести личный Owner UAT `1.31.1` в Test (`127.0.0.1:18869`) и Stable (`127.0.0.1:8000`) отдельно от инженерных проверок.
 2. Продолжить отложенные доработки: [#1335](https://github.com/LTstripes/hermes-finance/issues/1335) — просмотр и исправление привязок ISIN; [#1336](https://github.com/LTstripes/hermes-finance/issues/1336) — восстановление бэкапов при `#` в пути; [#1338](https://github.com/LTstripes/hermes-finance/issues/1338) — состояния ошибок и E2E; [#1339](https://github.com/LTstripes/hermes-finance/issues/1339) — визуальная полировка таблиц и вёрстки.
 3. Разобрать [#1348](https://github.com/LTstripes/hermes-finance/issues/1348) — поведение госномера при частичном обновлении справочника и подтверждённой очистке.
-4. Два известных дефекта ops-скриптов и применённые для выкладки обходные команды описаны в S4 ниже. Также остаются [#1227](https://github.com/LTstripes/hermes-finance/issues/1227), [#1129](https://github.com/LTstripes/hermes-finance/issues/1129) и [#1130](https://github.com/LTstripes/hermes-finance/issues/1130).
+4. Статус и границы проверки ops-скриптов приведены в S4 ниже. Также остаются [#1227](https://github.com/LTstripes/hermes-finance/issues/1227), [#1129](https://github.com/LTstripes/hermes-finance/issues/1129) и [#1130](https://github.com/LTstripes/hermes-finance/issues/1130).
 
 <a id="s4"></a>
 ## 4. Evidence boundaries and operational notes
@@ -38,6 +38,6 @@
 
 Два дефекта `1.30.0` (лишний текст в `-PreflightOnly` и проблема области видимости closure при запуске Test) устранены и подтверждены на живом запуске из свежего процесса.
 
-При выкладке `1.30.1` выявлены дефекты `recovery-rehearsal.ps1` с `-RecoveryStageRoot` и проверки формата имён ревизий Alembic в `update-stable-guided.ps1`. Для выкладки применены документированные обходные команды без ослабления проверок; исправления остаются в следующем плане работ.
+В #1352 исправлены две ошибки установки `1.30.1`. Подготовка каталога восстановления с `-RecoveryStageRoot` учитывает различия PowerShell 5.1 и 7, а обновлятор распознаёт имена ревизий Alembic вида `NNNN_slug`. Проверено на синтетических данных в обеих оболочках; проверка на рабочей установке ожидается при следующем выпуске.
 
 [Более ранняя история](archive/current-status-through-2026-11-05.md).

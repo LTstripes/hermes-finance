@@ -83,6 +83,7 @@ Write-Selector $valid
 $realMain = ${function:Assert-HermesGuidedMain}
 $realStableProcess = ${function:Get-HermesGuidedStableProcess}
 $realStableClose = ${function:Close-HermesGuidedStableWindow}
+$script:realStableStop = ${function:Stop-HermesGuidedStable}
 $script:syntheticListenerOwner = 501
 $script:syntheticListeners = @()
 $script:syntheticTcpProbeCalls = 0
@@ -144,6 +145,10 @@ $script:syntheticProcessTree = @(
     $script:syntheticListenerOwner = 999
     Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
     function Get-Process { param($Id,$ErrorAction) return $script:syntheticStopProcess }
+    $script:syntheticStopProcess = [pscustomobject]@{ MainWindowHandle=[IntPtr]::Zero }
+    Reject { Assert-HermesGuidedStableWindow -ProcessId 500 } '*runtime_stop_no_window*'
+    $script:syntheticStopProcess = [pscustomobject]@{ MainWindowHandle=[IntPtr]1 }
+    Assert-HermesGuidedStableWindow -ProcessId 500
     $script:syntheticStopProcess = [pscustomobject]@{}
     $script:syntheticStopProcess | Add-Member ScriptMethod CloseMainWindow { return $true }
     $script:syntheticStopProcess | Add-Member ScriptMethod WaitForExit { param($Milliseconds) return ($Milliseconds -eq 30000) }
@@ -335,7 +340,7 @@ function Invoke-HermesGuidedUpdate {
 }
 function Start-HermesGuidedStable { param($Plan) $script:starts++; $script:sequence += 'start' }
 function Get-HermesGuidedStableProcess { param($Stable) if ($script:runtimeRunning) { return [pscustomobject]@{ ProcessId=500 } }; return $null }
-function Invoke-RestMethod { param($Uri,$TimeoutSec) return [pscustomobject]@{ version='1.2.3' } }
+function Invoke-RestMethod { param($Uri,$TimeoutSec) return [pscustomobject]@{ version=$script:stableTag.Substring(1) } }
 function Stop-HermesGuidedStable { param($Plan) $script:stops++; $script:sequence += 'stop' }
 Push-Location $main
 try {
@@ -424,6 +429,17 @@ exit $LASTEXITCODE
     Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*OPS02 preflight failed; Stable remains running and unchanged*'
     Check ($script:stops -eq 0 -and $script:updates -eq 0 -and $script:starts -eq 0) 'failed OPS02 target preflight keeps Stable running'
     $script:failPreflight = $false
+    $script:stableTag = 'v1.1.0'; $script:runtimeRunning = $true
+    $script:schemaTransitionRequired = $false
+    $script:preflights = 0; $script:updates = 0; $script:starts = 0; $script:stops = 0; $script:sequence = @()
+    function Get-Process { param($Id, $ErrorAction) return [pscustomobject]@{ MainWindowHandle=[IntPtr]::Zero } }
+    function Stop-HermesGuidedStable { param($Plan) & $script:realStableStop $Plan }
+    $noWindowBackup = Join-Path $root 'Backups/stable-1.2.3-update'
+    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*runtime_stop_no_window*'
+    Check ($script:sequence -join ',' -ceq 'preflight' -and $script:preflights -eq 1) 'windowless Stable is detected after read-only preflight'
+    Check ($script:stops -eq 0 -and $script:updates -eq 0 -and $script:starts -eq 0 -and -not (Test-Path -LiteralPath $noWindowBackup)) 'windowless Stable blocks before backup, update, or Start'
+    function Stop-HermesGuidedStable { param($Plan) $script:stops++; $script:sequence += 'stop' }
+    $script:stableTag = 'v1.1.0'; $script:runtimeRunning = $false
     $script:schemaTransitionRequired = $false
     $script:schemaTransitionReason = $null
     $script:migrationMetadataUnchanged = $true
@@ -445,7 +461,63 @@ exit $LASTEXITCODE
     $script:schemaTransitionReason = 'revision_heads_differ'
     $script:migrationMetadataUnchanged = $true
     $script:receiptPath = $originalReceiptPath
+    $sourceRevisions = @('0079_broker_money_source_retirements')
+    $targetSchemaHeads = @('0081_broker_money_occurrence_reupload_index')
+    $script:targetSchemaHeads = $targetSchemaHeads
+    $receipt.source_alembic_revisions = $sourceRevisions
+    $receipt.resulting_alembic_revisions = $targetSchemaHeads
+    $sidecar.source_alembic_revisions = $sourceRevisions
+    [IO.File]::WriteAllText($sidecarPath, ($sidecar | ConvertTo-Json -Compress -Depth 4))
+    [IO.File]::WriteAllText($script:receiptPath, ($receipt | ConvertTo-Json -Compress -Depth 4))
+    $legacySourceRevisions = @('A1B2C3D4')
+    $legacyTargetHeads = @('E1F2A3B4')
+    $script:targetSchemaHeads = $legacyTargetHeads
+    $receipt.source_alembic_revisions = $legacySourceRevisions
+    $receipt.resulting_alembic_revisions = $legacyTargetHeads
+    $sidecar.source_alembic_revisions = $legacySourceRevisions
+    [IO.File]::WriteAllText($sidecarPath, ($sidecar | ConvertTo-Json -Compress -Depth 4))
+    [IO.File]::WriteAllText($script:receiptPath, ($receipt | ConvertTo-Json -Compress -Depth 4))
+    Assert-HermesGuidedRecoveryReceipt `
+        -Preflight ([pscustomobject]@{ TargetCommit=$script:expectedTargetCommit; SchemaProof='exact'; TargetSchemaHeads=$legacyTargetHeads }) `
+        -ReceiptPath $script:receiptPath `
+        -TargetProfilePath $script:targetProfilePath `
+        -ArtifactSha256 $script:expectedArtifactSha
+    Check $true 'legacy uppercase hexadecimal revision IDs remain accepted'
+    $script:targetSchemaHeads = $targetSchemaHeads
+    $receipt.source_alembic_revisions = $sourceRevisions
+    $receipt.resulting_alembic_revisions = $targetSchemaHeads
+    $sidecar.source_alembic_revisions = $sourceRevisions
+    [IO.File]::WriteAllText($sidecarPath, ($sidecar | ConvertTo-Json -Compress -Depth 4))
+    [IO.File]::WriteAllText($script:receiptPath, ($receipt | ConvertTo-Json -Compress -Depth 4))
+    $longNamedRevision = '0082_' + ('a' * 60)
+    $receipt.source_alembic_revisions = @($longNamedRevision)
+    $sidecar.source_alembic_revisions = @($longNamedRevision)
+    [IO.File]::WriteAllText($sidecarPath, ($sidecar | ConvertTo-Json -Compress -Depth 4))
+    [IO.File]::WriteAllText($script:receiptPath, ($receipt | ConvertTo-Json -Compress -Depth 4))
+    Assert-HermesGuidedRecoveryReceipt `
+        -Preflight ([pscustomobject]@{ TargetCommit=$script:expectedTargetCommit; SchemaProof='exact'; TargetSchemaHeads=$targetSchemaHeads }) `
+        -ReceiptPath $script:receiptPath `
+        -TargetProfilePath $script:targetProfilePath `
+        -ArtifactSha256 $script:expectedArtifactSha
+    Check $true 'valid longer project-style revision IDs have no arbitrary length cap'
+    $receipt.source_alembic_revisions = $sourceRevisions
+    $sidecar.source_alembic_revisions = $sourceRevisions
+    [IO.File]::WriteAllText($sidecarPath, ($sidecar | ConvertTo-Json -Compress -Depth 4))
+    [IO.File]::WriteAllText($script:receiptPath, ($receipt | ConvertTo-Json -Compress -Depth 4))
     $receiptText = [IO.File]::ReadAllText($script:receiptPath)
+    $stopsBeforeRevisionFailure = $script:stops
+    foreach ($invalidRevision in @(
+        '0081/invalid-revision',
+        ('0081_broker' + [Environment]::NewLine),
+        '0083_broker_'
+    )) {
+        $receipt.source_alembic_revisions = @($invalidRevision)
+        [IO.File]::WriteAllText($script:receiptPath, ($receipt | ConvertTo-Json -Compress -Depth 4))
+        Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*schema identity is incomplete*'
+        Check ($script:stops -eq $stopsBeforeRevisionFailure -and $script:updates -eq 0) 'malformed revision still blocks before Stop/update'
+    }
+    $receipt.source_alembic_revisions = $sourceRevisions
+    [IO.File]::WriteAllText($script:receiptPath, $receiptText)
     $receipt.selected_recovery_sha = 'c' * 40
     [IO.File]::WriteAllText($script:receiptPath, ($receipt | ConvertTo-Json -Compress -Depth 4))
     $stopsBeforeReceiptFailure = $script:stops

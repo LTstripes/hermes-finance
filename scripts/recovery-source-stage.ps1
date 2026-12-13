@@ -151,7 +151,13 @@ function New-HermesRecoverySourceStage {
         )
         [void]$directorySecurity.AddAccessRule($rule)
     }
-    [IO.Directory]::CreateDirectory($stageDirectory, $directorySecurity) | Out-Null
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+        # .NET exposes the ACL overload through FileSystemAclExtensions with reversed arguments.
+        [IO.FileSystemAclExtensions]::CreateDirectory($directorySecurity, $stageDirectory) | Out-Null
+    }
+    else {
+        [IO.Directory]::CreateDirectory($stageDirectory, $directorySecurity) | Out-Null
+    }
     Assert-HermesRecoveryStageAcl -Path $stageDirectory -OwnerSid $ownerSid -RequireProtected
     try {
         $sourceStream = [IO.FileStream]::new(

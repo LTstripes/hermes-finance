@@ -187,7 +187,11 @@ function Invoke-PreparedRuntimeValidation {
     }
 
     $savedErrorActionPreference = $ErrorActionPreference
+    $savedModulePath = $env:PSModulePath
     try {
+        # Windows PowerShell children must use their inbox modules, even when
+        # this Start was launched from PowerShell 7.
+        $env:PSModulePath = Join-Path (Split-Path $PowerShell -Parent) 'Modules'
         $ErrorActionPreference = "Continue"
         $output = & $PowerShell `
             -NoProfile `
@@ -198,6 +202,7 @@ function Invoke-PreparedRuntimeValidation {
         $validationExitCode = $LASTEXITCODE
     }
     finally {
+        $env:PSModulePath = $savedModulePath
         $ErrorActionPreference = $savedErrorActionPreference
     }
     if ($validationExitCode -ne 0) {
