@@ -79,7 +79,7 @@ function operationCountLabel(count: number) {
   return `${count} ${noun}`;
 }
 
-function payoutDecisionLabel(count: number) {
+function payoutDecisionNoun(count: number) {
   const mod100 = count % 100;
   const mod10 = count % 10;
   const noun =
@@ -90,7 +90,14 @@ function payoutDecisionLabel(count: number) {
         : mod10 >= 2 && mod10 <= 4
           ? "выплаты"
           : "выплат";
-  return `${count} ${noun} ${count === 1 ? "ждёт" : "ждут"} решения ниже`;
+  return `${count} ${noun}`;
+}
+
+function payoutDecisionLabel(count: number) {
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  const verb = mod10 === 1 && !(mod100 >= 11 && mod100 <= 14) ? "ждёт" : "ждут";
+  return `${payoutDecisionNoun(count)} ${verb} решения ниже`;
 }
 
 function fundingAttemptId(monthId: number, source: BrokerSource, operation: BrokerSourceOperation) {
@@ -401,11 +408,14 @@ export function BrokerSourcesIntake({
         const operationIssues = item.operation_issues ?? [];
         const { payoutIssues, fundingTransferIssues } = splitBrokerOperationIssues(operationIssues);
         if (payoutIssues.length) payouts = "Нужна проверка";
+        const payoutSummary = payoutIssues.length
+          ? `к решению: ${payoutDecisionNoun(payoutIssues.length)}`
+          : `выплаты ${payouts}`;
         files.push({
           name: item.filename || "Выписка",
           intakeId: item.intake_id ?? undefined,
           status: operationIssues.length ? "partial" : "processed",
-          summary: `Счёт «${account?.name ?? "определённый счёт"}»: позиции ${receipt.accepted.position_ids.length}; остаток ${endingCash == null ? "не подтверждён" : moneyText({ amount: endingCash, currency: "RUB" })}; сделки ${receipt.accepted.trade_ids.length}; выплаты ${payouts}${declinedOperations ? `; отклонено операций: ${declinedOperations}` : ""}.`,
+          summary: `Счёт «${account?.name ?? "определённый счёт"}»: позиции ${receipt.accepted.position_ids.length}; остаток ${endingCash == null ? "не подтверждён" : moneyText({ amount: endingCash, currency: "RUB" })}; сделки ${receipt.accepted.trade_ids.length}; ${payoutSummary}${declinedOperations ? `; отклонено операций: ${declinedOperations}` : ""}.`,
           ...(item.review_issues?.length ? { issues: item.review_issues } : {}),
           ...(operationIssues.length ? { operationIssues } : {}),
           accountId: receipt.account_id,
@@ -1283,6 +1293,11 @@ export function BrokerSourcesIntake({
     const pendingOperationCount = decisionRows.filter(
       (decision) => decision.source.intake_id === item.intake_id,
     ).length;
+    const pendingPayoutDecisionCount = decisionRows.filter(
+      ({ source, operation }) =>
+        source.document_sha256 === item.document_sha256 &&
+        (operation.classification === "coupon" || operation.classification === "dividend"),
+    ).length;
     const workflowIssueSummary =
       workflowRow?.status === "failed"
         ? workflowRow.summary.trim() || "Файл не сохранён."
@@ -1319,13 +1334,13 @@ export function BrokerSourcesIntake({
     };
     const xmlSummary = () => {
       if (workflowRow?.status === "processed") {
-        const payouts =
+        const payoutSummary =
           workflowRow.payoutsStatus === "needs_review"
-            ? "нужна проверка"
-            : workflowRow.payoutsStatus === "ready"
-              ? (workflowRow.payouts ?? "не подтверждены чтением")
-              : "не подтверждены чтением";
-        return `${workflowRow.positions == null ? "позиции не подтверждены" : `${workflowRow.positions} поз.`} · ${workflowRow.trades == null ? "сделки не подтверждены" : `сделки: ${workflowRow.trades}`} · остаток ${workflowRow.endingCash == null ? "не подтверждён" : moneyText({ amount: workflowRow.endingCash, currency: "RUB" })} · выплаты ${payouts}${workflowRow.fundingTransferStatus === "needs_review" ? " · пополнения требуют проверки" : ""}`;
+            ? pendingPayoutDecisionCount > 0
+              ? `к решению: ${payoutDecisionNoun(pendingPayoutDecisionCount)}`
+              : "выплаты требуют сверки"
+            : `выплаты ${workflowRow.payoutsStatus === "ready" ? (workflowRow.payouts ?? "не подтверждены чтением") : "не подтверждены чтением"}`;
+        return `${workflowRow.positions == null ? "позиции не подтверждены" : `${workflowRow.positions} поз.`} · ${workflowRow.trades == null ? "сделки не подтверждены" : `сделки: ${workflowRow.trades}`} · остаток ${workflowRow.endingCash == null ? "не подтверждён" : moneyText({ amount: workflowRow.endingCash, currency: "RUB" })} · ${payoutSummary}${workflowRow.fundingTransferStatus === "needs_review" ? " · пополнения требуют проверки" : ""}`;
       }
       if (pendingOperationCount > 0)
         return `Нужно решение: ${operationCountLabel(pendingOperationCount)}.`;

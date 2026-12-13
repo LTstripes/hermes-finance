@@ -228,6 +228,7 @@ it("persistent panel shows earlier coupon and funding after a later batch and re
   const stored = screen.getByRole("table", {
     name: "Сохранённые денежные операции и доказательства покупки",
   });
+  expect(stored).toHaveClass(/moneyStoredTable/);
   expect(within(stored).getAllByRole("row")).toHaveLength(4);
   expect(stored).toHaveTextContent("1 000");
   expect(stored).toHaveTextContent("2 000");

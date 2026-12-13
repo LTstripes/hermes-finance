@@ -80,8 +80,15 @@ it("reads a saved unbound intake and uses its exact original for provisional pre
     </MemoryRouter>,
   );
   expect(await screen.findByRole("heading", { name: "Разбор источника" })).toBeVisible();
+  await screen.findByLabelText("Сохранённый разбор");
+  expect(screen.getByRole("link", { name: "Загрузить в месяце…" })).toHaveAttribute(
+    "href",
+    "/v2/close?panel=brokers",
+  );
+  expect(screen.getByLabelText("Сохранённый разбор").closest("label")?.className).toMatch(/field/);
   await user.selectOptions(await screen.findByLabelText("Сохранённый разбор"), "1");
   expect(await screen.findByText(/без привязки к счёту или месяцу/)).toBeVisible();
+  expect(screen.getByLabelText("Точный оригинал XML").closest("label")?.className).toMatch(/field/);
   await user.upload(
     screen.getByLabelText("Точный оригинал XML"),
     new File(["<synthetic/>"], "synthetic.xml", { type: "application/xml" }),

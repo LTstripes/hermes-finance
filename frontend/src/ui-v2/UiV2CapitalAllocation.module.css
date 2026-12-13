@@ -75,11 +75,11 @@
 
 .snapshot .monthSummary {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  white-space: nowrap;
-  overflow-x: auto;
+  white-space: normal;
+  overflow: visible;
   overflow-wrap: normal;
 }
 
