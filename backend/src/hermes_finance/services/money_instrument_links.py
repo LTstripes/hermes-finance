@@ -1,11 +1,20 @@
 """Offline, provisional payout attribution. Never create identity mappings."""
 
+import json
+import re
 from collections import defaultdict
 
 from sqlalchemy import select
 
-from hermes_finance.domain.money_security import parse_money_security
-from hermes_finance.persistence import BrokerIdentityMapping, Instrument, SecurityRegIsinMapping
+from hermes_finance.domain.money_security import normalize_registration_number, parse_money_security
+from hermes_finance.market_data.dto import T_INVEST_PROVIDER
+from hermes_finance.persistence import (
+    BrokerIdentityMapping,
+    Instrument,
+    InstrumentMarketMapping,
+    InstrumentReferenceData,
+    SecurityRegIsinMapping,
+)
 from hermes_finance.statement_import.mybroker import PROVIDER
 
 
@@ -18,6 +27,13 @@ def _name(value):
     return " ".join(value.casefold().replace("«", '"').replace("»", '"').split())
 
 
+def _valid_isin(value):
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", value.strip().upper()) is not None
+    )
+
+
 class MoneyInstrumentResolver:
     """Index catalog identifiers, effective MyBroker aliases and owner crosswalks.
 
@@ -25,11 +41,13 @@ class MoneyInstrumentResolver:
     registration-number/ISIN bridge.
     """
 
-    def __init__(self, session):
+    def __init__(self, session, *, include_reference_data=False):
         self.instruments = {row.id: row for row in session.scalars(select(Instrument))}
         self.identifiers = defaultdict(set)
         self.aliases = defaultdict(set)
         self.mapping_targets = defaultdict(set)
+        self.registration_targets = defaultdict(set)
+        self.registration_conflicts = set()
         self.reg_isins = {
             row.reg_number: row.isin for row in session.scalars(select(SecurityRegIsinMapping))
         }
@@ -60,6 +78,59 @@ class MoneyInstrumentResolver:
                     self.aliases[alias].add(related)
                     self.aliases[related].add(alias)
 
+        if include_reference_data:
+            # Use the reference card's canonical provider-kind conversion so
+            # this provisional bridge follows the same T-Invest identity rules.
+            from hermes_finance.services.instrument_reference import _provider_instrument_type
+
+            market_mappings = {
+                row.instrument_id: row for row in session.scalars(select(InstrumentMarketMapping))
+            }
+            for reference in session.scalars(select(InstrumentReferenceData)):
+                instrument = self.instruments.get(reference.instrument_id)
+                mapping = market_mappings.get(reference.instrument_id)
+                if (
+                    instrument is None
+                    or not instrument.is_active
+                    or not _valid_isin(instrument.isin)
+                    or mapping is None
+                    or mapping.excluded
+                    or mapping.provider != T_INVEST_PROVIDER
+                    or not mapping.provider_instrument_id
+                    or reference.provider != T_INVEST_PROVIDER
+                    or reference.provider_uid != mapping.provider_instrument_id
+                    or reference.status not in {"current", "partial"}
+                    or reference.last_success_at is None
+                ):
+                    continue
+                try:
+                    data = json.loads(reference.data_json)
+                except (TypeError, ValueError):
+                    continue
+                if (
+                    not isinstance(data, dict)
+                    or not isinstance(data.get("isin"), str)
+                    or data["isin"].strip().upper() != instrument.isin.strip().upper()
+                    or _provider_instrument_type(data.get("provider_instrument_type"))
+                    != instrument.instrument_type
+                ):
+                    continue
+                raw_reg = data.get("registration_number")
+                if not isinstance(raw_reg, str):
+                    continue
+                try:
+                    reg_number = normalize_registration_number(raw_reg)
+                except ValueError:
+                    continue
+                self.registration_targets[reg_number].add(instrument.id)
+                related_isin = self._related(_identifier(instrument.isin))
+                if (
+                    len(self.identifiers[_identifier(instrument.isin)]) != 1
+                    or related_isin & self.conflicts
+                    or self._candidates(related_isin) != {instrument.id}
+                ):
+                    self.registration_conflicts.add(reg_number)
+
     def _related(self, identifier):
         # Traverse the complete explicit alias component, independent of query
         # order. Cycles terminate; contradictions propagate through every alias.
@@ -85,6 +156,21 @@ class MoneyInstrumentResolver:
             reg_related = self._related(reg)
             if reg_related & self.conflicts or not self._candidates(reg_related) <= candidates:
                 return None, "unresolved_ambiguous"
+        else:
+            provider_targets = self.registration_targets.get(reg, set())
+            if provider_targets:
+                reg_related = self._related(reg)
+                alias_candidates = self._candidates(reg_related)
+                # A provider number is usable only as one clean bridge. Existing
+                # aliases that point elsewhere or form a conflict make it unsafe.
+                if (
+                    len(provider_targets) != 1
+                    or reg in self.registration_conflicts
+                    or reg_related & self.conflicts
+                    or (alias_candidates and alias_candidates != provider_targets)
+                ):
+                    return None, "unresolved_ambiguous"
+                candidates = provider_targets
         mapped = set()
         for identifier in related:
             mapped.update(self.mapping_targets.get(identifier, ()))
@@ -101,7 +187,16 @@ class MoneyInstrumentResolver:
             if len(named) != 1:
                 return None, "unresolved_ambiguous"
             candidates = named
-        return next(iter(candidates)), "linked"
+        instrument_id = next(iter(candidates))
+        instrument = self.instruments[instrument_id]
+        if instrument_id in self.registration_targets.get(reg, ()):
+            expected_type = "bond" if security.kind == "coupon" else "stock"
+            if (
+                instrument.instrument_type != expected_type
+                or _identifier(instrument.currency) != "RUB"
+            ):
+                return None, "unresolved_ambiguous"
+        return instrument_id, "linked"
 
 
 def apply_money_instrument_link(row, resolver):

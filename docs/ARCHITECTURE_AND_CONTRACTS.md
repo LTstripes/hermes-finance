@@ -6770,6 +6770,17 @@ are `unresolved_ambiguous`. An issuer-name match cannot choose between targets i
 an owner-crosswalk component or override conflicting existing broker identities.
 Mapping edits create no instruments or broker identities and make no network calls.
 
+For ordinary broker payout preparation, the current confirmed T-Invest reference
+data is an additional registration-number → ISIN bridge after explicit owner
+crosswalks and unambiguous confirmed MyBroker alias/ISIN evidence. Conflicting or
+multiple targets remain ambiguous; absent mappings are skipped by batch refresh
+without turning the batch into an error. A reference refresh may relink only
+unrecorded payout occurrences in the active DRAFT month, including a DRAFT
+`BrokerMonthApply` scope when the source row has no month binding. It must not
+rewrite recorded operations or rows in CLOSED months. A T-Invest-only dividend
+suggestion still requires an explicit user confirmation that saves the owner
+crosswalk before the financial write; a reference match alone never records it.
+
 Owner editing is backend-only through `hermes-finance-api reg-isin`:
 `list`, `set <reg> <isin> [--note <text>]`, `remove <reg>`, `import <csv>` and `relink`.
 Every command requires an explicit `HERMES_FINANCE_DATABASE_PATH` selecting an

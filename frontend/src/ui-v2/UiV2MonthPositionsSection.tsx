@@ -1,5 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link, useLocation } from "react-router";
 
 import { createAccount, listAccounts } from "../api/accounts";
@@ -969,6 +977,20 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                 Number(showAllTimeResult) +
                 Number(showActions) +
                 Number(compact);
+              const groupValueColumn = 3 + Number(showAverage) + Number(showPrice);
+              const groupShareColumn = showActions ? columnCount - 1 : columnCount;
+              const groupShareInValueColumn = groupShareColumn === groupValueColumn;
+              const groupColumns = [
+                "minmax(0, 1fr)",
+                "var(--month-position-quantity-width)",
+                ...(showAverage ? ["var(--month-position-price-width)"] : []),
+                ...(showPrice ? ["var(--month-position-price-width)"] : []),
+                "var(--month-position-value-width)",
+                ...(showResult ? ["var(--month-position-value-width)"] : []),
+                ...(showAllTimeResult ? ["var(--month-position-all-time-result-width)"] : []),
+                ...(compact ? ["var(--month-position-share-width)"] : []),
+                ...(showActions ? ["var(--month-position-actions-width)"] : []),
+              ].join(" ");
               const source = [
                 ...new Set(
                   group.rows.map((row) =>
@@ -986,22 +1008,44 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                   className={`month-positions-table${editingId != null ? " is-editing" : ""}`}
                 >
                   <caption className={styles.groupCaption}>
-                    <span className={styles.groupHeading}>
-                      <span>
+                    <span
+                      className={styles.groupHeading}
+                      style={
+                        {
+                          "--group-columns": groupColumns,
+                          "--group-value-column": String(groupValueColumn),
+                          "--group-share-column": showActions ? "-3 / -2" : "-2 / -1",
+                        } as CSSProperties
+                      }
+                    >
+                      <span className={styles.groupName}>
                         {accountById.get(group.accountId)?.name ?? `#${group.accountId}`}{" "}
                         <small>
                           {group.rows.length} поз. · {source}
                         </small>
                       </span>
-                      <span className={styles.groupValue} title={formatMoney(group.total)}>
-                        {group.total === null ? "" : moneyWholeText(rub(group.total))}{" "}
-                        <small>
+                      <span
+                        className={`${styles.groupValue}${groupShareInValueColumn ? ` ${styles.groupValueWithShare}` : ""}`}
+                        title={formatMoney(group.total)}
+                      >
+                        <span>{group.total === null ? "" : moneyWholeText(rub(group.total))}</span>
+                        {groupShareInValueColumn ? (
+                          <small className={styles.groupShareBelow}>
+                            {displayShare(
+                              group.total === null ? null : rub(group.total),
+                              totals.market,
+                            )}
+                          </small>
+                        ) : null}
+                      </span>
+                      {!groupShareInValueColumn ? (
+                        <small className={styles.groupShare}>
                           {displayShare(
                             group.total === null ? null : rub(group.total),
                             totals.market,
                           )}
                         </small>
-                      </span>
+                      ) : null}
                     </span>
                   </caption>
                   <colgroup>
@@ -1011,7 +1055,7 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                     {showPrice ? <col className={styles.priceColumn} /> : null}
                     <col className={styles.valueColumn} />
                     {showResult ? <col className={styles.valueColumn} /> : null}
-                    {showAllTimeResult ? <col className={styles.valueColumn} /> : null}
+                    {showAllTimeResult ? <col className={styles.allTimeResultColumn} /> : null}
                     {compact ? <col className={styles.shareColumn} /> : null}
                     {showActions ? <col className={styles.actionsColumn} /> : null}
                   </colgroup>
@@ -1020,34 +1064,44 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                       <Th scope="col" className="month-positions-table__instrument">
                         Инструмент
                       </Th>
-                      <Th scope="col" numeric title="Количество">
+                      <Th className={styles.numericHeader} scope="col" numeric title="Количество">
                         Кол-во
                       </Th>
                       {showAverage ? (
-                        <Th scope="col" numeric title="Средняя цена приобретения">
+                        <Th
+                          className={styles.numericHeader}
+                          scope="col"
+                          numeric
+                          title="Средняя цена приобретения"
+                        >
                           Цена покупки, ₽
                         </Th>
                       ) : null}
                       {showPrice ? (
-                        <Th scope="col" numeric>
+                        <Th className={styles.numericHeader} scope="col" numeric>
                           Цена, ₽
                         </Th>
                       ) : null}
-                      <Th scope="col" numeric title="Стоимость и доля в итоге">
+                      <Th
+                        className={styles.numericHeader}
+                        scope="col"
+                        numeric
+                        title="Стоимость и доля в итоге"
+                      >
                         Стоимость, ₽
                       </Th>
                       {showResult ? (
-                        <Th scope="col" numeric>
+                        <Th className={styles.numericHeader} scope="col" numeric>
                           Результат, ₽
                         </Th>
                       ) : null}
                       {showAllTimeResult ? (
-                        <Th scope="col" numeric>
+                        <Th className={styles.numericHeader} scope="col" numeric>
                           Результат за всё время, ₽
                         </Th>
                       ) : null}
                       {compact ? (
-                        <Th scope="col" numeric>
+                        <Th className={styles.numericHeader} scope="col" numeric>
                           Доля
                         </Th>
                       ) : null}

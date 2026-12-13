@@ -827,7 +827,7 @@ def test_bounded_repo_service_display_does_not_hide_events_or_poison_later_stock
 
 def test_missing_legacy_classifications_never_backfilled(db, monkeypatch):
     with monkeypatch.context() as patch:
-        patch.setattr(source_intake, "persist_money_classifications", lambda *args: None)
+        patch.setattr(source_intake, "persist_money_classifications", lambda *args, **kwargs: None)
         save(db, extra=(("Купон", BOND, "30"),))
     before = snapshot(db)
     result = read(db)

@@ -264,6 +264,17 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.debtTable :global(th.num),
+.debtTable :global(td.num) {
+  font-family: var(--f-num);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.debtTable :global(th.num) {
+  overflow-wrap: normal;
+  word-break: normal;
+}
 .propertyCards thead {
   position: absolute;
   width: 1px;

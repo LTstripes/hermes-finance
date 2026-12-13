@@ -50,7 +50,7 @@ def prepare_money(session, intent: MoneyIntentV2, originals):
     with coherent_read_snapshot(session):
         initial = broker_money._plan(session, intent, originals)
         global_blockers = set(initial["blockers"]) - {"money_decisions_required"}
-        resolver = MoneyInstrumentResolver(session)
+        resolver = MoneyInstrumentResolver(session, include_reference_data=True)
         own = _own_accounts(session)
         by_hash = {hashlib.sha256(data).hexdigest(): data for _, data in originals}
         narratives = {}

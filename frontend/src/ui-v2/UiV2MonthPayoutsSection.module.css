@@ -39,7 +39,7 @@
 }
 
 .scroll th {
-  white-space: normal;
+  white-space: nowrap;
 }
 
 .scroll th,

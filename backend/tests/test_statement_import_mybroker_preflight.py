@@ -1968,6 +1968,63 @@ def test_v29_oao_annual_dividend_proof_compatibility_after_parser_widening(
     assert database.database_path.read_bytes() == before_bytes
 
 
+def test_v32_proof_compatibility_requires_exact_classification_dependencies(database, monkeypatch):
+    import sys
+    from dataclasses import replace
+
+    from hermes_finance.persistence import SourceMoneyClassification
+    from hermes_finance.services import source_investment_proofs as proofs
+    from hermes_finance.statement_import.investment_report import parse_investment_report
+
+    narrative = (
+        'Дивиденды за 2029 год по акциям ОАО "Синтетика" (1-01-99999-Z). (Удержан налог 1 руб.).'
+    )
+    service, document, _, report, _ = investment_case()
+    raw = oao_annual_dividend_original(narrative)
+    document = parse_mybroker(raw, FILENAME)
+    report_with_payout = replace(
+        report,
+        payouts=tuple(
+            replace(payout, date=date(2030, 1, 17))
+            for payout in parse_investment_report(investment_text(), {"1234567"}).payouts
+        ),
+    )
+    money = service._money(document, raw)
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "investment_case",
+        lambda: (service, document, raw, report_with_payout, money),
+    )
+
+    original = save_semantics_proof(
+        database,
+        monkeypatch,
+        "source_investment_semantics_v32",
+        "v32-exact-oao-proof",
+        raw=raw,
+    )
+    assert original[0]["status"] == "current"
+    with database.session_factory() as session:
+        exact = proofs.read_reports(session)
+    assert exact[0]["status"] == "current"
+
+    with database.session_factory() as session:
+        payout = session.scalar(
+            select(SourceMoneyClassification).where(
+                SourceMoneyClassification.narrative == narrative
+            )
+        )
+        assert payout is not None
+        payout.security_issuer = "Synthetic changed issuer"
+        session.commit()
+    after_change = snapshot(database)
+    with database.session_factory() as session:
+        changed = proofs.read_reports(session)
+    assert changed[0]["status"] == "stale"
+    assert changed[0]["interval"] is None
+    assert snapshot(database) == after_change
+
+
 def test_draft_investment_pdf_retirement_is_append_only_and_has_no_financial_effects(
     database, monkeypatch
 ):

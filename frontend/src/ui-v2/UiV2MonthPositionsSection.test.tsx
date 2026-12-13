@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { PositionSnapshot, ReportingMonth } from "../api/types";
 import type { MonthEditorContext } from "./UiV2MonthEditorPage";
+import styles from "./UiV2MonthPositionsSection.module.css";
 import { UiV2MonthPositionsSection } from "./UiV2MonthPositionsSection";
 
 const month = {
@@ -189,7 +190,24 @@ describe("native month positions leaf", () => {
       ],
       { readOnly: true, closed: true },
     );
-    await screen.findByRole("columnheader", { name: "Результат за всё время, ₽" });
+    const resultHeader = await screen.findByRole("columnheader", {
+      name: "Результат за всё время, ₽",
+    });
+    const table = resultHeader.closest("table");
+    expect(table?.querySelector(`col.${styles.allTimeResultColumn}`)).toBeInTheDocument();
+    const groupHeading = table?.querySelector<HTMLElement>(`caption .${styles.groupHeading}`);
+    expect(groupHeading?.style.getPropertyValue("--group-columns")).toBe(
+      "minmax(0, 1fr) var(--month-position-quantity-width) var(--month-position-price-width) var(--month-position-price-width) var(--month-position-value-width) var(--month-position-all-time-result-width)",
+    );
+    expect(groupHeading?.style.getPropertyValue("--group-value-column")).toBe("5");
+    expect(groupHeading?.style.getPropertyValue("--group-share-column")).toBe("-2 / -1");
+    expect(table?.querySelector(`caption .${styles.groupValue}`)).toBeInTheDocument();
+    expect(table?.querySelector(`caption .${styles.groupShare}`)).toBeInTheDocument();
+    const numericHeaders = table?.querySelectorAll("thead th.num") ?? [];
+    expect(numericHeaders.length).toBeGreaterThan(0);
+    expect(
+      [...numericHeaders].every((header) => header.classList.contains(styles.numericHeader)),
+    ).toBe(true);
     const result = await screen.findByRole("link", { name: /0,01/ });
     expect(result).toHaveAttribute(
       "href",
@@ -233,6 +251,21 @@ describe("native month positions leaf", () => {
     );
     expect(within(table).queryByText(/Выписка|31\.01\.2031/)).toBeNull();
     expect(screen.getAllByText(/Итого:/)).toHaveLength(1);
+  });
+
+  it("places the account share below its total when value is the last numeric column", async () => {
+    setup({}, [
+      {
+        ...position,
+        average_cost_per_unit: null,
+        unrealized_result: null,
+      },
+    ]);
+    const table = await screen.findByRole("table");
+    const groupValue = table.querySelector<HTMLElement>(`caption .${styles.groupValue}`);
+    expect(groupValue).toHaveClass(styles.groupValueWithShare);
+    expect(groupValue?.querySelector(`.${styles.groupShareBelow}`)).toHaveTextContent("100,0%");
+    expect(table.querySelector(`caption .${styles.groupShare}`)).not.toBeInTheDocument();
   });
 
   it("groups and sorts exact values by account and row, and recomputes display shares for filters", async () => {

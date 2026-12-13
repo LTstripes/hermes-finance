@@ -660,9 +660,13 @@ def retire_source_file(
 
 def _money_operation_issues(session, view, money_classifications, account_id):
     """Rebuild only actual unresolved money rows from saved source evidence."""
+    from hermes_finance.domain.money_security import parse_money_security
     from hermes_finance.services import broker_money
+    from hermes_finance.services.money_instrument_links import MoneyInstrumentResolver
     from hermes_finance.services.source_money_classifications import _is_promo_gift
 
+    identity_resolver = None
+    explicit_identity_resolver = None
     source = session.scalar(
         select(MyBrokerImport).where(MyBrokerImport.document_sha256 == view["document_sha256"])
     )
@@ -703,6 +707,8 @@ def _money_operation_issues(session, view, money_classifications, account_id):
             operation = classification["operation"]
             narrative = classification["narrative"]
             status = classification["status"]
+        saved_instrument_id = instrument_id
+        identity_changed = False
         narrative = narrative or row.get("narrative") or None
         security_reg_number = classification.get("security_reg_number") if classification else None
         security_issuer = classification.get("security_issuer") if classification else None
@@ -714,8 +720,6 @@ def _money_operation_issues(session, view, money_classifications, account_id):
             and amount_kopecks is not None
             and amount_kopecks > 0
         ):
-            from hermes_finance.domain.money_security import parse_money_security
-
             parsed_security = parse_money_security(narrative or "")
             if parsed_security is not None and parsed_security.kind == role:
                 security_reg_number = parsed_security.reg_number
@@ -729,6 +733,21 @@ def _money_operation_issues(session, view, money_classifications, account_id):
             continue
         if row.get("state") == "pending" and not row.get("calculation_cache"):
             continue
+
+        if role in {"coupon", "dividend"} and instrument_id is not None:
+            security = parse_money_security(narrative or "")
+            if security is None or security.kind != role:
+                instrument_id = None
+            else:
+                if identity_resolver is None:
+                    identity_resolver = MoneyInstrumentResolver(
+                        session, include_reference_data=True
+                    )
+                # This is a read-only projection: saved derived IDs are never
+                # trusted after their current provider/owner identity stops resolving.
+                resolved_instrument_id, _ = identity_resolver.resolve(security)
+                identity_changed = resolved_instrument_id != saved_instrument_id
+                instrument_id = resolved_instrument_id
 
         if role == "coupon":
             label = "Купон"
@@ -750,24 +769,56 @@ def _money_operation_issues(session, view, money_classifications, account_id):
         if account_id is None:
             reason = "Сначала сопоставь счёт выписки со счётом месяца."
             action = "account"
+            reference_suggestion_id = None
         elif role in {"coupon", "dividend"} and instrument_id is None:
             reason = "Сначала сопоставь выплату с конкретной бумагой."
             action = "instrument"
+            reference_suggestion_id = None
         elif role in {"coupon", "dividend"}:
             reason = "Операция распознана, но ещё не записана в выплаты месяца."
             action = "accept"
+            reference_suggestion_id = None
+            if role == "dividend":
+                # A T-Invest reference number is a useful preliminary match,
+                # but dividend evidence still requires an explicit owner alias
+                # or crosswalk before the financial writer may accept it.
+                security = parse_money_security(narrative or "")
+                if explicit_identity_resolver is None:
+                    explicit_identity_resolver = MoneyInstrumentResolver(session)
+                explicit_id, _ = (
+                    explicit_identity_resolver.resolve(security)
+                    if security is not None
+                    else (None, "not_parsed")
+                )
+                if explicit_id != instrument_id:
+                    reason = "Справочник предложил бумагу по госномеру. Подтверди привязку до записи дивиденда."
+                    action = "instrument"
+                    reference_suggestion_id = instrument_id
         elif role == "external_deposit":
             reason = "Сопоставь пополнение с внешним источником средств."
             action = "review"
+            reference_suggestion_id = None
         elif role == "internal_transfer":
             reason = "Укажи счёт, на который поступил перевод."
             action = "review"
+            reference_suggestion_id = None
         elif role == "external_withdrawal":
             reason = "Проверь назначение списания перед учётом."
             action = "review"
+            reference_suggestion_id = None
         else:
             reason = "Не удалось однозначно определить тип операции."
             action = "review"
+            reference_suggestion_id = None
+
+        if identity_changed and account_id is not None:
+            reason = (
+                "Актуальная связь отличается от сохранённой. Подтверди выбранную бумагу перед записью."
+                if instrument_id is not None
+                else "Сохранённая связь больше не подтверждается. Выбери бумагу перед записью."
+            )
+            action = "instrument"
+            reference_suggestion_id = instrument_id
 
         issues.append(
             {
@@ -785,7 +836,10 @@ def _money_operation_issues(session, view, money_classifications, account_id):
                 "reason": reason,
                 "action": action,
                 "instrument_id": (
-                    instrument_id if role in {"coupon", "dividend"} and action == "accept" else None
+                    instrument_id
+                    if role in {"coupon", "dividend"}
+                    and (action == "accept" or reference_suggestion_id is not None)
+                    else None
                 ),
                 "narrative": narrative,
                 "security_reg_number": security_reg_number,
@@ -991,7 +1045,15 @@ def unresolved_external_funding_issue(session, month_id, intake_id, import_id, o
     return issue
 
 
-def unresolved_payout_issue(session, month_id, intake_id, import_id, ordinal):
+def unresolved_payout_issue(
+    session,
+    month_id,
+    intake_id,
+    import_id,
+    ordinal,
+    *,
+    source_expected_instrument_id=None,
+):
     try:
         issue = active_source_operation_issue(session, month_id, intake_id, ordinal)
     except MyBrokerError as error:
@@ -1001,9 +1063,17 @@ def unresolved_payout_issue(session, month_id, intake_id, import_id, ordinal):
     if (
         issue is None
         or issue["occurrence"]["import_id"] != import_id
-        or issue["action"] != "accept"
         or issue["classification"] not in {"coupon", "dividend"}
     ):
+        raise MyBrokerError("broker_source_payout_occurrence_stale")
+    if issue["action"] != "accept":
+        if issue["action"] == "instrument" and source_expected_instrument_id is not None:
+            classification = money_classification_for_occurrence(session, intake_id, ordinal)
+            if (
+                classification["classification"] in {"coupon", "dividend"}
+                and classification["instrument_id"] != source_expected_instrument_id
+            ):
+                raise MyBrokerError("broker_source_payout_instrument_mismatch")
         raise MyBrokerError("broker_source_payout_occurrence_stale")
     return issue
 

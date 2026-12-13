@@ -685,6 +685,38 @@ const leaves = [
   ["liabilities", "Долги, кредитка и недвижимость", "Долги, кредитка и недвижимость"],
 ] as const;
 
+async function expectAvailableWorkspaceWidth(page: Page, selector: string) {
+  const geometry = await page.locator(selector).evaluate((element) => {
+    const parent = element.parentElement;
+    if (!parent) throw new Error("Workspace parent is missing");
+    const parentStyle = getComputedStyle(parent);
+    const parentRect = parent.getBoundingClientRect();
+    const areaRect = element.getBoundingClientRect();
+    const leftPadding = Number.parseFloat(parentStyle.paddingLeft) || 0;
+    const rightPadding = Number.parseFloat(parentStyle.paddingRight) || 0;
+    const availableWidth = parent.clientWidth - leftPadding - rightPadding;
+    const contentLeft = parentRect.left + parent.clientLeft + leftPadding;
+    return {
+      width: areaRect.width,
+      left: areaRect.left,
+      right: areaRect.right,
+      availableWidth,
+      contentLeft,
+      contentRight: contentLeft + availableWidth,
+    };
+  });
+  // A 960px cap was valid before the desktop workspace expanded to its
+  // available width. Keep the regression guard and assert the parent content fit.
+  expect(geometry.width).toBeGreaterThan(960);
+  expect(geometry.width).toBeGreaterThanOrEqual(geometry.availableWidth - 1);
+  expect(geometry.width).toBeLessThanOrEqual(geometry.availableWidth + 1);
+  expect(geometry.left).toBeGreaterThanOrEqual(geometry.contentLeft - 1);
+  expect(geometry.right).toBeLessThanOrEqual(geometry.contentRight + 1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+    true,
+  );
+}
+
 for (const [id, , heading] of leaves) {
   test(`deep link ${id} uses exact CLOSED month`, async ({ page }, testInfo) => {
     const calls = await installApi(page);
@@ -695,13 +727,8 @@ for (const [id, , heading] of leaves) {
       await expect(page.getByRole("table")).toHaveCount(0);
     } else await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
     await expect(page.getByRole("main")).toContainText("Апрель 2030");
-    if (testInfo.project.name === "1920x1080") {
-      expect(
-        await page
-          .locator("[data-month-editor]")
-          .evaluate((element) => element.getBoundingClientRect().width),
-      ).toBeLessThanOrEqual(960);
-    }
+    if (testInfo.project.name === "1920x1080")
+      await expectAvailableWorkspaceWidth(page, "[data-month-editor]");
     // Closed leaves expose no enabled mutation fields; filters remain available.
     const inputs = page.locator(
       'main input:not([type="search"]):not(#payout-exp-version), main textarea',
@@ -1165,9 +1192,7 @@ test("ui-v2 grouped month positions fit 720px with closed quote tools absent @vi
   await page.goto("/v2/close?month=7&panel=positions");
   const wideArea = page.locator("#month-work-area");
   await expect(wideArea.getByRole("table").first()).toBeVisible();
-  expect(
-    await wideArea.evaluate((element) => element.getBoundingClientRect().width),
-  ).toBeLessThanOrEqual(960);
+  await expectAvailableWorkspaceWidth(page, "#month-work-area");
   const nameGaps = await wideArea.locator("tbody tr").evaluateAll((rows) =>
     rows.flatMap((row) => {
       const name = row.querySelector('[class*="instrumentTitle"]');
@@ -1424,11 +1449,12 @@ test("ui-v2 Month payout entry source actual forecast historical date Back Reloa
     );
   expect(order.indexOf("brokers")).toBeLessThan(order.indexOf("positions"));
   await nav.getByRole("link", { name: /Брокерские выписки/ }).click();
-  const instrumentDetails = page.getByText("Подробности", { exact: true });
-  await expect(instrumentDetails.locator("..")).not.toHaveAttribute("open");
-  await expect(instrumentDetails).toBeVisible();
-  await instrumentDetails.click();
-  await expect(instrumentDetails.locator("..")).toHaveAttribute("open", "");
+  const technicalDetails = page.getByTestId("broker-sources-technical-details");
+  const technicalDetailsSummary = technicalDetails.locator(":scope > summary");
+  await expect(technicalDetails).not.toHaveAttribute("open");
+  await expect(technicalDetailsSummary).toBeVisible();
+  await technicalDetailsSummary.click();
+  await expect(technicalDetails).toHaveAttribute("open", "");
   await page.getByText("Наблюдения выплат источника", { exact: true }).click();
   await expect(page.getByRole("region", { name: "Наблюдения выплат источника" })).toContainText(
     "Налог: неизвестен",
@@ -1447,16 +1473,16 @@ test("ui-v2 Month payout entry source actual forecast historical date Back Reloa
     fullPage: true,
   });
   await page.reload();
-  await expect(instrumentDetails.locator("..")).not.toHaveAttribute("open");
-  await expect(instrumentDetails).toBeVisible();
-  await instrumentDetails.click();
+  await expect(technicalDetails).not.toHaveAttribute("open");
+  await expect(technicalDetailsSummary).toBeVisible();
+  await technicalDetailsSummary.click();
   await expect(dates).toBeVisible();
   await expect(dates).toHaveValue("2030-04-30");
   await expect(page.getByRole("region", { name: "Будущие кандидаты (future)" })).toHaveCount(0);
   expect(previewBodies).toHaveLength(0);
   await nav.getByRole("link", { name: /Брокерские выписки/ }).click();
-  if (!(await instrumentDetails.evaluate((element) => element.closest("details")?.open)))
-    await instrumentDetails.click();
+  if (!(await technicalDetails.evaluate((element) => (element as HTMLDetailsElement).open)))
+    await technicalDetailsSummary.click();
   const durableReview = page.getByRole("region", {
     name: "Долговечный разбор источника",
     exact: true,
@@ -1472,8 +1498,8 @@ test("ui-v2 Month payout entry source actual forecast historical date Back Reloa
   await expect(page).toHaveURL(/panel=payouts/);
   await page.goBack();
   await expect(page).toHaveURL(/panel=brokers/);
-  if (!(await instrumentDetails.evaluate((element) => element.closest("details")?.open)))
-    await instrumentDetails.click();
+  if (!(await technicalDetails.evaluate((element) => (element as HTMLDetailsElement).open)))
+    await technicalDetailsSummary.click();
   await expect(durableReview).toBeVisible();
   await expect(page.getByLabel("Валюта предложения счёта")).toHaveValue("");
   await nav.getByRole("link", { name: /^Выплаты/ }).click();
@@ -1505,8 +1531,9 @@ test("ui-v2 Month payout entry source actual forecast historical date Back Reloa
   await expect(page).toHaveURL(/panel=payouts/);
   await expect(page).toHaveURL(/payout_as_of=2030-04-30/);
   await nav.getByRole("link", { name: /Брокерские выписки/ }).click();
-  await expect(instrumentDetails).toBeVisible();
-  await instrumentDetails.click();
+  await expect(technicalDetailsSummary).toBeVisible();
+  if (!(await technicalDetails.evaluate((element) => (element as HTMLDetailsElement).open)))
+    await technicalDetailsSummary.click();
   await expect(dates).toBeVisible();
   await expect(dates).toHaveValue("2030-04-30");
   expect(previewBodies).toHaveLength(0);
@@ -1590,12 +1617,13 @@ test("month sources collapse historical overlaps and isolate saved draft payouts
   for (const width of [1440, 1280]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto("/v2/close?month=7&panel=brokers");
-    const sourceDetails = page.getByText("Подробности", { exact: true });
-    await expect(sourceDetails).toBeVisible();
-    await expect(sourceDetails.locator("..")).not.toHaveAttribute("open");
-    await sourceDetails.focus();
+    const sourceDetails = page.getByTestId("broker-sources-technical-details");
+    const sourceDetailsSummary = sourceDetails.locator(":scope > summary");
+    await expect(sourceDetailsSummary).toBeVisible();
+    await expect(sourceDetails).not.toHaveAttribute("open");
+    await sourceDetailsSummary.focus();
     await page.keyboard.press("Enter");
-    await expect(sourceDetails.locator("..")).toHaveAttribute("open", "");
+    await expect(sourceDetails).toHaveAttribute("open", "");
     await expect(
       page.getByRole("list", { name: "Источники и исключения месяца" }).getByRole("listitem"),
     ).toHaveCount(1);
@@ -1763,9 +1791,14 @@ test("closed month internal panels fit all desktop widths and zoom @viewport-own
         }, zoom);
         const area = page.locator("#month-work-area");
         await expect(area).toBeVisible();
-        await expect(
-          area.getByText("Месяц закрыт — только просмотр.", { exact: true }),
-        ).toHaveCount(1);
+        if (panel === "brokers")
+          await expect(
+            area.getByText("Месяц закрыт · только просмотр", { exact: true }),
+          ).toHaveCount(1);
+        else
+          await expect(
+            area.getByText("Месяц закрыт — только просмотр.", { exact: true }),
+          ).toHaveCount(1);
         await expect(area.getByRole("link", { name: "← К месяцу", exact: true })).toHaveCount(1);
         await expect(
           area.getByRole("button", { name: /Изменить|Удалить|Отвязать|Действия для/ }),
@@ -1854,11 +1887,13 @@ test("closed statement remarks and file counts stay explicit at desktop zoom @vi
     await expect(page.locator("#month-panel-total")).toHaveCount(0);
     const files = page.getByRole("region", { name: "Файлы месяца" });
     await expect(files.getByRole("row")).toHaveCount(4);
-    await expect(files.getByText("Депозитарный PDF", { exact: true })).toHaveCount(1);
+    const depositoryPdf = files.getByRole("row").filter({ hasText: "Депозитарный отчёт" });
+    await expect(depositoryPdf.locator("strong")).toHaveText("Депозитарный отчёт");
     await expect(files.getByText("Принят", { exact: true })).toHaveCount(3);
-    const details = page.getByText("Подробности", { exact: true });
-    await expect(details.locator("..")).not.toHaveAttribute("open");
-    await details.click();
+    const details = page.getByTestId("broker-sources-technical-details");
+    const summary = details.locator(":scope > summary");
+    await expect(details).not.toHaveAttribute("open");
+    await summary.click();
     const remarks = page.getByRole("region", { name: "Замечания к выпискам" });
     await expect(remarks.getByRole("heading")).toHaveText("Замечания к выпискам");
     await expect(remarks.getByRole("listitem")).toHaveCount(7);

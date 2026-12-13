@@ -13,6 +13,15 @@ Start with the assignment, its issue and latest accepted Integrator notes when a
 
 Owner decides product direction/private UAT; Integrator owns acceptance and authorized integration; Worker owns one candidate without self-acceptance; Reviewer independently assesses it without implementation ownership. Tool access is not authority.
 
+When the Owner starts a direct Finance conversation without assigning another
+role, the current agent acts as Integrator regardless of client. For delegated
+work, explicitly assign a Worker or Reviewer. The Integrator chooses whether
+to implement or delegate based on complexity, risk, and available capacity. If
+the Integrator implements, another agent must independently check the candidate
+in a separate context before acceptance. The Integrator leads the task through
+the agreed outcome, checks, integration, and only those release operations the
+Owner authorized; the role does not expand authority.
+
 Finance is a local single-user Windows app, loopback by default. Financial logic uses Decimal, integer minor units and ROUND_HALF_UP, never binary float. CLOSED months require explicit Reopen. Frontend is not financial authority. Preserve UNKNOWN/NULL/zero distinctions, source/receipt/currentness/writer/Close boundaries in C.
 
 User-facing screens lead with useful numbers, graphs and actions. Keep technical
@@ -26,7 +35,7 @@ Owner-requested relevant data reads and ordinary presentation follow D1; secrets
 <a id="default-execution-mode"></a><a id="task-prompt-authority"></a>
 ## Scope
 
-Follow the assigned role for this invocation ([D6](docs/DEVELOPMENT.md#d6)). A change request defaults to one Worker. A review request is read-only. The same CLI can serve either role in separate sessions. Neither role grants integration authority.
+Follow the role assigned for this invocation ([D6](docs/DEVELOPMENT.md#d6)). Review requests are read-only. The client does not determine the role.
 
 Make routine reversible choices within scope. If one part is blocked, finish the independent parts and report the obstacle. Escalate decisions outside D1 authority before proceeding with the affected part. Do not silently substitute a different outcome.
 

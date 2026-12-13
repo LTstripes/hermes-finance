@@ -65,7 +65,7 @@
 }
 
 .editable {
-  max-width: 960px;
+  min-width: 0;
 }
 .editable th,
 .editable td {
@@ -80,9 +80,6 @@
 }
 .editable :global(.num)[data-label="Ставка"] > span:has(input) {
   width: 96px;
-}
-.editable :global(.num) {
-  white-space: normal;
 }
 .rowEditActions {
   display: flex;
@@ -185,20 +182,7 @@
 
 @media (min-width: 800px) {
   .depositsTable.editable {
-    table-layout: fixed;
-  }
-  .editable th:first-child {
-    width: auto;
-  }
-  .editable :global(th.num):nth-child(2),
-  .editable :global(th.num):nth-child(5) {
-    width: 172px;
-  }
-  .editable :global(th.num):nth-child(3) {
-    width: 106px;
-  }
-  .editable :global(th.num):nth-child(4) {
-    width: 80px;
+    table-layout: auto;
   }
 }
 

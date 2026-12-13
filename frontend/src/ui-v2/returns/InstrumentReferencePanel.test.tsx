@@ -141,7 +141,9 @@ test("batch action deduplicates the visible ISINs before refresh", async () => {
   await user.click(screen.getByRole("button", { name: "Обновить сведения по видимым бумагам" }));
   await waitFor(() => expect(api.batch).toHaveBeenCalledOnce());
   expect(api.batch).toHaveBeenCalledWith(["RU000A000000", "RU000A000001"]);
-  expect(await screen.findByRole("status")).toHaveTextContent("Обработано 2 из 2");
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "Успешно обработано 2 из 2; пропущено без привязки: 0; ошибок: 0.",
+  );
 });
 
 test("batch retry resends only failed or partial instruments", async () => {
@@ -150,19 +152,42 @@ test("batch retry resends only failed or partial instruments", async () => {
     .mockResolvedValueOnce({
       results: [
         { isin: "RU000A000000", status: "current" },
+        { isin: "RU000A000002", status: "failed", reason_code: "mapping_required" },
         { isin: "RU000A000001", status: "failed", reason_code: "provider_refresh_failed" },
       ],
     })
     .mockResolvedValueOnce({
       results: [{ isin: "RU000A000001", status: "current" }],
     });
-  setup(<InstrumentReferenceBatchAction isins={["RU000A000000", "RU000A000001"]} />);
+  setup(
+    <InstrumentReferenceBatchAction isins={["RU000A000000", "RU000A000002", "RU000A000001"]} />,
+  );
 
   await user.click(screen.getByRole("button", { name: "Обновить сведения по видимым бумагам" }));
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "Успешно обработано 1 из 3; пропущено без привязки: 1; ошибок: 1.",
+  );
   await user.click(await screen.findByRole("button", { name: "Повторить только ошибки" }));
 
   await waitFor(() => expect(api.batch).toHaveBeenCalledTimes(2));
-  expect(api.batch).toHaveBeenNthCalledWith(1, ["RU000A000000", "RU000A000001"]);
+  expect(api.batch).toHaveBeenNthCalledWith(1, ["RU000A000000", "RU000A000002", "RU000A000001"]);
   expect(api.batch).toHaveBeenNthCalledWith(2, ["RU000A000001"]);
-  expect(await screen.findByRole("status")).toHaveTextContent("Обработано 1 из 1; ошибок: 0");
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "Успешно обработано 1 из 1; пропущено без привязки: 0; ошибок: 0.",
+  );
+});
+
+test("unmapped instruments are reported as skipped without a retry action", async () => {
+  const user = userEvent.setup();
+  api.batch.mockResolvedValue({
+    results: [{ isin: "RU000A000002", status: "failed", reason_code: "mapping_required" }],
+  });
+  setup(<InstrumentReferenceBatchAction isins={["RU000A000002"]} />);
+
+  await user.click(screen.getByRole("button", { name: "Обновить сведения по видимым бумагам" }));
+
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "Успешно обработано 0 из 1; пропущено без привязки: 1; ошибок: 0.",
+  );
+  expect(screen.queryByRole("button", { name: "Повторить только ошибки" })).not.toBeInTheDocument();
 });

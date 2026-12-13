@@ -222,6 +222,16 @@
   outline-offset: -3px;
 }
 
+@media (min-width: 1051px) and (max-width: 1280px) {
+  .shell:has([data-month-workspace]) {
+    grid-template-columns: 190px minmax(0, 1fr);
+  }
+
+  .shell:has([data-month-workspace]) .main {
+    padding-inline: 22px;
+  }
+}
+
 .backToTop {
   position: fixed;
   right: max(16px, env(safe-area-inset-right, 0px));
@@ -1138,12 +1148,6 @@
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-@media (min-width: 1600px) {
-  .main [data-month-editor] {
-    max-width: var(--month-content-max);
-  }
 }
 
 .shell .main :is(input, select, textarea) {

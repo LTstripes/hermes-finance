@@ -41,18 +41,58 @@ test("one selection processes two XML accounts and reconciles the investment PDF
     }
   });
   await page.goto(`/v2/close?month=${month.id}&panel=brokers`);
+  await expect(page.getByRole("status")).toContainText("Пока ничего не загружено");
+  await expect(page.getByRole("region", { name: "Файлы месяца" })).toHaveCount(0);
+  await fits(page);
+  await page.screenshot({
+    path: info.outputPath("broker-empty-1440.png"),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1920, height: 1000 });
+  await fits(page);
+  await page.screenshot({
+    path: info.outputPath("broker-empty-1920.png"),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
   const input = page.getByLabel("Загрузить файлы", { exact: true });
   await expect(input).toBeEnabled();
   await input.setInputFiles(files);
-  const result = page.getByRole("region", { name: "Результат" });
-  await expect(result.getByRole("rowheader", { name: "Позиций" })).toBeVisible({
-    timeout: 30_000,
+  const resultDetails = page.getByTestId("broker-sources-result-details");
+  await expect(resultDetails).toBeVisible({ timeout: 30_000 });
+  await expect(resultDetails).not.toHaveAttribute("open");
+  const technicalDetails = page.getByTestId("broker-sources-technical-details");
+  await expect(technicalDetails).not.toHaveAttribute("open");
+  const filesTable = page.getByRole("region", { name: "Файлы месяца" });
+  await expect(filesTable.locator("tbody tr")).toHaveCount(3);
+  await expect(filesTable.getByRole("heading", { name: "Загруженные файлы · 3" })).toBeVisible();
+  await expect(filesTable).toContainText("сделки: 1");
+  await expect(filesTable).not.toContainText("1 сделок");
+  const pdfRow = filesTable.getByRole("row").filter({ hasText: "Инвестиционный отчёт" });
+  await expect(pdfRow.locator("strong")).toHaveText("Инвестиционный отчёт");
+  await expect(resultDetails.locator(":scope > summary")).toContainText(
+    "Счета: 2 · позиций: 4 · сделок: 2 · выплат: 0",
+  );
+  await expect(
+    page.getByRole("status").filter({ hasText: "Все выписки приняты, вопросов нет" }),
+  ).toBeVisible();
+  await fits(page);
+  await page.screenshot({
+    path: info.outputPath("broker-filled-collapsed-1440.png"),
+    fullPage: true,
   });
+  await page.setViewportSize({ width: 1920, height: 1000 });
+  await fits(page);
+  await page.screenshot({
+    path: info.outputPath("broker-filled-collapsed-1920.png"),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const result = await openBrokerResult(page);
+  await expect(result.getByRole("rowheader", { name: "Позиций" })).toBeVisible({ timeout: 30_000 });
   await expect(result.getByRole("rowheader")).toHaveCount(5);
   await expect(result.getByRole("rowheader", { name: "Выплаты" })).toBeVisible();
   await expect(result.getByRole("rowheader", { name: "Пополнения" })).toBeVisible();
-  const filesTable = page.getByRole("region", { name: "Файлы месяца" });
-  await expect(filesTable.locator("tbody tr")).toHaveCount(3);
   const payoutReconciliation = page.getByRole("region", { name: "Сверка выплат" });
   await expect(payoutReconciliation).toContainText(
     /\d+ из \d+ совпали|Выплат для сверки в PDF не найдено/,
@@ -148,7 +188,7 @@ test("accepted XML can be replaced and deleted from the month file list", async 
   await expect(input).toBeEnabled();
   await input.setInputFiles(originalFile);
 
-  const result = page.getByRole("region", { name: "Результат" });
+  const result = await openBrokerResult(page);
   await expect(result.getByRole("rowheader", { name: "Позиций" })).toBeVisible({
     timeout: 30_000,
   });
@@ -190,6 +230,7 @@ test("accepted XML can be replaced and deleted from the month file list", async 
   expect(pendingReplacementSource?.intake_id).toEqual(expect.any(Number));
   expect(pendingReplacementSource?.document_sha256).not.toBe(originalSource.document_sha256);
 
+  await openDisclosure(page, "Ручной разбор и технические детали");
   await page
     .getByRole("button", {
       name: `Разобрать и исправить #${pendingReplacementSource.intake_id}`,
@@ -257,7 +298,7 @@ test("accepted XML can be replaced and deleted from the month file list", async 
     "Ручные и разделяемые позиции, остатки и операции останутся на месте.",
   );
   await confirmation.getByRole("button", { name: "Удалить файл" }).click();
-  await expect(filesTable.getByText("Для месяца ещё нет файлов.")).toBeVisible({ timeout: 30_000 });
+  await expect(filesTable).toHaveCount(0, { timeout: 30_000 });
   const deletedSources = await (await request.get(sourcesUrl)).json();
   expect(
     deletedSources.items.filter((item: { kind: string }) => item.kind === "mybroker_xml"),
@@ -387,7 +428,7 @@ test("an exact native account code enables one-action acceptance of a first-seen
   const input = page.getByLabel("Загрузить файлы", { exact: true });
   await expect(input).toBeEnabled();
   await input.setInputFiles(file);
-  const result = page.getByRole("region", { name: "Результат" });
+  const result = await openBrokerResult(page);
   await expect(result.getByRole("rowheader", { name: "Позиций" })).toBeVisible({
     timeout: 30_000,
   });
@@ -518,7 +559,7 @@ test("one selection applies two XML files and an exact depository payout PDF", a
   const input = page.getByLabel("Загрузить файлы", { exact: true });
   await expect(input).toBeEnabled();
   await input.setInputFiles(files);
-  const result = page.getByRole("region", { name: "Результат" });
+  const result = await openBrokerResult(page);
   await expect(result).toBeVisible({ timeout: 30000 });
   await expect(result.getByRole("rowheader", { name: "Позиций" })).toBeVisible({
     timeout: 30000,
@@ -573,9 +614,18 @@ test("one selection applies two XML files and an exact depository payout PDF", a
   ).toHaveLength(1);
 });
 
+async function openBrokerResult(page: Page) {
+  const details = page.getByTestId("broker-sources-result-details");
+  await expect(details).toBeVisible({ timeout: 30_000 });
+  const summary = details.locator(":scope > summary");
+  if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open)))
+    await summary.click();
+  return page.getByRole("region", { name: "Результат" });
+}
+
 async function openDisclosure(page: Page, name: string) {
   const summary =
-    name === "Подробности"
+    name === "Ручной разбор и технические детали"
       ? page.getByTestId("broker-sources-technical-details").locator(":scope > summary")
       : page.getByText(name, { exact: true });
   await expect(summary).toBeVisible();
@@ -779,7 +829,7 @@ test("Owner October workspace: one area, two XML accounts auto-apply and Close A
     "Брокерский 7313172 (01.10.40-31.10.40).xml",
   ])
     await expect(savedFiles.getByText(filename, { exact: true })).toHaveCount(1);
-  await openDisclosure(page, "Подробности");
+  await openDisclosure(page, "Ручной разбор и технические детали");
   // Upload ACK also retires the pending-write history sentinel. Wait for its
   // asynchronous POP before starting a new account navigation (as after Save).
   await expect
@@ -938,7 +988,9 @@ for (const width of [1280, 1440, 1920])
       await expect(table.getByLabel(/^Баланс —/)).toHaveValue("12 345 678,9");
       await expect(table.getByLabel(/^Получено —/)).toHaveValue("12 345,67");
       await tile(page, /Брокерские выписки/);
-      const sourceDetails = page.getByText("Подробности", { exact: true });
+      const sourceDetails = page
+        .getByTestId("broker-sources-technical-details")
+        .locator(":scope > summary");
       await expect(sourceDetails).toBeVisible();
       await expect(sourceDetails.locator("..")).not.toHaveAttribute("open");
       await expect(page.getByRole("button", { name: /Загрузить файлы/ })).toBeVisible();

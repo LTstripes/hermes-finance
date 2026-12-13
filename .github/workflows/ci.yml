@@ -779,7 +779,7 @@ jobs:
             'tests/test_scratch_preflight_runtime.py'
             'tests/test_instrument_uat_runtime.py'
           )
-          uv run --locked python -I -m pytest -q @testFiles --basetemp $testRoot
+          uv run --locked python -I -m pytest -q --durations=25 @testFiles --basetemp $testRoot
           exit $LASTEXITCODE
 
   windows-production-smoke:

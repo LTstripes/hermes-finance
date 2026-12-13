@@ -1,5 +1,12 @@
 .root {
   min-width: 0;
+  container: month-positions / inline-size;
+  --month-position-quantity-width: 92px;
+  --month-position-price-width: 128px;
+  --month-position-value-width: 138px;
+  --month-position-all-time-result-width: 214px;
+  --month-position-share-width: 88px;
+  --month-position-actions-width: 52px;
 }
 
 .root :global(.panel) {
@@ -25,6 +32,7 @@
   width: auto;
   font-family: var(--f-num);
   font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 .instrumentTitle {
@@ -54,36 +62,47 @@ a.instrumentTitle:hover {
 }
 
 .groupCaption {
-  padding: 16px 8px 10px;
+  padding: 16px 6px 10px 8px;
   text-align: left;
   color: var(--ink);
   font-weight: var(--w-semibold);
 }
 
 .quantityColumn {
-  width: 64px;
+  width: var(--month-position-quantity-width);
 }
 
 .priceColumn {
-  width: 88px;
+  width: var(--month-position-price-width);
 }
 
 .valueColumn {
-  width: 112px;
+  width: var(--month-position-value-width);
+}
+
+.allTimeResultColumn {
+  width: var(--month-position-all-time-result-width);
 }
 
 .shareColumn {
-  width: 72px;
+  width: var(--month-position-share-width);
 }
 
 .actionsColumn {
-  width: 40px;
+  width: var(--month-position-actions-width);
+}
+
+.numericHeader {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .root :global(.month-positions-table) th,
 .root :global(.month-positions-table) td:global(.num) {
-  white-space: normal;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .meta,
@@ -103,6 +122,10 @@ a.instrumentTitle:hover {
   text-overflow: ellipsis;
 }
 
+.root :global(.month-positions-table) td:global(.num) .meta {
+  white-space: normal;
+}
+
 .root :global(.month-positions-table) .groupRow th {
   padding-top: 20px;
   text-align: left;
@@ -111,8 +134,6 @@ a.instrumentTitle:hover {
   font-weight: var(--w-semibold);
 }
 
-.groupHeading,
-.groupValue,
 .knownTotals {
   display: flex;
   align-items: baseline;
@@ -120,11 +141,18 @@ a.instrumentTitle:hover {
 }
 
 .groupHeading {
-  justify-content: space-between;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: var(--group-columns);
+  align-items: baseline;
+  min-width: 0;
 }
 
-.groupHeading small {
+.groupName {
+  grid-column: 1 / var(--group-value-column);
+  min-width: 0;
+}
+
+.groupName small {
   margin-left: 8px;
   white-space: nowrap;
 }
@@ -134,6 +162,35 @@ a.instrumentTitle:hover {
 .share {
   font-family: var(--f-num);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.groupValue {
+  grid-column: var(--group-value-column);
+  justify-self: end;
+}
+
+.groupValueWithShare {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+}
+
+.groupShare {
+  grid-column: var(--group-share-column);
+  justify-self: end;
+  margin-left: 0 !important;
+  color: var(--muted);
+  font-size: var(--t-xs);
+  font-weight: var(--w-regular);
+  white-space: nowrap;
+}
+
+.groupShareBelow {
+  margin-left: 0 !important;
+  color: var(--muted);
+  font-size: var(--t-xs);
+  font-weight: var(--w-regular);
   white-space: nowrap;
 }
 
@@ -211,6 +268,30 @@ a.instrumentTitle:hover {
   line-height: 14px;
 }
 
+@container month-positions (max-width: 760px) {
+  .root :global(.panel) {
+    --month-position-quantity-width: 76px;
+    --month-position-price-width: 78px;
+    --month-position-value-width: 90px;
+    --month-position-all-time-result-width: 104px;
+    --month-position-share-width: 60px;
+    --month-position-actions-width: 32px;
+  }
+  .root :global(.month-positions-table) th,
+  .root :global(.month-positions-table) td {
+    padding-inline: 2px;
+  }
+  .root :global(.month-positions-table) th {
+    white-space: normal;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+  .root :global(.month-positions-table) th:global(.num),
+  .root :global(.month-positions-table) td:global(.num) {
+    font-size: 11px;
+  }
+}
+
 @media (max-width: 550px) {
   .root :global(.month-positions-table),
   .root :global(.month-positions-table) tbody {
@@ -285,7 +366,19 @@ a.instrumentTitle:hover {
   .addGrid {
     grid-template-columns: minmax(0, 1fr);
   }
+  .groupHeading {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px 16px;
+  }
+  .groupName {
+    grid-column: 1 / -1;
+  }
   .groupValue {
-    flex-wrap: wrap;
+    grid-column: 1;
+    justify-self: start;
+  }
+  .groupShare {
+    grid-column: 2;
+    justify-self: end;
   }
 }

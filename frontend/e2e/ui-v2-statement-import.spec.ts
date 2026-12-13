@@ -359,10 +359,11 @@ async function openMonthPdf(page: Page) {
     mimeType: "application/pdf",
     buffer: SYNTHETIC_PDF,
   });
-  const details = page.getByText("Подробности", { exact: true });
-  await expect(details).toBeVisible();
-  if (!(await details.evaluate((element) => element.closest("details")?.open)))
-    await details.click();
+  const details = page.getByTestId("broker-sources-technical-details");
+  const summary = details.locator(":scope > summary");
+  await expect(summary).toBeVisible();
+  if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open)))
+    await summary.click();
   await page.getByRole("button", { name: "Проверить выплаты", exact: true }).click();
   await expect(page.getByRole("button", { name: "Проверить отчёт" })).toBeVisible();
 }

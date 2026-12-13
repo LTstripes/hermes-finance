@@ -26,6 +26,8 @@ from ci_paths import (
     BACKEND_AREAS,
     BACKEND_TEST_AREAS,
     FRONTEND_AREAS,
+    PR_RELEASE_INDEPENDENT_BACKEND_M_PATHS,
+    backend_test_areas,
     classify_repo,
     main_push_mode,
     release_notes_only_path,
@@ -123,6 +125,83 @@ class SelectionTests(unittest.TestCase):
     def test_backend_test_only_pr_omits_heavy_browser_and_visual(self) -> None:
         selected = selected_areas([record("backend/tests/test_accounts.py")])
         self.assertEqual(selected, frozenset({"backend"}))
+
+    def test_exact_backend_replacements_omit_release_only_for_modified_paths(
+        self,
+    ) -> None:
+        for path in PR_RELEASE_INDEPENDENT_BACKEND_M_PATHS:
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file())
+                previous = (
+                    BACKEND_AREAS
+                    if path.startswith("backend/src/")
+                    else backend_test_areas(path)
+                )
+                self.assertEqual(selected_areas([record(path)]), previous - {"release"})
+                self.assertEqual(
+                    selected_areas(
+                        [record(path, status="A", old_path=None, old_mode="000000")]
+                    ),
+                    previous,
+                )
+
+        for path in (
+            "backend/src/hermes_finance/settings.py",
+            "backend/src/hermes_finance/services/forward_recovery.py",
+            "backend/src/hermes_finance/services/recovery_process.py",
+            "backend/tests/test_forward_recovery.py",
+            "backend/tests/test_startup.py",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(
+                    {"release", "windows"}.issubset(selected_areas([record(path)]))
+                )
+
+        mixed = selected_areas(
+            [
+                record("backend/src/hermes_finance/api/broker_months.py"),
+                record("backend/src/hermes_finance/services/accounts.py"),
+            ]
+        )
+        self.assertTrue({"release", "windows"}.issubset(mixed))
+        for documentation in (
+            "AGENTS.md",
+            "docs/ARCHITECTURE_AND_CONTRACTS.md",
+            "docs/MASTER_SPEC.md",
+        ):
+            with self.subTest(documentation=documentation):
+                self.assertEqual(
+                    selected_areas(
+                        [
+                            record("backend/src/hermes_finance/api/broker_months.py"),
+                            record(documentation),
+                        ]
+                    ),
+                    BACKEND_AREAS - {"release"},
+                )
+        self.assertEqual(
+            selected_areas(
+                [
+                    record("backend/src/hermes_finance/api/broker_months.py"),
+                    record(".github/workflows/ci.yml"),
+                ]
+            ),
+            FULL,
+        )
+        self.assertTrue(
+            {"release", "windows"}.issubset(
+                selected_areas(
+                    [
+                        record(
+                            "backend/tests/test_broker_instrument_reference_bridge.py",
+                            status="A",
+                            old_path=None,
+                            old_mode="000000",
+                        )
+                    ]
+                )
+            )
+        )
 
     def test_frontend_source_selects_both_heavy_areas(self) -> None:
         selected = selected_areas([record("frontend/src/App.tsx")])
@@ -350,6 +429,21 @@ class GitTests(unittest.TestCase):
             "backend/src/hermes_finance/services/accounts.py", b"synthetic service\n"
         )
         self.assertEqual(classify_repo(self.repo, fixture, source), BACKEND_AREAS)
+
+    def test_exact_backend_m_path_is_pr_narrow_but_main_push_stays_full(self) -> None:
+        path = "backend/src/hermes_finance/api/broker_months.py"
+        base = self.commit(path, b"synthetic source\n")
+        head = self.commit(path, b"synthetic source update\n")
+        self.assertEqual(
+            classify_repo(self.repo, base, head), BACKEND_AREAS - {"release"}
+        )
+        self.assertEqual(main_push_mode(self.repo, base, head), "full")
+
+        new_path = "backend/tests/test_broker_instrument_reference_bridge.py"
+        added = self.commit(new_path, b"synthetic new regression\n")
+        self.assertTrue(
+            {"release", "windows"}.issubset(classify_repo(self.repo, head, added))
+        )
 
     def test_safety_inputs_from_actual_git_diffs(self) -> None:
         for path in (

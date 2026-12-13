@@ -40,7 +40,8 @@ _ACCOUNT_ADJUSTMENTS_REVISION = "source_investment_semantics_v29"
 _PAYOUT_RECONCILIATION_REVISION = "source_investment_semantics_v30"
 _MONEY_SECURITY_REVISION = "source_investment_semantics_v31"
 _SOURCE_EXCLUSION_REVISION = "source_investment_semantics_v32"
-SEMANTICS_REVISION = _SOURCE_EXCLUSION_REVISION
+_TINVEST_REGISTRATION_REVISION = "source_investment_semantics_v33"
+SEMANTICS_REVISION = _TINVEST_REGISTRATION_REVISION
 _V29_COMPAT_CODE = _ACCOUNT_ADJUSTMENTS_REVISION
 _V30_COMPAT_CODE = _PAYOUT_RECONCILIATION_REVISION
 _V28_COMPAT_CODE = "source_investment_semantics_v28"
@@ -433,6 +434,7 @@ def _snapshot(
             _PAYOUT_RECONCILIATION_REVISION,
             _MONEY_SECURITY_REVISION,
             _SOURCE_EXCLUSION_REVISION,
+            _TINVEST_REGISTRATION_REVISION,
         }
     ):
         # V9 retains additional uncounted native Money observations and marks
@@ -504,8 +506,10 @@ def _snapshot(
         # earlier receipts containing those newly recognized rows are stale.
         # V32 makes explicit source-money exclusions effective in Money Apply;
         # proof derivation is unchanged and exact unchanged v31 receipts remain compatible.
+        # V33 adds a T-Invest registration bridge to editable payout classifications;
+        # exact unchanged v32 proof dependencies remain read-compatible.
         # V26 and V25 both support signed IDs; all older guards still apply.
-        compatible_codes = (
+        compatible_codes = (_SOURCE_EXCLUSION_REVISION,) + (
             (
                 _PENDING_CAPTIONS_CODE,
                 _SIGNED_ID_COMPAT_CODE,
@@ -643,6 +647,7 @@ def prepare(session, documents, payloads, filenames, report, intervals, comparis
                 _ACCOUNT_ADJUSTMENTS_REVISION,
                 _PAYOUT_RECONCILIATION_REVISION,
                 _SOURCE_EXCLUSION_REVISION,
+                _TINVEST_REGISTRATION_REVISION,
             }:
                 from hermes_finance.services.source_return_evidence import (
                     statement_account_adjustments,

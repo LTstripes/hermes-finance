@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from hermes_finance.domain import InstrumentType
+from hermes_finance.domain.money_security import normalize_registration_number
 from hermes_finance.market_data.dto import T_INVEST_PROVIDER
 from hermes_finance.market_data.t_invest import TInvestClient
 from hermes_finance.persistence import (
@@ -302,7 +303,21 @@ def _collect_terms(
             None,
             (),
         ),
-        "registration_number": (("stateRegNumber", "state_reg_number"), bond_first, None, ()),
+        "registration_number": (
+            {
+                "GetInstrumentBy": ("stateRegNumber", "state_reg_number"),
+                "BondBy": ("stateRegNumber", "state_reg_number"),
+                "GetAssetBy": (
+                    "gosRegCode",
+                    "gos_reg_code",
+                    "stateRegNumber",
+                    "state_reg_number",
+                ),
+            },
+            bond_first if instrument.instrument_type == InstrumentType.BOND.value else asset_first,
+            None,
+            (),
+        ),
         "registration_link": (("stateRegLink", "state_reg_link"), bond_first, None, ()),
         "placement_date": (("placementDate", "placement_date"), bond_first, None, ()),
         "issue_form": (
@@ -428,6 +443,19 @@ def _collect_terms(
         )
         if value is _MISSING:
             continue
+        if key == "registration_number":
+            # This identifier is optional. Omission preserves the last
+            # confirmed value; an explicit blank, invalid value, or conflicting
+            # detail/asset values clear it so stale links are removed.
+            if conflicts or value is None or (isinstance(value, str) and not value.strip()):
+                value = None
+            elif isinstance(value, str):
+                try:
+                    value = normalize_registration_number(value)
+                except ValueError:
+                    value = None
+            else:
+                value = None
         result[key] = value
         if source:
             field_sources[key] = source
@@ -1366,10 +1394,15 @@ def refresh_instrument_reference(
             "provider_refresh_failed", "T-Invest reference update failed"
         ) from error
 
-    session.rollback()
-    current = session.get(InstrumentReferenceData, instrument_id)
-    live_mapping = session.get(InstrumentMarketMapping, instrument_id)
-    live_instrument = session.get(Instrument, instrument_id)
+    # Reference persistence and provisional DRAFT relinking share one reserved
+    # transaction. Provider I/O is complete, and the mapping is rechecked after
+    # acquiring the SQLite writer reservation below.
+    from hermes_finance.services import security_reg_isin_mappings, source_intake
+
+    source_intake._reserve(session)
+    current = session.get(InstrumentReferenceData, instrument_id, populate_existing=True)
+    live_mapping = session.get(InstrumentMarketMapping, instrument_id, populate_existing=True)
+    live_instrument = session.get(Instrument, instrument_id, populate_existing=True)
     if (
         current is None
         or current.generation != generation
@@ -1391,6 +1424,14 @@ def refresh_instrument_reference(
     if not isinstance(old_data, dict):
         old_data = {}
     new_data = deepcopy(fetch.data) if identity_changed else _merge(old_data, fetch.data)
+    registrations_to_relink = {
+        value
+        for value in (
+            old_data.get("registration_number"),
+            new_data.get("registration_number"),
+        )
+        if isinstance(value, str) and value.strip()
+    }
     previous = _changed_before(old_data, new_data)
     data_changed = bool(previous) or identity_changed
     update_at = datetime.now(UTC)
@@ -1574,5 +1615,10 @@ def refresh_instrument_reference(
     if events_group:
         groups["events"] = events_group
     current.groups_json = _json(groups)
+    session.flush()
+    if registrations_to_relink:
+        security_reg_isin_mappings.relink_reference_drafts_in_reserved_transaction(
+            session, registration_numbers=registrations_to_relink
+        )
     session.commit()
     return read_instrument_reference(session, instrument_id)
