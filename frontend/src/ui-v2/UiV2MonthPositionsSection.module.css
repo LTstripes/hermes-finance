@@ -1,5 +1,6 @@
 .root {
   min-width: 0;
+  container: month-positions / inline-size;
   --month-position-quantity-width: 92px;
   --month-position-price-width: 128px;
   --month-position-value-width: 138px;
@@ -265,6 +266,30 @@ a.instrumentTitle:hover {
 }
 .priceCell > .meta {
   line-height: 14px;
+}
+
+@container month-positions (max-width: 760px) {
+  .root :global(.panel) {
+    --month-position-quantity-width: 76px;
+    --month-position-price-width: 78px;
+    --month-position-value-width: 90px;
+    --month-position-all-time-result-width: 104px;
+    --month-position-share-width: 60px;
+    --month-position-actions-width: 32px;
+  }
+  .root :global(.month-positions-table) th,
+  .root :global(.month-positions-table) td {
+    padding-inline: 2px;
+  }
+  .root :global(.month-positions-table) th {
+    white-space: normal;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+  .root :global(.month-positions-table) th:global(.num),
+  .root :global(.month-positions-table) td:global(.num) {
+    font-size: 11px;
+  }
 }
 
 @media (max-width: 550px) {

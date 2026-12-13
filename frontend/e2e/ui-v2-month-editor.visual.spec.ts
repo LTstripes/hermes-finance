@@ -685,6 +685,38 @@ const leaves = [
   ["liabilities", "Долги, кредитка и недвижимость", "Долги, кредитка и недвижимость"],
 ] as const;
 
+async function expectAvailableWorkspaceWidth(page: Page, selector: string) {
+  const geometry = await page.locator(selector).evaluate((element) => {
+    const parent = element.parentElement;
+    if (!parent) throw new Error("Workspace parent is missing");
+    const parentStyle = getComputedStyle(parent);
+    const parentRect = parent.getBoundingClientRect();
+    const areaRect = element.getBoundingClientRect();
+    const leftPadding = Number.parseFloat(parentStyle.paddingLeft) || 0;
+    const rightPadding = Number.parseFloat(parentStyle.paddingRight) || 0;
+    const availableWidth = parent.clientWidth - leftPadding - rightPadding;
+    const contentLeft = parentRect.left + parent.clientLeft + leftPadding;
+    return {
+      width: areaRect.width,
+      left: areaRect.left,
+      right: areaRect.right,
+      availableWidth,
+      contentLeft,
+      contentRight: contentLeft + availableWidth,
+    };
+  });
+  // A 960px cap was valid before the desktop workspace expanded to its
+  // available width. Keep the regression guard and assert the parent content fit.
+  expect(geometry.width).toBeGreaterThan(960);
+  expect(geometry.width).toBeGreaterThanOrEqual(geometry.availableWidth - 1);
+  expect(geometry.width).toBeLessThanOrEqual(geometry.availableWidth + 1);
+  expect(geometry.left).toBeGreaterThanOrEqual(geometry.contentLeft - 1);
+  expect(geometry.right).toBeLessThanOrEqual(geometry.contentRight + 1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+    true,
+  );
+}
+
 for (const [id, , heading] of leaves) {
   test(`deep link ${id} uses exact CLOSED month`, async ({ page }, testInfo) => {
     const calls = await installApi(page);
@@ -695,13 +727,8 @@ for (const [id, , heading] of leaves) {
       await expect(page.getByRole("table")).toHaveCount(0);
     } else await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
     await expect(page.getByRole("main")).toContainText("Апрель 2030");
-    if (testInfo.project.name === "1920x1080") {
-      expect(
-        await page
-          .locator("[data-month-editor]")
-          .evaluate((element) => element.getBoundingClientRect().width),
-      ).toBeLessThanOrEqual(960);
-    }
+    if (testInfo.project.name === "1920x1080")
+      await expectAvailableWorkspaceWidth(page, "[data-month-editor]");
     // Closed leaves expose no enabled mutation fields; filters remain available.
     const inputs = page.locator(
       'main input:not([type="search"]):not(#payout-exp-version), main textarea',
@@ -1165,9 +1192,7 @@ test("ui-v2 grouped month positions fit 720px with closed quote tools absent @vi
   await page.goto("/v2/close?month=7&panel=positions");
   const wideArea = page.locator("#month-work-area");
   await expect(wideArea.getByRole("table").first()).toBeVisible();
-  expect(
-    await wideArea.evaluate((element) => element.getBoundingClientRect().width),
-  ).toBeLessThanOrEqual(960);
+  await expectAvailableWorkspaceWidth(page, "#month-work-area");
   const nameGaps = await wideArea.locator("tbody tr").evaluateAll((rows) =>
     rows.flatMap((row) => {
       const name = row.querySelector('[class*="instrumentTitle"]');
@@ -1766,9 +1791,14 @@ test("closed month internal panels fit all desktop widths and zoom @viewport-own
         }, zoom);
         const area = page.locator("#month-work-area");
         await expect(area).toBeVisible();
-        await expect(
-          area.getByText("Месяц закрыт — только просмотр.", { exact: true }),
-        ).toHaveCount(1);
+        if (panel === "brokers")
+          await expect(
+            area.getByText("Месяц закрыт · только просмотр", { exact: true }),
+          ).toHaveCount(1);
+        else
+          await expect(
+            area.getByText("Месяц закрыт — только просмотр.", { exact: true }),
+          ).toHaveCount(1);
         await expect(area.getByRole("link", { name: "← К месяцу", exact: true })).toHaveCount(1);
         await expect(
           area.getByRole("button", { name: /Изменить|Удалить|Отвязать|Действия для/ }),
