@@ -783,7 +783,7 @@ it("opens technical details and scrolls to manual review for an unprepared depos
   expect(api.acceptOperation).not.toHaveBeenCalled();
 });
 
-it("links an instrument after reload and leaves payout recording available for the original XML", async () => {
+it("preselects a unique held issuer match after reload and leaves payout recording explicit", async () => {
   const operation = {
     occurrence: { import_id: 41, section: "money" as const, ordinal: 7 },
     description: "Купон",
@@ -831,9 +831,11 @@ it("links an instrument after reload and leaves payout recording available for t
 
   const decisions = await screen.findByRole("region", { name: "Требуется решение" });
   const select = await within(decisions).findByLabelText("Бумага для сопоставления");
-  await waitFor(() => expect(select).toHaveValue(""));
+  await waitFor(() => expect(select).toHaveValue("7"));
+  expect(within(decisions).getByText("Предложено по счёту — подтверди")).toBeVisible();
   expect(within(select).queryByRole("option", { name: /Synthetic USD bond/ })).toBeNull();
-  fireEvent.change(select, { target: { value: "7" } });
+  expect(api.linkInstrument).not.toHaveBeenCalled();
+  expect(api.acceptOperation).not.toHaveBeenCalled();
   expect(within(decisions).getByRole("group", { name: "Облигации этого счёта" })).toBeVisible();
   fireEvent.click(within(decisions).getByRole("button", { name: "Привязать бумагу" }));
 
@@ -885,7 +887,7 @@ it("requires an exact payout-kind choice and never offers another instrument typ
   expect(within(decisions).queryByRole("combobox")).toBeNull();
   expect(within(decisions).queryByRole("group", { name: "Остальные бумаги каталога" })).toBeNull();
 });
-it("links and records a payout in one click when the original XML is still in the session", async () => {
+it("preselects a unique issuer match and links/records only after an explicit click", async () => {
   const operation = {
     occurrence: { import_id: 41, section: "money" as const, ordinal: 7 },
     description: "Купон",
@@ -955,8 +957,10 @@ it("links and records a payout in one click when the original XML is still in th
   fireEvent.change(screen.getByLabelText("Загрузить файлы"), { target: { files: [file] } });
   const decisions = await screen.findByRole("region", { name: "Требуется решение" });
   const select = await within(decisions).findByLabelText("Бумага для сопоставления");
-  await waitFor(() => expect(select).toHaveValue(""));
-  fireEvent.change(select, { target: { value: "7" } });
+  await waitFor(() => expect(select).toHaveValue("7"));
+  expect(within(decisions).getByText("Предложено по счёту — подтверди")).toBeVisible();
+  expect(api.linkInstrument).not.toHaveBeenCalled();
+  expect(api.acceptOperation).not.toHaveBeenCalled();
   const linkAndRecord = within(decisions).getByRole("button", { name: "Привязать и записать" });
   expect(linkAndRecord).toBeEnabled();
   fireEvent.click(linkAndRecord);
