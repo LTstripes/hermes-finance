@@ -1068,6 +1068,7 @@ def build_final_month_review(
     readiness: CloseReadiness,
     freshness: FreshnessProvenanceSummary | None,
     steps: tuple[GuidedCloseStep, ...],
+    cash_flow_ladder: CashFlowLadderResult | None = None,
 ) -> FinalMonthReview:
     """Compose the final review from existing read models only."""
     month_id = getattr(month, "id")
@@ -1083,6 +1084,7 @@ def build_final_month_review(
             month_id,
             allow_incomplete_salary_tax=True,
             include_capital_change=False,
+            cash_flow_ladder=cash_flow_ladder,
         )
         summary = dashboard.summary
         ladder = dashboard.cash_flow_ladder
@@ -1101,7 +1103,12 @@ def build_final_month_review(
 
 
 @coherent_read_operation
-def build_next_month_outlook(session: Session, month: object) -> NextMonthOutlook:
+def build_next_month_outlook(
+    session: Session,
+    month: object,
+    *,
+    cash_flow_ladder: CashFlowLadderResult | None = None,
+) -> NextMonthOutlook:
     """Compose only dated, already-persisted facts after an explicit close."""
     if getattr(month, "status") != "closed":
         return NextMonthOutlook(
@@ -1123,7 +1130,11 @@ def build_next_month_outlook(session: Session, month: object) -> NextMonthOutloo
             known_event_count=0,
             evidence_version=None,
         )
-    ladder = build_cash_flow_ladder(session, getattr(month, "id"))
+    ladder = (
+        cash_flow_ladder
+        if cash_flow_ladder is not None
+        else build_cash_flow_ladder(session, getattr(month, "id"))
+    )
     next_year = getattr(month, "year") + (1 if getattr(month, "month") == 12 else 0)
     next_month_number = 1 if getattr(month, "month") == 12 else getattr(month, "month") + 1
     bucket = next(
@@ -1167,8 +1178,13 @@ def build_next_month_outlook(session: Session, month: object) -> NextMonthOutloo
     )
 
 
-def _next_month_outlook_step(session: Session, month: object) -> GuidedCloseStep:
-    outlook = build_next_month_outlook(session, month)
+def _next_month_outlook_step(
+    session: Session,
+    month: object,
+    *,
+    cash_flow_ladder: CashFlowLadderResult | None = None,
+) -> GuidedCloseStep:
+    outlook = build_next_month_outlook(session, month, cash_flow_ladder=cash_flow_ladder)
     if not outlook.available:
         return _step(
             step_id=GuidedCloseStepId.NEXT_MONTH_OUTLOOK,
@@ -1225,6 +1241,7 @@ def build_month_close_workflow(
     today: date,
     generated_at: datetime | None = None,
     latest_backup: CloseReadinessBackup | None = None,
+    cash_flow_ladder: CashFlowLadderResult | None = None,
 ) -> tuple[object, ...]:
     """Build the provider-free workflow read model for one requested month.
 
@@ -1350,7 +1367,7 @@ def build_month_close_workflow(
                     reason_codes=("month_closed_read_only",),
                     completion_basis=GuidedCloseCompletionBasis.MONTH_CLOSED,
                 ),
-                _next_month_outlook_step(session, month),
+                _next_month_outlook_step(session, month, cash_flow_ladder=cash_flow_ladder),
             )
         steps = tuple(steps)
         recommended = GuidedCloseStepId.NEXT_MONTH_OUTLOOK if closed else recommended_step_id(steps)

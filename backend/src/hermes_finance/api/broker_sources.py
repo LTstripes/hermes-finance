@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from hermes_finance.api.mybroker_import import _bytes
+from hermes_finance.api.read_cache import cached_read_endpoint
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.api.uploads import BoundedUploadRoute
 from hermes_finance.domain.money_security import normalize_registration_number
@@ -50,6 +51,7 @@ def _has_investment_cover(document: bytes) -> bool:
 
 
 @router.get("/{month_id}/broker-sources")
+@cached_read_endpoint
 def read(month_id: int, session: Session = Depends(session_for_request)):
     try:
         with source_read_snapshot(session):

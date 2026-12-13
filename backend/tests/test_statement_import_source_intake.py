@@ -77,6 +77,65 @@ def intent(view, **changes):
     }
 
 
+@pytest.mark.parametrize("endpoint", ["broker_sources", "broker_months_list"])
+def test_broker_get_projection_cache_tracks_complete_database_snapshot(
+    database, monkeypatch, endpoint
+):
+    from collections import OrderedDict
+    from unittest.mock import Mock
+
+    from hermes_finance.api import broker_months as broker_months_api
+    from hermes_finance.api import broker_sources as broker_sources_api
+    from hermes_finance.api import read_cache
+    from hermes_finance.services import broker_sources as broker_sources_service
+    from hermes_finance.services.reporting_months import create_reporting_month
+
+    monkeypatch.setattr(read_cache, "_entries", OrderedDict())
+    monkeypatch.setattr(read_cache, "_size", 0)
+    with database.session_factory() as writer:
+        month = create_reporting_month(writer, year=2030, month=1, snapshot_date=date(2030, 1, 31))
+        month_id = month.id
+
+    if endpoint == "broker_sources":
+        generations = {"count": 0}
+
+        def read_sources(_session, _month_id):
+            generations["count"] += 1
+            return {"generation": generations["count"]}
+
+        reader = Mock(side_effect=read_sources)
+        monkeypatch.setattr(broker_sources_api.broker_sources, "read_sources", reader)
+
+        def invoke(session):
+            return broker_sources_api.read(month_id, session)
+
+    else:
+        reader = Mock(side_effect=lambda _session: [])
+        monkeypatch.setattr(broker_sources_service, "deleted_receipt_ids", reader)
+
+        def invoke(session):
+            return broker_months_api.batches(month_id, session)
+
+    def read_once():
+        with database.session_factory() as session:
+            return invoke(session)
+
+    first = read_once()
+    second = read_once()
+    assert second == first
+    assert reader.call_count == 1
+
+    with database.session_factory() as writer:
+        create_reporting_month(writer, year=2030, month=2, snapshot_date=date(2030, 2, 28))
+
+    changed_snapshot = read_once()
+    assert reader.call_count == 2
+    if endpoint == "broker_sources":
+        assert changed_snapshot == {"generation": 2}
+    else:
+        assert changed_snapshot == []
+
+
 def test_save_conflict_returns_reason_and_logs_only_reason_and_request_id(database, caplog):
     client = TestClient(create_app(database=database))
     request_id = "synthetic-conflict-request"

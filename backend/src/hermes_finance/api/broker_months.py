@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from hermes_finance.api.mybroker_import import _bytes
 from hermes_finance.api.payouts import schedule_draft_payout_refresh
+from hermes_finance.api.read_cache import cached_read_endpoint
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.api.source_intake import router as intake_router
 from hermes_finance.api.uploads import BoundedUploadRoute
@@ -383,6 +384,7 @@ async def apply(
 
 
 @router.get("")
+@cached_read_endpoint
 def batches(reporting_month_id: int, session: Session = Depends(session_for_request)):
     from hermes_finance.services.broker_sources import deleted_receipt_ids
 

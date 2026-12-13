@@ -382,6 +382,7 @@ def build_dashboard(
     forecast_version: str = DEFAULT_FORECAST_VERSION,
     allow_incomplete_salary_tax: bool = False,
     include_capital_change: bool = True,
+    cash_flow_ladder: CashFlowLadderResult | None = None,
 ) -> DashboardResult:
     """Assemble the dashboard payload for one reporting month."""
     month = get_reporting_month(session, reporting_month_id)
@@ -431,10 +432,14 @@ def build_dashboard(
             gap=gap,
         ),
         warnings=summary.warnings,
-        cash_flow_ladder=build_cash_flow_ladder(
-            session,
-            reporting_month_id,
-            forecast_version=forecast_version,
+        cash_flow_ladder=(
+            cash_flow_ladder
+            if cash_flow_ladder is not None
+            else build_cash_flow_ladder(
+                session,
+                reporting_month_id,
+                forecast_version=forecast_version,
+            )
         ),
         asset_allocation_delta=allocation_delta,
     )
