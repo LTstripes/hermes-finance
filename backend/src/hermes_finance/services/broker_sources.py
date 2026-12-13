@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from hermes_finance.database import coherent_read_snapshot
+from hermes_finance.database import coherent_read_snapshot, snapshot_read_result
 from hermes_finance.persistence import (
     BrokerMonthApply,
     CashBalance,
@@ -98,6 +98,15 @@ def _month(session, month_id, *, editable=False):
 
 
 def _source_lifecycle_state(session):
+    return snapshot_read_result(
+        session,
+        "broker_source_lifecycle_state",
+        None,
+        lambda: _read_source_lifecycle_state(session),
+    )
+
+
+def _read_source_lifecycle_state(session):
     retired = set()
     cycles = {}
     restored_after_seq = {}
@@ -232,12 +241,22 @@ def _superseded_receipts(session, *, include_replacements):
 
 def superseded_receipt_ids(session):
     """Receipts withdrawn by source deletion/replacement; kept for audit only."""
-    return _superseded_receipts(session, include_replacements=True)
+    return snapshot_read_result(
+        session,
+        "broker_source_superseded_receipt_ids",
+        None,
+        lambda: _superseded_receipts(session, include_replacements=True),
+    )
 
 
 def deleted_receipt_ids(session):
     """Receipts withdrawn by explicit source deletion/restore; excludes replacement audit."""
-    return _superseded_receipts(session, include_replacements=False)
+    return snapshot_read_result(
+        session,
+        "broker_source_deleted_receipt_ids",
+        None,
+        lambda: _superseded_receipts(session, include_replacements=False),
+    )
 
 
 def retired_import_ids(session):

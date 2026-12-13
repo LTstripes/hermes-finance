@@ -432,14 +432,21 @@ def _money(session, view, choices, gaps, *, selected_accounts=None, payout_group
 def _read_money(session, view, choices, gaps, *, selected_accounts=None, payout_groups=None):
     from hermes_finance.services.broker_statement_money import effective_internal_funding
 
-    persisted = {
-        row.source_reference: row
-        for row in session.scalars(
-            select(SourceMoneyClassification).where(
-                SourceMoneyClassification.intake_id == view["id"]
+    cache = session.info.get(_SOURCE_SCOPE_READS)
+    persisted_key = ("source_money_classifications", view["id"])
+    if cache is None or persisted_key not in cache:
+        persisted = {
+            row.source_reference: row
+            for row in session.scalars(
+                select(SourceMoneyClassification).where(
+                    SourceMoneyClassification.intake_id == view["id"]
+                )
             )
-        )
-    }
+        }
+        if cache is not None:
+            cache[persisted_key] = persisted
+    else:
+        persisted = cache[persisted_key]
     counts = defaultdict(int)
     result = []
     financial_source = bound_import(session, view)

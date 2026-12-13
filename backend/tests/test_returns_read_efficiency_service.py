@@ -37,6 +37,88 @@ def db(tmp_path, source_returns_database_factory):
 PROOF_START, PROOF_END = date(2029, 12, 31), date(2030, 1, 31)
 
 
+def test_source_lifecycle_state_is_reused_only_inside_read_snapshot(db):
+    from hermes_finance.services.broker_sources import _source_lifecycle_state
+
+    reads = 0
+
+    def count(_connection, _cursor, statement, _parameters, _context, _executemany):
+        nonlocal reads
+        if "FROM source_intake_revisions" in statement:
+            reads += 1
+
+    event.listen(db.engine, "before_cursor_execute", count)
+    try:
+        with db.session_factory() as session:
+            with source_read_snapshot(session):
+                first = _source_lifecycle_state(session)
+                first["retired"].add(999)
+                second = _source_lifecycle_state(session)
+                assert 999 not in second["retired"]
+            _source_lifecycle_state(session)
+            _source_lifecycle_state(session)
+    finally:
+        event.remove(db.engine, "before_cursor_execute", count)
+
+    assert reads == 3
+
+
+def test_source_money_classifications_are_reused_across_snapshot_projections(db):
+    from hermes_finance.services.source_monthly_returns import _money
+
+    save(db, month=1)
+    reads = 0
+
+    def count(_connection, _cursor, statement, _parameters, _context, _executemany):
+        nonlocal reads
+        if "FROM source_intake_money_classifications" in statement:
+            reads += 1
+
+    with db.session_factory() as session, source_read_snapshot(session):
+        selected, _ = _selected_sources(session, ACCOUNT)
+        view = selected[0][1]
+        event.listen(db.engine, "before_cursor_execute", count)
+        try:
+            _money(session, view, None, [])
+            _money(session, view, None, [], selected_accounts={ACCOUNT})
+        finally:
+            event.remove(db.engine, "before_cursor_execute", count)
+
+    assert reads == 1
+
+
+def test_overall_detail_flag_preserves_return_values_and_unknowns(db):
+    from fastapi.testclient import TestClient
+
+    from hermes_finance.main import create_app
+
+    save(
+        db,
+        month=1,
+        stock=("0", "2", "0", "300"),
+        bond=None,
+        trades=((ISIN, "1", "100", "0", "3"), (ISIN, "1", "200", "0", "7")),
+    )
+    with TestClient(create_app(db)) as client:
+        compact = client.get("/api/returns/overall?basis=clean&include_instrument_summaries=false")
+        detailed = client.get("/api/returns/overall?basis=clean&include_instrument_summaries=true")
+    assert compact.status_code == detailed.status_code == 200
+    compact_value, detailed_value = compact.json(), detailed.json()
+    assert compact_value["overall"] == detailed_value["overall"]
+    assert compact_value["overall"]["pnl"]["value"] is None
+    assert (
+        compact_value["overall"]["pnl"]["reason_codes"]
+        == detailed_value["overall"]["pnl"]["reason_codes"]
+    )
+    assert compact_value["instruments"][0]["name"] == detailed_value["instruments"][0]["name"]
+    for payload, expected in ((compact_value, False), (detailed_value, True)):
+        for instrument in payload["instruments"]:
+            for account in instrument["accounts"]:
+                assert account["details_loaded"] is expected
+                account.pop("details_loaded")
+    assert compact_value == detailed_value
+
+
 def test_proved_scope_map_reuses_only_one_snapshot_and_returns_owned_maps(db, monkeypatch):
     basket_source(db)
     original = returns_view._selected_sources
