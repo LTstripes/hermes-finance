@@ -1412,6 +1412,7 @@ def preview_source_reports(session, entries, originals, income_report, *, histor
         _MONEY_SECURITY_REVISION,
         _PAYOUT_RECONCILIATION_REVISION,
         _SOURCE_EXCLUSION_REVISION,
+        _TINVEST_REGISTRATION_REVISION,
         SEMANTICS_REVISION,
         prepare,
     )
@@ -1437,6 +1438,7 @@ def preview_source_reports(session, entries, originals, income_report, *, histor
                 _PAYOUT_RECONCILIATION_REVISION,
                 _MONEY_SECURITY_REVISION,
                 _SOURCE_EXCLUSION_REVISION,
+                _TINVEST_REGISTRATION_REVISION,
             }:
                 adjustments[d["document_sha256"]] = statement_account_adjustments(
                     session, matches[0]

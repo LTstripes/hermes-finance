@@ -1446,7 +1446,12 @@ def apply_money(
                     )
                 elif decision.role in {"coupon", "dividend"}:
                     broker_sources.unresolved_payout_issue(
-                        session, intent.reporting_month_id, intake_id, import_id, ordinal
+                        session,
+                        intent.reporting_month_id,
+                        intake_id,
+                        import_id,
+                        ordinal,
+                        source_expected_instrument_id=source_expected_instrument_id,
                     )
                 else:
                     raise MyBrokerError("broker_source_occurrence_stale")

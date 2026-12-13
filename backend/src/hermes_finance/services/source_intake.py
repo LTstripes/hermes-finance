@@ -384,7 +384,14 @@ def save_intake(
                 }
                 operation, predecessor = "manifest", None
                 payload = {"state": state, "manifest": material}
-            persist_money_classifications(session, original.id, document)
+            persist_money_classifications(
+                session,
+                original.id,
+                document,
+                include_reference_data=(
+                    reporting_month_id is not None or expected_month_id is not None
+                ),
+            )
             row = _append(
                 session,
                 request_id=request_id,

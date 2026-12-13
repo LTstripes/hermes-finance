@@ -282,7 +282,7 @@ def _linked_purchase_nkd(row, operation, narrative, trades):
     return len(matches) == 1
 
 
-def persist_money_classifications(session, intake_id, document):
+def persist_money_classifications(session, intake_id, document, *, include_reference_data=False):
     """Called inside the save transaction, after immutable observations exist.
 
     Only assumed defaults are re-evaluated on a new save command.
@@ -323,7 +323,7 @@ def persist_money_classifications(session, intake_id, document):
     if len(observations) != len(narratives):
         raise MyBrokerError("source_intake_parser_revision_changed")
     now = datetime.now(UTC)
-    resolver = MoneyInstrumentResolver(session, include_reference_data=True)
+    resolver = MoneyInstrumentResolver(session, include_reference_data=include_reference_data)
     for observation, (operation, narrative, _) in zip(observations, narratives, strict=True):
         row = json.loads(observation.facts_json)
         reference = source_reference(intake_id, row)
@@ -452,10 +452,12 @@ def choose_classification(session, intake_id, reference, classification):
                         raise MyBrokerError("broker_source_occurrence_already_recorded")
         view = source_intake._view(session, original)
         month_id = view["state"]["reporting_month_id"]
+        include_reference_data = False
         if month_id is not None:
             month = session.get(ReportingMonth, month_id, populate_existing=True)
             if month is None or month.status != "draft":
                 raise MyBrokerError("source_intake_editable_period_required")
+            include_reference_data = True
         else:
             matching_months = list(
                 session.scalars(
@@ -493,6 +495,7 @@ def choose_classification(session, intake_id, reference, classification):
                     matching_months.append(covered_month)
             if any(month.status != "draft" for month in matching_months):
                 raise MyBrokerError("source_intake_editable_period_required")
+            include_reference_data = bool(matching_months)
         if classification in {"external_deposit", "external_withdrawal"} and (
             normalize_currency(row.currency) != "RUB"
             or row.amount_kopecks is None
@@ -510,7 +513,7 @@ def choose_classification(session, intake_id, reference, classification):
             row.status = "confirmed"
             row.updated_at = datetime.now(UTC)
         apply_money_instrument_link(
-            row, MoneyInstrumentResolver(session, include_reference_data=True)
+            row, MoneyInstrumentResolver(session, include_reference_data=include_reference_data)
         )
         session.flush()
         result = classification_dict(row)

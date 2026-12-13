@@ -1045,7 +1045,15 @@ def unresolved_external_funding_issue(session, month_id, intake_id, import_id, o
     return issue
 
 
-def unresolved_payout_issue(session, month_id, intake_id, import_id, ordinal):
+def unresolved_payout_issue(
+    session,
+    month_id,
+    intake_id,
+    import_id,
+    ordinal,
+    *,
+    source_expected_instrument_id=None,
+):
     try:
         issue = active_source_operation_issue(session, month_id, intake_id, ordinal)
     except MyBrokerError as error:
@@ -1055,9 +1063,17 @@ def unresolved_payout_issue(session, month_id, intake_id, import_id, ordinal):
     if (
         issue is None
         or issue["occurrence"]["import_id"] != import_id
-        or issue["action"] != "accept"
         or issue["classification"] not in {"coupon", "dividend"}
     ):
+        raise MyBrokerError("broker_source_payout_occurrence_stale")
+    if issue["action"] != "accept":
+        if issue["action"] == "instrument" and source_expected_instrument_id is not None:
+            classification = money_classification_for_occurrence(session, intake_id, ordinal)
+            if (
+                classification["classification"] in {"coupon", "dividend"}
+                and classification["instrument_id"] != source_expected_instrument_id
+            ):
+                raise MyBrokerError("broker_source_payout_instrument_mismatch")
         raise MyBrokerError("broker_source_payout_occurrence_stale")
     return issue
 
