@@ -2211,6 +2211,86 @@ def test_content_cache_wal_commit_rollback_and_external_file(db, tmp_path):
             read_account(session)
 
 
+def test_content_cache_handles_absent_external_bond_valuation_and_file_changes(db, tmp_path):
+    from hermes_finance.api.read_cache import cached_read_endpoint
+
+    valuation = tmp_path / "valuation.json"
+    calls = []
+
+    @cached_read_endpoint
+    def read_valuation(session):
+        calls.append(1)
+        try:
+            return valuation.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    with db.session_factory() as session:
+        session.info["reviewed_bond_valuation_path"] = valuation
+        assert read_valuation(session) is None
+        assert read_valuation(session) is None
+        assert len(calls) == 1
+
+        valuation.write_bytes(b"first")
+        assert read_valuation(session) == b"first"
+        assert read_valuation(session) == b"first"
+        assert len(calls) == 2
+
+        valuation.write_bytes(b"second")
+        assert read_valuation(session) == b"second"
+        assert read_valuation(session) == b"second"
+        assert len(calls) == 3
+
+        valuation.unlink()
+        assert read_valuation(session) is None
+        assert read_valuation(session) is None
+        # The original absent input is safe to reuse after the file is removed.
+        assert len(calls) == 3
+
+
+@pytest.mark.parametrize("failure", ["stat", "read"])
+def test_content_cache_bypasses_when_external_bond_valuation_has_oserror(
+    db, tmp_path, monkeypatch, failure
+):
+    from pathlib import Path
+
+    from hermes_finance.api.read_cache import cached_read_endpoint
+
+    valuation = tmp_path / "valuation.json"
+    valuation.write_bytes(b"present")
+    calls = []
+
+    @cached_read_endpoint
+    def read_value(session):
+        calls.append(1)
+        return "synthetic result"
+
+    if failure == "stat":
+        original_stat = Path.stat
+
+        def fail_stat(path, *args, **kwargs):
+            if path == valuation:
+                raise PermissionError("synthetic valuation stat failure")
+            return original_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", fail_stat)
+    else:
+        original_read_bytes = Path.read_bytes
+
+        def fail_read(path):
+            if path == valuation:
+                raise PermissionError("synthetic valuation read failure")
+            return original_read_bytes(path)
+
+        monkeypatch.setattr(Path, "read_bytes", fail_read)
+
+    with db.session_factory() as session:
+        session.info["reviewed_bond_valuation_path"] = valuation
+        assert read_value(session) == "synthetic result"
+        assert read_value(session) == "synthetic result"
+        assert len(calls) == 2
+
+
 def test_content_cache_is_bounded_and_never_caches_errors(db, monkeypatch):
     from hermes_finance.api import read_cache
 

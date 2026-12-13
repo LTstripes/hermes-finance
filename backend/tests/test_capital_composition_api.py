@@ -871,6 +871,59 @@ def test_closed_report_comparison_does_not_double_count_linked_debt(
     assert body["net_liquid_capital_reconciles"] is True
 
 
+def test_closed_report_comparison_caches_each_selection_and_invalidates_on_commit(
+    client: TestClient, monkeypatch
+):
+    from hermes_finance.api import analytics
+
+    for month in (1, 2):
+        month_id = _create_month(
+            client,
+            year=2037,
+            month=month,
+            snapshot_date=f"2037-{month:02d}-" + ("31" if month == 1 else "28"),
+        )
+        _create_cash(client, month_id, f"{month * 1000}.00")
+        assert close_fixture_month_http(client, month_id).status_code == 200
+
+    original = analytics.closed_report_comparison
+    calls: list[bool] = []
+
+    def counted(session, *, include_capital_change=True):
+        calls.append(include_capital_change)
+        return original(session, include_capital_change=include_capital_change)
+
+    monkeypatch.setattr(analytics, "closed_report_comparison", counted)
+
+    first = client.get("/api/analytics/closed-report-comparison")
+    second = client.get("/api/analytics/closed-report-comparison")
+    assert first.status_code == second.status_code == 200
+    assert second.json() == first.json()
+    assert calls == [True]
+
+    without_capital_change = client.get(
+        "/api/analytics/closed-report-comparison?include_capital_change=false"
+    )
+    repeated_without_capital_change = client.get(
+        "/api/analytics/closed-report-comparison?include_capital_change=false"
+    )
+    assert without_capital_change.status_code == repeated_without_capital_change.status_code == 200
+    assert without_capital_change.json()["capital_change"] is None
+    assert repeated_without_capital_change.json() == without_capital_change.json()
+    assert calls == [True, False]
+
+    month_id = _create_month(client, year=2037, month=3, snapshot_date="2037-03-31")
+    _create_cash(client, month_id, "3000.00")
+    assert close_fixture_month_http(client, month_id).status_code == 200
+
+    changed = client.get("/api/analytics/closed-report-comparison")
+    repeated_changed = client.get("/api/analytics/closed-report-comparison")
+    assert changed.status_code == repeated_changed.status_code == 200
+    assert changed.json() != first.json()
+    assert repeated_changed.json() == changed.json()
+    assert calls == [True, False, True]
+
+
 @pytest.mark.parametrize(
     "end,residual", [("1000.01", "0.00"), ("1007.02", "7.01"), ("999.99", "-0.02")]
 )
@@ -997,6 +1050,7 @@ def test_capital_flow_api_missing_broker_value_is_null_with_reason(client):
 
 
 def test_optional_capital_explanation_failure_preserves_closed_comparison(client, monkeypatch):
+    from hermes_finance.api import read_cache
     from hermes_finance.services import monthly_capital_change as capital_change_service
 
     jan = _create_month(client, year=2031, month=1, snapshot_date="2031-01-31")
@@ -1008,13 +1062,22 @@ def test_optional_capital_explanation_failure_preserves_closed_comparison(client
         assert response.status_code == 200, response.text
     expected = _comparison(client)
     assert expected["capital_change"]["breakdown"] is not None
+    failures = []
 
     def broken_external_result(*args, **kwargs):
+        failures.append(1)
         raise ArithmeticError("synthetic optional attribution failure")
 
     monkeypatch.setattr(capital_change_service, "_external_net", broken_external_result)
+    # Re-enter the calculation path under test after the successful GET seeded
+    # the pure-result cache for this unchanged database snapshot.
+    with read_cache._lock:
+        read_cache._entries.clear()
+        read_cache._size = 0
     expected["capital_change"] = None
     assert _comparison(client) == expected
+    assert _comparison(client) == expected
+    assert len(failures) == 2
 
 
 def test_comparison_can_omit_unused_explanation_without_changing_other_fields(client, monkeypatch):

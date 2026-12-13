@@ -63,14 +63,31 @@ def _external_key(session):
         path = Path(configured)
         if not path.is_absolute() or path.is_symlink():
             return None
-        before = path.stat()
-        if before.st_nlink != 1 or not 0 < before.st_size <= 256 * 1024:
-            return None
-        raw = path.read_bytes()
-        after = path.stat()
-        if _file_signature(before) != _file_signature(after):
-            return None
-        valuation = (str(path), _file_signature(before), hashlib.sha256(raw).digest())
+        try:
+            before = path.stat()
+        except FileNotFoundError:
+            # Absence is a valid input for load_reviewed_basis. Keep the path
+            # in the key so a later appearance (or a different missing path)
+            # cannot reuse the result computed with this input.
+            valuation = ("absent", str(path))
+        else:
+            if before.st_nlink != 1 or not 0 < before.st_size <= 256 * 1024:
+                return None
+            try:
+                raw = path.read_bytes()
+                after = path.stat()
+            except FileNotFoundError:
+                # A file that vanishes during fingerprinting is a race, not a
+                # stable absent snapshot. Let the original reader handle it.
+                return None
+            if _file_signature(before) != _file_signature(after):
+                return None
+            valuation = (
+                "present",
+                str(path),
+                _file_signature(before),
+                hashlib.sha256(raw).digest(),
+            )
     # These file bytes participate in legacy proof currentness independently of
     # the running module version. A development edit must not revive an old hit.
     code = tuple(
