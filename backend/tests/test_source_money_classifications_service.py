@@ -1263,7 +1263,7 @@ def test_overlap_deduplicates_income_and_persisted_choice_overrides_default(db):
 
 def test_legacy_intake_only_gaps_and_exact_resave_captures_classification(db, monkeypatch):
     with monkeypatch.context() as patch:
-        patch.setattr(source_intake, "persist_money_classifications", lambda *args: None)
+        patch.setattr(source_intake, "persist_money_classifications", lambda *args, **kwargs: None)
         intake, (xml, filename) = save_month(db)
     assert not saved_rows(db, intake)
     before = snapshot(db)
@@ -1341,8 +1341,8 @@ def test_bound_closed_month_rejects_choice_until_explicit_reopen(db):
 def test_save_classification_failure_rolls_back_complete_intake(db, monkeypatch):
     persist = source_intake.persist_money_classifications
 
-    def fail(*args):
-        persist(*args)
+    def fail(*args, **kwargs):
+        persist(*args, **kwargs)
         args[0].flush()
         raise RuntimeError("synthetic classification failure")
 
@@ -1543,7 +1543,7 @@ def test_legacy_resave_parser_count_drift_is_typed_409_and_atomic(db, monkeypatc
     from hermes_finance.services import source_money_classifications as classifications
 
     with monkeypatch.context() as patch:
-        patch.setattr(source_intake, "persist_money_classifications", lambda *args: None)
+        patch.setattr(source_intake, "persist_money_classifications", lambda *args, **kwargs: None)
         intake, (xml, filename) = save_month(db)
     assert not saved_rows(db, intake)
     narratives = list(classifications._narratives(xml))

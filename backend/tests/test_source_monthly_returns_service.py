@@ -1830,7 +1830,7 @@ def test_saved_months_own_endpoints_seam_and_missing_month(db):
 
 def test_saved_v1_money_is_gap_without_reattached_original(db, monkeypatch):
     with monkeypatch.context() as patch:
-        patch.setattr(source_intake, "persist_money_classifications", lambda *args: None)
+        patch.setattr(source_intake, "persist_money_classifications", lambda *args, **kwargs: None)
         save_month(db)
     result = read(db)
     assert result.months[0].result.opening_kopecks == 1_000_000
