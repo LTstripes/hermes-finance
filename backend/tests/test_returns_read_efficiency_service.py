@@ -475,6 +475,72 @@ def test_detail_derives_only_exact_period_and_matches_unfiltered_proof_reader(db
     assert snapshot(db) == before
 
 
+def test_report_pdf_period_filter_preserves_broad_and_scoped_read_cache(db, monkeypatch):
+    from types import SimpleNamespace
+
+    jan = (date(2030, 1, 1), date(2030, 1, 31))
+    rows = [
+        (
+            SimpleNamespace(id=1, display_filename="january.pdf"),
+            {
+                "source_account": "1234567",
+                "covered_from": "2030-01-02",
+                "covered_to": "2030-01-31",
+                "from_zero": True,
+                "report": {
+                    "sha256": "a" * 64,
+                    "start": "2030-01-01",
+                    "end": "2030-01-31",
+                    "payouts": [],
+                },
+            },
+        ),
+        (
+            SimpleNamespace(id=2, display_filename="february.pdf"),
+            {
+                "source_account": "1234567",
+                "covered_from": "2030-02-01",
+                "covered_to": "2030-02-28",
+                "from_zero": False,
+                "report": {
+                    "sha256": "b" * 64,
+                    "start": "2030-02-01",
+                    "end": "2030-02-28",
+                    "payouts": [],
+                },
+            },
+        ),
+    ]
+    derived = []
+
+    monkeypatch.setattr(proofs, "_report_rows", lambda *_args: iter(rows))
+
+    def derive(_session, row, _plan, *, payout_reconciliation, **_kwargs):
+        derived.append(row.id)
+        payout_reconciliation["pdf_linked_payout_rows"] = 0
+        return {}
+
+    monkeypatch.setattr(proofs, "_derive", derive)
+
+    with db.session_factory() as session:
+        session.info["returns_source_investment_reads"] = {}
+        scoped = proofs.read_reports(session, report_pdf_period=jan)
+        assert [report["proof_id"] for report in scoped] == [1]
+        assert derived == [1]
+        all_reports = proofs.read_reports(session)
+        assert [report["proof_id"] for report in all_reports] == [1, 2]
+        assert derived == [1, 1, 2]
+
+    derived.clear()
+    with db.session_factory() as session:
+        session.info["returns_source_investment_reads"] = {}
+        all_reports = proofs.read_reports(session)
+        assert [report["proof_id"] for report in all_reports] == [1, 2]
+        scoped = proofs.read_reports(session, report_pdf_period=jan)
+        assert [report["proof_id"] for report in scoped] == [1]
+        assert derived == [1, 2]
+
+
 def test_overview_reuses_proof_once_and_snapshots_revalidate_without_mutable_leaks(db, monkeypatch):
     _saved_investment(db, monkeypatch)
     derive = proofs._derive

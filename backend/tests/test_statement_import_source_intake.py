@@ -2744,7 +2744,10 @@ def test_month_broker_investment_pdf_periods_are_scoped_per_report(database, mon
         session.commit()
         january_id, february_id = january.id, february.id
 
-    def reports(_session, **_kwargs):
+    report_queries = []
+
+    def reports(_session, **kwargs):
+        report_queries.append(kwargs)
         common = {
             "interval": None,
             "status": "stale",
@@ -2779,6 +2782,90 @@ def test_month_broker_investment_pdf_periods_are_scoped_per_report(database, mon
         "2030-01-01",
         "2030-01-31",
     )
+    assert report_queries == [
+        {
+            "report_pdf_period": (date(2030, 1, 1), date(2030, 1, 31)),
+            "include_xirr": False,
+            "include_instruments": False,
+        }
+    ]
+
+
+def test_month_broker_source_count_matches_list_without_deriving_pdf_reconciliation(
+    database, monkeypatch
+):
+    from hermes_finance.services import broker_sources, month_checklist, source_intake
+
+    scope = _broker_month_setup(database)
+    month_id = scope["reporting_month_id"]
+    period = (date(2030, 1, 1), date(2030, 1, 31))
+    reports = [
+        {
+            "pdf_sha256": sha,
+            "pdf_period": {"covered_from": "2030-01-01", "covered_to": "2030-01-31"},
+            "source_account": account,
+            "proof_id": proof_id,
+            "filename": None,
+            "status": "current",
+            "reason_codes": [],
+            "pdf_payout_rows": 0,
+            "pdf_linked_payout_rows": 0,
+            "interval": {
+                "reconciliation": {
+                    "xml_payout_occurrences": 0,
+                    "linked_payout_occurrences": 0,
+                }
+            },
+        }
+        for sha, account, proof_id in (
+            ("a" * 64, "synthetic-a", 1),
+            ("a" * 64, "synthetic-b", 2),
+            ("b" * 64, "synthetic-c", 3),
+        )
+    ]
+    report_queries = []
+    header_queries = []
+
+    monkeypatch.setattr(source_intake, "list_month_intakes", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        broker_sources.source_intake_pdf,
+        "list_descriptors",
+        lambda *_args: [{"kind": "income_pdf", "state": "file_saved"}],
+    )
+
+    def read_reports(_session, **kwargs):
+        report_queries.append(kwargs)
+        return reports
+
+    def report_headers(_session, **kwargs):
+        header_queries.append(kwargs)
+        return [
+            {"pdf_sha256": "a" * 64},
+            {"pdf_sha256": "a" * 64},
+            {"pdf_sha256": "b" * 64},
+        ]
+
+    monkeypatch.setattr(broker_sources.source_investment_proofs, "read_reports", read_reports)
+    monkeypatch.setattr(
+        broker_sources.source_investment_proofs,
+        "read_report_file_headers",
+        report_headers,
+    )
+    with database.session_factory() as session:
+        listed = broker_sources.read_sources(session, month_id)["items"]
+        counted = broker_sources.count_sources(session, month_id)
+        assert month_checklist._brokers_count(session, month_id) == counted
+
+    assert len(listed) == counted == 3
+    assert sum(item["kind"] == "investment_pdf" for item in listed) == 2
+    assert report_queries == [
+        {
+            "report_pdf_period": period,
+            "include_xirr": False,
+            "include_instruments": False,
+        }
+    ]
+    assert header_queries == [{"report_pdf_period": period}] * 2
 
 
 def test_month_broker_investment_pdf_reconciliation_counts_pdf_rows_and_xml_occurrences(
@@ -3716,6 +3803,7 @@ def test_month_broker_source_delete_cleans_readiness_batches_returns_and_status(
     from hermes_finance.persistence import Instrument, ReportingMonth
     from hermes_finance.services import (
         broker_money,
+        broker_sources,
         broker_statement_return,
         month_checklist,
         month_working_status,
@@ -3740,6 +3828,8 @@ def test_month_broker_source_delete_cleans_readiness_batches_returns_and_status(
     applied = _broker_month_apply(client, scope, preview, xml, request_id="delete-cleanup-apply")
     assert applied.status_code == 200, applied.text
     with database.session_factory() as session:
+        source_items = broker_sources.read_sources(session, month_id)["items"]
+        assert len(source_items) == month_checklist._brokers_count(session, month_id) == 1
         bond_id = session.scalar(select(Instrument.id).where(Instrument.instrument_type == "bond"))
         money_intent = MoneyIntent(
             contract_version="broker_money_v1",

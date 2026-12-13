@@ -822,6 +822,30 @@ def read_report_headers(session, *, source_account=None):
 
 
 @coherent_read_operation
+def read_report_file_headers(session, *, report_pdf_period=None):
+    """Return saved file identity/period metadata without deriving its proof."""
+    requested = (
+        tuple(day.isoformat() for day in report_pdf_period)
+        if report_pdf_period is not None
+        else None
+    )
+    headers = []
+    for row, plan in _report_rows(session):
+        report = plan["report"]
+        period = (report["start"], report["end"])
+        if requested is not None and period != requested:
+            continue
+        headers.append(
+            {
+                "proof_id": row.id,
+                "pdf_sha256": report["sha256"],
+                "pdf_period": {"covered_from": period[0], "covered_to": period[1]},
+            }
+        )
+    return headers
+
+
+@coherent_read_operation
 def read_reports(
     session,
     *,
@@ -829,12 +853,22 @@ def read_reports(
     analyses=None,
     opening_date=None,
     closing_date=None,
+    report_pdf_period=None,
     requested_isin=None,
     include_xirr=True,
     include_instruments=True,
 ):
     if (opening_date is None) != (closing_date is None):
         raise ValueError("investment_proof_period_incomplete")
+    if report_pdf_period is not None and (
+        len(report_pdf_period) != 2 or not all(isinstance(day, date) for day in report_pdf_period)
+    ):
+        raise ValueError("investment_proof_pdf_period_invalid")
+    pdf_period_key = (
+        tuple(day.isoformat() for day in report_pdf_period)
+        if report_pdf_period is not None
+        else None
+    )
     # Reuse derivation only inside the existing read-only coherent snapshot.
     # Copies prevent one presentation consumer from altering another's operands.
     cache = session.info.get(_SOURCE_INVESTMENT_READS)
@@ -845,6 +879,7 @@ def read_reports(
         requested_isin,
         include_xirr,
         include_instruments,
+        pdf_period_key,
     )
     variants = [(include_xirr, include_instruments)]
     if not include_instruments:
@@ -853,10 +888,12 @@ def read_reports(
         variants.append((True, include_instruments))
         if not include_instruments:
             variants.append((True, True))
+    candidate_pdf_periods = (pdf_period_key, None) if pdf_period_key is not None else (None,)
     candidates = [
-        (account, start, end, isin, xirr, instruments)
+        (account, start, end, isin, xirr, instruments, cached_pdf_period)
         for account in ((source_account, None) if source_account is not None else (None,))
         for xirr, instruments in variants
+        for cached_pdf_period in candidate_pdf_periods
         for start, end, isin in (
             (opening_date, closing_date, requested_isin),
             (opening_date, closing_date, None),
@@ -874,10 +911,18 @@ def read_reports(
                 scoped_ids = {
                     row.id
                     for row, plan in _report_rows(session, source_account)
-                    if opening_date is None
-                    or (
-                        date.fromisoformat(plan["covered_from"]) - timedelta(days=1) == opening_date
-                        and date.fromisoformat(plan["covered_to"]) == closing_date
+                    if (
+                        opening_date is None
+                        or (
+                            date.fromisoformat(plan["covered_from"]) - timedelta(days=1)
+                            == opening_date
+                            and date.fromisoformat(plan["covered_to"]) == closing_date
+                        )
+                    )
+                    and (
+                        pdf_period_key is None
+                        or (plan["report"].get("start"), plan["report"].get("end"))
+                        == pdf_period_key
                     )
                 }
             if not scoped_ids <= {proof["proof_id"] for proof in cache[candidate][0]}:
@@ -894,6 +939,16 @@ def read_reports(
                 for p in result
                 if date.fromisoformat(p["covered_from"]) - timedelta(days=1) == opening_date
                 and date.fromisoformat(p["covered_to"]) == closing_date
+            ]
+        if pdf_period_key is not None:
+            result = [
+                p
+                for p in result
+                if (
+                    (p.get("pdf_period") or {}).get("covered_from"),
+                    (p.get("pdf_period") or {}).get("covered_to"),
+                )
+                == pdf_period_key
             ]
         if analyses is not None:
             analyses.update(
@@ -944,6 +999,15 @@ def read_reports(
     result = []
     for row, plan in _report_rows(session, source_account):
         scope = _scope(plan)
+        if (
+            pdf_period_key is not None
+            and (
+                plan["report"].get("start"),
+                plan["report"].get("end"),
+            )
+            != pdf_period_key
+        ):
+            continue
         if opening_date is not None and (
             date.fromisoformat(scope[1]) - timedelta(days=1) != opening_date
             or date.fromisoformat(scope[2]) != closing_date

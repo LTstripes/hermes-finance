@@ -1113,18 +1113,13 @@ def money_classification_for_occurrence(session, intake_id, ordinal):
 def read_sources(session, month_id):
     with coherent_read_snapshot(session):
         month = _month(session, month_id)
-        views = source_intake.list_intakes(session, month_id, include_unbound=True)
         from hermes_finance.services.source_money_classifications import list_classifications
 
         retired = _retired_source_ids(session)
+        views = source_intake.list_month_intakes(session, month, retired_ids=retired)
 
         items = []
         for view in views:
-            if view["id"] in retired or (
-                view["covered_from"] != month.period_start.isoformat()
-                or view["covered_to"] != month.period_end.isoformat()
-            ):
-                continue
             original = session.get(SourceIntakeOriginal, view["id"])
             classifications = list_classifications(session, view["id"])
             reason = _delete_block_reason(session, month, view)
@@ -1139,7 +1134,10 @@ def read_sources(session, month_id):
             )
         items.extend(source_intake_pdf.list_descriptors(session, month))
         reports = source_investment_proofs.read_reports(
-            session, include_xirr=False, include_instruments=False
+            session,
+            report_pdf_period=(month.period_start, month.period_end),
+            include_xirr=False,
+            include_instruments=False,
         )
         investment_by_hash = {}
         for report in reports:
@@ -1232,6 +1230,20 @@ def read_sources(session, month_id):
             "severity": "warning" if count else None,
             "financial_effects": 0,
         }
+
+
+def count_sources(session, month_id):
+    """Count active source files without deriving investment reconciliation."""
+    with coherent_read_snapshot(session):
+        month = _month(session, month_id)
+        retired = _retired_source_ids(session)
+        xml_count = len(source_intake.list_month_intakes(session, month, retired_ids=retired))
+        income_pdf_count = len(source_intake_pdf.list_descriptors(session, month))
+        report_headers = source_investment_proofs.read_report_file_headers(
+            session, report_pdf_period=(month.period_start, month.period_end)
+        )
+        investment_pdf_count = len({report["pdf_sha256"] for report in report_headers})
+        return xml_count + income_pdf_count + investment_pdf_count
 
 
 def _delete_block_reason(session, month, view):

@@ -937,6 +937,28 @@ def read_intake(session, intake_id):
         return _view(session, original)
 
 
+def list_month_intakes(session, month, *, retired_ids=()):
+    """Read only exact-period XML sources bound to this month or still unbound."""
+    with coherent_read_snapshot(session):
+        originals = session.scalars(
+            select(SourceIntakeOriginal)
+            .where(
+                SourceIntakeOriginal.covered_from == month.period_start,
+                SourceIntakeOriginal.covered_to == month.period_end,
+            )
+            .order_by(SourceIntakeOriginal.id)
+        )
+        retired = set(retired_ids)
+        views = []
+        for original in originals:
+            if original.id in retired:
+                continue
+            view = _view(session, original, include_money_classifications=False)
+            if view["state"]["reporting_month_id"] in (None, month.id):
+                views.append(view)
+        return views
+
+
 def list_intakes(session, month_id=None, include_unbound=False):
     with coherent_read_snapshot(session):
         month = session.get(ReportingMonth, month_id) if month_id is not None else None
