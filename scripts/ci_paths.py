@@ -77,6 +77,33 @@ BROWSER_TEST_PREFIXES = (
     "test_source_",
     "test_statement_import_",
 )
+# Exact M-only PR paths whose backend/browser tests cover the change while
+# release runtime checks remain independent. New paths and shared docs/config
+# stay conservative; this must not grow into a directory/prefix rule.
+PR_RELEASE_INDEPENDENT_BACKEND_M_PATHS = frozenset(
+    {
+        "backend/src/hermes_finance/api/broker_months.py",
+        "backend/src/hermes_finance/api/broker_sources.py",
+        "backend/src/hermes_finance/api/months.py",
+        "backend/src/hermes_finance/domain/money_security.py",
+        "backend/src/hermes_finance/services/broker_money.py",
+        "backend/src/hermes_finance/services/broker_money_preparation.py",
+        "backend/src/hermes_finance/services/broker_sources.py",
+        "backend/src/hermes_finance/services/month_checklist.py",
+        "backend/src/hermes_finance/services/month_working_status.py",
+        "backend/src/hermes_finance/services/security_reg_isin_mappings.py",
+        "backend/src/hermes_finance/services/source_investment_proofs.py",
+        "backend/src/hermes_finance/services/source_money_classifications.py",
+        "backend/src/hermes_finance/services/source_report_preview.py",
+        "backend/tests/test_money_preparation_service.py",
+        "backend/tests/test_months_api.py",
+        "backend/tests/test_security_reg_isin_mappings_service.py",
+        "backend/tests/test_source_investment_semantics.py",
+        "backend/tests/test_source_money_classifications_service.py",
+        "backend/tests/test_statement_import_mybroker_preflight.py",
+        "backend/tests/test_statement_import_source_intake.py",
+    }
+)
 RELEASE_NOTES_PATH = re.compile(
     r"docs/release-notes-((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))\.md\Z"
 )
@@ -141,6 +168,11 @@ def selected_areas(records: list[DiffRecord] | None) -> frozenset[str]:
             if record.new_path.startswith(prefix):
                 if prefix == "backend/tests/":
                     areas = backend_test_areas(record.new_path)
+                if (
+                    record.status == "M"
+                    and record.new_path in PR_RELEASE_INDEPENDENT_BACKEND_M_PATHS
+                ):
+                    areas = areas - {"release"}
                 selected.update(areas)
                 break
         else:
