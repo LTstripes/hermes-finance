@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, type Request, test } from "@playwright/test";
 
 async function monthPanel(page: Page, panel: "brokers" | "payouts" | "close") {
   await page
@@ -1171,15 +1171,33 @@ test("exceptions-first known account needs only original plus explicit черн�
     path: info.outputPath("original-first-wrong-month-1440.png"),
     fullPage: true,
   });
-  await page.goto("/v2/close?month=7&step=final_review_close");
+  await expect(page.getByRole("button", { name: /Загрузить/ })).toBeEnabled();
+  await page.getByRole("link", { name: "Предыдущий месяц: Август 2030", exact: true }).click();
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get("month") === "7" && url.searchParams.get("panel") === "brokers",
+  );
+  await expect(page.getByRole("heading", { name: "Август 2030", exact: true })).toBeVisible();
   const discovery = page.waitForResponse((r) =>
     r.url().endsWith("/api/mybroker-preflight/preview"),
   );
   const ordinary = page.waitForResponse((r) => r.url().endsWith("/api/broker-months/preview"));
+  const brokerSourcePostPaths: string[] = [];
+  const captureBrokerSourcePost = (request: Request) => {
+    if (request.method() === "POST") {
+      const path = new URL(request.url()).pathname;
+      if (/^\/api\/months\/\d+\/broker-sources$/.test(path)) brokerSourcePostPaths.push(path);
+    }
+  };
+  page.on("request", captureBrokerSourcePost);
   // Keep this exceptional, bookkeeping-incomplete draft on the reviewed
   // saved-source route. The ordinary multi-file intake is covered separately
   // and applies every fully resolved operation automatically.
-  await uploadOriginal(page, file, true);
+  try {
+    await uploadOriginal(page, file, true);
+  } finally {
+    page.off("request", captureBrokerSourcePost);
+  }
+  expect(brokerSourcePostPaths).toEqual(["/api/months/7/broker-sources"]);
   const preflight = await (await discovery).json();
   const auto = await (await ordinary).json();
   expect(["blocked", "ready"]).toContain(preflight.documents[0].mappings.state); // fixture mappings may already exist after prior browser scenarios
