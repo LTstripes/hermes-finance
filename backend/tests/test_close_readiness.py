@@ -173,6 +173,7 @@ def test_broker_close_copy_names_the_account_and_keeps_every_underlying_reason(m
     monkeypatch.setattr(source_intake, "scoped_status", lambda *_: {"reason_codes": []})
     monkeypatch.setattr(broker_months, "_readiness", lambda *_: codes)
     session = SimpleNamespace(
+        info={},
         scalars=lambda *_: [SimpleNamespace(account_id=42)],
         get=lambda *_: SimpleNamespace(name="Synthetic broker"),
     )
