@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from hermes_finance.api.read_cache import cached_read_endpoint
 from hermes_finance.api.settings import MoneyValue, session_for_request
 from hermes_finance.domain.monthly_summary import MonthlyCapitalChange
 from hermes_finance.domain.passive_income import PassiveIncomeResult
@@ -476,6 +477,7 @@ def get_capital_composition(
     "/closed-report-comparison",
     response_model=ClosedReportComparisonOut,
 )
+@cached_read_endpoint
 def get_closed_report_comparison(
     include_capital_change: bool = True,
     session: Session = Depends(session_for_request),

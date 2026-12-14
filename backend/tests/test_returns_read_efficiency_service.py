@@ -37,6 +37,88 @@ def db(tmp_path, source_returns_database_factory):
 PROOF_START, PROOF_END = date(2029, 12, 31), date(2030, 1, 31)
 
 
+def test_source_lifecycle_state_is_reused_only_inside_read_snapshot(db):
+    from hermes_finance.services.broker_sources import _source_lifecycle_state
+
+    reads = 0
+
+    def count(_connection, _cursor, statement, _parameters, _context, _executemany):
+        nonlocal reads
+        if "FROM source_intake_revisions" in statement:
+            reads += 1
+
+    event.listen(db.engine, "before_cursor_execute", count)
+    try:
+        with db.session_factory() as session:
+            with source_read_snapshot(session):
+                first = _source_lifecycle_state(session)
+                first["retired"].add(999)
+                second = _source_lifecycle_state(session)
+                assert 999 not in second["retired"]
+            _source_lifecycle_state(session)
+            _source_lifecycle_state(session)
+    finally:
+        event.remove(db.engine, "before_cursor_execute", count)
+
+    assert reads == 3
+
+
+def test_source_money_classifications_are_reused_across_snapshot_projections(db):
+    from hermes_finance.services.source_monthly_returns import _money
+
+    save(db, month=1)
+    reads = 0
+
+    def count(_connection, _cursor, statement, _parameters, _context, _executemany):
+        nonlocal reads
+        if "FROM source_intake_money_classifications" in statement:
+            reads += 1
+
+    with db.session_factory() as session, source_read_snapshot(session):
+        selected, _ = _selected_sources(session, ACCOUNT)
+        view = selected[0][1]
+        event.listen(db.engine, "before_cursor_execute", count)
+        try:
+            _money(session, view, None, [])
+            _money(session, view, None, [], selected_accounts={ACCOUNT})
+        finally:
+            event.remove(db.engine, "before_cursor_execute", count)
+
+    assert reads == 1
+
+
+def test_overall_detail_flag_preserves_return_values_and_unknowns(db):
+    from fastapi.testclient import TestClient
+
+    from hermes_finance.main import create_app
+
+    save(
+        db,
+        month=1,
+        stock=("0", "2", "0", "300"),
+        bond=None,
+        trades=((ISIN, "1", "100", "0", "3"), (ISIN, "1", "200", "0", "7")),
+    )
+    with TestClient(create_app(db)) as client:
+        compact = client.get("/api/returns/overall?basis=clean&include_instrument_summaries=false")
+        detailed = client.get("/api/returns/overall?basis=clean&include_instrument_summaries=true")
+    assert compact.status_code == detailed.status_code == 200
+    compact_value, detailed_value = compact.json(), detailed.json()
+    assert compact_value["overall"] == detailed_value["overall"]
+    assert compact_value["overall"]["pnl"]["value"] is None
+    assert (
+        compact_value["overall"]["pnl"]["reason_codes"]
+        == detailed_value["overall"]["pnl"]["reason_codes"]
+    )
+    assert compact_value["instruments"][0]["name"] == detailed_value["instruments"][0]["name"]
+    for payload, expected in ((compact_value, False), (detailed_value, True)):
+        for instrument in payload["instruments"]:
+            for account in instrument["accounts"]:
+                assert account["details_loaded"] is expected
+                account.pop("details_loaded")
+    assert compact_value == detailed_value
+
+
 def test_proved_scope_map_reuses_only_one_snapshot_and_returns_owned_maps(db, monkeypatch):
     basket_source(db)
     original = returns_view._selected_sources
@@ -473,6 +555,72 @@ def test_detail_derives_only_exact_period_and_matches_unfiltered_proof_reader(db
     assert selected == baseline
     assert len(calls) == 2 and set(calls.values()) == {1} and unrelated in calls
     assert snapshot(db) == before
+
+
+def test_report_pdf_period_filter_preserves_broad_and_scoped_read_cache(db, monkeypatch):
+    from types import SimpleNamespace
+
+    jan = (date(2030, 1, 1), date(2030, 1, 31))
+    rows = [
+        (
+            SimpleNamespace(id=1, display_filename="january.pdf"),
+            {
+                "source_account": "1234567",
+                "covered_from": "2030-01-02",
+                "covered_to": "2030-01-31",
+                "from_zero": True,
+                "report": {
+                    "sha256": "a" * 64,
+                    "start": "2030-01-01",
+                    "end": "2030-01-31",
+                    "payouts": [],
+                },
+            },
+        ),
+        (
+            SimpleNamespace(id=2, display_filename="february.pdf"),
+            {
+                "source_account": "1234567",
+                "covered_from": "2030-02-01",
+                "covered_to": "2030-02-28",
+                "from_zero": False,
+                "report": {
+                    "sha256": "b" * 64,
+                    "start": "2030-02-01",
+                    "end": "2030-02-28",
+                    "payouts": [],
+                },
+            },
+        ),
+    ]
+    derived = []
+
+    monkeypatch.setattr(proofs, "_report_rows", lambda *_args: iter(rows))
+
+    def derive(_session, row, _plan, *, payout_reconciliation, **_kwargs):
+        derived.append(row.id)
+        payout_reconciliation["pdf_linked_payout_rows"] = 0
+        return {}
+
+    monkeypatch.setattr(proofs, "_derive", derive)
+
+    with db.session_factory() as session:
+        session.info["returns_source_investment_reads"] = {}
+        scoped = proofs.read_reports(session, report_pdf_period=jan)
+        assert [report["proof_id"] for report in scoped] == [1]
+        assert derived == [1]
+        all_reports = proofs.read_reports(session)
+        assert [report["proof_id"] for report in all_reports] == [1, 2]
+        assert derived == [1, 1, 2]
+
+    derived.clear()
+    with db.session_factory() as session:
+        session.info["returns_source_investment_reads"] = {}
+        all_reports = proofs.read_reports(session)
+        assert [report["proof_id"] for report in all_reports] == [1, 2]
+        scoped = proofs.read_reports(session, report_pdf_period=jan)
+        assert [report["proof_id"] for report in scoped] == [1]
+        assert derived == [1, 2]
 
 
 def test_overview_reuses_proof_once_and_snapshots_revalidate_without_mutable_leaks(db, monkeypatch):
@@ -2209,6 +2357,86 @@ def test_content_cache_wal_commit_rollback_and_external_file(db, tmp_path):
         session.add(Account(name="Pending", account_type="other"))
         with pytest.raises(ReadSnapshotMutationError):
             read_account(session)
+
+
+def test_content_cache_handles_absent_external_bond_valuation_and_file_changes(db, tmp_path):
+    from hermes_finance.api.read_cache import cached_read_endpoint
+
+    valuation = tmp_path / "valuation.json"
+    calls = []
+
+    @cached_read_endpoint
+    def read_valuation(session):
+        calls.append(1)
+        try:
+            return valuation.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    with db.session_factory() as session:
+        session.info["reviewed_bond_valuation_path"] = valuation
+        assert read_valuation(session) is None
+        assert read_valuation(session) is None
+        assert len(calls) == 1
+
+        valuation.write_bytes(b"first")
+        assert read_valuation(session) == b"first"
+        assert read_valuation(session) == b"first"
+        assert len(calls) == 2
+
+        valuation.write_bytes(b"second")
+        assert read_valuation(session) == b"second"
+        assert read_valuation(session) == b"second"
+        assert len(calls) == 3
+
+        valuation.unlink()
+        assert read_valuation(session) is None
+        assert read_valuation(session) is None
+        # The original absent input is safe to reuse after the file is removed.
+        assert len(calls) == 3
+
+
+@pytest.mark.parametrize("failure", ["stat", "read"])
+def test_content_cache_bypasses_when_external_bond_valuation_has_oserror(
+    db, tmp_path, monkeypatch, failure
+):
+    from pathlib import Path
+
+    from hermes_finance.api.read_cache import cached_read_endpoint
+
+    valuation = tmp_path / "valuation.json"
+    valuation.write_bytes(b"present")
+    calls = []
+
+    @cached_read_endpoint
+    def read_value(session):
+        calls.append(1)
+        return "synthetic result"
+
+    if failure == "stat":
+        original_stat = Path.stat
+
+        def fail_stat(path, *args, **kwargs):
+            if path == valuation:
+                raise PermissionError("synthetic valuation stat failure")
+            return original_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", fail_stat)
+    else:
+        original_read_bytes = Path.read_bytes
+
+        def fail_read(path):
+            if path == valuation:
+                raise PermissionError("synthetic valuation read failure")
+            return original_read_bytes(path)
+
+        monkeypatch.setattr(Path, "read_bytes", fail_read)
+
+    with db.session_factory() as session:
+        session.info["reviewed_bond_valuation_path"] = valuation
+        assert read_value(session) == "synthetic result"
+        assert read_value(session) == "synthetic result"
+        assert len(calls) == 2
 
 
 def test_content_cache_is_bounded_and_never_caches_errors(db, monkeypatch):

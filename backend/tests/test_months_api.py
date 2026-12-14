@@ -473,20 +473,20 @@ def test_checklist_broker_file_count_includes_saved_pdfs(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     month_id = _checklist_month(client)
-    source_read = {
-        "reporting_month_id": month_id,
-        "items": [{"kind": "investment_pdf"}, {"kind": "income_pdf"}],
-        "confirmation_count": 0,
-        "status": "ok",
-        "severity": None,
-        "financial_effects": 0,
-    }
+    monkeypatch.setattr(
+        broker_sources.source_intake_pdf,
+        "list_descriptors",
+        lambda *_args: [{"kind": "income_pdf"}],
+    )
+    monkeypatch.setattr(
+        broker_sources.source_investment_proofs,
+        "read_report_file_headers",
+        lambda *_args, **_kwargs: [{"pdf_sha256": "a" * 64}],
+    )
     monkeypatch.setattr(
         broker_sources,
         "read_sources",
-        lambda _session, requested_month: (
-            source_read if requested_month == month_id else {**source_read, "items": []}
-        ),
+        lambda *_args, **_kwargs: pytest.fail("checklist must use the light source counter"),
     )
 
     checklist = _checklist_workflow(client, month_id)["checklist"]

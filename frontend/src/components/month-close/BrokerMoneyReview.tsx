@@ -55,7 +55,7 @@ export function MoneyStored({ saved }: { saved: MoneyReadback }) {
           : "черновик остаётся неполным"}
         . Внешний взнос портфеля не подтверждён.
       </p>
-      <Table>
+      <Table className={styles.moneyStoredTable}>
         <caption>Сохранённые денежные операции и доказательства покупки</caption>
         <thead>
           <tr>

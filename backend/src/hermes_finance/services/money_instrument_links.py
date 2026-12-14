@@ -152,6 +152,7 @@ class MoneyInstrumentResolver:
         # mapped ISIN, not merely a registration alias or another crosswalk row.
         related = self._related(owner_isin or reg)
         candidates = self._candidates(related)
+        used_provider_registration = False
         if owner_isin:
             reg_related = self._related(reg)
             if reg_related & self.conflicts or not self._candidates(reg_related) <= candidates:
@@ -171,6 +172,9 @@ class MoneyInstrumentResolver:
                 ):
                     return None, "unresolved_ambiguous"
                 candidates = provider_targets
+                used_provider_registration = (
+                    self.mapping_targets.get(reg, set()) != provider_targets
+                )
         mapped = set()
         for identifier in related:
             mapped.update(self.mapping_targets.get(identifier, ()))
@@ -189,7 +193,7 @@ class MoneyInstrumentResolver:
             candidates = named
         instrument_id = next(iter(candidates))
         instrument = self.instruments[instrument_id]
-        if instrument_id in self.registration_targets.get(reg, ()):
+        if used_provider_registration:
             expected_type = "bond" if security.kind == "coupon" else "stock"
             if (
                 instrument.instrument_type != expected_type

@@ -28,6 +28,7 @@ from hermes_finance.services.instrument_reference import (
     refresh_instrument_reference,
 )
 from hermes_finance.services.money_instrument_links import MoneyInstrumentResolver
+from hermes_finance.statement_import.mybroker import PROVIDER
 
 REG_BOND = "9Z99-99-99999-Z-999Z"
 REG_BOND_SECOND = "8Y88-88-88888-Y-888Y"
@@ -85,6 +86,8 @@ class SyntheticAssetReferenceClient:
         self.instrument_type = instrument_type
         self.registration_number = registration_number
         self.field_name = field_name
+        self.omit_registration_number = False
+        self.fail_bond_reference = False
 
     def reference_instrument_by_uid(self, uid):
         return {
@@ -95,6 +98,8 @@ class SyntheticAssetReferenceClient:
         }
 
     def reference_bond_by_uid(self, uid):
+        if self.fail_bond_reference:
+            raise RuntimeError("synthetic partial bond response")
         return {
             "uid": uid,
             "issueDate": "2030-01-01T00:00:00Z",
@@ -102,7 +107,10 @@ class SyntheticAssetReferenceClient:
         }
 
     def reference_asset_by_uid(self, uid):
-        return {"uid": uid, self.field_name: self.registration_number}
+        response = {"uid": uid}
+        if not self.omit_registration_number:
+            response[self.field_name] = self.registration_number
+        return response
 
     def request_reference_method(self, method, body):
         return {"events": []}
@@ -267,6 +275,120 @@ def test_reference_resolver_is_opt_in_fail_closed_and_manual_mapping_wins(instru
             conflicting_bond.id,
             "linked",
         )
+
+
+@pytest.mark.parametrize(
+    ("instrument_type", "currency", "provider_type", "payout_kind", "mapping_kind"),
+    [
+        ("bond", "USD", "INSTRUMENT_TYPE_BOND", "coupon", "security_reg_isin"),
+        ("fund", "RUB", "INSTRUMENT_TYPE_ETF", "dividend", "security_reg_isin"),
+        ("bond", "USD", "INSTRUMENT_TYPE_BOND", "coupon", "broker_identity"),
+    ],
+)
+def test_manual_registration_crosswalk_bypasses_provider_payout_restrictions(
+    instruments_db, instrument_type, currency, provider_type, payout_kind, mapping_kind
+):
+    with instruments_db.session_factory() as session:
+        target = Instrument(
+            name="Synthetic manual target",
+            instrument_type=instrument_type,
+            isin=ISIN_BOND,
+            currency=currency,
+        )
+        session.add(target)
+        session.flush()
+        _reference_data(
+            session,
+            target,
+            REG_BOND,
+            uid=f"uid-manual-{instrument_type}-{currency}",
+            provider_type=provider_type,
+        )
+        if mapping_kind == "security_reg_isin":
+            from hermes_finance.persistence import SecurityRegIsinMapping
+
+            session.add(
+                SecurityRegIsinMapping(
+                    reg_number=REG_BOND,
+                    isin=target.isin,
+                    note="synthetic owner mapping",
+                    created_at=datetime.now(UTC),
+                    updated_at=datetime.now(UTC),
+                )
+            )
+        else:
+            session.add(
+                BrokerIdentityMapping(
+                    provider=PROVIDER,
+                    subject_kind="instrument",
+                    provider_identity=REG_BOND,
+                    hermes_instrument_id=target.id,
+                    status="effective",
+                    observed_isin=target.isin,
+                    confirmed_at=datetime.now(UTC),
+                )
+            )
+        session.flush()
+
+        from hermes_finance.domain.money_security import MoneySecurity
+
+        assert MoneyInstrumentResolver(session, include_reference_data=True).resolve(
+            MoneySecurity(REG_BOND, target.name, payout_kind)
+        ) == (target.id, "linked")
+
+
+def test_partial_reference_refresh_preserves_omitted_registration_number(instruments_db):
+    provider = SyntheticAssetReferenceClient(
+        uid="synthetic-partial-reference",
+        isin=ISIN_BOND,
+        instrument_type="INSTRUMENT_TYPE_BOND",
+        registration_number=REG_BOND,
+        field_name="gos_reg_code",
+    )
+    with instruments_db.session_factory() as session:
+        instrument = Instrument(
+            name="Synthetic partial bond",
+            instrument_type="bond",
+            isin=ISIN_BOND,
+            currency="RUB",
+        )
+        session.add(instrument)
+        session.commit()
+        confirm_reference_mapping(
+            session, instrument_id=instrument.id, uid=provider.uid, client=provider
+        )
+        initial = refresh_instrument_reference(
+            session,
+            instrument_id=instrument.id,
+            client=provider,
+            today=date(2030, 1, 1),
+        )
+        assert initial["data"]["registration_number"] == REG_BOND
+        initial_freshness = initial["field_freshness"]["registration_number"]
+
+        provider.omit_registration_number = True
+        provider.fail_bond_reference = True
+        partial = refresh_instrument_reference(
+            session,
+            instrument_id=instrument.id,
+            client=provider,
+            today=date(2030, 1, 2),
+        )
+        assert partial["status"] == "partial"
+        assert partial["data"]["registration_number"] == REG_BOND
+        assert partial["field_freshness"]["registration_number"] == initial_freshness
+        assert partial["groups"]["bond_terms"]["status"] == "failed"
+
+        provider.fail_bond_reference = False
+        provider.omit_registration_number = False
+        provider.registration_number = "  "
+        cleared = refresh_instrument_reference(
+            session,
+            instrument_id=instrument.id,
+            client=provider,
+            today=date(2030, 1, 3),
+        )
+        assert cleared["data"]["registration_number"] is None
 
 
 def test_duplicate_registration_and_conflicting_isin_alias_are_ambiguous(instruments_db):

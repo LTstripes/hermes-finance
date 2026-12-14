@@ -89,3 +89,21 @@
   overflow-wrap: anywhere;
   white-space: normal;
 }
+
+.moneyStoredTable {
+  min-width: 760px;
+  table-layout: auto;
+}
+
+.moneyStoredTable th:nth-child(3),
+.moneyStoredTable td:nth-child(3) {
+  min-width: 215px;
+}
+
+.moneyStoredTable th:nth-child(4),
+.moneyStoredTable td:nth-child(4) {
+  min-width: 132px;
+  padding-left: 12px;
+  border-left: 1px solid var(--line-2);
+  white-space: nowrap;
+}

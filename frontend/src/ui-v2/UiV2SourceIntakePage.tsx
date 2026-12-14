@@ -48,7 +48,7 @@ export default function UiV2SourceIntakePage() {
   } else {
     content = (
       <>
-        <label>
+        <label className={styles.field}>
           Сохранённый разбор
           <select
             aria-label="Сохранённый разбор"
@@ -68,6 +68,10 @@ export default function UiV2SourceIntakePage() {
             ))}
           </select>
         </label>
+        <p>
+          Для новой выписки перейди к брокерским выпискам выбранного месяца:{" "}
+          <Link to="/v2/close?panel=brokers">Загрузить в месяце…</Link>
+        </p>
         {selectedId !== null && detail.isPending && (
           <UiV2Loading label="Читаем выбранный разбор…" />
         )}
@@ -90,7 +94,7 @@ export default function UiV2SourceIntakePage() {
               · наблюдений: {selected.observations.length} · исключений:{" "}
               {selected.exceptions.length}
             </p>
-            <label>
+            <label className={styles.field}>
               Точный оригинал XML
               <input
                 aria-label="Точный оригинал XML"
@@ -99,10 +103,6 @@ export default function UiV2SourceIntakePage() {
                 onChange={(event) => setFile(event.target.files?.[0] ?? null)}
               />
             </label>
-            <p>
-              Для новой выписки перейди к брокерским выпискам выбранного месяца:{" "}
-              <Link to="/v2/close?panel=brokers">Загрузить в месяце…</Link>
-            </p>
             <BrokerProvisionalEstimate
               key={`${selected.id}:${selected.head_seq}:${selected.manifest_digest}`}
               intake={selected}

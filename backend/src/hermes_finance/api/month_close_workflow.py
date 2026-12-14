@@ -41,6 +41,7 @@ from hermes_finance.domain.month_close_workflow import (
 )
 from hermes_finance.domain.values import RubleAmount
 from hermes_finance.services.cash import total_cash
+from hermes_finance.services.cash_flow_ladder import build_cash_flow_ladder
 from hermes_finance.services.close_readiness import CloseReadiness
 from hermes_finance.services.debts import total_debts
 from hermes_finance.services.freshness_provenance import FreshnessProvenanceSummary
@@ -58,6 +59,7 @@ from hermes_finance.services.properties import (
     total_mortgage_balance,
     total_property_value,
 )
+from hermes_finance.services.reporting_months import get_reporting_month
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 router = APIRouter(prefix="/api/months", tags=["month-close-workflow"])
@@ -810,12 +812,19 @@ def get_month_close_workflow(
     generated_at = clock() if callable(clock) else datetime.now(UTC)
     today = moscow_today(request)
     with source_read_snapshot(session):
+        selected_month = get_reporting_month(session, month_id)
+        cash_flow_ladder = (
+            build_cash_flow_ladder(session, selected_month.id)
+            if selected_month.status == "closed" and selected_month.snapshot_date is not None
+            else None
+        )
         month, readiness, freshness, steps, recommended, generated = build_month_close_workflow(
             session,
             month_id,
             today=today,
             generated_at=generated_at,
             latest_backup=_latest_backup(database),
+            cash_flow_ladder=cash_flow_ladder,
         )
         final_review = build_final_month_review(
             session,
@@ -823,8 +832,13 @@ def get_month_close_workflow(
             readiness=readiness,
             freshness=freshness,
             steps=steps,
+            cash_flow_ladder=cash_flow_ladder,
         )
-        outlook = build_next_month_outlook(session, month) if month.status == "closed" else None
+        outlook = (
+            build_next_month_outlook(session, month, cash_flow_ladder=cash_flow_ladder)
+            if month.status == "closed"
+            else None
+        )
         checklist = (
             build_month_checklist(session, month, readiness=readiness, summary=final_review.summary)
             if include_checklist

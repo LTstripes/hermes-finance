@@ -173,6 +173,7 @@ def test_broker_close_copy_names_the_account_and_keeps_every_underlying_reason(m
     monkeypatch.setattr(source_intake, "scoped_status", lambda *_: {"reason_codes": []})
     monkeypatch.setattr(broker_months, "_readiness", lambda *_: codes)
     session = SimpleNamespace(
+        info={},
         scalars=lambda *_: [SimpleNamespace(account_id=42)],
         get=lambda *_: SimpleNamespace(name="Synthetic broker"),
     )
@@ -1552,6 +1553,46 @@ def test_workflow_builds_calendar_once_per_fresh_request(tmp_path, monkeypatch):
                 response = client.get(f"/api/months/{month.id}/close-workflow")
                 assert response.status_code == 200, response.text
                 assert build.call_count == expected_calls
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_workflow_builds_cash_flow_ladder_once_per_request(tmp_path, monkeypatch, closed):
+    from hermes_finance.services import cash_flow_ladder, dashboard, month_close_workflow
+
+    session, database = session_for(tmp_path)
+    try:
+        month = create_reporting_month(session, year=2030, month=5, snapshot_date=date(2030, 5, 12))
+        if closed:
+            close_reporting_month(session, month.id)
+        month_id = month.id
+        session.close()
+
+        events = []
+        original_ladder = cash_flow_ladder.build_cash_flow_ladder
+        original_workflow = workflow_api.build_month_close_workflow
+
+        def build_ladder(*args, **kwargs):
+            events.append("ladder")
+            return original_ladder(*args, **kwargs)
+
+        def build_workflow(*args, **kwargs):
+            events.append("workflow")
+            return original_workflow(*args, **kwargs)
+
+        monkeypatch.setattr(workflow_api, "build_cash_flow_ladder", build_ladder)
+        monkeypatch.setattr(dashboard, "build_cash_flow_ladder", build_ladder)
+        monkeypatch.setattr(month_close_workflow, "build_cash_flow_ladder", build_ladder)
+        monkeypatch.setattr(workflow_api, "build_month_close_workflow", build_workflow)
+        with TestClient(create_app(database)) as client:
+            response = client.get(f"/api/months/{month_id}/close-workflow")
+            assert response.status_code == 200, response.text
+            assert events.count("ladder") == 1
+            assert events == (["ladder", "workflow"] if closed else ["workflow", "ladder"])
+            if closed:
+                assert response.json()["outlook"]["available"]
     finally:
         session.close()
         database.engine.dispose()

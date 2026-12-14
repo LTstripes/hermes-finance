@@ -8,6 +8,10 @@
   margin-top: 20px;
 }
 
+.sourceIntakeContent > p {
+  margin: 0 0 8px;
+}
+
 .form {
   display: grid;
   gap: 18px;

@@ -683,6 +683,96 @@ it("accepts one saved operation directly, then hides it after an independent rea
   expect(api.upload).not.toHaveBeenCalled();
 });
 
+it.each([
+  { count: 1, expected: "1 выплата ждёт решения ниже" },
+  { count: 11, expected: "11 выплат ждут решения ниже" },
+  { count: 21, expected: "21 выплата ждёт решения ниже" },
+  { count: 22, expected: "22 выплаты ждут решения ниже" },
+])("uses Russian agreement for $count pending payout decisions", async ({ count, expected }) => {
+  const operationIssues = Array.from({ length: count }, (_, ordinal) => ({
+    occurrence: { import_id: 1, section: "money" as const, ordinal },
+    description: "Выплата купона",
+    account_id: 1,
+    date: "2030-01-15",
+    signed_amount: "100.00",
+    currency: "RUB",
+    classification: "coupon",
+    reason: "Требуется решение.",
+    action: "accept" as const,
+  }));
+  const xml = { ...source("payouts.xml"), operation_issues: operationIssues };
+  const pdf = {
+    ...source("investment.pdf", null),
+    filename: "investment.pdf",
+    kind: "investment_pdf" as const,
+    proof_state: "current" as const,
+    row_count: count,
+    accepted_count: count,
+    xml_count: count,
+    xml_linked_count: 0,
+  };
+  api.read.mockResolvedValue(state([xml, pdf]));
+
+  mount();
+
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(
+    await within(files).findByText(
+      `PDF ${count}/${count} · XML 0/${count} выплат связаны · ${expected}`,
+    ),
+  ).toBeVisible();
+});
+
+it("shortens the file summary when a payout needs review", async () => {
+  const operation = {
+    occurrence: { import_id: 4, section: "money" as const, ordinal: 0 },
+    description: "Выплата купона",
+    account_id: 41,
+    date: "2030-01-15",
+    signed_amount: "100.00",
+    currency: "RUB",
+    classification: "coupon",
+    reason: "Требуется решение.",
+    action: "accept" as const,
+  };
+  const item = {
+    ...source("pending.xml", 4),
+    filename: "pending.xml",
+    operation_issues: [operation],
+  };
+  api.read.mockResolvedValue(state([item]));
+  api.batches.mockResolvedValue([
+    {
+      contract_version: "broker_month_v1",
+      reporting_month_id: month.id,
+      request_id: "pending-request",
+      account_id: 41,
+      import_id: 4,
+      confirmation_digest: "pending-confirmation",
+      status: "draft",
+      bookkeeping_ready: false,
+      exceptions: [],
+      accepted: {
+        document: { document_sha256: "pending.xml" },
+        position_ids: [1],
+        trade_ids: [],
+        cash_id: 3,
+        source_digest: "pending-source",
+        projection_digest: "pending-projection",
+      },
+    },
+  ]);
+
+  mount();
+
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  await within(files).findByText(/к решению: 1 выплата/u);
+  const row = within(files).getByRole("row", { name: /pending\.xml/u });
+  expect(row).toHaveTextContent("Нужна проверка");
+  expect(row).toHaveTextContent("к решению: 1 выплата");
+  expect(row).not.toHaveTextContent("выплаты Нужна проверка");
+});
+
 it("keeps non-payout unknown operations out of payouts and recovers the saved payout count", async () => {
   const operation = {
     occurrence: { import_id: 9, section: "money" as const, ordinal: 7 },

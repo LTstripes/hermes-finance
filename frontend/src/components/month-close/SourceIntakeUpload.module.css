@@ -182,6 +182,12 @@
   gap: 14px;
   padding-top: 12px;
 }
+
+@media (min-width: 1200px) and (max-width: 1280px) {
+  .resultDetails:has(.resultTable) {
+    padding-right: 96px;
+  }
+}
 .resultSummary {
   font-size: var(--t-lg);
   font-weight: var(--w-medium);
@@ -229,6 +235,7 @@
 .decisionActions {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-start;
   gap: 8px;
 }
 .instrumentLink {

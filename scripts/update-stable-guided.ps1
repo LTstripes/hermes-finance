@@ -154,6 +154,7 @@ function Stop-HermesGuidedStable {
         $null -eq $currentHealth -or [string]$currentHealth.version -cne $currentTag.Substring(1)) {
         throw "Stable process identity/version could not be verified; update is blocked (runtime_owner_unknown)."
     }
+    Assert-HermesGuidedStableWindow -ProcessId ([int]$owner.ProcessId)
     try {
         Close-HermesGuidedStableWindow -ProcessId ([int]$owner.ProcessId) -TimeoutSeconds 30
         $deadline = [DateTime]::UtcNow.AddSeconds(30)
@@ -165,6 +166,15 @@ function Stop-HermesGuidedStable {
         if ($null -ne $stillOwned) { throw 'stop timed out' }
     } catch { throw "The verified Stable runtime did not stop cleanly; update is blocked (runtime_stop_failed)." }
     Write-Host "Verified Stable runtime stopped."
+}
+
+function Assert-HermesGuidedStableWindow {
+    param([int]$ProcessId)
+    try { $process = Get-Process -Id $ProcessId -ErrorAction Stop }
+    catch { throw "Stable process window status cannot be inspected; update is blocked (runtime_stop_unknown)." }
+    if ($process.MainWindowHandle -eq [IntPtr]::Zero) {
+        throw "Stable has no closable main window. If Finance was started in its dedicated console, press Ctrl+C there and rerun the update; do not close a shared console (runtime_stop_no_window)."
+    }
 }
 
 function Close-HermesGuidedStableWindow {
@@ -286,10 +296,12 @@ function Assert-HermesGuidedRecoveryReceipt {
     }
     $sourceRevisions = @($receipt.source_alembic_revisions | ForEach-Object { [string]$_ })
     $resultRevisions = @($receipt.resulting_alembic_revisions | ForEach-Object { [string]$_ })
+    # Accept the project's numbered slug IDs and legacy hexadecimal IDs without a slug-length cap.
+    $revisionPattern = '\A(?:[0-9a-fA-F]{4,40}|[0-9]{4}_[a-z0-9]+(?:_[a-z0-9]+)*)\z'
     if (
         $sourceRevisions.Count -eq 0 -or $resultRevisions.Count -eq 0 -or
-        @($sourceRevisions | Where-Object { $_ -notmatch '^[0-9a-f]{4,40}$' }).Count -gt 0 -or
-        @($resultRevisions | Where-Object { $_ -notmatch '^[0-9a-f]{4,40}$' }).Count -gt 0
+        @($sourceRevisions | Where-Object { $_ -cnotmatch $revisionPattern }).Count -gt 0 -or
+        @($resultRevisions | Where-Object { $_ -cnotmatch $revisionPattern }).Count -gt 0
     ) {
         throw 'O4 recovery receipt gate failed: schema identity is incomplete; Stable remains running.'
     }

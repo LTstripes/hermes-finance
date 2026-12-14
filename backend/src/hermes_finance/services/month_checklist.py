@@ -184,9 +184,9 @@ def _count(session: Session, model: type, month_id: int, *criteria: object) -> i
 
 
 def _brokers_count(session: Session, month_id: int) -> int:
-    from hermes_finance.services.broker_sources import read_sources
+    from hermes_finance.services.broker_sources import count_sources
 
-    return len(read_sources(session, month_id)["items"])
+    return count_sources(session, month_id)
 
 
 def _plus(*amounts: RubleAmount) -> RubleAmount:

@@ -80,13 +80,14 @@ SEMANTIC_MODULES = (
 # The XIRR shortcut reaches the original bracket after certifying a unique root.
 # V23 adds clean gold FIFO decomposition. Source operands and receipt
 # dependencies stay unchanged; V22 retains exact-dependency compatibility.
+# Reviewed read-performance changes affect listing/cache reuse only; proof derivation is unchanged.
 # B9 adds an independently guarded read projection, without changing receipts.
 # V5 carries dated redemption quantity and scopes structure-only confirmations;
 # compatibility with older proofs
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
     "source_investment_semantics_v33",
-    "2e20c74e02b473839b53afcea36e819044399038eedb74e5d03a5f6a6514c988",
+    "99331885ff07260cda4ec2ecd0428e1f665a9d0d259fea5c02f2ce4475f91459",
 )
 
 
