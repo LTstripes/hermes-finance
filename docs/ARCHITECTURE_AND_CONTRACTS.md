@@ -6,12 +6,19 @@ Current normative handbook. Historical evidence and section-by-section provenanc
 
 ### Find a contract by task
 
+Read the relevant sections and their dependencies, not the entire handbook for every task. Use product requirements in [P](MASTER_SPEC.md), verification rules in [D](DEVELOPMENT.md), and operational rules in [O](OWNER_RUNTIME_OPERATIONS.md) only as relevant. Historical evidence is not an additional instruction set.
+
 - **Import card or manual spending, or change the reserve calculation** — [Diary import and coverage](#c2-spending-diary) · [Reserve and recurring payments](#spending-reserve-1235).
 - **Record a savings account balance or interest at month close** — [Deposit snapshot fields](#c2-master_spec-295-99-deposit_snapshots) · [Source and freshness of deposit and cash snapshots](#c9-freshness_provenance-1-deposit_cash_snapshots).
 - **Change month close or reopen behavior** — [Close decisions and completeness warnings](#c3-user-close-warnings) · [Explicitly closing an empty manual month](#c3-empty-manual-close).
 - **Import a broker statement into a reporting month** — [Original file and normalized sections](#c3-mybroker_s1-1) · [Apply source rows to the financial draft](#c3-broker_months-1).
 - **Reconcile a PDF payout with a forecast** — [Alfa depository income statement import](#c3-060-39-alfa-depository-income-statement-import) · [Evidence for actual settlement](#actual-settlement-authority).
 - **Change a portfolio return calculation** — [XIRR and TWRR prerequisites](#c7-r08-01c-performance-availability-12-xirr-and-twrr-prerequisites) · [XIRR cash flows](#c7-r08-02-portfolio-xirr-8-cash-flow-convention) · [Exact TWRR availability](#c7-r08-03-twrr-contract-recon-32-exact-twrr-availability-rule).
+
+- **Change actual passive income or its goal/forecast eligibility** — [Canonical average](#c2-master_spec-668-105-средний-фактический-пассивный-доход) · [Consumer rules](#c8-0008-passive-income-history-eligibility-17-5-one-eligibility-source-for-all-derived-historical-passive-income-consumers).
+- **Change statement identity, trade and payout acceptance** — [C4 identity and provenance](#c4) · [C5 money and trades](#c5) · [C3 close and source authority](#c3).
+- **Change a saved instrument reference card or market-data provider** — [C9 provider authority](#c9).
+- **Change AI export** — [Financial review composition](#c10-ai_financial_review-1) · [C10 format compatibility](#c10).
 
 <a id="c1"></a>
 
@@ -10808,52 +10815,17 @@ The boundary is inclusive:
 <a id="c8-0008-passive-income-history-eligibility-17-2-eligibility-is-independent-of-amount"></a>
 #### 2. Eligibility is independent of amount
 
-A reporting month is eligible for historical passive-income calculations iff:
-
-1. it satisfies the existing consumer's reporting-month scope;
-2. its status is `closed`;
-3. the boundary is `null`, or its `(year, month)` is on/after the configured boundary.
-
-The amount does not affect eligibility.
-
-Therefore:
-
-- an eligible CLOSED month with `0 ₽` passive income **is included**;
-- an eligible CLOSED month with negative net passive income **is included**;
-- a pre-boundary CLOSED month is excluded even when it has non-zero passive income;
-- DRAFT/open months are excluded;
-- a reopened month immediately becomes ineligible until it is closed again;
-- closing it again restores eligibility if it is on/after the boundary.
-
-There is no per-month exclusion flag in 0.3.
-
+Use the canonical [C2 actual passive-income eligibility and averaging rule](#c2-master_spec-668-105-средний-фактический-пассивный-доход) within the existing consumer's reporting-month scope. There is no separate per-month exclusion flag.
 
 <a id="c8-0008-passive-income-history-eligibility-17-3-missing-calendar-months-are-not-zeroes"></a>
 #### 3. Missing calendar months are not zeroes
 
-The boundary does not create synthetic months.
-
-If a calendar month has no CLOSED `reporting_month`, it contributes neither a zero nor a denominator slot. Gaps remain gaps.
-
-The rolling window is the latest **12 eligible CLOSED reporting-month records**, ordered by `(year, month)`, not 12 calendar slots and not a calendar-year average.
-
-Before 12 eligible CLOSED months exist:
-
-```text
-actual_passive_income_avg =
-    sum(actual_net_passive_income for eligible available months)
-    / count(eligible available months)
-```
-
-After 12 eligible CLOSED months exist, only the latest 12 eligible CLOSED months participate.
-
-Money remains integer minor units / `Decimal` with `ROUND_HALF_UP`; binary `float` remains forbidden.
-
+Missing calendar months and the rolling 12-record denominator follow the same [C2 rule](#c2-master_spec-668-105-средний-фактический-пассивный-доход); use exact minor units / Decimal and ROUND_HALF_UP. The boundary never creates synthetic months.
 
 <a id="c8-0008-passive-income-history-eligibility-17-4-backward-compatibility-and-migration"></a>
 #### 4. Backward compatibility and migration
 
-R03-17 must add the persisted setting without silently changing existing results.
+The persisted setting preserves existing results unless the owner explicitly changes it.
 
 Normative migration/default behavior:
 
@@ -14208,9 +14180,9 @@ Do not persist the full raw provider payload.
 ### Provider bounded contexts
 
 <a id="c9-0010-market-and-broker-provider-strategy-17-1-t-invest-is-the-selected-production-market-data-provider-for-04"></a>
-#### 1. T-Invest is the selected production market-data provider for 0.4
+#### 1. T-Invest is the selected production market-data provider
 
-The production market-data path for 0.4 will use T-Invest API through a dedicated read-only adapter behind the existing `MarketDataProvider` boundary.
+T-Invest API is the production market-data path through a dedicated read-only adapter behind the existing `MarketDataProvider` boundary.
 
 Reasons:
 
@@ -14230,7 +14202,7 @@ Recommended T-Invest identity:
 - validation/display attributes: ticker, class_code, ISIN;
 - FIGI is not canonical because T-Invest documents it as legacy/deprecated for new integrations.
 
-The current MOEX-shaped identity (`provider + engine + market + boardid + secid`) must not be perpetuated by stuffing T-Invest values into semantically incorrect fields. Before implementing the T-Invest adapter, R04 receives a small provider-neutral identity refactor.
+Do not stuff T-Invest values into semantically incorrect MOEX identity fields (`provider + engine + market + boardid + secid`). The market identity contract is provider-neutral.
 
 
 <a id="c9-0010-market-and-broker-provider-strategy-17-2-alfa-pro-is-the-bounded-broker-portfolio-snapshot-provider-for-alfa-accounts"></a>
@@ -14267,18 +14239,7 @@ Broker holdings and market quotes retain separate provider identity boundaries. 
 <a id="c9-0010-market-and-broker-provider-strategy-17-provider-neutral-identity-requirement"></a>
 #### Provider-neutral identity requirement
 
-The accepted R04-03 mapping schema was designed around MOEX board identity. That assumption is now too narrow.
-
-Before the T-Invest adapter is implemented:
-
-1. introduce a provider-neutral canonical market identity contract;
-2. preserve explicit owner mapping and no-silent-auto-map behavior;
-3. preserve existing MOEX mappings without fabricating T-Invest mappings;
-4. keep ISIN/ticker/class-code-like values as validation/discovery/display metadata, not necessarily the canonical provider key;
-5. keep R04-04 preview and R04-05 UI behavior provider-neutral;
-6. do not use field-name aliases that duplicate T-Invest `class_code` into both `market` and `boardid` merely to satisfy the old schema.
-
-The exact storage shape is an implementation decision for the dedicated identity-refactor task, but it must represent both:
+The provider-neutral canonical market identity contract preserves explicit owner mapping, no silent auto-map and existing MOEX mappings without fabricating T-Invest mappings. ISIN/ticker/class-code-like values are validation/discovery/display metadata, not necessarily the canonical key. Preview and mapping UI stay provider-neutral. Do not duplicate T-Invest `class_code` into `market` and `boardid` to fit the old schema. The contract represents both:
 
 - MOEX ISS board-aware identity;
 - T-Invest `instrument_uid` identity;
@@ -15328,17 +15289,15 @@ are allowed because they materially improve analysis of an explicitly exported f
 <a id="c10-ai_analysis_bundle-1-consumer-implementation-constraints"></a>
 #### Consumer implementation constraints
 
-Issue #129 may implement assembly/export on top of this contract, subject to independent review.
-It must:
+The AI Analysis Bundle exporter must:
 
 1. remain a read-only query path with no cloud or LLM call;
 2. map only allowlisted fields into dedicated DTOs;
 3. reuse the authoritative services in the table above;
 4. assign deterministic export-local refs and stable ordering;
 5. validate the generated instance against the declared schema before offering it for download;
-6. add integration tests proving no persistence writes and no technical-secret fields;
-7. keep UI/download behavior, filename, and explicit owner action in #129 scope rather than
-   retrofitting them into R07-01.
+6. retain integration tests proving no persistence writes and no technical-secret fields;
+7. retain the accepted UI/download behavior, filename, and explicit owner action.
 
 <a id="c10-ai_financial_review-1"></a>
 ### Financial review composition and consumer constraints
@@ -15993,7 +15952,7 @@ secret fields, and unchanged behavior of the three existing export families.
 <a id="c10-portfolio_review_package-1"></a>
 ### Portfolio review identity and scope
 
-**Status:** first bounded slice for [issue #237](https://github.com/LTstripes/hermes-finance/issues/237).
+Historical design and acceptance: [#237](https://github.com/LTstripes/hermes-finance/issues/237).
 
 **Contract:** `hermes.finance.portfolio_review_package` version `1.1.0`.
 
@@ -16009,23 +15968,11 @@ technical/diagnostic export and is not the default choice in Export UI.
 
 
 <a id="c10-portfolio_review_package-1-scope-of-this-slice"></a>
-#### Scope of this slice
+#### Scope
 
-This slice records the gap audit, freezes the transport contract, and provides the
-local owner-triggered portfolio-review handoff. It adds a read-only package
-endpoint, a human-readable companion report, and a preview/download UI. It does
-not upload data, call a cloud service or LLM, persist an export, or refresh a
-provider.
+The package is a local owner-triggered read-only export: a package endpoint, a human-readable companion and a preview/download UI. It never uploads data, calls a cloud service or LLM, persists an export, or refreshes a provider.
 
-The current `hermes.finance.ai_analysis_bundle` contract is the source
-implementation for the first adapter. The review package `1.1.0` reports the bundle
-schema version it was projected from in `metadata.source_contract_version`, so that
-metadata advances with the bundle instead of being frozen at the initial value. The
-review package
-is one new output contract, not a second financial model: its sections deliberately reuse
-the existing bundle's money, availability, provenance, payout-counting, and
-closed-month semantics. A later assembler maps existing DTOs/read models into this
-contract without recalculating them.
+The package `1.1.0` projects the existing AI Analysis Bundle; `metadata.source_contract_version` identifies the bundle version actually used. It reuses existing authoritative money, availability, provenance, payout-counting and closed-month semantics without recalculating them.
 
 <a id="c10-portfolio_review_package-58"></a>
 ### Portfolio review profiles and coverage

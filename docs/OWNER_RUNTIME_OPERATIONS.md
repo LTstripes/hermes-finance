@@ -444,17 +444,7 @@ Existing restore replaces the **currently running profile’s** database after a
 <a id="o1-0014-launcher-runtime-profile-safety-77-72-sequence"></a>
 #### 7.2 Historical sequence and retained safety requirements
 
-1. The former `Refresh Preview from production backup` Launcher action is no longer available. A replacement must be explicitly accepted before use. Daily Start must not perform this implicitly.
-2. Preview must be stopped. v1 also requires Stable to be stopped so there is no confusion about which instance owns `8000` and so the copy is taken against a quiet runtime. If a current production backup already exists, creating that backup may use the existing SQLite online backup API while Stable is still running; the **copy into Preview** still happens with Preview stopped.
-3. Create or select a production backup from Stable’s ignored `data/backups/` using the existing backup mechanism (`create_backup` / `finance_backup_*.sqlite3`). Do not copy a live locked `finance.db` by raw filesystem copy if a backup file is available.
-4. Validate the backup as SQLite (`integrity_check`, readable `alembic_version`). Do **not** require the backup schema to match the Preview checkout’s head — Preview may be newer.
-5. Write into the Preview `data_dir` only:
-    - replace preview `finance.db` with a copy of that backup file;
-    - do not write into the canonical production database or production `data/backups/`;
-    - write/replace `.hermes-data-identity.json` with `kind=preview`, `profile_id`, `source=production_backup`, `source_backup_id`, `copied_at`, and source Alembic heads. No financial values.
-6. Further Preview starts run Alembic only against the preview database. Production remains untouched.
-7. Refreshing the copy later is another explicit owner action. It overwrites Preview data, not production.
-
+The retired Launcher workflow is retained in [historical evidence](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/OWNER_RUNTIME_OPERATIONS.md#o1-0014-launcher-runtime-profile-safety-77-72-sequence), not as an executable procedure. An accepted replacement must keep Preview stopped during copying and preserve the production quiet/ownership boundary; use a verified SQLite backup (integrity and readable Alembic version, not necessarily Preview head), write only the isolated Preview data path and its verified identity sidecar, and migrate only Preview. Refresh is explicit and may overwrite Preview, never production. Daily Start must not copy data; do not manually construct a sidecar or improvise a producer. The linked historical sequence retains the exact original safety/identity fields for evaluating a replacement, not permission to execute it.
 
 <a id="o1-0014-launcher-runtime-profile-safety-77-73-one-way-rule"></a>
 #### 7.3 One-way rule
@@ -854,14 +844,9 @@ An authorized local operations Worker executes the bounded workflow and reports 
 
 
 <a id="o3-owner_runtime_operations-124-11-launcher-state-after-585--586-and-629"></a>
-#### 11. Launcher state after #585 / #586 and #629
+#### 11. Retired Launcher
 
-#585 path-gating and #586 compact shell are historical implementation evidence.
-Local removal is complete and #629 retired the repository source/package/tests/jobs.
-No further Launcher installation or UX work is implied. Shared direct startup,
-backup, prepared-runtime and recovery contracts remain in force; their
-`RuntimeConfig`/`launcher-production-backup` inputs follow the direct-operations
-runtime inventory defined in section 13, not the deleted shell.
+The shell, local shortcuts and repository source/package/tests/jobs are retired. Shared direct startup, backup, prepared-runtime and recovery contracts remain in force, including historical helper/input names. Use current direct-operations inventory and commands, not the old shell. [Historical removal evidence](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/OWNER_RUNTIME_OPERATIONS.md#o3-owner_runtime_operations-124-11-launcher-state-after-585--586-and-629).
 
 <a id="o3-release_automation-7"></a>
 ### Guarded publication and immutable release notes
@@ -1625,6 +1610,8 @@ and do not replace missing Finance CI with Health evidence.
 
 <a id="o5-workspace_janitor-3-historical-deployment"></a>
 #### Historical deployment
+
+See [retained historical context](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/OWNER_RUNTIME_OPERATIONS.md#o5-workspace_janitor-3-historical-deployment); current retirement rules follow.
 
 <a id="o5-workspace_retirement-8"></a>
 ### Recoverable retirement, journals and explicit restore
