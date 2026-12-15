@@ -10884,7 +10884,7 @@ Capital-history/analytics eligibility is unrelated and remains unchanged.
 
 R03-16 defines only the new **lower eligibility boundary**. If a consumer already has an accepted upper/as-of scope, it keeps that scope and applies the lower boundary inside it.
 
-R03-17 must not use this task as permission to redesign historical as-of semantics of Dashboard/Goals/exports beyond what their existing contracts require.
+The eligibility boundary does not change the existing historical as-of semantics of Dashboard, Goals or exports.
 
 
 <a id="c8-0008-passive-income-history-eligibility-17-7-ui-and-read-contract-metadata"></a>
@@ -11450,7 +11450,7 @@ paths; plus frontend tests for editing and unknown-vs-0 display.
 <a id="c8-deterministic_insights-1"></a>
 ### Deterministic predicates and implications
 
-**Status:** implementation contract for issue #178.
+Historical design: #178.
 **Contract version:** `deterministic_insights_v1`
 **Ruleset version:** `v1`
 **Endpoint:** `GET /api/months/{month_id}/deterministic-insights`
@@ -11537,13 +11537,7 @@ version is echoed in the response so that cash-flow signals remain auditable.
 <a id="c8-deterministic_insights-1-reconciliation-and-ai-analysis-bundle-boundaries"></a>
 #### Reconciliation and AI Analysis Bundle boundaries
 
-The #170 normalized broker-reconciliation result is transient and is produced
-only during an explicit provider preview.  It is not persisted.  The v1 GET
-endpoint therefore does not call #170, cache its result, or emit a broker
-reconciliation insight from absent data.  A future follow-up may pass an
-already-built normalized result into a pure evaluator or add an additive
-preview-response integration, without introducing persistence or background
-provider work.
+The historical #170 live broker-reconciliation preview is retired under C4. The v1 GET endpoint does not call that provider, cache a normalized preview result, or emit a broker-position reconciliation insight from absent data. This retirement does not remove the independent persisted payout-reconciliation insight based on Close readiness.
 
 The optional deterministic-insights section is preserved in current AI Analysis Bundle schema `1.5.0` with strict allowlists and version
 invariants. This task's additive data-quality fields do not add deterministic
@@ -11645,7 +11639,7 @@ Required reason codes for this slice include:
 
 
 <a id="c8-r07-06a-risk-allocation-contract-10-implemented-metrics-in-this-slice"></a>
-#### Implemented metrics in this slice
+#### Implemented metrics
 
 
 <a id="c8-r07-06a-risk-allocation-contract-10-allocation-by-explicit-type--asset-class"></a>
@@ -13526,7 +13520,7 @@ counter; notes do not. Legacy conversion preserves both forecast sides.
 <a id="c9-freshness_provenance-1"></a>
 ### Independent freshness clocks and provenance
 
-**Status:** implementation contract for issue #139.
+Historical design: #139.
 **Endpoint:** `GET /api/months/{month_id}/freshness-provenance`
 **Assembly:** `hermes_finance.services.freshness_provenance.build_freshness_provenance_summary`
 
@@ -13802,78 +13796,29 @@ If authentication is rejected, verify that the token is a current **read-only** 
 `--write-fixture` is optional and is not needed for a routine owner acceptance probe. Use it only when intentionally refreshing the sanitized deterministic fixture after an official API shape change; review the generated public fixture before committing it.
 
 <a id="c9-reconciliation-normalized-contract-8"></a>
-### Normalized comparison states and eligibility
+### Retired Alfa Pro normalized comparison (historical compatibility)
+
+The live Alfa Pro comparison was retired in #1036; [C4](#c4-0016-owner-approved-alfa-baseline-and-broker-mappings-19) owns the current removal and retained history rules. There is no live snapshot/reconciliation transport or provider-preview authority from this contract. Historical observations and accepted facts keep their original meanings. The old normalized API, state vocabulary and privacy/eligibility rules are retained in [the historical contract](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/ARCHITECTURE_AND_CONTRACTS.md#c9-reconciliation-normalized-contract-8) for interpreting old evidence, not as current implementation instructions.
 
 <a id="c9-reconciliation-normalized-contract-8-endpoint"></a>
-#### Endpoint
+#### Retired endpoint
 
-`POST /api/months/{reporting_month_id}/broker-reconciliation-preview`
-
-`POST /api/months/{reporting_month_id}/reconciliation-preview` is an equivalent
-short alias. The request has the existing broker snapshot preview mapping
-shape:
-
-```json
-{
-  "accounts": [
-    {"hermes_account_id": 1, "provider_account_id": "SYN-ACCOUNT-001"}
-  ],
-  "instruments": [
-    {"hermes_instrument_id": 10, "provider_instrument_id": "SYN-INSTRUMENT-001"}
-  ],
-  "expected_rows": [
-    {"hermes_account_id": 1, "instrument_id": 10, "fingerprint": "..."}
-  ],
-  "expected_snapshot_fingerprint": "..."
-}
-```
-
-`expected_rows` and `expected_snapshot_fingerprint` are optional. When present,
-they reuse the accepted preview/apply fingerprint semantics and a mismatch
-returns a stale, non-actionable result. The provider is called only during
-this explicit request.
-
+[Original contract, historical only](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/ARCHITECTURE_AND_CONTRACTS.md#c9-reconciliation-normalized-contract-8-endpoint).
 
 <a id="c9-reconciliation-normalized-contract-8-normalized-position-states"></a>
-#### Normalized position states
+#### Historical normalized position states
 
-Each response `rows[]` item has exactly one canonical `state`:
-
-| State | Meaning |
-|---|---|
-| `matched` | Account/instrument identity is resolved and Decimal quantities are equal. |
-| `differs` | Identity is resolved and the provider/local quantities differ. |
-| `missing_local` | A resolved provider position has no local Finance position. |
-| `missing_provider` | A local Finance position has no resolved provider row. |
-| `unresolved` | Mapping, duplicate identity, quantity, compatibility or freshness prevents a safe comparison. |
-
-An unresolved provider position is retained as a row with an explicit
-`reason`; it is never silently relabelled as `missing_local`. Safe display
-identifiers are limited to the existing mapping contract and normalized
-account/instrument label, ticker and ISIN fields where available.
-
+[Original contract, historical only](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/ARCHITECTURE_AND_CONTRACTS.md#c9-reconciliation-normalized-contract-8-normalized-position-states).
 
 <a id="c9-reconciliation-normalized-contract-8-values-and-gates"></a>
-#### Values and gates
+#### Historical comparison values and gates
 
-- `provider_broker_unit_price`, `provider_accounting_price`,
-  `provider_market_value`, `provider_accrued_interest_nkd` and
-  `provider_unrealized_result` are comparison-only observations. Their names
-  are listed in `comparison_only_fields`; none can overwrite Finance values.
-- Identity reuses explicit account mapping, explicit instrument mapping and
-  exact unique ISIN matching from the accepted reconciliation preview.
-- An incomplete, stale, non-eligible or compatibility-unknown snapshot is
-  fail-closed. The response keeps the diagnostic state/reason and exposes no
-  actionable position rows.
-- `diagnostics` and `diagnostic_report` reuse the sanitized Alfa compatibility
-  and fingerprint contract. They contain no raw provider payload, credential,
-  private value or runtime path.
-- `read_only` is always `true` and `eligible_for_apply` is always `false` for
-  this slice. There is no new apply endpoint, transaction import or background
-  refresh.
+[Original contract, historical only](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/ARCHITECTURE_AND_CONTRACTS.md#c9-reconciliation-normalized-contract-8-values-and-gates).
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18"></a>
-### Exact MOEX identity and source units
+### Exact MOEX identity and source units (retained adapter and historical contract)
+
+Direct MOEX ISS is disabled for production quote refresh; [production routing](../backend/src/hermes_finance/market_data/routing.py) returns unsupported for MOEX identities, including live verification. The rules below describe the retained adapter, its historical mappings, quote interpretation and provenance. They are not instructions to activate a production MOEX path. Current T-Invest authority and bounded official identity/denomination lookup are specified above and in C4; no data-usage permission is inferred from parser availability.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-decision"></a>
 #### Decision
@@ -13882,7 +13827,7 @@ account/instrument label, ticker and ISIN fields where available.
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-1-scope-of-supported-instruments-in-04"></a>
 #### 1. Scope of supported instruments in 0.4
 
-Automatic MOEX quote refresh supports only:
+The retained MOEX quote adapter supports only:
 
 - `stock`;
 - `fund`;
@@ -14134,18 +14079,13 @@ Mapping is instrument-level reference configuration and may be edited independen
 
 Technical architecture and parser work are allowed to proceed before production activation, but the product must not assume that unauthenticated delayed ISS automatically grants every intended automated-use right.
 
-Before R04-06 is accepted for real live apply, and again before 0.4 release, the owner/reviewer must record one of:
+The historical MOEX activation gate required one of the following before real live apply; the accepted production provider was changed to T-Invest. Any future MOEX production activation would require a new explicit accepted decision, not reuse of an old implementation task:
 
 1. the applicable MOEX terms/service explicitly permit this local single-user button-triggered usage; or
 2. the owner has obtained/accepted the appropriate MOEX information service/terms; or
 3. the production provider is changed to another source whose terms permit the intended use.
 
-Until that gate is recorded:
-
-- R04-02 may implement the provider adapter, deterministic parsers, mocked/public synthetic fixtures and a developer-only bounded live probe;
-- no startup/background fetch;
-- no release claim that live automated MOEX refresh is production-authorized;
-- normal stable `main` remains unaffected.
+Retained adapter code, deterministic parsers, mocked/public synthetic fixtures and the bounded developer probe do not establish production authority. No startup/background fetch or release claim that live automated MOEX refresh is authorized.
 
 This is a data-source usage gate, not a change to the local-only/no-auth architecture.
 
