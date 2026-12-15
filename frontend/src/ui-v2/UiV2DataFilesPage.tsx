@@ -15,7 +15,6 @@ import {
 import { listMonths } from "../api/months";
 import type { BackupMetadata, ReportingMonth, RestoreResponse } from "../api/types";
 import { MyBrokerImportPanel } from "../components/MyBrokerImportPanel";
-import { PortfolioReviewPackagePanel } from "../components/PortfolioReviewPackagePanel";
 import {
   Button,
   ButtonLink,
@@ -715,7 +714,6 @@ export default function UiV2DataFilesPage() {
                   </Button>
                 </div>
               </section>
-              <PortfolioReviewPackagePanel />
               <MyBrokerImportPanel />
             </div>
           </details>
