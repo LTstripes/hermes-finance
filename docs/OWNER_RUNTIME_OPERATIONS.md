@@ -4,9 +4,19 @@ Current normative handbook. Historical evidence and section-by-section provenanc
 
 [1. Runtime roles, binding, Prepare/Validate/Start](#o1) | [2. Test, scratch, local UAT and read-only diagnosis](#o2) | [3. Publication, backup-first update and separate Start](#o3) | [4. Backup, restore and ambiguous results](#o4) | [5. Inventory, frozen-plan deletion and recoverable retirement](#o5) | [6. Provider configuration and diagnostics](#o6)
 
+### Find a rule by task
+
+Use the relevant operation and its safety prerequisites; historical recipes are not executable instructions.
+
+- **Prepare or Start** — [Exact preparation](#o1-owner_runtime_operations-41-4-prepare-an-exact-checkout) · [Start](#o1-owner_runtime_operations-41-5-deterministic-start) · [Identity and production exclusions](#o1-0014-launcher-runtime-profile-safety-77-4-production-data-protection).
+- **Test or isolated Preview** — [OPS03 preparation](#o2-owner_runtime_operations-80-6-exact-previewuat-preparation) · [Preview port](#o1-preview-port) · [Owner-only copy boundary](#o1-0014-launcher-runtime-profile-safety-77-7-uat-copy-process).
+- **Publish or update Stable** — [Release sequence](#o3-owner_runtime_operations-124-9-normal-future-release-sequence) · [Backup-first update](#o3-owner_runtime_operations-100-7-explicit-stable-update) · [Guarded publication](#o3-release_automation-7).
+- **Backup or recovery** — [Managed backup/rehearsal](#o4-owner_runtime_operations-155) · [Restore ambiguity](#o4-ui_v2_completion_closeout_2026-09-20-46) · [Protected recovery](#o4-0017-protected-offsite-backup-and-recovery-9).
+- **Workspace cleanup** — [Frozen plan](#o5-owner_workspace_cleanup-1) · [Recoverable retirement](#o5-workspace_retirement-8).
+
 <a id="o1"></a>
 
-Direct operations consume the retained profile/identity/exclusion safeguards below. References to Launcher in that historical contract identify the shared protection mechanism, not an installed shell or a requirement to recreate its UI/config. Current direct-operations runtime inventory and command inputs in O2–O4 take precedence over the retired shell representation.
+Direct operations use the retained profile/identity/exclusion safeguards below. [ADR 0014](adr/0014-launcher-runtime-profile-safety.md) retains the historical Launcher shell/config examples; they are not current commands. Current runtime inventory and command inputs in O2–O4 take precedence.
 
 ## 1. Runtime roles, binding, Prepare/Validate/Start
 
@@ -112,7 +122,7 @@ Exactly one profile may have `type=stable`. Preview and experiment profiles may 
 | Startup | Existing `scripts/start-local.ps1` |
 | Network | Loopback `127.0.0.1:8000` |
 | Migrations | Inherit current production behaviour: `hermes-finance-api` runs `alembic upgrade head` on **this** database only |
-| Git | Launcher inspects identity; it does not change it |
+| Git | Validate the exact checkout identity; do not change Git state to make validation pass |
 
 Stable is the only application runtime profile allowed to open production data.
 Assigned read-only Owner analysis is separately governed by the [Owner data workflow](DEVELOPMENT.md#d1-owner_data_workflow-5);
@@ -122,8 +132,6 @@ it does not authorize startup/migrations from an experimental checkout.
 <a id="o1-0014-launcher-runtime-profile-safety-77-12-preview"></a>
 #### 1.2 Preview
 
-Example display name: `0.7 Preview`.
-
 | Field | Rule |
 |---|---|
 | Checkout | A separate independent clone, not a worktree of production |
@@ -131,7 +139,7 @@ Example display name: `0.7 Preview`.
 | Source of data | Empty, synthetic, or an **explicit** owner UAT copy from a production backup |
 | Production DB | Never opened, never linked, never migrated |
 | Schema | May be at a different Alembic head than production |
-| Network | Same v1 bind as Stable; see process rules |
+| Network | Same default bind as Stable; explicit isolated Preview port is the bounded exception |
 
 Preview exists so the owner can exercise a future line on realistic private data without giving that data to agents and without mutating production.
 
@@ -152,107 +160,18 @@ An experiment profile is still an **owner runtime**, not an agent workspace. Age
 <a id="o1-0014-launcher-runtime-profile-safety-77-2-folder-and-checkout-model"></a>
 #### 2. Folder and checkout model
 
-Conceptual owner-only layout. Names are examples, not repository requirements:
+Use separate Owner-local independent clones and data directories for Stable, Test/Preview and experiments; each has its own Git directory. See the [current runtime inventory example](schemas/runtime-inventory.example.json) and [historical layout in ADR 0014](adr/0014-launcher-runtime-profile-safety.md).
 
-```text
-<owner-runtime-root>/
-  stable/                      # production runtime clone
-    .env                       # secrets; gitignored
-    data/finance.db            # production DB; gitignored
-    data/.hermes-data-identity.json
-    data/backups/              # production backups; gitignored
-  preview-0.7/                 # independent clone
-    data/finance.db            # UAT copy or dedicated preview DB
-    data/.hermes-data-identity.json
-  experiment-<id>/             # independent clone
-    data/finance.db            # sandbox
-    data/.hermes-data-identity.json
-```
-
-`<owner-runtime-root>` is local owner configuration. It may sit in the same family of locations as today’s production runtime clone and `owner-probes/`. It is never an agent workspace.
-
-Rules:
-
-1. Each profile checkout is an independent Git clone with its own Git directory.
-2. Preview and experiment checkouts must not be linked worktrees of the Stable checkout.
-3. Default database path remains checkout-relative: `data/finance.db`, matching `Settings.database_path`. v1 does not need `HERMES_FINANCE_DATABASE_PATH` if that default is used.
-4. Filename `finance.db` is **not** an identity. Several profiles will have a file of that name.
-5. No junction, symlink, hardlink or other indirection from a preview/experiment data path to production data.
-6. Agents must not receive production, preview/UAT or experiment owner databases, `.env`, backups or private payloads.
-
-Launcher config lives outside Git, in a per-user local directory. The portable location is:
-
-```text
-%LOCALAPPDATA%\HermesFinance\launcher\config.json
-```
-
+- Preview/experiment checkouts are never linked worktrees of Stable. No junction, symlink, hardlink or other indirection to production data.
+- Default DB is checkout-relative `data/finance.db` (Settings.database_path); the name is not an identity. Keep `.env`, data, sidecars and backups outside Git. Absolute mappings are Owner-local.
+- Agents must not receive production, Preview/UAT or experiment Owner databases, secrets, backups or private payloads.
 
 <a id="o1-0014-launcher-runtime-profile-safety-77-3-profile-configuration"></a>
 #### 3. Profile configuration
 
-Minimal JSON. No secrets. No cloud endpoints. Unknown fields fail closed.
+Use the existing [runtime inventory example](schemas/runtime-inventory.example.json) for operations requiring `-RuntimeConfig` (see O4). Its version-1 inventory contains exactly one canonical production checkout/data/database triple and profiles with explicit id/type and absolute checkout/data/database paths. Database must be inside its data directory. Missing, invalid, incomplete, non-canonical inventory or unsupported configuration fails closed when required by the operation. Inventory contains no secrets or cloud endpoints; keep it Owner-local, outside Git.
 
-```json
-{
-  "version": 1,
-  "canonical_production": {
-    "checkout": "<absolute-stable-checkout>",
-    "data_dir": "<absolute-stable-data-dir>",
-    "database": "<absolute-stable-database>"
-  },
-  "profiles": [
-    {
-      "id": "stable",
-      "display_name": "Stable",
-      "type": "stable",
-      "checkout": "<absolute-stable-checkout>",
-      "expected_ref": "refs/tags/v0.6.3",
-      "data_dir": "<absolute-stable-data-dir>",
-      "database": "<absolute-stable-database>",
-      "open_browser": true
-    },
-    {
-      "id": "preview-0.7",
-      "display_name": "0.7 Preview",
-      "type": "preview",
-      "checkout": "<absolute-preview-checkout>",
-      "expected_ref": "origin/r07",
-      "data_dir": "<absolute-preview-data-dir>",
-      "database": "<absolute-preview-database>",
-      "open_browser": true
-    },
-    {
-      "id": "experiment-example",
-      "display_name": "Experiment",
-      "type": "experiment",
-      "checkout": "<absolute-experiment-checkout>",
-      "expected_ref": "<prepared-commit-or-branch>",
-      "data_dir": "<absolute-experiment-data-dir>",
-      "database": "<absolute-experiment-database>",
-      "open_browser": true
-    }
-  ]
-}
-```
-
-Normative fields:
-
-| Field | Meaning |
-|---|---|
-| `version` | Config schema version. v1 understands only `1`. |
-| `canonical_production.*` | Singleton production identity. Required. |
-| `id` | Stable profile key. |
-| `display_name` | Owner-facing label. |
-| `type` | `stable` \| `preview` \| `experiment`. |
-| `checkout` | Absolute path to that profile’s independent clone. |
-| `expected_ref` | Tag, branch or exact commit the checkout must currently resolve to. |
-| `data_dir` | Absolute directory that owns the database and sidecar. |
-| `database` | Absolute SQLite path. Must be inside `data_dir`. |
-| `open_browser` | If true, open `http://127.0.0.1:8000` after health succeeds. |
-
-v1 does **not** make host or port per-profile knobs. Its default bind remains `127.0.0.1:8000`; another host/port in that config is invalid. The separately admitted `start-local.ps1 -PreviewPort` operation above is a bounded CLI exception, not a new profile/config field.
-
-`HERMES_FINANCE_T_INVEST_READ_ONLY_TOKEN` and any other secret remain in the checkout `.env` loaded by existing `Settings`. Launcher config must not copy them.
+The retired shell's `expected_ref`, `display_name` and `open_browser` configuration, its old path and versioned JSON examples remain historical in [ADR 0014](adr/0014-launcher-runtime-profile-safety.md). They are not required fields for today's inventory. Direct operations prove exact code identity through their reviewed SHA/ref, runtime preparation and role-specific guards. They do not make host/port arbitrary profile knobs. Default is `127.0.0.1:8000`; only the explicit bounded Preview CLI exception above selects another port. `HERMES_FINANCE_T_INVEST_READ_ONLY_TOKEN` and other secrets remain in the checkout `.env` loaded by Settings, never copied into runtime inventory.
 
 **Reviewed bond valuations (C7).** An authorized Operator may configure
 `HERMES_FINANCE_REVIEWED_BOND_VALUATION_PATH` with one absolute path to a private
@@ -284,7 +203,7 @@ Do not trust the name `finance.db`. Identity is the **conjunction** of the check
 <a id="o1-0014-launcher-runtime-profile-safety-77-41-canonical-production-registry"></a>
 #### 4.1 Canonical production registry
 
-Launcher config declares exactly one production checkout, data directory and database. Those three paths are resolved before comparison.
+The accepted production registry identifies exactly one production checkout, data directory and database. Those three paths are resolved before comparison.
 
 `type=stable` may start only if its checkout/data/database match that singleton after resolution.
 
@@ -318,11 +237,11 @@ Read Git from the profile checkout:
 Fail closed if:
 
 - the checkout is not a Git work tree;
-- `expected_ref` does not resolve to the current `HEAD`;
+- the operation's expected ref/exact SHA does not identify current `HEAD`;
 - Stable or Preview has a dirty work tree (unknown code identity);
 - preview/experiment `git-common-dir` equals the Stable `git-common-dir` (linked worktree of production).
 
-The launcher never changes Git state to make these checks pass.
+Validation never changes Git state to make these checks pass.
 
 
 <a id="o1-0014-launcher-runtime-profile-safety-77-44-data-sidecar"></a>
@@ -356,7 +275,7 @@ Matching rules:
 
 The sidecar must not contain financial values, tokens or owner payload.
 
-v1 does **not** add a financial-schema table for this. A future optional Alembic stamp is allowed only as a later additive guard; it is not required to accept this ADR.
+The sidecar is not a financial-schema table or an Alembic stamp.
 
 
 <a id="o1-0014-launcher-runtime-profile-safety-77-45-why-this-is-enough-for-v1"></a>
@@ -370,11 +289,11 @@ Path + file-id + independent Git directory + sidecar + singleton production regi
 
 Fail closed at the first failed step. Do not start `start-local.ps1`. Do not open the browser. Do not migrate.
 
-1. **Config valid.** JSON parses; `version == 1`; required fields present; exactly one `stable`; `canonical_production` present; no secrets fields.
+1. **Required identity inputs valid.** For operations consuming a runtime inventory, JSON parses, `version == 1`, required fields present, exactly one `stable`, `canonical_production` present and no secret fields. Other direct operations prove the equivalent required identity through their explicit inputs; do not fabricate an inventory or a proof.
 2. **Checkout exists.** Profile `checkout` is a directory containing `scripts/start-local.ps1`, `backend/pyproject.toml` and `frontend/package.json`.
 3. **Data path allowed for type.** Database path is under `data_dir`; `data_dir` is not a parent of another profile’s checkout in a way that aliases production data. Preview/experiment paths are not the canonical production paths.
 4. **Preview/experiment do not reference production data.** Resolved path and file-id checks from §4.2; sidecar rules from §4.4; Git common-dir check from §4.3.
-5. **Code identity is known.** `HEAD` matches `expected_ref`. App version is readable from that checkout (`hermes_finance.__version__` / health contract). Stable/Preview dirty trees fail.
+5. **Code identity is known.** `HEAD` matches the operation's reviewed ref/exact SHA. App version is readable from that checkout (`hermes_finance.__version__` / health contract). Stable/Preview dirty trees fail.
 6. **Schema compatibility is known.** Open the target database read-only if it exists. Read `alembic_version`. Load that checkout’s Alembic script directory.
     - missing database: allowed for `experiment`; for `stable`/`preview` allowed only when the owner is creating a new dedicated file, not by aliasing production;
     - current revision unknown to this checkout: fail;
@@ -384,7 +303,7 @@ Fail closed at the first failed step. Do not start `start-local.ps1`. Do not ope
 7. **Port allowed.** The default `127.0.0.1:8000`, or the explicitly admitted Preview port above, is free. Start does not pick a fallback port.
 8. **Guarded startup.** Invoke the profile checkout’s `scripts/start-local.ps1` with working directory = checkout root. Do not reimplement frontend build, Alembic, uvicorn bind or health probes in a weaker form.
 9. **Health check.** Existing probes remain authoritative: `http://127.0.0.1:8000/api/health`, `/api/months` and `/` containing `<title>Finance</title>`. Health `version` should match the checkout identity shown in the UI.
-10. **Open the app.** If `open_browser` is true, open `http://127.0.0.1:8000`. Loopback only.
+10. **Open the app.** Use the verified ready loopback URL of the authorized Start; the retired shell's `open_browser` flag is not a direct-operations requirement.
 
 `start-local.ps1` forces `HERMES_FINANCE_HOST=127.0.0.1`, `HERMES_FINANCE_RELOAD=false` and port 8000 by default. Only its validated explicit Preview parameter supplies a different child port. An inherited environment value is not admission or a global port override.
 
@@ -394,14 +313,14 @@ Fail closed at the first failed step. Do not start `start-local.ps1`. Do not ope
 
 | State | Result | Owner-facing reason (normative sense) |
 |---|---|---|
-| Config missing / invalid JSON / unknown `version` | Fail | Launcher config is invalid |
+| Required runtime inventory missing / invalid JSON / unknown `version` | Fail | Required identity configuration is invalid |
 | Two `stable` profiles | Fail | Only one production profile is allowed |
 | `type=stable` checkout ≠ canonical production checkout | Fail | Stable may use only the production runtime |
 | `type=stable` database ≠ canonical production database | Fail | Stable may use only the production database |
 | `type=preview` or `experiment` path/file-id equals production DB | Fail | This profile cannot open production data |
 | Junction/symlink/hardlink from preview/experiment data to production data | Fail | Data path aliases production |
 | Preview/experiment is a Git worktree of Stable | Fail | Checkout is not independent |
-| `expected_ref` ≠ `HEAD` | Fail | Checkout identity does not match this profile |
+| Expected ref/exact SHA ≠ `HEAD` | Fail | Checkout identity does not match the operation |
 | Dirty work tree on Stable or Preview | Fail | Code identity is ambiguous |
 | Existing preview DB without `kind=preview` sidecar | Fail | Unstamped data is treated as unsafe |
 | Existing experiment DB without `kind=sandbox` sidecar | Fail | Unstamped data is treated as unsafe |
@@ -409,10 +328,10 @@ Fail closed at the first failed step. Do not start `start-local.ps1`. Do not ope
 | Alembic revision ahead of this checkout | Fail | Database was migrated by newer code |
 | SQLite integrity_check fails | Fail | Database file is not a usable SQLite database |
 | Host would not be `127.0.0.1` | Fail | Loopback-only invariant |
-| Port `8000` already listening | Fail | Another Finance instance is running; v1 is single-instance |
+| Selected allowed port already listening | Fail | Port occupied; never stop an unrelated process or switch ports |
 | `scripts/start-local.ps1` missing in checkout | Fail | Guarded startup is unavailable |
-| Health/version/HTML probe fails | Fail / stop | Existing launcher failure path; do not pretend ready |
-| Start requested as “checkout this branch in Stable” | Reject | Launcher is not a Git branch switcher |
+| Health/version/HTML probe fails | Fail / stop owned process | Do not pretend ready |
+| Start requested as “checkout this branch in Stable” | Reject | Start does not switch Git refs |
 | Copy preview DB onto production | Reject (process) | UAT copy is one-way; production restore uses production backups only |
 
 Ambiguous identity is always a failure, never a prompt that defaults to Continue.
@@ -426,7 +345,7 @@ representative Owner data.
 
 This is an owner-only action. It is not part of daily Start. Agents never perform it and never receive the copy.
 
-The Launcher named in the historical sequence below has been retired. No
+The historical copy action has been retired. No
 supported, verified producer for a fresh Preview copy from an ordinary backup is
 currently documented. `prepare-preview.ps1` prepares an existing isolated
 profile; it does not create the copy. Until a producer is accepted, do not
@@ -444,7 +363,7 @@ Existing restore replaces the **currently running profile’s** database after a
 <a id="o1-0014-launcher-runtime-profile-safety-77-72-sequence"></a>
 #### 7.2 Historical sequence and retained safety requirements
 
-The retired Launcher workflow is retained in [historical evidence](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/OWNER_RUNTIME_OPERATIONS.md#o1-0014-launcher-runtime-profile-safety-77-72-sequence), not as an executable procedure. An accepted replacement must preserve the original production quiet/ownership boundary: the former v1 required both Stable and Preview stopped for the copy; only creation of a verified SQLite online backup could happen while Stable was running. Verify integrity and readable Alembic version (not necessarily Preview head), write only the isolated Preview data path and its verified identity sidecar, and migrate only Preview. A changed stop boundary requires separate explicit acceptance. Refresh is explicit and may overwrite Preview, never production. Daily Start must not copy data; do not manually construct a sidecar or improvise a producer. The linked historical sequence retains the exact original safety/identity fields for evaluating a replacement, not permission to execute it.
+The retired Launcher workflow is retained in [historical evidence](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/OWNER_RUNTIME_OPERATIONS.md#o1-0014-launcher-runtime-profile-safety-77-72-sequence), not as an executable procedure. An accepted replacement must preserve the original production quiet/ownership boundary: the former v1 required both Stable and Preview stopped for the copy; only creation of a verified SQLite online backup could happen while Stable was running. Create or select only a verified production backup from Stable's ignored `data/backups/` using `create_backup` / `finance_backup_*.sqlite3` or SQLite online backup. Never copy a live locked `finance.db` by raw filesystem copy. Verify integrity and readable Alembic version (not necessarily Preview head), write only the isolated Preview data path and its verified identity sidecar, and migrate only Preview. A changed stop boundary requires separate explicit acceptance. Refresh is explicit and may overwrite Preview, never production. Daily Start must not copy data; do not manually construct a sidecar or improvise a producer. The linked historical sequence retains the exact original safety/identity fields for evaluating a replacement, not permission to execute it.
 
 <a id="o1-0014-launcher-runtime-profile-safety-77-73-one-way-rule"></a>
 #### 7.3 One-way rule
@@ -465,7 +384,7 @@ upgrade_database(settings.database_path)  # alembic upgrade head
 then serve
 ```
 
-This ADR does not change that behaviour. Protection is that **the database path `upgrade_database` sees is the profile’s own file**.
+Protection is that **the database path `upgrade_database` sees is the profile’s own file**.
 
 | Profile | What may be migrated | What must not be migrated |
 |---|---|---|
@@ -485,11 +404,9 @@ Default binding remains **single-instance on 8000**; the bounded Preview excepti
 
 - Only one runtime may own port 8000.
 - Ordinary/Stable, recovery and scratch bind `127.0.0.1:8000`; only an explicitly admitted Preview Start may select a separate port.
-- If port `8000` is taken, Start fails. The launcher does not auto-kill the occupant.
+- If the selected allowed port is taken, Start fails. Never auto-kill the occupant.
 - Simultaneous Stable + Preview is allowed only through the explicit isolated Preview Start contract above; default Start never switches ports.
-- `scripts/dev.ps1` (`8000` + `5173`) is outside the launcher. If a dev stack already holds `8000`, owner Start fails closed — same as today.
-
-Rationale: current production launcher, health probes, ADR 0004 Host/Origin behaviour and owner habit all assume one local app at `8000`. Dual bind (`8001` for Preview) plus “which window is production?” is a later convenience, not a v1 safety requirement.
+- `scripts/dev.ps1` (`8000` + `5173`) is a separate development path. If it holds `8000`, ordinary owner Start fails closed.
 
 The explicit Preview port contract above is the accepted narrow exception. It does not add arbitrary host/profile/network configuration or change the copy/recovery authority boundaries.
 
@@ -1611,7 +1528,7 @@ and do not replace missing Finance CI with Health evidence.
 <a id="o5-workspace_janitor-3-historical-deployment"></a>
 #### Historical deployment
 
-See [retained historical context](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/OWNER_RUNTIME_OPERATIONS.md#o5-workspace_janitor-3-historical-deployment); current retirement rules follow.
+See the [historical deployment record](archive/2026-10-18/docs/WORKSPACE_JANITOR.md#historical-deployment) for #685. It is not current task readback or authorization to enable permanent deletion; current retirement rules follow.
 
 <a id="o5-workspace_retirement-8"></a>
 ### Recoverable retirement, journals and explicit restore

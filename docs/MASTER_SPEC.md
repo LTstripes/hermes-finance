@@ -4,6 +4,17 @@ Current normative handbook. Historical evidence and section-by-section provenanc
 
 [1. Purpose and product boundaries](#p1) | [2. Monthly workflows](#p2) | [3. Screens and honest interpretation](#p3) | [4. Supported source families](#p4) | [5. Goals, scenarios and exports](#p5) | [6. Desktop UX](#p6)
 
+### Find a rule by task
+
+Read the relevant product subsection and its linked financial contract; do not reread all P for a localized change.
+
+- **Month, statement import, Close/Reopen** — [Monthly path](#p2-statement-led-target) · [Manual month lifecycle](#p2-master_spec-931) · [C3 Close](ARCHITECTURE_AND_CONTRACTS.md#c3-user-close-warnings).
+- **Expenses, reserve and recurring payments** — [Diary](#p2-spending-diary) · [Reserve](#p2-spending-reserve).
+- **Capital, income, historical scope** — [Home/Capital](#p3-ui_v2_analytics_reconciliation-86-home-and-capital) · [Income](#p3-ui_v2_analytics_reconciliation-86-income).
+- **Returns, account and instrument detail** — [Returns workspace](#returns-workspace) · [Period and scope](#p3-performance_ui_v2_contract-34-4-период-и-состав).
+- **Sources, goals, exports** — [Source families](#p4) · [Goals/scenarios/exports](#p5).
+- **Visual change, actions or layout** — [Formatting/states](#p6-master_spec-1152) · [Action hierarchy and disclosure](#p6-030-55) · [Density](#p6-030-owner-review-2026-08-12-24).
+
 <a id="p1"></a>
 ## 1. Purpose and product boundaries
 
@@ -16,6 +27,7 @@ Reporting month and snapshot date are separate identities. A month may contain a
 <a id="p2"></a>
 ## 2. Monthly workflows
 
+<a id="p2-spending-reserve"></a>
 ### Подушка в разделе расходов (#1235)
 
 Кнопка «Настроить подушку» раскрывает форму. В ней владелец выбирает доступные
@@ -27,6 +39,7 @@ Reporting month and snapshot date are separate identities. A month may contain a
 Целевые деньги на продление входят в выбранный остаток один раз. Загрузка
 расходов и настройка подушки независимы от закрытия.
 
+<a id="p2-spending-diary"></a>
 ### Расходы и единая лента операций (#1227, #1233)
 
 В разделе «Категории» выбор типа расходов меняет состав операций, суммы категорий и итог. Если в одной категории есть обязательные и комфортные покупки, каждый фильтр показывает свою часть. На графике истории возвраты могут опустить расходы ниже нуля.

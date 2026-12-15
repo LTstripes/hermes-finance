@@ -16,9 +16,10 @@ Read the relevant sections and their dependencies, not the entire handbook for e
 - **Change a portfolio return calculation** — [XIRR and TWRR prerequisites](#c7-r08-01c-performance-availability-12-xirr-and-twrr-prerequisites) · [XIRR cash flows](#c7-r08-02-portfolio-xirr-8-cash-flow-convention) · [Exact TWRR availability](#c7-r08-03-twrr-contract-recon-32-exact-twrr-availability-rule).
 
 - **Change actual passive income or its goal/forecast eligibility** — [Canonical average](#c2-master_spec-668-105-средний-фактический-пассивный-доход) · [Consumer rules](#c8-0008-passive-income-history-eligibility-17-5-one-eligibility-source-for-all-derived-historical-passive-income-consumers).
-- **Change statement identity, trade and payout acceptance** — [C4 identity and provenance](#c4) · [C5 money and trades](#c5) · [C3 close and source authority](#c3).
-- **Change a saved instrument reference card or market-data provider** — [C9 provider authority](#c9).
-- **Change AI export** — [Financial review composition](#c10-ai_financial_review-1) · [C10 format compatibility](#c10).
+- **Change statement identity, trade and payout acceptance** — [Original-bound identity](#c4-mybroker_identity-7) · [Money occurrences](#c5-mybroker_money_candidates-1) · [Intake transaction boundary](#c3-source_intake-8-api-and-transaction-boundaries) · [Close rules](#c3-user-close-warnings).
+- **Change a saved instrument reference card or market-data provider** — [Saved reference card](#c9-saved-instrument-reference-card) · [T-Invest quote/payout authority](#c9-t-invest-market-data-1).
+- **Change AI export** — [Review composition](#c10-ai_financial_review-1-2-composition-boundary) · [Privacy](#c10-ai_financial_review-1-5-provenance-and-privacy) · [Versioning](#c10-ai_financial_review-1-6-versioning-and-compatibility).
+- **Change a statement instrument result or Returns read reuse** — [Instrument result](#c7-source_instrument_returns-1) · [Projection reuse](#returns-month-projection-reuse).
 
 <a id="c1"></a>
 
@@ -10882,7 +10883,7 @@ Capital-history/analytics eligibility is unrelated and remains unchanged.
 <a id="c8-0008-passive-income-history-eligibility-17-6-existing-consumer-upper-boundas-of-semantics-are-not-redefined-here"></a>
 #### 6. Existing consumer upper-bound/as-of semantics are not redefined here
 
-R03-16 defines only the new **lower eligibility boundary**. If a consumer already has an accepted upper/as-of scope, it keeps that scope and applies the lower boundary inside it.
+This setting defines only the **lower eligibility boundary**. If a consumer already has an accepted upper/as-of scope, it keeps that scope and applies the lower boundary inside it.
 
 The eligibility boundary does not change the existing historical as-of semantics of Dashboard, Goals or exports.
 
@@ -10890,7 +10891,7 @@ The eligibility boundary does not change the existing historical as-of semantics
 <a id="c8-0008-passive-income-history-eligibility-17-7-ui-and-read-contract-metadata"></a>
 #### 7. UI and read-contract metadata
 
-R03-17 must expose enough backend-derived metadata for UI/help text without recalculating financial logic in React.
+The read contract exposes enough backend-derived metadata for UI/help text without recalculating financial logic in React.
 
 At minimum the relevant read result(s) must make available:
 
@@ -13277,8 +13278,9 @@ Selective quote Apply reuses its immutable reviewed Preview, exact target snapsh
 
 ## 9. Providers, freshness, reconciliation and source units
 
-T-Invest market data, Alfa current snapshots, MyBroker historical originals, PDF realised payouts and MOEX identity/reference data have separate authority. No provider omission or empty/error result silently deletes facts or proves zero. Reconciliation preview is not Apply eligibility. Retain immutable source/quote provenance, exact Decimal parsing and version-specific typed diagnostics; never invent fallback protocol behavior.
+T-Invest market data, retained historical Alfa snapshot observations, MyBroker historical originals, PDF realised payouts and MOEX identity/reference data have separate authority. No provider omission or empty/error result silently deletes facts or proves zero. Reconciliation preview is not Apply eligibility. Retain immutable source/quote provenance, exact Decimal parsing and version-specific typed diagnostics; never invent fallback protocol behavior.
 
+<a id="c9-saved-instrument-reference-card"></a>
 ### Saved T-Invest instrument reference card (#1132)
 
 The reference card is an independent, persistent source-observation domain keyed
@@ -13818,303 +13820,77 @@ The live Alfa Pro comparison was retired in #1036; [C4](#c4-0016-owner-approved-
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18"></a>
 ### Exact MOEX identity and source units (retained adapter and historical contract)
 
-Direct MOEX ISS is disabled for production quote refresh; [production routing](../backend/src/hermes_finance/market_data/routing.py) returns unsupported for MOEX identities, including live verification. The rules below describe the retained adapter, its historical mappings, quote interpretation and provenance. They are not instructions to activate a production MOEX path. Current T-Invest authority and bounded official identity/denomination lookup are specified above and in C4; no data-usage permission is inferred from parser availability.
+Direct MOEX ISS is disabled for production quotes and live mapping verification ([routing](../backend/src/hermes_finance/market_data/routing.py)); the retained adapter is not a production fallback. T-Invest owns production quotes; the explicit bounded MOEX identity/denomination lookup in C4 is separate and does not establish quote authority. The full [ADR 0009](adr/0009-moex-market-identity-and-quote-semantics.md) and [prior handbook section](https://github.com/LTstripes/hermes-finance/blob/bfe09b9b3f30f6cd6e07b27bed34a80ebc27c82e/docs/ARCHITECTURE_AND_CONTRACTS.md#c9-0009-moex-market-identity-and-quote-semantics-18) preserve the detailed adapter contract and history. The retained rules below protect existing data and code, not a new integration.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-decision"></a>
 #### Decision
 
+No change to current provider authority or financial write paths is authorized by the historical decision.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-1-scope-of-supported-instruments-in-04"></a>
 #### 1. Scope of supported instruments in 0.4
 
-The retained MOEX quote adapter supports only:
-
-- `stock`;
-- `fund`;
-- `bond`.
-
-A candidate is eligible only when the quote can be represented in the application's existing RUB per-unit money model without FX conversion.
-
-The following remain manual/unsupported in 0.4:
-
-- `currency`;
-- `gold`;
-- `other`;
-- any stock/fund/bond whose applicable quote or required face-value conversion is not RUB-compatible;
-- frozen/unlisted/non-MOEX assets without a valid compatible board mapping.
-
-Unsupported is a normal product state, not a system error. Manual prices remain a first-class workflow wherever `manual_price_allowed` permits them.
-
+The retained quote adapter supports stock/fund/bond only with a compatible RUB per-unit representation and no inferred FX; unsupported instruments retain manual pricing where allowed.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-2-canonical-moex-identity"></a>
 #### 2. Canonical MOEX identity
 
-`SECID` alone is not sufficient because one security can exist on more than one trading board and board semantics affect the quote.
-
-The logical canonical external identity is:
-
-```text
-provider = "moex_iss"
-engine
-market
-boardid
-secid
-```
-
-For 0.4 the expected compatible market families are:
-
-```text
-stock/fund -> engine=stock, market=shares
-bond       -> engine=stock, market=bonds
-```
-
-`ISIN` remains a validation/discovery attribute, not the whole identity. `ticker` is a human-facing hint, not a normative external key.
-
-If a local instrument has an ISIN and the candidate MOEX security exposes a different ISIN, the candidate is a hard mismatch and must not be persisted automatically.
-
-The existing `moex_secid` field may participate in migration/discovery, but a fully accepted mapping must include the board-aware logical identity above.
-
+Preserve board-aware `moex_iss` identity (`engine/market/boardid/secid`); SECID alone is insufficient. ISIN/ticker are validation/display attributes; conflicting ISIN is a hard mismatch. Legacy `moex_secid` is not a complete mapping.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-3-mapping-must-be-explicit"></a>
 #### 3. Mapping must be explicit
 
-Discovery may propose candidates; it must not persist a guessed mapping as truth.
-
-Logical mapping states are:
-
-- `unmapped` — no accepted external identity;
-- `mapped` — one explicit accepted MOEX identity;
-- `excluded` — owner has explicitly disabled external quote refresh for this instrument.
-
-If there are multiple compatible candidates/boards and no already accepted mapping, the result is `ambiguous` and requires owner choice.
-
-An exclusion is reversible. It skips the instrument during refresh without deleting manual values. Implementations may preserve the last mapping while disabled, but disabled state must win over the mapping for refresh eligibility.
-
-Exact persistence shape is owned by R04-03, but it must preserve all logical fields above and must not infer a mapping during migration.
-
+Explicit mapping only; ambiguous candidates require owner choice, exclusion is reversible and wins over mapping for refresh eligibility. Never infer mappings in migration or delete manual values.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-4-refresh-is-always-target-dateas-of-never-blindly-now"></a>
 #### 4. Refresh is always target-date/as-of, never blindly "now"
 
-Quote refresh targets one reporting month and therefore one valuation date.
-
-Define:
-
-```text
-target_date = min(reporting_month.snapshot_date, current_date_in_Europe/Moscow)
-```
-
-A MOEX proposal is valid only when:
-
-```text
-price_date <= target_date
-```
-
-The integration must never apply a later quote to an earlier monthly snapshot.
-
-For a current target trading day:
-
-1. use a valid `LAST` trade on the accepted board when available;
-2. otherwise fall back to the latest valid completed trading result on or before `target_date`.
-
-For a historical target date:
-
-1. use the latest valid historical trading-result price on the accepted board on or before `target_date`;
-2. never forward-fill from a later day.
-
-The client may search back at most 30 calendar days from `target_date`. If no valid quote exists in that window, status is `unavailable` and the manual price remains unchanged.
-
-`price_date` is the MOEX trading date of the selected quote, not the local HTTP-fetch date and not an invented reporting-month date.
-
-An optional exchange trade time may be returned as preview metadata, but the current persisted snapshot contract remains date-based.
-
+A quote may not be later than the target (min of snapshot date and Moscow evaluation date). Preserve actual trading date, not fetch/report date. The retained adapter's LAST/history fallback, board rules and 30-day search are specified in ADR 0009.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-5-freshness-policy"></a>
 #### 5. Freshness policy
 
-Freshness is a presentation/apply policy, not a financial formula.
-
-Define quote age:
-
-```text
-age_days = target_date - price_date
-```
-
-Classification:
-
-- `0..7` calendar days -> usable;
-- `8..30` calendar days -> `stale`;
-- older than 30 days -> no proposal / `unavailable`.
-
-This deliberately handles ordinary weekends/holidays without requiring an exchange-calendar dependency in 0.4, while flagging illiquid or suspended instruments.
-
-A stale proposal may be shown, but it is not selected for apply by default and requires explicit per-row owner selection. The UI must display its actual `price_date`.
-
+The retained adapter's historical freshness rules are 0–7 days usable, 8–30 stale, older unavailable; a stale proposal needs explicit row selection. Do not apply these as a new production MOEX path or override current provider policy.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-6-quote-field-semantics-for-stocks-and-funds"></a>
 #### 6. Quote field semantics for stocks and funds
 
-For a compatible stock/fund board:
-
-- current-day primary raw field: `LAST`;
-- historical raw field: the trading-result last/close value for that board/date, parsed according to the ISS history schema;
-- bid/offer midpoint is never synthesized;
-- `BID`, `OFFER`, indicative yields and unrelated reference fields are not fallback prices;
-- settlement/quote currency must be RUB-compatible for the 0.4 write path.
-
-The raw number is interpreted as cash RUB per one instrument only when the board metadata indicates a cash-per-instrument basis (`QUOTEBASIS=R`) or the applicable MOEX schema for the supported shares market defines the value as a monetary per-instrument price.
-
-Non-positive, non-finite or structurally malformed prices are rejected as `malformed_response`.
-
+Use supported cash-per-unit quote basis and documented LAST/history semantics; never synthesize bid/offer midpoint or accept malformed, nonpositive or nonfinite prices.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-7-bond-quote-conversion-is-mandatory-and-exact"></a>
 #### 7. Bond quote conversion is mandatory and exact
 
-MOEX bond prices may be quoted as a percentage of face value. A percentage quote must never be written directly into `market_price_per_unit_kopecks`.
-
-For a RUB bond with:
-
-```text
-QUOTEBASIS = F
-FACEVALUE = face value of one security
-raw_price = percent of face value
-```
-
-the proposed clean price per unit is:
-
-```text
-clean_price_rub = FACEVALUE * raw_price / 100
-```
-
-Conversion uses `Decimal` and the project financial rounding rule `ROUND_HALF_UP`, then stores integer kopecks.
-
-Example with synthetic values:
-
-```text
-FACEVALUE = 1000.00 RUB
-LAST/LASTPRICE = 97.25
-proposed clean price = 972.50 RUB per bond
-```
-
-If `QUOTEBASIS=R`, the raw value is cash per instrument and no percentage conversion is performed.
-
-Unknown quote basis, missing face value for `F`, or non-RUB face/settlement semantics -> `unsupported` or `malformed_response`; never guess.
-
+For RUB face-percentage quotes, exact clean RUB/unit = face value × percentage / 100; cash-per-unit quotes are not converted again. Unknown basis, absent face or incompatible currency is unsupported/malformed; never guess.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-8-accrued-interest-is-deliberately-not-automated-in-04"></a>
 #### 8. Accrued interest is deliberately not automated in 0.4
 
-MOEX exposes accrued-interest data, but 0.4 refresh updates only the existing clean `market_price_per_unit` proposal.
-
-It must not silently overwrite `PositionSnapshot.accrued_interest_kopecks`.
-
-Reason: the current snapshot model treats accrued interest as a separate additive value in market-value calculation, and automatically changing it would extend the financial/storage contract beyond the quote-only release.
-
-Therefore for bonds:
-
-- external proposal = clean price per unit;
-- existing accrued-interest value remains unchanged;
-- UI/provenance must not imply that the MOEX clean quote already includes the locally stored accrued interest.
-
-Automatic accrued-interest sourcing, if wanted later, requires a separate task/contract.
-
+A retained MOEX clean quote never silently overwrites or incorporates the separately stored accrued interest (NKD).
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-9-numeric-parsing"></a>
 #### 9. Numeric parsing
 
-External JSON numeric values must not introduce binary-float financial arithmetic.
-
-Normative boundary rule:
-
-- parse external numeric tokens/values into exact decimal representation immediately;
-- if an HTTP/JSON library materializes a Python/JS float first, convert only from its textual representation and never perform financial arithmetic on the binary float;
-- all bond conversion and RUB/kopeck conversion uses `Decimal` + `ROUND_HALF_UP`;
-- frontend never recomputes the authoritative proposed monetary value.
-
+Parse external values exactly; no binary-float financial arithmetic. Use Decimal/ROUND_HALF_UP and integer kopecks; backend owns monetary values.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-10-preview-and-error-model"></a>
 #### 10. Preview and error model
 
-A batch refresh is allowed to partially succeed.
-
-Per-instrument preview status set:
-
-```text
-ok
-stale
-unmapped
-excluded
-unsupported
-ambiguous
-unavailable
-network_error
-malformed_response
-```
-
-`ok` and explicitly selected `stale` rows are the only rows eligible for later apply.
-
-One failed instrument must not erase successful proposals for other instruments.
-
-A total transport failure may additionally produce a batch-level error, but local stored data remains unchanged.
-
-No background retry loop, cron, daemon or startup fetch is allowed. Retry is an explicit owner action. R04-02 must use bounded HTTP timeouts and bounded request/concurrency behavior.
-
+Retain partial success and explicit error/availability states per ADR 0009; one failure cannot erase valid proposals or change stored values. No background fetch/retry, bounded requests and timeouts, explicit retry only.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-11-draftclosed-month-semantics"></a>
 #### 11. Draft/closed month semantics
 
-Read-only preview may be requested explicitly for a closed month, but it must expose `apply_allowed=false`.
-
-Actual apply:
-
-- is allowed only for a `draft`/explicitly reopened reporting month;
-- must pass the existing editable-month guard on the backend write boundary;
-- never silently reopens or mutates a closed month.
-
-Mapping is instrument-level reference configuration and may be edited independently of historical month values, but editing mapping never rewrites historical snapshots.
-
+A historical/retained read-only preview is not apply authority. Apply is DRAFT/explicitly reopened only, with backend editability and reviewed source/target guards. Mapping edits never rewrite historical snapshots.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-12-data-usage--production-activation-gate"></a>
 #### 12. Data-usage / production-activation gate
 
-Technical architecture and parser work are allowed to proceed before production activation, but the product must not assume that unauthenticated delayed ISS automatically grants every intended automated-use right.
-
-The historical MOEX activation gate required one of the following before real live apply; the accepted production provider was changed to T-Invest. Any future MOEX production activation would require a new explicit accepted decision, not reuse of an old implementation task:
-
-1. the applicable MOEX terms/service explicitly permit this local single-user button-triggered usage; or
-2. the owner has obtained/accepted the appropriate MOEX information service/terms; or
-3. the production provider is changed to another source whose terms permit the intended use.
-
-Retained adapter code, deterministic parsers, mocked/public synthetic fixtures and the bounded developer probe do not establish production authority. No startup/background fetch or release claim that live automated MOEX refresh is authorized.
-
-This is a data-source usage gate, not a change to the local-only/no-auth architecture.
-
+Any future production MOEX quote activation requires a separate accepted product decision and verified permitted usage. Public accessibility or retained adapter/probe code is not authorization.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-13-minimal-immutable-provenance-on-apply"></a>
 #### 13. Minimal immutable provenance on apply
 
-Changing an instrument mapping later must not rewrite the meaning of an already applied historical quote.
-
-Every externally applied quote must retain immutable minimal provenance logically equivalent to:
-
-```text
-provider = moex_iss (or accepted replacement provider)
-engine
-market
-boardid
-secid
-raw_price_kind
-raw_price_basis
-raw_price_decimal
-converted_price_kopecks
-price_date
-fetched_at_utc
-position_snapshot_id / target
-```
-
-Do not persist the full raw provider payload.
-
-`PositionSnapshot.price_source=moex` and `price_date` remain part of the normal snapshot contract. The exact additional storage representation is deferred to R04-06, but it must be snapshot/apply-specific rather than reconstructed from the instrument's current mapping.
+Preserve existing MOEX mappings and historical `PositionSnapshot.price_source=moex`/actual `price_date`. Applied provenance must be immutable and snapshot-specific (provider/board identity, raw kind/basis/decimal, converted amount, observation/fetch dates and target), never reconstructed from today's mapping; do not store full raw provider payloads.
 
 <a id="c9-0010-market-and-broker-provider-strategy-17"></a>
 ### Provider bounded contexts
@@ -16036,6 +15812,7 @@ Both use the same merged payout calendar. The individual summary and ladder
 endpoints remain available for independent reads and retries. The income page
 starts the latest closed month's overview and total income as its route loads.
 
+<a id="returns-month-projection-reuse"></a>
 ### Returns and Month projection reuse
 
 Selected pure GET projections (Returns, month summary/dashboard, securities
