@@ -1238,7 +1238,11 @@ format selector are retired. Retired selectors return an explicit 4xx error.
 Schemas and v2 reference expansion remain available to read and validate already
 saved files; historical file compatibility does not enable old-format generation.
 
-Markdown, JSON, AI analysis bundle, financial review and portfolio review package retain decimal precision, units, nullable values, coverage, reason codes and independent format versions. AI analysis bundle format is `1.5.0`, independent of app release version. Consumer limitations travel with the values; an export incapable of representing partial coverage must not assert complete capital or exact returns. C10 contains the full human-readable contracts; the retained machine schemas/examples remain at their existing paths.
+Portfolio Review Package is an internal source for AI Financial Review. It has
+no standalone preview, profile selector, download or public API. Saved packages
+remain readable under their original schema.
+
+Monthly reports, AI Analysis Bundle, AI Financial Review and saved portfolio packages retain decimal precision, units, nullable values, coverage, reason codes and independent format versions. AI analysis bundle format is `1.5.0`, independent of app release version. Consumer limitations travel with the values; an export incapable of representing partial coverage must not assert complete capital or exact returns. C10 contains the full human-readable contracts; the retained machine schemas/examples remain at their existing paths.
 
 <a id="p6"></a>
 ## 6. Desktop UX
