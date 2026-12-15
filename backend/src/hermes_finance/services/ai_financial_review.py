@@ -31,7 +31,7 @@ from hermes_finance.database import coherent_read_operation
 from hermes_finance.domain import PerformanceScope
 from hermes_finance.domain.liquid_capital import LinkedPairReadModel
 from hermes_finance.domain.values import PercentageRate, RubleAmount
-from hermes_finance.persistence import ReportingMonth
+from hermes_finance.persistence import Account, ReportingMonth
 from hermes_finance.services import ai_review_monthly, ai_review_payloads
 from hermes_finance.services.accounts import list_accounts
 from hermes_finance.services.ai_analysis_bundle import (
@@ -73,6 +73,7 @@ from hermes_finance.services.portfolio_review_package import (
     SCHEMA_VERSION as PACKAGE_SCHEMA_VERSION,
 )
 from hermes_finance.services.portfolio_review_package import (
+    _export_ref_maps,
     assemble_portfolio_review_package,
 )
 from hermes_finance.services.portfolio_twrr import PortfolioTwrrResult, twrr_for_interval
@@ -1333,6 +1334,7 @@ def _future_cash_flows_data(package_future: Mapping[str, object]) -> dict[str, o
 def _goal_deadlines_by_ref(
     session: Session,
     *,
+    account_rows: list[Account],
     account_ref_by_id: Mapping[int, str],
     instrument_ref_by_id: Mapping[int, str],
     current_month_id: int,
@@ -1340,7 +1342,6 @@ def _goal_deadlines_by_ref(
     """Join persisted goal deadlines to the bundle's export-local goal refs."""
 
     used_refs = set(account_ref_by_id.values()) | set(instrument_ref_by_id.values())
-    account_rows = list_accounts(session)
     if not any(row.account_type == "cash" for row in account_rows):
         if any(row.reporting_month_id == current_month_id for row in list_cash_balances(session)):
             _bundle_slug("acct", "cash-balances", used_refs)
@@ -1903,6 +1904,11 @@ def assemble_ai_financial_review(
         generated_at=generated_at,
         forecast_version=version,
     )
+    # These rows and reference assignments belong to this coherent read only.
+    months = list_reporting_months(session)
+    account_rows = list_accounts(session)
+    instrument_rows = list_instruments(session)
+    account_ref_by_id, instrument_ref_by_id = _export_ref_maps(account_rows, instrument_rows)
     package = assemble_portfolio_review_package(
         session,
         profile="full",
@@ -1911,6 +1917,8 @@ def assemble_ai_financial_review(
         forecast_version=version,
         top_n=top_n,
         _source_bundle=bundle,
+        _source_months=months,
+        _source_ref_maps=(account_ref_by_id, instrument_ref_by_id),
     )
 
     package_metadata = _mapping(package.get("metadata"), label="package metadata")
@@ -1930,7 +1938,6 @@ def assemble_ai_financial_review(
     history_start = _mapping(package_scope.get("history_start_period"), label="scope history start")
     history_end = _mapping(package_scope.get("history_end_period"), label="package history end")
 
-    months = list_reporting_months(session)
     month_by_period = {(month.year, month.month): month for month in months}
     current_month = month_by_period.get(reporting_period)
     if current_month is None:
@@ -1976,20 +1983,9 @@ def assemble_ai_financial_review(
         for period, month_id in history_month_ids.items()
     }
 
-    used_refs: set[str] = set()
-    account_ref_by_id: dict[int, str] = {}
-    account_rows = list_accounts(session)
-    for row in sorted(account_rows, key=lambda item: (item.name, item.account_type, item.id)):
-        account_ref_by_id[row.id] = _bundle_slug("acct", row.name, used_refs)
-    instrument_ref_by_id: dict[int, str] = {}
-    instrument_rows = list_instruments(session)
-    for row in sorted(
-        instrument_rows,
-        key=lambda item: (item.name, item.instrument_type, item.id),
-    ):
-        instrument_ref_by_id[row.id] = _bundle_slug("inst", row.name, used_refs)
     goal_deadlines_by_ref = _goal_deadlines_by_ref(
         session,
+        account_rows=account_rows,
         account_ref_by_id=account_ref_by_id,
         instrument_ref_by_id=instrument_ref_by_id,
         current_month_id=current_month_id,
@@ -2181,13 +2177,7 @@ def assemble_ai_financial_review(
             data=quality_data,
         ),
         "performance": _section(
-            status=(
-                "unavailable"
-                if performance_data is None
-                else ("partial" if performance_reasons else "included")
-            ),
-            reasons=performance_reasons,
-            data=performance_data,
+            status="unavailable", reasons=("clean_capital_return_unavailable",), data=None
         ),
     }
 
@@ -2213,17 +2203,10 @@ def assemble_ai_financial_review(
             session,
             clean_overview,
             clean_overall,
-            account_names={row.id: row.name for row in list_accounts(session)},
-            instrument_names={row.id: row.name for row in list_instruments(session)},
+            account_names={row.id: row.name for row in account_rows},
+            instrument_names={row.id: row.name for row in instrument_rows},
             include_purchases=include_purchases,
         )
-        sections["source_returns"] = _section(
-            status="unavailable", reasons=("superseded_by_clean_returns",), data=None
-        )
-        sections["returns_overall"] = _section(
-            status="unavailable", reasons=("superseded_by_clean_returns",), data=None
-        )
-
     position_snapshots = list_position_snapshots(session)
     report_month_ids = set(history_month_ids.values())
     referenced_instrument_ids = {
@@ -2295,29 +2278,25 @@ def assemble_ai_financial_review(
             "instrument_reference_data": _coverage_from_section(
                 sections["instrument_reference_data"]
             ),
-            "source_returns": _coverage_from_section(sections["source_returns"]),
-            "returns_overall": _coverage_from_section(sections["returns_overall"]),
         }
     }
 
+    # These superseded scopes still participate in warning deduplication.
+    # Filter the winning warning only after comparing it with package warnings.
     extra_warnings: list[dict[str, str]] = [
         {
-            "code": code,
+            "code": "superseded_by_clean_returns",
             "severity": "info",
             "scope": "sections.source_returns",
             "message": "Source returns are provisional observations with separate periods and no financial authority.",
-        }
-        for code in sections["source_returns"]["reason_codes"]
-    ]
-    extra_warnings.extend(
+        },
         {
-            "code": code,
+            "code": "superseded_by_clean_returns",
             "severity": "info",
             "scope": "sections.returns_overall",
             "message": "Current Returns retains each component's dates and authority; the known mixed result is partial and is not full portfolio P&L.",
-        }
-        for code in sections["returns_overall"]["reason_codes"]
-    )
+        },
+    ]
     if not plan_entered:
         extra_warnings.append(
             {
@@ -2339,31 +2318,6 @@ def assemble_ai_financial_review(
     warnings = _remap_warnings(package.get("warnings"), extra=extra_warnings)
 
     field_states = _remap_field_states(package.get("field_states"))
-    field_states.append(
-        {
-            "path": "sections.source_returns",
-            "status": sections["source_returns"]["status"],
-            "reason_codes": sections["source_returns"]["reason_codes"],
-            "message": "Source-only observations retain per-metric limitations; they are separate from Performance v1.",
-        }
-    )
-    field_states.append(
-        {
-            "path": "sections.returns_overall",
-            "status": sections["returns_overall"]["status"],
-            "reason_codes": sections["returns_overall"]["reason_codes"],
-            "message": "Current available history is independent of the selected reporting month; per-component exclusions and unavailable rates remain explicit.",
-        }
-    )
-    if performance_reasons:
-        field_states.append(
-            {
-                "path": "sections.performance",
-                "status": "unavailable" if performance_data is None else "partial",
-                "reason_codes": performance_reasons,
-                "message": "Accepted Performance v1 metrics are limited by the selected interval evidence.",
-            }
-        )
     missing_periods = _list(
         package_scope.get("missing_calendar_periods"),
         label="scope missing periods",
@@ -2379,20 +2333,6 @@ def assemble_ai_financial_review(
             }
         )
         _ = period
-    field_states.sort(key=lambda item: str(item["path"]))
-
-    financial_sources: list[str] = []
-    for source in (
-        "backend_derived",
-        "persisted_snapshot",
-        "linked_pair_read_model",
-        "persisted_actual",
-        "persisted_expected",
-        "merged_payout_calendar",
-    ):
-        if source not in financial_sources:
-            financial_sources.append(source)
-
     calculation_versions = _mapping(
         package_metadata.get("calculation_versions"), label="calculation versions"
     )
@@ -2456,7 +2396,14 @@ def assemble_ai_financial_review(
         },
         "coverage": coverage,
         "provenance_summary": {
-            "financial_sources": financial_sources,
+            "financial_sources": [
+                "backend_derived",
+                "persisted_snapshot",
+                "linked_pair_read_model",
+                "persisted_actual",
+                "persisted_expected",
+                "merged_payout_calendar",
+            ],
             "owner_context_sources": ["persisted_user_note"],
             "excluded_sources": [
                 "database_ids",
@@ -2469,21 +2416,13 @@ def assemble_ai_financial_review(
         "field_states": field_states,
         "warnings": warnings,
     }
-    from hermes_finance.services.statement_top_ups import export_statement_top_ups
-
-    report["statement_top_ups"] = export_statement_top_ups(
-        session, account_ref_by_id, through=reporting_period
-    )
-    report["sections"].pop("source_returns")
-    report["sections"].pop("returns_overall")
+    # Both assemblers use the same sorted account refs and selected period.
+    report["statement_top_ups"] = bundle["statement_top_ups"]
     report["sections"]["clean_returns"] = _section(
         status="partial", reasons=("source_only_not_financial_close",), data=clean_data
     )
     # The accepted Performance section is an account-cash calculation and
     # includes actual deductions. Do not present it as the clean return.
-    report["sections"]["performance"] = _section(
-        status="unavailable", reasons=("clean_capital_return_unavailable",), data=None
-    )
     twrr = _twrr_section(session, performance_data, performance_reasons, account_ref_by_id)
     report["sections"]["capital_flow_twrr"] = twrr
     domains = report["coverage"]["domains"]
@@ -2501,16 +2440,11 @@ def assemble_ai_financial_review(
         account["twrr"]["value"] is None for account in twrr["data"]["accounts"]
     ):
         domains["capital_flow_twrr"]["status"] = "unavailable"
-    domains.pop("source_returns", None)
-    domains.pop("returns_overall", None)
     domains["clean_returns"] = {
         "status": "partial",
         "reason_codes": ["source_only_not_financial_close"],
     }
-    domains["performance"] = {
-        "status": "unavailable",
-        "reason_codes": ["clean_capital_return_unavailable"],
-    }
+    # Package states can still reference superseded sections.
     report["field_states"] = [
         row
         for row in report["field_states"]
