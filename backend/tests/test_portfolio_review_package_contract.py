@@ -74,6 +74,34 @@ def _amount(metric: dict[str, object]) -> str:
     return str(value["amount"])
 
 
+def _concise_projection(full: dict[str, object]) -> dict[str, object]:
+    concise = deepcopy(full)
+    concise["profile"] = "concise"
+    scope = concise["scope"]
+    assert isinstance(scope, dict)
+    scope["requested_sections"] = list(CORE_SECTIONS)
+
+    sections = concise["sections"]
+    assert isinstance(sections, dict)
+    field_states = concise["field_states"]
+    assert isinstance(field_states, list)
+    for section_name in FULL_ONLY_SECTIONS:
+        sections[section_name] = {
+            "status": "omitted",
+            "reason_codes": ["profile_concise"],
+            "data": None,
+        }
+        field_states.append(
+            {
+                "path": f"sections.{section_name}",
+                "status": "omitted",
+                "reason_codes": ["profile_concise"],
+                "message": "The concise profile omits this extended review section.",
+            }
+        )
+    return concise
+
+
 def test_schema_and_full_synthetic_fixture_validate() -> None:
     fixture = _load(FIXTURE_PATH)
     _validator().validate(fixture)
@@ -86,6 +114,27 @@ def test_schema_and_full_synthetic_fixture_validate() -> None:
     assert isinstance(sections, dict)
     assert set(sections) == set((*CORE_SECTIONS, *FULL_ONLY_SECTIONS))
     assert all(section["data"] is not None for section in sections.values())
+
+
+def test_concise_profile_keeps_review_core_and_marks_omissions() -> None:
+    concise = _concise_projection(_load(FIXTURE_PATH))
+    _validator().validate(concise)
+
+    sections = concise["sections"]
+    assert isinstance(sections, dict)
+    for section_name in CORE_SECTIONS:
+        assert sections[section_name]["status"] in {"included", "partial"}
+        assert sections[section_name]["data"] is not None
+    for section_name in FULL_ONLY_SECTIONS:
+        assert sections[section_name] == {
+            "status": "omitted",
+            "reason_codes": ["profile_concise"],
+            "data": None,
+        }
+
+    field_states = concise["field_states"]
+    omitted_paths = {item["path"] for item in field_states if item["status"] == "omitted"}
+    assert omitted_paths == {f"sections.{name}" for name in FULL_ONLY_SECTIONS}
 
 
 def test_fixture_answers_core_portfolio_review_questions() -> None:
