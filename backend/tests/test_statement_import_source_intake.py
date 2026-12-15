@@ -752,12 +752,13 @@ def test_existing_numeric_return_and_presence_claim_get_scoped_pending_defect(da
     assert source_intake.PENDING in bundle.json()["current_portfolio"]["coverage"]["reason_codes"]
     capital = bundle.json()["reporting_history"][-1]["kpis"]["liquid_capital_net"]
     assert capital["value"] is not None and source_intake.PENDING in capital["reason_codes"]
-    review_export = client.get(
-        "/api/export/portfolio-review-package",
-        params={"profile": "full", "generated_at": "2030-02-01T00:00:00Z"},
-    )
-    assert review_export.status_code == 200, review_export.text
-    sections = review_export.json()["sections"]
+    from hermes_finance.services.portfolio_review_package import assemble_portfolio_review_package
+
+    with database.session_factory() as session:
+        review_package = assemble_portfolio_review_package(
+            session, generated_at=datetime(2030, 2, 1, tzinfo=UTC)
+        )
+    sections = review_package["sections"]
     assert source_intake.PENDING in sections["capital"]["reason_codes"]
     assert sections["allocation"]["status"] == "partial"
     assert source_intake.PENDING in sections["allocation"]["reason_codes"]

@@ -7,9 +7,11 @@ import socket
 from calendar import monthrange
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from _month_close_helpers import close_fixture_month_http
@@ -40,6 +42,7 @@ from hermes_finance.services import ai_analysis_bundle as bundle_service
 from hermes_finance.services.accounts import create_account
 from hermes_finance.services.ai_financial_review import validate_ai_financial_review
 from hermes_finance.services.instruments import create_instrument
+from hermes_finance.services.portfolio_review_package import assemble_portfolio_review_package
 from hermes_finance.services.settings import update_settings
 from hermes_finance.services.total_income import total_income
 
@@ -183,6 +186,15 @@ def _validator() -> Draft202012Validator:
 def _financial_review_validator() -> Draft202012Validator:
     schema = json.loads(FINANCIAL_REVIEW_SCHEMA_PATH.read_text(encoding="utf-8"))
     return Draft202012Validator(schema, format_checker=FormatChecker())
+
+
+def _assemble_package(client: TestClient) -> dict:
+    with client.app.state.database.session_factory() as session:
+        return assemble_portfolio_review_package(
+            session,
+            generated_at=datetime.fromisoformat(GENERATED_AT),
+            evaluated_on=datetime.now(ZoneInfo("Europe/Moscow")).date(),
+        )
 
 
 def _portfolio_review_validator() -> Draft202012Validator:
@@ -857,12 +869,7 @@ def test_future_dated_valuation_is_unavailable_in_period_aggregates(
     assert iis_account["tax_benefits"]["received"]["amount"] == "52000.00"
     assert "future_dated_valuation" in bundle["iis_and_tax"]["iis_coverage"]["reason_codes"]
 
-    package_response = client.get(
-        "/api/export/portfolio-review-package",
-        params={"profile": "full", "generated_at": GENERATED_AT},
-    )
-    assert package_response.status_code == 200, package_response.text
-    package = package_response.json()
+    package = _assemble_package(client)
     _portfolio_review_validator().validate(package)
     assert package["sections"]["allocation"]["status"] == "partial"
     assert package["sections"]["allocation"]["reason_codes"] == ["future_dated_valuation"]
@@ -1004,12 +1011,7 @@ def test_future_dated_valuation_on_excluded_account_does_not_degrade_capital_or_
     )
     assert "future_dated_valuation" not in bundle["coverage"]["domains"]["capital"]["reason_codes"]
 
-    package_response = client.get(
-        "/api/export/portfolio-review-package",
-        params={"profile": "full", "generated_at": GENERATED_AT},
-    )
-    assert package_response.status_code == 200, package_response.text
-    package = package_response.json()
+    package = _assemble_package(client)
     _portfolio_review_validator().validate(package)
     allocation = package["sections"]["allocation"]
     assert allocation["status"] == "partial"
@@ -1341,12 +1343,7 @@ def test_two_account_snapshot_gap_propagates_across_review_goal_and_allocation(
     )
     assert bundle["current_portfolio"]["missing_snapshot_account_refs"] == [missing_ref]
 
-    package_response = client.get(
-        "/api/export/portfolio-review-package",
-        params={"profile": "full", "generated_at": GENERATED_AT},
-    )
-    assert package_response.status_code == 200, package_response.text
-    package = package_response.json()
+    package = _assemble_package(client)
     _portfolio_review_validator().validate(package)
     package_capital = package["sections"]["capital"]
     package_net = package_capital["data"]["liquid_capital_net"]
@@ -1864,11 +1861,7 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
         session.commit()
     before = _table_counts(database)
     baseline_bundle = _export(client).content
-    baseline_package = client.get(
-        "/api/export/portfolio-review-package",
-        params={"profile": "full", "generated_at": GENERATED_AT},
-    )
-    assert baseline_package.status_code == 200, baseline_package.text
+    baseline_package = _assemble_package(client)
 
     install_network_guard()
     with pytest.raises(AssertionError, match=NETWORK_FORBIDDEN):
@@ -2008,12 +2001,7 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
         assert review_selected["consistency"] == "unavailable"
         assert review_selected["calculated_net"]["availability"] == "unavailable"
 
-    package_response = client.get(
-        "/api/export/portfolio-review-package",
-        params={"profile": "full", "generated_at": GENERATED_AT},
-    )
-    assert package_response.status_code == 200, package_response.text
-    package = package_response.json()
+    package = _assemble_package(client)
     _portfolio_review_validator().validate(package)
     package_selected = package["sections"]["context"]["data"]["iis_and_tax"]["salary_tax_context"][
         "selected_month"
@@ -2048,13 +2036,9 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
     )
 
     after_bundle = _export(client).content
-    after_package = client.get(
-        "/api/export/portfolio-review-package",
-        params={"profile": "full", "generated_at": GENERATED_AT},
-    )
-    assert after_package.status_code == 200, after_package.text
+    after_package = _assemble_package(client)
     assert after_bundle == baseline_bundle
-    assert after_package.content == baseline_package.content
+    assert after_package == baseline_package
     assert _table_counts(database) == before
 
     keys = {key for value in _walk(payload) if isinstance(value, dict) for key in value}
@@ -2173,17 +2157,13 @@ def test_allocation_money_null_is_limited_to_unavailable_support(
     client, _database = app_context
     _seed_history(client)
 
-    package_response = client.get(
-        "/api/export/portfolio-review-package",
-        params={"profile": "full", "generated_at": GENERATED_AT},
-    )
-    assert package_response.status_code == 200, package_response.text
-    package = package_response.json()
+    package = _assemble_package(client)
+    original_package = deepcopy(package)
     allocation = package["sections"]["allocation"]["data"]["allocation_by_asset_class"]
     assert allocation["support"]["status"] == "partial"
     allocation["denominator"] = None
     assert not _portfolio_review_validator().is_valid(package)
-    package = package_response.json()
+    package = deepcopy(original_package)
     top_positions = package["sections"]["allocation"]["data"]["top_positions"]
     assert top_positions["support"]["status"] == "partial"
     top_positions["top_amount"] = None
@@ -2499,12 +2479,7 @@ def test_ai_cash_identity_survives_bundle_package_and_review_with_linked_pair(
         for name, (account_name, amount) in expected_cash.items()
     }
 
-    package_response = client.get(
-        "/api/export/portfolio-review-package",
-        params={"profile": "full", "generated_at": GENERATED_AT},
-    )
-    assert package_response.status_code == 200, package_response.text
-    package = package_response.json()
+    package = _assemble_package(client)
     _portfolio_review_validator().validate(package)
     package_cash = package["sections"]["positions"]["data"]["cash_balances"]
     assert {
@@ -2674,12 +2649,7 @@ def test_iis_complete_and_partial_metadata_are_both_present(
     assert iis["iis_coverage"]["status"] == "partial"
     assert iis["iis_coverage"]["reason_codes"] == ["iis_tax_data_unconfigured"]
 
-    package_response = client.get(
-        "/api/export/portfolio-review-package",
-        params={"profile": "full", "generated_at": GENERATED_AT},
-    )
-    assert package_response.status_code == 200, package_response.text
-    package = package_response.json()
+    package = _assemble_package(client)
     _portfolio_review_validator().validate(package)
     package_accounts = package["sections"]["context"]["data"]["iis_and_tax"]["iis_accounts"]
     assert len(package_accounts) == 2
@@ -2813,12 +2783,7 @@ def test_capital_goal_source_metric_path_translates_to_historical_dynamics(
     bundle_goal = next(item for item in bundle["goals"] if item["goal_type"] == "capital")
     assert bundle_goal["source_metric_path"] == "reporting_history[].kpis.liquid_capital_net"
 
-    package_response = client.get(
-        "/api/export/portfolio-review-package",
-        params={"profile": "full", "generated_at": GENERATED_AT},
-    )
-    assert package_response.status_code == 200, package_response.text
-    package = package_response.json()
+    package = _assemble_package(client)
     package_goal = next(
         item
         for item in package["sections"]["context"]["data"]["goals"]
@@ -3075,3 +3040,17 @@ def test_openapi_exposes_only_current_ai_export_routes_and_parameters(app_contex
         assert {p["name"] for p in paths[path][method].get("parameters", [])} == expected
     assert client.get("/api/export/ai-financial-review").status_code == 404
     assert client.post("/api/export/ai-analysis-bundle/json").status_code == 404
+
+
+def test_retired_portfolio_package_routes_are_absent_with_frontend_build(app_context, tmp_path):
+    _, database = app_context
+    static_dir = tmp_path / "frontend"
+    static_dir.mkdir()
+    (static_dir / "index.html").write_text("<html>synthetic frontend</html>", encoding="utf-8")
+    with TestClient(create_app(database, static_dir=static_dir)) as client:
+        paths = client.get("/openapi.json").json()["paths"]
+        for suffix in ("", "/json", "/markdown"):
+            path = f"/api/export/portfolio-review-package{suffix}"
+            assert path not in paths
+            assert client.get(path).status_code == 404
+        assert client.get("/").status_code == 200

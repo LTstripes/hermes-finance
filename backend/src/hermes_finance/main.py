@@ -82,7 +82,6 @@ from hermes_finance.api.performance_valuation_capture import (
     router as performance_valuation_capture_router,
 )
 from hermes_finance.api.planned_budget import router as planned_budget_router
-from hermes_finance.api.portfolio_review_package import router as portfolio_review_package_router
 from hermes_finance.api.portfolio_twrr import router as portfolio_twrr_router
 from hermes_finance.api.portfolio_xirr import router as portfolio_xirr_router
 from hermes_finance.api.positions import router as positions_router
@@ -268,7 +267,6 @@ def create_app(
     application.include_router(exports_router)
     application.include_router(ai_analysis_bundle_router)
     application.include_router(ai_financial_review_router)
-    application.include_router(portfolio_review_package_router)
     application.include_router(goals_router)
     application.include_router(scenario_lab_router)
 
