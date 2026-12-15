@@ -10,8 +10,10 @@ from hermes_finance.database import Database, create_database
 from hermes_finance.main import create_app
 from hermes_finance.services.backups import (
     BackupStorageError,
+    _validate_sqlite_backup,
     create_backup,
     list_backups,
+    restore_backup,
 )
 
 
@@ -33,6 +35,55 @@ def _seed_synthetic_database(database: Database) -> None:
         connection.exec_driver_sql(
             "INSERT INTO synthetic_ledger (label) VALUES ('alpha'), ('beta')"
         )
+
+
+@pytest.mark.parametrize("directory_name", ["hash#part", "percent%23", "space name", "финансы"])
+def test_backup_restore_and_validation_use_literal_paths(
+    tmp_path: Path, directory_name: str
+) -> None:
+    database = create_database(tmp_path / directory_name / "synthetic.db")
+    try:
+        _seed_synthetic_database(database)
+        backup = create_backup(database)
+        candidate = database.database_path.parent / "backups" / backup.name
+        before = candidate.read_bytes()
+        entries = set(candidate.parent.iterdir())
+        _validate_sqlite_backup(candidate, database)
+        assert candidate.read_bytes() == before
+        assert set(candidate.parent.iterdir()) == entries
+
+        with database.engine.begin() as connection:
+            connection.exec_driver_sql("DELETE FROM synthetic_ledger")
+        result = restore_backup(database, backup.id)
+        assert result.restored_backup.id == backup.id
+        assert result.pre_restore_backup.id != backup.id
+        with database.engine.connect() as connection:
+            assert connection.exec_driver_sql(
+                "SELECT label FROM synthetic_ledger ORDER BY id"
+            ).all() == [("alpha",), ("beta",)]
+        assert candidate.read_bytes() == before
+        assert set(tmp_path.iterdir()) == {database.database_path.parent}
+    finally:
+        database.engine.dispose()
+
+
+def test_validation_rejects_missing_and_invalid_files_without_creating_neighbors(
+    tmp_path: Path,
+) -> None:
+    database = create_database(tmp_path / "live.db")
+    directory = tmp_path / "hash#percent%23 space финансы"
+    directory.mkdir()
+    invalid = directory / "invalid#candidate.db"
+    invalid.write_bytes(b"not sqlite")
+    try:
+        _seed_synthetic_database(database)
+        for candidate in (directory / "missing#candidate.db", invalid):
+            with pytest.raises(ValueError, match="not a valid SQLite database"):
+                _validate_sqlite_backup(candidate, database)
+        assert set(directory.iterdir()) == {invalid}
+        assert invalid.read_bytes() == b"not sqlite"
+    finally:
+        database.engine.dispose()
 
 
 def test_sqlite_backup_api_copies_consistent_snapshot_without_mutating_source(

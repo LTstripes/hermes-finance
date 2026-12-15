@@ -183,6 +183,54 @@ def test_publisher_creates_verified_single_artifact_with_deterministic_manifest(
     assert not list(destination.glob(".hermes_recovery_*.incomplete"))
 
 
+@pytest.mark.parametrize("directory_name", ["hash#part", "percent%23", "space name", "финансы"])
+def test_protected_backup_and_revision_read_use_literal_paths(
+    tmp_path: Path, synthetic_database, monkeypatch, directory_name: str
+) -> None:
+    destination = tmp_path / directory_name
+    destination.mkdir()
+    snapshot = destination / "snapshot#%23.sqlite3"
+    protected_backups._create_online_snapshot(synthetic_database, snapshot)
+    decoy = destination / "snapshot"
+    connection = sqlite3.connect(decoy)
+    try:
+        connection.execute("CREATE TABLE alembic_version (version_num TEXT)")
+        connection.execute("INSERT INTO alembic_version VALUES ('unknown_revision')")
+        connection.commit()
+    finally:
+        connection.close()
+    before = snapshot.read_bytes()
+    decoy_before = decoy.read_bytes()
+    assert protected_backups._source_revisions(snapshot, Path(__file__).resolve().parents[2]) == (
+        "0041_debt_linked_account",
+    )
+    assert snapshot.read_bytes() == before
+    assert decoy.read_bytes() == decoy_before
+    assert set(destination.iterdir()) == {snapshot, decoy}
+    snapshot.unlink()
+    decoy.unlink()
+
+    result = _publish(monkeypatch, synthetic_database, destination)
+    assert result.status == "published"
+    assert result.read_back == "verified"
+    assert len(_managed_names(destination)) == 1
+    assert all(is_managed_recovery_name(path.name) for path in destination.iterdir())
+
+
+def test_revision_read_rejects_missing_and_invalid_without_creating_neighbors(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "hash#percent%23 space финансы"
+    directory.mkdir()
+    invalid = directory / "invalid#snapshot.sqlite3"
+    invalid.write_bytes(b"not sqlite")
+    for snapshot in (directory / "missing#snapshot.sqlite3", invalid):
+        with pytest.raises(ProtectedBackupError, match="revision set is unreadable"):
+            protected_backups._source_revisions(snapshot, Path(__file__).resolve().parents[2])
+    assert set(directory.iterdir()) == {invalid}
+    assert invalid.read_bytes() == b"not sqlite"
+
+
 def test_supplied_clean_checkout_cannot_replace_executing_producer_identity(
     tmp_path: Path, synthetic_database
 ) -> None:
