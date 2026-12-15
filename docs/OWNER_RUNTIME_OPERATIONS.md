@@ -45,7 +45,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\prepare-runtim
   -Prepare
 ```
 
-Prepare installs/synchronizes locked dependencies, builds the production frontend and records ignored `.hermes-runtime-prepared.json` proof. It does not Start, follow main, move Git refs or mutate another checkout.
+Prepare installs/synchronizes locked dependencies, builds the production frontend and records ignored `.hermes-runtime-prepared.json` proof. When both dependency checks are already ready, it uses their results without repeating them. After any dependency installation or sync, it checks both again. It does not Start, follow main, move Git refs or mutate another checkout.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\prepare-runtime.ps1 `
@@ -823,6 +823,8 @@ Owner convenience entry point, from clean trusted canonical Main on branch `main
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\update-stable-guided.ps1 -TargetVersion X.Y.Z
 ```
+
+If the read-only OPS02 preflight fails with a recognized unchanged-checkout status, the guide reports the stage and a fixed troubleshooting hint. Unknown failures keep the general refusal. Child output and private paths are not displayed.
 
 Before stopping Stable, run the guide with `-DryRun` from the same Windows PowerShell environment intended for the update and Start. It launches a no-profile Windows PowerShell in the Stable working directory, exercises SHA256 in its validation child, checks command availability, and displays the proposed OPS02 command. A failed preflight identifies the environment to fix while the current version is still available. DryRun makes no checkout or database changes or network requests. `-StableCheckout` is optional and defaults to `stable` beside Main. The guide requires canonical origin and a clean `main` exactly synchronized to the locally read `origin/main`; it does not fetch or pull. It extracts only `HERMES_FINANCE_DATABASE_PATH` from Stable's `.env` and proposes a new `Backups/stable-X.Y.Z-update` directory beside Main. The selector must be a single literal absolute existing local file path (no interpolation; use forward slashes in double quotes). Other dotenv keys are neither loaded into the environment nor printed.
 

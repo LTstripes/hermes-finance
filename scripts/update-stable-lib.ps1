@@ -72,24 +72,6 @@ function Resolve-HermesStableInputPath {
     }
 }
 
-function Get-HermesStableCommandPath {
-    param(
-        [Parameter(Mandatory = $true)]
-        [scriptblock]$CommandResolver,
-        [Parameter(Mandatory = $true)]
-        [string]$Name,
-        [Parameter(Mandatory = $true)]
-        [string]$InstallHint
-    )
-
-    $resolved = & $CommandResolver $Name
-    if ([string]::IsNullOrWhiteSpace([string]$resolved)) {
-        throw $InstallHint
-    }
-
-    return [string]$resolved
-}
-
 function Invoke-HermesStableExternalCommand {
     param(
         [Parameter(Mandatory = $true)]
@@ -1041,19 +1023,19 @@ function Invoke-HermesStableUpdate {
         }
 
         $stage = "dependency-proof"
-        $gitPath = Get-HermesStableCommandPath `
+        $gitPath = Resolve-HermesToolPath `
             -CommandResolver $CommandResolver `
             -Name "git" `
             -InstallHint "Missing dependency 'git'. Install Git for Windows and retry."
-        $ghPath = Get-HermesStableCommandPath `
+        $ghPath = Resolve-HermesToolPath `
             -CommandResolver $CommandResolver `
             -Name "gh" `
             -InstallHint "Missing dependency 'gh'. Install GitHub CLI and authenticate before updating Stable."
-        $pythonPath = Get-HermesStableCommandPath `
+        $pythonPath = Resolve-HermesToolPath `
             -CommandResolver $CommandResolver `
             -Name "python.exe" `
             -InstallHint "Missing dependency 'python.exe'. Install Python and retry."
-        $powerShellPath = Get-HermesStableCommandPath `
+        $powerShellPath = Resolve-HermesToolPath `
             -CommandResolver $CommandResolver `
             -Name "powershell.exe" `
             -InstallHint "Windows PowerShell is required to invoke the target Prepare/Validate contract."
