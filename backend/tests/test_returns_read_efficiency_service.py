@@ -63,11 +63,32 @@ def test_source_lifecycle_state_is_reused_only_inside_read_snapshot(db):
     assert reads == 3
 
 
-def test_source_money_classifications_are_reused_across_snapshot_projections(db):
+@pytest.mark.parametrize(
+    ("empty_money", "expected_reads"),
+    [(False, 1), (True, 0)],
+    ids=["nonempty-money", "empty-money"],
+)
+def test_source_money_classifications_are_reused_across_snapshot_projections(
+    db, monkeypatch, empty_money, expected_reads
+):
+    from test_source_monthly_returns_service import save_month
+
+    from hermes_finance.services import source_monthly_returns
     from hermes_finance.services.source_monthly_returns import _money
 
-    save(db, month=1)
+    if empty_money:
+        save_month(db, month=1, candidate_count=0, filename="renamed.xml")
+    else:
+        save_month(db, month=1, candidate_count=1)
     reads = 0
+    calls = []
+    read_money = source_monthly_returns._read_money
+
+    def counted_read_money(*args, **kwargs):
+        calls.append(1)
+        return read_money(*args, **kwargs)
+
+    monkeypatch.setattr(source_monthly_returns, "_read_money", counted_read_money)
 
     def count(_connection, _cursor, statement, _parameters, _context, _executemany):
         nonlocal reads
@@ -77,14 +98,42 @@ def test_source_money_classifications_are_reused_across_snapshot_projections(db)
     with db.session_factory() as session, source_read_snapshot(session):
         selected, _ = _selected_sources(session, ACCOUNT)
         view = selected[0][1]
+        assert (view["document"].get("money", []) == []) is empty_money
         event.listen(db.engine, "before_cursor_execute", count)
         try:
             _money(session, view, None, [])
             _money(session, view, None, [], selected_accounts={ACCOUNT})
+            if empty_money:
+                result = source_monthly_returns.read_monthly_returns(
+                    session, source_account=ACCOUNT
+                )
+                assert any(gap.code == "source_period_inferred" for gap in result.gaps)
         finally:
             event.remove(db.engine, "before_cursor_execute", count)
 
-    assert reads == 1
+    assert reads == expected_reads
+    assert (not calls) is empty_money
+
+
+@pytest.mark.parametrize("money", [None, "", "not-empty"], ids=["none", "empty-string", "string"])
+def test_money_fast_path_only_matches_an_empty_list(monkeypatch, money):
+    from types import SimpleNamespace
+
+    from hermes_finance.services import source_monthly_returns
+
+    calls = []
+
+    def read_money(*args, **kwargs):
+        calls.append((args, kwargs))
+        return ["read"]
+
+    monkeypatch.setattr(source_monthly_returns, "_read_money", read_money)
+    result = source_monthly_returns._money(
+        SimpleNamespace(info={}), {"document": {"money": money}}, None, []
+    )
+
+    assert result == ["read"]
+    assert len(calls) == 1
 
 
 def test_overall_detail_flag_preserves_return_values_and_unknowns(db):
