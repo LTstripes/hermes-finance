@@ -2047,6 +2047,7 @@ def test_clean_overall_omits_only_replaced_legacy_instrument_work(db, monkeypatc
     read = returns_overall.read_overall
 
     def full(session, **kwargs):
+        kwargs.pop("_clean_replacements", None)
         return read(session, **{**kwargs, "native_instruments": True})
 
     with monkeypatch.context() as patch:
@@ -2060,6 +2061,52 @@ def test_clean_overall_omits_only_replaced_legacy_instrument_work(db, monkeypatc
             returns_overall.read_clean_overall(session, include_instrument_details=True)
         ).model_dump_json()
     assert candidate == baseline
+
+
+def test_clean_overall_skips_legacy_instrument_projection(db, monkeypatch):
+    from hermes_finance.services import returns_overall, returns_view, source_investment_proofs
+
+    _named_investment(db, monkeypatch, source_labels=("Synthetic title",))
+    save(db, 2)
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("clean projection must not build discarded legacy instrument rows")
+
+    display_candidates = source_investment_proofs.read_report_display_candidates
+
+    def scoped_display_candidates(*args, **kwargs):
+        if "requested_isin" not in kwargs:
+            unexpected(*args, **kwargs)
+        return display_candidates(*args, **kwargs)
+
+    monkeypatch.setattr(returns_view, "_instrument", unexpected)
+    monkeypatch.setattr(
+        source_investment_proofs, "read_report_display_candidates", scoped_display_candidates
+    )
+    with db.session_factory() as session:
+        result = returns_overall.read_clean_overall(session, include_instrument_details=True)
+
+    assert result["instruments"]
+    assert result["instruments"][0]["accounts"]
+
+
+def test_clean_overall_reuses_gold_history_rows(db, monkeypatch):
+    from hermes_finance.services import owner_manual_gold_history, returns_overall
+
+    _named_investment(db, monkeypatch, source_labels=("Synthetic title",))
+    save(db, 2)
+    read = owner_manual_gold_history.read_gold_histories
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(owner_manual_gold_history, "read_gold_histories", counted)
+    with db.session_factory() as session:
+        returns_overall.read_clean_overall(session)
+
+    assert len(calls) == 1
 
 
 def test_clean_card_matches_full_legacy_index(db, monkeypatch):
