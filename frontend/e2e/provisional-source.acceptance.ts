@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 
@@ -129,7 +130,7 @@ test("synthetic zero-metadata desktop: unbound intake → 211 RUB / 2.01%", asyn
   expect(errors).toEqual([]);
 });
 
-test("renamed XML and second-account saved intakes, reload and blocked provisional result", async ({
+test("browser-imported historical XMLs survive reload without a financial Apply", async ({
   page,
   request,
 }, info) => {
@@ -141,55 +142,107 @@ test("renamed XML and second-account saved intakes, reload and blocked provision
   const account = /acc_code="([^"]+)"/.exec(first)?.[1];
   if (!account) throw new Error("Synthetic account missing from fixture");
   const second = first.replaceAll(account, "7654321");
-  const stateBefore = await (await request.get("/api/synthetic-provisional-state")).json();
   const originals = [
-    { name: "renamed.xml", buffer: Buffer.from(first) },
+    { name: "renamed.xml", mimeType: "application/xml", buffer: Buffer.from(first) },
     {
       name: "Брокерский 7654321 (01.04.30-30.04.30).xml",
+      mimeType: "application/xml",
       buffer: Buffer.from(second),
     },
   ];
-  const saved = await Promise.all(
-    originals.map((file, index) =>
-      request.post("/api/broker-months/intakes", {
-        multipart: {
-          file: { name: file.name, mimeType: "application/xml", buffer: file.buffer },
-          intent: JSON.stringify({
-            request_id: `provisional-seed-${index}`,
-            reporting_month_id: null,
-            account_id: null,
-          }),
-        },
-      }),
-    ),
+  const expectedDigests = originals.map((file) =>
+    createHash("sha256").update(file.buffer).digest("hex"),
   );
-  const savedRows = await Promise.all(
-    saved.map(async (response) => {
-      expect(response.status()).toBe(200);
-      const ack = await response.json();
-      expect(ack.request_id).toMatch(/^provisional-seed-[01]$/);
-      const readback = await request.get(`/api/broker-months/intakes/${ack.intake_id}`);
-      expect(readback.status()).toBe(200);
-      return readback.json();
-    }),
+  const monthPosts: string[] = [];
+  const uploadPosts: string[] = [];
+  let applyPosts = 0;
+  page.on("request", (requestEvent) => {
+    if (requestEvent.method() !== "POST") return;
+    const path = new URL(requestEvent.url()).pathname;
+    if (path === "/api/months") monthPosts.push(path);
+    if (/^\/api\/months\/\d+\/broker-sources$/.test(path)) uploadPosts.push(path);
+    if (path === "/api/broker-months/apply") applyPosts++;
+  });
+  await page.goto("/v2/data/months");
+  await page.getByRole("button", { name: "Создать другой период" }).click();
+  const createForm = page.getByRole("region", { name: "Создание месяца" });
+  await createForm.getByLabel("Целевой год").fill("2030");
+  await createForm.getByLabel("Целевой месяц").selectOption("4");
+  const monthCreated = page.waitForResponse(
+    (response) => response.url().endsWith("/api/months") && response.request().method() === "POST",
   );
-  expect(savedRows[0].document.warnings).toContain("period_inferred_from_content");
-  expect(savedRows[1].document.filename_account).toBe("7654321");
+  await createForm.getByRole("button", { name: "Создать месяц", exact: true }).click();
+  expect((await monthCreated).status()).toBe(201);
+  await expect(
+    page.getByRole("status").filter({ hasText: "Черновик Апрель 2030 подтверждён" }),
+  ).toBeVisible();
+  const month = (await (await request.get("/api/months")).json()).find(
+    (row: { year: number; month: number }) => row.year === 2030 && row.month === 4,
+  );
+  expect(month).toBeTruthy();
+  const stateBefore = await (await request.get("/api/synthetic-provisional-state")).json();
+  const intakesBefore = await (
+    await request.get("/api/broker-months/intakes?include_unbound=true")
+  ).json();
+  const priorIds = new Set(intakesBefore.map((row: { id: number }) => row.id));
+  await page.goto(`/v2/close?month=${month.id}&panel=brokers`);
+  const uploaded = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(`/api/months/${month.id}/broker-sources`) &&
+      response.request().method() === "POST",
+  );
+  const input = page.getByLabel("Загрузить файлы", { exact: true });
+  await expect(input).toBeEnabled();
+  await input.setInputFiles(originals);
+  const uploadResponse = await uploaded;
+  expect(uploadResponse.status()).toBe(200);
+  const uploadAck = await uploadResponse.json();
+  expect(uploadAck.reporting_month_id).toBe(month.id);
+  expect(uploadAck.results).toHaveLength(2);
+  expect(uploadAck.results.map((row: { error: unknown }) => row.error)).toEqual([null, null]);
+  const uploadedIntakeIds = uploadAck.results.map(
+    (row: { item: { intake_id: number } }) => row.item.intake_id,
+  );
+  expect(new Set(uploadedIntakeIds).size).toBe(2);
+  await expect(page.getByText("renamed.xml", { exact: true })).toBeVisible();
+  await expect(page.getByText(originals[1].name, { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("renamed.xml", { exact: true })).toBeVisible();
+  await expect(page.getByText(originals[1].name, { exact: true })).toBeVisible();
+
   const intakes = await (
     await request.get("/api/broker-months/intakes?include_unbound=true")
   ).json();
+  const newIntakes = intakes.filter((row: { id: number }) => !priorIds.has(row.id));
+  expect(newIntakes).toHaveLength(2);
+  expect(
+    new Set(
+      newIntakes.map(
+        (row: { document: { document_sha256: string } }) => row.document.document_sha256,
+      ),
+    ),
+  ).toEqual(new Set(expectedDigests));
   const inferred = intakes.find((row: { document: { warnings?: string[] } }) =>
     row.document.warnings?.includes("period_inferred_from_content"),
   );
   expect(inferred).toBeTruthy();
+  expect(inferred.id).toBe(uploadedIntakeIds[0]);
   expect(
     intakes.some(
       (row: { document: { filename_account: string } }) =>
         row.document.filename_account === "7654321",
     ),
   ).toBeTruthy();
+  expect(monthPosts).toEqual(["/api/months"]);
+  expect(uploadPosts).toEqual([`/api/months/${month.id}/broker-sources`]);
+  expect(applyPosts).toBe(0);
   await page.goto("/v2/data/source-intake");
+  await expect(
+    page.getByText(/Новые выписки загружай в разделе брокерских выписок месяца/),
+  ).toBeVisible();
+  await expect(page.getByLabel("XML-файлы", { exact: true })).toHaveCount(0);
   await page.getByLabel("Сохранённый разбор").selectOption(String(inferred.id));
+  await expect(page.getByRole("status").filter({ hasText: "наблюдений:" })).toBeVisible();
   await page.getByLabel("Точный оригинал XML").setInputFiles({
     name: "renamed.xml",
     mimeType: "application/xml",
@@ -210,5 +263,7 @@ test("renamed XML and second-account saved intakes, reload and blocked provision
   ).toBeDisabled();
   await panel.screenshot({ path: info.outputPath("renamed-period-blocked-1440.png") });
   expect(await (await request.get("/api/synthetic-provisional-state")).json()).toEqual(stateBefore);
+  expect(uploadPosts).toEqual([`/api/months/${month.id}/broker-sources`]);
+  expect(applyPosts).toBe(0);
   expect(errors).toEqual([]);
 });

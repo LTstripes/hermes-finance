@@ -120,7 +120,7 @@ function mount(
       </BrokerSourcesIntake>
     </QueryClientProvider>,
   );
-  return { ...view, onSaved, onReview };
+  return { ...view, onSaved, onReview, client };
 }
 function openTechnicalDetails() {
   fireEvent.click(screen.getByText("Ручной разбор и технические детали"));
@@ -257,7 +257,7 @@ it("restores the verified PDF summary from saved state after a reload", async ()
 it("shows a retryable file-read error without reporting zero files", async () => {
   const saved = { ...source("retry.xml"), filename: "retry.xml" };
   api.read.mockRejectedValue(new Error("synthetic GET failure"));
-  mount();
+  const { client } = mount();
 
   const files = await screen.findByRole("region", { name: "Файлы месяца" });
   expect(await within(files).findByRole("alert")).toHaveTextContent(
@@ -272,6 +272,189 @@ it("shows a retryable file-read error without reporting zero files", async () =>
   fireEvent.click(within(files).getByRole("button", { name: "Повторить" }));
   expect(await within(files).findByText("retry.xml")).toBeVisible();
   expect(api.read.mock.calls.length).toBeGreaterThan(readsBeforeRetry);
+});
+
+it("marks a retained workflow result unknown after GET failure and rebuilds it after retry", async () => {
+  const pendingOperation = {
+    occurrence: { import_id: 41, section: "money" as const, ordinal: 7 },
+    description: "Купон",
+    account_id: 41,
+    date: "2030-01-17",
+    signed_amount: "500.00",
+    currency: "RUB",
+    classification: "coupon",
+    reason: "Нужна ручная проверка выплаты.",
+    action: "review" as const,
+  };
+  const pendingSource = {
+    ...source("retry.xml"),
+    filename: "retry.xml",
+    account_id: 41,
+    operation_issues: [pendingOperation],
+  };
+  const acceptedSource = { ...pendingSource, operation_issues: [] };
+  const pdf = {
+    ...source("investment.pdf", null),
+    kind: "investment_pdf" as const,
+    filename: "investment.pdf",
+    proof_state: "current" as const,
+    row_count: 10,
+    accepted_count: 10,
+    xml_count: 10,
+    xml_linked_count: 10,
+  };
+  const getFailure = new Error("synthetic source GET failure");
+  api.read
+    .mockResolvedValueOnce(state([pendingSource, pdf]))
+    .mockRejectedValueOnce(getFailure)
+    .mockRejectedValueOnce(getFailure)
+    .mockRejectedValueOnce(getFailure)
+    .mockResolvedValue(state([acceptedSource, pdf]));
+  api.accounts.mockResolvedValue([
+    { id: 41, name: "Synthetic account", status: "active", account_type: "brokerage" },
+  ]);
+  api.batches.mockResolvedValue([
+    {
+      contract_version: "broker_month_v1",
+      reporting_month_id: month.id,
+      request_id: "source-get-receipt",
+      account_id: 41,
+      import_id: 41,
+      confirmation_digest: "confirmation",
+      status: "draft",
+      bookkeeping_ready: true,
+      exceptions: [],
+      accepted: {
+        document: { document_sha256: "retry.xml" },
+        position_ids: [1],
+        cash_id: 1,
+        trade_ids: [],
+        source_digest: "source",
+        projection_digest: "projection",
+      },
+    },
+  ]);
+  api.flows.mockResolvedValue([]);
+  const { client } = mount();
+
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  await within(files).findByText("retry.xml");
+  await openResultDetails();
+  const details = screen.getByTestId("broker-sources-result-details");
+  expect(within(details).getByRole("region", { name: "Сверка выплат" })).toHaveTextContent(
+    "ещё ждут решения ниже: 1",
+  );
+  expect(within(details).getByRole("row", { name: /Выплаты/ })).toHaveTextContent("Нужна проверка");
+
+  await act(async () => {
+    await client.refetchQueries({ queryKey: ["broker-sources", month.id] });
+  });
+  expect(api.read).toHaveBeenCalledTimes(4);
+  expect(await screen.findByText("Список выписок не подтверждён", { exact: true })).toBeVisible();
+  expect(details.querySelector(":scope > summary")).toHaveTextContent("Данные не обновлены");
+  expect(within(details).getByRole("status")).toHaveTextContent(
+    "Показан последний доступный результат",
+  );
+  expect(within(details).getByRole("row", { name: /Выплаты/ })).toHaveTextContent("Нужна проверка");
+  expect(within(details).queryByRole("region", { name: "Сверка выплат" })).toBeNull();
+
+  fireEvent.click(within(files).getByRole("button", { name: "Повторить" }));
+  await within(files).findByText("Принят");
+  await waitFor(() =>
+    expect(details.querySelector(":scope > summary")).not.toHaveTextContent("Данные не обновлены"),
+  );
+  await waitFor(() =>
+    expect(within(details).getByRole("row", { name: /Выплаты/ })).toHaveTextContent("0"),
+  );
+  expect(within(details).getByRole("region", { name: "Сверка выплат" })).toHaveTextContent(
+    "✓ 10 из 10 совпали",
+  );
+});
+
+it("refreshes one confirmed account's issues while retaining another account in the summary", async () => {
+  const operations = Array.from({ length: 3 }, (_, ordinal) => ({
+    occurrence: { import_id: 41, section: "money" as const, ordinal },
+    description: `Account 41 operation ${ordinal + 1}`,
+    account_id: 41,
+    date: "2030-01-17",
+    signed_amount: "500.00",
+    currency: "RUB",
+    classification: "unknown",
+    reason: "Нужна проверка.",
+    action: "review" as const,
+  }));
+  const fileName = "confirmed.xml";
+  const otherFileName = "other-account.xml";
+  const otherOperation = {
+    ...operations[0],
+    occurrence: { ...operations[0].occurrence, import_id: 42 },
+    description: "Account 42 operation",
+    account_id: 42,
+  };
+  const saved = {
+    ...source(fileName, 4),
+    filename: fileName,
+    account_id: 41,
+    state: "needs_decision" as const,
+    operation_issues: operations,
+  };
+  const otherSaved = {
+    ...source(otherFileName, 5),
+    filename: otherFileName,
+    account_id: 42,
+    state: "needs_decision" as const,
+    operation_issues: [otherOperation],
+  };
+  const afterAcceptance = { ...saved, operation_issues: [operations[2]] };
+  api.read.mockResolvedValue(state([saved, otherSaved]));
+  api.accounts.mockResolvedValue([
+    { id: 41, name: "Synthetic account", status: "active", account_type: "brokerage" },
+    { id: 42, name: "Synthetic second account", status: "active", account_type: "brokerage" },
+  ]);
+  api.batches.mockResolvedValue([
+    ...[saved, otherSaved].map((item, index) => ({
+      contract_version: "broker_month_v1",
+      reporting_month_id: month.id,
+      request_id: `confirmed-receipt-${index}`,
+      account_id: item.account_id,
+      import_id: item.account_id,
+      confirmation_digest: "confirmation",
+      status: "draft",
+      bookkeeping_ready: false,
+      exceptions: [],
+      accepted: {
+        document: { document_sha256: item.document_sha256 },
+        position_ids: [1],
+        cash_id: 1,
+        trade_ids: [],
+        source_digest: "source",
+        projection_digest: "projection",
+      },
+    })),
+  ]);
+  const { client } = mount();
+
+  const decisions = await screen.findByRole("region", { name: "Требуется решение" });
+  await waitFor(() => expect(within(decisions).getAllByRole("listitem")).toHaveLength(4));
+  expect(screen.getByText(fileName)).toBeVisible();
+  expect(screen.getByText(otherFileName)).toBeVisible();
+
+  await openResultDetails();
+  const result = screen.getByTestId("broker-sources-result-details");
+  expect(result).toHaveTextContent("Счета: 2");
+  api.read.mockResolvedValue(state([afterAcceptance, otherSaved]));
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ["broker-sources", month.id] });
+  });
+
+  await waitFor(() => expect(within(decisions).getAllByRole("listitem")).toHaveLength(2));
+  expect(within(decisions).getByText("Account 41 operation 3")).toBeVisible();
+  expect(within(decisions).getByText("Account 42 operation")).toBeVisible();
+  expect(screen.getByText(fileName)).toBeVisible();
+  expect(screen.getByText(otherFileName)).toBeVisible();
+  expect(result).toHaveTextContent("Счета: 2");
+  expect(within(result).getByText("Synthetic second account")).toBeVisible();
+  expect(api.upload).not.toHaveBeenCalled();
 });
 
 it("keeps the month review inside the collapsed manual details", () => {
