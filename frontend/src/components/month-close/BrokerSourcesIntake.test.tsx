@@ -791,6 +791,27 @@ it("shows partial XML facts without repeating the confirmed readback", async () 
   const file = new File(["a"], "first.xml");
   const saved = { ...source("first.xml"), filename: file.name };
   api.read.mockResolvedValue(state([saved]));
+  api.batches.mockResolvedValue([
+    {
+      contract_version: "broker_month_v1",
+      reporting_month_id: month.id,
+      request_id: "accepted-first",
+      account_id: 41,
+      import_id: saved.intake_id,
+      confirmation_digest: "first-confirmation",
+      status: "draft",
+      bookkeeping_ready: true,
+      exceptions: [],
+      accepted: {
+        document: { document_sha256: saved.document_sha256 },
+        position_ids: [1, 2, 3],
+        cash_id: 1,
+        trade_ids: [4, 5],
+        source_digest: "first-source",
+        projection_digest: "first-projection",
+      },
+    },
+  ]);
   api.upload.mockResolvedValue({
     ...state([saved]),
     results: [{ index: 0, item: saved, error: null }],
@@ -1232,6 +1253,72 @@ it("marks an expected XML unconfirmed when the post-write read omits it", async 
   expect(screen.queryByText("1200.00")).not.toBeInTheDocument();
 });
 
+it("preserves an unapplied XML attempt summary across upload and source refresh", async () => {
+  const file = new File(["xml"], "unapplied.xml");
+  const saved = { ...source(file.name, 9), filename: file.name, state: "file_saved" as const };
+  const attemptSummary = "Оригинал сохранён; точный идентификатор не определяет счёт однозначно.";
+  const genericSummary = "Оригинал сохранён; финансовая запись для этой версии не подтверждена.";
+  let reads = 0;
+  api.read.mockImplementation(async () => {
+    reads += 1;
+    return reads === 1 ? state() : state([saved]);
+  });
+  api.upload.mockResolvedValue({
+    ...state([saved]),
+    results: [{ index: 0, item: saved, error: null }],
+  });
+  api.intake.mockResolvedValue({ id: 9, document_sha256: saved.document_sha256, head_seq: 1 });
+  let resolveWorkflow!: (result: {
+    status: "partial";
+    title: string;
+    summary: string;
+    files: Array<{
+      name: string;
+      status: "partial";
+      summary: string;
+      uploadIndex: number;
+      intakeId: number;
+      documentSha256: string;
+      filenameDigest: string;
+    }>;
+  }) => void;
+  api.workflow.mockReturnValue(
+    new Promise((resolve) => {
+      resolveWorkflow = resolve;
+    }),
+  );
+  mount();
+  const input = await screen.findByLabelText("Загрузить файлы");
+  await waitFor(() => expect(api.batches).toHaveBeenCalled());
+  fireEvent.change(input, { target: { files: [file] } });
+
+  await waitFor(() => expect(api.workflow).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText(genericSummary)).not.toBeInTheDocument();
+  await act(async () => {
+    resolveWorkflow({
+      status: "partial",
+      title: "Выписки обработаны частично",
+      summary: "0/1 файлов получили проверенный финансовый результат.",
+      files: [
+        {
+          name: file.name,
+          status: "partial",
+          summary: attemptSummary,
+          uploadIndex: 0,
+          intakeId: 9,
+          documentSha256: saved.document_sha256,
+          filenameDigest: saved.filename_digest,
+        },
+      ],
+    });
+  });
+
+  expect(await screen.findByText(attemptSummary)).toBeVisible();
+  await waitFor(() => expect(api.read).toHaveBeenCalledTimes(4));
+  expect(screen.getByText(attemptSummary)).toBeVisible();
+  expect(screen.queryByText(genericSummary)).not.toBeInTheDocument();
+});
+
 it("keeps an accepted account summary beside a newer unaccepted XML replacement", async () => {
   const accepted = {
     ...source("accepted-version.xml", 80),
@@ -1290,6 +1377,11 @@ it("keeps an accepted account summary beside a newer unaccepted XML replacement"
   await waitFor(() => expect(api.batches).toHaveBeenCalledTimes(2));
   expect(api.flows).toHaveBeenCalledTimes(1);
   await waitFor(() => expect(screen.queryByTestId("broker-sources-result-details")).toBeNull());
+  const acceptedRow = within(files).getByRole("row", { name: /accepted-version\.xml/ });
+  expect(acceptedRow).toHaveTextContent(
+    "Сохранённый XML не связан с принятой финансовой записью; финансовые показатели не подтверждены.",
+  );
+  expect(acceptedRow).not.toHaveTextContent("1200.00");
 });
 
 it("recovers a lost upload response through GET without replaying POST", async () => {
@@ -1685,6 +1777,27 @@ it("keeps non-payout unknown operations out of payouts and recovers the saved pa
   };
   const item = { ...source("first.xml", 4), operation_issues: [operation] };
   api.read.mockResolvedValue(state([item]));
+  api.batches.mockResolvedValue([
+    {
+      contract_version: "broker_month_v1",
+      reporting_month_id: month.id,
+      request_id: "accepted-payout-count",
+      account_id: 41,
+      import_id: 4,
+      confirmation_digest: "payout-confirmation",
+      status: "draft",
+      bookkeeping_ready: true,
+      exceptions: [],
+      accepted: {
+        document: { document_sha256: item.document_sha256 },
+        position_ids: [1],
+        cash_id: 1,
+        trade_ids: [],
+        source_digest: "payout-source",
+        projection_digest: "payout-projection",
+      },
+    },
+  ]);
   api.upload.mockResolvedValue({ ...state([item]), results: [{ index: 0, item, error: null }] });
   api.intake.mockResolvedValue({
     id: 4,
@@ -1730,7 +1843,7 @@ it("keeps non-payout unknown operations out of payouts and recovers the saved pa
   await within(payouts()).findByText("2 записано");
   expect(within(payouts()).queryByText("Нужна проверка")).not.toBeInTheDocument();
   expect(within(funding()).getByText("Нужна проверка")).toBeVisible();
-  expect(api.flows).not.toHaveBeenCalled();
+  expect(api.flows).toHaveBeenCalledTimes(1);
   api.read.mockResolvedValue(state([{ ...item, operation_issues: [] }]));
   fireEvent.click(screen.getByRole("button", { name: "Не принимать" }));
   await waitFor(() =>

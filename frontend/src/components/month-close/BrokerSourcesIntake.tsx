@@ -406,6 +406,7 @@ export function BrokerSourcesIntake({
   // reload or a separate Money review. Rebuilding never initiates a write.
   useEffect(() => {
     if (
+      busy ||
       query.isError ||
       query.isPending ||
       query.isFetching ||
@@ -507,6 +508,7 @@ export function BrokerSourcesIntake({
           const hadConfirmedFinancialFacts =
             previous != null &&
             (previous.financialReadbackVerified === true ||
+              (previous.confirmed?.length ?? 0) > 0 ||
               previous.accountId != null ||
               previous.positions != null ||
               previous.trades != null ||
@@ -532,7 +534,9 @@ export function BrokerSourcesIntake({
               ? `Финансовая запись (${previousWithoutFinancialFacts?.unconfirmed ?? ""}) не подтверждена актуальным чтением; для этой версии XML нет активной финансовой записи.`
               : hadConfirmedFinancialFacts
                 ? "Сохранённый XML не связан с принятой финансовой записью; финансовые показатели не подтверждены."
-                : "Оригинал сохранён; финансовая запись для этой версии не подтверждена.",
+                : previous?.summary?.trim()
+                  ? previous.summary
+                  : "Оригинал сохранён; финансовая запись для этой версии не подтверждена.",
             identityKey: brokerWorkflowIdentityKey({
               intakeId: item.intake_id ?? undefined,
               documentSha256: item.document_sha256,
@@ -703,6 +707,7 @@ export function BrokerSourcesIntake({
       active = false;
     };
   }, [
+    busy,
     query.isError,
     query.isPending,
     query.isFetching,
