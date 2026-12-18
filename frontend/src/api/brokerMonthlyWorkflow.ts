@@ -1226,6 +1226,7 @@ export async function processBrokerMonthlyFiles(
     const filenameDigest = outcome?.item?.filename_digest ?? identity?.filenameDigest;
     return {
       name: file.name,
+      sourceKind: outcome?.item?.kind,
       uploadIndex: index,
       ...(documentSha256 ? { documentSha256 } : {}),
       ...(filenameDigest ? { filenameDigest } : {}),

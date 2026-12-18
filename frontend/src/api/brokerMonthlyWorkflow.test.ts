@@ -519,6 +519,10 @@ it("processes two mapped XML accounts and an investment PDF after one batch uplo
   ]);
   expect(output.status).toBe("success");
   expect(output.summary).toContain("3/3");
+  expect(output.files.slice(0, 2).map((file) => file.sourceKind)).toEqual([
+    "mybroker_xml",
+    "mybroker_xml",
+  ]);
   expect(output.files.filter((file) => file.accountId != null).map((file) => file.payouts)).toEqual(
     ["0", "0"],
   );

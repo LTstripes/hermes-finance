@@ -292,7 +292,7 @@ export function markBrokerXmlMissingFromReadback(
   return {
     ...cleared,
     status: "unconfirmed",
-    unconfirmed: "списка источников",
+    unconfirmed: hasUnresolvedFinancialWrite(row) ? row.unconfirmed : "списка источников",
     payouts: "не подтверждены чтением",
     payoutsStatus: "unavailable",
     summary: MISSING_XML_READBACK_SUMMARY,
@@ -320,6 +320,21 @@ function hasUnresolvedFinancialWrite(row: BrokerWorkflowFileResult) {
   );
 }
 
+function isRowPresentOnServer(
+  row: BrokerWorkflowFileResult,
+  serverPresentXmlIdentityKeys: ReadonlySet<string>,
+) {
+  if (row.intakeId != null)
+    return serverPresentXmlIdentityKeys.has(brokerWorkflowIdentityKey({ intakeId: row.intakeId }));
+  if (row.documentSha256 == null || row.filenameDigest == null) return false;
+  return serverPresentXmlIdentityKeys.has(
+    brokerWorkflowIdentityKey({
+      documentSha256: row.documentSha256,
+      filenameDigest: row.filenameDigest,
+    }),
+  );
+}
+
 /** Reconcile authoritative saved rows without discarding attempt-only outcomes. */
 export function mergeBrokerWorkflowFiles(
   current: BrokerWorkflowFileResult[],
@@ -334,21 +349,7 @@ export function mergeBrokerWorkflowFiles(
     );
     if (refreshedIndex < 0) {
       if (previous.sourceKind === "mybroker_xml") {
-        const serverIdentityKeys = [
-          ...(previous.intakeId == null
-            ? []
-            : [brokerWorkflowIdentityKey({ intakeId: previous.intakeId })]),
-          ...(previous.documentSha256 == null || previous.filenameDigest == null
-            ? []
-            : [
-                brokerWorkflowIdentityKey({
-                  documentSha256: previous.documentSha256,
-                  filenameDigest: previous.filenameDigest,
-                }),
-              ]),
-        ];
-        if (serverIdentityKeys.some((identityKey) => serverPresentXmlIdentityKeys.has(identityKey)))
-          return [previous];
+        if (isRowPresentOnServer(previous, serverPresentXmlIdentityKeys)) return [previous];
         return [markBrokerXmlMissingFromReadback(previous)];
       }
       return previous.status === "unconfirmed" ||

@@ -1215,6 +1215,7 @@ it("marks an expected XML unconfirmed when the post-write read omits it", async 
         accountId: 41,
         positions: 3,
         trades: 1,
+        endingCash: "1200.00",
         payouts: "0",
         payoutsStatus: "ready",
       },
@@ -1226,6 +1227,9 @@ it("marks an expected XML unconfirmed when the post-write read omits it", async 
   const attention = await screen.findByRole("region", { name: "Последняя загрузка" });
   expect(within(attention).getByText(/отсутствует в повторном чтении источников/)).toBeVisible();
   expect(within(attention).getByText("Нужна проверка")).toBeVisible();
+  expect(screen.queryByTestId("broker-sources-result-details")).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Результат" })).not.toBeInTheDocument();
+  expect(screen.queryByText("1200.00")).not.toBeInTheDocument();
 });
 
 it("keeps an accepted account summary beside a newer unaccepted XML replacement", async () => {

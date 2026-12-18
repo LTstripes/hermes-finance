@@ -18,6 +18,7 @@ import {
   brokerWorkflowIdentityKey,
   clearBrokerWorkflowFinancialFacts,
   mergeBrokerWorkflowFiles,
+  markBrokerXmlMissingFromReadback,
   markBrokerXmlSourceReadUnavailable,
   PAYOUT_READ_UNCONFIRMED_PHASE,
   projectBrokerWorkflowResult,
@@ -853,10 +854,7 @@ export function BrokerSourcesIntake({
             );
             return item
               ? projectBrokerXmlSourceRow(row, item)
-              : markBrokerXmlSourceReadUnavailable(
-                  row,
-                  "Ожидаемая XML-выписка отсутствует в повторном чтении источников.",
-                );
+              : markBrokerXmlMissingFromReadback(row);
           });
         } catch {
           recordSourceReadFailure();

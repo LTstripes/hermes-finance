@@ -4,6 +4,7 @@ import {
   brokerWorkflowIdentityKey,
   clearBrokerWorkflowFinancialFacts,
   mergeBrokerWorkflowFiles,
+  markBrokerXmlMissingFromReadback,
   markBrokerXmlSourceReadUnavailable,
   projectBrokerWorkflowResult,
   projectBrokerXmlSourceRow,
@@ -354,12 +355,67 @@ it("does not call a server-present but filtered XML missing from the readback", 
     filenameDigest: "name-digest",
     summary: "prior row retained while a newer replacement is shown",
   });
-  const identity = brokerWorkflowIdentityKey({
-    documentSha256: previous.documentSha256,
-    filenameDigest: previous.filenameDigest,
-  });
-  const reconciled = mergeBrokerWorkflowFiles([previous], [], new Set([identity]));
+  const identityKeys = new Set([
+    brokerWorkflowIdentityKey({ intakeId: previous.intakeId }),
+    brokerWorkflowIdentityKey({
+      documentSha256: previous.documentSha256,
+      filenameDigest: previous.filenameDigest,
+    }),
+  ]);
+  const reconciled = mergeBrokerWorkflowFiles([previous], [], identityKeys);
 
   expect(reconciled).toEqual([previous]);
   expect(reconciled[0].summary).not.toContain("отсутствует в повторном чтении источников");
+});
+
+it("keeps an unresolved Money phase across missing XML and base-receipt recovery", () => {
+  const moneyUnconfirmed = acceptedRow({
+    sourceKind: "mybroker_xml",
+    status: "unconfirmed",
+    unconfirmed: "Денежные операции",
+    financialReadbackVerified: false,
+    summary: "Денежные операции не подтверждены точным чтением.",
+  });
+  const missing = markBrokerXmlMissingFromReadback(moneyUnconfirmed);
+  const baseReceiptOnly = projectBrokerXmlSourceRow(
+    acceptedRow({ financialReadbackVerified: true }),
+    source(),
+  );
+  const recovered = mergeBrokerWorkflowFiles([missing], [baseReceiptOnly])[0];
+
+  expect(missing.unconfirmed).toBe("Денежные операции");
+  expect(missing.positions).toBeUndefined();
+  expect(recovered).toMatchObject({
+    status: "unconfirmed",
+    unconfirmed: "Денежные операции",
+    financialReadbackVerified: false,
+  });
+  expect(recovered.positions).toBe(3);
+});
+
+it("uses intake identity before digests when checking whether XML is present on server", () => {
+  const previous = acceptedRow({
+    sourceKind: "mybroker_xml",
+    intakeId: 81,
+    documentSha256: "same-xml-digest",
+    filenameDigest: "same-filename-digest",
+  });
+  const serverHasDifferentIntakeWithSameDigests = new Set([
+    brokerWorkflowIdentityKey({ intakeId: 82 }),
+    brokerWorkflowIdentityKey({
+      documentSha256: "same-xml-digest",
+      filenameDigest: "same-filename-digest",
+    }),
+  ]);
+
+  const result = mergeBrokerWorkflowFiles(
+    [previous],
+    [],
+    serverHasDifferentIntakeWithSameDigests,
+  )[0];
+
+  expect(result.status).toBe("unconfirmed");
+  expect(result.unconfirmed).toBe("списка источников");
+  expect(result.summary).toContain("отсутствует в повторном чтении источников");
+  expect(result.positions).toBeUndefined();
 });
