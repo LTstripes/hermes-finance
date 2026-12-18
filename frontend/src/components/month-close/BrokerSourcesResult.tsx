@@ -45,7 +45,9 @@ export function BrokerSourcesResult({
   }
   const accounts = [...grouped.entries()]
     .map(([accountId, rows]) => {
-      const latest = rows.at(-1);
+      const latest =
+        [...rows].reverse().find((row) => row.positions != null && row.trades != null) ??
+        rows.at(-1);
       if (!latest) return null;
       return {
         ...latest,

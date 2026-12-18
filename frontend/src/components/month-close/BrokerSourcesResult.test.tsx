@@ -162,3 +162,75 @@ it("renders accepted XML facts with unavailable payouts instead of a zero or suc
   expect(payouts).not.toHaveTextContent("0");
   expect(payouts).not.toHaveTextContent("записано");
 });
+
+it("renders the payout count confirmed after a depositary PDF apply", () => {
+  render(
+    <BrokerSourcesResult
+      files={[
+        {
+          name: "statement.xml",
+          status: "processed",
+          summary: "Выплаты перечитаны после применения PDF.",
+          accountId: 41,
+          accountName: "Synthetic account",
+          positions: 3,
+          trades: 2,
+          endingCash: "1200.00",
+          confirmedPayoutCount: 1,
+          payouts: "1 записано",
+          payoutsStatus: "ready",
+          fundingTransferStatus: "none",
+        },
+      ]}
+    />,
+  );
+
+  const details = screen.getByTestId("broker-sources-result-details");
+  expect(within(details).getByText(/выплат: 1/)).toBeVisible();
+  fireEvent.click(details.querySelector(":scope > summary") as HTMLElement);
+  const payouts = within(within(details).getByRole("region", { name: "Результат" })).getByRole(
+    "row",
+    { name: /Выплаты/ },
+  );
+  expect(payouts).toHaveTextContent("1 записано");
+});
+
+it("keeps accepted account facts when a newer replacement XML has no receipt", () => {
+  render(
+    <BrokerSourcesResult
+      files={[
+        {
+          name: "accepted.xml",
+          status: "processed",
+          summary: "Подтверждённая версия.",
+          intakeId: 81,
+          accountId: 41,
+          accountName: "Synthetic account",
+          positions: 3,
+          trades: 2,
+          endingCash: "1200.00",
+          payouts: "1 записано",
+          payoutsStatus: "ready",
+          fundingTransferStatus: "none",
+        },
+        {
+          name: "replacement.xml",
+          status: "partial",
+          summary: "Новая версия ожидает решения.",
+          intakeId: 82,
+          accountId: 41,
+          accountName: "Synthetic account",
+        },
+      ]}
+    />,
+  );
+
+  const details = screen.getByTestId("broker-sources-result-details");
+  expect(within(details).getByText(/Счета: 1 · позиций: 3 · сделок: 2 · выплат: 1/)).toBeVisible();
+  fireEvent.click(details.querySelector(":scope > summary") as HTMLElement);
+  const table = within(within(details).getByRole("region", { name: "Результат" })).getByRole(
+    "table",
+  );
+  expect(within(table).getByRole("row", { name: /Позиций/ })).toHaveTextContent("3");
+  expect(within(table).getByRole("row", { name: /Выплаты/ })).toHaveTextContent("1 записано");
+});

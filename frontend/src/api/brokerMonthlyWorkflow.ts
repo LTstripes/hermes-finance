@@ -5,6 +5,7 @@ import {
 import {
   brokerWorkflowIdentityKey,
   projectBrokerWorkflowResult,
+  projectBrokerXmlSourceRow,
   type BrokerWorkflowFileResult,
   type BrokerWorkflowResult,
 } from "./brokerWorkflowProjection";
@@ -276,6 +277,8 @@ async function resolveIncomePdf(
       applied: source.accepted_count,
       partial: !xmlMatchesEveryPdfAccount,
       dependencyVerified: xmlMatchesEveryPdfAccount,
+      financialWriteAttempted: false,
+      affectedAccountIds: [],
     };
   const instruments = await listInstruments({ active: true });
   const isins = [...new Set(inspected.rows.map((row) => row.isin).filter(Boolean))] as string[];
@@ -356,6 +359,14 @@ async function resolveIncomePdf(
         applied: accepted.accepted_count ?? 0,
         partial: false,
         dependencyVerified: xmlMatchesEveryPdfAccount,
+        financialWriteAttempted: true,
+        affectedAccountIds: [
+          ...new Set(
+            safeRows.flatMap(({ row }) =>
+              row.expected_hermes_account_id == null ? [] : [row.expected_hermes_account_id],
+            ),
+          ),
+        ],
       };
     throw new UnconfirmedWriteError(
       "депозитарного PDF",
@@ -385,6 +396,14 @@ async function resolveIncomePdf(
     applied: safeRows.length,
     partial: safeRows.length !== preparation.rows.length,
     dependencyVerified: xmlMatchesEveryPdfAccount,
+    financialWriteAttempted: true,
+    affectedAccountIds: [
+      ...new Set(
+        safeRows.flatMap(({ row }) =>
+          row.expected_hermes_account_id == null ? [] : [row.expected_hermes_account_id],
+        ),
+      ),
+    ],
   };
 }
 
@@ -1512,6 +1531,7 @@ export async function processBrokerMonthlyFiles(
       row.confirmedPayoutCount = payoutCount;
       row.payouts = payoutState;
       row.payoutsStatus = payoutIssues.length ? "needs_review" : "ready";
+      row.financialReadbackVerified = true;
       row.fundingTransferStatus = fundingTransferIssues.length ? "needs_review" : "none";
       const verifiedSummary = [
         `позиции: ${base.accepted.position_ids.length}`,
@@ -1536,6 +1556,7 @@ export async function processBrokerMonthlyFiles(
       if (error instanceof UnconfirmedWriteError) {
         row.status = "unconfirmed";
         row.unconfirmed = error.phase;
+        row.financialReadbackVerified = false;
         row.summary = `${row.confirmed?.length ? `${row.confirmed.join("; ")}. ` : "Оригинал сохранён. "}${error.phase}: результат записи не подтверждён точным чтением. ${error.message}`;
         if (verifiedBase && verifiedAccount) {
           const sourceItem = sources.items.find(
@@ -1679,6 +1700,7 @@ export async function processBrokerMonthlyFiles(
   }
 
   if (incomePdfs.length) {
+    const payoutRefreshAccounts = new Set<number>();
     let currentMappings = mappings;
     try {
       currentMappings = await listBrokerIdentityMappings("alfa_mybroker");
@@ -1697,6 +1719,9 @@ export async function processBrokerMonthlyFiles(
           acceptedAliases,
           acceptedXmlAccounts,
         );
+        if (applied.financialWriteAttempted) {
+          for (const accountId of applied.affectedAccountIds) payoutRefreshAccounts.add(accountId);
+        }
         row.confirmed = applied.applied
           ? [`${applied.applied} депозитарных выплат записаны и перечитаны`]
           : [];
@@ -1730,6 +1755,45 @@ export async function processBrokerMonthlyFiles(
         } else {
           row.status = "partial";
           row.summary = `${row.confirmed?.length ? `${row.confirmed.join("; ")}. ` : "Депозитарный PDF сохранён; "}${error instanceof Error ? error.message : "сверка выплат осталась частичной"}`;
+        }
+      }
+    }
+    for (const accountId of payoutRefreshAccounts) {
+      const accountRows = xmlRows.filter(({ row }) => row.accountId === accountId);
+      for (const { row, outcome } of accountRows) {
+        if (!outcome?.item) continue;
+        try {
+          const flows = await listInvestmentFlows(month.id, accountId);
+          const payoutCount = flows.filter(
+            (flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend",
+          ).length;
+          Object.assign(
+            row,
+            projectBrokerXmlSourceRow(
+              {
+                ...row,
+                confirmedPayoutCount: payoutCount,
+                payoutsStatus: "ready",
+                ...(row.unconfirmed === "выплат" ? { unconfirmed: undefined } : {}),
+                financialReadbackVerified: true,
+              },
+              outcome.item,
+            ),
+          );
+        } catch {
+          Object.assign(
+            row,
+            projectBrokerXmlSourceRow(
+              {
+                ...row,
+                confirmedPayoutCount: undefined,
+                payouts: "не подтверждены чтением",
+                payoutsStatus: "unavailable",
+                financialReadbackVerified: false,
+              },
+              outcome.item,
+            ),
+          );
         }
       }
     }

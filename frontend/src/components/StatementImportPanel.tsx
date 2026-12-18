@@ -5,7 +5,6 @@ import {
   applyStatement,
   inspectStatement,
   prepareStatement,
-  type StatementApplyItem,
   type StatementCandidate,
   type StatementInspect,
   type StatementMapping,

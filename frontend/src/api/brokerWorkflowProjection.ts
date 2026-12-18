@@ -13,6 +13,8 @@ export type BrokerWorkflowFileResult = {
   confirmed?: string[];
   unconfirmed?: string;
   attemptNeedsReview?: boolean;
+  financialReadbackVerified?: boolean;
+  sourceProjectionFingerprint?: string;
   details?: string[];
   issues?: BrokerSource["review_issues"];
   operationIssues?: (BrokerSourceOperation & { declined?: boolean })[];
@@ -108,6 +110,19 @@ function sourceOperationIssues(source: BrokerSource) {
   }));
 }
 
+function sourceProjectionFingerprint(source: BrokerSource) {
+  return JSON.stringify({
+    intakeId: source.intake_id,
+    headSeq: source.head_seq,
+    state: source.state,
+    exceptions: source.exceptions,
+    informationCodes: source.information_codes,
+    reviewIssues: source.review_issues,
+    operationIssues: source.operation_issues,
+    moneyDecisions: source.money_decisions,
+  });
+}
+
 function payoutDecisionCountLabel(count: number) {
   const mod100 = count % 100;
   const mod10 = count % 10;
@@ -134,25 +149,46 @@ export function projectBrokerXmlSourceRow(
   source: BrokerSource,
 ): BrokerWorkflowFileResult {
   const operationIssues = sourceOperationIssues(source);
+  const reviewIssues = source.review_issues ?? [];
+  const substantiveExceptions = (source.exceptions ?? []).filter(
+    (code) => !source.information_codes?.includes(code),
+  );
+  const onlyInformationalState =
+    (source.information_codes?.length ?? 0) > 0 &&
+    substantiveExceptions.length === 0 &&
+    reviewIssues.length === 0 &&
+    operationIssues.length === 0;
+  const sourceNeedsReview =
+    reviewIssues.length > 0 ||
+    substantiveExceptions.length > 0 ||
+    (source.state === "needs_decision" && !onlyInformationalState);
+  const projectedIssues = reviewIssues.length
+    ? reviewIssues
+    : substantiveExceptions.map((code) => ({ code }));
   const payoutIssues = operationIssues.filter(
     (operation) => operation.classification === "coupon" || operation.classification === "dividend",
   );
   const fundingIssues = operationIssues.filter((operation) => !payoutIssues.includes(operation));
   const hasConfirmedFacts = row.accountId != null && row.positions != null && row.trades != null;
-  const unresolvedEarlierWrite = row.unconfirmed != null && row.unconfirmed !== "списка источников";
+  const unresolvedEarlierWrite =
+    row.unconfirmed != null &&
+    row.unconfirmed !== "списка источников" &&
+    row.unconfirmed !== "выплат";
   const confirmedPayoutCount = row.confirmedPayoutCount ?? payoutCountFromLabel(row.payouts);
   const status = unresolvedEarlierWrite
     ? "unconfirmed"
-    : operationIssues.length
+    : operationIssues.length || sourceNeedsReview
       ? "partial"
       : hasConfirmedFacts && !row.attemptNeedsReview
         ? "processed"
         : row.status;
   const payoutsStatus = payoutIssues.length
     ? "needs_review"
-    : confirmedPayoutCount != null
-      ? "ready"
-      : "unavailable";
+    : row.payoutsStatus === "unavailable"
+      ? "unavailable"
+      : confirmedPayoutCount != null
+        ? "ready"
+        : "unavailable";
   const payouts = payoutIssues.length
     ? "Нужна проверка"
     : payoutsStatus === "ready"
@@ -167,13 +203,12 @@ export function projectBrokerXmlSourceRow(
     ).length ?? 0;
   const summary = unresolvedEarlierWrite
     ? row.summary
-    : hasConfirmedFacts && row.attemptNeedsReview && operationIssues.length === 0
-      ? row.summary
-      : hasConfirmedFacts
-        ? `Счёт «${row.accountName ?? "Счёт"}»: позиции ${row.positions}; остаток ${row.endingCash == null ? "не подтверждён" : formatMoney(row.endingCash)}; сделки ${row.trades}; ${payoutIssues.length ? `к решению: ${payoutDecisionCountLabel(payoutIssues.length)}` : `выплаты ${payouts}`}${declinedOperationCount ? `; отклонено операций: ${declinedOperationCount}` : ""}${row.attemptNeedsReview ? "; денежные операции также требуют проверки" : ""}.`
-        : row.summary;
+    : hasConfirmedFacts
+      ? `Счёт «${row.accountName ?? "Счёт"}»: позиции ${row.positions}; остаток ${row.endingCash == null ? "не подтверждён" : formatMoney(row.endingCash)}; сделки ${row.trades}; ${payoutIssues.length ? `к решению: ${payoutDecisionCountLabel(payoutIssues.length)}` : `выплаты ${payouts}`}${declinedOperationCount ? `; отклонено операций: ${declinedOperationCount}` : ""}${row.attemptNeedsReview ? "; денежные операции также требуют проверки" : ""}${sourceNeedsReview ? `; замечания источника: ${projectedIssues.length || "требуют проверки"}` : ""}.`
+      : row.summary;
   return {
     ...row,
+    sourceProjectionFingerprint: sourceProjectionFingerprint(source),
     identityKey:
       row.identityKey ??
       brokerWorkflowIdentityKey({
@@ -186,6 +221,7 @@ export function projectBrokerXmlSourceRow(
     ...(source.intake_id == null ? {} : { intakeId: source.intake_id }),
     status: payoutReadUnavailable && !unresolvedEarlierWrite ? "unconfirmed" : status,
     summary,
+    ...(projectedIssues.length ? { issues: projectedIssues } : { issues: undefined }),
     operationIssues,
     ...(confirmedPayoutCount == null ? {} : { confirmedPayoutCount }),
     payouts,
@@ -201,19 +237,120 @@ export function projectBrokerXmlSourceRow(
 
 export function markBrokerXmlSourceReadUnavailable(
   row: BrokerWorkflowFileResult,
+  detail = "Повторное чтение списка источников не подтвердило актуальность операций.",
 ): BrokerWorkflowFileResult {
-  if (row.accountId == null || row.positions == null || row.trades == null) return row;
   const payouts = "не подтверждены чтением";
   const payoutStatus = "unavailable" as const;
-  const detail = "Повторное чтение списка источников не подтвердило актуальность операций.";
+  const hasConfirmedFacts = row.accountId != null && row.positions != null && row.trades != null;
+  const financialPhaseUnconfirmed =
+    row.unconfirmed != null && row.unconfirmed !== "списка источников";
   return {
     ...row,
     identityKey: row.identityKey ?? brokerWorkflowIdentityKey(row),
     status: "unconfirmed",
-    unconfirmed: "списка источников",
-    payouts,
-    payoutsStatus: payoutStatus,
-    summary: `${row.confirmed?.length ? `${row.confirmed.join("; ")}. ` : ""}Счёт «${row.accountName ?? "Счёт"}»: позиции ${row.positions}; остаток ${row.endingCash == null ? "не подтверждён" : formatMoney(row.endingCash)}; сделки ${row.trades}; выплаты ${payouts}. ${detail}`,
+    unconfirmed: row.unconfirmed ?? "списка источников",
+    ...(hasConfirmedFacts ? { payouts, payoutsStatus: payoutStatus } : {}),
+    summary: financialPhaseUnconfirmed
+      ? `${row.summary} ${detail}`
+      : hasConfirmedFacts
+        ? `${row.confirmed?.length ? `${row.confirmed.join("; ")}. ` : ""}Счёт «${row.accountName ?? "Счёт"}»: позиции ${row.positions}; остаток ${row.endingCash == null ? "не подтверждён" : formatMoney(row.endingCash)}; сделки ${row.trades}; выплаты ${payouts}. ${detail}`
+        : `${row.summary} ${detail}`.trim(),
     details: [...new Set([...(row.details ?? []), detail])],
   };
+}
+
+function sameWorkflowSource(left: BrokerWorkflowFileResult, right: BrokerWorkflowFileResult) {
+  if (left.intakeId != null && right.intakeId != null) return left.intakeId === right.intakeId;
+  return (
+    left.documentSha256 != null &&
+    left.filenameDigest != null &&
+    left.documentSha256 === right.documentSha256 &&
+    left.filenameDigest === right.filenameDigest
+  );
+}
+
+function hasUnresolvedFinancialWrite(row: BrokerWorkflowFileResult) {
+  return (
+    row.status === "unconfirmed" &&
+    row.unconfirmed != null &&
+    row.unconfirmed !== "списка источников" &&
+    row.unconfirmed !== "выплат" &&
+    row.financialReadbackVerified !== true
+  );
+}
+
+/** Reconcile authoritative saved rows without discarding attempt-only outcomes. */
+export function mergeBrokerWorkflowFiles(
+  current: BrokerWorkflowFileResult[],
+  refreshed: BrokerWorkflowFileResult[],
+): BrokerWorkflowFileResult[] {
+  const consumed = new Set<number>();
+  const merged = current.flatMap<BrokerWorkflowFileResult>((previous) => {
+    if (previous.status === "failed") return [previous];
+    const refreshedIndex = refreshed.findIndex(
+      (candidate, index) => !consumed.has(index) && sameWorkflowSource(previous, candidate),
+    );
+    if (refreshedIndex < 0)
+      return previous.status === "unconfirmed" ||
+        (previous.uploadIndex != null && previous.intakeId == null)
+        ? [previous]
+        : [];
+    consumed.add(refreshedIndex);
+    const next = refreshed[refreshedIndex];
+    const updated: BrokerWorkflowFileResult = {
+      ...next,
+      ...(previous.uploadIndex == null ? {} : { uploadIndex: previous.uploadIndex }),
+      identityKey: previous.identityKey ?? next.identityKey,
+    };
+    if (hasUnresolvedFinancialWrite(previous)) {
+      return [
+        {
+          ...updated,
+          status: "unconfirmed",
+          unconfirmed: previous.unconfirmed,
+          summary: previous.summary,
+          confirmed: previous.confirmed,
+          details: [...new Set([...(previous.details ?? []), ...(next.details ?? [])])],
+          financialReadbackVerified: false,
+        },
+      ];
+    }
+    if (
+      previous.status === "partial" &&
+      previous.attemptNeedsReview &&
+      previous.sourceProjectionFingerprint != null &&
+      previous.sourceProjectionFingerprint === next.sourceProjectionFingerprint
+    ) {
+      return [
+        {
+          ...updated,
+          status: "partial",
+          attemptNeedsReview: true,
+          summary: previous.summary,
+        },
+      ];
+    }
+    if (previous.unconfirmed === "выплат" && next.payoutsStatus !== "ready") {
+      return [
+        {
+          ...updated,
+          status: "unconfirmed",
+          unconfirmed: previous.unconfirmed,
+          summary: previous.summary,
+        },
+      ];
+    }
+    return [updated];
+  });
+  refreshed.forEach((row, index) => {
+    if (!consumed.has(index)) merged.push(row);
+  });
+  return merged;
+}
+
+export function brokerWorkflowResultsEqual(
+  left: BrokerWorkflowResult | null,
+  right: BrokerWorkflowResult,
+) {
+  return left != null && JSON.stringify(left) === JSON.stringify(right);
 }

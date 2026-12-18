@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import type { BrokerSource } from "./brokerSources";
 import {
   brokerWorkflowIdentityKey,
+  mergeBrokerWorkflowFiles,
   markBrokerXmlSourceReadUnavailable,
   projectBrokerWorkflowResult,
   projectBrokerXmlSourceRow,
@@ -73,6 +74,31 @@ it("projects fresh remaining operations into both row and workflow headlines", (
   expect(workflow.files[0].status).toBe("partial");
 });
 
+it("projects substantive review issues and decision state while ignoring information codes alone", () => {
+  const reviewed = projectBrokerXmlSourceRow(acceptedRow(), {
+    ...source(),
+    review_issues: [{ code: "source_intake_receipt_authority_changed" }],
+  });
+  const decision = projectBrokerXmlSourceRow(acceptedRow(), {
+    ...source(),
+    state: "needs_decision",
+    exceptions: ["source_intake_receipt_authority_changed"],
+  });
+  const informational = projectBrokerXmlSourceRow(acceptedRow(), {
+    ...source(),
+    information_codes: ["source_structure_recognized"],
+  });
+
+  expect(projectBrokerWorkflowResult([reviewed])).toMatchObject({
+    status: "partial",
+    title: "Выписки обработаны частично",
+  });
+  expect(reviewed.issues).toEqual([{ code: "source_intake_receipt_authority_changed" }]);
+  expect(decision.status).toBe("partial");
+  expect(decision.issues).toEqual([{ code: "source_intake_receipt_authority_changed" }]);
+  expect(informational.status).toBe("processed");
+});
+
 it("counts only confirmed unknown decisions as declined operations", () => {
   const externalFundingIssue = {
     ...operation,
@@ -121,6 +147,87 @@ it("keeps confirmed XML facts when source refresh fails and marks payouts unavai
   expect(row.summary).not.toContain("выплаты 0");
   expect(workflow.status).toBe("unconfirmed");
   expect(workflow.title).toBe("Результат записи не подтверждён");
+});
+
+it("keeps a failed Money readback phase when only the source list is refreshed", () => {
+  const moneyUnconfirmed = acceptedRow({
+    status: "unconfirmed",
+    unconfirmed: "Денежные операции",
+    financialReadbackVerified: false,
+    summary: "Денежные операции не подтверждены точным чтением.",
+  });
+  const marked = markBrokerXmlSourceReadUnavailable(moneyUnconfirmed);
+  const reconciled = mergeBrokerWorkflowFiles(
+    [moneyUnconfirmed],
+    [projectBrokerXmlSourceRow(acceptedRow(), source())],
+  );
+
+  expect(marked.unconfirmed).toBe("Денежные операции");
+  expect(reconciled[0]).toMatchObject({
+    status: "unconfirmed",
+    unconfirmed: "Денежные операции",
+    financialReadbackVerified: false,
+    summary: "Денежные операции не подтверждены точным чтением.",
+  });
+  expect(projectBrokerWorkflowResult(reconciled).title).toBe("Результат записи не подтверждён");
+});
+
+it("merges changed saved issues while retaining attempt-only failures", () => {
+  const failed = {
+    name: "duplicate.xml",
+    status: "failed" as const,
+    summary: "Оригинал с таким именем не совпадает.",
+    uploadIndex: 1,
+    documentSha256: "replacement-bytes",
+    filenameDigest: "duplicate-name",
+    identityKey: "upload:1:replacement-bytes:duplicate-name",
+  };
+  const prior = acceptedRow({
+    identityKey: "intake:81",
+    status: "processed",
+    documentSha256: "xml-digest",
+    filenameDigest: "name-digest",
+  });
+  const fresh = projectBrokerXmlSourceRow(prior, {
+    ...source([operation]),
+    state: "needs_decision",
+  });
+  const merged = mergeBrokerWorkflowFiles([prior, failed], [fresh]);
+  const projected = projectBrokerWorkflowResult(merged);
+
+  expect(merged.map((row) => row.status)).toEqual(["partial", "failed"]);
+  expect(projected.status).toBe("partial");
+  expect(projected.title).toBe("Часть файлов не сохранена");
+});
+
+it("preserves an unchanged partial attempt but resolves it when fresh source state changes", () => {
+  const partialAttempt = projectBrokerXmlSourceRow(
+    acceptedRow({
+      status: "partial",
+      attemptNeedsReview: true,
+      operationIssues: [operation],
+      summary: "Операция требует проверки по результату обработки.",
+    }),
+    source([operation]),
+  );
+  const unchangedServerState = projectBrokerXmlSourceRow(acceptedRow(), source([operation]));
+  const unchanged = mergeBrokerWorkflowFiles([partialAttempt], [unchangedServerState]);
+  const resolvedServerState = projectBrokerXmlSourceRow(acceptedRow(), source([]));
+  const resolved = mergeBrokerWorkflowFiles([partialAttempt], [resolvedServerState]);
+
+  expect(partialAttempt.attemptNeedsReview).toBe(true);
+  expect(partialAttempt.sourceProjectionFingerprint).toBe(
+    unchangedServerState.sourceProjectionFingerprint,
+  );
+  expect(partialAttempt.intakeId).toBe(unchangedServerState.intakeId);
+  expect(unchanged).toHaveLength(1);
+  expect(unchanged[0]).toMatchObject({ status: "partial", attemptNeedsReview: true });
+  expect(unchanged[0].summary).toContain("к решению: 1 выплата");
+  expect(resolved[0]).toMatchObject({ status: "processed", operationIssues: [] });
+  expect(projectBrokerWorkflowResult(resolved)).toMatchObject({
+    status: "success",
+    title: "Выписки успешно обработаны",
+  });
 });
 
 it("clears a resolved manual-accept row and reprojects the headline with other accounts intact", () => {

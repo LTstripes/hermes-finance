@@ -1983,6 +1983,82 @@ it("automatically imports and independently rereads an exact depositary payout",
   expect(output.files[1].summary).toContain("выплат проверены повторным чтением");
 });
 
+it("refreshes XML payout counts after a depositary PDF creates a payout", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.flows.mockResolvedValueOnce([]).mockResolvedValueOnce([{ flow_type: "dividend" }]);
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+
+  expect(output.files[0]).toMatchObject({
+    confirmedPayoutCount: 1,
+    payouts: "1 записано",
+    payoutsStatus: "ready",
+  });
+  expect(api.flows).toHaveBeenCalledTimes(2);
+  expect(api.flows).toHaveBeenLastCalledWith(12, 41);
+});
+
+it("keeps XML payouts unavailable when the post-PDF flow refresh fails", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.flows.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("flow refresh failed"));
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+
+  expect(output.files[0]).toMatchObject({
+    status: "unconfirmed",
+    payouts: "не подтверждены чтением",
+    payoutsStatus: "unavailable",
+  });
+  expect(output.files[0].summary).not.toContain("выплаты 0");
+  expect(api.flows).toHaveBeenCalledTimes(2);
+});
+
 it("keeps a depositary PDF partial and write-free when uploaded alone", async () => {
   const file = new File(["PDF"], "depository.pdf");
   const pdf = {

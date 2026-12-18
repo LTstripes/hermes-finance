@@ -44,6 +44,7 @@ export function BrokerSourcesFileTable({
   attentionRows,
   pending,
   error,
+  refreshUnconfirmed = false,
   closed,
   onRetry,
   onMapAccount,
@@ -53,6 +54,7 @@ export function BrokerSourcesFileTable({
   attentionRows: BrokerSourceAttentionRow[];
   pending: boolean;
   error: boolean;
+  refreshUnconfirmed?: boolean;
   closed: boolean;
   onRetry: () => void;
   onMapAccount: (source: BrokerSource) => void;
@@ -94,61 +96,75 @@ export function BrokerSourcesFileTable({
                     </Td>
                   </tr>
                 ) : (
-                  rows.map((row) => (
-                    <tr key={row.key}>
-                      <Td className={styles.filenameCell}>
-                        <strong>{row.kindLabel}</strong>
-                        <small>{row.fileType}</small>
-                        {row.filename ? <small>{row.filename}</small> : null}
-                      </Td>
-                      <Td>
-                        <Badge className={styles.statusBadge} tone={STATUS_TONE[row.status]}>
-                          {STATUS_COPY[row.status]}
-                        </Badge>
-                        {row.summary ? (
-                          <small className={styles.fileSummary}>{row.summary}</small>
-                        ) : null}
-                        {row.accountMapping && !closed ? (
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            disabled={row.accountMappingDisabled}
-                            onClick={() => onMapAccount(row.source)}
-                          >
-                            Сопоставить счёт
-                          </Button>
-                        ) : null}
-                        {row.deletionReason ? (
-                          <small className={styles.deleteReason}>{row.deletionReason}</small>
-                        ) : null}
-                      </Td>
-                      {!closed ? (
-                        <Td className={styles.actionCell}>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className={styles.deleteButton}
-                            aria-label={`Удалить файл ${row.filename ?? row.kindLabel}`}
-                            disabled={row.deleteDisabled}
-                            onClick={() => onDelete(row.source)}
-                          >
-                            <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16">
-                              <path
-                                d="M4 6h12m-10 0 .6 10h6.8L14 6M8 6V4h4v2m-3 3v4m2-4v4"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                strokeWidth="1.5"
-                              />
-                            </svg>
-                          </Button>
+                  <>
+                    {refreshUnconfirmed ? (
+                      <tr>
+                        <Td colSpan={closed ? 2 : 3}>
+                          <div role="alert" className={styles.fileError}>
+                            <span>Данные не обновлены. Не удалось прочитать файлы месяца.</span>
+                            <Button type="button" variant="secondary" size="sm" onClick={onRetry}>
+                              Повторить
+                            </Button>
+                          </div>
                         </Td>
-                      ) : null}
-                    </tr>
-                  ))
+                      </tr>
+                    ) : null}
+                    {rows.map((row) => (
+                      <tr key={row.key}>
+                        <Td className={styles.filenameCell}>
+                          <strong>{row.kindLabel}</strong>
+                          <small>{row.fileType}</small>
+                          {row.filename ? <small>{row.filename}</small> : null}
+                        </Td>
+                        <Td>
+                          <Badge className={styles.statusBadge} tone={STATUS_TONE[row.status]}>
+                            {STATUS_COPY[row.status]}
+                          </Badge>
+                          {row.summary ? (
+                            <small className={styles.fileSummary}>{row.summary}</small>
+                          ) : null}
+                          {row.accountMapping && !closed ? (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              disabled={row.accountMappingDisabled}
+                              onClick={() => onMapAccount(row.source)}
+                            >
+                              Сопоставить счёт
+                            </Button>
+                          ) : null}
+                          {row.deletionReason ? (
+                            <small className={styles.deleteReason}>{row.deletionReason}</small>
+                          ) : null}
+                        </Td>
+                        {!closed ? (
+                          <Td className={styles.actionCell}>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className={styles.deleteButton}
+                              aria-label={`Удалить файл ${row.filename ?? row.kindLabel}`}
+                              disabled={row.deleteDisabled}
+                              onClick={() => onDelete(row.source)}
+                            >
+                              <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16">
+                                <path
+                                  d="M4 6h12m-10 0 .6 10h6.8L14 6M8 6V4h4v2m-3 3v4m2-4v4"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  strokeWidth="1.5"
+                                />
+                              </svg>
+                            </Button>
+                          </Td>
+                        ) : null}
+                      </tr>
+                    ))}
+                  </>
                 )}
               </tbody>
             </Table>
