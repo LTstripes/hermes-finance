@@ -1453,6 +1453,8 @@ export async function processBrokerMonthlyFiles(
       // are processed by BrokerMonth Apply. Money's independent evidence contract
       // intentionally has no action for those rows.
       const money = await applyRecognizedMoney(file, base);
+      row.attemptNeedsReview = money.statementNeedsReview;
+      row.financialReadbackVerified = true;
       let payoutCount: number;
       try {
         const flows = await listInvestmentFlows(month.id, account.id);
@@ -1495,7 +1497,6 @@ export async function processBrokerMonthlyFiles(
         row.confirmed.push("Подготовленные денежные операции записаны и перечитаны");
       row.status =
         row.operationIssues.length === 0 && !money.statementNeedsReview ? "processed" : "partial";
-      row.attemptNeedsReview = money.statementNeedsReview;
       let endingCash = base.accepted.cash_reconciliation?.statement_amount ?? null;
       if (endingCash === null) {
         try {
@@ -1546,7 +1547,7 @@ export async function processBrokerMonthlyFiles(
       if (error instanceof UnconfirmedWriteError) {
         row.status = "unconfirmed";
         row.unconfirmed = error.phase;
-        row.financialReadbackVerified = false;
+        if (row.financialReadbackVerified !== true) row.financialReadbackVerified = false;
         row.summary = `${row.confirmed?.length ? `${row.confirmed.join("; ")}. ` : "Оригинал сохранён. "}${error.phase}: результат записи не подтверждён точным чтением. ${error.message}`;
         if (verifiedBase && verifiedAccount) {
           const sourceItem = sources.items.find(
@@ -1755,6 +1756,9 @@ export async function processBrokerMonthlyFiles(
           const payoutCount = flows.filter(
             (flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend",
           ).length;
+          const resolvesPayoutRead =
+            row.unconfirmed === PAYOUT_READ_UNCONFIRMED_PHASE &&
+            row.financialReadbackVerified === true;
           Object.assign(
             row,
             projectBrokerXmlSourceRow(
@@ -1762,14 +1766,15 @@ export async function processBrokerMonthlyFiles(
                 ...row,
                 confirmedPayoutCount: payoutCount,
                 payoutsStatus: "ready",
-                ...(row.unconfirmed === PAYOUT_READ_UNCONFIRMED_PHASE
-                  ? { unconfirmed: undefined }
+                ...(resolvesPayoutRead
+                  ? {
+                      unconfirmed: undefined,
+                      status:
+                        row.attemptNeedsReview || row.operationIssues?.length
+                          ? "partial"
+                          : "processed",
+                    }
                   : {}),
-                financialReadbackVerified: !(
-                  row.status === "unconfirmed" &&
-                  row.unconfirmed != null &&
-                  row.unconfirmed !== PAYOUT_READ_UNCONFIRMED_PHASE
-                ),
               },
               outcome.item,
             ),
@@ -1783,7 +1788,6 @@ export async function processBrokerMonthlyFiles(
                 confirmedPayoutCount: undefined,
                 payouts: "не подтверждены чтением",
                 payoutsStatus: "unavailable",
-                financialReadbackVerified: false,
               },
               outcome.item,
             ),

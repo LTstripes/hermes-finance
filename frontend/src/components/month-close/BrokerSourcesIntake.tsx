@@ -16,6 +16,7 @@ import {
 import {
   brokerWorkflowResultsEqual,
   brokerWorkflowIdentityKey,
+  clearBrokerWorkflowFinancialFacts,
   mergeBrokerWorkflowFiles,
   markBrokerXmlSourceReadUnavailable,
   PAYOUT_READ_UNCONFIRMED_PHASE,
@@ -510,13 +511,16 @@ export function BrokerSourcesIntake({
               previous.trades != null ||
               previous.endingCash != null ||
               previous.confirmedPayoutCount != null);
+          const previousWithoutFinancialFacts = previous
+            ? clearBrokerWorkflowFinancialFacts(previous)
+            : undefined;
           const unresolvedFinancialWrite =
             previous?.status === "unconfirmed" &&
             previous.unconfirmed != null &&
             previous.unconfirmed !== "списка источников" &&
             previous.unconfirmed !== PAYOUT_READ_UNCONFIRMED_PHASE;
           const row: BrokerWorkflowResult["files"][number] = {
-            ...previous,
+            ...previousWithoutFinancialFacts,
             name: item.filename || "Выписка",
             status: unresolvedFinancialWrite
               ? "unconfirmed"
@@ -524,13 +528,10 @@ export function BrokerSourcesIntake({
                 ? "partial"
                 : (previous?.status ?? (item.operation_issues?.length ? "partial" : "saved")),
             summary: unresolvedFinancialWrite
-              ? previous.summary.includes("Финансовая запись не подтверждена актуальным чтением.")
-                ? previous.summary
-                : `${previous.summary} Финансовая запись не подтверждена актуальным чтением.`
+              ? `Финансовая запись (${previousWithoutFinancialFacts?.unconfirmed ?? ""}) не подтверждена актуальным чтением; для этой версии XML нет активной финансовой записи.`
               : hadConfirmedFinancialFacts
                 ? "Сохранённый XML не связан с принятой финансовой записью; финансовые показатели не подтверждены."
-                : (previous?.summary ??
-                  "Оригинал сохранён; финансовая запись для этой версии не подтверждена."),
+                : "Оригинал сохранён; финансовая запись для этой версии не подтверждена.",
             identityKey: brokerWorkflowIdentityKey({
               intakeId: item.intake_id ?? undefined,
               documentSha256: item.document_sha256,
@@ -539,18 +540,12 @@ export function BrokerSourcesIntake({
             documentSha256: item.document_sha256,
             filenameDigest: item.filename_digest,
             intakeId: item.intake_id ?? undefined,
-            accountId: undefined,
-            accountName: undefined,
-            positions: undefined,
-            trades: undefined,
-            endingCash: undefined,
-            confirmedPayoutCount: undefined,
-            confirmed: undefined,
             payouts: "не подтверждены чтением",
             payoutsStatus: "unavailable",
-            fundingTransferStatus: undefined,
-            financialReadbackVerified: false,
-            unconfirmed: unresolvedFinancialWrite ? previous.unconfirmed : undefined,
+            financialReadbackVerified: unresolvedFinancialWrite ? false : undefined,
+            unconfirmed: unresolvedFinancialWrite
+              ? previousWithoutFinancialFacts?.unconfirmed
+              : undefined,
             operationIssues: item.operation_issues ?? [],
           };
           files.push(projectBrokerXmlSourceRow(row, item));
@@ -679,8 +674,25 @@ export function BrokerSourcesIntake({
       }
       if (!active) return;
       const currentWorkflow = workflowRef.current;
+      const serverPresentXmlIdentityKeys = new Set(
+        saved
+          .filter((item) => item.kind === "mybroker_xml")
+          .flatMap((item) => [
+            ...(item.intake_id == null
+              ? []
+              : [brokerWorkflowIdentityKey({ intakeId: item.intake_id })]),
+            ...(item.document_sha256 == null || item.filename_digest == null
+              ? []
+              : [
+                  brokerWorkflowIdentityKey({
+                    documentSha256: item.document_sha256,
+                    filenameDigest: item.filename_digest,
+                  }),
+                ]),
+          ]),
+      );
       const reconciled = currentWorkflow
-        ? mergeBrokerWorkflowFiles(currentWorkflow.files, files)
+        ? mergeBrokerWorkflowFiles(currentWorkflow.files, files, serverPresentXmlIdentityKeys)
         : files;
       if (!reconciled.length) return;
       const projected = projectBrokerWorkflowResult(reconciled);

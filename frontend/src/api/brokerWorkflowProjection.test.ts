@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import type { BrokerSource } from "./brokerSources";
 import {
   brokerWorkflowIdentityKey,
+  clearBrokerWorkflowFinancialFacts,
   mergeBrokerWorkflowFiles,
   markBrokerXmlSourceReadUnavailable,
   projectBrokerWorkflowResult,
@@ -280,4 +281,85 @@ it("uses typed attempt and source identity instead of filenames", () => {
 
   expect(sameNameFirst).not.toBe(sameNameSecond);
   expect(renamedFirst).not.toBe(renamedSecond);
+});
+
+it("strips receipt facts and attempt summary when a partial XML has no active receipt", () => {
+  const previous = acceptedRow({
+    sourceKind: "mybroker_xml",
+    status: "partial",
+    attemptNeedsReview: true,
+    confirmed: ["accepted positions and trades"],
+    summary: "stale: positions 3; cash 1200.00; trades 2; payouts 4",
+  });
+  const freshWithoutReceipt = projectBrokerXmlSourceRow(
+    {
+      ...clearBrokerWorkflowFinancialFacts(previous),
+      status: "partial",
+      summary: "Saved XML is no longer connected to an accepted financial receipt.",
+      payouts: "не подтверждены чтением",
+      payoutsStatus: "unavailable",
+    },
+    { ...source(), state: "file_saved" },
+  );
+  const reconciled = mergeBrokerWorkflowFiles([previous], [freshWithoutReceipt]);
+
+  expect(reconciled[0]).toMatchObject({
+    status: "partial",
+    attemptNeedsReview: true,
+    summary: "Saved XML is no longer connected to an accepted financial receipt.",
+  });
+  expect(reconciled[0]).not.toHaveProperty("accountId", 41);
+  expect(reconciled[0]).not.toHaveProperty("positions", 3);
+  expect(reconciled[0]).not.toHaveProperty("trades", 2);
+  expect(reconciled[0]).not.toHaveProperty("endingCash", "1200.00");
+  expect(reconciled[0]).not.toHaveProperty("confirmedPayoutCount", 4);
+  expect(reconciled[0].confirmed).toBeUndefined();
+  expect(reconciled[0].summary).not.toContain("1200.00");
+});
+
+it("clears financial facts idempotently when both XML and its receipt disappear", () => {
+  const previous = acceptedRow({
+    sourceKind: "mybroker_xml",
+    financialReadbackVerified: true,
+    confirmed: ["accepted positions and trades"],
+  });
+  const missing = mergeBrokerWorkflowFiles([previous], [])[0];
+  const repeated = mergeBrokerWorkflowFiles([missing], [])[0];
+
+  expect(missing).toMatchObject({
+    status: "unconfirmed",
+    payoutsStatus: "unavailable",
+  });
+  for (const row of [missing, repeated]) {
+    expect(row.accountId).toBeUndefined();
+    expect(row.accountName).toBeUndefined();
+    expect(row.positions).toBeUndefined();
+    expect(row.trades).toBeUndefined();
+    expect(row.endingCash).toBeUndefined();
+    expect(row.confirmedPayoutCount).toBeUndefined();
+    expect(row.confirmed).toBeUndefined();
+    expect(row.financialReadbackVerified).not.toBe(true);
+    expect(row.summary).not.toMatch(/positions 3|trades 2|1200\.00|payouts 4/);
+    expect(row.summary).toContain("отсутствует в повторном чтении источников");
+  }
+  expect(repeated.summary).toBe(missing.summary);
+});
+
+it("does not call a server-present but filtered XML missing from the readback", () => {
+  const previous = acceptedRow({
+    sourceKind: "mybroker_xml",
+    uploadIndex: 0,
+    identityKey: "upload:0:xml-digest:name-digest",
+    documentSha256: "xml-digest",
+    filenameDigest: "name-digest",
+    summary: "prior row retained while a newer replacement is shown",
+  });
+  const identity = brokerWorkflowIdentityKey({
+    documentSha256: previous.documentSha256,
+    filenameDigest: previous.filenameDigest,
+  });
+  const reconciled = mergeBrokerWorkflowFiles([previous], [], new Set([identity]));
+
+  expect(reconciled).toEqual([previous]);
+  expect(reconciled[0].summary).not.toContain("отсутствует в повторном чтении источников");
 });

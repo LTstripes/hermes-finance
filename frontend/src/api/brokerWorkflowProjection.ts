@@ -263,6 +263,43 @@ export function markBrokerXmlSourceReadUnavailable(
   };
 }
 
+export function clearBrokerWorkflowFinancialFacts(
+  row: BrokerWorkflowFileResult,
+): BrokerWorkflowFileResult {
+  return {
+    ...row,
+    accountId: undefined,
+    accountName: undefined,
+    positions: undefined,
+    trades: undefined,
+    endingCash: undefined,
+    confirmedPayoutCount: undefined,
+    payouts: undefined,
+    payoutsStatus: undefined,
+    fundingTransferStatus: undefined,
+    financialReadbackVerified: undefined,
+    confirmed: undefined,
+  };
+}
+
+const MISSING_XML_READBACK_SUMMARY =
+  "Ожидаемая XML-выписка отсутствует в повторном чтении источников; финансовые данные не подтверждены чтением.";
+
+export function markBrokerXmlMissingFromReadback(
+  row: BrokerWorkflowFileResult,
+): BrokerWorkflowFileResult {
+  const cleared = clearBrokerWorkflowFinancialFacts(row);
+  return {
+    ...cleared,
+    status: "unconfirmed",
+    unconfirmed: "списка источников",
+    payouts: "не подтверждены чтением",
+    payoutsStatus: "unavailable",
+    summary: MISSING_XML_READBACK_SUMMARY,
+    details: [...new Set([...(row.details ?? []), MISSING_XML_READBACK_SUMMARY])],
+  };
+}
+
 function sameWorkflowSource(left: BrokerWorkflowFileResult, right: BrokerWorkflowFileResult) {
   if (left.intakeId != null && right.intakeId != null) return left.intakeId === right.intakeId;
   return (
@@ -287,6 +324,7 @@ function hasUnresolvedFinancialWrite(row: BrokerWorkflowFileResult) {
 export function mergeBrokerWorkflowFiles(
   current: BrokerWorkflowFileResult[],
   refreshed: BrokerWorkflowFileResult[],
+  serverPresentXmlIdentityKeys: ReadonlySet<string> = new Set(),
 ): BrokerWorkflowFileResult[] {
   const consumed = new Set<number>();
   const merged = current.flatMap<BrokerWorkflowFileResult>((previous) => {
@@ -295,13 +333,24 @@ export function mergeBrokerWorkflowFiles(
       (candidate, index) => !consumed.has(index) && sameWorkflowSource(previous, candidate),
     );
     if (refreshedIndex < 0) {
-      if (previous.sourceKind === "mybroker_xml")
-        return [
-          markBrokerXmlSourceReadUnavailable(
-            previous,
-            "Ожидаемая XML-выписка отсутствует в повторном чтении источников.",
-          ),
+      if (previous.sourceKind === "mybroker_xml") {
+        const serverIdentityKeys = [
+          ...(previous.intakeId == null
+            ? []
+            : [brokerWorkflowIdentityKey({ intakeId: previous.intakeId })]),
+          ...(previous.documentSha256 == null || previous.filenameDigest == null
+            ? []
+            : [
+                brokerWorkflowIdentityKey({
+                  documentSha256: previous.documentSha256,
+                  filenameDigest: previous.filenameDigest,
+                }),
+              ]),
         ];
+        if (serverIdentityKeys.some((identityKey) => serverPresentXmlIdentityKeys.has(identityKey)))
+          return [previous];
+        return [markBrokerXmlMissingFromReadback(previous)];
+      }
       return previous.status === "unconfirmed" ||
         (previous.uploadIndex != null && previous.intakeId == null)
         ? [previous]
@@ -314,6 +363,16 @@ export function mergeBrokerWorkflowFiles(
       ...(previous.uploadIndex == null ? {} : { uploadIndex: previous.uploadIndex }),
       identityKey: previous.identityKey ?? next.identityKey,
     };
+    if (
+      next.sourceKind === "mybroker_xml" &&
+      next.financialReadbackVerified !== true &&
+      next.accountId == null &&
+      next.positions == null &&
+      next.trades == null &&
+      next.endingCash == null &&
+      next.confirmedPayoutCount == null
+    )
+      return [clearBrokerWorkflowFinancialFacts(updated)];
     if (hasUnresolvedFinancialWrite(previous)) {
       return [
         {

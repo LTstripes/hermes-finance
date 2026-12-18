@@ -2159,6 +2159,55 @@ it("clears a failed initial payout read after the final post-PDF read succeeds",
   });
 });
 
+it("keeps statement evidence review partial after the final payout read succeeds", async () => {
+  api.previewMoney.mockRejectedValueOnce(
+    new ApiClientError(422, {
+      code: "validation_error",
+      message: "statement_trade_evidence_review_required",
+      details: [],
+    }),
+  );
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.flows
+    .mockRejectedValueOnce(new Error("initial flow read failed"))
+    .mockResolvedValueOnce([{ flow_type: "dividend" }]);
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+
+  expect(output.files[0]).toMatchObject({
+    status: "partial",
+    attemptNeedsReview: true,
+    confirmedPayoutCount: 1,
+    payoutsStatus: "ready",
+    financialReadbackVerified: true,
+  });
+  expect(output.status).toBe("partial");
+  expect(output.title).not.toBe("Выписки успешно обработаны");
+});
+
 it("keeps XML payouts unavailable when the post-PDF flow refresh fails", async () => {
   api.readSources.mockResolvedValue({
     items: [

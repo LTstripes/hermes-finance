@@ -1068,7 +1068,11 @@ it("keeps an unconfirmed Money write through a failed source read and successful
   await waitFor(() => expect(api.read).toHaveBeenCalledTimes(4));
   await act(async () => finishRecovery(state([saved])));
   await waitFor(() => expect(screen.queryByText(/Данные не обновлены/)).not.toBeInTheDocument());
-  expect(within(files).getByText(/Денежные операции не подтверждены точным чтением/)).toBeVisible();
+  expect(
+    within(files).getByText(
+      /Финансовая запись \(Денежные операции\) не подтверждена актуальным чтением/,
+    ),
+  ).toBeVisible();
   expect(api.workflow).toHaveBeenCalledTimes(1);
   expect(client.getQueryState(["broker-sources", month.id])?.status).toBe("success");
 });
