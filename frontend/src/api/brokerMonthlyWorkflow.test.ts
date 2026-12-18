@@ -12,6 +12,7 @@ import type { BrokerMonthPreview, BrokerMonthReadback } from "./brokerMonths";
 import type { BrokerSource } from "./brokerSources";
 import type { BrokerSourceOperation } from "./brokerSources";
 import { ApiClientError } from "./client";
+import { mergeBrokerWorkflowFiles, projectBrokerXmlSourceRow } from "./brokerWorkflowProjection";
 
 const api = vi.hoisted(() => ({
   accounts: vi.fn(),
@@ -2019,6 +2020,143 @@ it("refreshes XML payout counts after a depositary PDF creates a payout", async 
   });
   expect(api.flows).toHaveBeenCalledTimes(2);
   expect(api.flows).toHaveBeenLastCalledWith(12, 41);
+});
+
+it("refreshes the XML payout count when PDF Apply succeeds but confirmation fails", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.verifyStatement.mockRejectedValueOnce(new Error("confirmation read failed"));
+  api.flows.mockResolvedValueOnce([]).mockResolvedValueOnce([{ flow_type: "dividend" }]);
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+
+  expect(api.applyStatement).toHaveBeenCalledTimes(1);
+  expect(output.files[0]).toMatchObject({
+    confirmedPayoutCount: 1,
+    payouts: "1 записано",
+    payoutsStatus: "ready",
+  });
+  expect(output.files[0].payouts).not.toBe("0");
+  expect(output.files[1].status).toBe("unconfirmed");
+});
+
+it("preserves an unresolved Money readback when the later PDF payout read succeeds", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.readMoney.mockRejectedValueOnce(new Error("Money exact GET unavailable"));
+  api.flows.mockResolvedValueOnce([{ flow_type: "dividend" }]);
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+  const xmlRow = output.files[0];
+
+  expect(xmlRow).toMatchObject({
+    status: "unconfirmed",
+    unconfirmed: "Денежные операции",
+    confirmedPayoutCount: 1,
+    payoutsStatus: "ready",
+    financialReadbackVerified: false,
+  });
+  const recovered = mergeBrokerWorkflowFiles(
+    [xmlRow],
+    [
+      projectBrokerXmlSourceRow(
+        {
+          ...xmlRow,
+          status: "processed",
+          unconfirmed: undefined,
+          financialReadbackVerified: true,
+        },
+        xmlItem,
+      ),
+    ],
+  );
+  expect(recovered[0]).toMatchObject({
+    status: "unconfirmed",
+    unconfirmed: "Денежные операции",
+    financialReadbackVerified: false,
+  });
+});
+
+it("clears a failed initial payout read after the final post-PDF read succeeds", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.flows.mockRejectedValueOnce(new Error("initial flow read failed"));
+  api.flows.mockResolvedValueOnce([{ flow_type: "coupon" }]);
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+
+  expect(output.files[0]).toMatchObject({
+    status: "processed",
+    unconfirmed: undefined,
+    confirmedPayoutCount: 1,
+    payoutsStatus: "ready",
+  });
 });
 
 it("keeps XML payouts unavailable when the post-PDF flow refresh fails", async () => {

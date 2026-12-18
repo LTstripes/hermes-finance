@@ -18,6 +18,7 @@ import {
   brokerWorkflowIdentityKey,
   mergeBrokerWorkflowFiles,
   markBrokerXmlSourceReadUnavailable,
+  PAYOUT_READ_UNCONFIRMED_PHASE,
   projectBrokerWorkflowResult,
   projectBrokerXmlSourceRow,
 } from "../../api/brokerWorkflowProjection";
@@ -204,6 +205,8 @@ export function BrokerSourcesIntake({
   const [retry, setRetry] = useState<Attempt | null>(null);
   const [messages, setMessages] = useState<string[]>([]);
   const [workflow, setWorkflow] = useState<BrokerWorkflowResult | null>(null);
+  const workflowRef = useRef(workflow);
+  workflowRef.current = workflow;
   const [sourceReadUnconfirmed, setSourceReadUnconfirmed] = useState(false);
   const sourceReadRequestGeneration = useRef(0);
   const sourceReadSuccessGeneration = useRef(0);
@@ -460,6 +463,20 @@ export function BrokerSourcesIntake({
         const itemSequence = candidate.item.intake_id ?? 0;
         if (candidate.receipt)
           return latestAcceptedByAccount.get(candidate.receipt.account_id) === candidate;
+        const prior = workflowRef.current?.files.find(
+          (row) =>
+            (row.intakeId != null && row.intakeId === candidate.item.intake_id) ||
+            (row.documentSha256 === candidate.item.document_sha256 &&
+              row.filenameDigest === candidate.item.filename_digest),
+        );
+        if (
+          prior?.financialReadbackVerified === true ||
+          prior?.positions != null ||
+          prior?.trades != null ||
+          prior?.endingCash != null ||
+          prior?.confirmedPayoutCount != null
+        )
+          return true;
         const accountId = candidate.account?.id;
         const activeAccepted =
           accountId == null ? undefined : latestAcceptedByAccount.get(accountId);
@@ -477,21 +494,43 @@ export function BrokerSourcesIntake({
         ).values(),
       ];
       const files: BrokerWorkflowResult["files"] = [];
-      for (const { item, account: resolvedAccount, receipt } of relevantXml) {
+      for (const { item, receipt } of relevantXml) {
         if (!receipt) {
-          const previous = workflow?.files.find(
+          const previous = workflowRef.current?.files.find(
             (row) =>
               (row.intakeId != null && row.intakeId === item.intake_id) ||
               (row.documentSha256 === item.document_sha256 &&
                 row.filenameDigest === item.filename_digest),
           );
+          const hadConfirmedFinancialFacts =
+            previous != null &&
+            (previous.financialReadbackVerified === true ||
+              previous.accountId != null ||
+              previous.positions != null ||
+              previous.trades != null ||
+              previous.endingCash != null ||
+              previous.confirmedPayoutCount != null);
+          const unresolvedFinancialWrite =
+            previous?.status === "unconfirmed" &&
+            previous.unconfirmed != null &&
+            previous.unconfirmed !== "списка источников" &&
+            previous.unconfirmed !== PAYOUT_READ_UNCONFIRMED_PHASE;
           const row: BrokerWorkflowResult["files"][number] = {
             ...previous,
             name: item.filename || "Выписка",
-            status: previous?.status ?? (item.operation_issues?.length ? "partial" : "saved"),
-            summary:
-              previous?.summary ??
-              "Оригинал сохранён; финансовая запись для этой версии не подтверждена.",
+            status: unresolvedFinancialWrite
+              ? "unconfirmed"
+              : hadConfirmedFinancialFacts
+                ? "partial"
+                : (previous?.status ?? (item.operation_issues?.length ? "partial" : "saved")),
+            summary: unresolvedFinancialWrite
+              ? previous.summary.includes("Финансовая запись не подтверждена актуальным чтением.")
+                ? previous.summary
+                : `${previous.summary} Финансовая запись не подтверждена актуальным чтением.`
+              : hadConfirmedFinancialFacts
+                ? "Сохранённый XML не связан с принятой финансовой записью; финансовые показатели не подтверждены."
+                : (previous?.summary ??
+                  "Оригинал сохранён; финансовая запись для этой версии не подтверждена."),
             identityKey: brokerWorkflowIdentityKey({
               intakeId: item.intake_id ?? undefined,
               documentSha256: item.document_sha256,
@@ -500,10 +539,19 @@ export function BrokerSourcesIntake({
             documentSha256: item.document_sha256,
             filenameDigest: item.filename_digest,
             intakeId: item.intake_id ?? undefined,
+            accountId: undefined,
+            accountName: undefined,
+            positions: undefined,
+            trades: undefined,
+            endingCash: undefined,
+            confirmedPayoutCount: undefined,
+            confirmed: undefined,
+            payouts: "не подтверждены чтением",
+            payoutsStatus: "unavailable",
+            fundingTransferStatus: undefined,
+            financialReadbackVerified: false,
+            unconfirmed: unresolvedFinancialWrite ? previous.unconfirmed : undefined,
             operationIssues: item.operation_issues ?? [],
-            ...(resolvedAccount
-              ? { accountId: resolvedAccount.id, accountName: resolvedAccount.name }
-              : {}),
           };
           files.push(projectBrokerXmlSourceRow(row, item));
           continue;
@@ -630,16 +678,18 @@ export function BrokerSourcesIntake({
         });
       }
       if (!active) return;
-      const reconciled = workflow ? mergeBrokerWorkflowFiles(workflow.files, files) : files;
+      const currentWorkflow = workflowRef.current;
+      const reconciled = currentWorkflow
+        ? mergeBrokerWorkflowFiles(currentWorkflow.files, files)
+        : files;
       if (!reconciled.length) return;
       const projected = projectBrokerWorkflowResult(reconciled);
-      if (!brokerWorkflowResultsEqual(workflow, projected)) setWorkflow(projected);
+      if (!brokerWorkflowResultsEqual(currentWorkflow, projected)) setWorkflow(projected);
     })();
     return () => {
       active = false;
     };
   }, [
-    workflow,
     query.isError,
     query.isPending,
     query.isFetching,

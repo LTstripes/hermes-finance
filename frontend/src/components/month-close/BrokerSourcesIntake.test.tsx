@@ -883,6 +883,63 @@ it("preserves accepted XML facts and shows unavailable payouts after the post-wr
   expect(payouts).not.toHaveTextContent("записано");
 });
 
+it("keeps a current-attempt XML row unconfirmed when the invalidated GET omits it", async () => {
+  const file = new File(["xml"], "expected.xml");
+  const saved = { ...source(file.name, 1), filename: file.name, account_id: 41 };
+  const other = { ...source("other.pdf", null), filename: "other.pdf" };
+  let reads = 0;
+  api.read.mockImplementation(async () => {
+    reads += 1;
+    if (reads === 1) return state();
+    if (reads === 2 || reads === 3) return state([saved]);
+    return state([other]);
+  });
+  api.identity.mockResolvedValue({
+    document_sha256: saved.document_sha256,
+    filename_digest: saved.filename_digest,
+  });
+  api.intake.mockResolvedValue({
+    id: saved.intake_id,
+    document_sha256: saved.document_sha256,
+    head_seq: saved.head_seq,
+  });
+  api.upload.mockResolvedValue({
+    ...state([saved]),
+    results: [{ index: 0, item: saved, error: null }],
+  });
+  api.workflow.mockResolvedValue({
+    status: "success",
+    title: "Выписки успешно обработаны",
+    summary: "1/1 файлов получили проверенный финансовый результат.",
+    files: [
+      {
+        name: file.name,
+        status: "processed",
+        summary: "Проверено.",
+        sourceKind: "mybroker_xml",
+        uploadIndex: 0,
+        intakeId: saved.intake_id ?? undefined,
+        documentSha256: saved.document_sha256,
+        filenameDigest: saved.filename_digest,
+        accountId: 41,
+        accountName: "Synthetic account",
+        positions: 3,
+        trades: 2,
+        endingCash: "1200.00",
+        payouts: "0",
+        payoutsStatus: "ready",
+      },
+    ],
+  });
+  mount();
+  fireEvent.change(await screen.findByLabelText("Загрузить файлы"), { target: { files: [file] } });
+
+  const attention = await screen.findByRole("region", { name: "Последняя загрузка" });
+  expect(within(attention).getByText(/ожидаемая XML-выписка отсутствует/i)).toBeVisible();
+  expect(screen.getByText(/Нужно проверить:/)).toBeVisible();
+  expect(reads).toBe(4);
+});
+
 it("clears source staleness on a real same-millisecond invalidate refetch", async () => {
   const file = new File(["xml"], "timestamp-race.xml");
   const saved = { ...source(file.name, 1), filename: file.name, account_id: 41 };
@@ -1184,30 +1241,32 @@ it("keeps an accepted account summary beside a newer unaccepted XML replacement"
   api.accounts.mockResolvedValue([
     { id: 41, name: "Synthetic account", status: "active", account_type: "brokerage" },
   ]);
-  api.batches.mockResolvedValue([
-    {
-      contract_version: "broker_month_v1",
-      reporting_month_id: month.id,
-      request_id: "accepted-receipt",
-      account_id: 41,
-      import_id: 80,
-      confirmation_digest: "digest",
-      status: "draft",
-      bookkeeping_ready: true,
-      exceptions: [],
-      accepted: {
-        document: { document_sha256: accepted.document_sha256 },
-        position_ids: [1, 2, 3],
-        cash_id: 1,
-        trade_ids: [4, 5],
-        source_digest: "source",
-        projection_digest: "projection",
-        cash_reconciliation: { statement_amount: "1200.00" },
+  api.batches
+    .mockResolvedValueOnce([
+      {
+        contract_version: "broker_month_v1",
+        reporting_month_id: month.id,
+        request_id: "accepted-receipt",
+        account_id: 41,
+        import_id: 80,
+        confirmation_digest: "digest",
+        status: "draft",
+        bookkeeping_ready: true,
+        exceptions: [],
+        accepted: {
+          document: { document_sha256: accepted.document_sha256 },
+          position_ids: [1, 2, 3],
+          cash_id: 1,
+          trade_ids: [4, 5],
+          source_digest: "source",
+          projection_digest: "projection",
+          cash_reconciliation: { statement_amount: "1200.00" },
+        },
       },
-    },
-  ]);
+    ])
+    .mockResolvedValue([]);
   api.flows.mockResolvedValue([{ flow_type: "dividend" }]);
-  mount();
+  const { client } = mount();
 
   const files = await screen.findByRole("region", { name: "Файлы месяца" });
   expect(await within(files).findByText("accepted-version.xml")).toBeVisible();
@@ -1215,6 +1274,14 @@ it("keeps an accepted account summary beside a newer unaccepted XML replacement"
   await openResultDetails();
   const details = screen.getByTestId("broker-sources-result-details");
   expect(within(details).getByText(/Счета: 1 · позиций: 3 · сделок: 2 · выплат: 1/)).toBeVisible();
+  await waitFor(() => expect(api.flows).toHaveBeenCalledTimes(1));
+
+  await act(async () => {
+    await client.refetchQueries({ queryKey: ["broker-months", month.id] });
+  });
+  await waitFor(() => expect(api.batches).toHaveBeenCalledTimes(2));
+  expect(api.flows).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(screen.queryByTestId("broker-sources-result-details")).toBeNull());
 });
 
 it("recovers a lost upload response through GET without replaying POST", async () => {
@@ -1379,6 +1446,7 @@ it("keeps manual acceptance unconfirmed after a failed source GET and retries wi
     reads += 1;
     if (reads === 1) return state([item]);
     if (reads === 2) throw new Error("manual source read failed");
+    if (reads === 3) return state();
     return state([updated]);
   });
   api.acceptOperation.mockResolvedValue({ request_id: "money-accept" });
@@ -1398,6 +1466,11 @@ it("keeps manual acceptance unconfirmed after a failed source GET and retries wi
   fireEvent.click(within(files).getByRole("button", { name: "Повторить" }));
 
   await waitFor(() => expect(api.read).toHaveBeenCalledTimes(3));
+  expect(screen.getAllByText(/Данные не обновлены/).length).toBeGreaterThan(0);
+  expect(within(files).getByRole("button", { name: "Повторить" })).toBeEnabled();
+  fireEvent.click(within(files).getByRole("button", { name: "Повторить" }));
+
+  await waitFor(() => expect(api.read).toHaveBeenCalledTimes(4));
   await waitFor(() => expect(screen.queryByText(/Данные не обновлены/)).not.toBeInTheDocument());
   expect(api.acceptOperation).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("region", { name: "Требуется решение" })).not.toBeInTheDocument();
@@ -2675,7 +2748,7 @@ it("keeps pending prompts after native picker cancel and resets on explicit canc
     within(screen.getByRole("region", { name: "Файлы месяца" })).getAllByText("Нужна проверка")
       .length,
   ).toBeGreaterThan(0);
-  expect(screen.getAllByText("Счёт по внешнему коду").length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/Выписка · Счёт по внешнему коду/).length).toBeGreaterThan(0);
 });
 
 it("does not mask unconfirmed/partial attempt on saved file, omits checkmark on 0/2 PDF, and avoids raw Apply/Money Preview", async () => {

@@ -4,6 +4,7 @@ import {
 } from "./statementImportVerification";
 import {
   brokerWorkflowIdentityKey,
+  PAYOUT_READ_UNCONFIRMED_PHASE,
   projectBrokerWorkflowResult,
   projectBrokerXmlSourceRow,
   type BrokerWorkflowFileResult,
@@ -243,6 +244,7 @@ async function resolveIncomePdf(
   accounts: Awaited<ReturnType<typeof listAccounts>>,
   acceptedAliases: Map<string, number>,
   acceptedXmlAccounts: Set<number>,
+  payoutRefreshAccounts: Set<number>,
 ) {
   if (!acceptedXmlAccounts.size)
     throw new Error("для депозитарных выплат нужен принятый XML за выбранный месяц");
@@ -277,8 +279,6 @@ async function resolveIncomePdf(
       applied: source.accepted_count,
       partial: !xmlMatchesEveryPdfAccount,
       dependencyVerified: xmlMatchesEveryPdfAccount,
-      financialWriteAttempted: false,
-      affectedAccountIds: [],
     };
   const instruments = await listInstruments({ active: true });
   const isins = [...new Set(inspected.rows.map((row) => row.isin).filter(Boolean))] as string[];
@@ -330,6 +330,12 @@ async function resolveIncomePdf(
     expected_hermes_instrument_id: row.expected_hermes_instrument_id,
   }));
   let applied: Awaited<ReturnType<typeof applyStatement>>;
+  // The writer may complete before its independent confirmation rejects. Keep
+  // every XML account whose payout facts may have changed in the final readback.
+  for (const { row } of safeRows) {
+    if (row.expected_hermes_account_id != null)
+      payoutRefreshAccounts.add(row.expected_hermes_account_id);
+  }
   try {
     applied = await applyStatement(file, mapping, selections, preparation.document_sha256);
   } catch {
@@ -359,14 +365,6 @@ async function resolveIncomePdf(
         applied: accepted.accepted_count ?? 0,
         partial: false,
         dependencyVerified: xmlMatchesEveryPdfAccount,
-        financialWriteAttempted: true,
-        affectedAccountIds: [
-          ...new Set(
-            safeRows.flatMap(({ row }) =>
-              row.expected_hermes_account_id == null ? [] : [row.expected_hermes_account_id],
-            ),
-          ),
-        ],
       };
     throw new UnconfirmedWriteError(
       "депозитарного PDF",
@@ -396,14 +394,6 @@ async function resolveIncomePdf(
     applied: safeRows.length,
     partial: safeRows.length !== preparation.rows.length,
     dependencyVerified: xmlMatchesEveryPdfAccount,
-    financialWriteAttempted: true,
-    affectedAccountIds: [
-      ...new Set(
-        safeRows.flatMap(({ row }) =>
-          row.expected_hermes_account_id == null ? [] : [row.expected_hermes_account_id],
-        ),
-      ),
-    ],
   };
 }
 
@@ -1472,7 +1462,7 @@ export async function processBrokerMonthlyFiles(
         payoutCount = verifiedPayoutCount;
       } catch {
         throw new UnconfirmedWriteError(
-          "выплаты",
+          PAYOUT_READ_UNCONFIRMED_PHASE,
           "Точное чтение сохранённых выплат недоступно; повторной записи не было.",
         );
       }
@@ -1718,10 +1708,8 @@ export async function processBrokerMonthlyFiles(
           accounts,
           acceptedAliases,
           acceptedXmlAccounts,
+          payoutRefreshAccounts,
         );
-        if (applied.financialWriteAttempted) {
-          for (const accountId of applied.affectedAccountIds) payoutRefreshAccounts.add(accountId);
-        }
         row.confirmed = applied.applied
           ? [`${applied.applied} депозитарных выплат записаны и перечитаны`]
           : [];
@@ -1774,8 +1762,14 @@ export async function processBrokerMonthlyFiles(
                 ...row,
                 confirmedPayoutCount: payoutCount,
                 payoutsStatus: "ready",
-                ...(row.unconfirmed === "выплат" ? { unconfirmed: undefined } : {}),
-                financialReadbackVerified: true,
+                ...(row.unconfirmed === PAYOUT_READ_UNCONFIRMED_PHASE
+                  ? { unconfirmed: undefined }
+                  : {}),
+                financialReadbackVerified: !(
+                  row.status === "unconfirmed" &&
+                  row.unconfirmed != null &&
+                  row.unconfirmed !== PAYOUT_READ_UNCONFIRMED_PHASE
+                ),
               },
               outcome.item,
             ),

@@ -60,7 +60,7 @@ export function BrokerSourcesFileTable({
   onMapAccount: (source: BrokerSource) => void;
   onDelete: (source: BrokerSource) => void;
 }) {
-  const hasFileList = pending || error || rows.length > 0;
+  const hasFileList = pending || error || refreshUnconfirmed || rows.length > 0;
   return (
     <>
       {hasFileList ? (

@@ -1,6 +1,8 @@
 import type { BrokerSource, BrokerSourceOperation } from "./brokerSources";
 import { formatMoney } from "../lib/format";
 
+export const PAYOUT_READ_UNCONFIRMED_PHASE = "выплат" as const;
+
 export type BrokerWorkflowFileResult = {
   name: string;
   status: "saved" | "processed" | "partial" | "failed" | "unconfirmed";
@@ -15,6 +17,7 @@ export type BrokerWorkflowFileResult = {
   attemptNeedsReview?: boolean;
   financialReadbackVerified?: boolean;
   sourceProjectionFingerprint?: string;
+  sourceKind?: BrokerSource["kind"];
   details?: string[];
   issues?: BrokerSource["review_issues"];
   operationIssues?: (BrokerSourceOperation & { declined?: boolean })[];
@@ -173,7 +176,7 @@ export function projectBrokerXmlSourceRow(
   const unresolvedEarlierWrite =
     row.unconfirmed != null &&
     row.unconfirmed !== "списка источников" &&
-    row.unconfirmed !== "выплат";
+    row.unconfirmed !== PAYOUT_READ_UNCONFIRMED_PHASE;
   const confirmedPayoutCount = row.confirmedPayoutCount ?? payoutCountFromLabel(row.payouts);
   const status = unresolvedEarlierWrite
     ? "unconfirmed"
@@ -209,6 +212,7 @@ export function projectBrokerXmlSourceRow(
   return {
     ...row,
     sourceProjectionFingerprint: sourceProjectionFingerprint(source),
+    sourceKind: source.kind,
     identityKey:
       row.identityKey ??
       brokerWorkflowIdentityKey({
@@ -230,7 +234,7 @@ export function projectBrokerXmlSourceRow(
     ...(unresolvedEarlierWrite
       ? {}
       : payoutReadUnavailable
-        ? { unconfirmed: "выплат" }
+        ? { unconfirmed: PAYOUT_READ_UNCONFIRMED_PHASE }
         : { unconfirmed: undefined }),
   };
 }
@@ -274,7 +278,7 @@ function hasUnresolvedFinancialWrite(row: BrokerWorkflowFileResult) {
     row.status === "unconfirmed" &&
     row.unconfirmed != null &&
     row.unconfirmed !== "списка источников" &&
-    row.unconfirmed !== "выплат" &&
+    row.unconfirmed !== PAYOUT_READ_UNCONFIRMED_PHASE &&
     row.financialReadbackVerified !== true
   );
 }
@@ -290,11 +294,19 @@ export function mergeBrokerWorkflowFiles(
     const refreshedIndex = refreshed.findIndex(
       (candidate, index) => !consumed.has(index) && sameWorkflowSource(previous, candidate),
     );
-    if (refreshedIndex < 0)
+    if (refreshedIndex < 0) {
+      if (previous.sourceKind === "mybroker_xml")
+        return [
+          markBrokerXmlSourceReadUnavailable(
+            previous,
+            "Ожидаемая XML-выписка отсутствует в повторном чтении источников.",
+          ),
+        ];
       return previous.status === "unconfirmed" ||
         (previous.uploadIndex != null && previous.intakeId == null)
         ? [previous]
         : [];
+    }
     consumed.add(refreshedIndex);
     const next = refreshed[refreshedIndex];
     const updated: BrokerWorkflowFileResult = {
@@ -330,7 +342,7 @@ export function mergeBrokerWorkflowFiles(
         },
       ];
     }
-    if (previous.unconfirmed === "выплат" && next.payoutsStatus !== "ready") {
+    if (previous.unconfirmed === PAYOUT_READ_UNCONFIRMED_PHASE && next.payoutsStatus !== "ready") {
       return [
         {
           ...updated,
