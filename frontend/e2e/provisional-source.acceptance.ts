@@ -206,6 +206,7 @@ test("browser-imported historical XMLs survive reload without a financial Apply"
   expect(new Set(uploadedIntakeIds).size).toBe(2);
   await expect(page.getByText("renamed.xml", { exact: true })).toBeVisible();
   await expect(page.getByText(originals[1].name, { exact: true })).toBeVisible();
+  await expect(page.getByText("Проверяем файлы…", { exact: true })).toHaveCount(0);
   await page.reload();
   await expect(page.getByText("renamed.xml", { exact: true })).toBeVisible();
   await expect(page.getByText(originals[1].name, { exact: true })).toBeVisible();
