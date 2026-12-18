@@ -107,7 +107,7 @@ vi.mock("./statementImport", () => ({
   prepareStatement: api.prepareStatement,
   applyStatement: api.applyStatement,
 }));
-vi.mock("../ui-v2/UiV2StatementImportSection", () => ({
+vi.mock("./statementImportVerification", () => ({
   confirmStatementApply: api.verifyStatement,
 }));
 
@@ -147,6 +147,51 @@ it("keeps coupon and dividend issues in payouts and routes other cash issues to 
     "external_withdrawal",
     "unknown",
   ]);
+});
+
+it("tracks same-filename uploads with different bytes by upload index and digest", async () => {
+  const files = [new File(["first bytes"], "same.xml"), new File(["second bytes"], "same.xml")];
+  const output = await processBrokerMonthlyFiles(
+    month,
+    files,
+    { items: [] },
+    [
+      { index: 0, item: null, error: { code: "invalid_file", message: "bad first" } },
+      { index: 1, item: null, error: { code: "invalid_file", message: "bad second" } },
+    ],
+    [
+      { index: 0, documentSha256: "bytes-a", filenameDigest: "same-name" },
+      { index: 1, documentSha256: "bytes-b", filenameDigest: "same-name" },
+    ],
+  );
+
+  expect(output.files).toHaveLength(2);
+  expect(output.files.map((row) => row.name)).toEqual(["same.xml", "same.xml"]);
+  expect(output.files.map((row) => row.uploadIndex)).toEqual([0, 1]);
+  expect(output.files.map((row) => row.documentSha256)).toEqual(["bytes-a", "bytes-b"]);
+  expect(new Set(output.files.map((row) => row.identityKey)).size).toBe(2);
+});
+
+it("keeps same-byte files with different names as separate upload identities", async () => {
+  const files = [new File(["same bytes"], "first.xml"), new File(["same bytes"], "renamed.xml")];
+  const output = await processBrokerMonthlyFiles(
+    month,
+    files,
+    { items: [] },
+    [
+      { index: 0, item: null, error: { code: "invalid_file", message: "bad first" } },
+      { index: 1, item: null, error: { code: "invalid_file", message: "bad second" } },
+    ],
+    [
+      { index: 0, documentSha256: "same-bytes", filenameDigest: "first-name" },
+      { index: 1, documentSha256: "same-bytes", filenameDigest: "second-name" },
+    ],
+  );
+
+  expect(output.files).toHaveLength(2);
+  expect(output.files.map((row) => row.documentSha256)).toEqual(["same-bytes", "same-bytes"]);
+  expect(output.files.map((row) => row.filenameDigest)).toEqual(["first-name", "second-name"]);
+  expect(new Set(output.files.map((row) => row.identityKey)).size).toBe(2);
 });
 
 function source(identity: string, sha: string): BrokerSource {
@@ -1874,6 +1919,7 @@ it("applies and verifies only the unambiguous payout subset in a depositary PDF"
       {
         kind: "income_pdf",
         document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
         state: "needs_decision",
         accepted_count: 1,
         row_count: 2,
@@ -1909,6 +1955,7 @@ it("automatically imports and independently rereads an exact depositary payout",
       {
         kind: "income_pdf",
         document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
         state: "financial_data_accepted",
         accepted_count: 1,
         row_count: 1,
@@ -2085,6 +2132,7 @@ it("links one exact existing payout candidate without asking for a manual decisi
       {
         kind: "income_pdf",
         document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
         state: "financial_data_accepted",
         accepted_count: 1,
         row_count: 1,

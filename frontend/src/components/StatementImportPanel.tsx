@@ -13,6 +13,14 @@ import {
   type StatementPreparation,
   type StatementRow,
 } from "../api/statementImport";
+import type {
+  StatementApplyExpectation,
+  StatementApplyVerification,
+} from "../api/statementImportVerification";
+export type {
+  StatementApplyExpectation,
+  StatementApplyVerification,
+} from "../api/statementImportVerification";
 import type { Account, Instrument } from "../api/types";
 import { formatDate, formatMoney } from "../lib/format";
 import { FLOW_TYPE_LABELS, labelOf } from "../lib/labels";
@@ -27,25 +35,6 @@ type StatementDecision = {
 };
 
 const EMPTY_DECISION: StatementDecision = { action: "", candidateId: "" };
-
-/**
- * Expected account/instrument identity of one submitted statement row (#567).
- * It is the only identity the apply contract exposes for a returned item, so
- * the authoritative post-apply readback proves the persisted flow against it.
- */
-export type StatementApplyExpectation = {
-  natural_identity: string | null;
-  material_fingerprint: string | null;
-  expected_hermes_account_id: number | null;
-  expected_hermes_instrument_id: number | null;
-};
-
-export type StatementApplyVerification = {
-  submittedCount: number;
-  selectedCount: number;
-  items: StatementApplyItem[];
-  expectations: StatementApplyExpectation[];
-};
 
 const UNCONFIRMED_READBACK_MESSAGE =
   "Импорт не подтверждён повторной загрузкой данных — успех не показан. Старая подготовка отменена, проверь файл заново и сверь сохранённые строки.";

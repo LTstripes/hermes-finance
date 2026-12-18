@@ -57,7 +57,7 @@ vi.mock("../../api/cash", () => ({ listCashBalances: async () => [] }));
 vi.mock("../../api/investmentFlows", () => ({ listInvestmentFlows: api.flows }));
 vi.mock("../../api/instruments", () => ({ listInstruments: api.instruments }));
 vi.mock("../../api/positions", () => ({ listPositions: api.positions }));
-vi.mock("../../ui-v2/UiV2StatementImportSection", () => ({ confirmStatementApply: vi.fn() }));
+vi.mock("../../api/statementImportVerification", () => ({ confirmStatementApply: vi.fn() }));
 vi.mock("../SavedInvestmentReports", () => ({ SavedInvestmentReports: () => null }));
 vi.mock("../SourceReportPreviewPanel", () => ({ SourceReportPreviewPanel: () => null }));
 vi.mock("../StatementImportPanel", () => ({
@@ -157,6 +157,11 @@ beforeEach(() => {
       name: file.name,
       status: results[index]?.error ? "failed" : "partial",
       summary: results[index]?.error?.message ?? "Нужно проверить сопоставление.",
+      uploadIndex: index,
+      intakeId: results[index]?.item?.intake_id ?? undefined,
+      documentSha256: results[index]?.item?.document_sha256 ?? file.name,
+      filenameDigest: results[index]?.item?.filename_digest ?? `${file.name}-name`,
+      identityKey: `upload:${index}:${results[index]?.item?.document_sha256 ?? file.name}:${results[index]?.item?.filename_digest ?? `${file.name}-name`}`,
     })),
   }));
   api.removeProof.mockResolvedValue({ retired_proofs: 2, financial_effects: 0 });
@@ -183,6 +188,18 @@ it("reads saved broker sources on a cold mount while the browser reports offline
   expect(await screen.findByText("cold.xml")).toBeVisible();
   expect(screen.queryByText("Загружаем файлы…")).not.toBeInTheDocument();
   expect(api.read).toHaveBeenCalledTimes(1);
+  expect(api.upload).not.toHaveBeenCalled();
+});
+
+it("keeps two saved files with the same filename visible as separate source identities", async () => {
+  const first = { ...source("first-bytes", 71), filename: "same.xml" };
+  const second = { ...source("second-bytes", 72), filename: "same.xml" };
+  api.read.mockResolvedValue(state([first, second]));
+  mount();
+
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(await within(files).findAllByText("same.xml")).toHaveLength(2);
+  expect(api.upload).not.toHaveBeenCalled();
 });
 
 it("lists saved investment PDF coverage and retires only its proof after confirmation", async () => {
@@ -683,6 +700,69 @@ it("returns one result after selecting two XML originals and one investment PDF"
   expect(screen.queryByRole("button", { name: "Сохранить данные месяца" })).not.toBeInTheDocument();
 });
 
+it("uses post-write source issues for the row and recomputed workflow projection", async () => {
+  const file = new File(["xml"], "statement.xml");
+  const saved = { ...source("statement.xml", 1), filename: file.name, account_id: 41 };
+  const remainingOperation = {
+    occurrence: { import_id: 81, section: "money" as const, ordinal: 3 },
+    description: "Купон",
+    account_id: 41,
+    date: "2030-01-12",
+    signed_amount: "500.00",
+    currency: "RUB",
+    classification: "coupon",
+    reason: "Операция требует решения.",
+    action: "review" as const,
+  };
+  const refreshed = { ...saved, operation_issues: [remainingOperation] };
+  let reads = 0;
+  api.read.mockImplementation(async () => {
+    reads += 1;
+    if (reads === 1) return state();
+    return state([reads === 2 ? saved : refreshed]);
+  });
+  mount();
+  await screen.findByText("Пока ничего не загружено");
+  api.upload.mockResolvedValue({
+    ...state([saved]),
+    results: [{ index: 0, item: saved, error: null }],
+  });
+  api.workflow.mockResolvedValue({
+    status: "success",
+    title: "Выписки успешно обработаны",
+    summary: "1/1 файлов получили проверенный финансовый результат.",
+    files: [
+      {
+        name: file.name,
+        status: "processed",
+        summary: "Проверено.",
+        intakeId: 81,
+        accountId: 41,
+        accountName: "Synthetic account",
+        positions: 3,
+        trades: 2,
+        endingCash: "1200.00",
+        payouts: "4 записано",
+        payoutsStatus: "ready",
+        fundingTransferStatus: "none",
+      },
+    ],
+  });
+  api.intake.mockResolvedValue({ id: 1, document_sha256: "statement.xml", head_seq: 1 });
+  fireEvent.drop(screen.getByRole("button", { name: /Загрузить файлы/ }), {
+    dataTransfer: { files: [file] },
+  });
+
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(await within(files).findByText(/к решению: 1 выплата/)).toBeVisible();
+  await openResultDetails();
+  expect(
+    within(screen.getByTestId("broker-sources-result-details")).getByRole("row", {
+      name: /Выплаты/,
+    }),
+  ).toHaveTextContent("Нужна проверка");
+});
+
 it("shows partial XML facts without repeating the confirmed readback", async () => {
   const file = new File(["a"], "first.xml");
   const saved = { ...source("first.xml"), filename: file.name };
@@ -721,6 +801,129 @@ it("shows partial XML facts without repeating the confirmed readback", async () 
     screen.queryByText(/файлов получили проверенный финансовый результат/),
   ).not.toBeInTheDocument();
   expect(screen.getByRole("region", { name: "Файлы месяца" })).toBeVisible();
+});
+
+it("preserves accepted XML facts and shows unavailable payouts after the post-write source GET fails", async () => {
+  const file = new File(["xml"], "accepted.xml");
+  const saved = { ...source("accepted.xml", 1), filename: file.name, account_id: 41 };
+  const failure = new Error("synthetic post-write source GET failure");
+  let reads = 0;
+  api.read.mockImplementation(async () => {
+    reads += 1;
+    if (reads <= 2) return state([saved]);
+    throw failure;
+  });
+  api.workflow.mockResolvedValue({
+    status: "success",
+    title: "Выписки успешно обработаны",
+    summary: "1/1 файлов получили проверенный финансовый результат.",
+    files: [
+      {
+        name: file.name,
+        status: "processed",
+        summary: "Проверено.",
+        intakeId: 91,
+        accountId: 41,
+        accountName: "Synthetic account",
+        positions: 3,
+        trades: 2,
+        endingCash: "1200.00",
+        payouts: "0",
+        payoutsStatus: "ready",
+        fundingTransferStatus: "none",
+      },
+    ],
+  });
+  api.intake.mockResolvedValue({ id: 1, document_sha256: "accepted.xml", head_seq: 1 });
+  mount();
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  await within(files).findByText("accepted.xml");
+  api.upload.mockResolvedValue({
+    ...state([saved]),
+    results: [{ index: 0, item: saved, error: null }],
+  });
+  fireEvent.change(screen.getByLabelText("Загрузить файлы"), { target: { files: [file] } });
+
+  expect(await within(files).findByText(/актуальность операций/)).toBeVisible();
+  await openResultDetails();
+  const details = screen.getByTestId("broker-sources-result-details");
+  expect(details.querySelector(":scope > summary")).toHaveTextContent("Данные не обновлены");
+  expect(within(details).getByRole("row", { name: /Позиций/ })).toHaveTextContent("3");
+  expect(within(details).getByRole("row", { name: /Сделок/ })).toHaveTextContent("2");
+  expect(within(details).getByRole("row", { name: /Остаток/ })).not.toHaveTextContent(
+    "Не подтверждён",
+  );
+  const payouts = within(details).getByRole("row", { name: /Выплаты/ });
+  expect(payouts).toHaveTextContent("Нет данных");
+  expect(payouts).not.toHaveTextContent("0");
+  expect(payouts).not.toHaveTextContent("записано");
+});
+
+it("keeps the post-write read failure visible while a newer cache value has no successful refresh", async () => {
+  const file = new File(["xml"], "timestamp-race.xml");
+  const saved = { ...source(file.name, 1), filename: file.name, account_id: 41 };
+  let reads = 0;
+  api.read.mockImplementation(async () => {
+    reads += 1;
+    if (reads <= 2) return state([saved]);
+    if (reads === 3) throw new Error("synthetic post-write source GET failure");
+    return state([saved]);
+  });
+  api.workflow.mockResolvedValue({
+    status: "success",
+    title: "Выписки успешно обработаны",
+    summary: "1/1 файлов получили проверенный финансовый результат.",
+    files: [
+      {
+        name: file.name,
+        status: "processed",
+        summary: "Проверено.",
+        uploadIndex: 0,
+        intakeId: 1,
+        documentSha256: saved.document_sha256,
+        filenameDigest: saved.filename_digest,
+        accountId: 41,
+        accountName: "Synthetic account",
+        positions: 3,
+        trades: 2,
+        endingCash: "1200.00",
+        payouts: "0",
+        payoutsStatus: "ready",
+        fundingTransferStatus: "none",
+      },
+    ],
+  });
+  const { client } = mount();
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  await within(files).findByText(file.name);
+
+  await act(async () => {
+    client.setQueryData(["broker-sources", month.id], state([saved]), { updatedAt: 1 });
+  });
+  expect(client.getQueryState(["broker-sources", month.id])?.dataUpdatedAt).toBe(1);
+  const invalidateSpy = vi.spyOn(client, "invalidateQueries").mockResolvedValue(undefined);
+  api.upload.mockResolvedValue({
+    ...state([saved]),
+    results: [{ index: 0, item: saved, error: null }],
+  });
+  api.intake.mockResolvedValue({ id: 1, document_sha256: saved.document_sha256, head_seq: 1 });
+  fireEvent.change(screen.getByLabelText("Загрузить файлы"), {
+    target: { files: [file] },
+  });
+
+  expect(await within(files).findByText(/актуальность операций/)).toBeVisible();
+  await waitFor(() => expect(reads).toBe(3));
+  expect(client.getQueryState(["broker-sources", month.id])?.fetchStatus).toBe("idle");
+  expect(client.getQueryState(["broker-sources", month.id])?.status).toBe("success");
+  expect(client.getQueryState(["broker-sources", month.id])?.dataUpdatedAt).toBeGreaterThan(1);
+  await openResultDetails();
+  const details = screen.getByTestId("broker-sources-result-details");
+  expect(details.querySelector(":scope > summary")).toHaveTextContent("Данные не обновлены");
+  expect(within(details).getByRole("status")).toHaveTextContent(
+    "Показан последний доступный результат",
+  );
+  expect(api.read).toHaveBeenCalledTimes(3);
+  invalidateSpy.mockRestore();
 });
 
 it("recovers a lost upload response through GET without replaying POST", async () => {
@@ -991,6 +1194,7 @@ it("keeps non-payout unknown operations out of payouts and recovers the saved pa
         accountName: "Счёт",
         status: "partial",
         payouts: "2 записано",
+        confirmedPayoutCount: 2,
         payoutsStatus: "needs_review",
         fundingTransferStatus: "none",
         operationIssues: [operation],
@@ -1014,7 +1218,7 @@ it("keeps non-payout unknown operations out of payouts and recovers the saved pa
   await within(payouts()).findByText("2 записано");
   expect(within(payouts()).queryByText("Нужна проверка")).not.toBeInTheDocument();
   expect(within(funding()).getByText("Нужна проверка")).toBeVisible();
-  expect(api.flows).toHaveBeenCalledWith(12, 41);
+  expect(api.flows).not.toHaveBeenCalled();
   api.read.mockResolvedValue(state([{ ...item, operation_issues: [] }]));
   fireEvent.click(screen.getByRole("button", { name: "Не принимать" }));
   await waitFor(() =>

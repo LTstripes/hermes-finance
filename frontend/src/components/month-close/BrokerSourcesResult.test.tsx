@@ -123,3 +123,42 @@ it("labels the previous account and PDF result when the current source read fail
     "✓ 10 из 10 совпали",
   );
 });
+
+it("renders accepted XML facts with unavailable payouts instead of a zero or success count", () => {
+  render(
+    <BrokerSourcesResult
+      files={[
+        {
+          name: "statement.xml",
+          identityKey: "intake:81",
+          uploadIndex: 0,
+          documentSha256: "xml-digest",
+          filenameDigest: "filename-digest",
+          status: "unconfirmed",
+          unconfirmed: "списка источников",
+          summary: "Повторное чтение списка источников не подтвердило актуальность операций.",
+          accountId: 41,
+          accountName: "Synthetic account",
+          positions: 3,
+          trades: 2,
+          endingCash: "1200.00",
+          payouts: "не подтверждены чтением",
+          payoutsStatus: "unavailable",
+          fundingTransferStatus: "none",
+        },
+      ]}
+    />,
+  );
+
+  const details = screen.getByTestId("broker-sources-result-details");
+  fireEvent.click(details.querySelector(":scope > summary") as HTMLElement);
+  const table = within(within(details).getByRole("region", { name: "Результат" })).getByRole(
+    "table",
+  );
+  expect(within(table).getByRole("row", { name: /Позиций/ })).toHaveTextContent("3");
+  expect(within(table).getByRole("row", { name: /Сделок/ })).toHaveTextContent("2");
+  const payouts = within(table).getByRole("row", { name: /Выплаты/ });
+  expect(payouts).toHaveTextContent("Нет данных");
+  expect(payouts).not.toHaveTextContent("0");
+  expect(payouts).not.toHaveTextContent("записано");
+});

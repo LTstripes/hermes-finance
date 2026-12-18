@@ -1,5 +1,13 @@
-import type { StatementApplyExpectation } from "../components/StatementImportPanel";
-import { confirmStatementApply } from "../ui-v2/UiV2StatementImportSection";
+import {
+  confirmStatementApply,
+  type StatementApplyExpectation,
+} from "./statementImportVerification";
+import {
+  brokerWorkflowIdentityKey,
+  projectBrokerWorkflowResult,
+  type BrokerWorkflowFileResult,
+  type BrokerWorkflowResult,
+} from "./brokerWorkflowProjection";
 import { listAccounts } from "./accounts";
 import { listBrokerIdentityMappings } from "./brokerIdentityMappings";
 import {
@@ -25,7 +33,6 @@ import {
 } from "./brokerMonths";
 import {
   type BrokerSource,
-  type BrokerSourceIssue,
   type BrokerSourceOperation,
   brokerFileIdentity,
   readBrokerSources,
@@ -51,32 +58,7 @@ import {
 } from "./statementImport";
 import type { ReportingMonth } from "./types";
 
-export type BrokerWorkflowFileResult = {
-  name: string;
-  status: "saved" | "processed" | "partial" | "failed" | "unconfirmed";
-  summary: string;
-  intakeId?: number;
-  confirmed?: string[];
-  unconfirmed?: string;
-  details?: string[];
-  issues?: BrokerSourceIssue[];
-  operationIssues?: (BrokerSourceOperation & { declined?: boolean })[];
-  accountId?: number;
-  accountName?: string;
-  positions?: number;
-  trades?: number;
-  endingCash?: string | null;
-  payouts?: string;
-  payoutsStatus?: "ready" | "needs_review" | "unavailable";
-  fundingTransferStatus?: "needs_review" | "none";
-};
-
-export type BrokerWorkflowResult = {
-  status: "success" | "partial" | "failed" | "unconfirmed";
-  title: string;
-  summary: string;
-  files: BrokerWorkflowFileResult[];
-};
+export type { BrokerWorkflowFileResult, BrokerWorkflowResult } from "./brokerWorkflowProjection";
 
 export function payoutCountLabel(count: number): string {
   return count === 0 ? "0" : `${count} записано`;
@@ -1224,11 +1206,26 @@ export async function processBrokerMonthlyFiles(
     item: BrokerSource | null;
     error: { code: string; message: string } | null;
   }[],
+  uploadIdentities: { index: number; documentSha256: string; filenameDigest: string }[] = [],
 ): Promise<BrokerWorkflowResult> {
+  const outcomesByIndex = new Map(uploadResults.map((outcome) => [outcome.index, outcome]));
+  const identityByIndex = new Map(uploadIdentities.map((identity) => [identity.index, identity]));
   const rows: BrokerWorkflowFileResult[] = files.map((file, index) => {
-    const outcome = uploadResults.find((row) => row.index === index);
+    const outcome = outcomesByIndex.get(index);
+    const identity = identityByIndex.get(index);
+    const documentSha256 = outcome?.item?.document_sha256 ?? identity?.documentSha256;
+    const filenameDigest = outcome?.item?.filename_digest ?? identity?.filenameDigest;
     return {
       name: file.name,
+      uploadIndex: index,
+      ...(documentSha256 ? { documentSha256 } : {}),
+      ...(filenameDigest ? { filenameDigest } : {}),
+      ...(outcome?.item?.intake_id == null ? {} : { intakeId: outcome.item.intake_id }),
+      identityKey: brokerWorkflowIdentityKey({
+        uploadIndex: index,
+        documentSha256,
+        filenameDigest,
+      }),
       status: outcome?.error
         ? outcome.error.code === "broker_source_investment_pdf"
           ? "saved"
@@ -1243,40 +1240,27 @@ export async function processBrokerMonthlyFiles(
             (outcome?.item ? "Оригинал сохранён." : "Результат загрузки не подтверждён.")),
     };
   });
-  const xmlRows = rows
-    .map((row, index) => ({
-      row,
-      file: files[index],
-      outcome: uploadResults.find((result) => result.index === index),
-    }))
-    .filter((entry) => entry.file.name.toLowerCase().endsWith(".xml") && entry.outcome?.item);
-  const investmentPdfs = rows
-    .map((row, index) => ({
-      row,
-      file: files[index],
-      outcome: uploadResults.find((result) => result.index === index),
-    }))
-    .filter((entry) => entry.outcome?.error?.code === "broker_source_investment_pdf");
-  const incomePdfs = rows
-    .map((row, index) => ({
-      row,
-      file: files[index],
-      outcome: uploadResults.find((result) => result.index === index),
-    }))
-    .filter((entry) => entry.outcome?.item?.kind === "income_pdf");
-  const resultFor = (file: File) => rows[files.indexOf(file)];
+  const entries = rows.map((row) => ({
+    row,
+    file: files[row.uploadIndex ?? 0],
+    outcome: outcomesByIndex.get(row.uploadIndex ?? 0),
+  }));
+  const xmlRows = entries.filter((entry) => entry.outcome?.item?.kind === "mybroker_xml");
+  const investmentPdfs = entries.filter(
+    (entry) => entry.outcome?.error?.code === "broker_source_investment_pdf",
+  );
+  const incomePdfs = entries.filter((entry) => entry.outcome?.item?.kind === "income_pdf");
   const xmlFiles = xmlRows.map((entry) => entry.file);
   const acceptedAliases = new Map<string, number>();
   const acceptedXmlAccounts = new Set<number>();
   const monthEnd = new Date(Date.UTC(month.year, month.month, 0)).toISOString().slice(0, 10);
 
   if (month.status !== "draft") {
-    return {
-      status: "failed",
-      title: "Импорт недоступен",
-      summary: "Месяц закрыт; сохранённые данные не изменены.",
-      files: rows,
-    };
+    for (const row of rows) {
+      row.status = "failed";
+      row.summary = "Месяц закрыт; сохранённые данные не изменены.";
+    }
+    return projectBrokerWorkflowResult(rows, { closedMonth: true });
   }
 
   let mappings: Awaited<ReturnType<typeof listBrokerIdentityMappings>> = [];
@@ -1287,12 +1271,9 @@ export async function processBrokerMonthlyFiles(
       listAccounts(),
     ]);
   } catch {
-    for (const { file } of xmlRows) {
-      const row = resultFor(file);
-      if (row) {
-        row.status = "partial";
-        row.summary = "Оригинал сохранён; сопоставление счёта не удалось проверить.";
-      }
+    for (const { row } of xmlRows) {
+      row.status = "partial";
+      row.summary = "Оригинал сохранён; сопоставление счёта не удалось проверить.";
     }
   }
 
@@ -1300,6 +1281,7 @@ export async function processBrokerMonthlyFiles(
     if (!outcome?.item) continue;
     let verifiedBase: BrokerMonthReadback | null = null;
     let verifiedAccount: Awaited<ReturnType<typeof listAccounts>>[number] | null = null;
+    let verifiedPayoutCount: number | null = null;
     try {
       const source = outcome.item;
       row.intakeId = source.intake_id ?? undefined;
@@ -1465,18 +1447,22 @@ export async function processBrokerMonthlyFiles(
       let payoutCount: number;
       try {
         const flows = await listInvestmentFlows(month.id, account.id);
-        payoutCount = flows.filter(
+        verifiedPayoutCount = flows.filter(
           (flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend",
         ).length;
+        payoutCount = verifiedPayoutCount;
       } catch {
         throw new UnconfirmedWriteError(
           "выплаты",
           "Точное чтение сохранённых выплат недоступно; повторной записи не было.",
         );
       }
-      const sourceIssues =
-        sources.items.find((item) => item.document_sha256 === source.document_sha256)
-          ?.operation_issues ?? [];
+      const sourceItem = sources.items.find(
+        (item) =>
+          item.document_sha256 === source.document_sha256 &&
+          item.filename_digest === source.filename_digest,
+      );
+      const sourceIssues = sourceItem?.operation_issues ?? [];
       const acceptedMoney = money.moneyRead?.accepted as
         | { occurrences?: { import_id: number; ordinal: number }[] }
         | undefined;
@@ -1489,19 +1475,18 @@ export async function processBrokerMonthlyFiles(
         .filter((operation) => !acceptedOrdinals.has(operation.occurrence.ordinal))
         .map((operation) => ({
           ...operation,
-          declined: sources.items
-            .find((item) => item.document_sha256 === source.document_sha256)
-            ?.money_decisions?.some(
-              (choice) =>
-                choice.ordinal === operation.occurrence.ordinal &&
-                choice.classification === "unknown" &&
-                choice.status === "confirmed",
-            ),
+          declined: sourceItem?.money_decisions?.some(
+            (choice) =>
+              choice.ordinal === operation.occurrence.ordinal &&
+              choice.classification === "unknown" &&
+              choice.status === "confirmed",
+          ),
         }));
       if (hasStandaloneMoney && money.moneyRead)
         row.confirmed.push("Подготовленные денежные операции записаны и перечитаны");
       row.status =
         row.operationIssues.length === 0 && !money.statementNeedsReview ? "processed" : "partial";
+      row.attemptNeedsReview = money.statementNeedsReview;
       let endingCash = base.accepted.cash_reconciliation?.statement_amount ?? null;
       if (endingCash === null) {
         try {
@@ -1524,6 +1509,7 @@ export async function processBrokerMonthlyFiles(
       row.positions = base.accepted.position_ids.length;
       row.trades = base.accepted.trade_ids.length;
       row.endingCash = endingCash;
+      row.confirmedPayoutCount = payoutCount;
       row.payouts = payoutState;
       row.payoutsStatus = payoutIssues.length ? "needs_review" : "ready";
       row.fundingTransferStatus = fundingTransferIssues.length ? "needs_review" : "none";
@@ -1543,9 +1529,7 @@ export async function processBrokerMonthlyFiles(
         row.details = [
           ...new Set([...base.exceptions, ...(money.statementRead?.exceptions ?? [])]),
         ];
-        row.issues =
-          sources.items.find((item) => item.document_sha256 === source.document_sha256)
-            ?.review_issues ?? [];
+        row.issues = sourceItem?.review_issues ?? [];
         row.intakeId = source.intake_id ?? undefined;
       }
     } catch (error) {
@@ -1553,8 +1537,36 @@ export async function processBrokerMonthlyFiles(
         row.status = "unconfirmed";
         row.unconfirmed = error.phase;
         row.summary = `${row.confirmed?.length ? `${row.confirmed.join("; ")}. ` : "Оригинал сохранён. "}${error.phase}: результат записи не подтверждён точным чтением. ${error.message}`;
+        if (verifiedBase && verifiedAccount) {
+          const sourceItem = sources.items.find(
+            (item) =>
+              item.document_sha256 === outcome.item?.document_sha256 &&
+              item.filename_digest === outcome.item?.filename_digest,
+          );
+          const operationIssues = (sourceItem?.operation_issues ?? []).map((operation) => ({
+            ...operation,
+            declined: sourceItem?.money_decisions?.some(
+              (choice) =>
+                choice.ordinal === operation.occurrence.ordinal &&
+                choice.classification === "unknown" &&
+                choice.status === "confirmed",
+            ),
+          }));
+          const { fundingTransferIssues } = splitBrokerOperationIssues(operationIssues);
+          row.accountId = verifiedAccount.id;
+          row.accountName = verifiedAccount.name;
+          row.positions = verifiedBase.accepted.position_ids.length;
+          row.trades = verifiedBase.accepted.trade_ids.length;
+          row.endingCash = verifiedBase.accepted.cash_reconciliation?.statement_amount ?? null;
+          row.operationIssues = operationIssues;
+          row.payouts = "не подтверждены чтением";
+          row.payoutsStatus = "unavailable";
+          row.fundingTransferStatus = fundingTransferIssues.length ? "needs_review" : "none";
+          row.summary = `${row.confirmed?.length ? `${row.confirmed.join("; ")}. ` : ""}Счёт «${verifiedAccount.name}»: позиции ${row.positions}; остаток ${row.endingCash == null ? "не подтверждён" : formatMoney(row.endingCash)}; сделки ${row.trades}; выплаты ${row.payouts}. ${error.phase}: результат записи не подтверждён точным чтением.`;
+        }
       } else {
         row.status = "partial";
+        row.attemptNeedsReview = true;
         row.summary = `${row.confirmed?.length ? `${row.confirmed.join("; ")}. ` : "Оригинал сохранён; "}${error instanceof Error ? error.message : "результат обработки требует разбора"}`;
         row.intakeId = outcome?.item?.intake_id ?? undefined;
         const readback = verifiedBase;
@@ -1562,24 +1574,29 @@ export async function processBrokerMonthlyFiles(
         if (!readback || !accountReadback) continue;
         let endingCash: string | null =
           readback.accepted.cash_reconciliation?.statement_amount ?? null;
-        let payoutCount: number | null = null;
+        let payoutCount: number | null = verifiedPayoutCount;
         try {
           const [balances, flows] = await Promise.all([
             listCashBalances(month.id),
-            listInvestmentFlows(month.id, accountReadback.id),
+            verifiedPayoutCount === null ? listInvestmentFlows(month.id, accountReadback.id) : null,
           ]);
           const balance = balances.find((item) => item.id === readback.accepted.cash_id);
           if (balance)
             endingCash =
               typeof balance.amount === "string" ? balance.amount : balance.amount.amount;
-          payoutCount = flows.filter(
-            (flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend",
-          ).length;
+          if (flows) {
+            payoutCount = flows.filter(
+              (flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend",
+            ).length;
+            verifiedPayoutCount = payoutCount;
+          }
         } catch {
           // Keep exact XML facts and report unavailable payout reads honestly.
         }
         const sourceItem = sources.items.find(
-          (item) => item.document_sha256 === outcome?.item?.document_sha256,
+          (item) =>
+            item.document_sha256 === outcome?.item?.document_sha256 &&
+            item.filename_digest === outcome?.item?.filename_digest,
         );
         row.operationIssues = sourceItem?.operation_issues ?? [];
         const { payoutIssues, fundingTransferIssues } = splitBrokerOperationIssues(
@@ -1590,6 +1607,7 @@ export async function processBrokerMonthlyFiles(
         row.positions = readback.accepted.position_ids.length;
         row.trades = readback.accepted.trade_ids.length;
         row.endingCash = endingCash;
+        if (payoutCount != null) row.confirmedPayoutCount = payoutCount;
         row.payouts = payoutIssues.length
           ? "Нужна проверка"
           : payoutCount === null
@@ -1685,7 +1703,9 @@ export async function processBrokerMonthlyFiles(
         const refreshed = await readBrokerSources(month.id);
         const saved = refreshed.items.find(
           (item) =>
-            item.kind === "income_pdf" && item.document_sha256 === outcome.item?.document_sha256,
+            item.kind === "income_pdf" &&
+            item.document_sha256 === outcome.item?.document_sha256 &&
+            item.filename_digest === outcome.item?.filename_digest,
         );
         const accepted =
           applied.dependencyVerified &&
@@ -1715,29 +1735,5 @@ export async function processBrokerMonthlyFiles(
     }
   }
 
-  const failedCount = rows.filter((row) => row.status === "failed").length;
-  const partialCount = rows.filter((row) => row.status === "partial").length;
-  const unconfirmedCount = rows.filter((row) => row.status === "unconfirmed").length;
-  const processedCount = rows.filter((row) => row.status === "processed").length;
-  const allCount = files.length;
-  const allProcessed = allCount > 0 && processedCount === allCount;
-  const nothingProcessed = processedCount === 0 && partialCount === 0 && unconfirmedCount === 0;
-  return {
-    status: allProcessed
-      ? "success"
-      : unconfirmedCount
-        ? "unconfirmed"
-        : nothingProcessed
-          ? "failed"
-          : "partial",
-    title: allProcessed
-      ? "Выписки успешно обработаны"
-      : unconfirmedCount
-        ? "Результат записи не подтверждён"
-        : nothingProcessed
-          ? "Не удалось обработать выписки"
-          : "Выписки обработаны частично",
-    summary: `${processedCount}/${allCount} файлов получили проверенный финансовый результат${failedCount ? `; ${failedCount} не сохранено` : ""}${partialCount ? `; ${partialCount} требуют разбора` : ""}${unconfirmedCount ? `; ${unconfirmedCount} результатов записи не подтверждено чтением` : ""}.`,
-    files: rows,
-  };
+  return projectBrokerWorkflowResult(rows);
 }
