@@ -361,7 +361,15 @@ export default function UiV2ReturnsPage() {
       <UiV2Shell
         active="returns"
         busy={loading}
-        onRefresh={() => queryClient.invalidateQueries({ queryKey: ["returns"] })}
+        onRefresh={() => {
+          // With a current subtotal, invalidation disables the table until
+          // the new subtotal settles. Let re-enabling it start its only GET.
+          if (needsHeadline && headline.isSuccess && !headlineInvalidated) {
+            void queryClient.invalidateQueries({ queryKey: ["returns"], refetchType: "none" });
+            return headline.refetch({ cancelRefetch: false });
+          }
+          return queryClient.invalidateQueries({ queryKey: ["returns"] });
+        }}
         header={
           <div className={sheet.titleRow}>
             <h1>Доходность</h1>
