@@ -29,6 +29,8 @@ export type Comparison = {
 };
 export type AnnualReport = {
   account_id: number;
+  account_name: string;
+  account_type: string;
   tax_year: number;
   scope: string;
   rows: Comparison[];

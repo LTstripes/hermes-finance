@@ -23,6 +23,8 @@ function start() {
 }
 const initial = {
   account_id: 1,
+  account_name: "Синтетика А",
+  account_type: "iis",
   tax_year: 2031,
   scope: "epoch",
   rows: [],
@@ -61,6 +63,40 @@ const saved = {
 };
 
 describe("Годовая сверка", () => {
+  it("requires reselection when a reused id points at another name or type", async () => {
+    start();
+    const other = { ...initial, account_name: "Новый счёт", account_type: "brokerage" };
+    request
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(other)
+      .mockResolvedValueOnce(other);
+    await screen.findByText("Добавить строку документа");
+    fireEvent.click(screen.getByText("Перечитать"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Выбери счёт снова");
+    expect(screen.queryByText("Добавить строку документа")).toBeNull();
+    fireEvent.change(screen.getByLabelText(/Счёт для сверки/), { target: { value: "1" } });
+    await screen.findByText("Добавить строку документа");
+    expect(screen.getByLabelText(/Счёт для сверки/)).toHaveDisplayValue(/Новый счёт/);
+  });
+  it("restores the withdrawn head as a new revision", async () => {
+    start();
+    request
+      .mockResolvedValueOnce({
+        ...initial,
+        withdrawn: [[{ id: 2, document: { ...doc, withdrawn: true } }]],
+      })
+      .mockResolvedValueOnce({ id: 3 })
+      .mockResolvedValueOnce(saved);
+    fireEvent.click(await screen.findByText("Восстановить или исправить"));
+    expect(screen.queryByText("Отозвать строку")).toBeNull();
+    fireEvent.click(screen.getByText("Сохранить строку"));
+    await screen.findByText("Расходится");
+    expect(request.mock.calls[2][1]).toMatchObject({
+      method: "POST",
+      body: { previous_id: 2, document: doc },
+    });
+  });
+
   it("shows only the selected account and rejects a mismatched year", async () => {
     start();
     let complete: (value: unknown) => void = () => {};
@@ -72,11 +108,16 @@ describe("Годовая сверка", () => {
           }),
       )
       .mockResolvedValueOnce({ ...initial, account_id: 2, tax_year: 2032 })
-      .mockResolvedValueOnce({ ...initial, account_id: 2 });
+      .mockResolvedValueOnce({
+        ...initial,
+        account_id: 2,
+        account_name: "Синтетика Б",
+        account_type: "brokerage",
+      });
     fireEvent.change(await screen.findByLabelText(/Счёт для сверки/), { target: { value: "2" } });
     expect(await screen.findByRole("alert")).toHaveTextContent("Не удалось загрузить сверку");
     fireEvent.click(screen.getByText("Перечитать"));
-    await screen.findByText(/За этот год нет записей/);
+    await screen.findByText(/За этот год нет поддерживаемых/);
     complete(saved);
     await waitFor(() => expect(request).toHaveBeenCalledTimes(4));
     expect(screen.queryByText("Справка А")).toBeNull();

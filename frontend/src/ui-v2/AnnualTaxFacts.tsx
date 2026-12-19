@@ -65,7 +65,9 @@ function Table({ report, edit }: { report: AnnualReport; edit: (version: FactVer
   return (
     <>
       {report.rows.length === 0 ? (
-        <p>За этот год нет записей по счёту. Можно добавить строку документа.</p>
+        <p>
+          За этот год нет поддерживаемых рублёвых записей по счёту. Можно добавить строку документа.
+        </p>
       ) : (
         <div className={styles.tableWrap}>
           <table className={styles.factsTable} aria-label="Сверка по документам">
@@ -130,7 +132,16 @@ function Table({ report, edit }: { report: AnnualReport; edit: (version: FactVer
         <details>
           <summary>Отозванные строки</summary>
           {report.withdrawn.map((h) => (
-            <Versions key={h[0].id} history={h} />
+            <div key={h[0].id}>
+              <Versions history={h} />
+              <button
+                className={styles.toolbarButton}
+                type="button"
+                onClick={() => edit(h[h.length - 1])}
+              >
+                Восстановить или исправить
+              </button>
+            </div>
           ))}
         </details>
       )}
@@ -158,12 +169,20 @@ function empty(year: number, iis: boolean): TaxDocument {
 
 type Editor = { document: TaxDocument; original?: FactVersion };
 
-function Reconciliation({ accounts, initialYear }: { accounts: Account[]; initialYear: number }) {
+function Reconciliation({
+  accounts: initialAccounts,
+  initialYear,
+}: {
+  accounts: Account[];
+  initialYear: number;
+}) {
+  const [accounts, setAccounts] = useState(initialAccounts);
   const [accountId, setAccount] = useState(accounts[0].id);
   const [yearText, setYear] = useState(String(initialYear));
   const year = Number(yearText);
   const valid = /^[0-9]{4}$/.test(yearText) && year >= 1900;
-  const iis = accounts.find((a) => a.id === accountId)?.account_type === "iis";
+  const account = accounts.find((a) => a.id === accountId);
+  const iis = account?.account_type === "iis";
   const [report, setReport] = useState<AnnualReport>();
   const [reload, setReload] = useState(0);
   const [error, setError] = useState("");
@@ -183,19 +202,38 @@ function Reconciliation({ accounts, initialYear }: { accounts: Account[]; initia
     setReport(undefined);
     setError("");
     setNotice("");
+    if (!account) {
+      setError("Сведения о счёте изменились. Выбери счёт снова.");
+      return;
+    }
     if (valid)
       void annualReport(accountId, year, controller.signal)
         .then((r) => {
-          if (!controller.signal.aborted) setReport(r);
+          if (controller.signal.aborted) return;
+          if (r.account_name !== account.name || r.account_type !== account.account_type) {
+            setAccounts((list) =>
+              list.map((a) =>
+                a.id === accountId
+                  ? { ...a, name: r.account_name, account_type: r.account_type }
+                  : a,
+              ),
+            );
+            setAccount(0);
+            return;
+          }
+          setReport(r);
         })
         .catch(() => {
           if (!controller.signal.aborted) setError("Не удалось загрузить сверку.");
         });
     return () => controller.abort();
-  }, [accountId, year, valid, reload]);
+  }, [account, accountId, year, valid, reload]);
   function open(original?: FactVersion) {
-    setEditor({ document: original?.document ?? empty(year, iis), original });
-    setError("");
+    const document = original ? { ...original.document, withdrawn: false } : empty(year, iis);
+    const stale = !!document.payment && !report?.payments[document.payment];
+    if (stale) document.payment = null;
+    setEditor({ document, original });
+    setError(stale ? "Прежняя выплата недоступна. Выбери выплату заново или измени охват." : "");
     setNotice("");
     requestAnimationFrame(() => first.current?.focus());
   }
@@ -214,7 +252,8 @@ function Reconciliation({ accounts, initialYear }: { accounts: Account[]; initia
       saved = true;
       const latest = await annualReport(accountId, year);
       const versions = [...latest.rows.map((r) => r.history), ...latest.withdrawn];
-      if (!versions.some((h) => h.at(-1)?.id === id)) throw new Error();
+      if (latest.scope !== report.scope || !versions.some((h) => h.at(-1)?.id === id))
+        throw new Error();
       setReport(latest);
       close();
       setNotice(document.withdrawn ? "Строка отозвана." : "Строка сохранена.");
@@ -266,6 +305,7 @@ function Reconciliation({ accounts, initialYear }: { accounts: Account[]; initia
             value={accountId}
             onChange={(e) => setAccount(Number(e.target.value))}
           >
+            {!account && <option value={0}>Выбери счёт</option>}
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name} · {a.account_type === "iis" ? "ИИС" : "Брокерский"} №{a.id}
@@ -377,7 +417,10 @@ function Reconciliation({ accounts, initialYear }: { accounts: Account[]; initia
               >
                 <option value="partial">Часть операций</option>
                 <option value="annual">Весь год</option>
-                {doc.kind === "withheld" && <option value="payment">Одна выплата</option>}
+                {doc.kind === "withheld" &&
+                  (Object.keys(report.payments).length > 0 || doc.coverage === "payment") && (
+                    <option value="payment">Одна выплата</option>
+                  )}
               </select>
             </label>
             <label>
@@ -463,7 +506,7 @@ function Reconciliation({ accounts, initialYear }: { accounts: Account[]; initia
             <button className={styles.toolbarButton} type="button" onClick={close}>
               Отмена
             </button>
-            {original && (
+            {original && !original.document.withdrawn && (
               <button
                 type="button"
                 className={styles.toolbarButton}

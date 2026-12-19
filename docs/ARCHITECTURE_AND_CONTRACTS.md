@@ -10403,7 +10403,11 @@ affiliation. Coverage is per line. No document proves completeness of a year.
 - Read IIS contributions and each benefit by tax year. Show receipt date only
   for received benefits. Only explicit full calendar-year lines compare to the
   annual contribution or type-A status. Withholding compares only to an explicitly
-  selected same-day RUB payment bound by its identity and values. A missing
+  selected same-day RUB payment bound by its values and current PDF revision
+  or accepted XML occurrence set. A standalone manual flow has no stable identity
+  across SQLite id reuse. Show it without offering a persistent payment link.
+  Multiple XML confirmations and PDF evidence refer to one economic payment
+  regardless of import order. A missing
   equivalent, including a standalone refund, cannot justify a sum or a match.
   Missing confirmation, incomparable scope, different and equal are distinct.
 - Migration `0082_annual_tax_facts` adds an empty SQLite table of independent
@@ -10411,7 +10415,7 @@ affiliation. Coverage is per line. No document proves completeness of a year.
   database/form scope. Source identifier, line and kind identify one chain per
   account/year. Store the period, stated coverage and exact decimal RUB string
   or status. No uploaded bytes. Serialize writes. An identical retry returns the
-  same version. Correction or withdrawal requires the current predecessor,
+  same version. Correction, restoration or withdrawal requires the current predecessor,
   otherwise return 409. Only the latest non-withdrawn head supplies evidence.
   Account foreign keys protect history even after withdrawal. Downgrade refuses
   nonempty evidence. Recovery uses the existing database backup and forward path.

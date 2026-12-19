@@ -1,5 +1,6 @@
 """Selected-year document comparisons. No posting, forecasts or inferred amounts."""
 
+import json
 from collections import defaultdict
 from datetime import date
 from typing import Literal
@@ -13,6 +14,7 @@ from hermes_finance.persistence import (
     AnnualTaxFact,
     AppliedStatementEvent,
     AppliedStatementEventRevision,
+    BrokerMoneyOccurrenceOwner,
     IisContribution,
     Instrument,
     InvestmentCashFlow,
@@ -86,6 +88,8 @@ class Row(BaseModel):
 
 class Report(BaseModel):
     account_id: int
+    account_name: str
+    account_type: str
     tax_year: int
     scope: str
     rows: list[Row] = []
@@ -132,6 +136,8 @@ def _scope(session, account_id, year):
         raise LookupError("brokerage account required")
     return Report(
         account_id=account_id,
+        account_name=account.name,
+        account_type=account.account_type,
         tax_year=year,
         scope=digest(
             [
@@ -160,10 +166,12 @@ def _versions(session, report):
     return lines
 
 
-def _payment_key(flow):
+def _payment_key(flow, pdf_identity, xml_identity):
     # An annotation never owns a financial row or blocks subsequent edits/deletion.
     return digest(
         [
+            pdf_identity,
+            xml_identity,
             flow.id,
             flow.reporting_month_id,
             flow.account_id,
@@ -223,17 +231,10 @@ def save(session, account_id, year, scope, previous_id, doc):
         doc.coverage == "annual" and (doc.start, doc.end) != (date(year, 1, 1), date(year, 12, 31))
     ):
         raise ValueError("document period does not match year")
-    if (
-        doc.payment
-        and not doc.withdrawn
-        and not any(
-            flow.currency == "RUB"
-            and flow.event_date == doc.payment_date
-            and _payment_key(flow) == doc.payment
-            for flow in _flows(session, report)
-        )
-    ):
-        raise ValueError("payment changed")
+    if doc.payment and not doc.withdrawn:
+        payment = _payments(session, report).get(doc.payment)
+        if not payment or payment[2] != doc.payment_date:
+            raise ValueError("payment changed")
     version = AnnualTaxFact(
         account_id=account_id,
         tax_year=year,
@@ -307,31 +308,59 @@ def _pdf_rows(report, flow, reference, event, rev):
                 reason=reason,
             )
         )
-    return tax if bound else None
+    if not bound:
+        return None, None
+    return tax, [
+        event.id,
+        rev.id,
+        rev.document_sha256,
+        rev.natural_identity,
+        rev.material_fingerprint,
+    ]
 
 
-def _xml_rows(session, report, flow, reference, proofs):
-    source = session.get(MyBrokerImport, flow.source_import_id)
-    proof = proofs.get((flow.flow_type, flow.id))
+def _xml_rows(session, report, flow, reference, proof, links, tax):
+    # One accepted payment can have multiple corroborating source rows.
+    # The ICF may have been created by either the XML or the PDF writer.
     origin = "MyBroker · выплата"
-    detail = f"Запись №{flow.id}"
-    amount = annotation = None
-    if source:
-        detail = f"{source.covered_from:%d.%m.%Y} – {source.covered_to:%d.%m.%Y} · XML {source.document_sha256} · строка {flow.source_row_key}"
-    if (
-        source
-        and source.covered_from <= flow.event_date <= source.covered_to
-        and proof
-        and not broker_money.proof_blockers(session, *proof)
-    ):
-        _, evidence, target = proof
-        facts = target["facts"]
+    details = []
+    amounts = set()
+    owners = set()
+    for owner, source in links:
+        details.append(
+            f"{source.covered_from:%d.%m.%Y} – {source.covered_to:%d.%m.%Y} · XML {source.document_sha256} · строка №{owner.ordinal}"
+        )
+        owners.add((source.id, owner.ordinal, owner.row_fingerprint))
+        row = next(
+            (
+                r
+                for r in json.loads(source.normalized_json)["money"]
+                if r["ordinal"] == owner.ordinal
+            ),
+            None,
+        )
         if (
-            facts
-            and facts["source_import_id"] == str(source.id)
-            and facts["source_row_key"] == flow.source_row_key
+            row
+            and digest(row) == owner.row_fingerprint
+            and source.covered_from <= flow.event_date <= source.covered_to
+            and row["date"] == flow.event_date.isoformat()
+            and row["currency"] == flow.currency == "RUB"
         ):
-            amount = int(facts["net_amount_kopecks"])
+            amounts.add(RubleAmount.from_api(row["amount"]).kopecks)
+        else:
+            amounts.add(None)
+    detail = " · ".join(details) or f"Запись №{flow.id}"
+    amount = annotation = identity = None
+    if links and proof and len(amounts) == 1 and None not in amounts:
+        receipt, evidence, _ = proof
+        accepted = {
+            (o["import_id"], o["ordinal"], o["row_fingerprint"])
+            for o in evidence["occurrences"]
+            if o["role"] == flow.flow_type and o["target_id"] == flow.id
+        }
+        if owners == accepted and not broker_money.proof_blockers(session, *proof):
+            amount = amounts.pop()
+            identity = [receipt.request_id, sorted(owners)]
             annotation = next(
                 (
                     int(row["observed_tax_kopecks"])
@@ -355,7 +384,7 @@ def _xml_rows(session, report, flow, reference, proofs):
         _compare(
             "withheld",
             _rub(annotation),
-            None,
+            _rub(tax),
             origin=origin,
             detail=detail,
             reference=reference,
@@ -364,6 +393,8 @@ def _xml_rows(session, report, flow, reference, proofs):
             else "Из суммы на руки удержание неизвестно.",
         )
     )
+
+    return identity
 
 
 def _payments(session, report):
@@ -396,7 +427,19 @@ def _payments(session, report):
             )
         ).all()
     )
-    proofs = None
+    xml = defaultdict(list)
+    owner = BrokerMoneyOccurrenceOwner
+    for item, source in session.execute(
+        select(owner, MyBrokerImport)
+        .join(MyBrokerImport, owner.import_id == MyBrokerImport.id)
+        .where(
+            owner.investment_cash_flow_id.in_([flow.id for flow in flows]),
+            owner.retired_at.is_(None),
+        )
+        .order_by(owner.id)
+    ):
+        xml[item.role, item.investment_cash_flow_id].append((item, source))
+    proofs = broker_money.latest_proofs(session) if xml else {}
     payments = {}
     labels = {
         "coupon": "Купон",
@@ -408,16 +451,21 @@ def _payments(session, report):
         reference = f"{labels[flow.flow_type]} №{flow.id} · {flow.event_date:%d.%m.%Y} · {names.get(flow.instrument_id, '')}"
         event = events.get(flow.id)
         tax = flow.tax_amount_kopecks
+        pdf_identity = xml_identity = None
         if event:
-            tax = _pdf_rows(report, flow, reference, event, latest.get(event.id))
-        if flow.amount_basis == "broker_statement_net_v1":
-            if proofs is None:
-                proofs = broker_money.latest_proofs(session)
-            _xml_rows(session, report, flow, reference, proofs)
-        if flow.currency == "RUB":
-            key = _payment_key(flow)
+            tax, pdf_identity = _pdf_rows(report, flow, reference, event, latest.get(event.id))
+        link = (flow.flow_type, flow.id)
+        if link in xml or flow.amount_basis == "broker_statement_net_v1":
+            xml_identity = _xml_rows(
+                session, report, flow, reference, proofs.get(link), xml[link], tax
+            )
+        elif not event and flow.currency == "RUB":
+            report.rows.append(_compare("withheld", None, _rub(tax), reference=reference))
+        # SQLite can reuse deleted ICF ids. A standalone manual ICF has no durable generation.
+        if pdf_identity or xml_identity:
+            key = _payment_key(flow, pdf_identity, xml_identity)
             report.payments[key] = reference
-            payments[key] = (_rub(tax), reference, not event and not flow.source_import_id)
+            payments[key] = (_rub(tax), reference, flow.event_date)
     return payments
 
 
@@ -451,7 +499,6 @@ def read(session, account_id, year):
         if doc.payment:
             if doc.payment in payments:
                 record, ref, _ = payments[doc.payment]
-                confirmed.add(doc.payment)
                 if record is None:
                     reason = "В выплате нет подтверждённой суммы удержания."
             else:
@@ -478,7 +525,4 @@ def read(session, account_id, year):
     for key, (value, ref) in records.items():
         if key not in confirmed:
             report.rows.append(_compare(key.split(":")[0], None, value, reference=ref))
-    for key, (value, ref, unlinked) in payments.items():
-        if unlinked and key not in confirmed:
-            report.rows.append(_compare("withheld", None, value, reference=ref))
     return report

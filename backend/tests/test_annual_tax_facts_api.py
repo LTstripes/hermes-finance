@@ -87,6 +87,9 @@ def test_versions_scope_and_closed_history(database):
     viewed = report(client, account)
     assert len(viewed["withdrawn"][0]) == 3 and viewed["rows"][0]["state"] == "missing"
     save(client, first, DOC, expected=409)
+    restored = save(client, first, DOC, viewed["withdrawn"][0][-1]["id"])
+    assert report(client, account)["rows"][0]["state"] == "match"
+    save(client, first, DOC | {"withdrawn": True}, restored)
     save(client, first, DOC | {"line": "2", "end": "2026-04-01", "coverage": "partial"})
     assert report(client, account)["rows"][0]["state"] == "incomparable"
     assert report(client, account, 2027)["rows"] == []
@@ -222,3 +225,75 @@ def test_changed_account_type_never_confirms_iis_and_allows_withdrawal(database)
     save(client, first, DOC, expected=409)
     save(client, latest, DOC | {"withdrawn": True}, original)
     assert len(report(client, account)["withdrawn"]) == 1
+
+
+def test_payment_key_does_not_follow_a_reused_sqlite_id(database):
+    from hermes_finance.services.statement_import_retract import retract_applied_statement_event
+
+    client = TestClient(create_app(database))
+    with database.session_factory() as s:
+        _, account, _ = build_env(s)
+
+        def post(record_date):
+            pdf = build_income_report_pdf([{"record_date": record_date}])
+            row = preview(s, pdf, account).rows[0]
+            return apply(s, pdf, account, (selection_from_row(row),)).items[0]
+
+        original = post("15.01.2026")
+        first = report(client, account)
+        doc = DOC | dict(
+            kind="withheld",
+            coverage="payment",
+            payment=next(iter(first["payments"])),
+            payment_date="2026-01-20",
+            amount="1.50",
+        )
+        save(client, first, doc)
+        assert retract_applied_statement_event(
+            s, original.applied_statement_event_id
+        ).cash_flow_deleted
+        assert report(client, account)["rows"][-1]["state"] == "incomparable"
+        replacement = post("16.01.2026")
+        assert original.investment_cash_flow_id == replacement.investment_cash_flow_id
+        latest = report(client, account)
+        assert latest["rows"][-1]["state"] == "incomparable"
+        assert doc["payment"] not in latest["payments"]
+        save(client, latest, doc | {"line": "2"}, expected=409)
+
+
+def test_unversioned_cash_flow_does_not_supply_a_persistent_payment_link(database):
+    from hermes_finance.services.investment_cash_flows import create_investment_cash_flow
+
+    with database.session_factory() as s:
+        month, account, instruments = build_env(s)
+        create_investment_cash_flow(
+            s,
+            reporting_month_id=month,
+            account_id=account,
+            instrument_id=next(iter(instruments.values())),
+            flow_type="dividend",
+            event_date=date(2026, 1, 20),
+            gross_amount="11.50",
+            tax_amount="1.50",
+            net_amount="10.00",
+            source="manual",
+        )
+    client = TestClient(create_app(database))
+    view = report(client, account)
+    assert view["payments"] == {} and view["rows"][0]["record"] == "1.50"
+    save(client, view, DOC | dict(kind="withheld", amount="1.50"))
+    assert report(client, account)["rows"][-1]["state"] == "incomparable"
+
+
+def test_reused_account_id_does_not_accept_an_old_scope(database):
+    client = TestClient(create_app(database))
+    account = client.post("/api/accounts", json={"name": "A", "account_type": "iis"}).json()["id"]
+    original = report(client, account)
+    assert client.delete(f"/api/accounts/{account}").status_code == 204
+    assert (
+        client.post("/api/accounts", json={"name": "B", "account_type": "iis"}).json()["id"]
+        == account
+    )
+    assert report(client, account)["account_name"] == "B"
+    save(client, original, DOC, expected=409)
+    assert report(client, account)["rows"] == []
