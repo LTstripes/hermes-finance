@@ -389,6 +389,10 @@ test("report expenses open in the same month before its first upload", async ({
   await page.getByRole("link", { name: "Открыть ленту расходов" }).click();
   await expect(page).toHaveURL(/month=2025-12#spending-operations$/);
   await expect(page.getByRole("heading", { name: "Записи из отчёта месяца" })).toBeVisible();
+  await expect(page.locator("#spending-operations")).toContainText(
+    "Пока видны только записи отчёта за выбранный месяц. Выписка и ручной файл не загружены.",
+  );
+  await expect(page.getByText("Расходы за декабрь", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("row").filter({ hasText: "Тестовый проездной" })).toContainText(
     "24 000",
   );
