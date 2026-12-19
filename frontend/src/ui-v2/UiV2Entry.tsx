@@ -1,5 +1,6 @@
 import { Component, lazy, type ReactNode, Suspense, useLayoutEffect } from "react";
 import { QueryObserver, useQuery, useQueryClient } from "@tanstack/react-query";
+import { subscribeApiWrites } from "../api/client";
 import { incomeMonths, incomeOverview, incomeTotal } from "./incomeQueries";
 import { latestClosedMonth } from "./monthSelection";
 import { Navigate, useLocation, useSearchParams, useParams } from "react-router";
@@ -172,15 +173,31 @@ function ReturnsOverviewEntry({ unfiltered }: { unfiltered: boolean }) {
   // The page consumes the result when its chunk loads. Leaving still cancels it.
   useLayoutEffect(() => {
     if (!needsHeadline) return;
-    const state = client.getQueryState(headlineKey);
-    if (invalidated && state?.fetchStatus === "fetching" && state.status === "pending")
-      void client.cancelQueries({ queryKey: headlineKey, exact: true });
+    const retireRead = () => {
+      const state = client.getQueryState(headlineKey);
+      if (!state || state.fetchStatus === "idle") return false;
+      const selection = { queryKey: headlineKey, exact: true };
+      // A background refresh still has status "success". Cancellation rolls
+      // back to the pre-fetch state, which can predate the write as well.
+      void client.cancelQueries(selection);
+      void client.invalidateQueries({ ...selection, refetchType: "none" });
+      return true;
+    };
+    if (invalidated) retireRead();
     const observer = new QueryObserver(client, {
       queryKey: headlineKey,
       queryFn: ({ signal }) => getHomeSummary(signal),
       staleTime: 5 * 60 * 1000,
     });
-    return observer.subscribe(() => {});
+    const unsubscribe = observer.subscribe(() => {});
+    // A further write during revalidation won't flip isInvalidated again.
+    const stopWrites = subscribeApiWrites(() => {
+      if (retireRead() && invalidated) void observer.refetch();
+    });
+    return () => {
+      stopWrites();
+      unsubscribe();
+    };
   }, [client, needsHeadline, invalidated]);
   return (
     <SuspenseFrame>

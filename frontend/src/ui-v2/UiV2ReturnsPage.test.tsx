@@ -10,6 +10,7 @@ import { homeSummaryFixture, incomeFixture, overallFixture } from "./returns/ove
 import { UiV2ReturnsEntry } from "./UiV2Entry";
 import { UiV2HomeReturns } from "./UiV2HomeReturns";
 import UiV2ReturnsPage from "./UiV2ReturnsPage";
+import { UiV2Shell } from "./UiV2Shell";
 
 const response = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -328,8 +329,18 @@ test("sorts and displays a native instrument period despite stale account proof"
   expect(within(rows[2]).getAllByRole("cell")[0]).toHaveTextContent("—");
 });
 
-async function leaveHomeDuringRead(target = "/v2/returns?view=overview", invalidateFirst = false) {
+async function leaveHomeDuringRead({
+  target = "/v2/returns?view=overview",
+  invalidateFirst = false,
+  cached = false,
+  background = false,
+} = {}) {
   const client = createQueryClient();
+  if (cached) {
+    const saved = homeSummaryFixture(overallFixture());
+    saved.result.amount = { ...saved.result.amount, value: "113300" };
+    client.setQueryData(headlineKey, saved);
+  }
   const pending: { signal: AbortSignal; finish: (value: Response) => void }[] = [];
   const calls = install(overallFixture(), (url, init) => {
     if (url.pathname.endsWith("/home-summary")) {
@@ -337,6 +348,7 @@ async function leaveHomeDuringRead(target = "/v2/returns?view=overview", invalid
       if (!signal) throw new Error("The headline GET must remain cancellable");
       return new Promise((finish) => pending.push({ signal, finish }));
     }
+    if (cached && url.pathname.endsWith("/overall")) return Promise.resolve(response({}, 503));
     return undefined;
   });
   const view = render(
@@ -344,15 +356,31 @@ async function leaveHomeDuringRead(target = "/v2/returns?view=overview", invalid
       <MemoryRouter initialEntries={["/v2"]}>
         <Link to={target}>Open</Link>
         <Routes>
-          <Route path="/v2" element={<UiV2HomeReturns mainSettled />} />
+          <Route
+            path="/v2"
+            element={
+              <UiV2Shell header={null} loadMonthStatus={false}>
+                <UiV2HomeReturns mainSettled />
+              </UiV2Shell>
+            }
+          />
           <Route path="/v2/returns" element={<UiV2ReturnsEntry />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  if (cached) {
+    await waitFor(() =>
+      expect(client.getQueryCache().find({ queryKey: headlineKey })?.isActive()).toBe(true),
+    );
+    if (background)
+      act(() => {
+        void client.refetchQueries({ queryKey: headlineKey });
+      });
+    else fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
+  }
   await waitFor(() => expect(pending).toHaveLength(1));
-  if (invalidateFirst)
-    await act(() => client.invalidateQueries({ queryKey: headlineKey, refetchType: "none" }));
+  if (invalidateFirst) act(() => notifyApiWrite("/api/accounts/1", "PATCH"));
   fireEvent.click(screen.getByText("Open"));
   await screen.findByRole("heading", { name: "Доходность" });
   return { client, pending, calls, view };
@@ -368,11 +396,14 @@ test("Home hands its pending headline to Returns and a failed headline still loa
   expect(pending).toHaveLength(1);
 });
 
-test.each(["before", "after"])(
-  "invalidation %s navigation retires the pending Home headline",
-  async (when) => {
-    const { client, pending } = await leaveHomeDuringRead(undefined, when === "before");
-    if (when === "after")
+test.each(["write before navigation", "write after navigation", "direct cache invalidation"])(
+  "%s retires the pending Home headline",
+  async (event) => {
+    const { client, pending } = await leaveHomeDuringRead({
+      invalidateFirst: event === "write before navigation",
+    });
+    if (event === "write after navigation") act(() => notifyApiWrite("/api/accounts/1", "PATCH"));
+    if (event === "direct cache invalidation")
       await act(() => client.invalidateQueries({ queryKey: headlineKey, refetchType: "none" }));
     await waitFor(() => expect(pending).toHaveLength(2));
     expect(pending[0].signal.aborted).toBe(true);
@@ -383,13 +414,51 @@ test.each(["before", "after"])(
   },
 );
 
+test.each(["refresh", "background"])(
+  "a write during a cached Home %s cannot restore the old headline when overall fails",
+  async (mode) => {
+    const { client, pending } = await leaveHomeDuringRead({
+      cached: true,
+      background: mode === "background",
+      invalidateFirst: true,
+    });
+    expect(pending[0].signal.aborted).toBe(true);
+    expect(pending).toHaveLength(2);
+    const late = homeSummaryFixture(overallFixture());
+    late.result.amount = { ...late.result.amount, value: "1234500" };
+    await act(async () => pending[0].finish(response(late)));
+    expect(client.getQueryState(headlineKey)?.isInvalidated).toBe(true);
+    expect(screen.queryByRole("region", { name: "Результат" })).toBeNull();
+    await act(async () => pending[1].finish(response({}, 503)));
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("region", { name: "Результат" })).toBeNull();
+  },
+);
+
+test("a second write retires the replacement GET even while the headline stays invalidated", async () => {
+  const { client, pending } = await leaveHomeDuringRead({ cached: true, invalidateFirst: true });
+  expect(pending).toHaveLength(2);
+  act(() => notifyApiWrite("/api/accounts/1", "PATCH"));
+  expect(pending[1].signal.aborted).toBe(true);
+  expect(pending).toHaveLength(3);
+  await act(async () => pending[1].finish(response(homeSummaryFixture(overallFixture()))));
+  expect(client.getQueryState(headlineKey)?.isInvalidated).toBe(true);
+  expect(screen.queryByRole("region", { name: "Результат" })).toBeNull();
+  const fresh = homeSummaryFixture(overallFixture());
+  fresh.result.amount = { ...fresh.result.amount, value: "4200" };
+  await act(async () => pending[2].finish(response(fresh)));
+  await screen.findByRole("alert");
+  expect(client.getQueryState(headlineKey)?.isInvalidated).toBe(false);
+  expect(screen.getByRole("region", { name: "Результат" })).toHaveTextContent("+42 ₽");
+});
+
 test("leaving Returns cancels the inherited request and filtered entries never inherit it", async () => {
-  const { pending, view } = await leaveHomeDuringRead("/v2/returns");
+  const { pending, view } = await leaveHomeDuringRead({ target: "/v2/returns" });
   expect(pending).toHaveLength(1);
   expect(pending[0].signal.aborted).toBe(false);
   view.unmount();
   expect(pending[0].signal.aborted).toBe(true);
-  const filtered = await leaveHomeDuringRead("/v2/returns?accounts=all");
+  const filtered = await leaveHomeDuringRead({ target: "/v2/returns?accounts=all" });
   expect(filtered.pending).toHaveLength(1);
   expect(filtered.pending[0].signal.aborted).toBe(true);
   await screen.findByRole("table");
