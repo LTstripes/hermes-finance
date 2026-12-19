@@ -1,12 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { notifyApiWrite } from "../api/client";
+import { createQueryClient } from "../queryClient";
 import { displayWhole } from "./returns/model";
 import { headlineKey, isUnfilteredOverviewParams, type Overall } from "./returns/overall";
 import { homeSummaryFixture, incomeFixture, overallFixture } from "./returns/overallFixtures";
 import { UiV2ReturnsEntry } from "./UiV2Entry";
+import { UiV2HomeReturns } from "./UiV2HomeReturns";
 import UiV2ReturnsPage from "./UiV2ReturnsPage";
 
 const response = (body: unknown, status = 200) =>
@@ -324,6 +326,73 @@ test("sorts and displays a native instrument period despite stale account proof"
     expect.stringContaining("/v2/returns/instrument/NATIVE5?back="),
   );
   expect(within(rows[2]).getAllByRole("cell")[0]).toHaveTextContent("—");
+});
+
+async function leaveHomeDuringRead(target = "/v2/returns?view=overview", invalidateFirst = false) {
+  const client = createQueryClient();
+  const pending: { signal: AbortSignal; finish: (value: Response) => void }[] = [];
+  const calls = install(overallFixture(), (url, init) => {
+    if (url.pathname.endsWith("/home-summary")) {
+      const signal = init?.signal;
+      if (!signal) throw new Error("The headline GET must remain cancellable");
+      return new Promise((finish) => pending.push({ signal, finish }));
+    }
+    return undefined;
+  });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/v2"]}>
+        <Link to={target}>Open</Link>
+        <Routes>
+          <Route path="/v2" element={<UiV2HomeReturns mainSettled />} />
+          <Route path="/v2/returns" element={<UiV2ReturnsEntry />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(pending).toHaveLength(1));
+  if (invalidateFirst)
+    await act(() => client.invalidateQueries({ queryKey: headlineKey, refetchType: "none" }));
+  fireEvent.click(screen.getByText("Open"));
+  await screen.findByRole("heading", { name: "Доходность" });
+  return { client, pending, calls, view };
+}
+
+test("Home hands its pending headline to Returns and a failed headline still loads the table", async () => {
+  const { pending, calls } = await leaveHomeDuringRead();
+  expect(pending).toHaveLength(1);
+  expect(pending[0].signal.aborted).toBe(false);
+  expect(calls.some((url) => url.includes("/overall"))).toBe(false);
+  await act(async () => pending[0].finish(response({}, 503)));
+  await screen.findByRole("table");
+  expect(pending).toHaveLength(1);
+});
+
+test.each(["before", "after"])(
+  "invalidation %s navigation retires the pending Home headline",
+  async (when) => {
+    const { client, pending } = await leaveHomeDuringRead(undefined, when === "before");
+    if (when === "after")
+      await act(() => client.invalidateQueries({ queryKey: headlineKey, refetchType: "none" }));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    expect(pending[0].signal.aborted).toBe(true);
+    await act(async () => pending[0].finish(response(homeSummaryFixture(overallFixture()))));
+    expect(client.getQueryData(headlineKey)).toBeUndefined();
+    await act(async () => pending[1].finish(response(homeSummaryFixture(overallFixture()))));
+    await screen.findByRole("table");
+  },
+);
+
+test("leaving Returns cancels the inherited request and filtered entries never inherit it", async () => {
+  const { pending, view } = await leaveHomeDuringRead("/v2/returns");
+  expect(pending).toHaveLength(1);
+  expect(pending[0].signal.aborted).toBe(false);
+  view.unmount();
+  expect(pending[0].signal.aborted).toBe(true);
+  const filtered = await leaveHomeDuringRead("/v2/returns?accounts=all");
+  expect(filtered.pending).toHaveLength(1);
+  expect(filtered.pending[0].signal.aborted).toBe(true);
+  await screen.findByRole("table");
 });
 
 test("a direct route shows the current headline before loading the full overview", async () => {

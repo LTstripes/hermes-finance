@@ -1,5 +1,5 @@
-import { Component, lazy, type ReactNode, Suspense } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Component, lazy, type ReactNode, Suspense, useLayoutEffect } from "react";
+import { QueryObserver, useQuery, useQueryClient } from "@tanstack/react-query";
 import { incomeMonths, incomeOverview, incomeTotal } from "./incomeQueries";
 import { latestClosedMonth } from "./monthSelection";
 import { Navigate, useLocation, useSearchParams, useParams } from "react-router";
@@ -164,17 +164,24 @@ export function UiV2ReturnsEntry() {
 function ReturnsOverviewEntry({ unfiltered }: { unfiltered: boolean }) {
   const client = useQueryClient();
   const invalidated = useReturnsInvalidated(headlineKey);
-  // Start the light, current Home result alongside the page chunk. The page
-  // shows it first, then loads the full instrument overview for the table.
-  useQuery({
-    queryKey: headlineKey,
-    queryFn: ({ signal }) => getHomeSummary(signal),
-    staleTime: 5 * 60 * 1000,
-    enabled:
-      unfiltered &&
-      !client.getQueryData(overviewQuery.queryKey) &&
-      (!client.getQueryData(headlineKey) || invalidated),
-  });
+  const needsHeadline =
+    unfiltered &&
+    !client.getQueryData(overviewQuery.queryKey) &&
+    (!client.getQueryData(headlineKey) || invalidated);
+  // Subscribe before Home's passive cleanup can abort the same pending GET.
+  // The page consumes the result when its chunk loads. Leaving still cancels it.
+  useLayoutEffect(() => {
+    if (!needsHeadline) return;
+    const state = client.getQueryState(headlineKey);
+    if (invalidated && state?.fetchStatus === "fetching" && state.status === "pending")
+      void client.cancelQueries({ queryKey: headlineKey, exact: true });
+    const observer = new QueryObserver(client, {
+      queryKey: headlineKey,
+      queryFn: ({ signal }) => getHomeSummary(signal),
+      staleTime: 5 * 60 * 1000,
+    });
+    return observer.subscribe(() => {});
+  }, [client, needsHeadline, invalidated]);
   return (
     <SuspenseFrame>
       <UiV2ReturnsPage />
