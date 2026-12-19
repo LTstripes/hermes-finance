@@ -841,7 +841,9 @@ def _add_synthetic_stock_and_pending(
             ("Textbox84", "all_volume"),
             ("Textbox93", "debet_volume"),
         ):
-            row.find(f".//{ns}{tag}").set(key, "")
+            summary = row.find(f".//{ns}{tag}")
+            if summary is not None:
+                summary.set(key, "")
 
     cash = root.find(f".//{ns}Details[@active_name='RUB']")
     cash.set("real_rest", str(Decimal(cash.get("real_rest")) + Decimal("200.00") - Decimal("0.60")))

@@ -2342,6 +2342,20 @@ with its final-day snapshot. Identity may reuse the compatible catalogue or use
 the separately reviewed bounded official bond FACEUNIT creation proof in C4.
 Without accepted denomination evidence new identity retains `instrument_currency_unproven`;
 Owner-default RUB does not clear it. Unsupported instruments cannot be skipped to make the account complete.
+
+Saved XML has one narrow automatic operation:
+`POST /api/months/{month_id}/broker-sources/xml/{intake_id}/auto-process`
+accepts the exact original multipart file. The backend verifies the active source,
+month and byte/name digests, resolves the account and applies the same strict
+eligibility rules as the former desktop flow. A slot replacement, unresolved
+account/identity, cash reconciliation, or other review finding returns bounded
+`partial` evidence before financial writes. The operation coordinates the existing
+independent SOURCE, statement-evidence and Money writers; each receipt is reread
+in a fresh session after commit. Raw XML remains with the caller and is not stored
+by this route. Later-phase review or readback failure preserves confirmed base
+facts and reports `partial` or `unconfirmed` without claiming a whole-batch
+transaction.
+
 Position quantity and native total, beginning and ending values, separate RUB cash
 and the full Money inventory remain distinct. Source cash is not incremented again
 by settlement or payouts. Missing tax, cost and bond NKD stay null.
