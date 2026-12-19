@@ -435,7 +435,7 @@ def _correction_plan(
     # Overlay just this one choice on the request-local resolver, never on ORM state.
     resolver.reg_isins[reg_number] = isin
     references = resolver.registration_targets.get(reg_number, set())
-    drafts, dependencies, rows = [], [], []
+    drafts, dependencies, changes = [], [], []
     for row, scope in _relink_rows(session, {reg_number}, reference_drafts_only=True):
         if (
             scope is None
@@ -458,6 +458,13 @@ def _correction_plan(
         will_link = resolved == target.id and supports_payout(
             target, row.classification, row.currency
         )
+        # Persisted attribution is also read by instrument returns. A valid owner
+        # crosswalk alone must not attribute an unsuitable payout to this ISIN.
+        if not will_link:
+            resolved, status = None, "unresolved_ambiguous"
+        after = (security.reg_number, security.issuer_name, resolved, status)
+        if _link(row) == after:
+            continue
         drafts.append(
             {
                 "id": row.id,
@@ -469,8 +476,8 @@ def _correction_plan(
                 "will_link": will_link,
             }
         )
-        dependencies.append((scope, material(row), resolved, status))
-        rows.append(row)
+        dependencies.append((scope, material(row), after))
+        changes.append((row, after))
     plan = {
         "current": current,
         "target": {"instrument_id": target.id, "instrument_name": target.name, "isin": isin},
@@ -478,30 +485,32 @@ def _correction_plan(
         "drafts": drafts,
     }
     plan["preview_token"] = digest([plan, material(target), sorted(references), dependencies])
-    return plan, rows, resolver
+    return plan, changes
 
 
 def preview_correction(session, mapping_id, **selection):
-    plan, _, _ = _correction_plan(session, mapping_id, **selection)
+    plan, _ = _correction_plan(session, mapping_id, **selection)
     return plan
 
 
 def correct_mapping(session, mapping_id, *, preview_token, **selection):
     source_intake._reserve(session)
     try:
-        plan, rows, resolver = _correction_plan(session, mapping_id, **selection)
+        plan, changes = _correction_plan(session, mapping_id, **selection)
         if plan["preview_token"] != preview_token:
             raise MyBrokerError("security_reg_mapping_stale")
         current = plan["current"]
         saved = set_mapping_in_reserved_transaction(
             session, current["reg_number"], plan["target"]["isin"], current["note"]
         )
-        changed = 0
-        for row in rows:
-            before = _link(row)
-            apply_money_instrument_link(row, resolver)
-            changed += before != _link(row)
-        result = {"mapping": {**saved, **plan["target"]}, "changed": changed}
+        for row, after in changes:
+            (
+                row.security_reg_number,
+                row.security_issuer,
+                row.instrument_id,
+                row.instrument_link_status,
+            ) = after
+        result = {"mapping": {**saved, **plan["target"]}, "changed": len(changes)}
         session.commit()
         return result
     except BaseException:

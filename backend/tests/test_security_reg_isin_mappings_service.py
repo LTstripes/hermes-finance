@@ -625,21 +625,52 @@ def test_correction_revalidates_mapping_and_exact_drafts_under_reservation(db, c
                 )
 
 
-def test_correction_rolls_back_flushed_mapping_and_first_draft(db, correction, monkeypatch):
+def test_correction_preview_omits_already_current_links_and_saves_only_the_delta(db, correction):
+    from sqlalchemy import event
+
+    intake, _, selection = correction
+    with db.session_factory() as session:
+        # CLI set can leave the stored links one edit behind the dictionary.
+        mappings.set_mapping(session, REG, OTHER_ISIN)
+        mappings.relink(session)
+        mapping = mappings.set_mapping(session, REG, ISIN)
+        selection["expected_updated_at"] = mapping["updated_at"]
+        plan = mappings.preview_correction(session, **selection)
+        assert plan["drafts"] == []
+        before = saved_rows(db, intake)
+
+        @event.listens_for(session, "before_flush")
+        def no_draft_edits(session, *_):
+            assert all(isinstance(row, SecurityRegIsinMapping) for row in session.dirty)
+
+        result = mappings.correct_mapping(session, **selection, preview_token=plan["preview_token"])
+        assert result["changed"] == 0
+        assert result["mapping"]["isin"] == OTHER_ISIN
+        assert [mappings._link(row) for row in saved_rows(db, intake)] == [
+            mappings._link(row) for row in before
+        ]
+
+
+def test_correction_rolls_back_flushed_mapping_and_drafts(db, correction):
+    from sqlalchemy import event
+
+    from hermes_finance.persistence import SourceMoneyClassification
+
     _, _, selection = correction
     before = snapshot(db)
     with db.session_factory() as session:
         preview = mappings.preview_correction(session, **selection)
-        original = mappings.apply_money_instrument_link
 
-        def fail(row, resolver):
-            original(row, resolver)
-            session.flush()
-            assert row.instrument_id == selection["instrument_id"]
+        @event.listens_for(session, "after_flush")
+        def fail(session, *_):
+            drafts = [row for row in session.dirty if isinstance(row, SourceMoneyClassification)]
+            if not drafts:
+                return
+            assert len(drafts) == 2
+            assert all(row.instrument_id == selection["instrument_id"] for row in drafts)
             assert mappings.list_mappings(session)[0]["isin"] == OTHER_ISIN
             raise RuntimeError("synthetic relink failure")
 
-        monkeypatch.setattr(mappings, "apply_money_instrument_link", fail)
         with pytest.raises(RuntimeError, match="synthetic relink failure"):
             mappings.correct_mapping(session, **selection, preview_token=preview["preview_token"])
         assert not session.in_transaction()

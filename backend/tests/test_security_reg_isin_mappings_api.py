@@ -184,7 +184,16 @@ def test_preview_and_save_relink_only_unbooked_coupon_and_refresh_suggestions(da
             .order_by(SourceMoneyClassification.id)
         ).all()
         assert rows[0].instrument_id == first_id
-        assert rows[1].instrument_id == (None if case == "ambiguous" else target_id)
+        assert rows[1].instrument_id == (target_id if case == "valid" else None)
+        if case != "valid":
+            from hermes_finance.services.money_instrument_links import MoneyInstrumentResolver
+            from hermes_finance.services.source_instrument_events import payout_attribution
+            from hermes_finance.services.source_money_classifications import classification_dict
+
+            assert rows[1].instrument_link_status == "unresolved_ambiguous"
+            assert payout_attribution(
+                classification_dict(rows[1]), MoneyInstrumentResolver(session), {}
+            ) == (None, "persisted_link", ("payout_link_unresolved_ambiguous",))
         assert broker_money.read_money(session, "record-coupon")["targets"][0]["effective"]
         # The standard reconciliation hook expires old previews for this ISIN.
         last = session.scalars(
