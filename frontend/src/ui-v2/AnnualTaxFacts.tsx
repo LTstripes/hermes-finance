@@ -1,0 +1,546 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { listAccounts } from "../api/accounts";
+import {
+  type AnnualReport,
+  type FactVersion,
+  type Comparison,
+  type TaxDocument,
+  annualReport,
+  saveDocument,
+} from "../api/annualTaxFacts";
+import { ApiClientError } from "../api/client";
+import type { Account } from "../api/types";
+import { formatDate, formatMoney } from "../lib/format";
+import { BENEFIT_STATUS_LABELS } from "../lib/labels";
+import { normalizeMoneyInput } from "../lib/money";
+import { MonthNavigationGuard } from "./MonthNavigationGuard";
+import { UiV2Panel } from "./UiV2Panel";
+import styles from "./UiV2TaxIis.module.css";
+
+const names = {
+  contribution: "Взнос на ИИС",
+  benefit: "Статус вычета",
+  withheld: "Удержание налога",
+  refund: "Возврат налога",
+  gross: "Начислено",
+  net: "На руки",
+};
+const labels = {
+  match: "Совпадает",
+  different: "Расходится",
+  missing: "Нет подтверждения",
+  incomparable: "Несравнимо",
+};
+const coverage = { annual: "Весь год", partial: "Часть операций", payment: "Одна выплата" };
+
+function value(field: Comparison["field"], raw: string | null) {
+  if (raw === null) return "—";
+  return field === "benefit" ? BENEFIT_STATUS_LABELS[raw] : formatMoney(raw);
+}
+
+function period(doc: TaxDocument) {
+  return [
+    coverage[doc.coverage],
+    `${formatDate(doc.start)} – ${formatDate(doc.end)}`,
+    doc.payment_date && `выплата ${formatDate(doc.payment_date)}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function Versions({ history }: { history: FactVersion[] }) {
+  return (
+    <ol>
+      {history.map(({ id, document: d }) => (
+        <li key={id}>
+          №{id} · {d.document_type} · {d.source} · {d.line} · {names[d.kind]} · {period(d)} ·{" "}
+          {d.withdrawn ? "Отозвано" : value(d.kind, d.amount ?? d.status)}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Table({ report, edit }: { report: AnnualReport; edit: (version: FactVersion) => void }) {
+  return (
+    <>
+      {report.rows.length === 0 ? (
+        <p>За этот год нет записей по счёту. Можно добавить строку документа.</p>
+      ) : (
+        <div className={styles.tableWrap}>
+          <table className={styles.factsTable} aria-label="Сверка по документам">
+            <thead>
+              <tr>
+                <th>Реквизит</th>
+                <th>Документ</th>
+                <th>Запись Hermes</th>
+                <th>Сверка</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.rows.map((row) => {
+                const latest = row.history.at(-1);
+                return (
+                  <tr key={[row.field, row.reference, row.origin, latest?.id].join("|")}>
+                    <th scope="row">{names[row.field]}</th>
+                    <td>
+                      <strong>{value(row.field, row.document)}</strong>
+                      <small>{row.origin ?? "Нет документа"}</small>
+                      {latest && (
+                        <>
+                          <small>Введено по документу · {period(latest.document)}</small>
+                          <button
+                            type="button"
+                            className={styles.toolbarButton}
+                            onClick={() => edit(latest)}
+                          >
+                            Исправить
+                          </button>
+                          {row.history.length > 1 && (
+                            <details>
+                              <summary>Версии</summary>
+                              <Versions history={row.history} />
+                            </details>
+                          )}
+                        </>
+                      )}
+                      {row.detail && (
+                        <details>
+                          <summary>Источник</summary>
+                          {row.detail}
+                        </details>
+                      )}
+                    </td>
+                    <td>
+                      <strong>{value(row.field, row.record)}</strong>
+                      <small>{row.reference || "Нет связанной записи"}</small>
+                    </td>
+                    <td data-state={row.state}>
+                      <strong>{labels[row.state]}</strong>
+                      {row.state !== "match" && <small>{row.reason}</small>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {report.withdrawn.length > 0 && (
+        <details>
+          <summary>Отозванные строки</summary>
+          {report.withdrawn.map((h) => (
+            <Versions key={h[0].id} history={h} />
+          ))}
+        </details>
+      )}
+    </>
+  );
+}
+
+function empty(year: number, iis: boolean): TaxDocument {
+  return {
+    source: "",
+    document_type: "",
+    line: "",
+    start: `${year}-01-01`,
+    end: `${year}-12-31`,
+    kind: iis ? "contribution" : "withheld",
+    coverage: "partial",
+    currency: "RUB",
+    amount: null,
+    status: null,
+    payment: null,
+    payment_date: null,
+    withdrawn: false,
+  };
+}
+
+type Editor = { document: TaxDocument; original?: FactVersion };
+
+function Reconciliation({ accounts, initialYear }: { accounts: Account[]; initialYear: number }) {
+  const [accountId, setAccount] = useState(accounts[0].id);
+  const [yearText, setYear] = useState(String(initialYear));
+  const year = Number(yearText);
+  const valid = /^[0-9]{4}$/.test(yearText) && year >= 1900;
+  const iis = accounts.find((a) => a.id === accountId)?.account_type === "iis";
+  const [report, setReport] = useState<AnnualReport>();
+  const [reload, setReload] = useState(0);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [editor, setEditor] = useState<Editor>();
+  const [saving, setSaving] = useState(false);
+  const add = useRef<HTMLButtonElement>(null);
+  const first = useRef<HTMLInputElement>(null);
+  const doc = editor?.document;
+  const original = editor?.original;
+  function change(patch: Partial<TaxDocument>) {
+    if (editor && doc) setEditor({ ...editor, document: { ...doc, ...patch } });
+  }
+  useEffect(() => {
+    void reload;
+    const controller = new AbortController();
+    setReport(undefined);
+    setError("");
+    setNotice("");
+    if (valid)
+      void annualReport(accountId, year, controller.signal)
+        .then((r) => {
+          if (!controller.signal.aborted) setReport(r);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setError("Не удалось загрузить сверку.");
+        });
+    return () => controller.abort();
+  }, [accountId, year, valid, reload]);
+  function open(original?: FactVersion) {
+    setEditor({ document: original?.document ?? empty(year, iis), original });
+    setError("");
+    setNotice("");
+    requestAnimationFrame(() => first.current?.focus());
+  }
+  function close() {
+    setEditor(undefined);
+    setError("");
+    requestAnimationFrame(() => add.current?.focus());
+  }
+  async function write(document: TaxDocument) {
+    if (!report || saving) return;
+    setSaving(true);
+    setError("");
+    let saved = false;
+    try {
+      const { id } = await saveDocument(report, document, original?.id);
+      saved = true;
+      const latest = await annualReport(accountId, year);
+      const versions = [...latest.rows.map((r) => r.history), ...latest.withdrawn];
+      if (!versions.some((h) => h.at(-1)?.id === id)) throw new Error();
+      setReport(latest);
+      close();
+      setNotice(document.withdrawn ? "Строка отозвана." : "Строка сохранена.");
+    } catch (err) {
+      setError(
+        saved
+          ? "Запись сохранена. Не удалось подтвердить текущую версию. Повтори сохранение для проверки."
+          : err instanceof ApiClientError && err.status === 409
+            ? "Проверь период и выбранную выплату. Если строка уже есть или изменилась, перечитай сверку и исправь текущую версию."
+            : "Сохранение не подтверждено. Проверь поля и повтори попытку.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!doc) return;
+    const amount = doc.kind === "benefit" ? null : normalizeMoneyInput(doc.amount ?? "");
+    if (doc.kind !== "benefit" && (!amount || amount.startsWith("-"))) {
+      setError("Введи неотрицательную сумму с точностью до копейки.");
+      return;
+    }
+    void write({ ...doc, amount });
+  }
+  return (
+    <>
+      <MonthNavigationGuard
+        dirty={!!editor}
+        pending={saving}
+        onDiscard={() => setEditor(undefined)}
+      />
+      <div className={styles.factFields}>
+        <label>
+          Год сверки
+          <input
+            disabled={!!editor}
+            type="number"
+            min="1900"
+            max="9999"
+            value={yearText}
+            onChange={(e) => setYear(e.target.value)}
+          />
+        </label>
+        <label>
+          Счёт для сверки
+          <select
+            disabled={!!editor}
+            value={accountId}
+            onChange={(e) => setAccount(Number(e.target.value))}
+          >
+            {accounts.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name} · {a.account_type === "iis" ? "ИИС" : "Брокерский"} №{a.id}
+              </option>
+            ))}
+          </select>
+        </label>
+        {!editor && (
+          <>
+            <button
+              type="button"
+              className={styles.toolbarButton}
+              onClick={() => setReload((n) => n + 1)}
+            >
+              Перечитать
+            </button>
+            {report && (
+              <button
+                ref={add}
+                type="button"
+                className={styles.toolbarButton}
+                onClick={() => open()}
+              >
+                Добавить строку документа
+              </button>
+            )}
+          </>
+        )}
+      </div>
+      {!valid ? (
+        <p role="alert">Введи год от 1900 до 9999.</p>
+      ) : !report && !error ? (
+        <p role="status">Загружаю сверку…</p>
+      ) : null}
+      {notice && <p role="status">{notice}</p>}
+      {report && doc && (
+        <form onSubmit={submit}>
+          <fieldset disabled={saving} className={styles.factFields}>
+            <legend>{original ? "Исправление строки" : "Введено по документу"}</legend>
+            <label>
+              Тип документа
+              <input
+                ref={first}
+                required
+                maxLength={80}
+                placeholder="Справка"
+                value={doc.document_type}
+                onChange={(e) => change({ document_type: e.target.value })}
+              />
+            </label>
+            <label>
+              Источник и номер документа
+              <input
+                readOnly={!!original}
+                required
+                maxLength={100}
+                placeholder="Организация, № и дата"
+                value={doc.source}
+                onChange={(e) => change({ source: e.target.value })}
+              />
+            </label>
+            <label>
+              Раздел или строка
+              <input
+                required
+                readOnly={!!original}
+                maxLength={80}
+                value={doc.line}
+                onChange={(e) => change({ line: e.target.value })}
+              />
+            </label>
+            <label>
+              Реквизит
+              <select
+                disabled={!!original}
+                value={doc.kind}
+                onChange={(e) =>
+                  change({
+                    kind: e.target.value as TaxDocument["kind"],
+                    amount: null,
+                    status: null,
+                    payment: null,
+                    payment_date: null,
+                    coverage: "partial",
+                  })
+                }
+              >
+                {(iis || original) && (
+                  <>
+                    <option value="contribution">Взнос на ИИС</option>
+                    <option value="benefit">Статус вычета типа А</option>
+                  </>
+                )}
+                <option value="withheld">Удержание налога</option>
+                <option value="refund">Возврат налога</option>
+              </select>
+            </label>
+            <label>
+              Охват
+              <select
+                value={doc.coverage}
+                onChange={(e) =>
+                  change({
+                    coverage: e.target.value as TaxDocument["coverage"],
+                    payment: null,
+                    payment_date: null,
+                  })
+                }
+              >
+                <option value="partial">Часть операций</option>
+                <option value="annual">Весь год</option>
+                {doc.kind === "withheld" && <option value="payment">Одна выплата</option>}
+              </select>
+            </label>
+            <label>
+              Период с
+              <input
+                required
+                type="date"
+                value={doc.start}
+                onChange={(e) => change({ start: e.target.value })}
+              />
+            </label>
+            <label>
+              Период по
+              <input
+                required
+                type="date"
+                value={doc.end}
+                min={doc.start}
+                onChange={(e) => change({ end: e.target.value })}
+              />
+            </label>
+            {doc.coverage === "payment" && (
+              <>
+                <label>
+                  Дата выплаты в документе
+                  <input
+                    type="date"
+                    required
+                    min={doc.start}
+                    max={doc.end}
+                    value={doc.payment_date ?? ""}
+                    onChange={(e) => change({ payment_date: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Та же выплата в Hermes
+                  <select
+                    required
+                    value={doc.payment ?? ""}
+                    onChange={(e) => change({ payment: e.target.value })}
+                  >
+                    <option value="">Выбери выплату</option>
+                    {Object.entries(report.payments).map(([key, title]) => (
+                      <option key={key} value={key}>
+                        {title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            )}
+            {doc.kind === "benefit" ? (
+              <label>
+                Статус по документу
+                <select
+                  required
+                  value={doc.status ?? ""}
+                  onChange={(e) => change({ status: e.target.value })}
+                >
+                  <option value="">Выбери статус</option>
+                  {Object.entries(BENEFIT_STATUS_LABELS).map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <label>
+                Сумма по документу, ₽
+                <input
+                  required
+                  inputMode="decimal"
+                  maxLength={22}
+                  value={doc.amount ?? ""}
+                  onChange={(e) => change({ amount: e.target.value })}
+                />
+              </label>
+            )}
+            <button className={styles.toolbarButton} type="submit">
+              {saving ? "Сохраняю…" : "Сохранить строку"}
+            </button>
+            <button className={styles.toolbarButton} type="button" onClick={close}>
+              Отмена
+            </button>
+            {original && (
+              <button
+                type="button"
+                className={styles.toolbarButton}
+                onClick={() => {
+                  if (window.confirm("Отозвать строку? Она останется в истории."))
+                    void write({ ...original.document, withdrawn: true });
+                }}
+              >
+                Отозвать строку
+              </button>
+            )}
+          </fieldset>
+        </form>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {report && !editor && <Table report={report} edit={open} />}
+    </>
+  );
+}
+
+export function AnnualTaxFacts({ year }: { year: number }) {
+  const [open, setOpen] = useState(false);
+  const [accounts, setAccounts] = useState<Account[]>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    void listAccounts(controller.signal)
+      .then((rows) => {
+        if (!controller.signal.aborted)
+          setAccounts(
+            rows.filter((a) => a.account_type === "iis" || a.account_type === "brokerage"),
+          );
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setFailed(true);
+          setOpen(false);
+        }
+      });
+    return () => controller.abort();
+  }, [open]);
+  return (
+    <UiV2Panel
+      eyebrow="По документам"
+      title="Годовая сверка"
+      id="annual-tax-facts"
+      testIdPrefix="tax-iis"
+      wide
+      action={
+        !open && (
+          <button
+            type="button"
+            className={styles.toolbarButton}
+            onClick={() => {
+              setOpen(true);
+              setFailed(false);
+            }}
+          >
+            Открыть сверку
+          </button>
+        )
+      }
+    >
+      <p className={styles.nonAggregateNote}>
+        Взносы, статусы вычетов и выплаты по одному счёту. Расхождения показывают разницу между
+        источниками и не определяют налог к уплате.
+      </p>
+      {failed && <p role="alert">Не удалось получить счета. Попробуй открыть сверку ещё раз.</p>}
+      {open &&
+        (!accounts ? (
+          <p role="status">Загружаю счета…</p>
+        ) : accounts.length === 0 ? (
+          <p>В справочнике пока нет брокерских счетов или ИИС.</p>
+        ) : (
+          <Reconciliation accounts={accounts} initialYear={year} />
+        ))}
+    </UiV2Panel>
+  );
+}

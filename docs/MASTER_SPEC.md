@@ -1185,6 +1185,18 @@ month-preserving tabs. Goals show whole rubles and one decimal place for progres
 unsupported goals do not promise an achievement-date forecast. Tax/IIS leads with
 income YTD, the current rate, distance to the next bracket and each account's IIS
 contribution for the selected tax year. Benefit totals by status cover all stored tax years. The account card labels the owner-entered control date explicitly. Empty dates and zero benefit statuses are omitted.
+«Годовая сверка» на той же странице открывается отдельно от зарплатного среза.
+Владелец выбирает год и конкретный брокерский счёт или ИИС, читает строки
+«документ → запись Hermes → сверка», раскрывает происхождение и версии.
+Вычеты здесь показаны за налоговый год, дата поступления указана отдельно.
+Если формы документа нет среди поддержанных, владелец вводит реквизит,
+источник с номером, строку, период и охват. Для удержания по отдельной выплате
+он выбирает саму выплату и указывает её дату. Ошибку можно исправить или
+отозвать с сохранением истории. Для смены счёта, года, источника, строки либо
+вида факта нужно отозвать ошибочную строку и внести верную.
+Расхождение сообщает о разных значениях источников. Сверка не рассчитывает
+налог, не подтверждает право на льготу и не исправляет финансовые записи.
+
 Scenario parameters use four radio cards, preset values and a custom input.
 Calculation remains explicit; invalid inputs receive an inline error. The result
 leads with a server-owned base/scenario pair and any supplied change, followed by

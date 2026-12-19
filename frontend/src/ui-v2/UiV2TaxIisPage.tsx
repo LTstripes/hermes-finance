@@ -1,3 +1,4 @@
+import { AnnualTaxFacts } from "./AnnualTaxFacts";
 import { IncomeTabs } from "./IncomeTabs";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -618,6 +619,7 @@ export default function UiV2TaxIisPage() {
         ) : !monthContextError && !plannerLoading && !plannerError ? (
           <UiV2WidgetState title="Налоговый контекст и данные ИИС пока недоступны" />
         ) : null}
+        <AnnualTaxFacts year={selectedMonth?.year ?? new Date().getFullYear()} />
       </section>
     </UiV2Shell>
   );

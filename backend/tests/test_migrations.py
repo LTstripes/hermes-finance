@@ -3658,3 +3658,24 @@ def test_broker_money_occurrence_reupload_index_migration(tmp_path):
         ).fetchone() == (1,)
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+
+def test_annual_documents_additive_and_protected_on_downgrade(tmp_path):
+    previous = "0081_broker_money_occurrence_reupload_index"
+    path = tmp_path / "synthetic-annual.db"
+    assert run_alembic(path, "upgrade", previous).returncode == 0
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO accounts(name, account_type) VALUES ('Synthetic','iis')")
+    assert run_alembic(path, "upgrade", "head").returncode == 0
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT * FROM annual_tax_facts").fetchall() == []
+        db.execute(
+            "INSERT INTO annual_tax_facts (account_id,tax_year,line_key,document_json,recorded_at) VALUES (1,2026,?, '{}',CURRENT_TIMESTAMP)",
+            ("a" * 64,),
+        )
+    result = run_alembic(path, "downgrade", previous)
+    assert result.returncode != 0 and "cannot discard annual document evidence" in result.stderr
+    assert revision_rows(path) == [REVISION]
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT count(*) FROM annual_tax_facts").fetchone() == (1,)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
