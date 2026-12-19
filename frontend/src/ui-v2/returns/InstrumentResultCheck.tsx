@@ -4,7 +4,7 @@ import { reasonCopy } from "../../lib/reasonCopy";
 import { money } from "../SourceInstrumentDetail";
 import type { CleanInstrument, InstrumentCard } from "./cards";
 import styles from "./InstrumentCard.module.css";
-import { compareDecimal, dateLabel } from "./model";
+import { compareDecimal, dateLabel, validDate } from "./model";
 
 type Account = InstrumentCard["accounts"][number];
 type Part = CleanInstrument["pnl"];
@@ -36,6 +36,108 @@ function endpointCheck(point: InstrumentEndpoint<string>, part: Part, label: str
   if (value !== part.value)
     return `Стоимость на ${label} периода расходится с оценкой на ${dateLabel(point.date)} (${money(value)}).`;
   return null;
+}
+
+// As in clean_trade_date, the linked principal takes precedence over settlement.
+function tradeDate(event: InstrumentEvent<string>) {
+  let principal = event.cash_legs.filter((leg) => leg.role === "principal");
+  if (!principal.length && event.attribution_basis === "native_money_group_bridge")
+    principal = event.cash_legs.filter((leg) => leg.role === "native_money");
+  const dates = new Set(principal.map((leg) => leg.date));
+  return dates.size > 1 ? null : (principal[0]?.date ?? event.cash_settlement_date);
+}
+
+function operationGaps({ clean, detail, scope }: Account, bond: boolean) {
+  if (!clean || !detail) return [];
+  const inPeriod = (day: string) =>
+    day > detail.period.start && day <= detail.period.end && validDate(day);
+  const keys = new Set<string>();
+  const trades = new Set<string>();
+  const owners = new Set<string>();
+  const sides = new Set<string>();
+  const gaps = new Set<string>();
+  let redeemed: bigint | null = null;
+  let ambiguousRedemption = false;
+  for (const event of detail.analysis.events) {
+    if (event.isin !== clean.isin || !event.current) continue;
+    const trade = event.kind === "BUY" || event.kind === "SELL";
+    const redemption = event.kind === "REDEMPTION";
+    if (!trade && !redemption && event.kind !== "COUPON" && event.kind !== "DIVIDEND") continue;
+    const legs = event.cash_legs.filter((leg) => inPeriod(leg.date));
+    const day = trade ? tradeDate(event) : legs[0]?.date;
+    if (!day || !inPeriod(day)) continue;
+    if (
+      `source:${event.native_source_account}` !== scope ||
+      (event.effective_isin && event.effective_isin !== clean.isin)
+    ) {
+      gaps.add(`Не подтверждена привязка операции за ${dateLabel(day)} к счёту и бумаге.`);
+      if (redemption) ambiguousRedemption = true;
+      continue;
+    }
+    const repeated = keys.has(event.event_key);
+    if (repeated) {
+      gaps.add(`В детализации повторяется операция за ${dateLabel(day)}.`);
+      if (redemption) ambiguousRedemption = true;
+    }
+    keys.add(event.event_key);
+    if (trade) {
+      // Missing fees can make a valid clean trade uncounted in the raw projection.
+      if (
+        !event.native_identity ||
+        !event.quantity_delta ||
+        /^-?0(?:\.0+)?$/.test(event.quantity_delta) ||
+        event.quantity_delta.startsWith("-") !== (event.kind === "SELL") ||
+        !/^\d+$/.test(event.native_trade_amount_kopecks ?? "")
+      )
+        continue;
+      if (!repeated && trades.has(event.native_identity))
+        gaps.add(`В детализации повторяется сделка за ${dateLabel(day)}.`);
+      trades.add(event.native_identity);
+      sides.add(event.kind);
+      if (bond && event.accrued_interest_kopecks == null)
+        gaps.add("Не во всех сделках указан НКД отдельной суммой.");
+      continue;
+    }
+    for (const leg of legs) {
+      if (!leg.ownership || owners.has(leg.ownership)) {
+        gaps.add(
+          `Не удалось однозначно связать зачисление за ${dateLabel(leg.date)} с одной операцией.`,
+        );
+        ambiguousRedemption = true;
+      }
+      owners.add(leg.ownership);
+      if (!redemption) continue;
+      if (
+        !event.counted ||
+        leg.role !== "redemption" ||
+        !/^-?\d+$/.test(leg.account_cash_kopecks)
+      ) {
+        gaps.add(`Не подтверждено погашение за ${dateLabel(leg.date)}.`);
+        ambiguousRedemption = true;
+      } else redeemed = (redeemed ?? 0n) + BigInt(leg.account_cash_kopecks);
+    }
+  }
+  for (const [kind, label, part] of [
+    ["BUY", "покупки", clean.buys],
+    ["SELL", "продажи", clean.sells],
+  ] as const) {
+    if (comparable(part) && BigInt(part.value) !== 0n && !sides.has(kind))
+      gaps.add(
+        `В расчёте есть ${label} (${money(part.value)}), но в детализации нет подходящей сделки за период.`,
+      );
+  }
+  const part = clean.redemption;
+  if (!ambiguousRedemption && comparable(part)) {
+    if (redeemed == null && BigInt(part.value) !== 0n)
+      gaps.add(
+        `В расчёте есть погашение (${money(part.value)}), но в детализации нет зачисления за период.`,
+      );
+    else if (redeemed != null && BigInt(part.value) !== redeemed)
+      gaps.add(
+        `Погашение по зачислениям (${money(String(redeemed))}) расходится с расчётом (${money(part.value)}).`,
+      );
+  }
+  return [...gaps];
 }
 
 function payoutCheck({ detail, clean }: Account) {
@@ -138,14 +240,6 @@ export function InstrumentResultCheck({ account, bond }: { account: Account; bon
       p.assumptions.includes("source_nkd_conflict") ||
       p.reason_codes.includes("source_nkd_conflict"),
   );
-  const missingNkd =
-    bond &&
-    analysis?.events.some(
-      (e) =>
-        e.isin === clean.isin &&
-        (e.kind === "BUY" || e.kind === "SELL") &&
-        e.accrued_interest_kopecks == null,
-    );
   const { missing, issue } = payoutEvidence(account);
   const openingGap = analysis && endpointCheck(analysis.opening, opening_value, "начало");
   const closingGap = analysis && endpointCheck(analysis.closing, closing_value, "конец");
@@ -180,9 +274,8 @@ export function InstrumentResultCheck({ account, bond }: { account: Account; bon
       : detail &&
         (!coverage?.quantity.complete || detail.closing_quantity == null || quantity == null) &&
         "Количество по операциям не сверено.",
-    nkdConflict
-      ? reasonCopy("source_nkd_conflict", { surface: "returns" }).message
-      : missingNkd && "Не во всех сделках указан НКД отдельной суммой.",
+    nkdConflict && reasonCopy("source_nkd_conflict", { surface: "returns" }).message,
+    ...operationGaps(account, bond && !nkdConflict),
     detail && payoutCheck(account),
     issue,
   ].filter(Boolean);
@@ -207,7 +300,9 @@ export function InstrumentResultCheck({ account, bond }: { account: Account; bon
   ].filter(Boolean);
   if (!result.length && !missing.length && account.included && !account.reason_codes.length)
     result.push(
-      estimated ? "Расчёт за период содержит допущения." : "Суммы за период сходятся до копейки.",
+      estimated
+        ? "Расчёт за период содержит допущения."
+        : "Итог и его составляющие за период сходятся до копейки.",
     );
   return (
     <>

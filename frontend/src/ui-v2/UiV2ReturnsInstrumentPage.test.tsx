@@ -675,6 +675,8 @@ function bondCheckFixture() {
     net_payout_kopecks: "125",
   };
   const sale = detail.analysis.events[0];
+  sale.native_source_account = "SYNTH-A";
+  sale.native_identity = "sale";
   sale.native_trade_amount_kopecks = clean.sells.value;
   sale.accrued_interest_kopecks = "5";
   detail.analysis.events.push({
@@ -693,6 +695,35 @@ function bondCheckFixture() {
     ],
   });
   detail.credited_payouts = [{ ...credit, event_key: "coupon/0" }];
+  const purchase = {
+    ...sale,
+    event_key: "buy",
+    native_identity: "purchase",
+    kind: "BUY" as const,
+    quantity_delta: "1",
+    native_trade_amount_kopecks: clean.buys.value,
+    native_total_basis: "includes_paid_nkd",
+  };
+  const redemption = {
+    ...sale,
+    event_key: "redemption",
+    native_identity: null,
+    kind: "REDEMPTION" as const,
+    quantity_delta: "-1",
+    native_trade_amount_kopecks: null,
+    event_date: "2030-05-31",
+    cash_legs: [
+      {
+        role: "redemption",
+        date: "2030-05-31",
+        account_cash_kopecks: "10000",
+        instrument_flow_kopecks: "-10000",
+        source_references: [],
+        ownership: "repayment",
+      },
+    ],
+  };
+  detail.analysis.events.push(purchase, redemption);
   const open = async () => {
     vi.stubGlobal(
       "fetch",
@@ -703,17 +734,113 @@ function bondCheckFixture() {
     fireEvent.click(trigger);
     return trigger.closest("details");
   };
-  return { account, detail, clean, open };
+  return { account, detail, clean, open, sale, purchase, redemption };
 }
 
 test("account check compares exact kopecks including opening value, one redemption and one XML/PDF credit", async () => {
   const { open } = bondCheckFixture();
   const check = await open();
-  expect(check).toHaveTextContent("Суммы за период сходятся до копейки");
+  expect(check).toHaveTextContent("Итог и его составляющие за период сходятся до копейки");
   expect(check).toHaveTextContent("Не подтверждена история с первой покупки");
   expect(check).toHaveTextContent("1,25 ₽");
   expect(check).not.toHaveTextContent("В списке зачислений бумаги его нет");
 });
+
+test("balanced arithmetic does not hide a missing purchase and redemption", async () => {
+  const { detail, open } = bondCheckFixture();
+  detail.analysis.events.splice(2);
+  const check = await open();
+  expect(check).toHaveTextContent("В расчёте есть покупки (100,01 ₽)");
+  expect(check).toHaveTextContent("В расчёте есть погашение (100 ₽)");
+  expect(check).not.toHaveTextContent(/сходятся|Расхождение в расчёте/);
+});
+
+test.each(["scope", "isin", "date", "current", "amount"] as const)(
+  "a sale outside the account checks cannot cover a sale in the result (%s)",
+  async (field) => {
+    const { sale, detail, open } = bondCheckFixture();
+    if (field === "scope") sale.native_source_account = "SYNTH-B";
+    if (field === "isin") sale.isin = "RU000A000003";
+    if (field === "date") sale.cash_settlement_date = detail.period.start;
+    if (field === "current") sale.current = false;
+    if (field === "amount") sale.native_trade_amount_kopecks = null;
+    const check = await open();
+    expect(check).toHaveTextContent("В расчёте есть продажи");
+    expect(check).not.toHaveTextContent("сходятся");
+  },
+);
+
+test("settlement can be proved by linked principal despite a missing commission", async () => {
+  const { sale, redemption, detail, open } = bondCheckFixture();
+  sale.counted = false;
+  sale.commission_kopecks = null;
+  sale.reason_codes = ["trade_components_missing"];
+  sale.cash_settlement_date = detail.period.start;
+  sale.cash_legs = [
+    {
+      ...redemption.cash_legs[0],
+      role: "principal",
+      ownership: "principal",
+      account_cash_kopecks: "9007199254740992",
+      instrument_flow_kopecks: "-9007199254740992",
+    },
+  ];
+  redemption.cash_legs.push({ ...redemption.cash_legs[0], date: detail.period.start });
+  expect(await open()).toHaveTextContent("сходятся до копейки");
+});
+
+test.each(["key", "identity", "ownership"] as const)(
+  "repeated %s cannot give a positive check",
+  async (field) => {
+    const { sale, detail, redemption, open } = bondCheckFixture();
+    redemption.cash_legs[0].account_cash_kopecks = "9999";
+    if (field === "ownership") redemption.cash_legs[0].ownership = "synthetic";
+    else
+      detail.analysis.events.push({
+        ...sale,
+        event_key: field === "key" ? sale.event_key : "another",
+      });
+    const check = await open();
+    expect(check).toHaveTextContent(/повторяется|однозначно связать/);
+    if (field !== "ownership")
+      expect(check).toHaveTextContent("Погашение по зачислениям (99,99 ₽)");
+    expect(check).not.toHaveTextContent("сходятся");
+  },
+);
+
+test.each(["date", "scope", "isin", "uncounted"] as const)(
+  "an unrelated or unconfirmed redemption cannot back the amount (%s)",
+  async (field) => {
+    const { redemption, detail, open } = bondCheckFixture();
+    if (field === "date") redemption.cash_legs[0].date = detail.period.start;
+    if (field === "scope") redemption.native_source_account = "SYNTH-B";
+    if (field === "isin") redemption.isin = "RU000A000003";
+    if (field === "uncounted") redemption.counted = false;
+    const check = await open();
+    expect(check).toHaveTextContent(
+      /В расчёте есть погашение|Не подтверждено погашение|Не подтверждена привязка/,
+    );
+    expect(check).not.toHaveTextContent("сходятся");
+  },
+);
+
+test.each(["supported", "partial"] as const)(
+  "redemption legs are compared only against a comparable amount (%s)",
+  async (status) => {
+    const { redemption, clean, open } = bondCheckFixture();
+    clean.redemption.status = status;
+    const [leg] = redemption.cash_legs;
+    leg.account_cash_kopecks = "4999";
+    redemption.cash_legs.push({ ...leg, ownership: "second", account_cash_kopecks: "5000" });
+    const check = await open();
+    if (status === "supported")
+      expect(check).toHaveTextContent(
+        "Погашение по зачислениям (99,99 ₽) расходится с расчётом (100 ₽)",
+      );
+    else expect(check).not.toHaveTextContent("Погашение по зачислениям");
+    expect(check).not.toHaveTextContent("сходятся");
+  },
+);
 
 test("an unchanged payout total cannot hide a coupon classified as a dividend", async () => {
   const { clean, open } = bondCheckFixture();

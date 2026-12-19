@@ -905,6 +905,8 @@ test("ui-v2 returns instrument results: separate accounts, assumptions and narro
     second.clean.closing_value.value =
       "2000";
   analysis.events[0].quantity_delta = "-8";
+  analysis.events[0].native_identity = "synthetic-sale";
+  analysis.events[0].native_source_account = "SYNTH-B";
   analysis.events[0].native_trade_amount_kopecks = second.clean.sells.value = "7600";
   second.clean.valuation_and_trades.value =
     second.clean.pnl.value =
@@ -965,7 +967,12 @@ test("ui-v2 returns instrument results: separate accounts, assumptions and narro
     await expect(accounts).toContainText("30.04.2030 — 31.05.2030");
     await expect(accounts).toContainText("31.03.2030 — 30.04.2030");
     await accounts.getByText("Проверить результат по счетам", { exact: true }).press("Enter");
-    await expect(accounts.getByText(/Суммы за период сходятся до копейки/)).toHaveCount(1);
+    await expect(
+      accounts.getByText(/Итог и его составляющие за период сходятся до копейки/),
+    ).toHaveCount(1);
+    await expect(
+      accounts.getByText(/Совпадение сумм не подтверждает полноту выписки/),
+    ).toBeVisible();
     await expect(accounts.getByText(/Для сверки итога не хватает/)).toHaveCount(1);
     const resultInfo = accounts.getByLabel("Подробнее: Результат инструмента").first();
     await resultInfo.click();
