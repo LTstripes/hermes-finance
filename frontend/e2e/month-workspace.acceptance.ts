@@ -1010,3 +1010,68 @@ for (const width of [1280, 1440, 1920])
       await page.screenshot({ path: info.outputPath("final.png"), fullPage: true });
     });
   }
+
+test("manual Money review refreshes saved decisions and account totals without reload", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(90_000);
+  const month = await request.post("/api/months", {
+    data: { year: 2045, month: 3, snapshot_date: "2045-03-31", source: "manual" },
+  });
+  expect(month.status()).toBe(201);
+  const { id } = await month.json();
+  const alias = "9513381";
+  const account = await request.post("/api/accounts", {
+    data: { name: "Synthetic manual review", account_type: "brokerage", external_code: alias },
+  });
+  expect(account.status()).toBe(201);
+  const xml = await (await request.get("/api/synthetic-broker-source/money")).text();
+  const file = {
+    name: `Брокерский ${alias} (01.03.45-31.03.45).xml`,
+    mimeType: "application/xml",
+    buffer: Buffer.from(
+      xml.replaceAll("1234567", alias).replaceAll("2030", "2045").replaceAll(".03.30", ".03.45"),
+    ),
+  };
+  let applies = 0;
+  page.on("request", (req) => {
+    if (req.method() === "POST" && req.url().endsWith("/api/broker-months/apply")) applies++;
+  });
+  await page.goto(`/v2/close?month=${id}&panel=brokers`);
+  await uploadMonthFiles(page, [file]);
+  const sources = page.getByTestId("month-month-sources");
+  const decisions = sources.getByRole("button", { name: "Не принимать", exact: true });
+  await expect(decisions).toHaveCount(3);
+  const funding = (await openBrokerResult(page)).getByRole("row", {
+    name: /Пополнения и переводы/,
+  });
+  await expect(funding).toContainText("Нужна проверка");
+  expect(applies).toBe(1);
+  await openDisclosure(page, "Ручной разбор и технические детали");
+  await openDisclosure(page, "Подробнее о данных и закрытии");
+  await page.getByText("Принять денежные операции в этот черновик").click();
+  await page.getByLabel(/Оригинальные XML с денежными операциями/).setInputFiles(file);
+  const preview = page.getByRole("button", { name: "Проверить денежные операции", exact: true });
+  await preview.click();
+  const rows = page.getByRole("table", { name: "Все наблюдения по денежным операциям" });
+  await rows
+    .getByRole("row")
+    .filter({ hasText: "account_cash_in_candidate" })
+    .getByRole("checkbox")
+    .check();
+  await preview.click();
+  await page
+    .getByRole("checkbox", { name: /Я подтверждаю перечисленные решения по денежным операциям/ })
+    .check();
+  await page
+    .getByRole("button", { name: "Принять выбранные денежные операции", exact: true })
+    .click();
+  await expect(
+    page.getByRole("table", { name: "Сохранённые денежные операции и доказательства покупки" }),
+  ).toContainText("50 000", { timeout: 30_000 });
+  await expect(decisions).toHaveCount(2);
+  await openBrokerResult(page);
+  await expect(funding).toContainText("Нет к подтверждению");
+  expect(applies).toBe(2);
+});

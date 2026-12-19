@@ -188,6 +188,7 @@ export function BrokerSourcesIntake({
   const [retry, setRetry] = useState<Attempt | null>(null);
   const [messages, setMessages] = useState<string[]>([]);
   const [workflow, setWorkflow] = useState<BrokerWorkflowResult | null>(null);
+  const [sourceReadUnconfirmed, setSourceReadUnconfirmed] = useState(false);
   const [finishPdf, setFinishPdf] = useState(false);
   const [deleteFile, setDeleteFile] = useState<BrokerSource | null>(null);
   const [deletingProof, setDeletingProof] = useState(false);
@@ -284,6 +285,16 @@ export function BrokerSourcesIntake({
     };
   }, []);
   useEffect(() => {
+    if (query.isError) {
+      setSourceReadUnconfirmed(true);
+      return;
+    }
+    if (sourceReadUnconfirmed && query.isSuccess && !query.isFetching) {
+      setWorkflow(null);
+      setSourceReadUnconfirmed(false);
+    }
+  }, [query.isError, query.isSuccess, query.isFetching, sourceReadUnconfirmed]);
+  useEffect(() => {
     onPendingChange?.(
       busy ||
         applying ||
@@ -324,10 +335,10 @@ export function BrokerSourcesIntake({
   }, [pendingOperation]);
 
   // The one-result summary is rebuilt from authoritative saved reads after a
-  // page reload. It never turns a stored source or stale proof into a write.
+  // reload or a separate Money review. Rebuilding never initiates a write.
   useEffect(() => {
     if (
-      workflow ||
+      query.isError ||
       query.isPending ||
       query.isFetching ||
       batches.isPending ||
@@ -366,11 +377,20 @@ export function BrokerSourcesIntake({
             .map((item) => [item.slot, item] as const),
         ).values(),
       ];
-      const files: BrokerWorkflowResult["files"] = [];
+      let files: BrokerWorkflowResult["files"] = [];
       for (const item of latestXml.values()) {
         const receipt = batches.data.find(
           (batch) => batch.accepted.document?.document_sha256 === item.document_sha256,
         );
+        // A separate Money review refreshes the saved sources. Only replace a
+        // pending row when its own receipt and a smaller issue list confirm it.
+        if (workflow) {
+          if (batches.isError || receipt?.reporting_month_id !== month.id) continue;
+          if (item.intake_id == null || !Array.isArray(item.operation_issues)) continue;
+          const prior = workflow.files.find((row) => row.intakeId === item.intake_id);
+          if (prior?.status !== "partial" || !prior.operationIssues?.length) continue;
+          if (item.operation_issues.length >= prior.operationIssues.length) continue;
+        }
         if (!receipt) {
           files.push({
             name: item.filename || "Выписка",
@@ -428,6 +448,7 @@ export function BrokerSourcesIntake({
           fundingTransferStatus: fundingTransferIssues.length ? "needs_review" : "none",
         });
       }
+      if (workflow && !files.length) return;
       if (reports.length) {
         const pdfRows = reports.reduce((total, item) => total + (item.row_count ?? 0), 0);
         const pdfMatched = reports.reduce((total, item) => total + (item.accepted_count ?? 0), 0);
@@ -478,6 +499,14 @@ export function BrokerSourcesIntake({
         });
       }
       if (!active || !files.length) return;
+      if (workflow) {
+        const refreshed = files;
+        files = workflow.files.map((row) =>
+          row.status === "partial" && row.intakeId != null
+            ? (refreshed.find((file) => file.intakeId === row.intakeId) ?? row)
+            : row,
+        );
+      }
       const processedCount = files.filter((file) => file.status === "processed").length;
       const failedCount = files.filter((file) => file.status === "failed").length;
       const partialCount = files.filter((file) => file.status === "partial").length;
@@ -499,6 +528,8 @@ export function BrokerSourcesIntake({
     };
   }, [
     workflow,
+    query.isError,
+    batches.isError,
     query.isPending,
     query.isFetching,
     query.data,
@@ -1588,7 +1619,10 @@ export function BrokerSourcesIntake({
             void linkSourceInstrument(source, operation, instrumentId)
           }
         />
-        <BrokerSourcesResult files={workflow?.files ?? []}>
+        <BrokerSourcesResult
+          files={workflow?.files ?? []}
+          readError={query.isError || sourceReadUnconfirmed}
+        >
           {investmentPdfs.length > 0 ? (
             <section aria-label="Сверка выплат">
               <h4>Сверка выплат</h4>

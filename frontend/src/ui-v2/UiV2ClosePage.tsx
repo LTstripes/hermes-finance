@@ -16,6 +16,7 @@ import {
   closeFindingPanel,
   closeOwnerActionFindings,
   closeOwnerCopy,
+  incompleteMonthCopy,
 } from "../components/month-close/ownerCopy";
 import { useSourceIntakeRecovery } from "../components/month-close/SourceIntakeJournal";
 import {
@@ -39,7 +40,6 @@ import {
 import UiV2MonthEditorPage, { type EditorSection } from "./UiV2MonthEditorPage";
 import {
   figureText,
-  INCOMPLETE_MONTH_COPY,
   isIncompleteMonthDraft,
   MONTH_STEP_COPY,
   MonthKpis,
@@ -501,7 +501,7 @@ export default function UiV2ClosePage() {
                       {closed
                         ? "Месяц закрыт"
                         : incomplete
-                          ? INCOMPLETE_MONTH_COPY
+                          ? incompleteMonthCopy(workflow)
                           : blocked
                             ? `Нужно исправить: ${blockerCount}`
                             : warningCount

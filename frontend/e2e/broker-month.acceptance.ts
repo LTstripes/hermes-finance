@@ -1577,6 +1577,90 @@ test("automatic DRAFT Apply recovers a lost acknowledgement by exact GET without
   });
 });
 
+test("source-list GET failure after committed Apply stays unconfirmed and recovers without another write", async ({
+  page,
+  request,
+}, info) => {
+  test.setTimeout(120000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const created = await request.post("/api/months", {
+    data: { year: 2049, month: 10, snapshot_date: "2049-10-31", source: "manual" },
+  });
+  expect(created.status()).toBe(201);
+  const month = await created.json();
+  const account = await request.post("/api/accounts", {
+    data: { name: "Synthetic GET retry", account_type: "brokerage", external_code: "9513382" },
+  });
+  expect(account.status()).toBe(201);
+  const fixture = (
+    await (await request.get("/api/synthetic-broker-source/workspace-october-a")).body()
+  ).toString();
+  const file = {
+    name: "Брокерский 9513382 (01.10.49-31.10.49).xml",
+    mimeType: "application/xml",
+    buffer: Buffer.from(fixture.replaceAll("7114001", "9513382").replaceAll("2040", "2049")),
+  };
+  const before = await (await request.get("/api/synthetic-broker-inventory")).json();
+  let applyPosts = 0;
+  let blockReads = false;
+  let failedSourceReads = 0;
+  await page.route("**/api/broker-months/*", async (route) => {
+    const req = route.request();
+    const pathname = new URL(req.url()).pathname;
+    if (req.method() === "POST" && pathname === "/api/broker-months/apply") {
+      applyPosts++;
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      blockReads = true;
+      await route.fulfill({ response });
+      return;
+    }
+    await route.continue();
+  });
+  await page.route(`**/api/months/${month.id}/broker-sources`, async (route) => {
+    if (blockReads && route.request().method() === "GET") {
+      failedSourceReads++;
+      await route.fulfill({ status: 503, json: { detail: "synthetic" } });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.goto(`/v2/close?month=${month.id}&panel=brokers`);
+  await page.getByLabel("Загрузить файлы", { exact: true }).setInputFiles(file);
+  const files = page.getByRole("region", { name: "Файлы месяца" });
+  await expect(files.getByRole("alert")).toBeVisible({ timeout: 30000 });
+  await expect(page.getByText("Список выписок не подтверждён", { exact: true })).toBeVisible();
+  expect(applyPosts).toBe(1);
+  expect(failedSourceReads).toBeGreaterThan(0);
+
+  const resultDetails = page.getByTestId("broker-sources-result-details");
+  await expect(resultDetails).toBeVisible();
+  await expect(resultDetails.locator(":scope > summary")).toContainText("Данные не обновлены");
+  await openBrokerResult(page);
+  await expect(
+    page.getByText("Показан последний доступный результат", { exact: false }),
+  ).toBeVisible();
+  const afterCommit = await (await request.get("/api/synthetic-broker-inventory")).json();
+  expect(afterCommit.digest).not.toBe(before.digest);
+
+  blockReads = false;
+  await files.getByRole("button", { name: "Повторить", exact: true }).click();
+  const fileRow = files.getByRole("row").filter({ hasText: file.name });
+  await expect(fileRow).toContainText("Принят", { timeout: 30000 });
+  await expect(resultDetails.locator(":scope > summary")).not.toContainText("Данные не обновлены");
+  expect(applyPosts).toBe(1);
+  const afterReadRetry = await (await request.get("/api/synthetic-broker-inventory")).json();
+  expect(afterReadRetry.digest).toBe(afterCommit.digest);
+
+  await page.screenshot({
+    path: info.outputPath("broker-source-get-retry-1440.png"),
+    fullPage: true,
+  });
+  await page.unroute(`**/api/months/${month.id}/broker-sources`);
+  await page.unroute("**/api/broker-months/*");
+});
+
 test("source identity inbox keeps 12 ready and 1 pending until one opt-in, grouped decision and fresh atomic DRAFT/GET", async ({
   page,
   request,

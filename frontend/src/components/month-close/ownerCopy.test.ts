@@ -1,11 +1,32 @@
 import { describe, expect, it } from "vitest";
 import type { CloseReadinessItem } from "../../api/types";
+import { makeUiV2Checklist, makeUiV2Workflow } from "../../test/uiV2Fixtures";
 import {
   closedFindingCopy,
   closeFindingPanel,
   closeOwnerActionFindings,
   closeOwnerFindings,
+  INCOMPLETE_MONTH_COPY,
+  incompleteMonthCopy,
+  SAVED_FILES_NOT_ACCEPTED_COPY,
 } from "./ownerCopy";
+
+describe("incompleteMonthCopy", () => {
+  it("distinguishes saved source files from an empty source step", () => {
+    const workflow = makeUiV2Workflow();
+    workflow.checklist = makeUiV2Checklist();
+    const brokers = workflow.checklist.steps.find((step) => step.id === "brokers");
+    if (!brokers) throw new Error("Fixture missing");
+    brokers.state = "empty";
+    brokers.figure = { kind: "count", amount: null, day: null, count: 2 };
+    expect(incompleteMonthCopy(workflow)).toBe(SAVED_FILES_NOT_ACCEPTED_COPY);
+
+    brokers.figure.count = 0;
+    expect(incompleteMonthCopy(workflow)).toBe(INCOMPLETE_MONTH_COPY);
+    brokers.figure.count = null;
+    expect(incompleteMonthCopy(workflow)).toBe(INCOMPLETE_MONTH_COPY);
+  });
+});
 
 describe("closeOwnerFindings", () => {
   it("maps known codes and freshness families without guessing unknown destinations", () => {

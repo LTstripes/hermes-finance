@@ -87,3 +87,39 @@ it("sums only confirmed account counters in the collapsed summary", () => {
   expect(screen.getByTestId("broker-sources-result-details")).not.toHaveAttribute("open");
   expect(screen.getByText(/Счета: 2 · позиций: 5 · сделок: 1 · выплат: 0/)).toBeVisible();
 });
+
+it("labels the previous account and PDF result when the current source read failed", () => {
+  render(
+    <BrokerSourcesResult
+      readError
+      files={[
+        {
+          name: "statement.xml",
+          status: "processed",
+          summary: "Старый результат",
+          accountId: 41,
+          accountName: "Synthetic account",
+          positions: 3,
+          trades: 1,
+          endingCash: "100.00",
+          payouts: "0",
+          payoutsStatus: "ready",
+          fundingTransferStatus: "none",
+        },
+      ]}
+    >
+      <section aria-label="Сверка выплат">
+        <h4>Сверка выплат</h4>
+        <p>✓ 10 из 10 совпали</p>
+      </section>
+    </BrokerSourcesResult>,
+  );
+
+  const details = screen.getByTestId("broker-sources-result-details");
+  expect(details.querySelector(":scope > summary")).toHaveTextContent("Данные не обновлены");
+  fireEvent.click(details.querySelector(":scope > summary") as HTMLElement);
+  expect(within(details).getByRole("status")).toHaveTextContent("проверить его актуальность");
+  expect(within(details).getByRole("region", { name: "Сверка выплат" })).toHaveTextContent(
+    "✓ 10 из 10 совпали",
+  );
+});
