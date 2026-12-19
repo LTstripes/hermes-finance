@@ -1523,20 +1523,26 @@ test("automatic DRAFT Apply recovers a lost acknowledgement by exact GET without
   };
   const before = await (await request.get("/api/synthetic-broker-inventory")).json();
   let requestId = "";
-  let applyPosts = 0;
+  let autoProcessPosts = 0;
   let exactReadbacks = 0;
-  await page.route("**/api/broker-months/*", async (route) => {
+  page.on("request", (req) => {
+    if (
+      req.method() === "GET" &&
+      requestId &&
+      new URL(req.url()).pathname === `/api/broker-months/${requestId}`
+    )
+      exactReadbacks++;
+  });
+  await page.route("**/api/months/*/broker-sources/xml/*/auto-process", async (route) => {
     const req = route.request();
     const pathname = new URL(req.url()).pathname;
-    if (req.method() === "POST" && pathname === "/api/broker-months/apply") {
-      applyPosts++;
+    if (req.method() === "POST" && pathname.endsWith("/auto-process")) {
+      autoProcessPosts++;
       const response = await route.fetch();
       expect(response.ok()).toBe(true);
-      requestId = (await response.json()).request_id;
+      requestId = (await response.json()).receipts.base_request_id;
       return route.abort("connectionreset");
     }
-    if (req.method() === "GET" && requestId && pathname === `/api/broker-months/${requestId}`)
-      exactReadbacks++;
     return route.continue();
   });
   await page.goto(`/v2/close?month=${month.id}&panel=brokers`);
@@ -1553,7 +1559,7 @@ test("automatic DRAFT Apply recovers a lost acknowledgement by exact GET without
     .filter({ hasText: file.name });
   await expect(fileRow).toContainText("Принят", { timeout: 30_000 });
   expect(requestId).not.toBe("");
-  expect(applyPosts).toBe(1);
+  expect(autoProcessPosts).toBe(1);
   expect(exactReadbacks).toBe(1);
   const receipts = await (
     await request.get(`/api/broker-months?reporting_month_id=${month.id}`)
@@ -1567,6 +1573,17 @@ test("automatic DRAFT Apply recovers a lost acknowledgement by exact GET without
     bookkeeping_ready: true,
   });
   expect(readback.accepted.document.trades.length).toBeGreaterThan(0);
+  const tradeIdentities = new Set(
+    readback.accepted.document.trades.map((trade: { identity: string }) => trade.identity),
+  );
+  expect(
+    (readback.accepted.document.money ?? []).filter(
+      (row: { kind: string; trade_identity: string | null }) =>
+        row.kind !== "settlement" ||
+        !row.trade_identity ||
+        !tradeIdentities.has(row.trade_identity),
+    ),
+  ).toEqual([]);
   expect(readback.accepted.source_digest).toBe(receipts[0].accepted.source_digest);
   expect(readback.accepted.projection_digest).toBe(receipts[0].accepted.projection_digest);
   const after = await (await request.get("/api/synthetic-broker-inventory")).json();
@@ -1601,19 +1618,18 @@ test("source-list GET failure after committed Apply stays unconfirmed and recove
     buffer: Buffer.from(fixture.replaceAll("7114001", "9513382").replaceAll("2040", "2049")),
   };
   const before = await (await request.get("/api/synthetic-broker-inventory")).json();
-  let applyPosts = 0;
+  let autoProcessPosts = 0;
   let blockReads = false;
   let failedSourceReads = 0;
-  await page.route("**/api/broker-months/*", async (route) => {
+  await page.route("**/api/months/*/broker-sources/xml/*/auto-process", async (route) => {
     const req = route.request();
     const pathname = new URL(req.url()).pathname;
-    if (req.method() === "POST" && pathname === "/api/broker-months/apply") {
-      applyPosts++;
+    if (req.method() === "POST" && pathname.endsWith("/auto-process")) {
+      autoProcessPosts++;
       const response = await route.fetch();
       expect(response.ok()).toBe(true);
       blockReads = true;
-      await route.fulfill({ response });
-      return;
+      return route.fulfill({ response });
     }
     await route.continue();
   });
@@ -1631,7 +1647,7 @@ test("source-list GET failure after committed Apply stays unconfirmed and recove
   const files = page.getByRole("region", { name: "Файлы месяца" });
   await expect(files.getByRole("alert")).toBeVisible({ timeout: 30000 });
   await expect(page.getByText("Список выписок не подтверждён", { exact: true })).toBeVisible();
-  expect(applyPosts).toBe(1);
+  expect(autoProcessPosts).toBe(1);
   expect(failedSourceReads).toBeGreaterThan(0);
 
   const resultDetails = page.getByTestId("broker-sources-result-details");
@@ -1649,7 +1665,7 @@ test("source-list GET failure after committed Apply stays unconfirmed and recove
   const fileRow = files.getByRole("row").filter({ hasText: file.name });
   await expect(fileRow).toContainText("Принят", { timeout: 30000 });
   await expect(resultDetails.locator(":scope > summary")).not.toContainText("Данные не обновлены");
-  expect(applyPosts).toBe(1);
+  expect(autoProcessPosts).toBe(1);
   const afterReadRetry = await (await request.get("/api/synthetic-broker-inventory")).json();
   expect(afterReadRetry.digest).toBe(afterCommit.digest);
 

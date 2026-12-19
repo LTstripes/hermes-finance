@@ -1036,7 +1036,12 @@ test("manual Money review refreshes saved decisions and account totals without r
   };
   let applies = 0;
   page.on("request", (req) => {
-    if (req.method() === "POST" && req.url().endsWith("/api/broker-months/apply")) applies++;
+    if (
+      req.method() === "POST" &&
+      (req.url().endsWith("/api/broker-months/apply") ||
+        (req.url().includes("/broker-sources/xml/") && req.url().endsWith("/auto-process")))
+    )
+      applies++;
   });
   await page.goto(`/v2/close?month=${id}&panel=brokers`);
   await uploadMonthFiles(page, [file]);

@@ -5,7 +5,7 @@ import { listBrokerIdentityMappings } from "../../api/brokerIdentityMappings";
 import {
   acceptBrokerSourceFunding,
   acceptBrokerSourceOperation,
-  accountFor,
+  accountForReview,
   confirmBrokerSourceFunding,
   type BrokerWorkflowResult,
   type BrokerSourceFundingReview,
@@ -429,7 +429,7 @@ export function BrokerSourcesIntake({
         .map((item) => {
           const storedId =
             (item.intake_id === null ? null : accountByIntake?.[item.intake_id]) ?? item.account_id;
-          const account = accountFor(
+          const account = accountForReview(
             { ...item, account_id: storedId ?? null },
             mappings.data,
             accounts.data,
@@ -1185,8 +1185,11 @@ export function BrokerSourcesIntake({
     const storedId =
       (item.intake_id === null ? null : accountByIntake?.[item.intake_id]) ?? item.account_id;
     return (
-      accountFor({ ...item, account_id: storedId ?? null }, mappings.data ?? [], accounts.data) ??
-      undefined
+      accountForReview(
+        { ...item, account_id: storedId ?? null },
+        mappings.data ?? [],
+        accounts.data,
+      ) ?? undefined
     );
   }
   const slotLabel = (item: BrokerSource) => {

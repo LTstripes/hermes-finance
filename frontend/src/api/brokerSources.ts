@@ -72,8 +72,59 @@ export type BrokerSourceResult = {
   duplicate?: boolean;
   error: { code: string; message: string } | null;
 };
+export type BrokerXmlAutoProcessResult = {
+  source: BrokerSource;
+  base: {
+    request_id: string;
+    reporting_month_id: number;
+    account_id: number;
+    confirmation_digest: string;
+    status: "draft" | "closed";
+    import_id: number;
+    exceptions: string[];
+    accepted: {
+      document: { document_sha256: string } | null;
+      position_ids: number[];
+      trade_ids: number[];
+      cash_id: number;
+      source_digest: string;
+      projection_digest: string;
+      cash_reconciliation?: { statement_amount: string };
+    };
+  } | null;
+  statement_evidence: string | "skipped" | "needs_review" | "unconfirmed" | "not_started";
+  money: string | "skipped" | "needs_review" | "unconfirmed" | "not_started";
+  status: "processed" | "partial" | "unconfirmed";
+  reason_code: string | null;
+  summary: string;
+  details: string[];
+  unconfirmed_phase: string | null;
+  statement_needs_review: boolean;
+  account_id?: number;
+  account_name?: string | null;
+  positions_count?: number;
+  trades_count?: number;
+  ending_cash?: string | null;
+  payout_count?: number;
+  accepted_aliases?: { identity: string; account_id: number }[];
+  has_standalone_money?: boolean;
+  accepted_money_ordinals?: number[];
+  receipts?: {
+    base_request_id: string | null;
+    statement_request_id: string | null;
+    money_request_id: string | null;
+  };
+};
 export const readBrokerSources = (monthId: number, signal?: AbortSignal) =>
   apiRequest<BrokerSources>(`/api/months/${monthId}/broker-sources`, { signal });
+export function autoProcessBrokerXmlSource(monthId: number, intakeId: number, file: File) {
+  const form = new FormData();
+  form.append("file", file);
+  return apiMultipart<BrokerXmlAutoProcessResult>(
+    `/api/months/${monthId}/broker-sources/xml/${intakeId}/auto-process`,
+    form,
+  );
+}
 export const linkBrokerSourceInstrument = (
   monthId: number,
   payload: { intake_id: number; ordinal: number; reg_number: string; instrument_id: number },

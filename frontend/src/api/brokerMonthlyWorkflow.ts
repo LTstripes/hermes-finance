@@ -14,7 +14,6 @@ import { listAccounts } from "./accounts";
 import { listBrokerIdentityMappings } from "./brokerIdentityMappings";
 import {
   applyBrokerMoney,
-  applyStatementMoney,
   type MoneyDecision,
   type MoneyIntent,
   type MoneyPreview,
@@ -22,20 +21,14 @@ import {
   type BrokerSourceMoneyGuard,
   prepareBrokerMoney,
   previewBrokerMoney,
-  previewStatementMoney,
   readBrokerMoney,
 } from "./brokerMoney";
 import { ownerCashClaimsFor } from "./brokerMoneyClaims";
-import {
-  applyBrokerMonth,
-  type BrokerMonthReadback,
-  listBrokerMonths,
-  previewBrokerMonth,
-  readBrokerMonth,
-} from "./brokerMonths";
+import { type BrokerMonthReadback, listBrokerMonths, readBrokerMonth } from "./brokerMonths";
 import {
   type BrokerSource,
   type BrokerSourceOperation,
+  autoProcessBrokerXmlSource,
   brokerFileIdentity,
   readBrokerSources,
   saveInvestmentProofDisplayName,
@@ -85,7 +78,8 @@ class UnconfirmedWriteError extends Error {
   }
 }
 
-export function accountFor(
+/** Resolves a saved source for the manual review UI; automatic eligibility is backend-only. */
+export function accountForReview(
   source: BrokerSource,
   mappings: Awaited<ReturnType<typeof listBrokerIdentityMappings>>,
   accounts: Awaited<ReturnType<typeof listAccounts>>,
@@ -107,18 +101,69 @@ export function accountFor(
     accountEvidenceForIdentity(identity, mappings, accounts),
   );
   if (evidence.some((item) => item.state === "ambiguous")) return null;
-  const knownTargets = new Set(
+  const targets = new Set(
     evidence.flatMap((item) => (item.state === "matched" ? [item.account.id] : [])),
   );
-  if (knownTargets.size !== 1) return null;
-  return (
-    accounts.find(
-      (account) =>
-        account.id === [...knownTargets][0] &&
-        account.status === "active" &&
-        ["brokerage", "iis"].includes(account.account_type),
-    ) ?? null
+  if (targets.size !== 1) return null;
+  return accounts.find((account) => account.id === [...targets][0]) ?? null;
+}
+
+function autoProcessPhaseLabel(phase: string | null) {
+  if (phase === "money") return "Денежные операции";
+  if (phase === "statement_evidence") return "Подтверждение сделок";
+  if (phase === "base") return "XML";
+  if (phase === "payouts" || phase === PAYOUT_READ_UNCONFIRMED_PHASE)
+    return PAYOUT_READ_UNCONFIRMED_PHASE;
+  return phase ?? undefined;
+}
+
+function autoProcessFinancialPhasesVerified(
+  exact: BrokerMonthReadback,
+  source: BrokerSource,
+  monthId: number,
+) {
+  const document = exact.accepted.document;
+  if (!document || source.review_issues?.length) return false;
+  const declined = new Set(
+    (source.money_decisions ?? [])
+      .filter((choice) => choice.classification === "unknown" && choice.status === "confirmed")
+      .map((choice) => choice.ordinal),
   );
+  if (
+    (source.operation_issues ?? []).some((operation) => !declined.has(operation.occurrence.ordinal))
+  )
+    return false;
+
+  const tradeIdentities = new Set(document.trades.map((trade) => trade.identity));
+  const expectedOrdinals = document.money
+    .filter(
+      (row) =>
+        row.kind !== "settlement" ||
+        !row.trade_identity ||
+        !tradeIdentities.has(row.trade_identity),
+    )
+    .map((row) => row.ordinal)
+    .filter((ordinal) => !declined.has(ordinal));
+  const readback = exact.money_acceptance;
+  if (!expectedOrdinals.length && !readback) return true;
+  if (
+    !readback ||
+    readback.base_request_id !== exact.request_id ||
+    readback.reporting_month_id !== monthId ||
+    readback.account_id !== exact.account_id ||
+    readback.exceptions.length > 0 ||
+    !readback.targets?.length ||
+    !readback.current_targets?.length ||
+    readback.targets.some((target) => !target.effective || target.exceptions.length > 0) ||
+    readback.current_targets.some((target) => !target.effective || target.exceptions.length > 0)
+  )
+    return false;
+  if (!expectedOrdinals.length) return true;
+  const acceptedOccurrences = (readback.accepted as { occurrences?: { ordinal: number }[] } | null)
+    ?.occurrences;
+  if (!acceptedOccurrences) return false;
+  const acceptedOrdinals = new Set(acceptedOccurrences.map((occurrence) => occurrence.ordinal));
+  return expectedOrdinals.every((ordinal) => acceptedOrdinals.has(ordinal));
 }
 
 function accountEvidenceForIdentity(
@@ -155,56 +200,6 @@ function uniqueAccountTarget(
 ) {
   const evidence = accountEvidenceForIdentity(identity, mappings, accounts);
   return evidence.state === "matched" ? evidence.account : null;
-}
-
-function usableMonthPreview(
-  preview: Awaited<ReturnType<typeof previewBrokerMonth>>,
-  accountId: number,
-  mappings: Awaited<ReturnType<typeof listBrokerIdentityMappings>>,
-  expectedIdentities: string[],
-) {
-  const aliasesMatchSource =
-    preview.account_aliases.length === expectedIdentities.length &&
-    new Set(preview.account_aliases.map((binding) => binding.identity)).size ===
-      expectedIdentities.length &&
-    expectedIdentities.every((identity) =>
-      preview.account_aliases.some((binding) => binding.identity === identity),
-    );
-  const aliasesResolved =
-    preview.account_aliases.length > 0 &&
-    preview.account_aliases.every(
-      (binding) =>
-        binding.hermes_id === accountId &&
-        (binding.action === "stage_create"
-          ? binding.mapping_id === null
-          : mappings.some(
-              (mapping) =>
-                mapping.mapping_id === binding.mapping_id &&
-                mapping.provider_identity === binding.identity &&
-                mapping.hermes_target_id === binding.hermes_id &&
-                mapping.status === "effective",
-            )),
-    );
-  const instrumentsResolved =
-    preview.identity?.instruments.every(
-      (instrument) =>
-        instrument.hermes_id !== null &&
-        instrument.evidence_gaps.length === 0 &&
-        instrument.action === "reuse",
-    ) === true;
-  const onlyUnsupportedMoney =
-    preview.exceptions.length > 0 &&
-    preview.exceptions.every((code) => code === "money_semantics_unsupported");
-  return (
-    preview.can_apply &&
-    (preview.bookkeeping_ready || onlyUnsupportedMoney) &&
-    !preview.conflicts.length &&
-    preview.cash_reconciliation == null &&
-    !preview.exceptions.some((code) => code !== "money_semantics_unsupported") &&
-    aliasesMatchSource &&
-    aliasesResolved &&
-    instrumentsResolved
-  );
 }
 
 function amountKopecks(value: string | null | undefined): number | null {
@@ -415,119 +410,6 @@ function validateMonthReadback(
     throw new Error("Не удалось подтвердить выписку, счёт или открытый месяц повторным чтением.");
 }
 
-async function applyStatementEvidence(file: File, base: BrokerMonthReadback) {
-  let plan: Awaited<ReturnType<typeof previewStatementMoney>>;
-  try {
-    plan = await previewStatementMoney(file, base.request_id);
-  } catch (error) {
-    if (error instanceof ApiClientError && error.status === 422) {
-      const marker = `${error.code}:${error.message}`;
-      if (marker.includes("statement_trade_or_ignored_money_required")) {
-        return { read: null, needsReview: false };
-      }
-      if (marker.includes("statement_trade_evidence_review_required")) {
-        return { read: null, needsReview: true };
-      }
-    }
-    throw error;
-  }
-  if (!plan.can_apply) return { read: null, needsReview: true };
-  if (
-    plan.intent.reporting_month_id !== base.reporting_month_id ||
-    plan.intent.account_id !== base.account_id ||
-    plan.intent.base_request_id !== base.request_id
-  )
-    throw new Error("Предварительный расчёт относится к другой выписке.");
-  if (plan.existing_request_id) {
-    // The server returns an existing receipt only after it has re-evaluated the
-    // exact source and confirmed that the canonical proof is still current.
-    // Its digest is the original accepted projection; a regenerated no-op
-    // Preview can have a different digest after the operation became effective.
-    // Reconcile that receipt by identity and exact readback instead of treating
-    // the harmless digest change as a failed import (or replaying Apply).
-    const existing = await readBrokerMoney(plan.existing_request_id);
-    const currentTargets = existing.current_targets;
-    const currentTargetsByKey = new Map<string, (typeof existing.targets)[number]>();
-    let duplicateCurrentTarget = false;
-    for (const target of currentTargets ?? []) {
-      const key = `${target.role}:${target.target_id}`;
-      if (currentTargetsByKey.has(key)) duplicateCurrentTarget = true;
-      currentTargetsByKey.set(key, target);
-    }
-    if (
-      existing.request_id !== plan.existing_request_id ||
-      existing.base_request_id !== base.request_id ||
-      existing.account_id !== base.account_id ||
-      existing.reporting_month_id !== base.reporting_month_id ||
-      !/^[0-9a-f]{64}$/.test(existing.confirmation_digest) ||
-      existing.targets.some((target) => !target.effective || target.exceptions.length > 0) ||
-      !currentTargets ||
-      currentTargets.length < existing.targets.length ||
-      duplicateCurrentTarget ||
-      existing.targets.some((target) => {
-        const current = currentTargetsByKey.get(`${target.role}:${target.target_id}`);
-        return !current?.effective || current.exceptions.length > 0;
-      })
-    )
-      throw new UnconfirmedWriteError(
-        "Денежные операции",
-        "Сохранённая операция найдена, но её текущий финансовый результат не подтвердился.",
-      );
-    return { read: existing, needsReview: false };
-  }
-  const requestId = plan.existing_request_id ?? crypto.randomUUID().replaceAll("-", "");
-  let accepted: Awaited<ReturnType<typeof applyStatementMoney>> | null = null;
-  let applyError: unknown = null;
-  if (!plan.existing_request_id) {
-    try {
-      accepted = await applyStatementMoney(
-        file,
-        base.request_id,
-        plan.confirmation_digest,
-        requestId,
-      );
-    } catch (error) {
-      applyError = error;
-    }
-  }
-  if (
-    accepted &&
-    (accepted.request_id !== requestId ||
-      accepted.confirmation_digest !== plan.confirmation_digest ||
-      accepted.base_request_id !== base.request_id ||
-      accepted.account_id !== base.account_id ||
-      accepted.reporting_month_id !== base.reporting_month_id)
-  )
-    throw new UnconfirmedWriteError(
-      "Денежные операции",
-      "Сервис вернул другой результат денежных операций; точное подтверждение отсутствует.",
-    );
-  let read: Awaited<ReturnType<typeof readBrokerMoney>>;
-  try {
-    read = await readBrokerMoney(requestId);
-  } catch {
-    throw new UnconfirmedWriteError(
-      "Денежные операции",
-      applyError
-        ? "Запись денежных операций не подтверждена точным чтением; повторная отправка не выполнялась."
-        : "Чтение не подтвердило денежные операции; повторная отправка не выполнялась.",
-    );
-  }
-  if (
-    read.request_id !== requestId ||
-    read.confirmation_digest !== plan.confirmation_digest ||
-    (accepted !== null && read.confirmation_digest !== accepted.confirmation_digest) ||
-    read.base_request_id !== base.request_id ||
-    read.account_id !== base.account_id ||
-    read.reporting_month_id !== base.reporting_month_id
-  )
-    throw new UnconfirmedWriteError(
-      "Денежные операции",
-      "Повторное чтение не подтвердило точное принятие денежных операций; повторная запись не выполнялась.",
-    );
-  return { read, needsReview: false };
-}
-
 function moneyOccurrenceKey(row: { import_id: number; section: string; ordinal: number }) {
   return `${row.import_id}:${row.section}:${row.ordinal}`;
 }
@@ -721,35 +603,6 @@ async function applyPreparedMoney(
       "Повторное чтение не подтвердило точную запись подготовленных денежных операций.",
     );
   return read;
-}
-
-async function applyRecognizedMoney(file: File, base: BrokerMonthReadback) {
-  const statement = await applyStatementEvidence(file, base);
-  const preparation = await prepareBrokerMoney(file, {
-    contract_version: "broker_money_v2",
-    base_request_id: base.request_id,
-    reporting_month_id: base.reporting_month_id,
-    account_id: base.account_id,
-    money_decisions: [],
-  });
-  if (
-    preparation.intent.reporting_month_id !== base.reporting_month_id ||
-    preparation.intent.account_id !== base.account_id ||
-    preparation.intent.base_request_id !== base.request_id
-  )
-    throw new Error("Подготовка денежных операций относится к другой выписке.");
-  const preparedRows = preparation.rows.filter((row) => row.status === "prepared");
-  const unresolvedRows = preparation.rows.filter((row) => row.status !== "prepared");
-  const moneyRead = preparedRows.length
-    ? await applyPreparedMoney(file, preparation.intent, preparation.preview)
-    : null;
-  return {
-    statementRead: statement.read,
-    statementNeedsReview: statement.needsReview,
-    moneyRead,
-    preparedRows,
-    unresolvedRows,
-  };
 }
 
 export async function acceptBrokerSourceOperation(
@@ -1281,362 +1134,152 @@ export async function processBrokerMonthlyFiles(
       listAccounts(),
     ]);
   } catch {
-    for (const { row } of xmlRows) {
-      row.status = "partial";
-      row.summary = "Оригинал сохранён; сопоставление счёта не удалось проверить.";
-    }
+    // XML account resolution is authoritative on the backend. Keep PDF handling
+    // conservative when the optional mapping/account reads are unavailable.
   }
 
   for (const { row, file, outcome } of xmlRows) {
     if (!outcome?.item) continue;
-    let verifiedBase: BrokerMonthReadback | null = null;
-    let verifiedAccount: Awaited<ReturnType<typeof listAccounts>>[number] | null = null;
-    let verifiedPayoutCount: number | null = null;
+    const source = outcome.item;
+    const intakeId = source.intake_id;
+    if (intakeId === null) continue;
+    row.intakeId = intakeId;
     try {
-      const source = outcome.item;
-      row.intakeId = source.intake_id ?? undefined;
-      if (
-        !sources.items.some(
-          (saved) =>
-            saved.kind === "mybroker_xml" &&
-            saved.document_sha256 === source.document_sha256 &&
-            saved.filename_digest === source.filename_digest,
+      const result = await autoProcessBrokerXmlSource(month.id, intakeId, file);
+      const processedSource = result.source ?? source;
+      row.details = result.details;
+      row.attemptNeedsReview = result.statement_needs_review;
+      row.unconfirmed = autoProcessPhaseLabel(result.unconfirmed_phase);
+      row.accountId = result.account_id ?? undefined;
+      row.accountName = result.account_name ?? undefined;
+      row.positions = result.positions_count;
+      row.trades = result.trades_count;
+      row.endingCash = result.ending_cash;
+      row.confirmedPayoutCount = result.payout_count;
+      row.financialReadbackVerified =
+        result.base != null &&
+        (result.status !== "unconfirmed" ||
+          result.unconfirmed_phase === "payouts" ||
+          result.unconfirmed_phase === PAYOUT_READ_UNCONFIRMED_PHASE);
+      row.operationIssues = (processedSource.operation_issues ?? [])
+        .filter(
+          (operation) => !result.accepted_money_ordinals?.includes(operation.occurrence.ordinal),
         )
-      )
-        throw new Error("Не удалось подтвердить сохранение исходного XML повторным чтением.");
-      const account = accountFor(source, mappings, accounts);
-      let base = account
-        ? (await listBrokerMonths(month.id)).find(
-            (batch) =>
-              batch.accepted.document?.document_sha256 === source.document_sha256 &&
-              batch.account_id === account?.id,
-          )
-        : undefined;
-      let preview: Awaited<ReturnType<typeof previewBrokerMonth>> | null = null;
-      if (!base && !account) {
-        row.status = "partial";
-        row.summary = "Оригинал сохранён; точный идентификатор не определяет счёт однозначно.";
-        continue;
-      }
-      if (!account) throw new Error("Счёт выписки не определён.");
-      if (!base) {
-        const priorSlotSources = sources.items.filter(
-          (saved) =>
-            saved.kind === "mybroker_xml" &&
-            saved.slot === source.slot &&
-            saved.document_sha256 !== source.document_sha256,
-        );
-        if (
-          priorSlotSources.length > 1 ||
-          priorSlotSources.some((saved) => saved.intake_id == null)
-        ) {
-          row.status = "partial";
-          row.summary =
-            "Оригинал сохранён; предыдущую выписку для этого счёта нельзя определить однозначно.";
-          continue;
-        }
-        const intent = {
-          reporting_month_id: month.id,
-          account_id: account.id,
-          ...(priorSlotSources[0]?.intake_id != null
-            ? { replace_source_intake_id: priorSlotSources[0].intake_id }
-            : {}),
-        };
-        if (intent.replace_source_intake_id != null) {
-          row.status = "partial";
-          row.summary = `Оригинал сохранён; перед заменой выписки №${intent.replace_source_intake_id} нужно проверить и подтвердить замену в разборе месяца.`;
-          continue;
-        }
-        preview ??= await previewBrokerMonth(file, intent);
-        const expectedIdentities = [
-          ...new Set([source.filename_account, ...source.source_accounts].filter(Boolean)),
-        ] as string[];
-        if (!usableMonthPreview(preview, account.id, mappings, expectedIdentities)) {
-          row.status = "partial";
-          row.summary = "Оригинал сохранён; счёт или бумаги требуют проверки.";
-          row.details = [
-            ...preview.conflicts,
-            ...preview.exceptions,
-            ...(preview.identity?.evidence_gaps.map((gap) => gap.code) ?? []),
-          ];
-          continue;
-        }
-        const requestId = crypto.randomUUID();
-        let accepted: BrokerMonthReadback | null = null;
-        try {
-          accepted = await applyBrokerMonth(
-            file,
-            intent,
-            preview.confirmation_digest,
-            requestId,
-            preview.account_bindings,
-            preview.cash_reconciliation?.balance_id,
-          );
-        } catch {
-          // A lost Apply acknowledgement is ambiguous. Read the exact request
-          // once before reporting partial; never send a second financial write.
-          try {
-            base = await readBrokerMonth(requestId);
-            validateMonthReadback(base, month.id, account.id, source.document_sha256, requestId);
-            if (base.confirmation_digest !== preview.confirmation_digest)
-              throw new Error("Сохранённая запись относится к другому расчёту выписки.");
-          } catch {
-            throw new UnconfirmedWriteError(
-              "Позиции и сделки выписки",
-              "Запись выписки не подтверждена точным чтением; повторная отправка не выполнялась.",
-            );
-          }
-        }
-        if (accepted) {
-          if (
-            accepted.request_id !== requestId ||
-            accepted.confirmation_digest !== preview.confirmation_digest ||
-            accepted.reporting_month_id !== month.id ||
-            accepted.account_id !== account.id ||
-            accepted.status !== "draft" ||
-            accepted.accepted.document?.document_sha256 !== source.document_sha256
-          )
-            throw new Error("Ответ сервера относится к другому финансовому результату.");
-          try {
-            base = await readBrokerMonth(requestId);
-            validateMonthReadback(base, month.id, account.id, source.document_sha256, requestId);
-            if (
-              accepted.accepted.source_digest !== base.accepted.source_digest ||
-              accepted.accepted.projection_digest !== base.accepted.projection_digest
-            )
-              throw new Error("Повторное чтение отличается от подтверждённого результата записи.");
-          } catch {
-            throw new UnconfirmedWriteError(
-              "Позиции и сделки выписки",
-              "Ответ на сохранение получен, но независимое чтение не подтвердило результат.",
-            );
-          }
-        }
-      } else {
-        validateMonthReadback(base, month.id, account.id, source.document_sha256);
-        try {
-          const exactBase = await readBrokerMonth(base.request_id);
-          validateMonthReadback(
-            exactBase,
-            month.id,
-            account.id,
-            source.document_sha256,
-            base.request_id,
-          );
-          base = exactBase;
-        } catch {
-          throw new UnconfirmedWriteError(
-            "Позиции и сделки выписки",
-            "Сохранённая выписка не подтвердилась точным повторным чтением.",
-          );
-        }
-      }
-      if (!base) throw new Error("Повторное чтение не подтвердило финансовую запись.");
-      verifiedBase = base;
-      verifiedAccount = account;
-      row.confirmed = ["Позиции, остаток и сделки XML записаны и перечитаны"];
-      row.summary = "Финансовая часть XML подтверждена чтением.";
-      acceptedXmlAccounts.add(account.id);
-      for (const identity of new Set([source.filename_account, ...source.source_accounts]))
-        if (identity) acceptedAliases.set(identity, account.id);
-      const document = base.accepted.document;
-      if (!document) throw new Error("В сохранённой записи отсутствуют разобранные операции.");
-      const tradeIdentities = new Set(document.trades.map((trade) => trade.identity));
-      const hasStandaloneMoney =
-        (document.money?.length ?? 0) > 0 &&
-        document.money.some(
-          (operation) =>
-            operation.kind !== "settlement" ||
-            !operation.trade_identity ||
-            !tradeIdentities.has(operation.trade_identity),
-        );
-      // Settlement rows already represented by the exact accepted trade cash leg
-      // are processed by BrokerMonth Apply. Money's independent evidence contract
-      // intentionally has no action for those rows.
-      const money = await applyRecognizedMoney(file, base);
-      row.attemptNeedsReview = money.statementNeedsReview;
-      row.financialReadbackVerified = true;
-      let payoutCount: number;
-      try {
-        const flows = await listInvestmentFlows(month.id, account.id);
-        verifiedPayoutCount = flows.filter(
-          (flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend",
-        ).length;
-        payoutCount = verifiedPayoutCount;
-      } catch {
-        throw new UnconfirmedWriteError(
-          PAYOUT_READ_UNCONFIRMED_PHASE,
-          "Точное чтение сохранённых выплат недоступно; повторной записи не было.",
-        );
-      }
-      const sourceItem = sources.items.find(
-        (item) =>
-          item.document_sha256 === source.document_sha256 &&
-          item.filename_digest === source.filename_digest,
-      );
-      const sourceIssues = sourceItem?.operation_issues ?? [];
-      const acceptedMoney = money.moneyRead?.accepted as
-        | { occurrences?: { import_id: number; ordinal: number }[] }
-        | undefined;
-      const acceptedOrdinals = new Set(
-        (acceptedMoney?.occurrences ?? [])
-          .filter((occurrence) => occurrence.import_id === base?.import_id)
-          .map((occurrence) => occurrence.ordinal),
-      );
-      row.operationIssues = sourceIssues
-        .filter((operation) => !acceptedOrdinals.has(operation.occurrence.ordinal))
         .map((operation) => ({
           ...operation,
-          declined: sourceItem?.money_decisions?.some(
+          declined: processedSource.money_decisions?.some(
             (choice) =>
               choice.ordinal === operation.occurrence.ordinal &&
               choice.classification === "unknown" &&
               choice.status === "confirmed",
           ),
         }));
-      if (hasStandaloneMoney && money.moneyRead)
-        row.confirmed.push("Подготовленные денежные операции записаны и перечитаны");
-      row.status =
-        row.operationIssues.length === 0 && !money.statementNeedsReview ? "processed" : "partial";
-      let endingCash = base.accepted.cash_reconciliation?.statement_amount ?? null;
-      if (endingCash === null) {
-        try {
-          const balances = await listCashBalances(month.id);
-          const balance = balances.find((item) => item.id === base?.accepted.cash_id);
-          if (balance && balance.reporting_month_id === month.id)
-            endingCash =
-              typeof balance.amount === "string" ? balance.amount : balance.amount.amount;
-        } catch {
-          // An exact saved cash row is stronger evidence than an absent preview
-          // reconciliation. Leave the amount unconfirmed when it cannot be read.
-        }
+      if (result.base && result.account_id != null) {
+        acceptedXmlAccounts.add(result.account_id);
+        for (const alias of result.accepted_aliases ?? [])
+          acceptedAliases.set(alias.identity, alias.account_id);
+        row.confirmed = ["Позиции, остаток и сделки XML записаны и перечитаны"];
       }
+      row.payoutsStatus = result.payout_count == null ? "unavailable" : "ready";
+      row.payouts =
+        result.payout_count == null
+          ? "не подтверждены чтением"
+          : payoutCountLabel(result.payout_count);
       const { payoutIssues, fundingTransferIssues } = splitBrokerOperationIssues(
         row.operationIssues,
       );
-      const payoutState = payoutIssues.length ? "Нужна проверка" : payoutCountLabel(payoutCount);
-      row.accountId = account.id;
-      row.accountName = account.name;
-      row.positions = base.accepted.position_ids.length;
-      row.trades = base.accepted.trade_ids.length;
-      row.endingCash = endingCash;
-      row.confirmedPayoutCount = payoutCount;
-      row.payouts = payoutState;
-      row.payoutsStatus = payoutIssues.length ? "needs_review" : "ready";
-      row.financialReadbackVerified = true;
-      row.fundingTransferStatus = fundingTransferIssues.length ? "needs_review" : "none";
-      const verifiedSummary = [
-        `позиции: ${base.accepted.position_ids.length}`,
-        `остаток: ${endingCash == null ? "не подтверждён" : formatMoney(endingCash)}`,
-        `сделки: ${base.accepted.trade_ids.length}`,
-        `выплаты: ${payoutState}`,
-      ].join(" · ");
-      row.summary =
-        row.status === "processed"
-          ? hasStandaloneMoney
-            ? `Счёт «${account.name}»: ${verifiedSummary}.`
-            : `Счёт «${account.name}»: ${verifiedSummary}; расчёты сделок включены в подтверждённые сделки.`
-          : `Счёт «${account.name}»: ${verifiedSummary}; отдельные операции не подтверждены.`;
-      if (row.status === "partial") {
-        row.details = [
-          ...new Set([...base.exceptions, ...(money.statementRead?.exceptions ?? [])]),
-        ];
-        row.issues = sourceItem?.review_issues ?? [];
-        row.intakeId = source.intake_id ?? undefined;
+      if (payoutIssues.length) {
+        row.payouts = "Нужна проверка";
+        row.payoutsStatus = "needs_review";
       }
+      row.fundingTransferStatus = fundingTransferIssues.length ? "needs_review" : "none";
+      row.status = result.status;
+      row.summary =
+        result.status === "unconfirmed" && result.base
+          ? `Позиции, остаток и сделки XML записаны и перечитаны; результат записи не подтверждён для последующих этапов. ${result.summary}`
+          : result.summary;
+      if (result.status === "unconfirmed")
+        row.unconfirmed = autoProcessPhaseLabel(result.unconfirmed_phase) ?? "XML";
     } catch (error) {
-      if (error instanceof UnconfirmedWriteError) {
-        row.status = "unconfirmed";
-        row.unconfirmed = error.phase;
-        if (row.financialReadbackVerified !== true) row.financialReadbackVerified = false;
-        row.summary = `${row.confirmed?.length ? `${row.confirmed.join("; ")}. ` : "Оригинал сохранён. "}${error.phase}: результат записи не подтверждён точным чтением. ${error.message}`;
-        if (verifiedBase && verifiedAccount) {
-          const sourceItem = sources.items.find(
-            (item) =>
-              item.document_sha256 === outcome.item?.document_sha256 &&
-              item.filename_digest === outcome.item?.filename_digest,
-          );
-          const operationIssues = (sourceItem?.operation_issues ?? []).map((operation) => ({
-            ...operation,
-            declined: sourceItem?.money_decisions?.some(
-              (choice) =>
-                choice.ordinal === operation.occurrence.ordinal &&
-                choice.classification === "unknown" &&
-                choice.status === "confirmed",
-            ),
-          }));
-          const { fundingTransferIssues } = splitBrokerOperationIssues(operationIssues);
-          row.accountId = verifiedAccount.id;
-          row.accountName = verifiedAccount.name;
-          row.positions = verifiedBase.accepted.position_ids.length;
-          row.trades = verifiedBase.accepted.trade_ids.length;
-          row.endingCash = verifiedBase.accepted.cash_reconciliation?.statement_amount ?? null;
-          row.operationIssues = operationIssues;
-          row.payouts = "не подтверждены чтением";
-          row.payoutsStatus = "unavailable";
-          row.fundingTransferStatus = fundingTransferIssues.length ? "needs_review" : "none";
-          row.summary = `${row.confirmed?.length ? `${row.confirmed.join("; ")}. ` : ""}Счёт «${verifiedAccount.name}»: позиции ${row.positions}; остаток ${row.endingCash == null ? "не подтверждён" : formatMoney(row.endingCash)}; сделки ${row.trades}; выплаты ${row.payouts}. ${error.phase}: результат записи не подтверждён точным чтением.`;
-        }
-      } else {
+      const ambiguous =
+        error instanceof ApiClientError && (error.status === 0 || error.status >= 500);
+      if (!ambiguous) {
         row.status = "partial";
-        row.attemptNeedsReview = true;
-        row.summary = `${row.confirmed?.length ? `${row.confirmed.join("; ")}. ` : "Оригинал сохранён; "}${error instanceof Error ? error.message : "результат обработки требует разбора"}`;
-        row.intakeId = outcome?.item?.intake_id ?? undefined;
-        const readback = verifiedBase;
-        const accountReadback = verifiedAccount;
-        if (!readback || !accountReadback) continue;
-        let endingCash: string | null =
-          readback.accepted.cash_reconciliation?.statement_amount ?? null;
-        let payoutCount: number | null = verifiedPayoutCount;
-        try {
-          const [balances, flows] = await Promise.all([
-            listCashBalances(month.id),
-            verifiedPayoutCount === null ? listInvestmentFlows(month.id, accountReadback.id) : null,
-          ]);
-          const balance = balances.find((item) => item.id === readback.accepted.cash_id);
-          if (balance)
-            endingCash =
-              typeof balance.amount === "string" ? balance.amount : balance.amount.amount;
-          if (flows) {
-            payoutCount = flows.filter(
-              (flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend",
-            ).length;
-            verifiedPayoutCount = payoutCount;
-          }
-        } catch {
-          // Keep exact XML facts and report unavailable payout reads honestly.
+        row.summary =
+          error instanceof Error ? error.message : "Автоматическая обработка XML требует проверки.";
+        row.details = error instanceof ApiClientError ? [error.code] : [];
+        continue;
+      }
+      // A composite POST may have committed one or more independent phases.
+      // Never retry it: inspect the source and exact base receipt read-only.
+      row.status = "unconfirmed";
+      row.unconfirmed = "Автоматическая обработка XML";
+      row.summary = "Ответ автоматической обработки не получен; повторная запись не отправлялась.";
+      row.payouts = "не подтверждены чтением";
+      row.payoutsStatus = "unavailable";
+      try {
+        const [sourcesRead, batchesRead] = await Promise.allSettled([
+          readBrokerSources(month.id),
+          listBrokerMonths(month.id),
+        ]);
+        const saved =
+          sourcesRead.status === "fulfilled"
+            ? sourcesRead.value.items.find(
+                (item) =>
+                  item.kind === "mybroker_xml" &&
+                  item.intake_id === intakeId &&
+                  item.document_sha256 === source.document_sha256 &&
+                  item.filename_digest === source.filename_digest,
+              )
+            : undefined;
+        if (saved) row.intakeId = saved.intake_id ?? row.intakeId;
+        const recoverySource = saved ?? (sourcesRead.status === "rejected" ? source : undefined);
+        const recoveryAccount = recoverySource
+          ? accountForReview(recoverySource, mappings, accounts)
+          : null;
+        const recoveryAccountId =
+          saved?.account_id ?? recoveryAccount?.id ?? source.account_id ?? undefined;
+        const base =
+          recoveryAccountId != null && batchesRead.status === "fulfilled"
+            ? batchesRead.value.find(
+                (batch) =>
+                  batch.account_id === recoveryAccountId &&
+                  batch.accepted.document?.document_sha256 === source.document_sha256,
+              )
+            : undefined;
+        if (base) {
+          const exact = await readBrokerMonth(base.request_id);
+          validateMonthReadback(
+            exact,
+            month.id,
+            base.account_id,
+            source.document_sha256,
+            base.request_id,
+          );
+          row.accountId = exact.account_id;
+          row.accountName =
+            accounts.find((account) => account.id === exact.account_id)?.name ??
+            recoveryAccount?.name;
+          row.positions = exact.accepted.position_ids.length;
+          row.trades = exact.accepted.trade_ids.length;
+          row.endingCash = exact.accepted.cash_reconciliation?.statement_amount ?? null;
+          row.financialReadbackVerified = autoProcessFinancialPhasesVerified(
+            exact,
+            saved ?? recoverySource ?? source,
+            month.id,
+          );
+          if (row.financialReadbackVerified) row.status = "processed";
+          else row.status = "unconfirmed";
+          row.confirmed = ["Базовая финансовая запись XML подтверждена независимым чтением"];
+          row.summary = row.financialReadbackVerified
+            ? `Запись XML и применимые денежные этапы подтверждены независимым чтением. ${row.summary}`
+            : `База XML подтверждена; результат последующих этапов обработки не подтверждён. ${row.summary}`;
         }
-        const sourceItem = sources.items.find(
-          (item) =>
-            item.document_sha256 === outcome?.item?.document_sha256 &&
-            item.filename_digest === outcome?.item?.filename_digest,
-        );
-        row.operationIssues = sourceItem?.operation_issues ?? [];
-        const { payoutIssues, fundingTransferIssues } = splitBrokerOperationIssues(
-          row.operationIssues,
-        );
-        row.accountId = accountReadback.id;
-        row.accountName = accountReadback.name;
-        row.positions = readback.accepted.position_ids.length;
-        row.trades = readback.accepted.trade_ids.length;
-        row.endingCash = endingCash;
-        if (payoutCount != null) row.confirmedPayoutCount = payoutCount;
-        row.payouts = payoutIssues.length
-          ? "Нужна проверка"
-          : payoutCount === null
-            ? "не подтверждены чтением"
-            : payoutCountLabel(payoutCount);
-        row.payoutsStatus = payoutIssues.length
-          ? "needs_review"
-          : payoutCount === null
-            ? "unavailable"
-            : "ready";
-        row.fundingTransferStatus = fundingTransferIssues.length ? "needs_review" : "none";
-        row.summary = `Счёт «${accountReadback.name}»: позиции ${readback.accepted.position_ids.length}; остаток ${endingCash == null ? "не подтверждён" : formatMoney(endingCash)}; сделки ${readback.accepted.trade_ids.length}; выплаты ${row.payouts}.`;
+      } catch {
+        row.details = ["auto_process_readback_unavailable"];
       }
     }
   }
-
   if (investmentPdfs.length) {
     if (!xmlFiles.length) {
       for (const { row } of investmentPdfs) {
