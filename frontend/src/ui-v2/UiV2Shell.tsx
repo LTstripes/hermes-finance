@@ -4,7 +4,7 @@ import { Link, useLocation } from "react-router";
 import { subscribeApiWrites } from "../api/client";
 import { Button } from "../components/ui";
 import { queryKeys } from "../queryClient";
-import { headlineKey, overviewQuery } from "./returns/overall";
+import { headlineKey, isUnfilteredOverviewParams, overviewQuery } from "./returns/overall";
 
 import { screenTitle } from "./screenTitle";
 import { rememberInstrumentScroll, restoreInstrumentScroll } from "./instrumentScroll";
@@ -142,15 +142,23 @@ export function UiV2Shell({
         void queryClient.cancelQueries({ type: "inactive" });
         // A pending Returns projection has no writer readback. Cancel before
         // invalidating: cancellation restores the state from before the GET.
-        const pendingReturns = returnsKeys.filter(
+        const returnsToRestart = returnsKeys.filter(
           (queryKey) => queryClient.isFetching({ queryKey, exact: true, type: "active" }) > 0,
         );
-        for (const queryKey of pendingReturns)
+        for (const queryKey of returnsToRestart)
           void queryClient.cancelQueries({ queryKey, exact: true });
         void queryClient.invalidateQueries({ refetchType: "none", predicate });
         // Restore owns its full refresh, including the working month plate.
         if (pathname.startsWith("/api/backups")) return;
-        for (const queryKey of pendingReturns)
+        // A filtered overview has no subtotal to re-enable its settled table
+        // after a batch write. Restart only the mounted read, never the POST.
+        if (
+          pathname === "/api/instruments/reference/batch" &&
+          !isUnfilteredOverviewParams(new URLSearchParams(search)) &&
+          !returnsToRestart.includes(overviewQuery.queryKey)
+        )
+          returnsToRestart.push(overviewQuery.queryKey);
+        for (const queryKey of returnsToRestart)
           void queryClient.refetchQueries({ queryKey, exact: true, type: "active" });
         void queryClient.refetchQueries({
           queryKey: queryKeys.monthWorkingStatus,
@@ -158,7 +166,7 @@ export function UiV2Shell({
           type: "active",
         });
       }),
-    [queryClient],
+    [queryClient, search],
   );
   const current =
     NATIVE_SECTIONS.find((section) =>

@@ -62,7 +62,7 @@ export function InstrumentReferenceBatchAction({ isins }: { isins: string[] }) {
               <button
                 type="button"
                 onClick={() => refresh.mutate(failed.map((item) => item.isin))}
-                disabled={refresh.isPending}
+                disabled={uniqueIsins.length === 0 || refresh.isPending}
               >
                 Повторить только ошибки
               </button>
