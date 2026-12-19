@@ -34,6 +34,15 @@ function sample() {
   return { account, events, row };
 }
 
+test("a conflicting deposit can be a payout without being a refusal", () => {
+  const { account, events, row } = sample();
+  events.push({ ...row, classification: "external_deposit" });
+  expect(payoutExceptions(account)).toEqual([
+    expect.stringContaining("Возможная выплата по счёту 12.05.2030"),
+  ]);
+  expect(payoutExceptions(account)[0]).not.toContain("Не принимать");
+});
+
 test("one saved decision per account operation, never per source reference", () => {
   const { account, events, row } = sample();
   events.push(row, { ...row, source_references: ["another-reference"] });

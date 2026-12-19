@@ -814,6 +814,38 @@ test("settlement can be proved by linked principal despite a missing commission"
   expect(await open()).toHaveTextContent("сходятся до копейки");
 });
 
+test("a shared non-redemption credit does not hide a separate redemption mismatch", async () => {
+  const { redemption, detail, open } = bondCheckFixture();
+  redemption.cash_legs[0].account_cash_kopecks = "9999";
+  const coupon = detail.analysis.events.find((row) => row.kind === "COUPON");
+  if (!coupon) throw new Error("missing coupon");
+  detail.analysis.events.push({
+    ...coupon,
+    event_key: "dividend",
+    kind: "DIVIDEND",
+    cash_legs: [{ ...coupon.cash_legs[0], role: "dividend" }],
+  });
+  const check = await open();
+  expect(check).toHaveTextContent("однозначно связать");
+  expect(check).toHaveTextContent("Погашение по зачислениям (99,99 ₽)");
+  expect(check).not.toHaveTextContent("сходятся");
+});
+
+test("a later coupon sharing the redemption credit blocks amount comparison", async () => {
+  const { redemption, detail, open } = bondCheckFixture();
+  redemption.cash_legs[0].account_cash_kopecks = "9999";
+  detail.analysis.events.push({
+    ...redemption,
+    event_key: "later-coupon",
+    kind: "COUPON",
+    cash_legs: [{ ...redemption.cash_legs[0], role: "coupon" }],
+  });
+  const check = await open();
+  expect(check).toHaveTextContent("однозначно связать");
+  expect(check).not.toHaveTextContent("Погашение по зачислениям");
+  expect(check).not.toHaveTextContent("сходятся");
+});
+
 test.each(["key", "identity", "ownership"] as const)(
   "repeated %s cannot give a positive check",
   async (field) => {
@@ -829,6 +861,7 @@ test.each(["key", "identity", "ownership"] as const)(
     expect(check).toHaveTextContent(/повторяется|однозначно связать/);
     if (field !== "ownership")
       expect(check).toHaveTextContent("Погашение по зачислениям (99,99 ₽)");
+    else expect(check).not.toHaveTextContent("Погашение по зачислениям");
     expect(check).not.toHaveTextContent("сходятся");
   },
 );
