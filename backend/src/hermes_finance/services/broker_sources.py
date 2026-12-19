@@ -681,7 +681,10 @@ def _money_operation_issues(session, view, money_classifications, account_id):
     """Rebuild only actual unresolved money rows from saved source evidence."""
     from hermes_finance.domain.money_security import parse_money_security
     from hermes_finance.services import broker_money
-    from hermes_finance.services.money_instrument_links import MoneyInstrumentResolver
+    from hermes_finance.services.money_instrument_links import (
+        MoneyInstrumentResolver,
+        supports_payout,
+    )
     from hermes_finance.services.source_money_classifications import _is_promo_gift
 
     identity_resolver = None
@@ -765,6 +768,10 @@ def _money_operation_issues(session, view, money_classifications, account_id):
                 # This is a read-only projection: saved derived IDs are never
                 # trusted after their current provider/owner identity stops resolving.
                 resolved_instrument_id, _ = identity_resolver.resolve(security)
+                if not supports_payout(
+                    identity_resolver.instruments.get(resolved_instrument_id), role, currency
+                ):
+                    resolved_instrument_id = None
                 identity_changed = resolved_instrument_id != saved_instrument_id
                 instrument_id = resolved_instrument_id
 

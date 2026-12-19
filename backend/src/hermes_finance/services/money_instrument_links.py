@@ -34,6 +34,16 @@ def _valid_isin(value):
     )
 
 
+def supports_payout(instrument, kind, currency):
+    """Operation eligibility is stricter than the owner's offline crosswalk."""
+    return (
+        instrument is not None
+        and instrument.is_active
+        and instrument.currency == currency == "RUB"
+        and instrument.instrument_type == ("bond" if kind == "coupon" else "stock")
+    )
+
+
 class MoneyInstrumentResolver:
     """Index catalog identifiers, effective MyBroker aliases and owner crosswalks.
 
@@ -203,6 +213,22 @@ class MoneyInstrumentResolver:
         return instrument_id, "linked"
 
 
+def derived_payout_link(security, resolver, currency):
+    """Only persist a manual crosswalk target usable for this particular payout.
+
+    The catalog identity itself remains valid. Instrument returns also consume
+    persisted links, so an unsuitable target must stay unresolved across saves.
+    """
+    target_id, status = resolver.resolve(security)
+    if (
+        target_id is not None
+        and security.reg_number in resolver.reg_isins
+        and not supports_payout(resolver.instruments[target_id], security.kind, currency)
+    ):
+        return None, "unresolved_ambiguous"
+    return target_id, status
+
+
 def apply_money_instrument_link(row, resolver):
     """Derived metadata has no effect on the saved classification decision/time."""
     row.security_reg_number = row.security_issuer = row.instrument_id = None
@@ -223,4 +249,6 @@ def apply_money_instrument_link(row, resolver):
         row.instrument_link_status = "kind_mismatch"
         return
     row.security_reg_number, row.security_issuer = security.reg_number, security.issuer_name
-    row.instrument_id, row.instrument_link_status = resolver.resolve(security)
+    row.instrument_id, row.instrument_link_status = derived_payout_link(
+        security, resolver, row.currency
+    )

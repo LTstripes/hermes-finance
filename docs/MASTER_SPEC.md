@@ -268,6 +268,9 @@ conflicting evidence; an issuer name cannot choose a target. A unique issuer
 match in this account's monthly holdings may preselect an instrument. Saving it
 requires an explicit user click. See the [C5 MyBroker identity and
 candidate rules](ARCHITECTURE_AND_CONTRACTS.md#c5-mybroker_money_candidates-1).
+In **Счета и инструменты → Регистрационные номера** the owner can correct an existing
+registration-to-ISIN link after checking the two instruments and affected draft
+payouts. This action does not record a payout or change closed months.
 The **Выплаты** panel retains the provider forecast action. Saving a source and
 accepting a financial month use their existing separate writers and readbacks.
 The Close checklist keeps its backend-owned readiness.

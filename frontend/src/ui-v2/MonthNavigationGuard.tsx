@@ -49,8 +49,11 @@ export function MonthNavigationGuard({
   }, [blocked, href, token]);
 
   useEffect(() => {
-    if (blocked || !historyGuard.current || window.history.state?.monthNavigationGuard !== token)
-      return;
+    if (blocked) return;
+    // A write can settle while the Back prompt is still waiting for an answer.
+    setDestination(null);
+    setPopPending(false);
+    if (!historyGuard.current || window.history.state?.monthNavigationGuard !== token) return;
     allowPop.current = true;
     historyGuard.current = false;
     window.history.back();
@@ -86,7 +89,7 @@ export function MonthNavigationGuard({
 
   return (
     <ConfirmDialog
-      open={destination !== null || popPending}
+      open={blocked && (destination !== null || popPending)}
       title={pending ? "Сохранение ещё не подтверждено" : discardTitle}
       description={
         pending
