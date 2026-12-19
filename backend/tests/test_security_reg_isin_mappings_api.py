@@ -178,6 +178,17 @@ def test_preview_and_save_relink_only_unbooked_coupon_and_refresh_suggestions(da
                 d["seed"] != issue["occurrence"] for d in prepared["intent"]["money_decisions"]
             )
     with database.session_factory() as session:
+        from hermes_finance.services import source_intake
+
+        # T-Invest refresh revisits both old and new registration codes even
+        # when its reference card still names the same registration number.
+        source_intake._reserve(session)
+        refreshed = security_reg_isin_mappings.relink_reference_drafts_in_reserved_transaction(
+            session, registration_numbers={REG_BOND}
+        )
+        assert refreshed["processed"] == 1
+        assert refreshed["changed"] == 0
+        session.commit()
         rows = session.scalars(
             select(SourceMoneyClassification)
             .where(SourceMoneyClassification.classification == "coupon")

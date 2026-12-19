@@ -28,7 +28,7 @@ from hermes_finance.services import source_intake
 from hermes_finance.services.money_instrument_links import (
     MoneyInstrumentResolver,
     apply_money_instrument_link,
-    supports_payout,
+    derived_payout_link,
 )
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
@@ -318,6 +318,8 @@ def _relink_rows(session, target_regs, reference_drafts_only):
     for row in session.scalars(
         select(SourceMoneyClassification).order_by(SourceMoneyClassification.id)
     ):
+        if reference_drafts_only and row.status != "assumed":
+            continue
         if target_regs is not None:
             if row.classification not in {"coupon", "dividend"}:
                 continue
@@ -343,17 +345,22 @@ def _relink_rows(session, target_regs, reference_drafts_only):
         scope = scopes[row.intake_id]
         if row.intake_id in source_rows:
             from hermes_finance.services.broker_money import effective_occurrence
+            from hermes_finance.services.broker_money_ownership import owners
             from hermes_finance.services.source_money_classifications import source_reference
 
             observation = session.get(SourceIntakeObservation, row.observation_id)
             ordinal = observation.ordinal if observation is not None else None
             native_row = source_rows[row.intake_id].get(ordinal)
-            if native_row is None or effective_occurrence(session, scope["import_id"], native_row):
+            occurrence = dict(import_id=scope["import_id"], section="money", ordinal=ordinal)
+            if (
+                native_row is None
+                or row.source_reference != source_reference(row.intake_id, native_row)
+                or effective_occurrence(session, scope["import_id"], native_row)
+                or owners(session, [occurrence])
+            ):
                 yield row, None
                 continue
-            scope = dict(
-                scope, ordinal=ordinal, reference=source_reference(row.intake_id, native_row)
-            )
+            scope = dict(scope, ordinal=ordinal)
         yield row, scope
 
 
@@ -413,7 +420,6 @@ def _correction_plan(
     session, mapping_id, *, reg_number, expected_isin, expected_updated_at, instrument_id, isin
 ):
     from hermes_finance.services.broker_money import material
-    from hermes_finance.services.broker_money_ownership import owners
 
     mapping = session.get(SecurityRegIsinMapping, mapping_id, populate_existing=True)
     resolver = MoneyInstrumentResolver(session, include_reference_data=True)
@@ -437,31 +443,13 @@ def _correction_plan(
     references = resolver.registration_targets.get(reg_number, set())
     drafts, dependencies, changes = [], [], []
     for row, scope in _relink_rows(session, {reg_number}, reference_drafts_only=True):
-        if (
-            scope is None
-            or row.status != "assumed"
-            or row.amount_kopecks is None
-            or row.amount_kopecks <= 0
-        ):
+        if scope is None or row.amount_kopecks is None or row.amount_kopecks <= 0:
             continue
         security = parse_money_security(row.narrative)
         if not security or security.kind != row.classification or security.reg_number != reg_number:
             continue
-        if "import_id" in scope:
-            occurrence = dict(
-                import_id=scope["import_id"], section="money", ordinal=scope["ordinal"]
-            )
-            if row.source_reference != scope["reference"] or owners(session, [occurrence]):
-                continue
         previous = resolver.instruments.get(row.instrument_id)
-        resolved, status = resolver.resolve(security)
-        will_link = resolved == target.id and supports_payout(
-            target, row.classification, row.currency
-        )
-        # Persisted attribution is also read by instrument returns. A valid owner
-        # crosswalk alone must not attribute an unsuitable payout to this ISIN.
-        if not will_link:
-            resolved, status = None, "unresolved_ambiguous"
+        resolved, status = derived_payout_link(security, resolver, row.currency)
         after = (security.reg_number, security.issuer_name, resolved, status)
         if _link(row) == after:
             continue
@@ -473,7 +461,7 @@ def _correction_plan(
                 "amount_kopecks": str(row.amount_kopecks),
                 "currency": row.currency,
                 "instrument_name": previous.name if previous else None,
-                "will_link": will_link,
+                "will_link": resolved == target.id,
             }
         )
         dependencies.append((scope, material(row), after))

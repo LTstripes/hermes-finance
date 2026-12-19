@@ -609,6 +609,14 @@ def test_correction_revalidates_mapping_and_exact_drafts_under_reservation(db, c
                 session, **selection, preview_token=refreshed["preview_token"]
             )
             assert result["changed"] == len(expected)
+            from hermes_finance.services import source_intake
+
+            source_intake._reserve(session)
+            auto = mappings.relink_reference_drafts_in_reserved_transaction(
+                session, registration_numbers=[REG]
+            )
+            assert auto["changed"] == 0
+            session.commit()
         after = saved_rows(db, intake)
         assert after[2].id == other.id
         for old, new in zip(protected, after, strict=True):
@@ -623,6 +631,41 @@ def test_correction_revalidates_mapping_and_exact_drafts_under_reservation(db, c
                     old.classification,
                     old.updated_at,
                 )
+
+
+@pytest.mark.parametrize("unsuitable", ["currency", "inactive", "kind"])
+def test_correction_preserves_question_on_later_upload_and_classification(
+    db, correction, unsuitable
+):
+    from hermes_finance.persistence import Instrument
+    from hermes_finance.services.source_money_classifications import choose_classification
+
+    _, _, selection = correction
+    with db.session_factory() as session:
+        target = session.get(Instrument, selection["instrument_id"])
+        if unsuitable == "currency":
+            target.currency = "USD"
+        elif unsuitable == "inactive":
+            target.is_active = False
+        else:
+            target.instrument_type = "bond"
+        session.commit()
+        preview = mappings.preview_correction(session, **selection)
+        assert len(preview["drafts"]) == 2 and not any(d["will_link"] for d in preview["drafts"])
+        mappings.correct_mapping(session, **selection, preview_token=preview["preview_token"])
+        # The catalog identity is still explicit and must beat provider suggestions.
+        assert MoneyInstrumentResolver(session).resolve(
+            parse_money_security(DIVIDEND_SECURITY)
+        ) == (target.id, "linked")
+    intake, _ = save_month(
+        db, month=5, candidate_count=0, extra=(("Перевод", DIVIDEND_SECURITY, "12.34"),)
+    )
+    row = saved_rows(db, intake)[0]
+    assert (row.instrument_id, row.instrument_link_status) == (None, "unresolved_ambiguous")
+    with db.session_factory() as session:
+        chosen = choose_classification(session, intake, row.source_reference, "dividend")
+        assert chosen["instrument_id"] is None
+        assert chosen["instrument_link_status"] == "unresolved_ambiguous"
 
 
 def test_correction_preview_omits_already_current_links_and_saves_only_the_delta(db, correction):
