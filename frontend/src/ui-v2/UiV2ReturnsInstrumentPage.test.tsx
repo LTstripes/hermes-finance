@@ -746,6 +746,31 @@ test("account check compares exact kopecks including opening value, one redempti
   expect(check).not.toHaveTextContent("В списке зачислений бумаги его нет");
 });
 
+test("the account check shows a refusal once per operation and withholds a positive result", async () => {
+  const { detail, open } = bondCheckFixture();
+  const coupon = detail.analysis.events[1];
+  for (const key of ["one", "one", "two"])
+    detail.analysis.events.push({
+      ...coupon,
+      event_key: key,
+      kind: "UNRESOLVED",
+      isin: null,
+      effective_isin: null,
+      current: false,
+      counted: false,
+      classification: "unknown",
+      classification_origin: "user_choice",
+      classification_status: "confirmed",
+      reason_codes: ["payout_classification_conflict"],
+      cash_legs: [{ ...coupon.cash_legs[0], role: "unknown", ownership: key }],
+    });
+  const check = await open();
+  expect(check).toHaveTextContent("Возможная выплата по счёту 16.05.2030 · 1,25 ₽");
+  expect(screen.getAllByText(/выбрано «Не принимать»/)).toHaveLength(1);
+  expect(check).toHaveTextContent("Таких операций — 2.");
+  expect(check).not.toHaveTextContent(/сходятся|В списке зачислений бумаги его нет/);
+});
+
 test("balanced arithmetic does not hide a missing purchase and redemption", async () => {
   const { detail, open } = bondCheckFixture();
   detail.analysis.events.splice(2);

@@ -5,6 +5,7 @@ import { money } from "../SourceInstrumentDetail";
 import type { CleanInstrument, InstrumentCard } from "./cards";
 import styles from "./InstrumentCard.module.css";
 import { compareDecimal, dateLabel, validDate } from "./model";
+import { payoutExceptions } from "./payoutExceptions";
 
 type Account = InstrumentCard["accounts"][number];
 type Part = CleanInstrument["pnl"];
@@ -167,7 +168,7 @@ function payoutCheck({ detail, clean }: Account) {
 }
 
 function payoutEvidence({ detail, clean }: Account) {
-  const missing: InstrumentEvent<string>[] = [];
+  const missing = new Map<string, InstrumentEvent<string>>();
   const credits = detail?.credited_payouts;
   if (!detail || !credits) return { missing };
   // apply_clean_detail keys a credited leg as <event_key>/<index>. The credited
@@ -198,7 +199,7 @@ function payoutEvidence({ detail, clean }: Account) {
         issue = `Зачисление ${dateLabel(row.event_date)} (${money(row.net_payout_kopecks)}) не совпадает с операцией ${dateLabel(leg.date)} (${money(leg.account_cash_kopecks)}).`;
       seen.add(key);
     });
-    if (!linked) missing.push(event);
+    if (!linked) missing.set(event.event_key, event);
     else if (unmatched) issue = "В списке зачислений есть только часть выплаты за период.";
   }
   if (seen.size !== byKey.size) issue = "Не для каждого зачисления найдена исходная операция.";
@@ -207,7 +208,22 @@ function payoutEvidence({ detail, clean }: Account) {
 
 export function InstrumentResultCheck({ account, bond }: { account: Account; bond: boolean }) {
   const { clean, detail } = account;
-  if (!clean) return <p>Нет составляющих для сверки по этому счёту.</p>;
+  const counts = new Map<string, number>();
+  for (const message of payoutExceptions(account))
+    counts.set(message, (counts.get(message) ?? 0) + 1);
+  const exceptions = [...counts].map(([message, count]) => (
+    <p key={message}>
+      {message}
+      {count > 1 && ` Таких операций — ${count}.`}
+    </p>
+  ));
+  if (!clean)
+    return (
+      <>
+        <p>Нет составляющих для сверки по этому счёту.</p>
+        {exceptions}
+      </>
+    );
   const {
     opening_value,
     closing_value,
@@ -298,7 +314,13 @@ export function InstrumentResultCheck({ account, bond }: { account: Account; bon
     incomplete && "Для сверки итога не хватает данных.",
     ...gaps,
   ].filter(Boolean);
-  if (!result.length && !missing.length && account.included && !account.reason_codes.length)
+  if (
+    !result.length &&
+    !missing.size &&
+    !exceptions.length &&
+    account.included &&
+    !account.reason_codes.length
+  )
     result.push(
       estimated
         ? "Расчёт за период содержит допущения."
@@ -328,7 +350,8 @@ export function InstrumentResultCheck({ account, bond }: { account: Account; bon
             : "Не подтверждена история с первой покупки."}
         </p>
       )}
-      {missing.map((e) => (
+      {exceptions}
+      {[...missing.values()].map((e) => (
         <p key={e.event_key}>
           {e.isin ? "По бумаге" : "По счёту без привязки к бумаге"} в выписке есть{" "}
           {e.kind === "COUPON" ? "купон" : "дивиденд"} {e.event_date && dateLabel(e.event_date)} ·{" "}
