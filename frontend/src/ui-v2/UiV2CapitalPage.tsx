@@ -410,6 +410,21 @@ function componentStep(label: string, component: CapitalChangeComponent): Bridge
   return null;
 }
 
+const goldGaps = new Map([
+  [
+    "capital_gold_endpoints_unproven",
+    "Для переоценки золота нужны подтверждённые оценки на обе даты.",
+  ],
+  [
+    "capital_gold_scope_unproven",
+    "Золото нельзя сопоставить на две даты из-за типа инструмента или валюты оценки.",
+  ],
+  [
+    "capital_gold_quantity_changed_history_unproven",
+    "Количество золота изменилось. История операций не подтверждена.",
+  ],
+]);
+
 function CapitalFlowChange({
   eyebrow,
   flow,
@@ -442,8 +457,11 @@ function CapitalFlowChange({
         flow.physical_gold_revaluation,
       ]
         .flatMap((component) => component?.items ?? [])
-        .filter((item) => item.amount === null && item.unavailable_hint)
-        .map((item) => item.unavailable_hint as string),
+        .filter((item) => item.amount === null)
+        .flatMap(
+          (item) => item.unavailable_hint || item.reason_codes.map((code) => goldGaps.get(code)),
+        )
+        .filter((hint): hint is string => Boolean(hint)),
     ),
   ];
   const steps: BridgeStep[] = [

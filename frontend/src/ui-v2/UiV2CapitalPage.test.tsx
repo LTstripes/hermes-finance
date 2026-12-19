@@ -1033,10 +1033,18 @@ it("explains the month through income minus expenses and flags unrecorded card s
         reason_codes: ["x"],
       },
       physical_gold_revaluation: {
-        amount: rub("-30.00"),
+        amount: null,
         known_subtotal: rub("-30.00"),
-        items: [{ account_id: 2, instrument_id: 3, amount: rub("-30.00"), reason_codes: [] }],
-        reason_codes: [],
+        items: [
+          { account_id: 2, instrument_id: 3, amount: rub("-30.00"), reason_codes: [] },
+          {
+            account_id: 2,
+            instrument_id: 5,
+            amount: null,
+            reason_codes: ["capital_gold_quantity_changed_history_unproven"],
+          },
+        ],
+        reason_codes: ["capital_gold_quantity_changed_history_unproven"],
       },
       unexplained: rub("-248.00"),
       end: rub("922.00"),
@@ -1053,14 +1061,18 @@ it("explains the month through income minus expenses and flags unrecorded card s
   const residual = await screen.findByTestId("capital-unexplained");
   expect(residual).toHaveTextContent("−248 ₽");
   expect(screen.getByText("Доходы минус расходы")).toBeVisible();
-  expect(screen.getByText("Переоценка золота")).toBeVisible();
+  expect(screen.getByText("Переоценка золота (известная часть)")).toBeVisible();
   expect(screen.queryByText("Прочие изменения")).toBeNull();
   expect(screen.queryByText("Рынок: брокерский и ИИС")).toBeNull();
   expect(
     screen.getByText(/не подтверждено и входит в необъяснённый остаток: изменение стоимости/),
   ).toBeVisible();
   const hints = screen.getByTestId("capital-market-hints");
-  expect(within(hints).getAllByRole("listitem")).toHaveLength(1);
+  expect(within(hints).getAllByRole("listitem")).toHaveLength(2);
+  expect(hints).toHaveTextContent(
+    "Количество золота изменилось. История операций не подтверждена.",
+  );
+  expect(hints).not.toHaveTextContent("capital_gold_");
   expect(residual).toHaveAccessibleDescription(/Пока не подтверждено.*Сверь позиции/);
   expect(hints).toHaveTextContent("Сверь позиции и деньги в капитале с выписками на 30.09.2026.");
   expect(screen.getByTestId("capital-card-hint")).toHaveTextContent(
