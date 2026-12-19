@@ -1,10 +1,11 @@
+import { selectedComparison, selectComparison } from "../api/benchmark";
 import { triggerDownload } from "../lib/download";
 import { brokerOriginalSession } from "../components/month-close/brokerOriginalSession";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { createBackup, listBackups, restoreBackup } from "../api/backups";
-import { ApiClientError, formatApiError } from "../api/client";
+import { type ApiDownload, ApiClientError, formatApiError } from "../api/client";
 import {
   downloadAiAnalysisBundleJson,
   downloadAiAnalysisBundleMarkdown,
@@ -283,6 +284,9 @@ function MonthExportState({
 export default function UiV2DataFilesPage() {
   const [params, setParams] = useSearchParams();
   const queryClient = useQueryClient();
+  const comparison = selectedComparison();
+  const [comparisonWarning, setComparisonWarning] = useState(false);
+  const [includeComparison, setIncludeComparison] = useState(true);
   const [includeAiPurchases, setIncludeAiPurchases] = useState(false);
   const [downloadKind, setDownloadKind] = useState<DownloadKind | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -342,11 +346,20 @@ export default function UiV2DataFilesPage() {
   }
 
   async function downloadAiReview() {
+    setComparisonWarning(false);
     setDownloadKind("ai-review");
     setDownloadError(null);
     setDownloadSuccess(null);
     try {
-      const file = await downloadAiFinancialReviewJson(includeAiPurchases);
+      const selection = includeComparison ? comparison?.selection : undefined;
+      let file: ApiDownload;
+      try {
+        file = await downloadAiFinancialReviewJson(includeAiPurchases, undefined, selection);
+      } catch (error) {
+        if (!selection) throw error;
+        file = await downloadAiFinancialReviewJson(includeAiPurchases);
+        setComparisonWarning(true);
+      }
       triggerDownload(file.blob, file.filename);
       setDownloadSuccess(`Файл ${file.filename} скачан.`);
     } catch (error) {
@@ -414,6 +427,7 @@ export default function UiV2DataFilesPage() {
       return;
     }
     const candidate = restoreCandidate;
+    selectComparison(null);
     mutationInFlightRef.current = "restore";
     setRestoringBackupId(candidate.id);
     setRestoreError(null);
@@ -636,6 +650,12 @@ export default function UiV2DataFilesPage() {
           <div className={styles.cardGrid}>
             <article className={`${styles.card} ${styles.cardRecommended}`}>
               <h2 id="files-exports-title">Отчёт для AI</h2>
+              {comparisonWarning && (
+                <p role="alert">
+                  Сравнение не удалось подтвердить. Отчёт скачан без него. Повтори расчёт в
+                  Доходности.
+                </p>
+              )}
               <p>
                 Ежемесячный файл с капиталом, портфелем, динамикой, пассивным доходом, целями,
                 долгами, недвижимостью, будущими выплатами, сигналами качества и комментариями.
@@ -653,6 +673,17 @@ export default function UiV2DataFilesPage() {
                 />{" "}
                 Включить историю покупок
               </label>
+              {comparison && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={includeComparison}
+                    disabled={downloadKind !== null}
+                    onChange={(e) => setIncludeComparison(e.target.checked)}
+                  />{" "}
+                  Включить сравнение с индексом · {comparison.label}
+                </label>
+              )}
               <div className={styles.buttonRow}>
                 <Button
                   variant="primary"

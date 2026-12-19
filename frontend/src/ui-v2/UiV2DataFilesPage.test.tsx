@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { selectComparison, storeSeries } from "../api/benchmark";
 import type { BackupMetadata } from "../api/types";
 import { createQueryClient, queryKeys } from "../queryClient";
 import { uiV2Months } from "../test/uiV2Fixtures";
@@ -118,6 +119,8 @@ function setup({
         `${suffix === "md" ? "finance_report" : "finance_data"}_2031-08.${suffix}`,
       );
     }
+    if (method === "POST" && url.pathname === "/api/export/ai-financial-review/json")
+      return jsonResponse({}, 409);
     if (method === "GET" && url.pathname === "/api/export/ai-financial-review/json") {
       return downloadResponse("hermes-ai-financial-review.json");
     }
@@ -308,6 +311,41 @@ describe("UI v2 Data files", () => {
     expect(anchorClick.mock.instances[0]).toHaveAttribute("download", "finance_report_2031-08.md");
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:month-export");
+  });
+
+  it("reports a stale comparison and keeps the ordinary AI download available", async () => {
+    const selection = {
+      csv: "TEST",
+      revision: "stale",
+      account_id: 1,
+      start: "2030-01-31",
+      end: "2031-01-31",
+    };
+    storeSeries(selection.csv);
+    selectComparison({ label: "Synthetic · TEST", selection });
+    try {
+      const user = userEvent.setup();
+      const anchor = vi
+        .spyOn(HTMLAnchorElement.prototype, "click")
+        .mockImplementation(() => undefined);
+      vi.stubGlobal("URL", {
+        ...NativeURL,
+        createObjectURL: vi.fn(() => "blob:review"),
+        revokeObjectURL: vi.fn(),
+      });
+      const { calls, mount } = setup();
+      mount();
+      expect(await screen.findByLabelText(/Включить сравнение с индексом/)).toBeChecked();
+      await user.click(screen.getByRole("button", { name: "Выгрузить отчёт для AI" }));
+      await waitFor(() => expect(anchor).toHaveBeenCalledTimes(1));
+      const downloads = calls.filter((c) => c.path.includes("ai-financial-review"));
+      expect(downloads.map((c) => c.method)).toEqual(["POST", "GET"]);
+      expect(JSON.parse(downloads[0].body ?? "{}")).toEqual(selection);
+      expect(await screen.findByText(/Отчёт скачан без него/)).toBeInTheDocument();
+    } finally {
+      selectComparison(null);
+      storeSeries("");
+    }
   });
 
   it("downloads compact by default and includes purchases only on request", async () => {

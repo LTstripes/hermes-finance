@@ -25,6 +25,7 @@ from hermes_finance.api.returns_view import (
     read,
 )
 from hermes_finance.api.settings import session_for_request
+from hermes_finance.services import benchmark
 from hermes_finance.services.returns_overall import (
     read_clean_income,
     read_clean_instrument_card,
@@ -440,3 +441,17 @@ def instrument_card(
         raise HTTPException(422, "returns_selection_invalid", headers={"Cache-Control": "no-store"})
     reader = read_clean_instrument_card if basis == "clean" else read_instrument_card
     return read(reader, session, isin=isin)
+
+
+class BenchmarkResult(DTO):
+    comparison: benchmark.Comparison
+    revision: str
+
+
+@router.post("/benchmark")
+def compare_account(
+    request: benchmark.Input, response: Response, session: Session = Depends(session_for_request)
+) -> BenchmarkResult:
+    no_store(response)
+    comparison, revision = benchmark.read_comparison(session, request)
+    return BenchmarkResult(comparison=comparison, revision=revision)

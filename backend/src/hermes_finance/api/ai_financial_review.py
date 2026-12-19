@@ -10,11 +10,14 @@ from sqlalchemy.orm import Session
 from hermes_finance.api.market_data import moscow_today
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.services.ai_financial_review import (
+    COMPARISON_VERSION,
     SCHEMA_VERSION,
+    StaleComparison,
     ai_financial_review_filename,
     assemble_ai_financial_review,
     canonical_json,
 )
+from hermes_finance.services.benchmark import ExportInput
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
 
 router = APIRouter(prefix="/api/export", tags=["ai-financial-review"])
@@ -35,15 +38,33 @@ def download_ai_financial_review_json(
     include_purchases: bool = Query(default=False),
     session: Session = Depends(session_for_request),
 ) -> Response:
+    return _download(request, forecast_version, generated_at, include_purchases, session, None)
+
+
+@router.post("/ai-financial-review/json")
+def download_with_comparison(
+    request: Request,
+    selection: ExportInput,
+    forecast_version: str = Query(default=DEFAULT_FORECAST_VERSION, min_length=1, max_length=32),
+    generated_at: datetime | None = Query(default=None),
+    include_purchases: bool = Query(default=False),
+    session: Session = Depends(session_for_request),
+) -> Response:
+    return _download(request, forecast_version, generated_at, include_purchases, session, selection)
+
+
+def _download(request, forecast_version, generated_at, include_purchases, session, selection):
     try:
+        version = COMPARISON_VERSION if selection else SCHEMA_VERSION
         if "format_version" in request.query_params:
             raise HTTPException(
-                422, f"AI financial review exports only {SCHEMA_VERSION}; omit format_version."
+                422, f"AI financial review exports only {version}; omit format_version."
             )
         report = assemble_ai_financial_review(
             session,
             forecast_version=forecast_version,
             generated_at=generated_at,
+            benchmark_selection=selection,
             include_purchases=include_purchases,
             evaluated_on=moscow_today(request),
         )
@@ -57,5 +78,7 @@ def download_ai_financial_review_json(
                 "X-Content-Type-Options": "nosniff",
             },
         )
+    except StaleComparison:
+        raise HTTPException(409, "benchmark_changed") from None
     finally:
         session.rollback()

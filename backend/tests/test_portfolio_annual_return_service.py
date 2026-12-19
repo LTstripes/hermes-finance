@@ -536,3 +536,28 @@ def test_inception_declaration_is_sealed_bound_and_not_a_balance_guess(monkeypat
     monkeypatch.setattr(proofs, "_report_rows", lambda *a: [(row, plan)])
     first = START - timedelta(days=1) if change == "first_before" else START
     assert _inception_attested(None, "SYNTH", [view], first) == (change is None)
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("broker_fee_excluded", "excluded_fee_basis"),
+        ("unknown", "overall_small_unknown_assumed_internal"),
+        ("coupon", None),
+        ("dividend", None),
+        ("trade_settlement", None),
+    ],
+)
+def test_comparison_rejects_adjustments_and_estimates_but_retains_internal_payouts(
+    native_evidence, kind, reason
+):
+    from hermes_finance.services.portfolio_annual_evidence import _read_native_history
+
+    native_evidence.add(
+        -100 if kind == "broker_fee_excluded" else 100, classification=kind, status="confirmed"
+    )
+    _, _, _, schedule, reasons, estimates = _read_native_history(
+        None, "SYNTH", native_evidence.selected, {"SYNTH"}, window=(START, END)
+    )
+    assert schedule == ((START, 10000),)
+    assert reasons | estimates == ({reason} if reason else set())

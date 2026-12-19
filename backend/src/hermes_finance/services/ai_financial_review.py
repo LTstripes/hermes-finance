@@ -85,6 +85,7 @@ from hermes_finance.services.risk_allocation import DEFAULT_TOP_N
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
+COMPARISON_VERSION = "3.7.0"
 SCHEMA_VERSION = "3.6.0"
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
@@ -147,13 +148,19 @@ _PLANNED_BUDGET_NOT_ENTERED = "planned_budget_not_entered"
 _PLANNED_BUDGET_MESSAGE = "No planned budget lines were entered; this is not a zero budget."
 
 
+class StaleComparison(ValueError):
+    """Recompute the selection before including changed account data."""
+
+
 class AiFinancialReviewValidationError(RuntimeError):
     """Generated AI financial review failed the declared schema."""
 
 
 def _schema_path(version: str = SCHEMA_VERSION) -> Path:
     filename = (
-        "ai_financial_review.v3_6.schema.json"
+        "ai_financial_review.v3_7.schema.json"
+        if version == COMPARISON_VERSION
+        else "ai_financial_review.v3_6.schema.json"
         if version == SCHEMA_VERSION
         else "ai_financial_review.v3_5.schema.json"
         if version == "3.5.0"
@@ -1892,6 +1899,7 @@ def assemble_ai_financial_review(
     forecast_version: str = DEFAULT_FORECAST_VERSION,
     top_n: int = DEFAULT_TOP_N,
     include_purchases: bool = False,
+    benchmark_selection=None,
 ) -> dict[str, object]:
     """Compose the canonical AI financial review from accepted read models."""
 
@@ -2480,6 +2488,19 @@ def assemble_ai_financial_review(
         "returns_summary",
     ):
         domains[section_name] = _coverage_from_section(sections[section_name])
+    if benchmark_selection is not None:
+        from hermes_finance.services.benchmark import read_comparison
+
+        comparison, revision = read_comparison(session, benchmark_selection)
+        account_ref = account_ref_by_id.get(benchmark_selection.account_id)
+        if not account_ref or benchmark_selection.revision != revision:
+            raise StaleComparison
+        report["schema_version"] = COMPARISON_VERSION
+        report["$schema"] = SCHEMA_URI.replace(SCHEMA_VERSION, COMPARISON_VERSION)
+        sections["returns_summary"]["data"]["benchmark"] = {
+            "account_ref": account_ref,
+            **comparison.model_dump(mode="json"),
+        }
     report = with_short_names(session, report)
     validate_ai_financial_review(report)
     return report

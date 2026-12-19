@@ -17,6 +17,9 @@ SEMANTIC_MODULES = (
     "services/returns_view.py",
     "services/portfolio_annual_return.py",
     "services/portfolio_annual_evidence.py",
+    "services/benchmark.py",
+    "services/benchmark_evidence.py",
+    "services/portfolio_xirr.py",
     "domain/clean_instrument_return.py",
     "domain/instrument_return.py",
     "domain/money_security.py",
@@ -83,13 +86,14 @@ SEMANTIC_MODULES = (
 # V23 adds clean gold FIFO decomposition. Source operands and receipt
 # dependencies stay unchanged; V22 retains exact-dependency compatibility.
 # Reviewed read-performance changes affect listing/cache reuse only; proof derivation is unchanged.
+# Account comparison shares B9 and R08 classified legs, leaving receipts unchanged.
 # B9 adds an independently guarded read projection, without changing receipts.
 # V5 carries dated redemption quantity and scopes structure-only confirmations;
 # compatibility with older proofs
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
     "source_investment_semantics_v33",
-    "89a6b430dcb39630702620ff04715c8884e2f373b7971d626fd1b1297dd2fd25",
+    "b35880c44e1b3433062eb066b61fbf1ce25ef37dcbd8c43e57aeeede834c66c1",
 )
 
 
