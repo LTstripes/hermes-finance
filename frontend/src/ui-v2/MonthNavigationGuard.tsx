@@ -26,8 +26,6 @@ export function MonthNavigationGuard({
   const token = useId();
   const historyGuard = useRef(false);
   const allowPop = useRef(false);
-  const latest = useRef({ pending, onDiscard });
-  latest.current = { pending, onDiscard };
   const blocked = dirty || pending;
 
   useEffect(() => {
@@ -41,8 +39,8 @@ export function MonthNavigationGuard({
     const guardBack = () => {
       if (allowPop.current) return;
       protect();
-      if (!latest.current.pending) setPopPending(true);
-      else setDestination(href);
+      setDestination(null);
+      setPopPending(true);
     };
     window.addEventListener("popstate", guardBack);
     return () => window.removeEventListener("popstate", guardBack);
@@ -73,6 +71,7 @@ export function MonthNavigationGuard({
       if (url.pathname === location.pathname && url.search === location.search) return;
       event.preventDefault();
       event.stopPropagation();
+      setPopPending(false);
       setDestination(next);
     };
     const guardUnload = (event: BeforeUnloadEvent) => {
@@ -105,6 +104,7 @@ export function MonthNavigationGuard({
       onConfirm={() => {
         if (pending) {
           setDestination(null);
+          setPopPending(false);
           return;
         }
         if (popPending) {
