@@ -2124,6 +2124,65 @@ def test_saved_broker_xml_auto_empty_statement_receipt_does_not_block_payout(dat
         assert [row.flow_type for row in flows] == ["coupon"]
 
 
+def test_saved_broker_xml_auto_reselect_after_committed_money_read_failure(database, monkeypatch):
+    from unittest.mock import Mock
+
+    from hermes_finance.persistence import InvestmentCashFlow
+    from hermes_finance.services import broker_money
+
+    target = _prepare_oao_instrument_link_target(database, include_funding=False)
+    client = target["client"]
+    linked = client.post(f"{target['path']}/instrument-link", json=_instrument_link_body(target))
+    assert linked.status_code == 200, linked.text
+    path = f"{target['path']}/xml/{target['intake_id']}/auto-process"
+    files = {"file": (FILENAME, target["xml"], "application/xml")}
+
+    apply = Mock(wraps=broker_money.apply_money)
+    monkeypatch.setattr(broker_money, "apply_money", apply)
+    read_money = broker_money.read_money
+    lost = []
+
+    def fail_first_committed_read(session, request_id):
+        # The initial lookup before Apply must still report a missing receipt.
+        receipt = read_money(session, request_id)
+        if receipt["contract_version"] == "broker_money_v2" and not lost:
+            lost.append(request_id)
+            raise OSError("synthetic V2 read failure after commit")
+        return receipt
+
+    with monkeypatch.context() as fault:
+        fault.setattr(broker_money, "read_money", fail_first_committed_read)
+        first = client.post(path, files=files)
+    assert first.status_code == 200, first.text
+    result = first.json()
+    assert result["status"] == "unconfirmed"
+    assert result["unconfirmed_phase"] == "money"
+    request_id = result["receipts"]["money_request_id"]
+    assert request_id and lost == [request_id]
+    receipt = client.get(f"/api/broker-months/{request_id}").json()
+    assert receipt["contract_version"] == "broker_money_v2"
+    (occurrence,) = receipt["accepted"]["occurrences"]
+    assert target["issue"]["occurrence"].items() <= occurrence.items()
+    assert occurrence["role"] == "coupon"
+    assert occurrence["target_id"] == receipt["targets"][0]["target_id"]
+    assert len(receipt["targets"]) == 1 and receipt["targets"][0]["effective"]
+    with database.session_factory() as session:
+        assert list(session.scalars(select(InvestmentCashFlow.flow_type))) == ["coupon"]
+    committed = _all_month_tables(database)
+
+    retry = client.post(path, files=files)
+    assert retry.status_code == 200, retry.text
+    recovered = retry.json()
+    assert recovered["status"] == "processed", recovered
+    assert recovered["unconfirmed_phase"] is None
+    assert recovered["payout_count"] == 1
+    assert recovered["receipts"]["money_request_id"] == request_id
+    assert recovered["receipts"]["base_request_id"] == result["receipts"]["base_request_id"]
+    assert client.get(f"/api/broker-months/{request_id}").json() == receipt
+    apply.assert_called_once()
+    assert _all_month_tables(database) == committed
+
+
 def test_saved_broker_xml_auto_applies_prepared_payout_and_keeps_funding_review_partial(
     database, monkeypatch
 ):
