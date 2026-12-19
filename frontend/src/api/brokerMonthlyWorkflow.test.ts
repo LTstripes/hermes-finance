@@ -12,6 +12,7 @@ import type { BrokerMonthPreview, BrokerMonthReadback } from "./brokerMonths";
 import type { BrokerSource } from "./brokerSources";
 import type { BrokerSourceOperation } from "./brokerSources";
 import { ApiClientError } from "./client";
+import { mergeBrokerWorkflowFiles, projectBrokerXmlSourceRow } from "./brokerWorkflowProjection";
 
 const api = vi.hoisted(() => ({
   accounts: vi.fn(),
@@ -107,7 +108,7 @@ vi.mock("./statementImport", () => ({
   prepareStatement: api.prepareStatement,
   applyStatement: api.applyStatement,
 }));
-vi.mock("../ui-v2/UiV2StatementImportSection", () => ({
+vi.mock("./statementImportVerification", () => ({
   confirmStatementApply: api.verifyStatement,
 }));
 
@@ -147,6 +148,51 @@ it("keeps coupon and dividend issues in payouts and routes other cash issues to 
     "external_withdrawal",
     "unknown",
   ]);
+});
+
+it("tracks same-filename uploads with different bytes by upload index and digest", async () => {
+  const files = [new File(["first bytes"], "same.xml"), new File(["second bytes"], "same.xml")];
+  const output = await processBrokerMonthlyFiles(
+    month,
+    files,
+    { items: [] },
+    [
+      { index: 0, item: null, error: { code: "invalid_file", message: "bad first" } },
+      { index: 1, item: null, error: { code: "invalid_file", message: "bad second" } },
+    ],
+    [
+      { index: 0, documentSha256: "bytes-a", filenameDigest: "same-name" },
+      { index: 1, documentSha256: "bytes-b", filenameDigest: "same-name" },
+    ],
+  );
+
+  expect(output.files).toHaveLength(2);
+  expect(output.files.map((row) => row.name)).toEqual(["same.xml", "same.xml"]);
+  expect(output.files.map((row) => row.uploadIndex)).toEqual([0, 1]);
+  expect(output.files.map((row) => row.documentSha256)).toEqual(["bytes-a", "bytes-b"]);
+  expect(new Set(output.files.map((row) => row.identityKey)).size).toBe(2);
+});
+
+it("keeps same-byte files with different names as separate upload identities", async () => {
+  const files = [new File(["same bytes"], "first.xml"), new File(["same bytes"], "renamed.xml")];
+  const output = await processBrokerMonthlyFiles(
+    month,
+    files,
+    { items: [] },
+    [
+      { index: 0, item: null, error: { code: "invalid_file", message: "bad first" } },
+      { index: 1, item: null, error: { code: "invalid_file", message: "bad second" } },
+    ],
+    [
+      { index: 0, documentSha256: "same-bytes", filenameDigest: "first-name" },
+      { index: 1, documentSha256: "same-bytes", filenameDigest: "second-name" },
+    ],
+  );
+
+  expect(output.files).toHaveLength(2);
+  expect(output.files.map((row) => row.documentSha256)).toEqual(["same-bytes", "same-bytes"]);
+  expect(output.files.map((row) => row.filenameDigest)).toEqual(["first-name", "second-name"]);
+  expect(new Set(output.files.map((row) => row.identityKey)).size).toBe(2);
 });
 
 function source(identity: string, sha: string): BrokerSource {
@@ -473,6 +519,10 @@ it("processes two mapped XML accounts and an investment PDF after one batch uplo
   ]);
   expect(output.status).toBe("success");
   expect(output.summary).toContain("3/3");
+  expect(output.files.slice(0, 2).map((file) => file.sourceKind)).toEqual([
+    "mybroker_xml",
+    "mybroker_xml",
+  ]);
   expect(output.files.filter((file) => file.accountId != null).map((file) => file.payouts)).toEqual(
     ["0", "0"],
   );
@@ -1874,6 +1924,7 @@ it("applies and verifies only the unambiguous payout subset in a depositary PDF"
       {
         kind: "income_pdf",
         document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
         state: "needs_decision",
         accepted_count: 1,
         row_count: 2,
@@ -1909,6 +1960,7 @@ it("automatically imports and independently rereads an exact depositary payout",
       {
         kind: "income_pdf",
         document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
         state: "financial_data_accepted",
         accepted_count: 1,
         row_count: 1,
@@ -1934,6 +1986,268 @@ it("automatically imports and independently rereads an exact depositary payout",
   expect(api.applyStatement).toHaveBeenCalledTimes(1);
   expect(api.verifyStatement).toHaveBeenCalledTimes(1);
   expect(output.files[1].summary).toContain("выплат проверены повторным чтением");
+});
+
+it("refreshes XML payout counts after a depositary PDF creates a payout", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.flows.mockResolvedValueOnce([]).mockResolvedValueOnce([{ flow_type: "dividend" }]);
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+
+  expect(output.files[0]).toMatchObject({
+    confirmedPayoutCount: 1,
+    payouts: "1 записано",
+    payoutsStatus: "ready",
+  });
+  expect(api.flows).toHaveBeenCalledTimes(2);
+  expect(api.flows).toHaveBeenLastCalledWith(12, 41);
+});
+
+it("refreshes the XML payout count when PDF Apply succeeds but confirmation fails", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.verifyStatement.mockRejectedValueOnce(new Error("confirmation read failed"));
+  api.flows.mockResolvedValueOnce([]).mockResolvedValueOnce([{ flow_type: "dividend" }]);
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+
+  expect(api.applyStatement).toHaveBeenCalledTimes(1);
+  expect(output.files[0]).toMatchObject({
+    confirmedPayoutCount: 1,
+    payouts: "1 записано",
+    payoutsStatus: "ready",
+  });
+  expect(output.files[0].payouts).not.toBe("0");
+  expect(output.files[1].status).toBe("unconfirmed");
+});
+
+it("preserves an unresolved Money readback when the later PDF payout read succeeds", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.readMoney.mockRejectedValueOnce(new Error("Money exact GET unavailable"));
+  api.flows.mockResolvedValueOnce([{ flow_type: "dividend" }]);
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+  const xmlRow = output.files[0];
+
+  expect(xmlRow).toMatchObject({
+    status: "unconfirmed",
+    unconfirmed: "Денежные операции",
+    confirmedPayoutCount: 1,
+    payoutsStatus: "ready",
+    financialReadbackVerified: false,
+  });
+  const recovered = mergeBrokerWorkflowFiles(
+    [xmlRow],
+    [
+      projectBrokerXmlSourceRow(
+        {
+          ...xmlRow,
+          status: "processed",
+          unconfirmed: undefined,
+          financialReadbackVerified: true,
+        },
+        xmlItem,
+      ),
+    ],
+  );
+  expect(recovered[0]).toMatchObject({
+    status: "unconfirmed",
+    unconfirmed: "Денежные операции",
+    financialReadbackVerified: false,
+  });
+});
+
+it("clears a failed initial payout read after the final post-PDF read succeeds", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.flows.mockRejectedValueOnce(new Error("initial flow read failed"));
+  api.flows.mockResolvedValueOnce([{ flow_type: "coupon" }]);
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+
+  expect(output.files[0]).toMatchObject({
+    status: "processed",
+    unconfirmed: undefined,
+    confirmedPayoutCount: 1,
+    payoutsStatus: "ready",
+  });
+});
+
+it("keeps statement evidence review partial after the final payout read succeeds", async () => {
+  api.previewMoney.mockRejectedValueOnce(
+    new ApiClientError(422, {
+      code: "validation_error",
+      message: "statement_trade_evidence_review_required",
+      details: [],
+    }),
+  );
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.flows
+    .mockRejectedValueOnce(new Error("initial flow read failed"))
+    .mockResolvedValueOnce([{ flow_type: "dividend" }]);
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+
+  expect(output.files[0]).toMatchObject({
+    status: "partial",
+    attemptNeedsReview: true,
+    confirmedPayoutCount: 1,
+    payoutsStatus: "ready",
+    financialReadbackVerified: true,
+  });
+  expect(output.status).toBe("partial");
+  expect(output.title).not.toBe("Выписки успешно обработаны");
+});
+
+it("keeps XML payouts unavailable when the post-PDF flow refresh fails", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.flows.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("flow refresh failed"));
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+
+  expect(output.files[0]).toMatchObject({
+    status: "unconfirmed",
+    payouts: "не подтверждены чтением",
+    payoutsStatus: "unavailable",
+  });
+  expect(output.files[0].summary).not.toContain("выплаты 0");
+  expect(api.flows).toHaveBeenCalledTimes(2);
 });
 
 it("keeps a depositary PDF partial and write-free when uploaded alone", async () => {
@@ -2085,6 +2399,7 @@ it("links one exact existing payout candidate without asking for a manual decisi
       {
         kind: "income_pdf",
         document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
         state: "financial_data_accepted",
         accepted_count: 1,
         row_count: 1,

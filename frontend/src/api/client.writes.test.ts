@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { applyGoldHistory } from "../ui-v2/returns/goldHistory";
-import { goldIntentFixture } from "../ui-v2/returns/goldHistoryFixtures";
 import { apiMultipart, apiRequest, subscribeApiWrites } from "./client";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -17,11 +15,10 @@ describe("saved-data write notifications", () => {
           : vi.fn().mockRejectedValue(new TypeError("lost ACK")),
       );
       try {
-        const apply = applyGoldHistory(
-          goldIntentFixture(),
-          "synthetic-digest",
-          "synthetic-request",
-        );
+        const apply = apiRequest("/api/owner-manual-gold-history/apply", {
+          method: "POST",
+          body: { request_id: "synthetic-request" },
+        });
         if (outcome === "saved") await apply;
         else await expect(apply).rejects.toThrow("lost ACK");
         expect(listener).toHaveBeenCalledTimes(1);
