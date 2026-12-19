@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, it, expect, vi } from "vitest";
-import { apiRequest } from "../api/client";
+import { ApiClientError, apiRequest } from "../api/client";
 import { AnnualTaxFacts } from "./AnnualTaxFacts";
 
 vi.mock("../api/client", async (importOriginal) => ({
@@ -77,6 +77,44 @@ describe("Годовая сверка", () => {
     fireEvent.change(screen.getByLabelText(/Счёт для сверки/), { target: { value: "1" } });
     await screen.findByText("Добавить строку документа");
     expect(screen.getByLabelText(/Счёт для сверки/)).toHaveDisplayValue(/Новый счёт/);
+  });
+  it("requires fresh selection when only the opaque account scope changes", async () => {
+    start();
+    request
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce({ ...initial, scope: "replacement" });
+    await screen.findByText("Добавить строку документа");
+    fireEvent.click(screen.getByText("Перечитать"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Выбери счёт снова");
+    expect(screen.queryByText("Добавить строку документа")).toBeNull();
+  });
+  it("preserves input on a version conflict, but clears the form for another account", async () => {
+    start();
+    request
+      .mockResolvedValueOnce(saved)
+      .mockRejectedValueOnce(
+        new ApiClientError(409, { code: "conflict", message: "conflict", details: [] }),
+      )
+      .mockRejectedValueOnce(
+        new ApiClientError(409, {
+          code: "annual_tax_scope_changed",
+          message: "scope",
+          details: [],
+        }),
+      )
+      .mockResolvedValueOnce({ ...initial, scope: "replacement" });
+    fireEvent.click(await screen.findByText("Исправить"));
+    fireEvent.change(screen.getByLabelText("Сумма по документу, ₽"), { target: { value: "1,25" } });
+    fireEvent.click(screen.getByText("Сохранить строку"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Проверь период");
+    expect(screen.getByLabelText("Сумма по документу, ₽")).toHaveValue("1,25");
+    fireEvent.click(screen.getByText("Сохранить строку"));
+    await screen.findByText(/Выбери счёт снова/);
+    expect(screen.queryByText("Сохранить строку")).toBeNull();
+    expect(screen.queryByText("Добавить строку документа")).toBeNull();
+    fireEvent.change(screen.getByLabelText(/Счёт для сверки/), { target: { value: "1" } });
+    fireEvent.click(await screen.findByText("Добавить строку документа"));
+    expect(screen.getByLabelText("Сумма по документу, ₽")).toHaveValue("");
   });
   it("restores the withdrawn head as a new revision", async () => {
     start();

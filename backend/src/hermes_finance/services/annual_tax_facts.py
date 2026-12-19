@@ -4,9 +4,11 @@ import json
 from collections import defaultdict
 from datetime import date
 from typing import Literal
+from uuid import uuid4
+from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from hermes_finance.domain import RubleAmount, TaxBenefitStatus
 from hermes_finance.persistence import (
@@ -130,10 +132,33 @@ def _compare(
     )
 
 
+class AccountScopeChanged(LookupError):
+    """This form no longer identifies the same account."""
+
+
+# SQLite may reuse a deleted account id even with identical catalogue fields.
+# Retire only that account's open annual forms. Database replacement and process
+# restart are already covered by the existing form epoch.
+_account_forms = WeakKeyDictionary()
+
+
+@event.listens_for(Account, "after_insert")
+def _retire_reused_account_id(_mapper, connection, account):
+    forms = _account_forms.get(connection.engine)
+    if forms is not None:
+        forms[account.id] = uuid4().hex
+
+
+@event.listens_for(Account, "after_delete")
+def _discard_account_id(_mapper, connection, account):
+    _account_forms.get(connection.engine, {}).pop(account.id, None)
+
+
 def _scope(session, account_id, year):
+    generation = _account_forms.setdefault(session.connection().engine, {}).get(account_id)
     account = session.get(Account, account_id)
     if account is None or account.account_type not in {"iis", "brokerage"}:
-        raise LookupError("brokerage account required")
+        raise AccountScopeChanged("brokerage account required")
     return Report(
         account_id=account_id,
         account_name=account.name,
@@ -145,6 +170,8 @@ def _scope(session, account_id, year):
                 account_id,
                 account.account_type,
                 account.name,
+                account.external_code,
+                generation,
                 year,
             ]
         ),
@@ -206,10 +233,10 @@ def _flows(session, report):
 def save(session, account_id, year, scope, previous_id, doc):
     session.connection().exec_driver_sql("BEGIN IMMEDIATE")
     report = _scope(session, account_id, year)
+    if report.scope != scope:
+        raise AccountScopeChanged("scope changed")
     versions = _versions(session, report).get(doc.key(), [])
     latest = versions[-1] if versions else None
-    if report.scope != scope:
-        raise ValueError("scope changed")
     if (
         latest
         and latest.document == doc

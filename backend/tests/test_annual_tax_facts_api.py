@@ -285,15 +285,48 @@ def test_unversioned_cash_flow_does_not_supply_a_persistent_payment_link(databas
     assert report(client, account)["rows"][-1]["state"] == "incomparable"
 
 
-def test_reused_account_id_does_not_accept_an_old_scope(database):
+@pytest.mark.parametrize(
+    ("name", "code"), [("B", "synthetic-A"), ("A", "synthetic-B"), ("A", "synthetic-A")]
+)
+def test_reused_account_id_does_not_accept_an_old_scope(database, name, code):
     client = TestClient(create_app(database))
-    account = client.post("/api/accounts", json={"name": "A", "account_type": "iis"}).json()["id"]
+    account = client.post(
+        "/api/accounts", json={"name": "A", "account_type": "iis", "external_code": "synthetic-A"}
+    ).json()["id"]
     original = report(client, account)
     assert client.delete(f"/api/accounts/{account}").status_code == 204
     assert (
-        client.post("/api/accounts", json={"name": "B", "account_type": "iis"}).json()["id"]
+        client.post(
+            "/api/accounts", json={"name": name, "account_type": "iis", "external_code": code}
+        ).json()["id"]
         == account
     )
-    assert report(client, account)["account_name"] == "B"
+    latest = report(client, account)
+    assert latest["account_name"] == name
+    assert latest["scope"] != original["scope"]
+    assert code not in str(latest)
     save(client, original, DOC, expected=409)
     assert report(client, account)["rows"] == []
+    save(client, latest, DOC)
+
+
+def test_external_code_update_retires_only_affected_scope(database):
+    client = TestClient(create_app(database))
+    body = {"name": "A", "account_type": "iis", "external_code": "synthetic-A"}
+    account = client.post("/api/accounts", json=body).json()["id"]
+    first = report(client, account)
+    other = client.post("/api/accounts", json={"name": "B", "account_type": "iis"}).json()["id"]
+    assert first["scope"] == report(client, account)["scope"]
+    before = report(client, other)
+    assert (
+        client.patch(f"/api/accounts/{account}", json={"external_code": "synthetic-B"}).status_code
+        == 200
+    )
+    result = client.post(
+        URL, json={k: first[k] for k in ("scope", "account_id", "tax_year")} | {"document": DOC}
+    )
+    assert (
+        result.status_code == 409 and result.json()["error"]["code"] == "annual_tax_scope_changed"
+    )
+    assert report(client, account)["rows"] == []
+    save(client, before, DOC)

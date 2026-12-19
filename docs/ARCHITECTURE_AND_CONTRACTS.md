@@ -10412,7 +10412,10 @@ affiliation. Coverage is per line. No document proves completeness of a year.
   Missing confirmation, incomparable scope, different and equal are distinct.
 - Migration `0082_annual_tax_facts` adds an empty SQLite table of independent
   document versions. `POST /api/annual-tax-facts` binds account, year and current
-  database/form scope. Source identifier, line and kind identify one chain per
+  database/form scope. The opaque scope includes the external code and changes
+  on ORM account recreation even when SQLite reuses an identical id and fields.
+  HTTP 409 `annual_tax_scope_changed` retires the stale form and requires account
+  reselection. Other conflicts keep the draft. Source identifier, line and kind identify one chain per
   account/year. Store the period, stated coverage and exact decimal RUB string
   or status. No uploaded bytes. Serialize writes. An identical retry returns the
   same version. Correction, restoration or withdrawal requires the current predecessor,

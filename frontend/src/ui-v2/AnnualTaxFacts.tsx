@@ -184,6 +184,7 @@ function Reconciliation({
   const account = accounts.find((a) => a.id === accountId);
   const iis = account?.account_type === "iis";
   const [report, setReport] = useState<AnnualReport>();
+  const prior = useRef<Pick<AnnualReport, "account_id" | "tax_year" | "scope"> | null>(null);
   const [reload, setReload] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -203,14 +204,24 @@ function Reconciliation({
     setError("");
     setNotice("");
     if (!account) {
-      setError("Сведения о счёте изменились. Выбери счёт снова.");
+      prior.current = null;
+      setError("Сведения о счёте изменились. Старая форма закрыта. Выбери счёт снова.");
       return;
     }
     if (valid)
       void annualReport(accountId, year, controller.signal)
         .then((r) => {
           if (controller.signal.aborted) return;
-          if (r.account_name !== account.name || r.account_type !== account.account_type) {
+          const previous = prior.current;
+          const replaced =
+            previous?.account_id === accountId &&
+            previous.tax_year === year &&
+            previous.scope !== r.scope;
+          if (
+            replaced ||
+            r.account_name !== account.name ||
+            r.account_type !== account.account_type
+          ) {
             setAccounts((list) =>
               list.map((a) =>
                 a.id === accountId
@@ -221,6 +232,7 @@ function Reconciliation({
             setAccount(0);
             return;
           }
+          prior.current = { account_id: accountId, tax_year: year, scope: r.scope };
           setReport(r);
         })
         .catch(() => {
@@ -242,6 +254,11 @@ function Reconciliation({
     setError("");
     requestAnimationFrame(() => add.current?.focus());
   }
+  function resetSelection() {
+    setEditor(undefined);
+    setReport(undefined);
+    setAccount(0);
+  }
   async function write(document: TaxDocument) {
     if (!report || saving) return;
     setSaving(true);
@@ -252,12 +269,22 @@ function Reconciliation({
       saved = true;
       const latest = await annualReport(accountId, year);
       const versions = [...latest.rows.map((r) => r.history), ...latest.withdrawn];
-      if (latest.scope !== report.scope || !versions.some((h) => h.at(-1)?.id === id))
-        throw new Error();
+      if (latest.scope !== report.scope) {
+        resetSelection();
+        return;
+      }
+      if (!versions.some((h) => h.at(-1)?.id === id)) throw new Error();
       setReport(latest);
       close();
       setNotice(document.withdrawn ? "Строка отозвана." : "Строка сохранена.");
     } catch (err) {
+      if (
+        err instanceof ApiClientError &&
+        (err.code === "annual_tax_scope_changed" || (saved && err.status === 404))
+      ) {
+        resetSelection();
+        return;
+      }
       setError(
         saved
           ? "Запись сохранена. Не удалось подтвердить текущую версию. Повтори сохранение для проверки."
