@@ -239,6 +239,34 @@
 .fileField label:focus-within {
   outline: 2px solid var(--accent);
 }
+.historyFiles {
+  position: relative;
+  list-style: none;
+  max-height: 184px;
+  overflow: auto;
+  margin: 0 0 12px;
+  padding: 0;
+}
+.historyFiles li {
+  display: grid;
+  grid-template-columns: 140px minmax(120px, 1fr) minmax(180px, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px;
+  min-height: 38px;
+  border-bottom: 1px solid var(--line-2);
+}
+.historyFiles li[aria-current] {
+  box-shadow: inset 3px 0 var(--accent);
+  background: var(--line-2);
+}
+.historyFiles li > span:nth-child(2),
+.activeFile {
+  overflow-wrap: anywhere;
+}
+.activeFile {
+  scroll-margin-top: 100px;
+}
 .exceptions {
   display: grid;
   gap: 12px;

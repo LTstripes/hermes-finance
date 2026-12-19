@@ -98,6 +98,11 @@ export type SpendingRule = {
   category_id: number | null;
 };
 export type FileKind = "statement" | "manual";
+export type StatementInspection = {
+  month: string | null;
+  row_count: number;
+  problem: "invalid_file" | "empty" | "multiple_months" | "period_mismatch" | "too_large" | null;
+};
 export type FileProblem = {
   file: FileKind;
   code: string;
@@ -253,6 +258,11 @@ export const spendingApi = {
       },
     ),
   template: (month: string) => apiDownload(`${root}/manual-template${query({ month })}`),
+  inspectStatement: (file: File, signal: AbortSignal) => {
+    const form = new FormData();
+    form.set("statement", file);
+    return apiMultipart<StatementInspection>(`${root}/history/inspect`, form, signal);
+  },
   preview: (month: string, files: Partial<Record<FileKind, File>>) => {
     const form = new FormData();
     form.set("month", month);
