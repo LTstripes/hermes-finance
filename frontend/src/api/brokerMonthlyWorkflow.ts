@@ -162,11 +162,9 @@ async function autoProcessFinancialPhasesVerified(
   const covered = new Set<string>();
   const v2 = exact.money_acceptance;
   if (v2?.contract_version === "broker_money_v2" && moneyReceiptIsCurrent(v2, exact, monthId)) {
-    addMoneyOccurrences(
-      (v2.accepted as { occurrences?: unknown } | null)?.occurrences,
-      exact.import_id,
-      covered,
-    );
+    const proof = v2.accepted as { occurrences?: unknown } | null;
+    const occurrences = strictMoneyOccurrences(proof?.occurrences, exact.import_id, true);
+    if (occurrences) for (const occurrence of occurrences) covered.add(occurrence);
   }
 
   let v3: MoneyReadback | null | undefined = null;
@@ -206,11 +204,8 @@ async function autoProcessFinancialPhasesVerified(
       typed.issues.length === 0 &&
       ((v3.targets?.length ?? 0) > 0 || hasEmptyTargetEvidence)
     ) {
-      addMoneyOccurrences(proof?.occurrences, exact.import_id, covered);
-      addMoneyOccurrences(proof?.statement_groups, exact.import_id, covered);
-      addMoneyOccurrences(typed.ignored_money, exact.import_id, covered);
-      addMoneyOccurrences(typed.internal_funding, exact.import_id, covered);
-      addMoneyOccurrences(evidence.trade_only_bindings, exact.import_id, covered);
+      const occurrences = v3MoneyOccurrences(proof, typed, exact.import_id);
+      if (occurrences) for (const occurrence of occurrences) covered.add(occurrence);
     }
   }
 
@@ -268,6 +263,7 @@ function moneyTargetsAreCurrent(
     currentByKey.set(key, target);
   }
   const seen = new Set<string>();
+  if (currentByKey.size !== targets.length) return false;
   return targets.every((target) => {
     if (!target.effective || target.exceptions.length > 0) return false;
     const key = JSON.stringify([target.role, target.target_id]);
@@ -277,19 +273,98 @@ function moneyTargetsAreCurrent(
   });
 }
 
-function addMoneyOccurrences(value: unknown, fallbackImportId: number, target: Set<string>) {
-  if (Array.isArray(value)) {
-    for (const row of value) addMoneyOccurrences(row, fallbackImportId, target);
-    return;
+function strictMoneyOccurrences(
+  value: unknown,
+  importId: number,
+  required: boolean,
+): string[] | null {
+  if (!Array.isArray(value) || (required && value.length === 0)) return null;
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+    const occurrence = entry as Record<string, unknown>;
+    if (
+      typeof occurrence.import_id !== "number" ||
+      occurrence.import_id !== importId ||
+      occurrence.section !== "money" ||
+      typeof occurrence.ordinal !== "number" ||
+      !Number.isInteger(occurrence.ordinal)
+    )
+      return null;
+    const key = `${occurrence.import_id}:money:${occurrence.ordinal}`;
+    if (seen.has(key)) return null;
+    seen.add(key);
+    result.push(key);
   }
-  if (!value || typeof value !== "object") return;
-  const row = value as Record<string, unknown>;
-  if (Number.isInteger(row.ordinal)) {
-    const importId = Number.isInteger(row.import_id) ? Number(row.import_id) : fallbackImportId;
-    const section = typeof row.section === "string" ? row.section : "money";
-    target.add(`${importId}:${section}:${Number(row.ordinal)}`);
+  return result;
+}
+
+function optionalMoneyOccurrences(value: unknown, importId: number): string[] | null {
+  if (value === undefined) return [];
+  return strictMoneyOccurrences(value, importId, false);
+}
+
+function v3MoneyOccurrences(
+  proof: Record<string, unknown> | null,
+  typed: Record<string, unknown>,
+  importId: number,
+): string[] | null {
+  if (!proof) return null;
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const add = (keys: string[] | null) => {
+    if (!keys) return false;
+    for (const key of keys) {
+      if (seen.has(key)) return false;
+      seen.add(key);
+      result.push(key);
+    }
+    return true;
+  };
+  if (!add(optionalMoneyOccurrences(proof.occurrences, importId))) return null;
+
+  const statementGroups = proof.statement_groups;
+  if (statementGroups !== undefined) {
+    if (!Array.isArray(statementGroups)) return null;
+    for (const group of statementGroups) {
+      if (!group || typeof group !== "object" || Array.isArray(group)) return null;
+      const occurrences = (group as Record<string, unknown>).occurrences;
+      if (!add(strictMoneyOccurrences(occurrences, importId, false))) return null;
+    }
   }
-  for (const nested of Object.values(row)) addMoneyOccurrences(nested, fallbackImportId, target);
+
+  for (const field of ["ignored_money", "internal_funding"] as const) {
+    const rows = typed[field];
+    if (rows === undefined) continue;
+    if (!Array.isArray(rows)) return null;
+    for (const entry of rows) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+      const row = entry as Record<string, unknown>;
+      if (field === "internal_funding") {
+        const occurrences = strictMoneyOccurrences([row.occurrence], importId, true);
+        if (!add(occurrences)) return null;
+        continue;
+      }
+      const occurrence = row;
+      if (!occurrence || typeof occurrence !== "object" || Array.isArray(occurrence)) return null;
+      const value = occurrence as Record<string, unknown>;
+      const hasImportId = Object.hasOwn(value, "import_id");
+      const hasSection = Object.hasOwn(value, "section");
+      if (
+        (hasImportId && (typeof value.import_id !== "number" || value.import_id !== importId)) ||
+        (hasSection && value.section !== "money") ||
+        typeof value.ordinal !== "number" ||
+        !Number.isInteger(value.ordinal)
+      )
+        return null;
+      const key = `${importId}:money:${value.ordinal}`;
+      if (seen.has(key)) return null;
+      seen.add(key);
+      result.push(key);
+    }
+  }
+  return result;
 }
 
 function accountEvidenceForIdentity(
@@ -1426,7 +1501,7 @@ export async function processBrokerMonthlyFiles(
               ? PAYOUT_READ_UNCONFIRMED_PHASE
               : AUTO_XML_UNCONFIRMED;
           }
-          row.financialReadbackVerified = allPhasesVerified;
+          row.financialReadbackVerified = financialPhasesVerified;
           if (allPhasesVerified) {
             row.status = "processed";
             row.unconfirmed = undefined;
