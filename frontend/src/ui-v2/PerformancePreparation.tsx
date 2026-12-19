@@ -1,6 +1,6 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 
 import { ApiClientError } from "../api/client";
 import { getPerformanceReadiness } from "../api/performance";
@@ -17,6 +17,7 @@ import { isReadinessFresh } from "./CapitalPerformanceSummary";
 import { type PerformanceContext, performanceDetailHref } from "./capitalPerformanceContext";
 import { diagnosticCopy } from "./capitalPerformanceCopy";
 import { HistoricalMembership } from "./HistoricalMembership";
+import { portfolioSelectionQuery } from "./returns/portfolioSelection";
 import styles from "./UiV2CapitalPerformance.module.css";
 
 type Save = (path: string, method: "POST" | "PATCH", body: unknown) => Promise<void>;
@@ -646,12 +647,48 @@ function AccountPreparation({
 
 export function PerformancePreparation({
   accounts,
+  retryAccounts,
   context,
+  membershipGaps,
 }: {
   accounts: Account[] | undefined;
   context: PerformanceContext;
+  membershipGaps?: number[];
+  retryAccounts?: () => void;
 }) {
   const [params, setParams] = useSearchParams();
+  const { hash } = useLocation();
+  const navigate = useNavigate();
+  const selector = useRef<HTMLSelectElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const membership = params.get("prepare_reason") === "membership_history";
+  const selection = membership && params.get("portfolio_selection");
+  const returnTo = selection
+    ? `/v2/returns?${portfolioSelectionQuery(new URLSearchParams(selection))}`
+    : null;
+  // The diagnostics and the monthly overview expand above this anchor asynchronously.
+  const overviewLoading = useIsFetching({ queryKey: ["returns", "overview"] }) > 0;
+  const loaded = accounts !== undefined && (!returnTo || membershipGaps !== undefined);
+  const target = loaded ? selector : !accounts && retryAccounts ? retryButton : heading;
+  const previousTarget = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!membership || hash !== "#performance-preparation") {
+      previousTarget.current = null;
+      return;
+    }
+    // Follow the loading state only while the user hasn't tabbed away.
+    const active = document.activeElement;
+    if (previousTarget.current && active !== previousTarget.current && active !== document.body)
+      return;
+    previousTarget.current = target.current;
+    target.current?.focus();
+    target.current?.scrollIntoView?.({ block: "center" });
+  }, [target, hash, membership]);
+  useEffect(() => {
+    if (returnTo && !overviewLoading && target.current === document.activeElement)
+      target.current?.scrollIntoView?.({ block: "center" });
+  }, [returnTo, overviewLoading, target]);
   const raw =
     params.get("prepare_account") ??
     (context.accountId === null ? null : String(context.accountId));
@@ -666,29 +703,50 @@ export function PerformancePreparation({
       aria-label="Подготовка данных"
       className={`${styles.composition} ${styles.preparation}`}
     >
-      <h3>Подготовка данных</h3>
-      {params.get("prepare_reason") ? (
+      <h3 ref={heading} tabIndex={-1}>
+        {membership ? "История участия счетов" : "Подготовка данных"}
+      </h3>
+      {!membership && params.get("prepare_reason") ? (
         <p>Проверяем: {diagnosticCopy(params.get("prepare_reason") ?? "unknown_reason").title}</p>
       ) : null}
       <p>
-        Сверь операции и отдельно подтверди полноту каждого вида истории. Интервал: {context.start}{" "}
-        — {context.end}.
+        {membership
+          ? "Сверь интервалы участия счёта. Текущий флажок менять не нужно."
+          : "Сверь операции и отдельно подтверди полноту каждого вида истории."}{" "}
+        Интервал: {context.start} — {context.end}.
       </p>
+      {returnTo && (
+        <p>
+          <Link to={returnTo}>Вернуться к результату портфеля</Link>
+        </p>
+      )}
       <label>
         Счёт для проверки
         <select
+          ref={selector}
           aria-label="Счёт для проверки"
+          disabled={!accounts}
           value={selected ?? ""}
           onChange={(e) => {
             const next = new URLSearchParams(params);
             if (e.target.value) next.set("prepare_account", e.target.value);
             else next.delete("prepare_account");
-            void setParams(next);
+            if (returnTo) void navigate({ search: next.toString(), hash }, { replace: true });
+            else void setParams(next);
           }}
         >
-          <option value="">Выбери счёт</option>
+          <option value="">
+            {retryAccounts && !accounts
+              ? "Список счетов недоступен"
+              : !loaded
+                ? "Проверяем историю участия…"
+                : returnTo && !membershipGaps?.length && !selected
+                  ? "Нет подтверждённого списка счетов для проверки"
+                  : "Выбери счёт"}
+          </option>
           {accounts
             ?.filter((a) => context.scope === "portfolio" || a.id === context.accountId)
+            .filter((a) => !returnTo || membershipGaps?.includes(a.id) || a.id === selected)
             .map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name}
@@ -696,7 +754,18 @@ export function PerformancePreparation({
             ))}
         </select>
       </label>
-      {raw && (!account || (context.scope === "account" && selected !== context.accountId)) ? (
+      {!accounts ? (
+        retryAccounts ? (
+          <p role="alert">
+            Не удалось прочитать список счетов.{" "}
+            <button ref={retryButton} type="button" onClick={retryAccounts}>
+              Повторить загрузку счетов
+            </button>
+          </p>
+        ) : (
+          <p role="status">Загружаем список счетов…</p>
+        )
+      ) : raw && (!account || (context.scope === "account" && selected !== context.accountId)) ? (
         <p role="alert">Счёт подготовки не соответствует контексту. Выбери его явно.</p>
       ) : account ? (
         <>
@@ -713,11 +782,13 @@ export function PerformancePreparation({
           />
         </>
       ) : null}
-      <p>
-        <Link to={performanceDetailHref(context)}>
-          Вернуться к доходности с тем же периодом и охватом
-        </Link>
-      </p>
+      {!returnTo && (
+        <p>
+          <Link to={performanceDetailHref(context)}>
+            Вернуться к доходности с тем же периодом и охватом
+          </Link>
+        </p>
+      )}
     </section>
   );
 }

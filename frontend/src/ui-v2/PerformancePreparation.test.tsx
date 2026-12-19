@@ -99,6 +99,40 @@ function setup(raw = "1") {
 }
 
 describe("Owner preparation", () => {
+  it("focuses the membership choice and returns only to the original portfolio filters", () => {
+    const filters =
+      "view=portfolio&mode=custom&asset_class=stock&asset_class=bond&start=2030-05-01&end=2030-05-31";
+    const params = new URLSearchParams({
+      prepare_reason: "membership_history",
+      portfolio_selection: `${filters}&unrelated=ignore`,
+    });
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={[`/v2/returns/account?${params}#performance-preparation`]}>
+          <PerformancePreparation
+            accounts={[1, 2, 3].map((id) => ({ id, name: `Synthetic ${id}` }) as Account)}
+            context={{ ...context, scope: "portfolio", accountId: null }}
+            membershipGaps={[2, 3]}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const choice = screen.getByLabelText("Счёт для проверки");
+    expect(choice).toHaveFocus();
+    expect(choice).toHaveValue("");
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Выбери счёт",
+      "Synthetic 2",
+      "Synthetic 3",
+    ]);
+    expect(screen.getByRole("link", { name: "Вернуться к результату портфеля" })).toHaveAttribute(
+      "href",
+      `/v2/returns?${filters}`,
+    );
+    expect(getPreparation).not.toHaveBeenCalled();
+    expect(savePreparation).not.toHaveBeenCalled();
+  });
+
   it("requires independent explicit zero-crossing attestation and rereads both metrics", async () => {
     vi.mocked(savePreparation).mockImplementation(async (_path, _method, body) => {
       const saved = { id: 7, ...(body as object) };

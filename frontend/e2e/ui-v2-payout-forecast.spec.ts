@@ -598,6 +598,45 @@ for (const viewport of [{ name: "desktop", width: 1366, height: 900 }]) {
   });
 }
 
+test("ui-v2 payout forecast: saved calendar without eligible positions @viewport-owned", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1024, height: 682 });
+  const api = await installPayoutApi(page);
+  await page.route("**/api/months/12/draft-payouts", (route) =>
+    route.fulfill({
+      json: {
+        reporting_month_id: 12,
+        snapshot_date: payoutMonth.snapshot_date,
+        status: "draft",
+        context_digest: "a".repeat(64),
+        view_digest: "b".repeat(64),
+        eligible_positions: 0,
+        items: [],
+      },
+    }),
+  );
+  await page.goto("/v2/data/payouts?month=12");
+  const main = page.getByRole("region", { name: "Основной прогноз" });
+  const read = main.getByRole("button", { name: "Перечитать календарь" });
+  const refresh = await expectForecastActions(main);
+  await expect(refresh).toBeDisabled();
+  await expect(refresh).toHaveAccessibleDescription("Запросит обновление у Т-Инвест.");
+  await expect(read).toHaveAccessibleDescription(/сохранённый прогноз без запроса к Т-Инвест/);
+  await expect(main.locator("dd").first()).toHaveText("≈ 300 ₽");
+  await main.screenshot({ path: testInfo.outputPath("saved-forecast.png") });
+  const before = api.calls.length;
+  await read.press("Enter");
+  await expect
+    .poll(() =>
+      api.calls.slice(before).some((call) => call.startsWith("GET /api/payouts/calendar?")),
+    )
+    .toBe(true);
+  await expect(read).toBeEnabled();
+  expect(api.posts).toEqual([]);
+  await assertNoPageOverflow(page);
+});
+
 for (const scope of ["draft", "current"] as const) {
   test(`ui-v2 payout forecast: explicit keyboard refresh for ${scope} confirms calendar readback`, async ({
     page,

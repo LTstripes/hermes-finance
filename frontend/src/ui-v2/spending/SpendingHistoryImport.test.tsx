@@ -1,0 +1,318 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router";
+import { afterEach, expect, it, vi } from "vitest";
+import SpendingImportPage from "./SpendingImportPage";
+
+vi.mock("../UiV2Shell", () => ({
+  UiV2Shell: ({ header, children }: { header: ReactNode; children: ReactNode }) => (
+    <>
+      {header}
+      {children}
+    </>
+  ),
+}));
+afterEach(() => vi.unstubAllGlobals());
+
+const jan = "2021-01";
+const feb = "2021-02";
+const csv = (name: string) => new File(["synthetic"], name, { type: "text/csv" });
+const saved = {
+  month: jan,
+  loaded: true,
+  has_statement: true,
+  has_manual: false,
+  open_exceptions: { count: 2 },
+};
+const receipt = { month: saved, added: 2, changed: 0, removed: 1 };
+const button = (name: string) => screen.getByRole("button", { name });
+const consent = () => screen.getByRole("checkbox", { name: /Понимаю/ });
+
+function setup(
+  extra: (path: string, body: RequestInit["body"]) => Promise<Response>,
+  previewExtra?: () => object,
+) {
+  const requests: string[] = [];
+  const previews: string[] = [];
+  let retry = false;
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    const route = path.replace("/api/spending/", "");
+    requests.push(`${init.method ?? "GET"} ${route}`);
+    if (route === "categories") return Response.json([]);
+    if (route.startsWith("exceptions?")) return Response.json({ items: [] });
+    if (route === "history/inspect" || route === "preview") {
+      const body = init.body as FormData;
+      const file = body.get("statement") as File;
+      if (route === "history/inspect") {
+        if (Array.from(body.keys()).join(",") !== "statement") throw new Error();
+        if (file.name === "retry.csv" && !retry) {
+          retry = true;
+          throw new Error();
+        }
+        const problem = file.name === "bad.csv" ? "multiple_months" : null;
+        return Response.json({
+          month: problem ? null : file.name === "later.csv" ? feb : jan,
+          row_count: 2,
+          problem,
+        });
+      }
+      const month = body.get("month");
+      previews.push(`${month} ${file.name} ${body.has("manual")}`);
+      return Response.json({
+        month,
+        preview_id: month,
+        applicable: true,
+        exceptions: [],
+        file_errors: [],
+        sets: [{ kind: "statement", label: "Счёт", removed_items: [], removed: 1 }],
+        coverage: { full: true },
+        out_of_month: { count: 0 },
+        entry_links: [],
+        technical: { count: 0 },
+        processing: { count: 0 },
+        removed: 1,
+        blocking: { needs_removal_confirmation: true },
+        ...previewExtra?.(),
+      });
+    }
+    return extra(route, init.body);
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={["/v2/spending/import?month=2020-06"]}>
+        <SpendingImportPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const select = (...names: string[]) =>
+    fireEvent.change(screen.getByLabelText("Выбрать несколько выписок"), {
+      target: { files: names.map(csv) },
+    });
+  return { requests, previews, select };
+}
+
+it("waits for readback before previewing the next month and resets removal consent", async () => {
+  let release!: (value: Response) => void;
+  const readback = new Promise<Response>((resolve) => {
+    release = resolve;
+  });
+  const { requests, previews, select } = setup(async (path) =>
+    path === `months/${jan}` ? readback : Response.json(receipt),
+  );
+  select("later.csv", "first.csv");
+  await screen.findByText("Что изменится в январе 2021");
+  expect(button("Применить")).toBeDisabled();
+  fireEvent.click(consent());
+  fireEvent.click(button("Применить"));
+  expect(await screen.findByText("Применяем…")).toBeDisabled();
+  expect(button("Пропустить месяц")).toBeDisabled();
+  expect(previews).toEqual([`${jan} first.csv false`]);
+  fireEvent.click(screen.getByText("← К расходам"));
+  expect(await screen.findByRole("alertdialog")).toHaveTextContent(
+    "Сохранение ещё не подтверждено",
+  );
+  fireEvent.click(button("Остаться"));
+  release(Response.json(saved));
+  await screen.findByText("Что изменится в феврале 2021");
+  expect(previews).toEqual([`${jan} first.csv false`, `${feb} later.csv false`]);
+  expect(requests).toContain(`GET months/${jan}`);
+  expect(consent()).not.toBeChecked();
+  expect(button("Применить")).toBeDisabled();
+  fireEvent.click(button("Пропустить месяц"));
+  expect(screen.getByRole("link", { name: "Открыть расходы" })).toHaveAttribute(
+    "href",
+    `/v2/spending?month=${jan}`,
+  );
+  expect(screen.getByText("Пропущено")).toBeVisible();
+});
+
+it("isolates invalid files and duplicate months without losing the active draft", async () => {
+  const { previews, select } = setup(async () => Response.error());
+  select("bad.csv", "first.csv", "duplicate.csv", "later.csv");
+  await screen.findByText("Что изменится в феврале 2021");
+  expect(screen.getAllByText("Несколько выписок за один месяц")).toHaveLength(2);
+  expect(screen.getByText("Операции за несколько месяцев")).toBeVisible();
+  fireEvent.click(button("Показать проблемы (3)"));
+  expect(document.activeElement).toHaveTextContent("bad.csv");
+  fireEvent.click(consent());
+  fireEvent.click(button("Убрать duplicate.csv"));
+  expect(consent()).toBeChecked();
+  expect(previews).toEqual([`${feb} later.csv false`]);
+  fireEvent.click(button("Пропустить месяц"));
+  fireEvent.click(button("Пропустить"));
+  await screen.findByText("Что изменится в январе 2021");
+  expect(previews.at(-1)).toEqual(`${jan} first.csv false`);
+  expect(consent()).not.toBeChecked();
+  fireEvent.click(screen.getByText("← К расходам"));
+  expect(await screen.findByRole("alertdialog")).toHaveTextContent("Выйти из загрузки истории?");
+});
+
+it("retries inspection and uses only the receipt after a lost Apply response", async () => {
+  const { requests, select } = setup(async (path) => {
+    if (path.endsWith("/apply")) throw new Error();
+    return Response.json(receipt);
+  });
+  select("retry.csv");
+  fireEvent.click(await screen.findByRole("button", { name: "Повторить retry.csv" }));
+  await screen.findByText("Что изменится в январе 2021");
+  fireEvent.click(consent());
+  fireEvent.click(button("Применить"));
+  fireEvent.click(await screen.findByRole("button", { name: "Проверить сохранение ещё раз" }));
+  await screen.findByText("Сохранено 1 из 1");
+  expect(screen.getByText("Только выписка")).toBeVisible();
+  expect(requests.filter((path) => path.endsWith("/apply"))).toEqual([`POST preview/${jan}/apply`]);
+  expect(requests).toContain(`GET preview/${jan}/result`);
+  await userEvent.click(screen.getByRole("link", { name: "Разобрать (2)" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Загрузить заново" }));
+  expect(await screen.findByLabelText("Выбрать несколько выписок")).toBeVisible();
+  expect(requests.filter((path) => path === "POST history/inspect")).toHaveLength(2);
+});
+
+it("starts a new preview if a late duplicate replaces a skipped draft", async () => {
+  const { previews, select } = setup(async () => Response.error());
+  select("retry.csv", "first.csv");
+  await screen.findByText("Что изменится в январе 2021");
+  fireEvent.click(consent());
+  fireEvent.click(button("Повторить retry.csv"));
+  await screen.findAllByText("Несколько выписок за один месяц");
+  expect(button("Применить")).toBeDisabled();
+  fireEvent.click(button("Пропустить месяц"));
+  fireEvent.click(button("Пропустить"));
+  await screen.findByText("Что изменится в январе 2021");
+  expect(previews).toEqual([`${jan} first.csv false`, `${jan} retry.csv false`]);
+  expect(consent()).not.toBeChecked();
+});
+
+it("does not offer to overwrite a month already saved when inspection is retried", async () => {
+  const { previews, select } = setup(async (path) =>
+    Response.json(path.endsWith("/apply") ? receipt : saved),
+  );
+  select("retry.csv", "first.csv");
+  await screen.findByText("Что изменится в январе 2021");
+  fireEvent.click(consent());
+  fireEvent.click(button("Применить"));
+  await screen.findByText("Сохранено 1 из 2");
+  fireEvent.click(button("Повторить retry.csv"));
+  await screen.findByText("Несколько выписок за один месяц");
+  expect(screen.getByText("Сохранено")).toBeVisible();
+  expect(previews).toEqual([`${jan} first.csv false`]);
+  expect(screen.queryByRole("button", { name: "Применить" })).toBeNull();
+});
+
+it("drops older review counts when another month may have changed merchant rules", async () => {
+  const { select } = setup(async (path) => {
+    const month = { ...saved, month: path.includes(feb) ? feb : jan };
+    return Response.json(path.endsWith("/apply") ? { ...receipt, month } : month);
+  });
+  select("first.csv", "later.csv");
+  for (const title of ["Что изменится в январе 2021", "Что изменится в феврале 2021"]) {
+    await screen.findByText(title);
+    fireEvent.click(consent());
+    fireEvent.click(button("Применить"));
+  }
+  await screen.findByText("Сохранено 2 из 2");
+  expect(screen.getByRole("link", { name: "Открыть" })).toHaveAttribute(
+    "href",
+    `/v2/spending?month=${jan}`,
+  );
+  expect(screen.getByRole("link", { name: "Разобрать (2)" })).toHaveAttribute(
+    "href",
+    `/v2/spending/import?month=${feb}&review=1`,
+  );
+});
+
+it.each(["unchanged", "occupied", "recurrence removed"])(
+  "restores compatible links in order after a lost response (%s)",
+  async (changed) => {
+    const ids: number[] = [];
+    const remembered: boolean[] = [];
+    const match = {
+      id: "entry:4",
+      expense_entry_id: 4,
+      recurring: changed === "recurrence removed",
+      group: "entry_link",
+      category: "Продукты",
+      amount: { amount: "500.00" },
+      candidates: [
+        { id: 1, description: "Покупка", amount_kopecks: 50000, operation_date: "2021-01-02" },
+      ],
+    };
+    const link = (id: number) => ({
+      expense_entry_id: id,
+      automatic: true,
+      entry_category: "Продукты",
+      operation_ids: [id],
+      diary_amount: { amount: "500.00" },
+      month_amount: { amount: "800.00" },
+    });
+    const { select } = setup(
+      async (_path, body) => {
+        const decision = JSON.parse(String(body)).entry_links[0];
+        ids.push(decision.expense_entry_id);
+        if (decision.action === "link") remembered.push(decision.remember);
+        if (ids.length === 3) throw new Error();
+        return Response.json({
+          preview_id: jan,
+          month: jan,
+          applicable: true,
+          exceptions:
+            ids.at(-1) === 1 ? [{ ...match, recurring: match.recurring && ids.length === 1 }] : [],
+          file_errors: [],
+          sets: [{ kind: "statement", label: "Счёт", removed_items: [], removed: 0 }],
+          entry_links: [link(2)],
+          coverage: { full: true },
+          out_of_month: { count: 0 },
+          technical: { count: 0 },
+          processing: { count: 0 },
+          blocking: { needs_removal_confirmation: false },
+        });
+      },
+      () => ({
+        exceptions: [{ ...match, recurring: match.recurring && !ids.length }],
+        entry_links: [
+          {
+            ...link(changed === "occupied" && ids.length ? 3 : 1),
+            confirmed: true,
+            operation_ids: [1],
+          },
+          link(2),
+        ],
+      }),
+    );
+    select("first.csv");
+    fireEvent.click(await screen.findByText("Связано автоматически: 2"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Отменить связь" })[0]);
+    await screen.findByText("Связано автоматически: 1");
+    fireEvent.click(button("Пропустить месяц"));
+    fireEvent.click(button("Остаться"));
+    fireEvent.click(screen.getByRole("radio", { name: "Это она" }));
+    await screen.findByText(/✓ Это она/);
+    fireEvent.click(button("Отменить связь"));
+    fireEvent.click(await screen.findByRole("button", { name: "Проверить заново" }));
+    if (changed !== "unchanged") await screen.findByText("Не все решения перенесены");
+    if (changed === "occupied") {
+      expect(ids).toEqual([1, 4, 2]);
+      return;
+    }
+    await waitFor(() => expect(button("Применить")).toBeEnabled());
+    if (changed === "recurrence removed") {
+      expect(ids).toEqual([1, 4, 2, 1]);
+      fireEvent.click(screen.getByRole("radio", { name: "Это она" }));
+      await screen.findByText(/✓ Это она/);
+      expect(remembered).toEqual([true, false]);
+    }
+    expect(ids).toEqual([1, 4, 2, 1, 4]);
+  },
+);
+
+it("keeps the existing single-month form once a file is selected", () => {
+  setup(async () => Response.error());
+  fireEvent.change(screen.getByLabelText("Выписка Альфа-Банка (CSV)"), {
+    target: { files: [csv("first.csv")] },
+  });
+  expect(screen.queryByLabelText("Выбрать несколько выписок")).toBeNull();
+  expect(screen.getByLabelText("Ручной файл (.md)")).toBeEnabled();
+  expect(button("Проверить")).toBeEnabled();
+});

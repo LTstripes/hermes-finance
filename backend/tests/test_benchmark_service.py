@@ -1,0 +1,259 @@
+"""Synthetic one-account, exact-date comparison and its read-only export."""
+
+from datetime import UTC, date, datetime
+from decimal import Decimal
+
+import pytest
+from fastapi.testclient import TestClient
+from test_ai_analysis_bundle_export import _forbid_sql_writes
+from test_r08_02_portfolio_xirr import _history
+from test_source_monthly_returns_service import save_month
+from test_statement_import_mybroker import ACCOUNT, ISIN
+
+from hermes_finance.domain.xirr import XirrCashFlow
+from hermes_finance.main import create_app
+from hermes_finance.persistence import Account, BrokerIdentityMapping
+from hermes_finance.services import benchmark
+from hermes_finance.services.instruments import create_instrument
+from hermes_finance.statement_import.mybroker import PROVIDER
+
+START = date(2030, 1, 31)
+MID = date(2030, 6, 1)
+END = date(2031, 1, 31)
+CSV = "SYNTH;Fixture;v1;RUB;total_return;net;after_costs\ndate;level\n2030-01-31;100\n2030-06-01;100\n2031-01-31;110"
+API = "/api/returns/benchmark"
+EXPORT = "/api/export/ai-financial-review/json"
+
+
+def result(csv=CSV, opening=10_000, closing=11_000, moves=()):
+    series, levels = benchmark.parse_series(csv)
+    out = benchmark.Comparison(
+        start=START, end=END, series=series, account_basis="account_xirr", short_period=False
+    )
+    return benchmark.compare(
+        out,
+        levels,
+        [
+            XirrCashFlow(START, -opening),
+            *[XirrCashFlow(*f) for f in moves],
+            XirrCashFlow(END, closing),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "RUB:USD",
+        "total_return:price",
+        ";100:;0",
+        ";100:;-1",
+        ";100:;NaN",
+        ";100:;",
+        "2030-06-01:2030-01-31",
+        "Fixture:C/path",
+    ],
+)
+def test_series_refuses_unsupported_and_malformed_rows(change):
+    with pytest.raises(ValueError):
+        benchmark.parse_series(CSV.replace(*change.split(":")))
+
+
+@pytest.mark.parametrize("level,rate", [(90, "-0.1"), (100, "0"), (110, "0.1")])
+def test_equal_paths_are_neutral(level, rate):
+    r = result(CSV.replace(";110", f";{level}"), closing=level * 100)
+    assert r.actual_minus_conditional_kopecks == "0"
+    assert Decimal(r.actual_xirr) == Decimal(r.conditional_xirr) == Decimal(rate)
+
+
+def test_boundary_and_same_day_external_legs_do_not_earn_income():
+    r = result(
+        CSV.replace(";110", ";100"),
+        moves=[(START, -10), (MID, 11000), (MID, -2000), (END, 100)],
+        closing=910,
+    )
+    assert r.actual_minus_conditional_kopecks == "0"
+    assert r.conditional_kopecks == "910"
+    assert Decimal(r.actual_xirr) == Decimal(r.conditional_xirr) == 0
+    assert [f.event_date for f in r.observations] == [START, START, MID, MID, END, END]
+    assert all(f.level_date == f.event_date for f in r.observations)
+
+
+@pytest.mark.parametrize("day", [START, MID, END])
+def test_missing_weekend_or_boundary_never_uses_adjacent_quote(day):
+    r = result(
+        CSV.replace(str(day), str(day.replace(day=day.day - 1 if day.day > 1 else 2))),
+        moves=[(MID, -10)],
+    )
+    assert r.reason_codes == ("missing_level",)
+    assert r.blocked_date == day and r.conditional_kopecks is None
+
+
+def test_overdraft_and_xirr_failure_are_not_zero():
+    assert result(moves=[(MID, 10001)]).reason_codes == ("insufficient_units",)
+    r = result(closing=0)
+    assert r.actual_xirr is None and r.actual_xirr_reasons == ("not_computable_xirr_no_valid_root",)
+    assert r.actual_minus_conditional_kopecks == "-11000"
+
+
+@pytest.mark.parametrize("change", ["net:gross", "after_costs:before_costs"])
+def test_basis_difference_has_no_comparative_claim(change):
+    r = result(CSV.replace(*change.split(":")))
+    assert r.reason_codes == ("basis_mismatch",) and r.conditional_kopecks == "11000"
+    assert r.actual_minus_conditional_kopecks is r.actual_xirr is r.conditional_xirr is None
+
+
+def seed_native(db, *, currency_proven=True):
+    if currency_proven:
+        with db.session_factory() as session:
+            create_instrument(
+                session, name="Synthetic security", instrument_type="stock", isin=ISIN
+            )
+    save_month(db)
+    with db.session_factory() as session:
+        account = Account(name="Synthetic broker", account_type="brokerage")
+        session.add(account)
+        session.flush()
+        key = account.id
+        session.add(
+            BrokerIdentityMapping(
+                provider=PROVIDER,
+                subject_kind="account",
+                provider_identity=ACCOUNT,
+                hermes_account_id=key,
+                status="effective",
+                confirmed_at=datetime(2030, 5, 1, tzinfo=UTC),
+            )
+        )
+        session.commit()
+    return key
+
+
+@pytest.mark.parametrize("currency_proven", [True, False])
+def test_statement_window_does_not_need_inception_or_intermediate_valuations(
+    tmp_path, source_returns_database_factory, currency_proven
+):
+    db = source_returns_database_factory(tmp_path)
+    try:
+        key = seed_native(db, currency_proven=currency_proven)
+        body = dict(
+            account_id=key,
+            start="2030-03-31",
+            end="2030-04-30",
+            csv=CSV.replace("2030-01-31", "2030-03-31")
+            .replace("2030-06-01", "2030-04-15")
+            .replace("2031-01-31", "2030-04-30"),
+        )
+        with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
+            response = client.post(API, json=body)
+            assert response.status_code == 200, response.text
+            r = response.json()["comparison"]
+            if not currency_proven:
+                assert r["reason_codes"] == ["currency_unsupported"]
+                return
+            assert r["reason_codes"] == []
+            assert r["conditional_kopecks"] == "1210000"
+            assert r["actual_kopecks"] == "1121100"
+            assert r["actual_minus_conditional_kopecks"] == "-88900"
+            assert [row["role"] for row in r["observations"]] == [
+                "opening",
+                "contribution",
+                "closing",
+            ]
+            assert r["observations"][1]["investor_kopecks"] == "-100000"
+            assert (
+                client.post(API, json=body | {"start": "2030-03-30"}).json()["comparison"][
+                    "reason_codes"
+                ][0]
+                == "opening_valuation"
+            )
+    finally:
+        db.engine.dispose()
+
+
+def seed_closed(tmp_path, monkeypatch):
+    from test_r08_02_portfolio_xirr import create_instrument
+
+    def stock(session, **kwargs):
+        return create_instrument(session, name="Synthetic stock", instrument_type="stock")
+
+    monkeypatch.setattr("test_r08_02_portfolio_xirr.create_instrument", stock)
+    session, db, _, _, account_id = _history(tmp_path, closing_date=END)
+    session.close()
+    return db, account_id
+
+
+def test_closed_account_api_and_ai_share_values_and_guard_against_stale_selection(
+    tmp_path, monkeypatch
+):
+    db, key = seed_closed(tmp_path, monkeypatch)
+    try:
+        body = dict(account_id=key, start=str(START), end=str(END), csv=CSV)
+        with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
+            response = client.post(API, json=body)
+            assert response.status_code == 200, response.text
+            r = response.json()["comparison"]
+            assert r["reason_codes"] == []
+            assert (
+                r["conditional_kopecks"] == "110000"
+                and r["actual_minus_conditional_kopecks"] == "0"
+            )
+            assert client.post(API, json=body | {"end": body["start"]}).status_code == 422
+            assert client.post(API, json=body | {"csv": "bad"}).status_code == 422
+            selection = body | {"revision": response.json()["revision"]}
+            exported = client.post(EXPORT, json=selection)
+            assert exported.status_code == 200, exported.text
+            report = exported.json()
+            assert report["schema_version"] == "3.7.0"
+            item = report["sections"]["returns_summary"]["data"]["benchmark"]
+            assert item.pop("account_ref").startswith("acct-")
+            assert item == r
+            assert (
+                client.post(
+                    EXPORT, json=selection | {"csv": CSV.replace(";110", ";120")}
+                ).status_code
+                == 409
+            )
+            assert client.get(EXPORT).json()["schema_version"] == "3.6.0"
+            gross = body | {"csv": CSV.replace(";net;", ";gross;")}
+            refusal = client.post(API, json=gross).json()
+            exported = client.post(
+                EXPORT + "?include_purchases=true", json=gross | {"revision": refusal["revision"]}
+            )
+            item = exported.json()["sections"]["returns_summary"]["data"]["benchmark"]
+            assert item.pop("account_ref").startswith("acct-")
+            assert item == refusal["comparison"] and item["reason_codes"] == ["basis_mismatch"]
+    finally:
+        db.engine.dispose()
+
+
+def test_recurring_units_round_once_and_allow_exact_full_withdrawal():
+    csv = CSV.replace(";100", ";6", 1).replace(";100", ";8").replace(";110", ";18")
+    assert result(csv, 100, 305, [(MID, -2)]).conditional_kopecks == "305"
+    r = result(csv, 100, 0, [(MID, -4), (END, 309)])
+    assert r.reason_codes == () and r.conditional_kopecks == "0"
+
+
+def test_ambiguous_root_retains_reason_without_changing_ending_value():
+    # -100 + 230/(1+r) - 132/(1+r)^2 has roots at 10% and 20%.
+    last = date(2032, 1, 31)
+    series, levels = benchmark.parse_series(CSV)
+    levels[END] = Decimal(300)
+    levels[last] = Decimal(300)
+    out = benchmark.Comparison(
+        start=START, end=last, series=series, account_basis="account_xirr", short_period=False
+    )
+    r = benchmark.compare(
+        out,
+        levels,
+        [
+            XirrCashFlow(START, -100),
+            XirrCashFlow(END, 230),
+            XirrCashFlow(last, -132),
+            XirrCashFlow(last, 0),
+        ],
+    )
+    assert r.actual_xirr is None and r.actual_xirr_reasons == (
+        "not_computable_xirr_root_ambiguity",
+    )
+    assert r.conditional_kopecks == "202"

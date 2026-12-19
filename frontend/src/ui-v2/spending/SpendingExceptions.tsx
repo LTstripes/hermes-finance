@@ -44,6 +44,7 @@ export function needsDecision(item: SpendingException) {
   return item.group !== "foreign_currency" && item.group !== "uncategorized";
 }
 function actionsFor(item: SpendingException, saved: boolean): Action[] {
+  if (item.saved_only && !saved) return [];
   if (item.group === "foreign_currency") return [];
   if (item.review_id) return saved ? ["acknowledge"] : [];
   if (item.link_id) return saved ? ["unlink"] : [];
@@ -246,7 +247,7 @@ function ExceptionRow({
         chosen === "link"
           ? item.recurring
           : chosen === "not_spending"
-            ? Boolean(item.remember_key)
+            ? item.group !== "refund" && Boolean(item.remember_key)
             : (chosen === "expense" || chosen === "refund") && Boolean(canRemember && remember),
     });
     setEditing(false);
@@ -284,6 +285,11 @@ function ExceptionRow({
           </>
         )}
       </div>
+      {item.saved_only && !saved && (
+        <p className={sheet.muted}>
+          Эта запись уже была в расходах. Разбери её после сохранения месяца.
+        </p>
+      )}
       {item.candidates.length > 0 && (
         <fieldset className={styles.candidates} aria-label="Операции из выписки">
           {item.candidates.map((row) => (
@@ -298,7 +304,7 @@ function ExceptionRow({
                     type="radio"
                     name={`${id}-candidate`}
                     checked={candidate === row.id}
-                    disabled={disabled}
+                    disabled={disabled || (!saved && item.saved_only)}
                     onChange={() => setCandidate(row.id)}
                   />
                   Выписка: <PreviewRowText row={row} />

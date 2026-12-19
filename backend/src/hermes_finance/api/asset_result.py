@@ -51,7 +51,13 @@ class SelectedMetric(DTO):
     reason: str | None
 
 
+class MembershipReview(DTO):
+    scope: Literal["account", "portfolio"]
+    account_ids: list[int]
+
+
 class SelectedRates(DTO):
+    membership_review: MembershipReview | None = None
     estimate: bool = False
     period: Period | None
     pnl_kopecks: str | None

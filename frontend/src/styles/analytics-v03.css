@@ -2,15 +2,25 @@
   min-width: 0;
 }
 
+/* The tooltip and keyboard focus ring can extend past the fixed chart height. */
+.capital-composition-chart > :has(.recharts-wrapper) {
+  overflow: visible;
+}
+
+.capital-composition-chart .recharts-tooltip-wrapper {
+  z-index: 3;
+  max-width: min(28rem, 80%);
+}
+
 .capital-composition-chart .recharts-cartesian-axis-tick-value {
-  fill: var(--muted);
+  fill: var(--ink-2);
   font-family: var(--f-num);
-  font-size: var(--t-xs);
+  font-size: max(14px, 0.875rem);
 }
 
 .capital-composition-chart__legend {
   color: var(--ink-2);
-  font-size: var(--t-xs);
+  font-size: max(14px, 0.875rem);
 }
 
 .capital-composition-chart__summary {
@@ -19,7 +29,7 @@
   gap: 6px 20px;
   margin: 6px 8px 0;
   color: var(--muted);
-  font-size: var(--t-xs);
+  font-size: max(14px, 0.875rem);
   line-height: 1.45;
 }
 
@@ -27,14 +37,13 @@
   min-width: 240px;
 }
 
-.composition-tooltip__breakdown,
-.composition-tooltip__totals {
+.composition-tooltip__breakdown {
   display: grid;
   gap: 3px;
   margin-top: 8px;
 }
 
-.composition-tooltip__totals {
+.composition-tooltip__row:nth-last-child(3) {
   padding-top: 7px;
   border-top: 1px solid var(--line-soft);
 }
@@ -61,11 +70,75 @@
 
 .composition-tooltip__row strong {
   font-family: var(--f-num);
-  font-size: var(--t-xs);
+  font-size: max(14px, 0.875rem);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.composition-tooltip__debt {
-  color: var(--muted);
+.capital-composition-chart :focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.composition-history {
+  margin-top: 10px;
+  color: var(--ink-2);
+  font-size: max(14px, 0.875rem);
+}
+
+.composition-history summary {
+  width: fit-content;
+  padding: 4px 0;
+  color: var(--accent);
+  font-weight: var(--w-semibold);
+  cursor: pointer;
+}
+
+.composition-history__scroll {
+  overflow: auto;
+  max-height: 22rem;
+  margin-top: 6px;
+}
+
+.composition-history table {
+  width: 100%;
+  border-spacing: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.composition-history :is(th, td) {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.composition-history th {
+  position: sticky;
+  background: var(--surface-2);
+  font-weight: var(--w-semibold);
+}
+
+.composition-history thead th {
+  top: 0;
+  z-index: 1;
+}
+
+.composition-history th:first-child {
+  left: 0;
+  max-width: 12em;
+  min-width: 10em;
+  text-align: left;
+}
+
+.composition-history thead th:first-child {
+  z-index: 2;
+}
+
+.composition-history td {
+  white-space: nowrap;
+  font-family: var(--f-num);
+}
+
+.composition-history td[colspan] {
+  text-align: left;
 }

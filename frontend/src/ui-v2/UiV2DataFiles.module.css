@@ -83,6 +83,21 @@
   background: var(--neg-soft);
   color: var(--neg);
 }
+.reviewOptions {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+.reviewOptions label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.reviewOptions input {
+  margin: 3px 0 0;
+}
 .buttonRow {
   display: flex;
   flex-wrap: wrap;

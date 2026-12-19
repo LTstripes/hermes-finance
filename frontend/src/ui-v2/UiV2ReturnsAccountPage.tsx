@@ -37,6 +37,30 @@ const ReturnsSourceDiagnostics = lazy(() => import("./ReturnsSourceDiagnostics")
 const ReturnsPerformanceDiagnostics = lazy(() => import("./ReturnsPerformanceDiagnostics"));
 const BrokerStatementReturnDiagnostics = lazy(() => import("./BrokerStatementReturnDiagnostics"));
 
+function MonthlyLoading({ canSwitch }: { canSwitch: boolean }) {
+  const [delayed, setDelayed] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDelayed(true), 15_000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return (
+    <div>
+      {/* A busy skeleton can defer announcements until it disappears. */}
+      <div role="status" aria-live="polite">
+        {delayed && (
+          <p className={styles.status}>
+            Загрузка идёт дольше обычного.{" "}
+            {canSwitch
+              ? "Можно подождать или выбрать другой счёт."
+              : "Дождись ответа или перейди на вкладку «Обзор»."}
+          </p>
+        )}
+      </div>
+      <UiV2Skeleton label="Загружаем доходность…" expectedTime={!delayed} />
+    </div>
+  );
+}
+
 export default function UiV2ReturnsAccountPage() {
   const [params, setParams] = useSearchParams();
   const [accountChangePending, startAccountChange] = useTransition();
@@ -250,6 +274,7 @@ export default function UiV2ReturnsAccountPage() {
         showRefresh={false}
         active="returns"
         busy={busy}
+        localBusyRegion
         header={
           <div className={sheet.titleRow}>
             <h1>Доходность</h1>
@@ -377,7 +402,10 @@ export default function UiV2ReturnsAccountPage() {
             </button>
           </p>
         ) : busy ? (
-          <UiV2Skeleton label="Загружаем доходность…" expectedTime />
+          <MonthlyLoading
+            key={`${scope}/${periodKey(period)}`}
+            canSwitch={selectableAccounts.some((account) => account.id !== scope)}
+          />
         ) : !selectionValid ? (
           <p className={styles.status}>
             Выбери счёт и корректный период.

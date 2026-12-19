@@ -388,6 +388,19 @@ Operation date spans alone never establish full coverage; source periods follow 
 
 API v1 (all under `/api/spending`, local only):
 
+- `POST /history/inspect` accepts a single multipart `statement` CSV (up to 16 MiB).
+  Each file is inspected independently, without a DB session or preview storage.
+  The no-store response contains only `{month,row_count,problem}`. A valid file
+  with one calendar month of operation dates returns `YYYY-MM`, the number of
+  rows and a null problem. A recognized filename period must contain every
+  operation date. A missing period does not block routing. Inspection establishes
+  neither coverage nor spending. File problems return HTTP 200 and a null month.
+  `multiple_months` and `period_mismatch` retain the parsed count. `invalid_file`
+  (including any unreadable row), `empty` and `too_large` return a count of zero.
+  A subsequent month preview still checks the complete file against current data.
+  The month preview marks exceptions on retained operations outside incoming
+  sets with `saved_only=true`. Resolve those in the saved month. If a draft
+  decision response is lost, rebuild the preview before allowing Apply.
 - `POST /uploads/preview`, `POST /uploads/apply`: multipart `file`, `source`,
   `month`; optional JSON `choices` (fingerprint, ordinal, action, category,
   duplicate_of_id), JSON `skip_error_lines`. Apply additionally requires
@@ -397,6 +410,9 @@ API v1 (all under `/api/spending`, local only):
   category proposals, outside-month/technical counts and the upload timing hint.
 - `PUT /operations/{id}/decision`: action/category/duplicate_of_id/remember;
   remember creates a merchant rule for expense/refund/not_spending decisions.
+  For an incoming refund candidate, the UI sends `remember=false` for
+  `not_spending` both in preview and during saved review. The choice affects
+  only that row. Existing merchant rules and transfer decisions are unchanged.
 - `GET /rules`, `PUT /rules`, `DELETE /rules/{id}`: scope/key/action/category.
   `GET /categories`, `PUT /categories/{id}`: display name and expense type.
 - `POST /links`: expense_entry_id, operation_ids, remember;
@@ -6230,6 +6246,64 @@ valuation, membership or in-kind fact is inferred, approximated or backfilled.
 Portfolio scope semantics and reason codes are unchanged.
 
 
+<a id="c7-single-account-comparison"></a>
+#### Single-account total-return comparison (#1131)
+
+Read-only `POST /api/returns/benchmark` accepts an explicit included brokerage/IIS
+`account_id`, ISO `start < end` and one UTF-8 `csv` string. Browser import accepts
+up to 800,000 bytes. Header example and two level observations:
+
+```text
+MARKET;Provider;v1;RUB;total_return;net;after_costs
+date;level
+2030-01-31;100
+2031-01-31;110
+```
+
+Use short public ASCII codes for identifier, source and version. The file declares
+dividend treatment (`gross` or `net`) separately from expenses (`before_costs`
+or `after_costs`). The user supplies these declarations. There is no upstream
+verification, price-index conversion, network refresh, account write or Close action.
+Reject duplicate dates, invalid or nonpositive levels and unsupported headers.
+Decimal points or commas are allowed. Index points are dimensionless.
+
+- For a mapped MyBroker source, require unique current account identity, exact
+  native RUB cash plus all positions at both EODs, consistent competing
+  observations, supported stock or reviewed dirty bond endpoints, non-provisional
+  currency and no unresolved settlement crossing a boundary. Use the B9 coverage,
+  occurrence and classification reader on `(start, end]`. The starting balance
+  already includes that day's movements. Continuous flow evidence suffices
+  without a from-zero declaration or intervening month-end valuations.
+  Reject ambiguous transfers, unknowns of any size and excluded broker fees.
+  Adjacent statements corroborate the requested EOD side. Explicit zero quantity
+  with zero value contributes no holding to its signature. Ignore unrelated
+  activity outside the window while retaining settlement-crossing checks.
+  Never fall back to another scope on missing source evidence.
+- For an unmapped account, use R08-02 account flows including its exact boundary
+  inclusion decisions. Exclude nonzero deposits, unsupported position types and
+  unconfirmed bond interest basis. Both paths retain internal trades, taxes,
+  costs and payouts inside account value. No second coupon or dividend enters
+  investor flows.
+- Require an exact observation on both boundaries and each included movement
+  date, including non-trading days. No lookback, interpolation or future quote.
+  At the opening level buy fractional units equal to opening kopecks divided
+  by the level. At each flow date buy contributions then sell withdrawals.
+  Reject a negative holding. Use exact rational units from Decimal levels,
+  round only final units times closing level to integer kopecks, half up.
+  Record each original date, applied level date and level with the signed
+  investor amount. Keep the source closing observation and `actual_kopecks`
+  unchanged. Apply the signed `promo_adjustment_kopecks` once to obtain
+  `adjusted_actual_kopecks`, the closing operand for the actual XIRR and
+  `actual_minus_conditional_kopecks` (adjusted actual minus conditional). Only
+  `net` plus `after_costs` permits that difference or comparative rates.
+  For other bases both ending values remain illustrative with a reason.
+- Run the same Decimal XIRR solver on both dated schedules, replacing only
+  closing value. Keep each solver's nullable outcome and reasons separately.
+  Rates are annual fractions on actual days / 365, shown and exported to six
+  decimal places half up. Money and levels use strings. The response contains
+  `comparison` and a local `revision` bound to account identity and result
+  for the optional [AI report](#c10-ai_financial_review-1).
+
 <a id="c7-r08-02-portfolio-xirr-8-fail-closed-calculation"></a>
 #### Fail-closed calculation
 
@@ -7462,6 +7536,8 @@ is unchanged.
 The separate read-only `GET /api/returns/asset-result` view (#1271) combines disjoint instrument-level RUB amounts. Repeated `asset_class` and `scope` narrow the selection. Start and end are paired valuation boundaries, with movements after start through end. The default is available history. The response identifies each component and its evidenced interval. Source securities, actual received interest in closed deposit snapshots and attested physical gold each retain their own evidence requirements. Monthly placements remain distinct even when their names match. Principal and transfers do not enter the sum. An unavailable component stays null; a partial aggregate carries its coverage flag. A supported percentage has its own method and period. The original basket and brokerage-only XIRR keep their existing semantics.
 
 For #1285, `performance` supplies independently nullable annual XIRR and period TWRR as decimal fractions, exact dates and a separately sourced P&L in kopecks where supported. Without filter dates the selection uses the first and last closed snapshot dates; only the brokerage inception reader can establish an inception rate. Broker mode reuses the inception projection and its provisional flag. Whole-account boundaries reuse coherent historical membership, persisted positions, deposits, bound cash and classified transfers. Manual gold requires endpoint reconciliation. A full-scope result cannot substitute for a class subset. Proven no-crossing class endpoints, supported original security cash legs, attested gold trades and confirmed savings-account schedules can supply a custom boundary. Purchases and contributions are negative investor flows. Redemption, sales and withdrawals have the opposite sign. Opposing flows across constituents with unresolved pair identity withhold the aggregate. TWRR additionally needs boundary values at external flows. Breakdown P&L retains its own evidence and actual periods.
+
+For #1401, nullable `performance.membership_review` carries only the calculation scope and internal account IDs from an available `membership_history` diagnostic in the same readiness read. It uses `performance.period`. A selection mismatch alone supplies no action. Navigation neither attests history nor changes participation flags.
 
 The optional savings schedule is created atomically with a confirmed complete Alfa month. It records signed dated own transfers, reconciled opening/closing RUB balances, credited interest, snapshot and mapping identity. Capitalized interest stays in the balance. Unsupported classifications, incomplete months or ambiguous deposit identity cannot supply a rate. Existing/manual snapshots have no implied schedule. Editing economic facts invalidates affected evidence. No bank account number, transaction description or source CSV is copied into the schedule.
 
@@ -10386,6 +10462,43 @@ portfolio_result_with_tax_benefit =
 Планируемый, но ещё не полученный вычет показывается отдельно и не прибавляется к фактическому результату.
 
 ---
+
+#### Annual documentary comparison
+
+`GET /api/annual-tax-facts?account_id=…&tax_year=…` reads one coherent local
+snapshot for an explicit brokerage/IIS account. Account names imply no broker
+affiliation. Coverage is per line. No document proves completeness of a year.
+
+- For an active Alfa PDF event use its latest accepted revision and exact linked
+  cash flow. Check event and revision identity, payment date, account, instrument,
+  kind and RUB before comparing gross, withheld tax and net independently.
+  The date is the payment's scope. An unavailable tax on a statement-created flow
+  masks its technical zero. For MyBroker net-only flows show the source interval
+  and current Money receipt, subject to proof blockers. A dividend tax annotation
+  remains document-only. Never derive tax from net or an assumed rate.
+- Read IIS contributions and each benefit by tax year. Show receipt date only
+  for received benefits. Only explicit full calendar-year lines compare to the
+  annual contribution or type-A status. Withholding compares only to an explicitly
+  selected same-day RUB payment bound by its values and current PDF revision
+  or accepted XML occurrence set. A standalone manual flow has no stable identity
+  across SQLite id reuse. Show it without offering a persistent payment link.
+  Multiple XML confirmations and PDF evidence refer to one economic payment
+  regardless of import order. A missing
+  equivalent, including a standalone refund, cannot justify a sum or a match.
+  Missing confirmation, incomparable scope, different and equal are distinct.
+- Migration `0082_annual_tax_facts` adds an empty SQLite table of independent
+  document versions. `POST /api/annual-tax-facts` binds account, year and current
+  database/form scope. The opaque scope includes the external code and changes
+  on ORM account recreation even when SQLite reuses an identical id and fields.
+  HTTP 409 `annual_tax_scope_changed` retires the stale form and requires account
+  reselection. Other conflicts keep the draft. Source identifier, line and kind identify one chain per
+  account/year. Store the period, stated coverage and exact decimal RUB string
+  or status. No uploaded bytes. Serialize writes. An identical retry returns the
+  same version. Correction, restoration or withdrawal requires the current predecessor,
+  otherwise return 409. Only the latest non-withdrawn head supplies evidence.
+  Account foreign keys protect history even after withdrawal. Downgrade refuses
+  nonempty evidence. Recovery uses the existing database backup and forward path.
+  No changes to planner, actuals, exports, Returns, closed history or Close gates.
 
 <a id="c8-0002-opening-ytd-gross-21"></a>
 ### Opening tax YTD selection and double-count prevention
@@ -15057,8 +15170,16 @@ The AI Analysis Bundle exporter must:
 <a id="c10-ai_financial_review-1"></a>
 ### Financial review composition and consumer constraints
 
-**Current generation:** one read-only JSON download,
-`GET /api/export/ai-financial-review/json`, emitting only `3.6.0`.
+**Current generation** uses `GET /api/export/ai-financial-review/json` for
+the ordinary read-only `3.6.0` download. With a selected [index comparison](#c7-single-account-comparison),
+POST to the same route with the same input and `revision`. This emits
+[`3.7.0`](schemas/ai_financial_review.v3_7.schema.json) with
+`sections.returns_summary.data.benchmark` containing the same backend comparison
+and a file-local `account_ref`. The report excludes raw CSV, revision, database
+and source account IDs. Recompute in the report snapshot and return 409 when
+the selected identity or result changed. The UI rechecks the browser's current
+series when downloading, including changes from another tab. A stale comparison
+falls back to the ordinary report with a visible warning. Both routes validate their own strict schema.
 `include_purchases=true` requests FIFO rows on the same report. In
 `sections.clean_returns.data`, `purchase_details=omitted` means the mode
 removed the detail fields, whereas `included` with a null instrument
@@ -15069,8 +15190,8 @@ fractions in the AI JSON are rounded half-up to at most six decimal places
 (1 = 100%); the saved/read-model values, kopecks, and quantities are unchanged.
 This presentation precision is not applied to percentage-point TWRR or to prices.
 The UI sends no `format_version`. That retired query parameter returns `422`
-(including an explicit `3.6.0`), with guidance that only `3.6.0` is generated and
-the parameter must be omitted. Validation occurs before assembly. The unsuffixed
+(including an explicit `3.6.0`), with guidance on the applicable version.
+Omit the parameter. Validation occurs before assembly. The unsuffixed
 `GET /api/export/ai-financial-review` is removed. `forecast_version` and
 `generated_at` retain their existing validation; responses retain attachment
 filenames, `Cache-Control: no-store`, `nosniff` and rollback after the read.
@@ -15078,7 +15199,7 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Generated schema:** [`3.6.0`](schemas/ai_financial_review.v3_6.schema.json).
+**Ordinary download schema** [`3.6.0`](schemas/ai_financial_review.v3_6.schema.json).
 The [synthetic 3.6.0 report](schemas/ai_financial_review.v3_6.synthetic.json) uses
 the compact mode.
 Historical [`3.5.0`](schemas/ai_financial_review.v3_5.schema.json), [`3.4.0`](schemas/ai_financial_review.v3_4.schema.json), [`3.3.0`](schemas/ai_financial_review.v3_3.schema.json), [`3.2.0`](schemas/ai_financial_review.v3_2.schema.json), [`3.1.0`](schemas/ai_financial_review.v3_1.schema.json),

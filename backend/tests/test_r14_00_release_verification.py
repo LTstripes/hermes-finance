@@ -40,6 +40,7 @@ TRANSITION = (
     "0079_broker_money_source_retirements",
     "0080_legacy_source_display_name_guard",
     "0081_broker_money_occurrence_reupload_index",
+    "0082_annual_tax_facts",
 )
 
 
@@ -59,7 +60,7 @@ def test_published_v13_migration_sources_remain_exact():
     assert digest.hexdigest() == "9865c0e1929cfdee5bffab36e01b60cc09e07ac59b43b4383f1ba48e49b87213"
 
 
-def test_recovery_graph_accepts_published_0058_to_selected_0080():
+def test_recovery_graph_accepts_published_0058_to_selected_head():
     from hermes_finance.services.recovery_rehearsal import _compatibility
 
     # This is a synthetic producer identity; work in shallow CI checkouts too.
@@ -73,7 +74,7 @@ def test_recovery_graph_accepts_published_0058_to_selected_0080():
     )
     assert proof.relationship == "forward_upgrade"
     assert proof.source_revisions == (PUBLISHED_HEAD,)
-    assert proof.selected_heads == ("0081_broker_money_occurrence_reupload_index",)
+    assert proof.selected_heads == ("0082_annual_tax_facts",)
 
 
 @pytest.mark.parametrize("route", ["direct", "each_revision"])

@@ -430,6 +430,8 @@ export default function ReturnsPerformanceDiagnostics() {
 
   const context = parsed.context;
   const contextError = parsed.error;
+  // A newly chosen account scope has no valid context until the user picks an account.
+  const accountScope = params.get("scope") === "account";
 
   const readinessQuery = useQuery({
     enabled: context !== null && context.view === "accounts",
@@ -475,6 +477,12 @@ export default function ReturnsPerformanceDiagnostics() {
       next.delete("account_id");
     }
     if ("start" in patch || "end" in patch) next.delete("month");
+    if (
+      next.get("prepare_reason") === "membership_history" &&
+      ("scope" in patch || "account_id" in patch || "start" in patch || "end" in patch)
+    ) {
+      next.delete("prepare_account");
+    }
     next.set("diagnostics", "performance");
     void setParams(next, { preventScrollReset: true });
   };
@@ -485,6 +493,7 @@ export default function ReturnsPerformanceDiagnostics() {
   }, [context, closedSnapshots]);
 
   let content: React.ReactNode;
+  let membershipGaps: number[] = [];
   if (contextError?.code === "class_account_scope") {
     content = (
       <UiV2Notice title="По классам — только весь портфель">
@@ -537,6 +546,10 @@ export default function ReturnsPerformanceDiagnostics() {
     );
   } else {
     const readiness = readinessQuery.data as PerformanceReadiness;
+    membershipGaps =
+      readiness.diagnostics.find(
+        (d) => d.key === "membership_history" && hasWorkingAction(d.action.capability),
+      )?.refs.account_ids ?? [];
     const attribution = attributionQuery.data ?? null;
     const bridgeReady = context.scope !== "portfolio" || isQueryReady(attributionQuery);
     content = (
@@ -643,7 +656,7 @@ export default function ReturnsPerformanceDiagnostics() {
                     account_id: scope === "portfolio" ? null : params.get("account_id"),
                   });
                 }}
-                value={context?.scope ?? "portfolio"}
+                value={accountScope ? "account" : "portfolio"}
               >
                 <option value="portfolio">Портфель</option>
                 <option value="account">Счёт</option>
@@ -655,7 +668,7 @@ export default function ReturnsPerformanceDiagnostics() {
               Счёт
               <select
                 aria-label="Счёт"
-                disabled={context?.scope !== "account"}
+                disabled={!accountScope}
                 onChange={(event) => applyParams({ account_id: event.target.value || null })}
                 value={
                   context?.accountId !== null && context?.accountId !== undefined
@@ -728,7 +741,12 @@ export default function ReturnsPerformanceDiagnostics() {
         />
       ) : null}
       {context && context.view === "accounts" ? (
-        <PerformancePreparation accounts={accounts} context={context} />
+        <PerformancePreparation
+          accounts={accounts}
+          retryAccounts={accountsQuery.isError ? () => void accountsQuery.refetch() : undefined}
+          context={context}
+          membershipGaps={readinessQuery.isPending ? undefined : membershipGaps}
+        />
       ) : null}
     </section>
   );

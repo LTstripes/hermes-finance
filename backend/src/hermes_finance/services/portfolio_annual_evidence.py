@@ -6,7 +6,10 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from hermes_finance.services.returns_read_inputs import source_blockers
-from hermes_finance.services.source_money_classifications import default_classification
+from hermes_finance.services.source_money_classifications import (
+    default_classification,
+    source_reference,
+)
 from hermes_finance.services.source_monthly_returns import (
     _FINANCIAL_COMPLETENESS_BLOCKERS,
     _flow_coverage_complete,
@@ -144,16 +147,39 @@ def read_native_history(session, native, selected, native_scope):
         return None, None, None, (), {"overall_external_flows_incomplete"}, set()
 
 
-def _read_native_history(session, native, selected, native_scope):
+def _window_money_gaps(view, gaps, start, end):
+    """Filter only row-local gaps with a proven date. Keep the shared cache intact."""
+    outside = {
+        source_reference(view["id"], row)
+        for row in view["document"].get("money", [])
+        if view["covered_from"] <= row["date"] <= view["covered_to"]
+        and not start <= date.fromisoformat(row["date"]) <= end
+    }
+    return [
+        gap
+        for gap in gaps
+        if gap.code not in {"currency_unsupported", "classification_missing_legacy_intake"}
+        or gap.source_reference not in outside
+    ]
+
+
+def _read_native_history(session, native, selected, native_scope, *, window=None):
+    """The comparison window only borrows B9 coverage, flow and adjustment rules."""
     reasons, estimates = set(), set()
     views = [v for _, v, error in selected if v and not error]
     if not selected or len(views) != len(selected) or native_scope != {native}:
         return None, None, None, (), {"overall_external_flows_incomplete"}, estimates
-    start = min(date.fromisoformat(v["covered_from"]) for v in views)
-    end = max(date.fromisoformat(v["covered_to"]) for v in views)
-    earliest = [v for v in views if v["covered_from"] == str(start)]
-    if not all(_zero_opening(v["document"]) for v in earliest):
-        reasons.add("overall_inception_unproven")
+    if window:
+        start, end = window
+        views = [
+            v for v in views if v["covered_from"] <= str(end) and v["covered_to"] >= str(start)
+        ]
+    else:
+        start = min(date.fromisoformat(v["covered_from"]) for v in views)
+        end = max(date.fromisoformat(v["covered_to"]) for v in views)
+        earliest = [v for v in views if v["covered_from"] == str(start)]
+        if not all(_zero_opening(v["document"]) for v in earliest):
+            reasons.add("overall_inception_unproven")
     ranges = [
         (
             v["id"],
@@ -193,15 +219,22 @@ def _read_native_history(session, native, selected, native_scope):
         )
         gaps = []
         for key, flow in _money(session, view, None, gaps, payout_groups=payout_groups):
-            groups[key].append(flow)
+            if not window or start <= flow.event_date <= end:
+                groups[key].append(flow)
+        if window and gaps:
+            gaps = _window_money_gaps(view, gaps, start, end)
         if any(g.code != "broker_gift_external_flow" for g in gaps):
             reasons.add("overall_external_flows_incomplete")
 
     first = min(activity, default=None)
-    if first is None or first < start or not _inception_attested(session, native, views, first):
+    if not window and (
+        first is None or first < start or not _inception_attested(session, native, views, first)
+    ):
         reasons.add("overall_inception_unproven")
     closings = [_saved_totals(v["document"])[1] for v in views if v["covered_to"] == str(end)]
     closing = closings[0] if len(set(closings)) == 1 else None
+    if window:
+        closing = 0  # Return only the adjustment. Exact EOD values are checked separately.
     if closing is None:
         reasons.add("overall_valuation_unavailable")
     redemptions = _redemptions(session, native, start, end) if cancellations else {}
@@ -265,6 +298,8 @@ def _read_native_history(session, native, selected, native_scope):
         elif classification in {"internal_transfer", "linked_internal_transfer"}:
             reasons.add("overall_internal_transfer_unproven")
         elif classification in {"broker_fee_excluded", "broker_promo_gift_excluded"}:
+            if window and classification == "broker_fee_excluded":
+                reasons.add("excluded_fee_basis")
             closing_adjustment -= flow.amount_kopecks
         elif classification in {"external_deposit", "external_withdrawal", "external_gift"}:
             if (
@@ -287,6 +322,8 @@ def _read_native_history(session, native, selected, native_scope):
         }:
             reasons.add("overall_external_flows_incomplete")
     pending = {(key, month) for key, months in cancellations.items() for month in months}
+    if window:
+        pending = {(k, m) for k, m in pending if start.replace(day=1) <= m <= end}
     if pending - resolved_cancellations:
         reasons.add("overall_external_flows_incomplete")
     return (

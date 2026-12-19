@@ -6,6 +6,7 @@ from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
@@ -25,7 +26,12 @@ from hermes_finance.services import spending_diary as diary
 from hermes_finance.services import spending_insights as insights
 from hermes_finance.services import spending_payment_rules as payments
 from hermes_finance.services.spending_previews import PreviewStore
-from hermes_finance.spending_files import normalize
+from hermes_finance.spending_files import (
+    MAX_HISTORY_STATEMENT_BYTES,
+    HistoryInspection,
+    inspect_history_statement,
+    normalize,
+)
 
 router = APIRouter(prefix="/api/spending", tags=["spending"])
 SessionDep = Annotated[Session, Depends(session_for_request)]
@@ -334,6 +340,18 @@ def manual_template(month: str):
             "Cache-Control": "no-store",
         },
     )
+
+
+@router.post("/history/inspect")
+async def inspect_history(
+    request: Request, response: Response, statement: Annotated[UploadFile, File()]
+) -> HistoryInspection:
+    response.headers["Cache-Control"] = "no-store"
+    # A scalar multipart binding otherwise silently picks the last of repeated fields.
+    if len((await request.form()).multi_items()) != 1:
+        return HistoryInspection(problem="invalid_file")
+    content = await statement.read(MAX_HISTORY_STATEMENT_BYTES + 1)
+    return await run_in_threadpool(inspect_history_statement, statement.filename or "", content)
 
 
 def _store(request: Request) -> PreviewStore:

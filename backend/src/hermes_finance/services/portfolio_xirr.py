@@ -167,16 +167,15 @@ def _cash_flows_from_evidence(
     return tuple(cash_flows)
 
 
-@coherent_read_operation
-def _xirr_for_scope_interval(
+def scope_cash_flows(
     session: Session,
     *,
     start_date: date,
     end_date: date,
     scope: PerformanceScope,
     account_id: int | None,
-) -> PortfolioXirrResult:
-    """Reuse the accepted availability, translation and solver path per scope."""
+) -> tuple[str, tuple[XirrCashFlow, ...]] | PortfolioXirrResult:
+    """Resolve classified flows or the canonical refusal in the caller's snapshot."""
 
     availability = performance_availability_for_interval(
         session,
@@ -254,6 +253,26 @@ def _xirr_for_scope_interval(
             reason_codes=cash_flows,
         )
 
+    return availability.performance_currency, cash_flows
+
+
+@coherent_read_operation
+def _xirr_for_scope_interval(
+    session: Session,
+    *,
+    start_date: date,
+    end_date: date,
+    scope: PerformanceScope,
+    account_id: int | None,
+) -> PortfolioXirrResult:
+    """Reuse the accepted availability, translation and solver path per scope."""
+
+    cash_flows = scope_cash_flows(
+        session, start_date=start_date, end_date=end_date, scope=scope, account_id=account_id
+    )
+    if isinstance(cash_flows, PortfolioXirrResult):
+        return cash_flows
+    currency, cash_flows = cash_flows
     solver_result = calculate_xirr(cash_flows)
     if not solver_result.is_available:
         return _unavailable(
@@ -261,7 +280,7 @@ def _xirr_for_scope_interval(
             account_id=account_id,
             start_date=start_date,
             end_date=end_date,
-            performance_currency=availability.performance_currency,
+            performance_currency=currency,
             reason_codes=solver_result.reason_codes,
             iterations=solver_result.iterations,
         )
@@ -270,7 +289,7 @@ def _xirr_for_scope_interval(
         account_id=account_id if scope is PerformanceScope.ACCOUNT else None,
         start_date=start_date,
         end_date=end_date,
-        performance_currency=availability.performance_currency,
+        performance_currency=currency,
         availability=solver_result.availability,
         quality=solver_result.quality,
         annualized_rate=solver_result.annualized_rate,

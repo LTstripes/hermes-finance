@@ -6,13 +6,71 @@ import pytest
 from _month_close_helpers import close_fixture_month
 from fastapi.testclient import TestClient
 from sqlalchemy import select
-from test_r08_02_portfolio_xirr import MID, START, _history
+from test_r08_02_portfolio_xirr import END, MID, START, _history, _multi_account_history
 
 from hermes_finance.main import create_app
-from hermes_finance.persistence import DepositSnapshot
+from hermes_finance.persistence import AccountPerformanceScopeMembership, DepositSnapshot
 from hermes_finance.services.deposits import update_deposit_snapshot
 from hermes_finance.services.instruments import create_instrument
 from hermes_finance.services.positions import create_position_snapshot
+
+
+def test_membership_review_uses_only_actionable_diagnostic_refs(tmp_path, monkeypatch):
+    from hermes_finance.services import selected_rates
+
+    session, db, _, _, ids = _multi_account_history(
+        tmp_path,
+        database_name="review.db",
+        opening_values=("20", "50"),
+        closing_values=("20", "55"),
+    )
+    reads = []
+    readiness = selected_rates.readiness_for_interval
+
+    def track(*args, **kwargs):
+        reads.append(kwargs["account_id"])
+        return readiness(*args, **kwargs)
+
+    monkeypatch.setattr(selected_rates, "readiness_for_interval", track)
+    try:
+        for row in session.scalars(select(AccountPerformanceScopeMembership)):
+            row.effective_from = MID
+        session.commit()
+        with TestClient(create_app(db)) as client:
+
+            def sheet(**params):
+                response = client.get(
+                    "/api/returns/asset-result", params={"start": START, "end": END, **params}
+                )
+                assert response.status_code == 200, response.text
+                result = response.json()["performance"]
+                assert result["xirr"] == result["twrr"] == {"value": None, "reason": "membership"}
+                assert result["pnl_kopecks"] is None
+                return result["membership_review"]
+
+            assert sheet() == {"scope": "portfolio", "account_ids": list(ids)}
+            assert sheet(scope=f"account:{ids[1]}") == {"scope": "account", "account_ids": [ids[1]]}
+            assert sheet(scope=[f"account:{i}" for i in ids]) is None
+            assert reads == [None, ids[1]]
+            # Inception XIRR and its monetary estimate stay independent of TWRR.
+            annual = dict(
+                first_operation_date=START,
+                valuation_date=END,
+                rate={"value": "0", "estimate": True},
+                pnl={"value": "123"},
+            )
+            monkeypatch.setattr(
+                selected_rates, "read_annual_return", lambda *_: {"portfolio": annual}
+            )
+            broker = client.get("/api/returns/asset-result?mode=broker").json()["performance"]
+            assert broker["membership_review"] == {"scope": "portfolio", "account_ids": list(ids)}
+            assert broker["xirr"] == {"value": "0", "reason": None}
+            assert broker["estimate"] and broker["pnl_kopecks"] == "123"
+            assert broker["twrr"] == {"value": None, "reason": "membership"}
+            assert reads == [None, ids[1], None]
+    finally:
+        session.close()
+        db.engine.dispose()
 
 
 def test_full_account_with_bank_transfer_outside_attested_flow_history(tmp_path):
@@ -49,6 +107,7 @@ def test_full_account_with_bank_transfer_outside_attested_flow_history(tmp_path)
                     rates["xirr"] == rates["twrr"] == {"value": None, "reason": "savings_transfer"}
                 )
                 assert rates["pnl_kopecks"] is None
+                assert rates["membership_review"] is None
     finally:
         session.close()
         db.engine.dispose()
@@ -87,6 +146,7 @@ def test_full_sheet_uses_actual_boundary_values(tmp_path, closing, rate, pnl):
                 result = response.json()["performance"]
                 assert result["period"] == {"start": str(START), "end": str(MID)}
                 assert result["pnl_kopecks"] == pnl
+                assert result["membership_review"] is None
                 assert abs(Decimal(result["xirr"]["value"]) - Decimal(rate)) < Decimal("1e-24")
                 assert Decimal(result["twrr"]["value"]) == Decimal(rate)
             unknown = client.get(
