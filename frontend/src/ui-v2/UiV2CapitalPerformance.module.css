@@ -12,6 +12,10 @@
   max-width: 100%;
 }
 
+.preparation > label {
+  max-width: min(34rem, 85%);
+}
+
 .preparation input[type="checkbox"] {
   width: auto;
   min-height: 0;

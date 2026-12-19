@@ -15,6 +15,35 @@ import { fulfillMonthPlate } from "./visual-fixtures";
 
 type IncomeScene = "normal" | "no-closed" | "first-closed" | "zero" | "partial";
 
+test("ui-v2 income: distinguish salary estimates and monthly bonus by keyboard @viewport-owned", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1024, height: 682 });
+  await installIncomeApi(page);
+  const data = totalIncomeFixture();
+  data.windows.rolling_12.bonus_smoothed_monthly = { amount: "2000.00", currency: "RUB" };
+  await page.route("**/api/analytics/total-income?*", (route) => route.fulfill({ json: data }));
+  await page.goto("/v2/income");
+  const section = page.getByTestId("total-income-section");
+  await expect(section.getByText("Зарплата · факт")).toBeVisible();
+  await expect(section.getByText("Зарплата · оценка")).toBeVisible();
+  await expect(section.getByTestId("total-income-bonus-legend")).toHaveCount(0);
+  await section.getByRole("button", { name: "12 мес", exact: true }).press("Enter");
+  await expect(section.getByTestId("total-income-bonus-legend")).toBeVisible();
+  await section.getByTestId("total-income-month-88").focus();
+  const tip = section.getByRole("tooltip");
+  await expect(tip).toContainText("Зарплата · оценка");
+  await expect(tip).toContainText("Премия в пересчёте на месяц");
+  await page.keyboard.press("Tab");
+  await expect(tip).toContainText("Зарплата · факт");
+  await section.screenshot({ path: testInfo.outputPath("income-keyboard.png") });
+  await page.keyboard.press("Escape");
+  await expect(tip).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+    true,
+  );
+});
+
 test("ui-v2 total income desktop and mobile @viewport-owned", async ({ page }, testInfo) => {
   const evidence = await installIncomeApi(page);
   await page.goto("/v2/income");

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useRef } from "react";
 import { Link, useLocation } from "react-router";
 import { formatApiError } from "../api/client";
 import {
@@ -46,6 +46,7 @@ export function MonthDraftPayouts({
   onBusyChange?: (busy: boolean) => void;
 }) {
   const client = useQueryClient();
+  const refreshHint = useId();
   const location = useLocation();
   const sourceParams = new URLSearchParams(location.search);
   sourceParams.set("month", String(monthId));
@@ -363,14 +364,22 @@ export function MonthDraftPayouts({
         )}
         <div className={styles.forecastActions}>
           {current || (!closed && context.data?.status !== "closed") ? (
-            <Button
-              variant="primary"
-              type="button"
-              disabled={!ready}
-              onClick={() => void refresh()}
-            >
-              {busy ? "Обновляем прогноз…" : "Обновить прогноз Т-Инвест"}
-            </Button>
+            <>
+              <Button
+                variant="primary"
+                type="button"
+                disabled={!ready}
+                aria-describedby={onCalendarRead ? refreshHint : undefined}
+                onClick={() => void refresh()}
+              >
+                {busy ? "Обновляем прогноз…" : "Обновить прогноз Т-Инвест"}
+              </Button>
+              {onCalendarRead && (
+                <span id={refreshHint} className="muted">
+                  Запросит обновление у Т-Инвест.
+                </span>
+              )}
+            </>
           ) : null}
           {!onCalendarRead && (
             <Link to={`/v2/data/payouts?month=${monthId}`}>Календарь выплат</Link>

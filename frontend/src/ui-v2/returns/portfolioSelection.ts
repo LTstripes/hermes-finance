@@ -5,6 +5,14 @@ export const portfolioModes = {
   custom: "Свой состав",
 } as const;
 export type PortfolioMode = keyof typeof portfolioModes;
+const selectionKeys = ["view", "mode", "scope", "asset_class", "start", "end"];
+export function portfolioSelectionQuery(params: URLSearchParams) {
+  const selection = new URLSearchParams();
+  for (const [name, value] of params)
+    if (selectionKeys.includes(name)) selection.append(name, value);
+  selection.set("view", "portfolio");
+  return selection.toString();
+}
 export function portfolioMode(params: URLSearchParams): PortfolioMode {
   if (params.has("scope") || params.has("asset_class")) return "custom";
   const mode = params.get("mode");
@@ -29,12 +37,7 @@ export function savedPortfolioSelection(custom = false) {
     const raw = localStorage.getItem(custom ? key + ".custom" : key);
     if (raw && raw.length < 2048) {
       const p = new URLSearchParams(raw);
-      if (
-        p.get("view") === "portfolio" &&
-        [...p.keys()].every((k) =>
-          ["view", "mode", "scope", "asset_class", "start", "end"].includes(k),
-        )
-      )
+      if (p.get("view") === "portfolio" && [...p.keys()].every((k) => selectionKeys.includes(k)))
         return p.toString();
     }
   } catch {

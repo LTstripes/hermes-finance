@@ -83,6 +83,7 @@ const NATIVE_SECTIONS: Array<{ id: UiV2Section; label: string; icon: ReactNode; 
 export function UiV2Shell({
   active,
   busy = false,
+  localBusyRegion = false,
   children,
   header,
   onRefresh,
@@ -93,6 +94,8 @@ export function UiV2Shell({
   /** Explicit section for contextual routes outside a native section. */
   active?: UiV2Section;
   busy?: boolean;
+  /** A narrower busy region leaves the page's live status available during loading. */
+  localBusyRegion?: boolean;
   children: ReactNode;
   header: ReactNode;
   /** Optional page-specific refresh action, displayed in the shared header position. */
@@ -223,7 +226,7 @@ export function UiV2Shell({
             if (link && new URL(link.href).pathname.startsWith("/v2/returns/instrument/"))
               rememberInstrumentScroll();
           }}
-          aria-busy={busy}
+          aria-busy={busy && !localBusyRegion}
           className={styles.main}
           id="v2-main"
           tabIndex={-1}

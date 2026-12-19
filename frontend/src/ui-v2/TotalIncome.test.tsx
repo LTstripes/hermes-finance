@@ -24,6 +24,13 @@ it("shows API headlines, partial coverage, estimates once and no bonus, without 
   expect(screen.getByTestId("total-income-month-88")).toHaveAttribute("data-estimate", "true");
   expect(screen.getAllByTestId(/^total-income-month-/)).toHaveLength(4);
   expect(screen.queryByTestId("total-income-bonus-legend")).toBeNull();
+  expect(screen.getByText("Зарплата · факт")).toBeVisible();
+  const estimate = screen.getByText("Зарплата · оценка").querySelector("rect");
+  const chart = screen.getByRole("img", { name: "Весь доход по месяцам" });
+  expect(estimate).toHaveAttribute(
+    "fill",
+    `url(#${chart.querySelector('pattern[id$="-estimate"]')?.id})`,
+  );
   expect(screen.getByText(/Сейчас ≈/)).toHaveTextContent("Сейчас ≈ 125 000 ₽ в месяц");
   expect(screen.getByTestId("total-income-average-line")).toBeInTheDocument();
   const month = screen.getByTestId("total-income-month-88");
@@ -50,6 +57,15 @@ it("switches the average, bonus and months using the selected window; year and r
   );
   expect(screen.getAllByText("460 000 ₽")).toHaveLength(2);
   expect(screen.getByTestId("total-income-bonus-legend")).toBeVisible();
+  expect(screen.queryByText("Зарплата · оценка")).toBeNull();
+  const chart = screen.getByRole("img", { name: "Весь доход по месяцам" });
+  expect(screen.getByTestId("total-income-bonus-legend").querySelector("rect")).toHaveAttribute(
+    "fill",
+    `url(#${chart.querySelector('pattern[id$="-bonus"]')?.id})`,
+  );
+  fireEvent.focus(screen.getByTestId("total-income-month-91"));
+  expect(screen.getByRole("tooltip")).toHaveTextContent("Зарплата · факт");
+  expect(screen.getByRole("tooltip")).toHaveTextContent("Премия в пересчёте на месяц");
   expect(screen.getAllByTestId(/^total-income-month-/)).toHaveLength(1);
   expect(screen.getByTestId("total-income-warnings")).toHaveTextContent(/^Один пробел$/);
 });

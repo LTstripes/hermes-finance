@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { TooltipContentProps } from "recharts";
 import {
   Area,
@@ -68,6 +68,111 @@ function axisPercent(value: number) {
   return formatPercent(String(Math.round(value)), { digits: 1 });
 }
 
+function compositionColumns(
+  assetClasses: string[],
+  mode: CapitalCompositionMode,
+  classColors?: Record<string, string>,
+) {
+  const valueFor = (amount: string | null, share: string | null) =>
+    mode === "amount" ? formatMoney(amount) : formatPercent(share);
+  return [
+    ...assetClasses.map((assetClass, index) => ({
+      ...metaFor(assetClass, index, classColors),
+      value: (datum: CapitalCompositionDatum) =>
+        valueFor(datum.amounts[assetClass], datum.shares[assetClass]),
+    })),
+    {
+      label: "Всего активов",
+      color: null,
+      value: (datum: CapitalCompositionDatum) => valueFor(datum.totalAmount, datum.totalShare),
+    },
+    {
+      label: "Капитал нетто",
+      color: null,
+      value: (datum: CapitalCompositionDatum) => valueFor(datum.netAmount, datum.netShare),
+    },
+    {
+      label: "Включённые долги",
+      color: null,
+      value: (datum: CapitalCompositionDatum) => formatMoney(datum.debtsAmount),
+    },
+  ];
+}
+
+function CompositionTable({
+  series,
+  columns,
+  mode,
+  points,
+}: {
+  series: CapitalCompositionDatum[];
+  columns: ReturnType<typeof compositionColumns>;
+  mode: CapitalCompositionMode;
+  points: CapitalCompositionPoint[];
+}) {
+  const [open, setOpen] = useState(false);
+  const coverage = new Map(
+    points.map((point) => [point.reporting_month_id, point.portfolio_source_coverage]),
+  );
+  const title = mode === "amount" ? "Состав по месяцам, ₽" : "Доли активов, % · долги, ₽";
+  return (
+    <details
+      className="composition-history"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>Таблица по месяцам</summary>
+      {open ? (
+        <section
+          className="composition-history__scroll"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users must be able to scroll the monthly values.
+          tabIndex={0}
+          aria-label={title}
+        >
+          <table aria-label={title}>
+            <thead>
+              <tr>
+                <th scope="col">Месяц</th>
+                {columns.map(({ label }) => (
+                  <th key={label} scope="col">
+                    {label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {series.map((datum) =>
+                datum.isGap ? (
+                  <tr key={datum.key}>
+                    <th scope="row">Пропуск</th>
+                    <td colSpan={columns.length}>Нет данных</td>
+                  </tr>
+                ) : (
+                  <tr key={datum.key}>
+                    <th scope="row">
+                      {datum.label}
+                      <PortfolioCoverageNote
+                        month={datum}
+                        coverage={
+                          datum.reportingMonthId === null
+                            ? undefined
+                            : coverage.get(datum.reportingMonthId)
+                        }
+                      />
+                    </th>
+                    {columns.map(({ label, value }) => (
+                      <td key={label}>{value(datum)}</td>
+                    ))}
+                  </tr>
+                ),
+              )}
+            </tbody>
+          </table>
+        </section>
+      ) : null}
+    </details>
+  );
+}
+
 export function CapitalCompositionTooltip({
   active,
   payload,
@@ -84,49 +189,23 @@ export function CapitalCompositionTooltip({
   const datum = (payload?.[0]?.payload ?? undefined) as CapitalCompositionDatum | undefined;
   if (!active || !datum || datum.isGap) return null;
 
-  const valueFor = (amount: string | null, share: string | null) =>
-    mode === "amount" ? (amount == null ? "—" : formatMoney(amount)) : formatPercent(share);
-
+  const columns = compositionColumns(assetClasses, mode, classColors);
+  const point = points?.find((point) => point.reporting_month_id === datum.reportingMonthId);
   return (
-    <div className="chart-tooltip composition-tooltip">
+    <div className="chart-tooltip composition-tooltip" role="status">
       <strong>{datum.label}</strong>
       <div className="composition-tooltip__breakdown">
-        {assetClasses.map((assetClass, index) => {
-          const meta = metaFor(assetClass, index, classColors);
-          const amount = datum.amounts[assetClass] ?? null;
-          const share = datum.shares[assetClass] ?? null;
-          return (
-            <div className="composition-tooltip__row" key={assetClass}>
-              <span>
-                <i aria-hidden="true" style={{ background: meta.color }} />
-                {meta.label}
-              </span>
-              <strong>{valueFor(amount, share)}</strong>
-            </div>
-          );
-        })}
+        {columns.map(({ label, color, value }) => (
+          <div className="composition-tooltip__row" key={label}>
+            <span>
+              {color ? <i aria-hidden="true" style={{ background: color }} /> : null}
+              {label}
+            </span>
+            <strong>{value(datum)}</strong>
+          </div>
+        ))}
       </div>
-      <div className="composition-tooltip__totals">
-        <div className="composition-tooltip__row">
-          <span>Всего активов</span>
-          <strong>{valueFor(datum.totalAmount, datum.totalShare)}</strong>
-        </div>
-        <div className="composition-tooltip__row">
-          <span>Капитал нетто</span>
-          <strong>{valueFor(datum.netAmount, datum.netShare)}</strong>
-        </div>
-        <PortfolioCoverageNote
-          coverage={
-            points?.find((point) => point.reporting_month_id === datum.reportingMonthId)
-              ?.portfolio_source_coverage
-          }
-          month={points?.find((point) => point.reporting_month_id === datum.reportingMonthId)}
-        />
-        <div className="composition-tooltip__row composition-tooltip__debt">
-          <span>Включённые долги</span>
-          <strong>{formatMoney(datum.debtsAmount)}</strong>
-        </div>
-      </div>
+      <PortfolioCoverageNote coverage={point?.portfolio_source_coverage} month={point} />
     </div>
   );
 }
@@ -138,9 +217,11 @@ export function CapitalCompositionChart({
   mode,
   points,
   height = 360,
+  showTable = false,
 }: {
   assetClasses: string[];
   height?: number;
+  showTable?: boolean;
   /** Optional presentation-only palette override; v1 keeps its own colours. */
   classColors?: Record<string, string>;
   /**
@@ -210,25 +291,32 @@ export function CapitalCompositionChart({
       <ResponsiveContainer height={height}>
         <AreaChart
           accessibilityLayer
+          title="Состав по месяцам. Перемещайтесь стрелками влево и вправо."
           data={chartData}
-          margin={{ bottom: 4, left: 8, right: 16, top: 12 }}
+          margin={{ bottom: 4, left: 8, right: 42, top: 16 }}
         >
           <CartesianGrid stroke="var(--line-soft)" strokeDasharray="3 3" vertical={false} />
           <XAxis
             axisLine={false}
             dataKey="key"
             interval="preserveStartEnd"
+            minTickGap={22}
+            height={40}
+            tickMargin={8}
             tickFormatter={(key: string) => labelByKey.get(key) ?? ""}
             tickLine={false}
           />
           <YAxis
             axisLine={false}
             domain={mode === "share" ? [0, "auto"] : ["auto", "auto"]}
-            tickFormatter={mode === "amount" ? axisMoney : axisPercent}
+            tickFormatter={mode === "amount" ? (value) => `${axisMoney(value)} ₽` : axisPercent}
             tickLine={false}
-            width={mode === "amount" ? 64 : 52}
+            width="auto"
+            tickMargin={8}
           />
           <Tooltip
+            filterNull={false}
+            isAnimationActive={false}
             content={(props) => (
               <CapitalCompositionTooltip
                 {...props}
@@ -241,14 +329,9 @@ export function CapitalCompositionChart({
             cursor={{ stroke: "#a3abb5" }}
           />
           <Legend
+            itemSorter={null}
             formatter={(value) => (
-              <span className="capital-composition-chart__legend">
-                {value === "total"
-                  ? "Всего активов"
-                  : value === "net"
-                    ? "Капитал нетто"
-                    : metaFor(value, assetClasses.indexOf(value), classColors).label}
-              </span>
+              <span className="capital-composition-chart__legend">{value}</span>
             )}
           />
           {assetClasses.map((assetClass, index) => (
@@ -258,7 +341,7 @@ export function CapitalCompositionChart({
               fillOpacity={0.82}
               isAnimationActive={false}
               key={assetClass}
-              name={assetClass}
+              name={classMeta(assetClass).label}
               stackId="assets"
               stroke={metaFor(assetClass, index, classColors).color}
               type="linear"
@@ -313,6 +396,14 @@ export function CapitalCompositionChart({
           </span>
         ) : null}
       </div>
+      {showTable ? (
+        <CompositionTable
+          series={series}
+          columns={compositionColumns(assetClasses, mode, classColors)}
+          mode={mode}
+          points={points}
+        />
+      ) : null}
     </section>
   );
 }

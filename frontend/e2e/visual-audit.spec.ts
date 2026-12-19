@@ -337,13 +337,42 @@ test("spending laptop reserve and annual payment @viewport-owned", async ({ page
   await capture("reserve-incomplete");
 });
 
+test("spending menu opens at the top even with a cached month @viewport-owned", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 682 });
+  const unhandled = await installSyntheticApi(page);
+  const capital = "/v2/capital?holding_kind=class&holding_value=cash&holding_label=Cash";
+  await page.goto(capital);
+  for (let visit = 0; visit < 2; visit++) {
+    await expect(page.getByTestId("capital-net")).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 360));
+    const position = await page.evaluate(() => window.scrollY);
+    expect(position).toBeGreaterThan(100);
+    await page
+      .getByRole("navigation", { name: "Основная навигация" })
+      .getByRole("link", { name: "Расходы" })
+      .click();
+    await expect(page.getByText("Выписка + ручной файл", { exact: true })).toBeVisible();
+    await expect(page.getByText(/Пока видны только записи отчёта/)).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Расходы", exact: true })).toBeInViewport();
+    await expect(page.getByRole("combobox", { name: "Месяц", exact: true })).toBeInViewport();
+    await page.goBack();
+    await expect(page).toHaveURL(capital);
+    await expect(page.getByTestId("capital-net")).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(position);
+  }
+  expect(unhandled).toEqual([]);
+});
+
 test("spending empty state @viewport-owned", async ({ page }, testInfo) => {
   const unhandled = await installSyntheticApi(page, "empty");
   await page.goto("/v2/spending?month=2026-10");
   await expect(
     page.getByRole("heading", { name: "Октябрь 2026: файлы расходов не загружены" }),
   ).toBeVisible();
-  await expect(page.getByText("Операций нет", { exact: true })).toBeVisible();
+  await expect(page.getByText("В отчёте за выбранный месяц нет записей о расходах")).toBeVisible();
+  await expect(page.getByText(/Пока видны только записи отчёта/)).toHaveCount(0);
   await expect(page.getByText(/0\s*₽/)).toHaveCount(0);
   await assertAuditState(page, unhandled, []);
   const dir = path.resolve(".visual-audit", "spending", testInfo.project.name);

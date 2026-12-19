@@ -1350,6 +1350,12 @@ it("offers a forecast refresh and separates 12-month income from principal", asy
       .getAllByRole("button")
       .map((button) => button.textContent),
   ).toEqual(["Перечитать календарь", "Подробности", "Обновить прогноз Т-Инвест"]);
+  expect(
+    within(main).getByRole("button", { name: "Перечитать календарь" }),
+  ).toHaveAccessibleDescription(/сохранённый прогноз без запроса к Т-Инвест/);
+  expect(
+    within(main).getByRole("button", { name: "Обновить прогноз Т-Инвест" }),
+  ).toHaveAccessibleDescription("Запросит обновление у Т-Инвест.");
   expect(main).toHaveTextContent("Прогноз дохода · купоны и дивиденды≈ 300");
   expect(main).toHaveTextContent("Возврат номинала · не доход1 000");
   expect(within(main).getAllByRole("definition")[0]).not.toHaveTextContent("1 300");

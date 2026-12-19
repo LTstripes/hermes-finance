@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { listAccounts } from "../api/accounts";
 import { formatApiError } from "../api/client";
@@ -280,6 +280,12 @@ function PayoutForecastTool({
 }) {
   const client = useQueryClient();
   const alive = useRef(true);
+  const readHint = useId();
+  const readDescription = (
+    <p id={readHint} className={styles.readHint}>
+      «Перечитать календарь» покажет сохранённый прогноз без запроса к Т-Инвест.
+    </p>
+  );
   const readGeneration = useRef(0);
   const applyGeneration = useRef(0);
   // B4: explicit context revision for the whole apply + readback lifetime.
@@ -1069,8 +1075,14 @@ function PayoutForecastTool({
       <section className={styles.overview} aria-label="Основной прогноз">
         <h2>Прогноз недоступен</h2>
         <p>Не удалось загрузить сохранённые выплаты. Дата последнего прогноза неизвестна.</p>
+        {readDescription}
         <div className="toolbar">
-          <Button type="button" disabled={loadingContext} onClick={reloadCalendar}>
+          <Button
+            type="button"
+            disabled={loadingContext}
+            onClick={reloadCalendar}
+            aria-describedby={readHint}
+          >
             Перечитать календарь
           </Button>
           <Button
@@ -1109,9 +1121,9 @@ function PayoutForecastTool({
               disabled={applying || loadingContext || previewLoading || batchLoading}
               onClick={reloadCalendar}
               type="button"
-              title="Перечитать сохранённый прогноз"
+              aria-describedby={readHint}
             >
-              {loadingContext ? "Обновляем…" : "Перечитать календарь"}
+              {loadingContext ? "Читаем календарь…" : "Перечитать календарь"}
             </Button>
             <Button
               type="button"
@@ -1123,6 +1135,7 @@ function PayoutForecastTool({
             </Button>
           </div>
         </div>
+        {readDescription}
         {(currentForecast || !readOnly) && !close && version === "v1" && (
           <MonthDraftPayouts
             monthId={month.id}

@@ -101,12 +101,14 @@ export function Operations({
   source,
   expenseType,
   inline = false,
+  reportOnly = false,
 }: {
   month: string;
   category?: number;
   source?: SpendingSource;
   expenseType?: ExpenseType;
   inline?: boolean;
+  reportOnly?: boolean;
 }) {
   const [limit, setLimit] = useState(50);
   const [selected, setSelected] = useState<SpendingOperation | null>(null);
@@ -138,6 +140,11 @@ export function Operations({
   const { items, total_count, filtered_total } = query.data;
   return (
     <>
+      {reportOnly && total_count > 0 && (
+        <p className={sheet.muted}>
+          Пока видны только записи отчёта за выбранный месяц. Выписка и ручной файл не загружены.
+        </p>
+      )}
       {!inline && total_count > 0 && (
         <p className={sheet.figureDetail} style={{ textAlign: "end" }}>
           В выборке {total_count} {pluralRu(total_count, ["операция", "операции", "операций"])} на{" "}
@@ -178,7 +185,11 @@ export function Operations({
       {archive.isError && (
         <p role="alert">Не удалось подтвердить архивирование. Обнови список пометок.</p>
       )}
-      <OperationTable items={items} rules={rules.data ?? []} select={setSelected} />
+      {reportOnly && total_count === 0 ? (
+        <UiV2WidgetState title="В отчёте за выбранный месяц нет записей о расходах" />
+      ) : (
+        <OperationTable items={items} rules={rules.data ?? []} select={setSelected} />
+      )}
       {selected && (
         <PaymentRuleDialog
           purchase={{ month, source: selected.source, id: selected.id }}

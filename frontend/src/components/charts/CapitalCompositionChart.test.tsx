@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import type { CapitalCompositionPoint } from "../../api/types";
@@ -57,6 +58,54 @@ describe("CapitalCompositionChart", () => {
       screen.getByRole("region", { name: "Состав ликвидных активов по закрытым месяцам" }),
     ).toBeInTheDocument();
     expect(screen.getByText(/Пропуски означают неизвестную историю/)).toBeInTheDocument();
+  });
+
+  it("follows the chart window and mode, preserving gaps, coverage, debts and zeroes", async () => {
+    const user = userEvent.setup();
+    const zero = {
+      ...point(3),
+      allocation: [],
+      liquid_assets_total: rub("0.00"),
+      liquid_capital_net: rub("-50.00"),
+    };
+    const partial = point(4);
+    partial.portfolio_source_coverage = {
+      status: "partial",
+      reason_codes: [],
+      missing_account_ids: [],
+    };
+    const missing = point(5);
+    missing.portfolio_source_coverage = {
+      status: "unavailable",
+      reason_codes: [],
+      missing_account_ids: [],
+    };
+    const chart = (mode: "amount" | "share", points: CapitalCompositionPoint[]) => (
+      <CapitalCompositionChart
+        showTable
+        assetClasses={["cash", "stocks", "deposits"]}
+        mode={mode}
+        points={points}
+      />
+    );
+    const { rerender } = render(chart("amount", [point(1), zero, partial, missing]));
+    await user.click(screen.getByText("Таблица по месяцам"));
+    expect(await screen.findByRole("table", { name: "Состав по месяцам, ₽" })).toBeVisible();
+    expect(screen.getByRole("row", { name: /Пропуск/ })).toHaveTextContent("Нет данных");
+    const values = (month: RegExp) =>
+      within(screen.getByRole("row", { name: month }))
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent?.replaceAll(" ", " "));
+    expect(values(/Март/)).toEqual(["0 ₽", "0 ₽", "0 ₽", "0 ₽", "−50 ₽", "50 ₽"]);
+    expect(screen.getByRole("row", { name: /Апрель/ })).toHaveTextContent("Покрытие частичное");
+    expect(values(/Апрель/)).toEqual(["100 ₽", "100 ₽", "300 ₽", "500 ₽", "450 ₽", "50 ₽"]);
+    expect(values(/Май/)).toEqual(["—", "—", "—", "—", "—", "—"]);
+    rerender(chart("share", [zero, partial, missing]));
+    expect(screen.queryByText("Пропуск")).toBeNull();
+    expect(values(/Март/)).toEqual(["—", "—", "—", "—", "—", "50 ₽"]);
+    expect(values(/Апрель/)).toEqual(["20,0%", "20,0%", "60,0%", "100,0%", "90,0%", "50 ₽"]);
+    await user.click(screen.getByText("Таблица по месяцам"));
+    await waitFor(() => expect(screen.queryByRole("table")).toBeNull());
   });
 
   it("renders an empty state when the API has no closed points", () => {

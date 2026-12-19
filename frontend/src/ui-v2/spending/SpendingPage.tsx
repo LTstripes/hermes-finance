@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { Link, useLocation, useSearchParams } from "react-router";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Link, useLocation, useNavigationType, useSearchParams } from "react-router";
 import { spendingApi, type ExpenseType, type SpendingMonth } from "../../api/spending";
 import { Button, HelpTip, Select, Table, Td } from "../../components/ui";
 import { formatMonthKey, formatPercent, pluralRu } from "../../lib/format";
@@ -362,6 +362,13 @@ async function allHistory(until: string, signal: AbortSignal) {
 export default function SpendingPage() {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
+  const navigation = useNavigationType();
+  // A cached month can inherit the previous screen's scroll. Only reset on entry,
+  // never on filter changes, Back or a link targeting the operations list.
+  const startAtTop = useRef(navigation === "PUSH" && !location.search && !location.hash);
+  useLayoutEffect(() => {
+    if (startAtTop.current) window.scrollTo({ top: 0, behavior: "instant" });
+  }, []);
   const requested = params.get("month");
   const invalid =
     requested !== null && (!validMonth(requested) || params.getAll("month").length !== 1);
@@ -503,7 +510,7 @@ export default function SpendingPage() {
                   eyebrow={monthName}
                   id="spending-operations"
                 >
-                  <Operations key={month} month={month} source="month_entries" />
+                  <Operations key={month} month={month} source="month_entries" reportOnly />
                 </Section>
               </>
             )}

@@ -310,6 +310,7 @@ function CompositionOverTime({
       ) : (
         <div data-point-count={visible.length} data-testid="capital-composition">
           <CapitalCompositionChart
+            showTable
             assetClasses={assetClasses}
             classColors={CLASS_COLORS}
             height={300}
@@ -409,6 +410,21 @@ function componentStep(label: string, component: CapitalChangeComponent): Bridge
   return null;
 }
 
+const goldGaps = new Map([
+  [
+    "capital_gold_endpoints_unproven",
+    "Для переоценки золота нужны подтверждённые оценки на обе даты.",
+  ],
+  [
+    "capital_gold_scope_unproven",
+    "Золото нельзя сопоставить на две даты из-за типа инструмента или валюты оценки.",
+  ],
+  [
+    "capital_gold_quantity_changed_history_unproven",
+    "Количество золота изменилось. История операций не подтверждена.",
+  ],
+]);
+
 function CapitalFlowChange({
   eyebrow,
   flow,
@@ -433,11 +449,19 @@ function CapitalFlowChange({
       : "переоценка золота",
   ].filter((text): text is string => text !== null);
   // One line per distinct next step; the same advice for two accounts is shown once.
-  const marketHints = [
+  const unavailableHints = [
     ...new Set(
-      flow.investment_market_change.items
-        .filter((item) => item.amount === null && item.unavailable_hint)
-        .map((item) => item.unavailable_hint as string),
+      [
+        flow.investment_market_change,
+        flow.investment_valuation_difference,
+        flow.physical_gold_revaluation,
+      ]
+        .flatMap((component) => component?.items ?? [])
+        .filter((item) => item.amount === null)
+        .flatMap(
+          (item) => item.unavailable_hint || item.reason_codes.map((code) => goldGaps.get(code)),
+        )
+        .filter((hint): hint is string => Boolean(hint)),
     ),
   ];
   const steps: BridgeStep[] = [
@@ -449,6 +473,26 @@ function CapitalFlowChange({
     {
       label: "Необъяснённый остаток",
       amount: flow.unexplained,
+      note:
+        flow.unexplained_hint || unknown.length || unavailableHints.length ? (
+          <>
+            {flow.unexplained_hint ? (
+              <p className={sheet.gapNote}>{flow.unexplained_hint}</p>
+            ) : null}
+            {unknown.length > 0 ? (
+              <p className={sheet.gapNote}>
+                Пока не подтверждено и входит в необъяснённый остаток: {unknown.join(", ")}.
+              </p>
+            ) : null}
+            {unavailableHints.length > 0 ? (
+              <ul className={sheet.gapNote} data-testid="capital-market-hints">
+                {unavailableHints.map((hint) => (
+                  <li key={hint}>{hint}</li>
+                ))}
+              </ul>
+            ) : null}
+          </>
+        ) : null,
       kind: "change",
       testId: "capital-unexplained",
     },
@@ -471,19 +515,6 @@ function CapitalFlowChange({
       title="Как изменился капитал за месяц"
     >
       <CapitalBridgeChart steps={steps} />
-      {flow.unexplained_hint ? <p className={sheet.gapNote}>{flow.unexplained_hint}</p> : null}
-      {unknown.length > 0 ? (
-        <p className={sheet.gapNote}>
-          Пока не подтверждено и входит в необъяснённый остаток: {unknown.join(", ")}.
-        </p>
-      ) : null}
-      {marketHints.length > 0 ? (
-        <ul className={sheet.gapNote} data-testid="capital-market-hints">
-          {marketHints.map((hint) => (
-            <li key={hint}>{hint}</li>
-          ))}
-        </ul>
-      ) : null}
       {hints.map((hint) => (
         <p className={sheet.gapNote} data-testid="capital-card-hint" key={hint.reason_code}>
           Долг по кредитке вырос на {whole(hint.card_debt_growth)}, а расходов за месяц внесено{" "}
