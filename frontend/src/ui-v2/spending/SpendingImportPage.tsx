@@ -333,6 +333,7 @@ function Upload(props: UploadProps) {
                 entry.ordinal === old.item.ordinal),
           );
           if (!item || item.saved_only || item.group !== old.item.group) continue;
+          if (old.decision.action === "link" && old.decision.remember && !item.recurring) continue;
           const body = decisionBody(item, old.decision);
           if (!body) continue;
           if (

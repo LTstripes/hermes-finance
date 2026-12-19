@@ -223,13 +223,15 @@ it("drops older review counts when another month may have changed merchant rules
   );
 });
 
-it.each([false, true])(
-  "replays confirmed separations only for identical links (changed %s)",
+it.each(["unchanged", "occupied", "recurrence removed"])(
+  "restores compatible links in order after a lost response (%s)",
   async (changed) => {
     const ids: number[] = [];
+    const remembered: boolean[] = [];
     const match = {
       id: "entry:4",
       expense_entry_id: 4,
+      recurring: changed === "recurrence removed",
       group: "entry_link",
       category: "Продукты",
       amount: { amount: "500.00" },
@@ -247,13 +249,16 @@ it.each([false, true])(
     });
     const { select } = setup(
       async (_path, body) => {
-        ids.push(JSON.parse(String(body)).entry_links[0].expense_entry_id);
+        const decision = JSON.parse(String(body)).entry_links[0];
+        ids.push(decision.expense_entry_id);
+        if (decision.action === "link") remembered.push(decision.remember);
         if (ids.length === 3) throw new Error();
         return Response.json({
           preview_id: jan,
           month: jan,
           applicable: true,
-          exceptions: ids.at(-1) === 1 ? [match] : [],
+          exceptions:
+            ids.at(-1) === 1 ? [{ ...match, recurring: match.recurring && ids.length === 1 }] : [],
           file_errors: [],
           sets: [{ kind: "statement", label: "Счёт", removed_items: [], removed: 0 }],
           entry_links: [link(2)],
@@ -265,9 +270,13 @@ it.each([false, true])(
         });
       },
       () => ({
-        exceptions: [match],
+        exceptions: [{ ...match, recurring: match.recurring && !ids.length }],
         entry_links: [
-          { ...link(changed && ids.length ? 3 : 1), confirmed: true, operation_ids: [1] },
+          {
+            ...link(changed === "occupied" && ids.length ? 3 : 1),
+            confirmed: true,
+            operation_ids: [1],
+          },
           link(2),
         ],
       }),
@@ -282,9 +291,19 @@ it.each([false, true])(
     await screen.findByText(/✓ Это она/);
     fireEvent.click(button("Отменить связь"));
     fireEvent.click(await screen.findByRole("button", { name: "Проверить заново" }));
-    await screen.findByText(changed ? "Не все решения перенесены" : "Связано автоматически: 1");
-    await waitFor(() => expect(ids).toEqual(changed ? [1, 4, 2] : [1, 4, 2, 1, 4]));
-    if (!changed) await waitFor(() => expect(button("Применить")).toBeEnabled());
+    if (changed !== "unchanged") await screen.findByText("Не все решения перенесены");
+    if (changed === "occupied") {
+      expect(ids).toEqual([1, 4, 2]);
+      return;
+    }
+    await waitFor(() => expect(button("Применить")).toBeEnabled());
+    if (changed === "recurrence removed") {
+      expect(ids).toEqual([1, 4, 2, 1]);
+      fireEvent.click(screen.getByRole("radio", { name: "Это она" }));
+      await screen.findByText(/✓ Это она/);
+      expect(remembered).toEqual([true, false]);
+    }
+    expect(ids).toEqual([1, 4, 2, 1, 4]);
   },
 );
 
