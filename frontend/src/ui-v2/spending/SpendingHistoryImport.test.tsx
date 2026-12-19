@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
@@ -30,7 +30,10 @@ const receipt = { month: saved, added: 2, changed: 0, removed: 1 };
 const button = (name: string) => screen.getByRole("button", { name });
 const consent = () => screen.getByRole("checkbox", { name: /Понимаю/ });
 
-function setup(extra: (path: string) => Promise<Response>) {
+function setup(
+  extra: (path: string, body: RequestInit["body"]) => Promise<Response>,
+  previewExtra?: () => object,
+) {
   const requests: string[] = [];
   const previews: string[] = [];
   let retry = false;
@@ -71,9 +74,10 @@ function setup(extra: (path: string) => Promise<Response>) {
         processing: { count: 0 },
         removed: 1,
         blocking: { needs_removal_confirmation: true },
+        ...previewExtra?.(),
       });
     }
-    return extra(route);
+    return extra(route, init.body);
   });
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -218,6 +222,53 @@ it("drops older review counts when another month may have changed merchant rules
     `/v2/spending/import?month=${feb}&review=1`,
   );
 });
+
+it.each([false, true])(
+  "replays confirmed separations only for identical links (changed %s)",
+  async (changed) => {
+    const ids: number[] = [];
+    const link = (id: number) => ({
+      expense_entry_id: id,
+      automatic: true,
+      entry_category: "Продукты",
+      operation_ids: [id],
+      diary_amount: { amount: "500.00" },
+      month_amount: { amount: "800.00" },
+    });
+    const { select } = setup(
+      async (_path, body) => {
+        ids.push(JSON.parse(String(body)).entry_links[0].expense_entry_id);
+        if (ids.length === 2) throw new Error();
+        return Response.json({
+          preview_id: jan,
+          month: jan,
+          applicable: true,
+          exceptions: [],
+          file_errors: [],
+          sets: [{ kind: "statement", label: "Счёт", removed_items: [], removed: 0 }],
+          entry_links: [link(2)],
+          coverage: { full: true },
+          out_of_month: { count: 0 },
+          technical: { count: 0 },
+          processing: { count: 0 },
+          blocking: { needs_removal_confirmation: false },
+        });
+      },
+      () => ({ entry_links: [link(changed && ids.length ? 3 : 1), link(2)] }),
+    );
+    select("first.csv");
+    fireEvent.click(await screen.findByText("Связано автоматически: 2"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Отменить связь" })[0]);
+    await screen.findByText("Связано автоматически: 1");
+    fireEvent.click(button("Пропустить месяц"));
+    fireEvent.click(button("Остаться"));
+    fireEvent.click(button("Отменить связь"));
+    fireEvent.click(await screen.findByRole("button", { name: "Проверить заново" }));
+    await screen.findByText(changed ? "Не все решения перенесены" : "Связано автоматически: 1");
+    await waitFor(() => expect(ids).toEqual(changed ? [1, 2] : [1, 2, 1]));
+    if (!changed) await waitFor(() => expect(button("Применить")).toBeEnabled());
+  },
+);
 
 it("keeps the existing single-month form once a file is selected", () => {
   setup(async () => Response.error());

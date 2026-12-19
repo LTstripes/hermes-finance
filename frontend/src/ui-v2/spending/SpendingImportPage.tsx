@@ -4,6 +4,7 @@ import { Link, useNavigate, useSearchParams } from "react-router";
 import { ApiClientError } from "../../api/client";
 import {
   spendingApi,
+  type EntryLink,
   type FileKind,
   type PreviewDecision,
   type Resolution,
@@ -250,7 +251,8 @@ function Upload(props: UploadProps) {
   const cache = useQueryClient();
   const [files, setFiles] = useState<Files>(() => (history ? { statement: history.file } : {}));
   const [confirmSkip, setConfirmSkip] = useState(false);
-  const edited = useRef(false);
+  const [separated, setSeparated] = useState<EntryLink[]>([]);
+  const [lostChoices, setLostChoices] = useState(false);
   const [preview, setPreview] = useState<SpendingPreview | null>(null);
   const [resolved, setResolved] = useState<ResolvedException[]>([]);
   const [confirmed, setConfirmed] = useState(false);
@@ -270,6 +272,8 @@ function Upload(props: UploadProps) {
     setFiles((current) => ({ ...current, [kind]: file }));
     setPreview(null);
     setResolved([]);
+    setSeparated([]);
+    setLostChoices(false);
     setFailure(null);
     setConfirmed(false);
     setSkipped(false);
@@ -295,6 +299,7 @@ function Upload(props: UploadProps) {
       let next = await spendingApi.preview(month, files);
       if (next.month !== month) throw new Error();
       const carried: ResolvedException[] = [];
+      const sameLinks: EntryLink[] = [];
       if (replay) {
         if (skipped) {
           const lines = next.file_errors.flatMap((error) =>
@@ -311,7 +316,7 @@ function Upload(props: UploadProps) {
                 entry.fingerprint === old.item.fingerprint &&
                 entry.ordinal === old.item.ordinal),
           );
-          if (!item) continue;
+          if (!item || item.saved_only) continue;
           const body = decisionBody(item, old.decision);
           if (!body) continue;
           if (
@@ -328,9 +333,23 @@ function Upload(props: UploadProps) {
           next = await spendingApi.decide(next.preview_id, body);
           carried.push({ item, decision: old.decision });
         }
+        // An automatic match can change between previews. Only replay its
+        // cancellation for the same entry, operations, amounts and state.
+        for (const old of separated) {
+          if (!next.entry_links.some((link) => JSON.stringify(link) === JSON.stringify(old)))
+            continue;
+          next = await spendingApi.decide(next.preview_id, {
+            entry_links: [{ expense_entry_id: old.expense_entry_id, action: "separate" }],
+          });
+          sameLinks.push(old);
+        }
       } else {
         setSkipped(false);
       }
+      setLostChoices(
+        replay && (carried.length !== resolved.length || sameLinks.length !== separated.length),
+      );
+      setSeparated(sameLinks);
       setResolved(carried);
       setPreview(next);
     } catch {
@@ -354,7 +373,6 @@ function Upload(props: UploadProps) {
     if (!preview || !begin("decide")) return false;
     try {
       setPreview(await spendingApi.decide(preview.preview_id, body));
-      edited.current = true;
       setConfirmed(false);
       if (entry)
         setResolved((previous) => [
@@ -462,7 +480,8 @@ function Upload(props: UploadProps) {
       disabled={busy !== null}
       onClick={(event) => {
         if (event.detail > 1) return;
-        if (edited.current || confirmed || failure === "readback") setConfirmSkip(true);
+        if (resolved.length || separated.length || confirmed || failure === "readback")
+          setConfirmSkip(true);
         else skip();
       }}
     >
@@ -572,6 +591,11 @@ function Upload(props: UploadProps) {
       )}
       {preview && failure !== "readback" && busy !== "verify" && (
         <>
+          {lostChoices && (
+            <UiV2Notice title="Не все решения перенесены" alert>
+              Данные изменились. Проверь операции и автоматические связи перед применением.
+            </UiV2Notice>
+          )}
           <FormatErrors preview={preview} />
           {preview.sets.length > 0 && (
             <div
@@ -584,9 +608,17 @@ function Upload(props: UploadProps) {
                   confirmed={confirmed}
                   setConfirmed={setConfirmed}
                   disabled={busy !== null || Boolean(needsRecheck)}
-                  onSeparate={(expense_entry_id) =>
-                    void decide({ entry_links: [{ expense_entry_id, action: "separate" }] })
-                  }
+                  onSeparate={(expense_entry_id) => {
+                    const link = preview.entry_links.find(
+                      (item) => item.automatic && item.expense_entry_id === expense_entry_id,
+                    );
+                    if (!link) return;
+                    void decide({ entry_links: [{ expense_entry_id, action: "separate" }] }).then(
+                      (ok) => {
+                        if (ok) setSeparated((previous) => [...previous, link]);
+                      },
+                    );
+                  }}
                 />
               </Section>
             </div>
