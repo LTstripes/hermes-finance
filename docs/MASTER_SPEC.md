@@ -4,6 +4,17 @@ Current normative handbook. Historical evidence and section-by-section provenanc
 
 [1. Purpose and product boundaries](#p1) | [2. Monthly workflows](#p2) | [3. Screens and honest interpretation](#p3) | [4. Supported source families](#p4) | [5. Goals, scenarios and exports](#p5) | [6. Desktop UX](#p6)
 
+### Find a rule by task
+
+Read the relevant product subsection and its linked financial contract; do not reread all P for a localized change.
+
+- **Month, statement import, Close/Reopen** — [Monthly path](#p2-statement-led-target) · [Manual month lifecycle](#p2-master_spec-931) · [C3 Close](ARCHITECTURE_AND_CONTRACTS.md#c3-user-close-warnings).
+- **Expenses, reserve and recurring payments** — [Diary](#p2-spending-diary) · [Reserve](#p2-spending-reserve).
+- **Capital, income, historical scope** — [Home/Capital](#p3-ui_v2_analytics_reconciliation-86-home-and-capital) · [Income](#p3-ui_v2_analytics_reconciliation-86-income).
+- **Returns, account and instrument detail** — [Returns workspace](#returns-workspace) · [Period and scope](#p3-performance_ui_v2_contract-34-4-период-и-состав).
+- **Sources, goals, exports** — [Source families](#p4) · [Goals/scenarios/exports](#p5).
+- **Visual change, actions or layout** — [Formatting/states](#p6-master_spec-1152) · [Action hierarchy and disclosure](#p6-030-55) · [Density](#p6-030-owner-review-2026-08-12-24).
+
 <a id="p1"></a>
 ## 1. Purpose and product boundaries
 
@@ -16,6 +27,7 @@ Reporting month and snapshot date are separate identities. A month may contain a
 <a id="p2"></a>
 ## 2. Monthly workflows
 
+<a id="p2-spending-reserve"></a>
 ### Подушка в разделе расходов (#1235)
 
 Кнопка «Настроить подушку» раскрывает форму. В ней владелец выбирает доступные
@@ -27,6 +39,7 @@ Reporting month and snapshot date are separate identities. A month may contain a
 Целевые деньги на продление входят в выбранный остаток один раз. Загрузка
 расходов и настройка подушки независимы от закрытия.
 
+<a id="p2-spending-diary"></a>
 ### Расходы и единая лента операций (#1227, #1233)
 
 В разделе «Категории» выбор типа расходов меняет состав операций, суммы категорий и итог. Если в одной категории есть обязательные и комфортные покупки, каждый фильтр показывает свою часть. На графике истории возвраты могут опустить расходы ниже нуля.
@@ -893,12 +906,12 @@ workspace or its existing guards.
 <a id="p3-ui_v2_analytics_reconciliation-25-2-semantic-guardrails"></a>
 #### 2. Semantic guardrails
 
-1. **Monetary result for a reporting month is not XIRR/TWRR or profit earned during that month.** [Dashboard result service](https://github.com/LTstripes/hermes-finance/blob/10d545882041593f37d65cf8f56b42b3a18ccebd/backend/src/hermes_finance/services/dashboard.py) and [Dashboard DTO](../backend/src/hermes_finance/services/dashboard.py) combine cash income recorded in the selected month with unrealized result from open-position snapshots. The latter is not the month-over-month change in unrealized result. Keep both components separately labelled; do not rename their displayed sum to "earned this month".
+1. **Monetary result for a reporting month is not XIRR/TWRR or profit earned during that month.** [Dashboard result service and DTO](../backend/src/hermes_finance/services/dashboard.py) combine cash income recorded in the selected month with unrealized result from open-position snapshots. The latter is not the month-over-month change in unrealized result. Keep both components separately labelled; do not rename their displayed sum to "earned this month".
 2. Account results and instrument-class results are not identical scopes. Cash events without an instrument can appear by account but not by class. A cash-income-only class has no current market/cost/unrealized evidence; preserve its null values and unavailable total, not invented zeros. Class grouping here is `instrument_type`, not a new Performance asset-class taxonomy. [S3]
-3. Capital delta is a change of state, not investment return. Home/Capital already label the distinction; class transfers may change rows without increasing capital. [Home](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2Page.tsx), [Capital](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2CapitalPage.tsx)
+3. Capital delta is a change of state, not investment return. Home/Capital already label the distinction; class transfers may change rows without increasing capital. [Home](../frontend/src/ui-v2/UiV2Page.tsx), [Capital](../frontend/src/ui-v2/UiV2CapitalPage.tsx)
 4. The exact monetary bridge after external flows is not P&L, "earned" or class/instrument return attribution. Preserve the existing labels, exactness gate, scope, currency and interval. [Performance details](../frontend/src/ui-v2/ReturnsPerformanceDiagnostics.tsx), [Capital](../frontend/src/ui-v2/UiV2CapitalPage.tsx)
 5. Allocation/concentration is not class performance. Risk allocation describes denominators, support, holdings and future payout/redemption concentration; #534/#535/#540 own the delivered bounded class-specific rate capability in C7. [Allocation](../frontend/src/ui-v2/UiV2CapitalAllocationPage.tsx), [Performance plan](archive/2026-10-18/docs/performance/PERFORMANCE_UI_V2_PLAN.md)
-6. Current v2 Home/Capital and Income planning use latest closed data; historical facts and draft work have separate destinations. D2 below approves not recreating the old global selected-month planning mode, not deleting local factual or workflow context. The new allocation detail has its own local month selector, including drafts; the [Returns report shortcut](#returns-workspace) selects closed months only. [Allocation detail](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2CapitalAllocationPage.tsx), [Monthly result](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2MonthlyResultPage.tsx)
+6. Current v2 Home/Capital and Income planning use latest closed data; historical facts and draft work have separate destinations. D2 below approves not recreating the old global selected-month planning mode, not deleting local factual or workflow context. The new allocation detail has its own local month selector, including drafts; the [Returns report shortcut](#returns-workspace) selects closed months only. [Allocation detail](../frontend/src/ui-v2/UiV2CapitalAllocationPage.tsx), [Returns workspace](#returns-workspace)
 
 <a id="p3-ui_v2_analytics_reconciliation-86"></a>
 ### Current route, period and scope rules
@@ -911,15 +924,15 @@ workspace or its existing guards.
 #### Home and Capital
 
 - `/v2` and `/v2/capital` show latest closed data. A newer draft is workflow context, not confirmed financial truth.
-- Their current `month`/`step` handling contributes to a legacy return path; it does not select a historical main-data view. Do not pretend otherwise by changing only a link label. [Home](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2Page.tsx), [Capital](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2CapitalPage.tsx)
-- Historical closed capital facts live in `/v2/reports/:monthId`; current latest closed is deliberately handled by Home/Capital rather than duplicated in the archive. [Reports](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2ReportPage.tsx)
+- Their current `month`/`step` handling contributes to a legacy return path; it does not select a historical main-data view. Do not pretend otherwise by changing only a link label. [Home](../frontend/src/ui-v2/UiV2Page.tsx), [Capital](../frontend/src/ui-v2/UiV2CapitalPage.tsx)
+- Historical closed capital facts live in `/v2/reports/:monthId`; current latest closed is deliberately handled by Home/Capital rather than duplicated in the archive. [Reports](../frontend/src/ui-v2/UiV2ReportPage.tsx)
 - Accepted #575, #569 and Performance #531 detail routes remain available. The ordinary Capital page embeds existing allocation/concentration and removes duplicated summary panels; their source calculations and diagnostic destinations are retained. Empty Home/Capital/Income actions lead to native `/v2/close`. All are native `/v2` routes.
 
 
 <a id="p3-ui_v2_analytics_reconciliation-86-income"></a>
 #### Income
 
-- `/v2/income` plans from latest closed. Its `month` selects factual passive-income breakdown, not historical/draft planning, goals or ladder. [Income](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2IncomePage.tsx)
+- `/v2/income` plans from latest closed. Its `month` selects factual passive-income breakdown, not historical/draft planning, goals or ladder. [Income](../frontend/src/ui-v2/UiV2IncomePage.tsx)
   Its 30-day headline includes the backend's undated deposit-interest estimate
   for the same period. A separate table below the dated/monthly ladder shows
   each deposit estimate, including estimates excluded when dated account interest
@@ -930,16 +943,15 @@ workspace or its existing guards.
 
 
 <a id="p3-ui_v2_analytics_reconciliation-86-monetary-result-detail-delivered-by-575"></a>
-#### Monetary-result detail delivered by #575
+#### Monetary-result detail
 
-The original #575 Dashboard presentation is historical [accepted source](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2MonthlyResultPage.tsx). Current navigation and exact report-ID compatibility belong to the [Returns workspace](#returns-workspace); the standalone page is retired.
-
+The standalone monthly-result page is retired. Preserve its monetary-result meaning and exact report-ID compatibility in the [Returns workspace](#returns-workspace). [Historical implementation](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/MASTER_SPEC.md#p3-ui_v2_analytics_reconciliation-86-monetary-result-detail-delivered-by-575).
 
 <a id="p3-ui_v2_analytics_reconciliation-86-allocation-detail-and-iis-writes-delivered"></a>
-#### Allocation detail and IIS writes delivered
+#### Allocation detail and IIS writes
 
-- [Allocation detail](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2CapitalAllocationPage.tsx) at `/v2/capital/allocation` has a local month selector (closed or draft) and canonical class/account allocation, top positions, payout/redemption concentration, support and exclusions. The [Capital link](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2CapitalPage.tsx) carries the latest closed month; this does not create a global Home/Capital historical mode. Explicit invalid/duplicate month and mismatched response fail closed in this detail.
-- [IIS forms](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2IisAccountForms.tsx) are reached through [account catalogs](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2DataCatalogsPage.tsx) with an account identifier. They write the existing profile, contribution and type-A benefit records for the account/tax year, then confirm through fresh reads. The contextual link returns to the Tax/IIS planner. They are not a second tax planner or a reporting-month write model.
+- [Allocation detail](../frontend/src/ui-v2/UiV2CapitalAllocationPage.tsx) at `/v2/capital/allocation` has a local month selector (closed or draft) and canonical class/account allocation, top positions, payout/redemption concentration, support and exclusions. The [Capital link](../frontend/src/ui-v2/UiV2CapitalPage.tsx) carries the latest closed month; this does not create a global Home/Capital historical mode. Explicit invalid/duplicate month and mismatched response fail closed in this detail.
+- [IIS forms](../frontend/src/ui-v2/UiV2IisAccountForms.tsx) are reached through [account catalogs](../frontend/src/ui-v2/UiV2DataCatalogsPage.tsx) with an account identifier. They write the existing profile, contribution and type-A benefit records for the account/tax year, then confirm through fresh reads. The contextual link returns to the Tax/IIS planner. They are not a second tax planner or a reporting-month write model.
 
 
 <a id="p3-ui_v2_analytics_reconciliation-86-performance"></a>
@@ -958,25 +970,22 @@ UI v1 was removed in #905. `/v1` and the former legacy paths redirect to their n
 
 
 <a id="p3-ui_v2_analytics_reconciliation-86-monthly-close-wiring-accepted-and-integrated-571"></a>
-#### Monthly Close wiring accepted and integrated: #571
+#### Monthly Close navigation and acceptance
 
 In the DRAFT month editor, Assets → Deposits accepts a monthly Alfa savings-account CSV. The owner maps each statement account locally, checks period coverage, compares the calculated closing balance and observed interest with the existing snapshot, and confirms each account separately. The editor reads back the saved deposit before reporting success. The spending diary and income entries are separate.
 
-Current [Close action map](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/components/month-close/navigation.ts) defines native paths for every guided action with `monthly-close-v2` origin: editor/general/positions under `/v2/data/months/:monthId`, native payout/freshness tools (retired broker tools follow [C4](ARCHITECTURE_AND_CONTRACTS.md#c4-0016-owner-approved-alfa-baseline-and-broker-mappings-19)), final review/close at `/v2/close`, and next-month management under `/v2/data/months`. [Final-review Edit links](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/components/month-close/FinalMonthReview.tsx) use the exact native month/section and return to the same Close step; CLOSED v2 review hides mutation links. [Editor](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2MonthEditorPage.tsx) and [month management](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2MonthsPage.tsx) retain return context, and [v2 Close](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/src/ui-v2/UiV2ClosePage.tsx) validates workflow/final-review/outlook month identity while reusing the backend-owned lifecycle/readiness reads.
+Current [Close action map](../frontend/src/components/month-close/navigation.ts) defines native paths for every guided action with `monthly-close-v2` origin: editor/general/positions under `/v2/data/months/:monthId`, native payout/freshness tools (retired broker tools follow [C4](ARCHITECTURE_AND_CONTRACTS.md#c4-0016-owner-approved-alfa-baseline-and-broker-mappings-19)), final review/close at `/v2/close`, and next-month management under `/v2/data/months`. [Final-review Edit links](../frontend/src/components/month-close/FinalMonthReview.tsx) use the exact native month/section and return to the same Close step; CLOSED v2 review hides mutation links. [Editor](../frontend/src/ui-v2/UiV2MonthEditorPage.tsx) and [month management](../frontend/src/ui-v2/UiV2MonthsPage.tsx) retain return context, and [v2 Close](../frontend/src/ui-v2/UiV2ClosePage.tsx) validates workflow/final-review/outlook month identity while reusing the backend-owned lifecycle/readiness reads.
 
-[PR #639's independent ACCEPT](https://github.com/LTstripes/hermes-finance/pull/639#issuecomment-5899002497) covers candidate `f69d2603709a06ac483875415bef6fc247c347cc`, integrated as `fb0c3b29cbf8e54df00cf7ee849a202b060de105`. Its [real-backend acceptance harness](https://github.com/LTstripes/hermes-finance/blob/b05487b822252fad9d9ec7cf4410d6d96c91c8bb/frontend/e2e/monthly-close.acceptance.ts) is now retained in required canonical CI via `playwright.config.ts --project=monthly-close`, with actual historical archive readback added on the common tree. `playwright.config.ts --project=statement` retains native statement import/apply/readback. Exact execution results belong to #572 PR/job evidence; registration/source presence alone is not a pass or Owner PASS.
+Retain real-backend Monthly Close and statement journeys for native navigation, historical archive readback and statement import/apply/readback. Registration of a harness is not a passing run or Owner PASS. D4 owns verification and S owns current status. [Historical integration evidence](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/MASTER_SPEC.md#p3-ui_v2_analytics_reconciliation-86-monthly-close-wiring-accepted-and-integrated-571).
 
 
 <a id="p3-ui_v2_analytics_reconciliation-86-6-owner-decisions--recorded-2026-09-26"></a>
-#### 6. Owner decisions — recorded 2026-09-26
+#### Accepted analytics scope
 
-Authority: [Integrator record of the actual Owner chat decision](https://github.com/LTstripes/hermes-finance/issues/570#issuecomment-5847307129). After the proposal to keep the monetary result and not reproduce the global historical/draft analytics mode, Owner replied: **«Да давай так и сделаем и идём дальше»**.
-
-The linked note is an Integrator transcription of that instruction. Publishing through the Owner's GitHub connection does not itself constitute an independent Owner decision, review or UAT.
-
+The following decisions remain product requirements. [Owner decision and historical provenance](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/MASTER_SPEC.md#p3-ui_v2_analytics_reconciliation-86-6-owner-decisions--recorded-2026-09-26).
 
 <a id="p3-ui_v2_analytics_reconciliation-86-d1--keep-approved-575-delivered"></a>
-#### D1 — KEEP approved; #575 delivered
+#### D1 — preserve monetary result
 
 - Preserve monetary result by account and instrument class in a compact Capital detail, using existing Dashboard API.
 - Keep closed historical factual context and separate cash-income/month versus unrealized/snapshot meanings.
@@ -985,7 +994,7 @@ The linked note is an Integrator transcription of that instruction. Publishing t
 
 
 <a id="p3-ui_v2_analytics_reconciliation-86-d2--bounded-global-mode-reduction-approved"></a>
-#### D2 — bounded global-mode reduction approved
+#### D2 — no global historical/draft planning mode
 
 Do not reproduce the old global arbitrary-month selector that moves the entire Dashboard/Analytics/planning picture to an historical period or draft. Consequently there is no requirement to recreate the historical/draft forecast/coverage/ladder as that global dashboard mode.
 
@@ -1033,7 +1042,7 @@ URL-параметры подробностей: `start`, `end` (ISO dates), `sc
 
 `view=classes` использует поддержанный class scope; неподдержанный разрез объясняется как ограничение продукта, а не нехватка данных Owner. Разрешённые переходы задаются enum/параметрами; произвольный redirect URL из данных не выполняется.
 
-Общие `frontend/src/app/App.tsx`, UiV2Entry, Capital/Reports links и навигация интегрируются одним последовательным Integrator slot совместно с #554/#555/#569/#575. Leaf UI не перетягивает соседнюю ветку. Существующие PortfolioCoverageNote и смысл partial subtotal сохраняются.
+Общие маршруты и навигация сохраняют выбранный контекст. Существующие PortfolioCoverageNote и смысл partial subtotal сохраняются.
 
 
 <a id="p3-performance_ui_v2_contract-34-4-период-и-состав"></a>
@@ -1384,7 +1393,7 @@ net-зарплату, фактическую пассивку и распред�
 Суммы, средние и доли приходят из API общего дохода; savings rate не вводится.
 
 <a id="p6-030-55-1-ux-contract-03"></a>
-#### 1. UX contract 0.3
+#### UX principles
 
 
 <a id="p6-030-55-11-основной-принцип"></a>
