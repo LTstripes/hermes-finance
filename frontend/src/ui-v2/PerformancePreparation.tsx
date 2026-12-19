@@ -671,11 +671,19 @@ export function PerformancePreparation({
   const overviewLoading = useIsFetching({ queryKey: ["returns", "overview"] }) > 0;
   const loaded = accounts !== undefined && (!returnTo || membershipGaps !== undefined);
   const target = loaded ? selector : !accounts && retryAccounts ? retryButton : heading;
+  const previousTarget = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    if (membership && hash === "#performance-preparation") {
-      target.current?.focus();
-      target.current?.scrollIntoView?.({ block: "center" });
+    if (!membership || hash !== "#performance-preparation") {
+      previousTarget.current = null;
+      return;
     }
+    // Follow the loading state only while the user hasn't tabbed away.
+    const active = document.activeElement;
+    if (previousTarget.current && active !== previousTarget.current && active !== document.body)
+      return;
+    previousTarget.current = target.current;
+    target.current?.focus();
+    target.current?.scrollIntoView?.({ block: "center" });
   }, [target, hash, membership]);
   useEffect(() => {
     if (returnTo && !overviewLoading && target.current === document.activeElement)

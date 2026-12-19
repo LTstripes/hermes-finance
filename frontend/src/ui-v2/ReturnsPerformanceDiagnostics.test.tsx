@@ -464,6 +464,19 @@ describe("ReturnsPerformanceDiagnostics", () => {
     expect(reads.every((r) => r.startsWith("GET "))).toBe(true);
   });
 
+  it("keeps focus on the return link if the user moved on before the catalogue failed", async () => {
+    const { mount } = setup(
+      `/v2/returns/account?start=${START}&end=${END}&scope=account%3A1&diagnostics=performance&prepare_reason=membership_history&prepare_account=1&portfolio_selection=view%3Dportfolio#performance-preparation`,
+      undefined,
+      { portfolio: readinessFixture({}), accountsError: true },
+    );
+    mount();
+    const back = screen.getByRole("link", { name: "Вернуться к результату портфеля" });
+    back.focus();
+    await screen.findByRole("button", { name: "Повторить загрузку счетов" });
+    expect(back).toHaveFocus();
+  });
+
   it("keeps account selection available without guessing a target when leaving portfolio scope", async () => {
     const { mount, reads } = setup(
       `${PORTFOLIO_PATH}&diagnostics=performance&prepare_reason=membership_history&portfolio_selection=view%3Dportfolio`,
