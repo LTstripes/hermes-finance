@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 
@@ -51,11 +51,12 @@ import { queryKeys } from "../queryClient";
 import { DataMonthContext, resolveDataMonth, UiV2DataFrame } from "./UiV2DataShell";
 import { isQueryReady, UiV2Loading, UiV2Notice } from "./UiV2StateBlocks";
 import { UiV2IisAccountForms } from "./UiV2IisAccountForms";
+import { RegistrationMappingsPanel, registrationKey } from "./RegistrationMappingsPanel";
 import { sortReportingMonths } from "./monthSelection";
 import dataStyles from "./UiV2Data.module.css";
 import styles from "./UiV2Catalogs.module.css";
 
-type CatalogTab = "accounts" | "instruments" | "mappings";
+type CatalogTab = "accounts" | "instruments" | "mappings" | "registrations";
 type PendingDelete =
   | { kind: "account"; item: Account }
   | { kind: "instrument"; item: Instrument }
@@ -110,6 +111,7 @@ function TabButton({
 }
 
 export default function UiV2DataCatalogsPage() {
+  const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const requestedAccounts = params.getAll("account");
   const accountId =
@@ -132,7 +134,8 @@ export default function UiV2DataCatalogsPage() {
     requestedTabs.length === 1 &&
     (requestedTabs[0] === "accounts" ||
       requestedTabs[0] === "instruments" ||
-      requestedTabs[0] === "mappings")
+      requestedTabs[0] === "mappings" ||
+      requestedTabs[0] === "registrations")
       ? requestedTabs[0]
       : "accounts";
   function selectTab(nextTab: CatalogTab) {
@@ -864,7 +867,13 @@ export default function UiV2DataCatalogsPage() {
       active="catalogs"
       busy={accountsLoading || instrumentsLoading || monthsQuery.isFetching}
       monthId={monthId}
-      onRefresh={() => Promise.all([loadAccounts(), loadInstruments()])}
+      onRefresh={() =>
+        Promise.all([
+          loadAccounts(),
+          loadInstruments(),
+          client.refetchQueries({ queryKey: registrationKey, type: "active" }),
+        ])
+      }
       title="Счета и инструменты"
     >
       <div className={styles.catalogs} data-testid="catalogs-page">
@@ -887,6 +896,11 @@ export default function UiV2DataCatalogsPage() {
             label="Постоянные сопоставления"
             onClick={() => selectTab("mappings")}
           />
+          <TabButton
+            active={tab === "registrations"}
+            label="Регистрационные номера"
+            onClick={() => selectTab("registrations")}
+          />
         </div>
         {actionError ? (
           <div className={dataStyles.alert} role="alert">
@@ -904,11 +918,15 @@ export default function UiV2DataCatalogsPage() {
             </Button>
           ) : null}
         </div>
-        {tab === "accounts"
-          ? accountsContent()
-          : tab === "instruments"
-            ? instrumentsContent()
-            : mappingsContent()}
+        {tab === "accounts" ? (
+          accountsContent()
+        ) : tab === "instruments" ? (
+          instrumentsContent()
+        ) : tab === "mappings" ? (
+          mappingsContent()
+        ) : (
+          <RegistrationMappingsPanel />
+        )}
       </div>
 
       <AccountFormDialog

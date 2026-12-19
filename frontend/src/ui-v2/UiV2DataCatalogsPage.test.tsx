@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createAccount, deleteAccount, listAccounts, updateAccount } from "../api/accounts";
+import { subscribeApiWrites } from "../api/client";
 import { discoverInstrumentMapping, getInstrumentMapping } from "../api/instrumentMappings";
 import { listMonths } from "../api/months";
 import { deleteInstrument, getInstrumentCleanup, listInstruments } from "../api/instruments";
@@ -126,10 +127,12 @@ const listMonthsMock = vi.mocked(listMonths);
 
 const brokerFetchMock = vi.fn();
 
-function renderPage(path = "/v2/data/catalogs") {
-  const queryClient = new QueryClient({
+function renderPage(
+  path = "/v2/data/catalogs",
+  queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
+  }),
+) {
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[path]}>
@@ -291,6 +294,267 @@ describe("UiV2DataCatalogsPage", () => {
       ["/api/broker-identity-mappings", "GET"],
     ]);
   });
+  describe("регистрационные номера", () => {
+    const path = "/v2/data/catalogs?month=12&tab=registrations";
+    const endpoint = "/api/security-reg-isin-mappings";
+    const previous = {
+      id: 5,
+      reg_number: "1-01-00001-A",
+      isin: "RU000A000002",
+      updated_at: "2031-08-01T12:00:00Z",
+      instrument_id: 7,
+      instrument_name: "Прежняя бумага",
+      note: "Назначено вручную",
+    };
+    const target = {
+      instrument_id: instrument.id,
+      instrument_name: instrument.name,
+      isin: instrument.isin,
+    };
+    const current = { ...previous, ...target, updated_at: "2031-08-02T12:00:00Z" };
+    const draft = {
+      id: 4,
+      date: "2031-08-01",
+      amount_kopecks: "123456",
+      currency: "RUB",
+      classification: "coupon",
+      instrument_name: previous.instrument_name,
+      will_link: true,
+    };
+    const preview = {
+      current: previous,
+      target,
+      preview_token: "synthetic",
+      reference_conflict: true,
+      drafts: [draft, { ...draft, id: 6, classification: "dividend", will_link: false }],
+    };
+    const body = {
+      reg_number: previous.reg_number,
+      expected_isin: previous.isin,
+      expected_updated_at: previous.updated_at,
+      instrument_id: instrument.id,
+      isin: instrument.isin,
+    };
+    const list = () => Response.json({ mappings: [previous] });
+    const refreshed = () => Response.json({ mappings: [current] });
+    const rejection = (message: string) =>
+      Response.json({ error: { code: "conflict", message, details: [] } }, { status: 409 });
+
+    beforeEach(() => {
+      // jsdom does not implement the native modal dialog methods.
+      const prototype = HTMLDialogElement.prototype;
+      if (typeof prototype.showModal === "function") return;
+      prototype.showModal = function () {
+        this.open = true;
+      };
+      prototype.close = function () {
+        this.open = false;
+      };
+      return () => {
+        Reflect.deleteProperty(prototype, "showModal");
+        Reflect.deleteProperty(prototype, "close");
+      };
+    });
+
+    async function check(user: ReturnType<typeof userEvent.setup>) {
+      await user.click(await screen.findByRole("button", { name: "Исправить" }));
+      await user.selectOptions(await screen.findByLabelText("Новая бумага"), String(instrument.id));
+      await user.click(screen.getByRole("button", { name: "Проверить изменения" }));
+    }
+
+    it("shows only the affected drafts, requires confirmation, refreshes suggestions and verifies GET", async () => {
+      const user = userEvent.setup();
+      const query = new QueryClient();
+      const key = ["source-intakes", 12];
+      query.setQueryData(key, ["old suggestion"]);
+      const write = vi.fn();
+      const unsubscribe = subscribeApiWrites(write);
+      brokerFetchMock
+        .mockResolvedValueOnce(list())
+        .mockResolvedValueOnce(Response.json(preview))
+        .mockResolvedValueOnce(Response.json({ mapping: current, changed: 2 }))
+        .mockResolvedValueOnce(refreshed());
+      try {
+        renderPage(path, query);
+        expect(await screen.findByText(previous.note)).toBeInTheDocument();
+        expect(screen.getByRole("tab", { name: "Регистрационные номера" })).toHaveAttribute(
+          "aria-selected",
+          "true",
+        );
+        expect(screen.getByTestId("data-month-context")).toHaveTextContent("Август 2031");
+        await check(user);
+        const dialog = screen.getByRole("dialog");
+        expect(await within(dialog).findByText(/Будет ·/)).toHaveFocus();
+        expect(dialog).toHaveTextContent(previous.isin);
+        expect(dialog).toHaveTextContent(instrument.isin);
+        expect(dialog).toHaveTextContent("T-Invest предлагает другой ISIN");
+        expect(dialog).toHaveTextContent("01.08.2031 · Купон");
+        expect(dialog).toHaveTextContent("1 234,56 ₽");
+        expect(dialog).toHaveTextContent("Дивиденд");
+        expect(dialog).toHaveTextContent("Нужно выбрать бумагу вручную");
+        expect(dialog).toHaveTextContent("Закрытые месяцы");
+        expect(write).not.toHaveBeenCalled();
+        expect(query.getQueryData(key)).toBeDefined();
+        await user.click(screen.getByRole("button", { name: "Подтвердить исправление" }));
+        expect(await screen.findByText(/Исправление сохранено/)).toHaveFocus();
+        expect(screen.getByRole("row", { name: /1-01-00001-A/ })).toHaveTextContent(
+          instrument.name,
+        );
+        expect(query.getQueryData(key)).toBeUndefined();
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(
+          brokerFetchMock.mock.calls.map(([url, options]) => [
+            url,
+            options.method,
+            options.body && JSON.parse(options.body),
+          ]),
+        ).toEqual([
+          [endpoint, "GET", undefined],
+          [`${endpoint}/5/preview`, "POST", body],
+          [`${endpoint}/5`, "PUT", { ...body, preview_token: "synthetic" }],
+          [endpoint, "GET", undefined],
+        ]);
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("reads again on entry after restore and hides a failed or empty list", async () => {
+      const user = userEvent.setup();
+      const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      brokerFetchMock
+        .mockResolvedValueOnce(list())
+        .mockResolvedValueOnce(Response.json(preview))
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce(Response.json({ mappings: [] }))
+        .mockResolvedValueOnce(refreshed());
+      const page = renderPage(path, query);
+      await check(user);
+      expect(await screen.findByText("Подтвердить исправление")).toBeInTheDocument();
+      page.unmount();
+      query.clear();
+      renderPage(path, query);
+      expect(await screen.findByText("Не удалось загрузить связи")).toBeInTheDocument();
+      expect(screen.queryByText("Подтвердить исправление")).toBeNull();
+      expect(screen.queryByText(previous.isin)).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Повторить" }));
+      expect(await screen.findByText(/Пока нет сохранённых связей/)).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Обновить" }));
+      expect(await screen.findByText(current.isin)).toBeInTheDocument();
+    });
+
+    it("never offers confirmation for a preview with a different target", async () => {
+      const user = userEvent.setup();
+      brokerFetchMock
+        .mockResolvedValueOnce(list())
+        .mockResolvedValueOnce(
+          Response.json({ ...preview, target: { ...target, instrument_id: 89 } }),
+        );
+      renderPage(path);
+      await check(user);
+      expect(await screen.findByText(/Проверка не подтвердила/)).toBeInTheDocument();
+      expect(screen.queryByText("Подтвердить исправление")).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Отмена" }));
+      await user.click(screen.getByRole("button", { name: "Закрыть" }));
+    });
+
+    it("guards dirty edits and retires consent when the target changes", async () => {
+      const user = userEvent.setup();
+      listInstrumentsMock.mockResolvedValue([
+        instrument,
+        { ...instrument, id: 8, isin: "RU000A000003" },
+        { ...instrument, id: 9, isin: previous.isin },
+      ]);
+      brokerFetchMock
+        .mockResolvedValueOnce(list())
+        .mockResolvedValueOnce(Response.json({ ...preview, drafts: [] }));
+      renderPage(path);
+      await check(user);
+      expect(await screen.findByText(/нет строк для изменения/)).toBeInTheDocument();
+      expect(screen.getAllByRole("option")).toHaveLength(3);
+      await user.selectOptions(screen.getByLabelText("Новая бумага"), "8");
+      expect(screen.queryByText("Подтвердить исправление")).toBeNull();
+      const unload = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(unload);
+      expect(unload.defaultPrevented).toBe(true);
+      await user.click(screen.getByRole("button", { name: "Отмена" }));
+      await user.click(screen.getByRole("button", { name: "Остаться" }));
+      expect(screen.getByLabelText("Новая бумага")).toHaveValue("8");
+      await user.click(screen.getByRole("button", { name: "Отмена" }));
+      await user.click(screen.getByRole("button", { name: "Закрыть" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(brokerFetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("allows only GET recovery after a lost reply and failed readback", async () => {
+      const user = userEvent.setup();
+      brokerFetchMock
+        .mockResolvedValueOnce(list())
+        .mockResolvedValueOnce(Response.json(preview))
+        .mockRejectedValueOnce(new Error("lost"))
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce(refreshed());
+      renderPage(path);
+      await check(user);
+      await user.click(await screen.findByText("Подтвердить исправление"));
+      expect(await screen.findByText(/Результат не подтверждён/)).toBeInTheDocument();
+      expect(screen.queryByText("Подтвердить исправление")).toBeNull();
+      await user.click(screen.getByText("Перечитать связи"));
+      expect(await screen.findByText(/уже указан выбранный ISIN/)).toHaveTextContent(
+        instrument.isin,
+      );
+      expect(screen.queryByText(/Исправление сохранено/)).toBeNull();
+      expect(brokerFetchMock.mock.calls.map(([, options]) => options.method)).toEqual([
+        "GET",
+        "POST",
+        "PUT",
+        "GET",
+        "GET",
+      ]);
+    });
+
+    it.each(["conflict", "revision"])("does not confirm a raced correction (%s)", async (kind) => {
+      const user = userEvent.setup();
+      brokerFetchMock
+        .mockResolvedValueOnce(list())
+        .mockResolvedValueOnce(Response.json(preview))
+        .mockResolvedValueOnce(
+          kind === "conflict"
+            ? rejection("security_reg_mapping_stale")
+            : Response.json({ mapping: current, changed: 2 }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({ mappings: [{ ...current, updated_at: "2031-08-03T12:00:00Z" }] }),
+        );
+      renderPage(path);
+      await check(user);
+      await user.click(await screen.findByText("Подтвердить исправление"));
+      expect(
+        await screen.findByText(
+          kind === "conflict" ? /Данные изменились/ : /Исправление не подтверждено/,
+        ),
+      ).toHaveTextContent(current.isin);
+      expect(screen.queryByText(/Исправление сохранено/)).toBeNull();
+      expect(screen.queryByText("Подтвердить исправление")).toBeNull();
+    });
+
+    it("explains protected dividends and does not offer a write", async () => {
+      const user = userEvent.setup();
+      brokerFetchMock
+        .mockResolvedValueOnce(list())
+        .mockResolvedValueOnce(rejection("security_reg_mapping_in_use"))
+        .mockResolvedValueOnce(list());
+      renderPage(path);
+      await check(user);
+      expect(await screen.findByText(/подтверждённую выплату или её сверку/)).toBeInTheDocument();
+      expect(brokerFetchMock.mock.calls.map(([, options]) => options.method)).toEqual([
+        "GET",
+        "POST",
+        "GET",
+      ]);
+    });
+  });
+
   it("scrolls the IIS forms into view when Данные ИИС is pressed", async () => {
     const scrollIntoView = vi.fn();
     Element.prototype.scrollIntoView = scrollIntoView;
