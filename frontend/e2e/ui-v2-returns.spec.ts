@@ -890,6 +890,28 @@ test("ui-v2 returns instrument results: separate accounts, assumptions and narro
   detail.analysis.assumptions = ["face_value_assumed"];
   if (!card.accounts[0].clean) throw new Error("Synthetic clean detail missing");
   card.accounts[0].clean.pnl.assumptions = ["face_value_assumed"];
+  const second = card.accounts[1];
+  if (!second.detail?.clean) throw new Error("Synthetic second account missing");
+  const analysis = second.detail.analysis;
+  second.clean = second.detail.clean;
+  second.clean.modified_dietz.value = "-0.04";
+  second.detail.credited_payouts = [];
+  analysis.opening.reported_value_kopecks =
+    analysis.opening.economic_value_kopecks =
+    second.clean.opening_value.value =
+      "10000";
+  analysis.closing.reported_value_kopecks =
+    analysis.closing.economic_value_kopecks =
+    second.clean.closing_value.value =
+      "2000";
+  analysis.events[0].quantity_delta = "-8";
+  analysis.events[0].native_identity = "synthetic-sale";
+  analysis.events[0].native_source_account = "SYNTH-B";
+  analysis.events[0].native_trade_amount_kopecks = second.clean.sells.value = "7600";
+  second.clean.valuation_and_trades.value =
+    second.clean.pnl.value =
+    second.clean.known_result.value =
+      "-400";
   const calls: string[] = [];
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
@@ -917,7 +939,7 @@ test("ui-v2 returns instrument results: separate accounts, assumptions and narro
     },
   );
   let cardReads = 0;
-  for (const width of [1440, 390]) {
+  for (const width of [1440, 1280]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto("/v2/returns");
     const instruments = page.getByRole("region", { name: /^Все бумаги/ });
@@ -944,7 +966,14 @@ test("ui-v2 returns instrument results: separate accounts, assumptions and narro
     await expect(accounts).toContainText("−4 ₽");
     await expect(accounts).toContainText("30.04.2030 — 31.05.2030");
     await expect(accounts).toContainText("31.03.2030 — 30.04.2030");
-    await accounts.getByText("Подробнее о расчёте по счетам", { exact: true }).click();
+    await accounts.getByText("Проверить результат по счетам", { exact: true }).press("Enter");
+    await expect(
+      accounts.getByText(/Итог и его составляющие за период сходятся до копейки/),
+    ).toHaveCount(1);
+    await expect(
+      accounts.getByText(/Совпадение сумм не подтверждает полноту выписки/),
+    ).toBeVisible();
+    await expect(accounts.getByText(/Для сверки итога не хватает/)).toHaveCount(1);
     const resultInfo = accounts.getByLabel("Подробнее: Результат инструмента").first();
     await resultInfo.click();
     await expect(resultInfo.locator("..")).toContainText("Номинал сделки принят с допущением");

@@ -68,6 +68,7 @@ PRODUCT_PREFIXES = {
 # these audited families (and every non-test/helper/resource path) on browser.
 # The import-closure regression detects new dependencies outside these families.
 BROWSER_TEST_PREFIXES = (
+    "test_broker_statement_evidence",
     "test_close_readiness",
     "test_historical_",
     "test_instrument_",

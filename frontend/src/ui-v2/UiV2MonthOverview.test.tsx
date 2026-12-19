@@ -4,14 +4,16 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { MonthCloseWorkflow } from "../api/monthCloseWorkflow";
+import {
+  INCOMPLETE_MONTH_COPY,
+  SAVED_FILES_NOT_ACCEPTED_COPY,
+} from "../components/month-close/ownerCopy";
 import { makeUiV2Checklist, makeUiV2Workflow } from "../test/uiV2Fixtures";
 import {
   isIncompleteMonthDraft,
   MonthKpis,
   MonthOverview,
   MonthStepStrip,
-  INCOMPLETE_MONTH_COPY,
-  SAVED_FILES_NOT_ACCEPTED_COPY,
 } from "./UiV2MonthOverview";
 
 const pathFor = (panel: string) => `/v2/close?month=12&panel=${panel}`;

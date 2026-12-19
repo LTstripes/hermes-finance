@@ -489,6 +489,7 @@ def _monthly_capital_change(
                 monthly_flow=RubleAmount(
                     cash.total.kopecks + cash.breakdown.saving_allocations.kopecks
                 ),
+                passive_income_in_flow=cash.breakdown.passive_income,
                 investment_market_change=market,
                 investment_valuation_difference=valuation_difference,
                 physical_gold_revaluation=_gold_revaluation(session, accounts, current, previous),

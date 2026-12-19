@@ -1,5 +1,36 @@
 import { expect, test, type Page } from "@playwright/test";
 
+test("instrument check keeps two synthetic statements separate on reload and retry", async ({
+  page,
+}, testInfo) => {
+  const endpoint = "**/api/returns/instrument-card?*";
+  const path = "/v2/returns/instrument/RU000A000000";
+  await page.route(endpoint, (route) => route.fulfill({ status: 503, json: {} }));
+  await page.goto(path);
+  const check = page.getByText("Проверить результат по счетам", { exact: true });
+  await expect(page.getByText(/Не удалось загрузить инструмент/)).toBeVisible();
+  await expect(check).toHaveCount(0);
+  await page.unroute(endpoint);
+  await page.getByRole("button", { name: "Повторить", exact: true }).first().click();
+  for (const width of [1440, 1280]) {
+    await page.setViewportSize({ width, height: 960 });
+    if (width === 1280) await page.reload();
+    await check.press("Enter");
+    await expect(check).toBeFocused();
+    const panel = check.locator("..");
+    await expect(panel.getByRole("heading", { level: 3 })).toHaveCount(2);
+    await expect(panel).toContainText("история с первой покупки");
+    await expect(panel).toContainText("Выписки покрывают период не полностью");
+    await expect(panel).not.toContainText("сходятся");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+      true,
+    );
+    await panel.screenshot({ path: testInfo.outputPath(`instrument-check-${width}.png`) });
+  }
+  await page.getByRole("button", { name: "К доходности" }).click();
+  await expect(page).toHaveURL(/\/v2\/returns(\?|$)/);
+});
+
 async function accountButton(page: Page, id: string) {
   const context = await (await page.request.get("/api/returns/context")).json();
   const account = context.accounts.find((a: { id: string }) => a.id === id);

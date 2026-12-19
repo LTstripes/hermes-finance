@@ -1,13 +1,21 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { notifyApiWrite } from "../api/client";
+import { createQueryClient } from "../queryClient";
 import { displayWhole } from "./returns/model";
-import { headlineKey, isUnfilteredOverviewParams, type Overall } from "./returns/overall";
+import {
+  headlineKey,
+  isUnfilteredOverviewParams,
+  type Overall,
+  overviewQuery,
+} from "./returns/overall";
 import { homeSummaryFixture, incomeFixture, overallFixture } from "./returns/overallFixtures";
 import { UiV2ReturnsEntry } from "./UiV2Entry";
+import { UiV2HomeReturns } from "./UiV2HomeReturns";
 import UiV2ReturnsPage from "./UiV2ReturnsPage";
+import { UiV2Shell } from "./UiV2Shell";
 
 const response = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -324,6 +332,258 @@ test("sorts and displays a native instrument period despite stale account proof"
     expect.stringContaining("/v2/returns/instrument/NATIVE5?back="),
   );
   expect(within(rows[2]).getAllByRole("cell")[0]).toHaveTextContent("—");
+});
+
+type PendingRead = { signal: AbortSignal; finish: (value: Response) => void };
+
+function deferRead(pending: PendingRead[], init?: RequestInit) {
+  const signal = init?.signal;
+  if (!signal) throw new Error("The Returns GET must remain cancellable");
+  return new Promise<Response>((finish) => pending.push({ signal, finish }));
+}
+
+function subtotal(value: string) {
+  const summary = homeSummaryFixture();
+  summary.result.amount = { ...summary.result.amount, value };
+  return summary;
+}
+
+async function leaveHomeDuringRead({
+  target = "/v2/returns?view=overview",
+  invalidateFirst = false,
+  cached = false,
+  cachedOverview = false,
+  background = false,
+} = {}) {
+  const client = createQueryClient();
+  if (cachedOverview) client.setQueryData(overviewQuery.queryKey, overallFixture());
+  if (cached) client.setQueryData(headlineKey, subtotal("113300"));
+  const pending: PendingRead[] = [];
+  const calls = install(overallFixture(), (url, init) => {
+    if (url.pathname.endsWith("/home-summary")) return deferRead(pending, init);
+    if (cached && url.pathname.endsWith("/overall")) return Promise.resolve(response({}, 503));
+    return undefined;
+  });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/v2"]}>
+        <Link to={target}>Open</Link>
+        <Routes>
+          <Route
+            path="/v2"
+            element={
+              <UiV2Shell header={null} loadMonthStatus={false}>
+                <UiV2HomeReturns mainSettled />
+              </UiV2Shell>
+            }
+          />
+          <Route path="/v2/returns" element={<UiV2ReturnsEntry />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  if (cached) {
+    await waitFor(() =>
+      expect(client.getQueryCache().find({ queryKey: headlineKey })?.isActive()).toBe(true),
+    );
+    if (background)
+      act(() => {
+        void client.refetchQueries({ queryKey: headlineKey });
+      });
+    else fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
+  }
+  await waitFor(() => expect(pending).toHaveLength(1));
+  if (invalidateFirst) act(() => notifyApiWrite("/api/accounts/1", "PATCH"));
+  fireEvent.click(screen.getByText("Open"));
+  await screen.findByRole("heading", { name: "Доходность" });
+  return { client, pending, calls, view };
+}
+
+test("Home hands its pending headline to Returns and a failed headline still loads the table", async () => {
+  const { pending, calls } = await leaveHomeDuringRead();
+  expect(pending).toHaveLength(1);
+  expect(pending[0].signal.aborted).toBe(false);
+  expect(calls.some((url) => url.includes("/overall"))).toBe(false);
+  await act(async () => pending[0].finish(response({}, 503)));
+  await screen.findByRole("table");
+  expect(pending).toHaveLength(1);
+});
+
+test("a cached Home refresh without a write hands off its GET on a repeat visit", async () => {
+  const { pending } = await leaveHomeDuringRead({ cached: true, cachedOverview: true });
+  expect(pending.map(({ signal }) => signal.aborted)).toEqual([false]);
+  await act(async () => pending[0].finish(response(subtotal("4200"))));
+  await screen.findByRole("alert");
+  expect(screen.getByRole("region", { name: "Результат" })).toHaveTextContent("+42 ₽");
+  expect(pending).toHaveLength(1);
+});
+
+test.each(["write before navigation", "write after navigation", "direct cache invalidation"])(
+  "%s retires the pending Home headline",
+  async (event) => {
+    const { client, pending } = await leaveHomeDuringRead({
+      invalidateFirst: event === "write before navigation",
+    });
+    if (event === "write after navigation") act(() => notifyApiWrite("/api/accounts/1", "PATCH"));
+    if (event === "direct cache invalidation")
+      await act(() => client.invalidateQueries({ queryKey: headlineKey, refetchType: "none" }));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    expect(pending[0].signal.aborted).toBe(true);
+    await act(async () => pending[0].finish(response(homeSummaryFixture(overallFixture()))));
+    expect(client.getQueryData(headlineKey)).toBeUndefined();
+    await act(async () => pending[1].finish(response(homeSummaryFixture(overallFixture()))));
+    await screen.findByRole("table");
+  },
+);
+
+test.each([
+  { mode: "refresh", cachedOverview: false },
+  { mode: "background", cachedOverview: false },
+  { mode: "background", cachedOverview: true },
+])(
+  "a write during a cached Home $mode cannot restore the old headline when overall fails (cached overview: $cachedOverview)",
+  async ({ mode, cachedOverview }) => {
+    const { client, pending } = await leaveHomeDuringRead({
+      cached: true,
+      cachedOverview,
+      background: mode === "background",
+      invalidateFirst: true,
+    });
+    expect(pending[0].signal.aborted).toBe(true);
+    expect(pending).toHaveLength(2);
+    await act(async () => pending[0].finish(response(subtotal("1234500"))));
+    expect(client.getQueryState(headlineKey)?.isInvalidated).toBe(true);
+    expect(screen.queryByRole("region", { name: "Результат" })).toBeNull();
+    await act(async () => pending[1].finish(response({}, 503)));
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("region", { name: "Результат" })).toBeNull();
+  },
+);
+
+test.each([false, true])(
+  "a second write retires the replacement GET (cached overview: %s)",
+  async (cachedOverview) => {
+    const { client, pending } = await leaveHomeDuringRead({
+      cached: true,
+      cachedOverview,
+      invalidateFirst: true,
+    });
+    expect(pending).toHaveLength(2);
+    act(() => notifyApiWrite("/api/accounts/1", "PATCH"));
+    expect(pending[1].signal.aborted).toBe(true);
+    expect(pending).toHaveLength(3);
+    await act(async () => pending[1].finish(response(subtotal("999900"))));
+    expect(client.getQueryState(headlineKey)?.isInvalidated).toBe(true);
+    expect(screen.queryByRole("region", { name: "Результат" })).toBeNull();
+    await act(async () => pending[2].finish(response(subtotal("4200"))));
+    await screen.findByRole("alert");
+    expect(client.getQueryState(headlineKey)?.isInvalidated).toBe(false);
+    expect(screen.getByRole("region", { name: "Результат" })).toHaveTextContent("+42 ₽");
+  },
+);
+
+test("Returns refresh starts one uncancelled headline GET after a failed table read", async () => {
+  const client = createQueryClient();
+  client.setQueryData(headlineKey, subtotal("113300"));
+  const pending: PendingRead[] = [];
+  const calls = install(overallFixture(), (url, init) => {
+    if (url.pathname.endsWith("/overall")) return Promise.resolve(response({}, 503));
+    if (url.pathname.endsWith("/home-summary")) return deferRead(pending, init);
+    return undefined;
+  });
+  setup("/v2/returns?view=overview", client);
+  await screen.findByRole("alert");
+  const refresh = screen.getByRole("button", { name: "Обновить" });
+  await waitFor(() => expect(refresh).toBeEnabled());
+  expect(pending).toHaveLength(0);
+  fireEvent.click(refresh);
+  expect(pending.map(({ signal }) => signal.aborted)).toEqual([false]);
+  expect(screen.queryByRole("region", { name: "Результат" })).toBeNull();
+  await act(async () => pending[0].finish(response(subtotal("4200"))));
+  expect(await screen.findByRole("region", { name: "Результат" })).toHaveTextContent("+42 ₽");
+  await waitFor(() => expect(refresh).toBeEnabled());
+  expect(calls.filter((path) => path.includes("/overall"))).toHaveLength(2);
+  expect(pending).toHaveLength(1);
+});
+
+test("leaving Returns cancels the inherited request and filtered entries never inherit it", async () => {
+  const { pending, view } = await leaveHomeDuringRead({ target: "/v2/returns" });
+  expect(pending).toHaveLength(1);
+  expect(pending[0].signal.aborted).toBe(false);
+  view.unmount();
+  expect(pending[0].signal.aborted).toBe(true);
+  act(() => notifyApiWrite("/api/accounts/1", "PATCH"));
+  expect(pending).toHaveLength(1);
+  const filtered = await leaveHomeDuringRead({ target: "/v2/returns?accounts=all" });
+  expect(filtered.pending).toHaveLength(1);
+  expect(filtered.pending[0].signal.aborted).toBe(true);
+  await screen.findByRole("table");
+  act(() => notifyApiWrite("/api/accounts/1", "PATCH"));
+  expect(filtered.pending).toHaveLength(1);
+});
+
+test.each([
+  { search: "view=overview", endpoint: "/home-summary", key: headlineKey },
+  { search: "accounts=all", endpoint: "/overall", key: overviewQuery.queryKey },
+])(
+  "backup creation preserves the pending $endpoint and the finished table",
+  async ({ search, endpoint, key }) => {
+    const client = createQueryClient();
+    client.setQueryData(["backups"], []);
+    const pending: PendingRead[] = [];
+    install(overallFixture(), (url, init) =>
+      url.pathname.endsWith(endpoint) ? deferRead(pending, init) : undefined,
+    );
+    setup(`/v2/returns?${search}`, client);
+    await screen.findByRole("navigation", { name: "Разделы доходности" });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    act(() => notifyApiWrite("/api/backups", "POST"));
+    expect(client.getQueryState(["backups"])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(key)?.fetchStatus).toBe("fetching");
+    expect(pending.map(({ signal }) => signal.aborted)).toEqual([false]);
+    await act(async () =>
+      pending[0].finish(response(endpoint === "/overall" ? overallFixture() : subtotal("4200"))),
+    );
+    await screen.findByRole("table");
+    expect(pending).toHaveLength(1);
+    act(() => notifyApiWrite("/api/backups", "POST"));
+    expect(client.getQueryState(overviewQuery.queryKey)?.isInvalidated).toBe(false);
+    expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+    expect(screen.getByRole("table")).toBeVisible();
+    expect(pending).toHaveLength(1);
+  },
+);
+
+test("restore still retires the pending subtotal and leaves the reload to the restore flow", async () => {
+  const { client, pending } = await leaveHomeDuringRead();
+  act(() => notifyApiWrite("/api/backups/synthetic/restore", "POST"));
+  expect(pending.map(({ signal }) => signal.aborted)).toEqual([true]);
+  await act(async () => pending[0].finish(response(subtotal("113300"))));
+  expect(client.getQueryState(headlineKey)?.isInvalidated).toBe(true);
+  expect(client.getQueryData(headlineKey)).toBeUndefined();
+  expect(screen.queryByRole("region", { name: "Результат" })).toBeNull();
+});
+
+test("a late table response cannot revive the overview after a write", async () => {
+  const client = createQueryClient();
+  client.setQueryData(headlineKey, homeSummaryFixture(overallFixture()));
+  const tables: PendingRead[] = [];
+  const calls = install(overallFixture(), (url, init) => {
+    if (!url.pathname.endsWith("/overall")) return undefined;
+    return deferRead(tables, init);
+  });
+  setup("/v2/returns?view=overview", client);
+  await waitFor(() => expect(tables).toHaveLength(1));
+  act(() => notifyApiWrite("/api/accounts/1", "PATCH"));
+  expect(tables[0].signal.aborted).toBe(true);
+  await act(async () => tables[0].finish(response(overallFixture())));
+  expect(client.getQueryState(overviewQuery.queryKey)?.isInvalidated).toBe(true);
+  expect(screen.queryByRole("table")).toBeNull();
+  await waitFor(() => expect(tables).toHaveLength(2));
+  await act(async () => tables[1].finish(response({}, 503)));
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("table")).toBeNull();
+  expect(calls.filter((url) => url.endsWith("/home-summary"))).toHaveLength(1);
 });
 
 test("a direct route shows the current headline before loading the full overview", async () => {

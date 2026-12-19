@@ -8,6 +8,7 @@ import type { MonthCloseWorkflow } from "../api/monthCloseWorkflow";
 import { reopenMonth } from "../api/months";
 import type { ReportingMonth, ReportingMonthStatus } from "../api/types";
 import { brokerOriginalSession } from "../components/month-close/brokerOriginalSession";
+import { SAVED_FILES_NOT_ACCEPTED_COPY } from "../components/month-close/ownerCopy";
 import { createQueryClient, queryKeys } from "../queryClient";
 import { makeUiV2Checklist, makeUiV2Workflow, uiV2Months } from "../test/uiV2Fixtures";
 import UiV2ClosePage from "./UiV2ClosePage";
@@ -272,6 +273,7 @@ describe("native Monthly Close work mode", () => {
     const brokers = state.workflow.checklist.steps.find((step) => step.id === "brokers");
     if (!brokers) throw new Error("Fixture missing");
     brokers.state = "empty";
+    brokers.figure = { kind: "count", amount: null, day: null, count: 0 };
     mount();
     await screen.findByRole("heading", {
       name: "Не загружены брокерские выписки — капитал месяца будет неполным",
@@ -280,6 +282,27 @@ describe("native Monthly Close work mode", () => {
     const kpis = screen.getByLabelText("Итоги месяца");
     expect(kpis).not.toHaveTextContent(/за месяц|к прошлому месяцу|%/);
     expect(kpis).toHaveTextContent("неполный · без брокерских счетов");
+    const close = screen.getByRole("button", { name: "Закрыть месяц" });
+    expect(close).toBeEnabled();
+    expect(close).toHaveClass("btn--secondary");
+    fireEvent.click(close);
+    expect(await screen.findByRole("alertdialog")).toBeVisible();
+    expect(state.writes).toEqual([]);
+  });
+
+  it("uses the saved-source copy in the close result without changing confirmation", async () => {
+    const { mount, state } = setup("/v2/close?month=12&panel=close");
+    state.workflow = readyForClose();
+    state.workflow.checklist = makeUiV2Checklist();
+    const brokers = state.workflow.checklist.steps.find((step) => step.id === "brokers");
+    if (!brokers) throw new Error("Fixture missing");
+    brokers.state = "empty";
+    brokers.figure = { kind: "count", amount: null, day: null, count: 2 };
+    mount();
+
+    expect(
+      await screen.findByRole("heading", { name: SAVED_FILES_NOT_ACCEPTED_COPY }),
+    ).toBeVisible();
     const close = screen.getByRole("button", { name: "Закрыть месяц" });
     expect(close).toBeEnabled();
     expect(close).toHaveClass("btn--secondary");

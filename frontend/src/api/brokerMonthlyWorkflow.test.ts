@@ -12,6 +12,7 @@ import type { BrokerMonthPreview, BrokerMonthReadback } from "./brokerMonths";
 import type { BrokerSource } from "./brokerSources";
 import type { BrokerSourceOperation } from "./brokerSources";
 import { ApiClientError } from "./client";
+import { mergeBrokerWorkflowFiles, projectBrokerXmlSourceRow } from "./brokerWorkflowProjection";
 
 const api = vi.hoisted(() => ({
   accounts: vi.fn(),
@@ -31,6 +32,7 @@ const api = vi.hoisted(() => ({
   readProof: vi.fn(),
   reports: vi.fn(),
   readSources: vi.fn(),
+  autoProcess: vi.fn(),
   saveProofName: vi.fn(),
   instruments: vi.fn(),
   inspectStatement: vi.fn(),
@@ -43,7 +45,7 @@ const api = vi.hoisted(() => ({
 const readbacks = new Map<string, BrokerMonthReadback>();
 const accountByRequest = new Map<string, number>();
 const moneyByRequest = new Map<string, Record<string, unknown>>();
-let sourceMoney: { kind: string; trade_identity?: string | null }[] = [];
+let sourceMoney: { kind: string; trade_identity?: string | null; ordinal?: number }[] = [];
 
 vi.mock("./accounts", () => ({ listAccounts: api.accounts }));
 vi.mock("./brokerIdentityMappings", () => ({ listBrokerIdentityMappings: api.mappings }));
@@ -92,6 +94,7 @@ vi.mock("./sourceReportPreview", () => ({
   getInvestmentReports: api.reports,
 }));
 vi.mock("./brokerSources", () => ({
+  autoProcessBrokerXmlSource: api.autoProcess,
   readBrokerSources: api.readSources,
   brokerFileIdentity: async () => ({
     document_sha256: "PDF-SHA",
@@ -107,7 +110,7 @@ vi.mock("./statementImport", () => ({
   prepareStatement: api.prepareStatement,
   applyStatement: api.applyStatement,
 }));
-vi.mock("../ui-v2/UiV2StatementImportSection", () => ({
+vi.mock("./statementImportVerification", () => ({
   confirmStatementApply: api.verifyStatement,
 }));
 
@@ -147,6 +150,51 @@ it("keeps coupon and dividend issues in payouts and routes other cash issues to 
     "external_withdrawal",
     "unknown",
   ]);
+});
+
+it("tracks same-filename uploads with different bytes by upload index and digest", async () => {
+  const files = [new File(["first bytes"], "same.xml"), new File(["second bytes"], "same.xml")];
+  const output = await processBrokerMonthlyFiles(
+    month,
+    files,
+    { items: [] },
+    [
+      { index: 0, item: null, error: { code: "invalid_file", message: "bad first" } },
+      { index: 1, item: null, error: { code: "invalid_file", message: "bad second" } },
+    ],
+    [
+      { index: 0, documentSha256: "bytes-a", filenameDigest: "same-name" },
+      { index: 1, documentSha256: "bytes-b", filenameDigest: "same-name" },
+    ],
+  );
+
+  expect(output.files).toHaveLength(2);
+  expect(output.files.map((row) => row.name)).toEqual(["same.xml", "same.xml"]);
+  expect(output.files.map((row) => row.uploadIndex)).toEqual([0, 1]);
+  expect(output.files.map((row) => row.documentSha256)).toEqual(["bytes-a", "bytes-b"]);
+  expect(new Set(output.files.map((row) => row.identityKey)).size).toBe(2);
+});
+
+it("keeps same-byte files with different names as separate upload identities", async () => {
+  const files = [new File(["same bytes"], "first.xml"), new File(["same bytes"], "renamed.xml")];
+  const output = await processBrokerMonthlyFiles(
+    month,
+    files,
+    { items: [] },
+    [
+      { index: 0, item: null, error: { code: "invalid_file", message: "bad first" } },
+      { index: 1, item: null, error: { code: "invalid_file", message: "bad second" } },
+    ],
+    [
+      { index: 0, documentSha256: "same-bytes", filenameDigest: "first-name" },
+      { index: 1, documentSha256: "same-bytes", filenameDigest: "second-name" },
+    ],
+  );
+
+  expect(output.files).toHaveLength(2);
+  expect(output.files.map((row) => row.documentSha256)).toEqual(["same-bytes", "same-bytes"]);
+  expect(output.files.map((row) => row.filenameDigest)).toEqual(["first-name", "second-name"]);
+  expect(new Set(output.files.map((row) => row.identityKey)).size).toBe(2);
 });
 
 function source(identity: string, sha: string): BrokerSource {
@@ -225,6 +273,237 @@ beforeEach(() => {
     },
   ]);
   api.batches.mockResolvedValue([]);
+  api.autoProcess.mockImplementation(async (monthId: number, intakeId: number, file: File) => {
+    const isDeclinedOao = (await file.text()).includes("OAO");
+    const inferredIdentity = file.name.toLowerCase().startsWith("b")
+      ? "B"
+      : file.name.startsWith("unknown")
+        ? "unknown"
+        : file.name.startsWith("first-contract")
+          ? "NEW"
+          : "A";
+    const [mappings, accounts] = await Promise.all([api.mappings(), api.accounts()]);
+    const mapping = mappings.find(
+      (row: { provider_identity: string; status: string; hermes_target_id: number }) =>
+        row.provider_identity === inferredIdentity && row.status === "effective",
+    );
+    const account =
+      accounts.find(
+        (row: { external_code?: string; id: number }) =>
+          row.external_code?.trim() === inferredIdentity,
+      ) ?? accounts.find((row: { id: number }) => row.id === mapping?.hermes_target_id);
+    if (!account)
+      return {
+        source: undefined,
+        base: null,
+        status: "partial",
+        reason_code: "broker_xml_auto_account_unresolved",
+        summary: "Оригинал сохранён; точный идентификатор не определяет счёт однозначно.",
+        details: ["account_unresolved"],
+        statement_needs_review: false,
+        unconfirmed_phase: null,
+      };
+
+    const intent = { reporting_month_id: monthId, account_id: account.id };
+    const preview = await api.previewMonth(file, intent);
+    const exceptions = preview.exceptions ?? [];
+    const onlyUnsupportedMoney =
+      exceptions.length > 0 &&
+      exceptions.every((code: string) => code === "money_semantics_unsupported");
+    const aliases = preview.account_aliases ?? [];
+    const aliasesMatch =
+      aliases.length > 0 &&
+      aliases.every(
+        (row: { identity: string; hermes_id: number; action: string; mapping_id: number | null }) =>
+          row.hermes_id === account.id &&
+          ((row.action === "stage_create" && row.mapping_id === null) ||
+            mappings.some(
+              (candidate: {
+                mapping_id: number;
+                provider_identity: string;
+                hermes_target_id: number;
+                status: string;
+              }) =>
+                candidate.mapping_id === row.mapping_id &&
+                candidate.provider_identity === row.identity &&
+                candidate.hermes_target_id === account.id &&
+                candidate.status === "effective",
+            )),
+      );
+    const instrumentsResolved = (preview.identity?.instruments ?? []).every(
+      (row: { hermes_id: number | null; evidence_gaps: string[]; action: string }) =>
+        row.hermes_id !== null && row.evidence_gaps.length === 0 && row.action === "reuse",
+    );
+    if (
+      !preview.can_apply ||
+      !(preview.bookkeeping_ready || onlyUnsupportedMoney) ||
+      preview.conflicts.length ||
+      preview.cash_reconciliation ||
+      exceptions.some((code: string) => code !== "money_semantics_unsupported") ||
+      !aliasesMatch ||
+      !instrumentsResolved
+    )
+      return {
+        source: undefined,
+        base: null,
+        status: "partial",
+        reason_code: "broker_xml_auto_ineligible",
+        summary: "Оригинал сохранён; счёт или бумаги требуют проверки.",
+        details: [
+          ...preview.conflicts,
+          ...exceptions,
+          ...(preview.identity?.evidence_gaps ?? []).map((gap: { code: string }) => gap.code),
+        ],
+        statement_needs_review: false,
+        unconfirmed_phase: null,
+      };
+
+    const requestId = `auto-${intakeId}-${account.id}`;
+    const existingBase = [...readbacks.values()].find(
+      (row) =>
+        row.account_id === account.id &&
+        row.accepted.document?.document_sha256 === preview.document.document_sha256,
+    );
+    let base: BrokerMonthReadback;
+    if (existingBase) base = await api.readMonth(existingBase.request_id);
+    else {
+      try {
+        await api.applyMonth(
+          file,
+          intent,
+          preview.confirmation_digest,
+          requestId,
+          preview.account_bindings,
+        );
+      } catch {
+        // The composite route resolves an ambiguous commit by exact receipt read.
+      }
+      base = await api.readMonth(requestId);
+    }
+    let statementNeedsReview = false;
+    let unconfirmedPhase: string | null = null;
+    let statementRequestId: string | null = null;
+    try {
+      const statement = await api.previewMoney(file, base.request_id);
+      if (!statement.can_apply) statementNeedsReview = true;
+      else if (statement.existing_request_id) {
+        statementRequestId = statement.existing_request_id;
+        await api.readMoney(statementRequestId);
+      } else {
+        statementRequestId = `statement-${base.request_id}`;
+        try {
+          await api.applyMoney(
+            file,
+            base.request_id,
+            statement.confirmation_digest,
+            statementRequestId,
+          );
+        } catch {
+          // Resolve an ambiguous statement receipt without a second write.
+        }
+        await api.readMoney(statementRequestId);
+      }
+    } catch (error) {
+      const marker = error instanceof ApiClientError ? `${error.code}:${error.message}` : "";
+      if (marker.includes("statement_trade_evidence_review_required")) statementNeedsReview = true;
+      else if (!marker.includes("statement_trade_or_ignored_money_required"))
+        unconfirmedPhase = "Денежные операции";
+    }
+    const preparation = await api.prepareMoney(file, {
+      contract_version: "broker_money_v2",
+      base_request_id: base.request_id,
+      reporting_month_id: monthId,
+      account_id: account.id,
+      money_decisions: [],
+    });
+    let moneyRequestId: string | null = null;
+    let acceptedOrdinals: number[] = [];
+    if (preparation.intent.money_decisions.length && preparation.preview.can_apply) {
+      moneyRequestId = `money-${base.request_id}`;
+      let existing = null;
+      try {
+        existing = await api.readMoney(moneyRequestId);
+      } catch (error) {
+        if (
+          error instanceof ApiClientError &&
+          error.status === 404 &&
+          error.code === "broker_month_not_found"
+        ) {
+          existing = null;
+        } else {
+          unconfirmedPhase = "Денежные операции";
+        }
+      }
+      if (!existing && !unconfirmedPhase) {
+        try {
+          await api.applyPrepared(
+            [file],
+            preparation.intent,
+            preparation.preview.confirmation_digest,
+            moneyRequestId,
+          );
+        } catch {
+          // Resolve an ambiguous Money receipt with its exact GET.
+        }
+        try {
+          existing = await api.readMoney(moneyRequestId);
+        } catch {
+          unconfirmedPhase = "Денежные операции";
+        }
+      }
+      acceptedOrdinals = (existing?.accepted?.occurrences ?? []).map(
+        (row: { ordinal: number }) => row.ordinal,
+      );
+    }
+    let flows = [];
+    try {
+      flows = await api.flows(monthId, account.id);
+    } catch {
+      unconfirmedPhase = "выплат";
+    }
+    const acceptedAliases = aliases.map((row: { identity: string }) => ({
+      identity: row.identity,
+      account_id: account.id,
+    }));
+    return {
+      source: undefined,
+      base,
+      status: unconfirmedPhase
+        ? "unconfirmed"
+        : isDeclinedOao ||
+            statementNeedsReview ||
+            preparation.rows.some((row: { status: string }) => row.status === "needs_confirmation")
+          ? "partial"
+          : "processed",
+      reason_code: isDeclinedOao
+        ? "source_declined_occurrences"
+        : statementNeedsReview
+          ? "statement_trade_evidence_review_required"
+          : null,
+      summary: `Счёт «${account.name}»: позиции: ${base.accepted.position_ids.length}; остаток: 1\u00a0686,39\u00a0₽; сделки: ${base.accepted.trade_ids.length}; выплаты: ${flows.length}.${sourceMoney.some((row) => row.kind === "settlement") ? " расчёты сделок включены в подтверждённые сделки." : ""}${isDeclinedOao ? " Сохранённый отказ по денежной операции оставлен без применения." : ""}`,
+      details: [
+        ...(statementNeedsReview ? ["statement_trade_evidence_review_required"] : []),
+        ...(isDeclinedOao ? ["source_declined_occurrences"] : []),
+      ],
+      statement_needs_review: statementNeedsReview,
+      unconfirmed_phase: unconfirmedPhase,
+      account_id: account.id,
+      account_name: account.name,
+      positions_count: base.accepted.position_ids.length,
+      trades_count: base.accepted.trade_ids.length,
+      ending_cash: "1686.39",
+      payout_count: flows.filter((row: { flow_type: string }) =>
+        ["coupon", "dividend"].includes(row.flow_type),
+      ).length,
+      accepted_aliases: acceptedAliases,
+      accepted_money_ordinals: acceptedOrdinals,
+      receipts: {
+        base_request_id: base.request_id,
+        statement_request_id: statementRequestId,
+        money_request_id: moneyRequestId,
+      },
+    };
+  });
   api.previewMonth.mockImplementation(
     async (_file: File, intent: { account_id: number }) =>
       ({
@@ -452,6 +731,123 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
+function v2Receipt(
+  base: BrokerMonthReadback,
+  occurrences: unknown[],
+  targets = [{ role: "coupon", target_id: 1, effective: true, exceptions: [] }],
+  currentTargets = targets,
+) {
+  return {
+    contract_version: "broker_money_v2",
+    request_id: "money-receipt",
+    base_request_id: base.request_id,
+    reporting_month_id: month.id,
+    account_id: base.account_id,
+    confirmation_digest: "a".repeat(64),
+    accepted: { occurrences },
+    targets,
+    current_targets: currentTargets,
+    exceptions: [],
+    bookkeeping_ready: true,
+  } as unknown as NonNullable<BrokerMonthReadback["money_acceptance"]>;
+}
+
+async function autoStatementRequestId(baseRequestId: string, item: BrokerSource) {
+  const material = JSON.stringify([
+    "broker-xml-auto-statement",
+    baseRequestId,
+    item.document_sha256,
+    item.filename_digest,
+  ]);
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
+  return [...new Uint8Array(bytes)].map((value) => value.toString(16).padStart(2, "0")).join("");
+}
+
+function v3Receipt(
+  base: BrokerMonthReadback,
+  requestId: string,
+  typedEvidence: Record<string, unknown>,
+  occurrences: { import_id: number; section: string; ordinal: number }[] = [],
+  targets: {
+    role: string;
+    target_id: number | string;
+    effective: boolean;
+    exceptions: string[];
+  }[] = [],
+  currentTargets = targets,
+) {
+  return {
+    contract_version: "broker_money_v3",
+    request_id: requestId,
+    base_request_id: base.request_id,
+    reporting_month_id: month.id,
+    account_id: base.account_id,
+    confirmation_digest: "b".repeat(64),
+    accepted: {
+      occurrences,
+      statement_evidence: { typed_evidence: { issues: [], ...typedEvidence } },
+    },
+    targets,
+    current_targets: currentTargets,
+    exceptions: [],
+    bookkeeping_ready: true,
+  } as unknown as NonNullable<BrokerMonthReadback["money_acceptance"]>;
+}
+
+async function recoverLostAckWithMoneyReceipt(
+  sourceItem: BrokerSource,
+  receipt: (base: BrokerMonthReadback) => NonNullable<BrokerMonthReadback["money_acceptance"]>,
+) {
+  sourceMoney = [{ kind: "unsupported", trade_identity: null, ordinal: 9 }];
+  const file = new File(["A"], "a.xml");
+  const item = { ...sourceItem, account_id: sourceItem.account_id ?? 41 };
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-strict-money-lost-ack",
+      [],
+    );
+    base.money_acceptance = receipt(base);
+    api.readSources.mockResolvedValueOnce({ items: [item] });
+    api.batches.mockResolvedValueOnce([base]);
+    throw new TypeError("response body read aborted");
+  });
+  const result = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+  return result.files[0];
+}
+
+async function recoverLostAckWithV3Evidence(
+  sourceItem: BrokerSource,
+  evidence: Record<string, unknown>,
+) {
+  sourceMoney = [{ kind: "unsupported", trade_identity: null, ordinal: 9 }];
+  const file = new File(["A"], "a.xml");
+  const item = { ...sourceItem, account_id: sourceItem.account_id ?? 41 };
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-v3-money-lost-ack",
+      [],
+    );
+    const requestId = await autoStatementRequestId(base.request_id, item);
+    const receipt = v3Receipt(base, requestId, evidence);
+    readbacks.set(requestId, receipt as unknown as BrokerMonthReadback);
+    api.readSources.mockResolvedValueOnce({ items: [item] });
+    api.batches.mockResolvedValueOnce([base]);
+    throw new TypeError("response body read aborted");
+  });
+  const result = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+  return result.files[0];
+}
+
 it("processes two mapped XML accounts and an investment PDF after one batch upload", async () => {
   const xmlA = new File(["A"], "a.xml");
   const xmlB = new File(["B"], "b.xml");
@@ -473,12 +869,18 @@ it("processes two mapped XML accounts and an investment PDF after one batch uplo
   ]);
   expect(output.status).toBe("success");
   expect(output.summary).toContain("3/3");
+  expect(output.files.slice(0, 2).map((file) => file.sourceKind)).toEqual([
+    "mybroker_xml",
+    "mybroker_xml",
+  ]);
   expect(output.files.filter((file) => file.accountId != null).map((file) => file.payouts)).toEqual(
     ["0", "0"],
   );
   expect(output.files.find((file) => file.accountId === 41)?.summary).toContain(
     "1\u00a0686,39\u00a0₽",
   );
+  expect(api.autoProcess).toHaveBeenCalledTimes(2);
+  expect(api.autoProcess.mock.calls.map((call) => call[2].name)).toEqual(["a.xml", "b.xml"]);
   expect(api.previewMonth).toHaveBeenCalledTimes(2);
   expect(api.applyMonth).toHaveBeenCalledTimes(2);
   expect(api.readMonth).toHaveBeenCalledTimes(2);
@@ -488,6 +890,636 @@ it("processes two mapped XML accounts and an investment PDF after one batch uplo
   expect(api.confirmProof).toHaveBeenCalledTimes(1);
   expect(api.readProof).toHaveBeenCalledTimes(1);
   expect(api.reports).toHaveBeenCalledTimes(1);
+});
+
+it("does not resend composite XML processing after a lost acknowledgement", async () => {
+  const file = new File(["A"], "a.xml");
+  const item = { ...source("A", "a"), account_id: 41 };
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-lost-ack",
+      [],
+    );
+    api.readSources.mockResolvedValue({ items: [item] });
+    api.batches.mockResolvedValue([base]);
+    throw new ApiClientError(500, {
+      code: "internal_error",
+      message: "synthetic lost acknowledgement",
+      details: [],
+    });
+  });
+
+  const result = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(api.autoProcess).toHaveBeenCalledTimes(1);
+  expect(api.applyMonth).toHaveBeenCalledTimes(1);
+  expect(api.applyMoney).not.toHaveBeenCalled();
+  expect(result.status).toBe("unconfirmed");
+  expect(result.files[0].status).toBe("unconfirmed");
+  expect(result.files[0].confirmed).toContain(
+    "Базовая финансовая запись XML подтверждена независимым чтением",
+  );
+  expect(api.readMonth).toHaveBeenCalledWith("auto-lost-ack");
+});
+
+it("recovers a lost acknowledgement from the exact base when no standalone phase applies", async () => {
+  sourceMoney = [{ kind: "settlement", trade_identity: "trade-1" }];
+  const file = new File(["A"], "a.xml");
+  const item = { ...source("A", "a"), account_id: 41 };
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-base-only-lost-ack",
+      [],
+    );
+    api.readSources.mockResolvedValue({ items: [item] });
+    api.batches.mockResolvedValue([base]);
+    throw new ApiClientError(500, {
+      code: "internal_error",
+      message: "synthetic lost acknowledgement",
+      details: [],
+    });
+  });
+
+  const result = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(api.autoProcess).toHaveBeenCalledTimes(1);
+  expect(api.readMonth).toHaveBeenCalledWith("auto-base-only-lost-ack");
+  expect(result.files[0].status).toBe("processed");
+  expect(result.files[0].financialReadbackVerified).toBe(true);
+  expect(result.files[0].unconfirmed).toBeUndefined();
+  expect(projectBrokerXmlSourceRow(result.files[0], item).status).toBe("processed");
+});
+
+it("does not verify a Money occurrence with a mismatched import id after lost acknowledgement", async () => {
+  sourceMoney = [{ kind: "coupon", trade_identity: null, ordinal: 9 }];
+  const file = new File(["A"], "a.xml");
+  const item = { ...source("A", "a"), account_id: 41 };
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-wrong-import-lost-ack",
+      [],
+    );
+    base.money_acceptance = {
+      contract_version: "broker_money_v2",
+      request_id: "money-receipt",
+      base_request_id: base.request_id,
+      reporting_month_id: month.id,
+      account_id: 41,
+      confirmation_digest: "a".repeat(64),
+      targets: [{ role: "coupon", target_id: 1, effective: true, exceptions: [] }],
+      current_targets: [{ role: "coupon", target_id: 1, effective: true, exceptions: [] }],
+      accepted: { occurrences: [{ import_id: 99, section: "money", ordinal: 9 }] },
+      exceptions: [],
+      bookkeeping_ready: true,
+    } as unknown as BrokerMonthReadback["money_acceptance"];
+    api.readSources.mockResolvedValue({ items: [item] });
+    api.batches.mockResolvedValue([base]);
+    throw new TypeError("response body read aborted");
+  });
+
+  const result = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(api.autoProcess).toHaveBeenCalledTimes(1);
+  expect(api.readSources).toHaveBeenCalledTimes(1);
+  expect(api.batches).toHaveBeenCalledTimes(1);
+  expect(api.readMonth).toHaveBeenCalledWith("auto-wrong-import-lost-ack");
+  expect(result.files[0].status).toBe("unconfirmed");
+  expect(result.files[0].financialReadbackVerified).toBe(false);
+});
+
+it("rejects settlement-only lost-ACK recovery when the base has projection drift", async () => {
+  sourceMoney = [{ kind: "settlement", trade_identity: "trade-1", ordinal: 1 }];
+  const file = new File(["A"], "a.xml");
+  const item = { ...source("A", "a"), account_id: 41 };
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-projection-drift-lost-ack",
+      [],
+    );
+    base.exceptions = ["source_projection_changed"];
+    base.bookkeeping_ready = false;
+    api.readSources.mockResolvedValue({ items: [item] });
+    api.batches.mockResolvedValue([base]);
+    throw new TypeError("response body read aborted");
+  });
+
+  const result = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(api.autoProcess).toHaveBeenCalledTimes(1);
+  expect(api.readSources).toHaveBeenCalledTimes(1);
+  expect(api.batches).toHaveBeenCalledTimes(1);
+  expect(result.files[0].status).toBe("unconfirmed");
+  expect(result.files[0].financialReadbackVerified).toBe(false);
+});
+
+it("uses the recovered XML account and aliases for same-batch income PDF resolution", async () => {
+  sourceMoney = [{ kind: "settlement", trade_identity: "trade-1", ordinal: 1 }];
+  const file = new File(["A"], "a.xml");
+  const item = {
+    ...source("A", "a"),
+    account_id: 41,
+    source_accounts: ["ROW-UNMAPPED"],
+  };
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    accepted_count: 1,
+    state: "financial_data_accepted" as const,
+    source_accounts: ["ROW-UNMAPPED"],
+  };
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-pdf-dependency-lost-ack",
+      [],
+    );
+    api.readSources.mockResolvedValue({ items: [item, pdf] });
+    api.batches.mockResolvedValue([base]);
+    throw new TypeError("response body read aborted");
+  });
+  api.inspectStatement.mockResolvedValue({
+    status: "applicable",
+    rows: [{ status: "matched", provider_account_ref: "ROW-UNMAPPED", isin: "RU000A0TEST1" }],
+  });
+
+  const output = await processBrokerMonthlyFiles(
+    month,
+    [file, new File(["PDF"], "income.pdf")],
+    { items: [item, pdf] },
+    [
+      { index: 0, item, error: null },
+      { index: 1, item: pdf, error: null },
+    ],
+  );
+
+  expect(api.autoProcess).toHaveBeenCalledTimes(1);
+  expect(api.readSources).toHaveBeenCalledTimes(2);
+  expect(api.inspectStatement).toHaveBeenCalledTimes(1);
+  expect(api.applyStatement).not.toHaveBeenCalled();
+  expect(output.files[0].financialReadbackVerified).toBe(true);
+  expect(output.files[1].status).toBe("processed");
+});
+
+it("does not use a drifted XML base for a same-batch depositary PDF after lost acknowledgement", async () => {
+  sourceMoney = [{ kind: "settlement", trade_identity: "trade-1", ordinal: 1 }];
+  const file = new File(["A"], "a.xml");
+  const item = { ...source("A", "a"), account_id: 41 };
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    source_accounts: ["A"],
+    row_count: 1,
+    accepted_count: 0,
+    state: "file_saved" as const,
+  };
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-drifted-base-pdf-lost-ack",
+      [],
+    );
+    base.exceptions = ["source_projection_changed"];
+    base.bookkeeping_ready = false;
+    api.readSources.mockResolvedValueOnce({ items: [item, pdf] });
+    api.batches.mockResolvedValueOnce([base]);
+    throw new TypeError("response body read aborted");
+  });
+
+  const result = await processBrokerMonthlyFiles(
+    month,
+    [file, new File(["PDF"], "income.pdf")],
+    { items: [item, pdf] },
+    [
+      { index: 0, item, error: null },
+      { index: 1, item: pdf, error: null },
+    ],
+  );
+
+  const xml = result.files[0];
+  expect(xml.status).toBe("unconfirmed");
+  expect(xml.financialReadbackVerified).toBe(false);
+  expect(xml.confirmed ?? []).not.toContain(
+    "Базовая финансовая запись XML подтверждена независимым чтением",
+  );
+  expect(api.inspectStatement).not.toHaveBeenCalled();
+  expect(api.applyStatement).toHaveBeenCalledTimes(0);
+});
+
+it("keeps financial XML unconfirmed when payout refresh fails alongside an unverified phase", async () => {
+  sourceMoney = [{ kind: "unsupported", trade_identity: null, ordinal: 1 }];
+  const file = new File(["A"], "a.xml");
+  const item = { ...source("A", "a"), account_id: 41 };
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    source_accounts: ["A"],
+    row_count: 1,
+    accepted_count: 0,
+    state: "file_saved" as const,
+  };
+  const acceptedPdf = { ...pdf, accepted_count: 1, state: "financial_data_accepted" as const };
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-unverified-phase-pdf-lost-ack",
+      [],
+    );
+    api.readSources.mockResolvedValueOnce({ items: [item, pdf] });
+    api.readSources.mockResolvedValueOnce({ items: [item, acceptedPdf] });
+    api.batches.mockResolvedValueOnce([base]);
+    throw new TypeError("response body read aborted");
+  });
+  api.flows.mockRejectedValueOnce(new Error("synthetic initial payout read failure"));
+
+  const result = await processBrokerMonthlyFiles(
+    month,
+    [file, new File(["PDF"], "income.pdf")],
+    { items: [item, pdf] },
+    [
+      { index: 0, item, error: null },
+      { index: 1, item: pdf, error: null },
+    ],
+  );
+
+  expect(api.applyStatement).toHaveBeenCalledTimes(1);
+  expect(api.flows).toHaveBeenCalledTimes(2);
+  expect(result.files[0].status).toBe("unconfirmed");
+  expect(result.files[0].financialReadbackVerified).toBe(false);
+  expect(result.files[0].unconfirmed).toBe("Автоматическая обработка XML");
+});
+
+it("keeps verified financial phases verified after payout read recovers following a PDF", async () => {
+  sourceMoney = [{ kind: "coupon", trade_identity: null, ordinal: 9 }];
+  const file = new File(["A"], "a.xml");
+  const item = { ...source("A", "a"), account_id: 41 };
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    source_accounts: ["A"],
+    row_count: 1,
+    accepted_count: 0,
+    state: "file_saved" as const,
+  };
+  const acceptedPdf = { ...pdf, accepted_count: 1, state: "financial_data_accepted" as const };
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-verified-phase-pdf-lost-ack",
+      [],
+    );
+    base.money_acceptance = v2Receipt(base, [{ import_id: 41, section: "money", ordinal: 9 }]);
+    api.readSources.mockResolvedValueOnce({ items: [item, pdf] });
+    api.readSources.mockResolvedValueOnce({ items: [item, acceptedPdf] });
+    api.batches.mockResolvedValueOnce([base]);
+    throw new TypeError("response body read aborted");
+  });
+  api.flows.mockRejectedValueOnce(new Error("synthetic initial payout read failure"));
+
+  const result = await processBrokerMonthlyFiles(
+    month,
+    [file, new File(["PDF"], "income.pdf")],
+    { items: [item, pdf] },
+    [
+      { index: 0, item, error: null },
+      { index: 1, item: pdf, error: null },
+    ],
+  );
+
+  expect(api.applyStatement).toHaveBeenCalledTimes(1);
+  expect(api.flows).toHaveBeenCalledTimes(2);
+  expect(result.files[0].status).toBe("processed");
+  expect(result.files[0].financialReadbackVerified).toBe(true);
+});
+
+it("does not verify a zero-target V3 receipt with empty ignored-money evidence", async () => {
+  sourceMoney = [{ kind: "unsupported", trade_identity: null, ordinal: 4 }];
+  const file = new File(["A"], "a.xml");
+  const item = { ...source("A", "a"), account_id: 41 };
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-empty-v3-lost-ack",
+      [],
+    );
+    const statementId = await autoStatementRequestId(base.request_id, item);
+    const v3 = v3Receipt(base, statementId, { ignored_money: [], internal_funding: [] });
+    base.money_acceptance = v3;
+    readbacks.set(statementId, v3 as unknown as BrokerMonthReadback);
+    api.readSources.mockResolvedValueOnce({ items: [item] });
+    api.batches.mockResolvedValueOnce([base]);
+    throw new TypeError("response body read aborted");
+  });
+
+  const result = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(result.files[0].status).toBe("unconfirmed");
+  expect(result.files[0].financialReadbackVerified).toBe(false);
+});
+
+it("requires V2 current targets to match each accepted role and target id", async () => {
+  sourceMoney = [{ kind: "unsupported", trade_identity: null, ordinal: 9 }];
+  const file = new File(["A"], "a.xml");
+  const item = { ...source("A", "a"), account_id: 41 };
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-mismatched-targets-lost-ack",
+      [],
+    );
+    base.money_acceptance = v2Receipt(
+      base,
+      [{ import_id: 41, section: "money", ordinal: 9 }],
+      [{ role: "coupon", target_id: 1, effective: true, exceptions: [] }],
+      [{ role: "dividend", target_id: 2, effective: true, exceptions: [] }],
+    );
+    api.readSources.mockResolvedValueOnce({ items: [item] });
+    api.batches.mockResolvedValueOnce([base]);
+    throw new TypeError("response body read aborted");
+  });
+
+  const result = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(result.files[0].status).toBe("unconfirmed");
+  expect(result.files[0].financialReadbackVerified).toBe(false);
+});
+
+it("recovers a coupon-only unsupported row from a current V2 receipt without V3", async () => {
+  sourceMoney = [{ kind: "unsupported", trade_identity: null, ordinal: 3 }];
+  const file = new File(["A"], "a.xml");
+  const item = { ...source("A", "a"), account_id: 41 };
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-coupon-v2-lost-ack",
+      [],
+    );
+    base.money_acceptance = v2Receipt(base, [{ import_id: 41, section: "money", ordinal: 3 }]);
+    api.readSources.mockResolvedValueOnce({ items: [item] });
+    api.batches.mockResolvedValueOnce([base]);
+    throw new TypeError("response body read aborted");
+  });
+
+  const result = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(result.files[0].status).toBe("processed");
+  expect(result.files[0].financialReadbackVerified).toBe(true);
+});
+
+it("combines V3 gift evidence with V2 coupon coverage after lost acknowledgement", async () => {
+  sourceMoney = [
+    { kind: "unsupported", trade_identity: null, ordinal: 4 },
+    { kind: "unsupported", trade_identity: null, ordinal: 5 },
+  ];
+  const file = new File(["A"], "a.xml");
+  const item = { ...source("A", "a"), account_id: 41 };
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-gift-coupon-lost-ack",
+      [],
+    );
+    const statementId = await autoStatementRequestId(base.request_id, item);
+    const v3 = v3Receipt(base, statementId, { ignored_money: [{ ordinal: 4 }] });
+    base.money_acceptance = v2Receipt(base, [{ import_id: 41, section: "money", ordinal: 5 }]);
+    readbacks.set(statementId, v3 as unknown as BrokerMonthReadback);
+    api.readSources.mockResolvedValueOnce({ items: [item] });
+    api.batches.mockResolvedValueOnce([base]);
+    throw new TypeError("response body read aborted");
+  });
+
+  const result = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(result.files[0].status).toBe("processed");
+  expect(result.files[0].financialReadbackVerified).toBe(true);
+});
+
+it("keeps a coupon plus unresolved funding row unconfirmed after lost acknowledgement", async () => {
+  sourceMoney = [
+    { kind: "unsupported", trade_identity: null, ordinal: 1 },
+    { kind: "unsupported", trade_identity: null, ordinal: 2 },
+  ];
+  const file = new File(["A"], "a.xml");
+  const item: BrokerSource = {
+    ...source("A", "a"),
+    account_id: 41,
+    operation_issues: [
+      {
+        occurrence: { import_id: 41, section: "money", ordinal: 2 },
+        description: "unresolved external funding",
+        account_id: 41,
+        date: "2030-01-15",
+        signed_amount: "10.00",
+        currency: "RUB",
+        classification: "external_deposit",
+        reason: "money_semantics_unsupported",
+        action: "review",
+      },
+    ],
+  };
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-coupon-funding-lost-ack",
+      [],
+    );
+    base.money_acceptance = v2Receipt(base, [{ import_id: 41, section: "money", ordinal: 1 }]);
+    api.readSources.mockResolvedValueOnce({ items: [item] });
+    api.batches.mockResolvedValueOnce([base]);
+    throw new TypeError("response body read aborted");
+  });
+
+  const result = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(result.files[0].status).toBe("unconfirmed");
+  expect(result.files[0].financialReadbackVerified).toBe(false);
+});
+
+it.each([
+  ["missing explicit import_id", [{ section: "money", ordinal: 9 }]],
+  [
+    "duplicate occurrence",
+    [
+      { import_id: 41, section: "money", ordinal: 9 },
+      { import_id: 41, section: "money", ordinal: 9 },
+    ],
+  ],
+  ["foreign import_id", [{ import_id: 99, section: "money", ordinal: 9 }]],
+  ["nested ordinal", [{ import_id: 41, section: "money", occurrence: { ordinal: 9 } }]],
+])("does not trust malformed V2 occurrence proof with %s", async (_label, occurrences) => {
+  const result = await recoverLostAckWithMoneyReceipt(source("A", "a"), (base) =>
+    v2Receipt(base, occurrences),
+  );
+
+  expect(result.status).toBe("unconfirmed");
+  expect(result.financialReadbackVerified).toBe(false);
+});
+
+it("rejects duplicated current targets in a V2 lost-ACK receipt", async () => {
+  const target = { role: "coupon", target_id: 1, effective: true, exceptions: [] };
+  const result = await recoverLostAckWithMoneyReceipt(source("A", "a"), (base) =>
+    v2Receipt(
+      base,
+      [{ import_id: 41, section: "money", ordinal: 9 }],
+      [target],
+      [target, { ...target }],
+    ),
+  );
+
+  expect(result.status).toBe("unconfirmed");
+  expect(result.financialReadbackVerified).toBe(false);
+});
+
+it("treats a confirmed unknown refusal as resolved on lost-ACK recovery", async () => {
+  const item: BrokerSource = {
+    ...source("A", "a"),
+    account_id: 41,
+    money_decisions: [{ ordinal: 9, classification: "unknown", status: "confirmed" }],
+  };
+  const result = await recoverLostAckWithMoneyReceipt(item, (base) =>
+    v2Receipt(base, [{ import_id: 41, section: "money", ordinal: 9 }]),
+  );
+
+  expect(result.status).toBe("processed");
+  expect(result.financialReadbackVerified).toBe(true);
+});
+
+it("reads internal funding occurrences from the V3 contract occurrence field", async () => {
+  const result = await recoverLostAckWithV3Evidence(source("A", "a"), {
+    internal_funding: [{ occurrence: { import_id: 41, section: "money", ordinal: 9 } }],
+  });
+
+  expect(result.status).toBe("processed");
+  expect(result.financialReadbackVerified).toBe(true);
+});
+
+it.each([
+  ["foreign ignored-money import_id", { ignored_money: [{ import_id: 99, ordinal: 9 }] }],
+  ["duplicate ignored-money ordinal", { ignored_money: [{ ordinal: 9 }, { ordinal: 9 }] }],
+  [
+    "foreign internal-funding import_id",
+    { internal_funding: [{ occurrence: { import_id: 99, section: "money", ordinal: 9 } }] },
+  ],
+])("rejects malformed V3 typed occurrence evidence with %s", async (_label, evidence) => {
+  const result = await recoverLostAckWithV3Evidence(source("A", "a"), evidence);
+
+  expect(result.status).toBe("unconfirmed");
+  expect(result.financialReadbackVerified).toBe(false);
+});
+
+it("preserves a partial server refresh outcome through XML source projection", async () => {
+  const file = new File(["A"], "a.xml");
+  const item = source("A", "a");
+  api.autoProcess.mockResolvedValueOnce({
+    source: item,
+    base: null,
+    statement_evidence: "skipped",
+    money: "skipped",
+    status: "partial",
+    reason_code: "broker_xml_auto_refresh_schedule_failed",
+    summary: "Base was saved; refresh needs review.",
+    details: ["payout_refresh_schedule_failed"],
+    unconfirmed_phase: null,
+    statement_needs_review: false,
+    account_id: 41,
+    account_name: "Synthetic account",
+    positions_count: 1,
+    trades_count: 1,
+    ending_cash: "12.34",
+    payout_count: 0,
+  });
+
+  const output = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(output.files[0].status).toBe("partial");
+  expect(output.files[0].attemptNeedsReview).toBe(true);
+  expect(projectBrokerXmlSourceRow(output.files[0], item).status).toBe("partial");
+});
+
+it("preserves an independently confirmed base when the source-list read fails", async () => {
+  const file = new File(["A"], "a.xml");
+  const item = { ...source("A", "a"), account_id: 41 };
+  let requestId = "";
+  api.autoProcess.mockImplementationOnce(async () => {
+    const base = await api.applyMonth(
+      file,
+      { reporting_month_id: month.id, account_id: 41 },
+      "digest-41",
+      "auto-source-read-failed",
+      [],
+    );
+    requestId = base.request_id;
+    api.readSources.mockRejectedValueOnce(
+      new ApiClientError(503, { code: "unavailable", message: "synthetic", details: [] }),
+    );
+    api.batches.mockResolvedValueOnce([base]);
+    throw new ApiClientError(500, {
+      code: "internal_error",
+      message: "synthetic lost acknowledgement",
+      details: [],
+    });
+  });
+
+  const result = await processBrokerMonthlyFiles(month, [file], { items: [item] }, [
+    { index: 0, item, error: null },
+  ]);
+
+  expect(api.autoProcess).toHaveBeenCalledTimes(1);
+  expect(api.readMonth).toHaveBeenCalledWith(requestId);
+  expect(result.files[0].status).toBe("unconfirmed");
+  expect(result.files[0].financialReadbackVerified).toBe(false);
+  expect(result.files[0].positions).toBe(1);
+  expect(result.files[0].accountId).toBe(41);
 });
 
 it("auto-applies a monthly XML whose only exception is unsupported money semantics", async () => {
@@ -567,6 +1599,16 @@ it("requires an explicit month review before automatic source replacement", asyn
   const item = { ...source("A", "new"), intake_id: 2 };
   const previous = { ...source("A", "old"), intake_id: 1 };
   const file = new File(["A"], "a.xml");
+  api.autoProcess.mockResolvedValueOnce({
+    source: item,
+    base: null,
+    status: "partial",
+    reason_code: "broker_xml_auto_replacement_confirmation_required",
+    summary: "Требуется подтверждение перед заменой выписки №1.",
+    details: ["replace_source_intake_id:1"],
+    statement_needs_review: false,
+    unconfirmed_phase: null,
+  });
 
   const output = await processBrokerMonthlyFiles(month, [file], { items: [previous, item] }, [
     { index: 0, item, error: null },
@@ -1874,6 +2916,7 @@ it("applies and verifies only the unambiguous payout subset in a depositary PDF"
       {
         kind: "income_pdf",
         document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
         state: "needs_decision",
         accepted_count: 1,
         row_count: 2,
@@ -1909,6 +2952,7 @@ it("automatically imports and independently rereads an exact depositary payout",
       {
         kind: "income_pdf",
         document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
         state: "financial_data_accepted",
         accepted_count: 1,
         row_count: 1,
@@ -1934,6 +2978,268 @@ it("automatically imports and independently rereads an exact depositary payout",
   expect(api.applyStatement).toHaveBeenCalledTimes(1);
   expect(api.verifyStatement).toHaveBeenCalledTimes(1);
   expect(output.files[1].summary).toContain("выплат проверены повторным чтением");
+});
+
+it("refreshes XML payout counts after a depositary PDF creates a payout", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.flows.mockResolvedValueOnce([]).mockResolvedValueOnce([{ flow_type: "dividend" }]);
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+
+  expect(output.files[0]).toMatchObject({
+    confirmedPayoutCount: 1,
+    payouts: "1 записано",
+    payoutsStatus: "ready",
+  });
+  expect(api.flows).toHaveBeenCalledTimes(2);
+  expect(api.flows).toHaveBeenLastCalledWith(12, 41);
+});
+
+it("refreshes the XML payout count when PDF Apply succeeds but confirmation fails", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.verifyStatement.mockRejectedValueOnce(new Error("confirmation read failed"));
+  api.flows.mockResolvedValueOnce([]).mockResolvedValueOnce([{ flow_type: "dividend" }]);
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+
+  expect(api.applyStatement).toHaveBeenCalledTimes(1);
+  expect(output.files[0]).toMatchObject({
+    confirmedPayoutCount: 1,
+    payouts: "1 записано",
+    payoutsStatus: "ready",
+  });
+  expect(output.files[0].payouts).not.toBe("0");
+  expect(output.files[1].status).toBe("unconfirmed");
+});
+
+it("preserves an unresolved Money readback when the later PDF payout read succeeds", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.readMoney.mockRejectedValueOnce(new Error("Money exact GET unavailable"));
+  api.flows.mockResolvedValue([{ flow_type: "dividend" }]);
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+  const xmlRow = output.files[0];
+
+  expect(xmlRow).toMatchObject({
+    status: "unconfirmed",
+    unconfirmed: "Денежные операции",
+    confirmedPayoutCount: 1,
+    payoutsStatus: "ready",
+    financialReadbackVerified: false,
+  });
+  const recovered = mergeBrokerWorkflowFiles(
+    [xmlRow],
+    [
+      projectBrokerXmlSourceRow(
+        {
+          ...xmlRow,
+          status: "processed",
+          unconfirmed: undefined,
+          financialReadbackVerified: true,
+        },
+        xmlItem,
+      ),
+    ],
+  );
+  expect(recovered[0]).toMatchObject({
+    status: "unconfirmed",
+    unconfirmed: "Денежные операции",
+    financialReadbackVerified: false,
+  });
+});
+
+it("clears a failed initial payout read after the final post-PDF read succeeds", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.flows.mockRejectedValueOnce(new Error("initial flow read failed"));
+  api.flows.mockResolvedValueOnce([{ flow_type: "coupon" }]);
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+
+  expect(output.files[0]).toMatchObject({
+    status: "processed",
+    unconfirmed: undefined,
+    confirmedPayoutCount: 1,
+    payoutsStatus: "ready",
+  });
+});
+
+it("keeps statement evidence review partial after the final payout read succeeds", async () => {
+  api.previewMoney.mockRejectedValueOnce(
+    new ApiClientError(422, {
+      code: "validation_error",
+      message: "statement_trade_evidence_review_required",
+      details: [],
+    }),
+  );
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.flows
+    .mockRejectedValueOnce(new Error("initial flow read failed"))
+    .mockResolvedValueOnce([{ flow_type: "dividend" }]);
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+
+  expect(output.files[0]).toMatchObject({
+    status: "partial",
+    attemptNeedsReview: true,
+    confirmedPayoutCount: 1,
+    payoutsStatus: "ready",
+    financialReadbackVerified: true,
+  });
+  expect(output.status).toBe("partial");
+  expect(output.title).not.toBe("Выписки успешно обработаны");
+});
+
+it("keeps XML payouts unavailable when the post-PDF flow refresh fails", async () => {
+  api.readSources.mockResolvedValue({
+    items: [
+      {
+        kind: "income_pdf",
+        document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
+        state: "financial_data_accepted",
+        accepted_count: 1,
+        row_count: 1,
+      },
+    ],
+  });
+  api.flows.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("flow refresh failed"));
+  const xml = new File(["A"], "a.xml");
+  const xmlItem = source("A", "a");
+  const file = new File(["PDF"], "depository.pdf");
+  const pdf = {
+    ...source("A", "pdf-sha"),
+    kind: "income_pdf" as const,
+    row_count: 1,
+    source_accounts: ["A"],
+  };
+
+  const output = await processBrokerMonthlyFiles(month, [xml, file], { items: [xmlItem, pdf] }, [
+    { index: 0, item: xmlItem, error: null },
+    { index: 1, item: pdf, error: null },
+  ]);
+
+  expect(output.files[0]).toMatchObject({
+    status: "unconfirmed",
+    payouts: "не подтверждены чтением",
+    payoutsStatus: "unavailable",
+  });
+  expect(output.files[0].summary).not.toContain("выплаты 0");
+  expect(api.flows).toHaveBeenCalledTimes(2);
 });
 
 it("keeps a depositary PDF partial and write-free when uploaded alone", async () => {
@@ -2085,6 +3391,7 @@ it("links one exact existing payout candidate without asking for a manual decisi
       {
         kind: "income_pdf",
         document_sha256: "pdf-sha",
+        filename_digest: "pdf-sha-filename",
         state: "financial_data_accepted",
         accepted_count: 1,
         row_count: 1,

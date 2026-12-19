@@ -1,5 +1,5 @@
-import { Component, lazy, type ReactNode, Suspense } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Component, lazy, type ReactNode, Suspense, useLayoutEffect } from "react";
+import { QueryObserver, useQuery, useQueryClient } from "@tanstack/react-query";
 import { incomeMonths, incomeOverview, incomeTotal } from "./incomeQueries";
 import { latestClosedMonth } from "./monthSelection";
 import { Navigate, useLocation, useSearchParams, useParams } from "react-router";
@@ -164,17 +164,40 @@ export function UiV2ReturnsEntry() {
 function ReturnsOverviewEntry({ unfiltered }: { unfiltered: boolean }) {
   const client = useQueryClient();
   const invalidated = useReturnsInvalidated(headlineKey);
-  // Start the light, current Home result alongside the page chunk. The page
-  // shows it first, then loads the full instrument overview for the table.
-  useQuery({
-    queryKey: headlineKey,
-    queryFn: ({ signal }) => getHomeSummary(signal),
-    staleTime: 5 * 60 * 1000,
-    enabled:
-      unfiltered &&
-      !client.getQueryData(overviewQuery.queryKey) &&
-      (!client.getQueryData(headlineKey) || invalidated),
-  });
+  const overviewInvalidated = useReturnsInvalidated(overviewQuery.queryKey);
+  const needsHeadline =
+    unfiltered &&
+    (overviewInvalidated || !client.getQueryData(overviewQuery.queryKey)) &&
+    (!client.getQueryData(headlineKey) || invalidated);
+  // Subscribe before Home's passive cleanup can abort the same pending GET.
+  // The page consumes the result when its chunk loads. Leaving still cancels it.
+  useLayoutEffect(() => {
+    if (!needsHeadline) return;
+    const observer = new QueryObserver(client, {
+      queryKey: headlineKey,
+      queryFn: ({ signal }) => getHomeSummary(signal),
+      staleTime: 5 * 60 * 1000,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    // Direct invalidation may have no refetch. Retire only a read that was
+    // already pending at invalidation, before Refresh can start a new GET.
+    const stopInvalidation = client.getQueryCache().subscribe((event) => {
+      if (
+        event.type !== "updated" ||
+        event.action.type !== "invalidate" ||
+        event.query !== observer.getCurrentQuery() ||
+        event.query.state.fetchStatus === "idle"
+      )
+        return;
+      const selection = { queryKey: headlineKey, exact: true };
+      void client.cancelQueries(selection);
+      void client.invalidateQueries(selection);
+    });
+    return () => {
+      stopInvalidation();
+      unsubscribe();
+    };
+  }, [client, needsHeadline]);
   return (
     <SuspenseFrame>
       <UiV2ReturnsPage />

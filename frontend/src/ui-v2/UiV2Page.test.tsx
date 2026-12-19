@@ -6,6 +6,8 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createQueryClient, queryKeys } from "../queryClient";
+import { confirmSourceReturnProof } from "../api/sourceReturns";
+import { UiV2Shell } from "./UiV2Shell";
 import {
   makeUiV2CapitalHistory,
   makeUiV2Comparison,
@@ -43,6 +45,8 @@ function setup(path = "/v2") {
     returnsError: false,
     monthsError: false,
     comparisonError: false,
+    growthError: false,
+    growthWait: null as Promise<void> | null,
     comparisonWait: null as Promise<void> | null,
     capitalError: false,
     passiveError: false,
@@ -69,9 +73,15 @@ function setup(path = "/v2") {
       } else if (url.pathname === "/api/accounts") {
         data = uiV2Accounts;
       } else if (url.pathname === "/api/analytics/closed-report-comparison") {
-        data = structuredClone(state.comparison);
+        const comparison = structuredClone(state.comparison);
+        if (url.searchParams.get("include_capital_change") === "false") {
+          delete comparison.growth_sources;
+          if (comparison.capital_change) comparison.capital_change = null;
+        }
+        data = comparison;
         await state.comparisonWait;
-        failed = state.comparisonError;
+        if (!url.search) await state.growthWait;
+        failed = state.comparisonError || (!url.search && state.growthError);
       } else if (url.pathname === "/api/analytics/capital-composition") {
         data = state.capital;
         failed = state.capitalError;
@@ -303,6 +313,290 @@ it("leads Home with one capital figure, its change and a few secondary facts", a
   );
   expect(screen.queryByText(/готовност|провайдер|сверк/i)).toBeNull();
   expect(reads.every((read) => read.startsWith("GET "))).toBe(true);
+  expect(reads).not.toContain(fullRead);
+});
+
+function growthSetup() {
+  const app = setup();
+  const basic = app.state.comparison;
+  const rub = (amount: string) => ({ amount, currency: "RUB" });
+  if (!basic.previous) throw new Error("Missing previous month");
+  basic.previous.month = 6;
+  basic.previous.snapshot_date = "2031-06-30";
+  basic.previous.liquid_capital_net = rub("2763900.00");
+  basic.liquid_capital_net_delta = rub("40000.00");
+  basic.liquid_capital_net_delta_pct = "1.4";
+  const zero = { amount: rub("0.00"), known_subtotal: rub("0.00"), items: [], reason_codes: [] };
+  basic.growth_sources = {
+    personal_savings: rub("50000.00"),
+    investment_and_passive_income_known_subtotal: rub("-10000.00"),
+  };
+  basic.capital_change = {
+    reporting_month_id: 91,
+    previous_reporting_month_id: 90,
+    period_start: "2031-07-01",
+    period_end: "2031-07-31",
+    component_basis: "known_subtotals",
+    breakdown: null,
+    reason_codes: [],
+    flow_breakdown: {
+      basis: "monthly_flow_v1",
+      start: rub("2763900.00"),
+      end: rub("2803900.00"),
+      monthly_flow: rub("50000.00"),
+      unexplained: rub("0.00"),
+      physical_gold_revaluation: zero,
+      investment_valuation_difference: zero,
+      investment_market_change: {
+        ...zero,
+        amount: rub("-10000.00"),
+        known_subtotal: rub("-10000.00"),
+      },
+    },
+  };
+  return { ...app, sources: basic.growth_sources, change: basic.capital_change, rub };
+}
+
+const investmentLabel = "Инвестиции и пассивный доход";
+const fullRead = "GET /api/analytics/closed-report-comparison";
+
+it("keeps the capital hero independent and shares a signed monthly explanation on return", async () => {
+  const { state, mount, reads } = growthSetup();
+  let finish = () => {};
+  state.growthWait = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const view = mount();
+  expect(await screen.findByTestId("v2-capital-change")).toHaveTextContent("+40 000 ₽");
+  await waitFor(() => expect(reads).toContain(fullRead));
+  expect(screen.queryByText(investmentLabel)).toBeNull();
+  await act(async () => finish());
+  const investment = (await screen.findByText(investmentLabel)).nextElementSibling;
+  expect(investment).toHaveTextContent("−10 000 ₽");
+  expect(investment).toHaveAttribute("data-tone", "negative");
+  expect(screen.getByText("Накопления").nextElementSibling).toHaveTextContent("+50 000 ₽");
+  expect(screen.queryByText("Не объяснено")).toBeNull();
+  view.unmount();
+  mount();
+  expect(await screen.findByText(investmentLabel)).toBeVisible();
+  expect(reads.filter((read) => read === fullRead)).toHaveLength(1);
+});
+
+it("rereads both comparisons on return after the source confirmation POST", async () => {
+  const { mount, client, change, reads, rub } = growthSetup();
+  const view = mount();
+  await screen.findByText(investmentLabel);
+  view.unmount();
+  const returns = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/v2/returns"]}>
+        <UiV2Shell active="returns" header="Доходность">
+          Источники
+        </UiV2Shell>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  vi.mocked(fetch).mockResolvedValueOnce(
+    new Response(
+      JSON.stringify({
+        source_account: "SYNTH",
+        request_id: "saved",
+        proof: { status: "current" },
+      }),
+    ),
+  );
+  await act(async () => {
+    await confirmSourceReturnProof(
+      "SYNTH",
+      {
+        source_account: "SYNTH",
+        version: "source_return_custody_v1",
+        preview_digest: "a".repeat(64),
+        form_token: "synthetic",
+        source_count: 1,
+        cancellation_months: [],
+        table_deltas: {},
+        other_table_deltas: 0,
+        trigger_deltas: 0,
+        financial_effects: 0,
+        financial_authority: "none",
+      },
+      "saved",
+    );
+  });
+  for (const key of [queryKeys.closedReportComparison, queryKeys.closedReportComparisonBasic])
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  returns.unmount();
+  const flow = change.flow_breakdown;
+  if (!flow) throw new Error("Missing flow");
+  flow.investment_valuation_difference = {
+    amount: rub("5.00"),
+    known_subtotal: rub("5.00"),
+    items: [],
+    reason_codes: [],
+  };
+  flow.unexplained = rub("-5.00");
+  mount();
+  expect((await screen.findByText("Разница оценки")).nextElementSibling).toHaveTextContent("+5 ₽");
+  expect(reads.filter((read) => read === fullRead)).toHaveLength(2);
+  expect(reads.filter((read) => read === `${fullRead}?include_capital_change=false`)).toHaveLength(
+    2,
+  );
+});
+
+it("keeps one full read through Refresh and cancels it on departure", async () => {
+  const { mount, reads, state, client } = growthSetup();
+  const view = mount();
+  await screen.findByText(investmentLabel);
+  state.growthWait = new Promise<void>(() => {});
+  act(() => {
+    void client.invalidateQueries();
+  });
+  await screen.findByText("Уточняем причины изменения…");
+  expect(screen.queryByText(investmentLabel)).toBeNull();
+  expect(reads.filter((read) => read === fullRead)).toHaveLength(2);
+  const signal = vi
+    .mocked(fetch)
+    .mock.calls.filter(([input]) => String(input).endsWith("/closed-report-comparison"))
+    .at(-1)?.[1]?.signal;
+  expect(signal?.aborted).toBe(false);
+  view.unmount();
+  expect(signal?.aborted).toBe(true);
+});
+
+it("skips the expensive read for a non-month-end snapshot", async () => {
+  const { mount, state, reads } = growthSetup();
+  if (!state.comparison.current) throw new Error("Missing current month");
+  state.comparison.current.snapshot_date = "2031-07-30";
+  mount();
+  expect(await screen.findByText(/Для разбивки нужны снимки/)).toBeVisible();
+  expect(reads).not.toContain(fullRead);
+});
+
+it.each(["0.00", "1234.00"])(
+  "distinguishes missing broker results from known income %s",
+  async (amount) => {
+    const { mount, sources, change, rub } = growthSetup();
+    const flow = change.flow_breakdown;
+    if (!flow) throw new Error("Missing flow");
+    flow.investment_market_change = {
+      amount: null,
+      known_subtotal: rub("0.00"),
+      items: [{ account_id: 1, instrument_id: null, amount: null, reason_codes: [] }],
+      reason_codes: [],
+    };
+    flow.investment_valuation_difference = flow.investment_market_change;
+    sources.investment_and_passive_income_known_subtotal = rub(amount);
+    flow.monthly_flow = rub(amount === "0.00" ? "50000.00" : "51234.00");
+    flow.unexplained = rub(amount === "0.00" ? "-10000.00" : "-11234.00");
+    mount();
+    expect((await screen.findByText(investmentLabel)).nextElementSibling).toHaveTextContent(
+      amount === "0.00" ? "—" : "+1 234 ₽",
+    );
+    expect(screen.getByText(/инвестиций.*брокерских счетов/)).toBeVisible();
+    expect(screen.getByText("Разница оценки · нет данных").nextElementSibling).toHaveTextContent(
+      "—",
+    );
+    expect(screen.getByText("Не объяснено").nextElementSibling).toHaveTextContent(
+      amount === "0.00" ? "−10 000 ₽" : "−11 234 ₽",
+    );
+  },
+);
+
+it.each(["-11.11", "0.00"])(
+  "marks partial valuation even for a known subtotal of %s",
+  async (value) => {
+    const { mount, change, rub } = growthSetup();
+    const flow = change.flow_breakdown;
+    if (!flow) throw new Error("Missing flow");
+    const partial = (amount: string) => ({
+      amount: null,
+      known_subtotal: rub(amount),
+      reason_codes: [],
+      items: [
+        { account_id: 1, instrument_id: null, amount: rub(amount), reason_codes: [] },
+        { account_id: 2, instrument_id: null, amount: null, reason_codes: [] },
+      ],
+    });
+    flow.investment_market_change = partial("-10000.00");
+    flow.investment_valuation_difference = partial(value);
+    flow.unexplained = rub(value === "0.00" ? "0.00" : "11.11");
+    mount();
+    const basis = await screen.findByText("Разница оценки · известная часть");
+    expect(basis.nextElementSibling).toHaveTextContent(value === "0.00" ? "0 ₽" : "−11,11 ₽");
+  },
+);
+
+it("keeps kopecks in the hero delta and each offsetting contribution", async () => {
+  const { mount, state, sources, change, rub } = growthSetup();
+  const flow = change.flow_breakdown;
+  if (!flow || !state.comparison.current) throw new Error("Missing flow or current month");
+  flow.end = state.comparison.current.liquid_capital_net = rub("2761400.01");
+  state.comparison.liquid_capital_net_delta = rub("-2499.99");
+  sources.personal_savings = flow.monthly_flow = rub("100.01");
+  sources.investment_and_passive_income_known_subtotal = rub("-2600.00");
+  flow.investment_market_change = {
+    amount: rub("-2600.00"),
+    known_subtotal: rub("-2600.00"),
+    items: [],
+    reason_codes: [],
+  };
+  mount();
+  await screen.findByText(investmentLabel);
+  expect(screen.getByTestId("v2-capital-change")).toHaveTextContent("−2 499,99 ₽");
+  expect(screen.getByText("Накопления").nextElementSibling).toHaveTextContent("+100,01 ₽");
+  expect(screen.getByText(investmentLabel).nextElementSibling).toHaveTextContent("−2 600 ₽");
+});
+
+it("points to a full refresh if reopening removed a report and its bridge", async () => {
+  const { client, state, mount } = growthSetup();
+  client.setQueryData(queryKeys.closedReportComparison, {
+    ...state.comparison,
+    availability: "previous_closed_report_unavailable",
+    previous: null,
+    capital_change: null,
+    growth_sources: undefined,
+  });
+  mount();
+  expect(await screen.findByText(/Данные отчётов не совпадают.*Обновить/)).toBeVisible();
+  expect(screen.queryByText(investmentLabel)).toBeNull();
+});
+
+it("refreshes stale reports together, retries network failure locally and separates the valuation basis", async () => {
+  const { mount, state, change, rub, client, reads } = growthSetup();
+  change.previous_reporting_month_id = 88;
+  mount();
+  const hero = within(await screen.findByRole("region", { name: "Главные показатели" }));
+  await hero.findByText(/Данные отчётов не совпадают.*Обновить/);
+  expect(hero.queryByRole("button", { name: "Повторить" })).toBeNull();
+  const retry = screen.getByRole("button", { name: "Обновить" });
+  await waitFor(() => expect(retry).toBeEnabled());
+  expect(hero.queryByText(investmentLabel)).toBeNull();
+  change.previous_reporting_month_id = 90;
+  state.growthError = true;
+  fireEvent.click(retry);
+  await waitFor(() =>
+    expect(client.getQueryState(queryKeys.closedReportComparison)?.status).toBe("error"),
+  );
+  const second = await hero.findByRole("button", { name: "Повторить" });
+  state.growthError = false;
+  const flow = change.flow_breakdown;
+  if (!flow) throw new Error("Missing flow");
+  flow.investment_valuation_difference = {
+    amount: rub("0.01"),
+    known_subtotal: rub("0.01"),
+    items: [],
+    reason_codes: [],
+  };
+  flow.unexplained = rub("-0.01");
+  fireEvent.click(second);
+  expect((await hero.findByText("Разница оценки")).nextElementSibling).toHaveTextContent("+0,01 ₽");
+  expect(hero.getByText("Не объяснено").nextElementSibling).toHaveTextContent("−0,01 ₽");
+  expect(hero.getByTestId("v2-capital-change")).toHaveTextContent("+40 000 ₽");
+  expect(reads.filter((read) => read === fullRead)).toHaveLength(3);
+  expect(reads.filter((read) => read === `${fullRead}?include_capital_change=false`)).toHaveLength(
+    2,
+  );
 });
 
 it("names affected accounts beside the known subtotal and comparison", async () => {

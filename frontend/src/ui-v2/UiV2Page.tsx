@@ -34,6 +34,7 @@ import {
   sortReportingMonths,
 } from "./monthSelection";
 import styles from "./UiV2Home.module.css";
+import { HomeGrowthSources, useHomeGrowthSources } from "./HomeGrowthSources";
 import { UiV2HomeReturns } from "./UiV2HomeReturns";
 import { TotalIncomeWidget } from "./TotalIncome";
 import {
@@ -51,6 +52,7 @@ import { UiV2Shell } from "./UiV2Shell";
 import { isQueryReady, UiV2Notice, UiV2WidgetState } from "./UiV2StateBlocks";
 import { accountingStartLabel, comparedToLabel } from "./uiV2Copy";
 import {
+  moneyDeltaText,
   moneyText as money,
   percentText,
   moneyTone as tone,
@@ -208,6 +210,7 @@ function capitalChartData(points: CapitalCompositionPoint[]): {
 }
 
 function CapitalHero({
+  growth,
   comparison,
   comparisonReady,
   retryComparison,
@@ -217,6 +220,7 @@ function CapitalHero({
   capitalGoal,
 }: {
   comparison: ClosedReportComparison | undefined;
+  growth: ReturnType<typeof useHomeGrowthSources>;
   comparisonReady: boolean;
   retryComparison: () => void;
   points: CapitalCompositionPoint[];
@@ -254,7 +258,7 @@ function CapitalHero({
                     <span aria-hidden="true">{deltaTone === "negative" ? "▼" : "▲"}</span>
                   ) : null}
                   <span aria-describedby="v2-change-definition" data-testid="v2-capital-change">
-                    {deltaUnavailable ? "—" : wholeDelta(comparison.liquid_capital_net_delta)}
+                    {deltaUnavailable ? "—" : moneyDeltaText(comparison.liquid_capital_net_delta)}
                   </span>
                   {!deltaUnavailable && comparison.liquid_capital_net_delta_pct ? (
                     // Backend rounds once to 0.1; the page only formats it.
@@ -271,6 +275,9 @@ function CapitalHero({
               <p className={styles.note}>
                 <span>Пока нет базы сравнения</span> · появится после следующего закрытого отчёта
               </p>
+            ) : null}
+            {comparison && growth ? (
+              <HomeGrowthSources comparison={comparison} growth={growth} />
             ) : null}
             <dl className={styles.heroMeta}>
               {/* Without capital snapshots the totals are unknown, not zero. */}
@@ -884,6 +891,12 @@ export default function UiV2Page() {
   const capitalGoal = pageGoal(supportedGoals, "capital", "liquid_capital_net");
   const passiveGoal = pageGoal(supportedGoals, "passive_income", "monthly_net_passive_income");
   const loading = !monthsReady;
+  const mainSettled = ![comparisonQuery, compositionQuery, passiveQuery, goalsQuery].some(
+    (query) => query.isPending,
+  );
+  const growth = useHomeGrowthSources(
+    monthsReady && mainSettled && comparisonReady ? comparisonQuery.data : undefined,
+  );
 
   let content: ReactNode;
   if (monthsQuery.isError) {
@@ -910,6 +923,7 @@ export default function UiV2Page() {
       <>
         {newerDraft ? <DraftAction draft={newerDraft} /> : null}
         <CapitalHero
+          growth={growth}
           capitalGoal={capitalGoal}
           comparison={comparisonReady ? comparisonQuery.data : undefined}
           comparisonReady={comparisonReady}
@@ -926,13 +940,7 @@ export default function UiV2Page() {
             ready={passiveReady}
             retry={() => void passiveQuery.refetch()}
           />
-          <UiV2HomeReturns
-            mainSettled={
-              ![comparisonQuery, compositionQuery, passiveQuery, goalsQuery].some(
-                (query) => query.isPending,
-              )
-            }
-          />
+          <UiV2HomeReturns mainSettled={mainSettled} />
           <AllocationBlock
             comparison={comparisonReady ? comparisonQuery.data : undefined}
             ready={comparisonReady}

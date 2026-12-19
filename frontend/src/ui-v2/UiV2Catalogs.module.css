@@ -253,3 +253,50 @@
 .iisPanel {
   scroll-margin-top: 16px;
 }
+
+.registrationDialog {
+  width: min(42rem, 94vw);
+  max-height: 90vh;
+  overflow: auto;
+  margin: auto;
+  padding: 22px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-soft);
+}
+
+.registrationDialog::backdrop {
+  background: rgb(19 32 51 / 38%);
+}
+
+.registrationForm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  font-size: var(--t-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.registrationForm select {
+  width: 100%;
+  min-width: 0;
+}
+
+.registrationForm .rowActions {
+  justify-content: flex-end;
+}
+
+.draftRows {
+  max-height: 30vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+}
+
+.draftRows th {
+  position: sticky;
+  top: 0;
+}

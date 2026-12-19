@@ -510,3 +510,211 @@ def test_mapping_model_enforces_storage_constraints(db):
             session.commit()
     with db.session_factory() as session:
         assert list(session.scalars(select(SecurityRegIsinMapping))) == []
+
+
+@pytest.fixture
+def correction(db):
+    from test_statement_import_broker_statement_provisional import FILENAME_APRIL, provisional_xml
+
+    from hermes_finance.services import source_intake
+    from hermes_finance.services.accounts import create_account
+    from hermes_finance.services.reporting_months import create_reporting_month
+
+    with db.session_factory() as session:
+        account = create_account(session, name="Synthetic brokerage", account_type="brokerage")
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        _security_instrument(session, isin=ISIN)
+        target = _security_instrument(session, name="Synthetic target", isin=OTHER_ISIN)
+        session.commit()
+        mapping = mappings.set_mapping(session, REG, ISIN, "Keep this note")
+        ack = source_intake.save_intake(
+            session,
+            document=provisional_xml(
+                candidate_count=0,
+                extra_money=(
+                    ("Перевод", DIVIDEND_SECURITY, "12.34"),
+                    ("Перевод", DIVIDEND_SECURITY, "42.00"),
+                    ("Перевод", DIVIDEND_SECURITY.replace(REG, OTHER_REG), "52.00"),
+                ),
+            ),
+            filename=FILENAME_APRIL,
+            request_id="synthetic-correction",
+            account_id=account.id,
+            reporting_month_id=month.id,
+        )
+        return (
+            ack["intake_id"],
+            month.id,
+            dict(
+                mapping_id=mapping["id"],
+                reg_number=REG,
+                expected_isin=ISIN,
+                expected_updated_at=mapping["updated_at"],
+                instrument_id=target.id,
+                isin=OTHER_ISIN,
+            ),
+        )
+
+
+@pytest.mark.parametrize(
+    "change", ["manual", "decline", "close", "retire", "replace", "delete", "target"]
+)
+def test_correction_revalidates_mapping_and_exact_drafts_under_reservation(db, correction, change):
+    from hermes_finance.persistence import Instrument
+    from hermes_finance.services import broker_sources
+    from hermes_finance.services.source_money_classifications import choose_classification
+
+    intake, month_id, selection = correction
+    first, second, other = saved_rows(db, intake)
+    before = snapshot(db)
+    with db.session_factory() as session:
+        plan = mappings.preview_correction(session, **selection)
+        assert [row["id"] for row in plan["drafts"]] == [first.id, second.id]
+        assert not session.dirty and snapshot(db) == before
+    with db.session_factory() as session:
+        if change in ("manual", "decline"):
+            choose_classification(
+                session,
+                intake,
+                first.source_reference,
+                "dividend" if change == "manual" else "unknown",
+            )
+        elif change == "close":
+            session.get(ReportingMonth, month_id).status = "closed"
+            session.commit()
+        elif change == "retire":
+            broker_sources.retire_source_file(session, intake_id=intake, month_id=month_id)
+        elif change == "replace":
+            mappings.set_mapping(session, REG, ISIN, "Another edit")
+        elif change == "delete":
+            mappings.remove_mapping(session, REG)
+        else:
+            session.get(Instrument, selection["instrument_id"]).currency = "USD"
+            session.commit()
+
+    before = snapshot(db)
+    with (
+        db.session_factory() as session,
+        pytest.raises(ValueError, match="security_reg_mapping_stale"),
+    ):
+        mappings.correct_mapping(session, **selection, preview_token=plan["preview_token"])
+    assert snapshot(db) == before
+    if change in {"manual", "decline", "close", "retire"}:
+        protected = saved_rows(db, intake)
+        with db.session_factory() as session:
+            refreshed = mappings.preview_correction(session, **selection)
+            expected = [second.id] if change in ("manual", "decline") else []
+            assert [row["id"] for row in refreshed["drafts"]] == expected
+            result = mappings.correct_mapping(
+                session, **selection, preview_token=refreshed["preview_token"]
+            )
+            assert result["changed"] == len(expected)
+            from hermes_finance.services import source_intake
+
+            source_intake._reserve(session)
+            auto = mappings.relink_reference_drafts_in_reserved_transaction(
+                session, registration_numbers=[REG]
+            )
+            assert auto["changed"] == 0
+            session.commit()
+        after = saved_rows(db, intake)
+        assert after[2].id == other.id
+        for old, new in zip(protected, after, strict=True):
+            if new.id in expected:
+                assert new.instrument_id == selection["instrument_id"]
+                assert old.updated_at == new.updated_at
+            else:
+                assert mappings._link(new) == mappings._link(old)
+                assert (new.origin, new.status, new.classification, new.updated_at) == (
+                    old.origin,
+                    old.status,
+                    old.classification,
+                    old.updated_at,
+                )
+
+
+@pytest.mark.parametrize("unsuitable", ["currency", "inactive", "kind"])
+def test_correction_preserves_question_on_later_upload_and_classification(
+    db, correction, unsuitable
+):
+    from hermes_finance.persistence import Instrument
+    from hermes_finance.services.source_money_classifications import choose_classification
+
+    _, _, selection = correction
+    with db.session_factory() as session:
+        target = session.get(Instrument, selection["instrument_id"])
+        if unsuitable == "currency":
+            target.currency = "USD"
+        elif unsuitable == "inactive":
+            target.is_active = False
+        else:
+            target.instrument_type = "bond"
+        session.commit()
+        preview = mappings.preview_correction(session, **selection)
+        assert len(preview["drafts"]) == 2 and not any(d["will_link"] for d in preview["drafts"])
+        mappings.correct_mapping(session, **selection, preview_token=preview["preview_token"])
+        # The catalog identity is still explicit and must beat provider suggestions.
+        assert MoneyInstrumentResolver(session).resolve(
+            parse_money_security(DIVIDEND_SECURITY)
+        ) == (target.id, "linked")
+    intake, _ = save_month(
+        db, month=5, candidate_count=0, extra=(("Перевод", DIVIDEND_SECURITY, "12.34"),)
+    )
+    row = saved_rows(db, intake)[0]
+    assert (row.instrument_id, row.instrument_link_status) == (None, "unresolved_ambiguous")
+    with db.session_factory() as session:
+        chosen = choose_classification(session, intake, row.source_reference, "dividend")
+        assert chosen["instrument_id"] is None
+        assert chosen["instrument_link_status"] == "unresolved_ambiguous"
+
+
+def test_correction_preview_omits_already_current_links_and_saves_only_the_delta(db, correction):
+    from sqlalchemy import event
+
+    intake, _, selection = correction
+    with db.session_factory() as session:
+        # CLI set can leave the stored links one edit behind the dictionary.
+        mappings.set_mapping(session, REG, OTHER_ISIN)
+        mappings.relink(session)
+        mapping = mappings.set_mapping(session, REG, ISIN)
+        selection["expected_updated_at"] = mapping["updated_at"]
+        plan = mappings.preview_correction(session, **selection)
+        assert plan["drafts"] == []
+        before = saved_rows(db, intake)
+
+        @event.listens_for(session, "before_flush")
+        def no_draft_edits(session, *_):
+            assert all(isinstance(row, SecurityRegIsinMapping) for row in session.dirty)
+
+        result = mappings.correct_mapping(session, **selection, preview_token=plan["preview_token"])
+        assert result["changed"] == 0
+        assert result["mapping"]["isin"] == OTHER_ISIN
+        assert [mappings._link(row) for row in saved_rows(db, intake)] == [
+            mappings._link(row) for row in before
+        ]
+
+
+def test_correction_rolls_back_flushed_mapping_and_drafts(db, correction):
+    from sqlalchemy import event
+
+    from hermes_finance.persistence import SourceMoneyClassification
+
+    _, _, selection = correction
+    before = snapshot(db)
+    with db.session_factory() as session:
+        preview = mappings.preview_correction(session, **selection)
+
+        @event.listens_for(session, "after_flush")
+        def fail(session, *_):
+            drafts = [row for row in session.dirty if isinstance(row, SourceMoneyClassification)]
+            if not drafts:
+                return
+            assert len(drafts) == 2
+            assert all(row.instrument_id == selection["instrument_id"] for row in drafts)
+            assert mappings.list_mappings(session)[0]["isin"] == OTHER_ISIN
+            raise RuntimeError("synthetic relink failure")
+
+        with pytest.raises(RuntimeError, match="synthetic relink failure"):
+            mappings.correct_mapping(session, **selection, preview_token=preview["preview_token"])
+        assert not session.in_transaction()
+    assert snapshot(db) == before

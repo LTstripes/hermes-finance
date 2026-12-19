@@ -11,7 +11,7 @@ import type {
   MonthCloseWorkflow,
 } from "../api/monthCloseWorkflow";
 import type { MoneyValue } from "../api/types";
-import { closeOwnerActionFindings } from "../components/month-close/ownerCopy";
+import { closeOwnerActionFindings, incompleteMonthCopy } from "../components/month-close/ownerCopy";
 import { PortfolioCoverageNote } from "../components/PortfolioCoverageNote";
 import { formatDate, formatPercent } from "../lib/format";
 import { MonthSalaryTax } from "./MonthSalaryTax";
@@ -163,12 +163,6 @@ export function isIncompleteMonthDraft(workflow: MonthCloseWorkflow): boolean {
     workflow.checklist?.steps.find((step) => step.id === "brokers")?.state === "empty"
   );
 }
-
-export const INCOMPLETE_MONTH_COPY =
-  "Не загружены брокерские выписки — капитал месяца будет неполным";
-
-export const SAVED_FILES_NOT_ACCEPTED_COPY =
-  "Файлы выписок сохранены, но данные ещё не приняты в месяц.";
 
 export function MonthReadiness({ checklist }: { checklist: MonthChecklist | undefined }) {
   if (!checklist || !checklist.total_count) return null;
@@ -482,15 +476,8 @@ function CloseBanner({
   }
   const readiness = workflow.readiness;
   const incomplete = isIncompleteMonthDraft(workflow);
-  const brokerStep = workflow.checklist?.steps.find((step) => step.id === "brokers");
-  const hasSavedFiles =
-    brokerStep?.figure?.kind === "count" &&
-    brokerStep.figure.count != null &&
-    brokerStep.figure.count > 0;
   const reason = incomplete
-    ? hasSavedFiles
-      ? SAVED_FILES_NOT_ACCEPTED_COPY
-      : INCOMPLETE_MONTH_COPY
+    ? incompleteMonthCopy(workflow)
     : blockerCount
       ? `Закрытие заблокировано: ${blockerCount}`
       : warningCount

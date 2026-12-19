@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Generator
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -358,6 +358,92 @@ def test_duplicate_names_keep_export_local_pair_refs_integrity(
         "20.00",
     }
     _assert_report_privacy(payload)
+
+
+@pytest.mark.parametrize("include_purchases", [False, True])
+def test_review_reuses_bundle_top_ups_with_colliding_refs(
+    app_context, include_purchases, monkeypatch
+):
+    from hermes_finance.services import statement_top_ups
+    from hermes_finance.services.ai_financial_review import assemble_ai_financial_review
+
+    _, database = app_context
+    calls = []
+    export = statement_top_ups.export_statement_top_ups
+
+    def record_export(session, account_refs, *, through):
+        calls.append((dict(account_refs), through))
+        return export(session, account_refs, through=through)
+
+    monkeypatch.setattr(statement_top_ups, "export_statement_top_ups", record_export)
+    with database.session_factory() as session:
+        for month_number in (1, 3):
+            month = _month(session, year=2038, month=month_number)
+            for amount in ("100.00", "200.00"):
+                _linked_pair(
+                    session,
+                    month_id=month.id,
+                    account_name="Synthetic duplicate account",
+                    asset_balance=amount,
+                    debt_name="Synthetic duplicate debt",
+                    debt_balance="10.00",
+                )
+            close_reporting_month(session, month.id)
+        report = assemble_ai_financial_review(
+            session,
+            generated_at=datetime.fromisoformat(GENERATED_AT),
+            evaluated_on=date(2038, 6, 1),
+            include_purchases=include_purchases,
+        )
+    assert len(calls) == 1
+    refs, through = calls[0]
+    assert through == (2038, 3)
+    assert len(set(refs.values())) == len(refs) == 4
+    assert report["statement_top_ups"]["portfolio_scope"] == "unknown"
+    assert "source_returns" not in report["sections"]
+    assert "returns_overall" not in report["coverage"]["domains"]
+    assert report["sections"]["performance"]["status"] == "unavailable"
+    _assert_report_privacy(report)
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected_scope"),
+    [("sections.capital", "sections.current_capital"), ("sections.zzz", None)],
+)
+def test_review_filters_superseded_warnings_after_deduplication(
+    app_context, monkeypatch, scope, expected_scope
+):
+    from hermes_finance.services import ai_financial_review as review
+
+    _, database = app_context
+    assemble_package = review.assemble_portfolio_review_package
+
+    def package_with_collision(*args, **kwargs):
+        package = assemble_package(*args, **kwargs)
+        package["warnings"].append(
+            {
+                "code": "superseded_by_clean_returns",
+                "severity": "info",
+                "scope": scope,
+                "message": "Synthetic collision.",
+            }
+        )
+        return package
+
+    monkeypatch.setattr(review, "assemble_portfolio_review_package", package_with_collision)
+    with database.session_factory() as session:
+        _month(session, year=2038, month=5)
+        report = review.assemble_ai_financial_review(
+            session,
+            generated_at=datetime.fromisoformat(GENERATED_AT),
+            evaluated_on=date(2038, 6, 1),
+        )
+    matches = [
+        warning
+        for warning in report["warnings"]
+        if warning["code"] == "superseded_by_clean_returns"
+    ]
+    assert [warning["scope"] for warning in matches] == ([expected_scope] if expected_scope else [])
 
 
 def test_history_is_month_local_and_does_not_backfill_changed_links(

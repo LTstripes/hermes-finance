@@ -6,12 +6,20 @@ Current normative handbook. Historical evidence and section-by-section provenanc
 
 ### Find a contract by task
 
+Read the relevant sections and their dependencies, not the entire handbook for every task. Use product requirements in [P](MASTER_SPEC.md), verification rules in [D](DEVELOPMENT.md), and operational rules in [O](OWNER_RUNTIME_OPERATIONS.md) only as relevant. Historical evidence is not an additional instruction set.
+
 - **Import card or manual spending, or change the reserve calculation** — [Diary import and coverage](#c2-spending-diary) · [Reserve and recurring payments](#spending-reserve-1235).
 - **Record a savings account balance or interest at month close** — [Deposit snapshot fields](#c2-master_spec-295-99-deposit_snapshots) · [Source and freshness of deposit and cash snapshots](#c9-freshness_provenance-1-deposit_cash_snapshots).
 - **Change month close or reopen behavior** — [Close decisions and completeness warnings](#c3-user-close-warnings) · [Explicitly closing an empty manual month](#c3-empty-manual-close).
 - **Import a broker statement into a reporting month** — [Original file and normalized sections](#c3-mybroker_s1-1) · [Apply source rows to the financial draft](#c3-broker_months-1).
 - **Reconcile a PDF payout with a forecast** — [Alfa depository income statement import](#c3-060-39-alfa-depository-income-statement-import) · [Evidence for actual settlement](#actual-settlement-authority).
 - **Change a portfolio return calculation** — [XIRR and TWRR prerequisites](#c7-r08-01c-performance-availability-12-xirr-and-twrr-prerequisites) · [XIRR cash flows](#c7-r08-02-portfolio-xirr-8-cash-flow-convention) · [Exact TWRR availability](#c7-r08-03-twrr-contract-recon-32-exact-twrr-availability-rule).
+
+- **Change actual passive income or its goal/forecast eligibility** — [Canonical average](#c2-master_spec-668-105-средний-фактический-пассивный-доход) · [Consumer rules](#c8-0008-passive-income-history-eligibility-17-5-one-eligibility-source-for-all-derived-historical-passive-income-consumers).
+- **Change statement identity, trade and payout acceptance** — [Original-bound identity](#c4-mybroker_identity-7) · [Money occurrences](#c5-mybroker_money_candidates-1) · [Intake transaction boundary](#c3-source_intake-8-api-and-transaction-boundaries) · [Close rules](#c3-user-close-warnings).
+- **Change a saved instrument reference card or market-data provider** — [Saved reference card](#c9-saved-instrument-reference-card) · [T-Invest quote/payout authority](#c9-t-invest-market-data-1).
+- **Change AI export** — [Review composition](#c10-ai_financial_review-1-2-composition-boundary) · [Privacy](#c10-ai_financial_review-1-5-provenance-and-privacy) · [Versioning](#c10-ai_financial_review-1-6-versioning-and-compatibility).
+- **Change a statement instrument result or Returns read reuse** — [Instrument result](#c7-source_instrument_returns-1) · [Projection reuse](#returns-month-projection-reuse).
 
 <a id="c1"></a>
 
@@ -1008,6 +1016,14 @@ card purchases must be entered as expenses by the Owner. Liability movement is
 not a separate explanation row. ExternalFlow is not added to monthly flow.
 Unknown funding or unrecorded spending remains in `unexplained`; no balancing
 amount is relabelled as a known component.
+
+Only the full closed-report comparison with a flow bridge supplies `growth_sources`.
+`personal_savings` is `monthly_flow` less the passive income included in that
+flow. `investment_and_passive_income_known_subtotal` combines that same income
+(including deposit interest and cash-flow-enabled passive OTHER) with the known
+market and physical gold changes. It preserves the flow's income perimeter,
+which can include payouts outside the capital roster. The component gaps and
+estimate flags still apply. Valuation difference and unexplained remain separate.
 
 Each investment, valuation-difference and gold component carries nullable `amount`,
 `known_subtotal`, per-account (gold: per-account/instrument) `items` and `reason_codes`. `amount` is
@@ -2326,6 +2342,20 @@ with its final-day snapshot. Identity may reuse the compatible catalogue or use
 the separately reviewed bounded official bond FACEUNIT creation proof in C4.
 Without accepted denomination evidence new identity retains `instrument_currency_unproven`;
 Owner-default RUB does not clear it. Unsupported instruments cannot be skipped to make the account complete.
+
+Saved XML has one narrow automatic operation:
+`POST /api/months/{month_id}/broker-sources/xml/{intake_id}/auto-process`
+accepts the exact original multipart file. The backend verifies the active source,
+month and byte/name digests, resolves the account and applies the same strict
+eligibility rules as the former desktop flow. A slot replacement, unresolved
+account/identity, cash reconciliation, or other review finding returns bounded
+`partial` evidence before financial writes. The operation coordinates the existing
+independent SOURCE, statement-evidence and Money writers; each receipt is reread
+in a fresh session after commit. Raw XML remains with the caller and is not stored
+by this route. Later-phase review or readback failure preserves confirmed base
+facts and reports `partial` or `unconfirmed` without claiming a whole-batch
+transaction.
+
 Position quantity and native total, beginning and ending values, separate RUB cash
 and the full Money inventory remain distinct. Source cash is not incremented again
 by settlement or payouts. Missing tax, cost and bond NKD stay null.
@@ -6781,7 +6811,22 @@ rewrite recorded operations or rows in CLOSED months. A T-Invest-only dividend
 suggestion still requires an explicit user confirmation that saves the owner
 crosswalk before the financial write; a reference match alone never records it.
 
-Owner editing is backend-only through `hermes-finance-api reg-isin`:
+**Счета и инструменты → Регистрационные номера** reads existing owner mappings from
+`GET /api/security-reg-isin-mappings`. To correct one, choose a catalog instrument
+with an unambiguous ISIN. `POST /{id}/preview` under that route compares the old and
+new targets and lists affected unrecorded DRAFT payouts without writing. Explicit
+confirmation via `PUT /{id}` rechecks the mapping, selection and preview under the
+write reservation. Stale previews and changes that would retire an active dividend
+proof or payout reconciliation are rejected. The mapping and eligible derived
+links are saved atomically, retaining the note. CLOSED history, recorded payouts,
+refusals and manual decisions are preserved. A manual mapping remains valid in
+the catalog even when the target is inactive or unsuitable for a payout's type
+or currency. The affected payout stays unresolved without a derived instrument
+ID, including on subsequent source saves and reference refreshes.
+The UI rereads the list to verify the result. Retrying that read never repeats
+the write. This flow does not run financial Apply.
+
+Offline management remains available through `hermes-finance-api reg-isin`:
 `list`, `set <reg> <isin> [--note <text>]`, `remove <reg>`, `import <csv>` and `relink`.
 Every command requires an explicit `HERMES_FINANCE_DATABASE_PATH` selecting an
 existing database already migrated to the checkout's head; it neither starts the
@@ -6792,7 +6837,7 @@ Upserts preserve id/creation time and leave update time unchanged for identical
 values. A blank/omitted note on `set` clears the note; removing an absent key is
 idempotent. Real values are imported locally only, outside tracked fixtures/CI.
 
-Mapping edits do not rewrite saved links. Explicit `reg-isin relink` refreshes the
+CLI mapping edits do not rewrite saved links. Explicit `reg-isin relink` refreshes the
 four derived link fields on existing classification rows in one reserved transaction,
 using current mappings/catalog/effective identities. It preserves occurrence/source
 identity, classifications, manual decisions, origin/status and decision timestamps;
@@ -10808,52 +10853,17 @@ The boundary is inclusive:
 <a id="c8-0008-passive-income-history-eligibility-17-2-eligibility-is-independent-of-amount"></a>
 #### 2. Eligibility is independent of amount
 
-A reporting month is eligible for historical passive-income calculations iff:
-
-1. it satisfies the existing consumer's reporting-month scope;
-2. its status is `closed`;
-3. the boundary is `null`, or its `(year, month)` is on/after the configured boundary.
-
-The amount does not affect eligibility.
-
-Therefore:
-
-- an eligible CLOSED month with `0 ₽` passive income **is included**;
-- an eligible CLOSED month with negative net passive income **is included**;
-- a pre-boundary CLOSED month is excluded even when it has non-zero passive income;
-- DRAFT/open months are excluded;
-- a reopened month immediately becomes ineligible until it is closed again;
-- closing it again restores eligibility if it is on/after the boundary.
-
-There is no per-month exclusion flag in 0.3.
-
+Use the canonical [C2 actual passive-income eligibility and averaging rule](#c2-master_spec-668-105-средний-фактический-пассивный-доход) within the existing consumer's reporting-month scope. There is no separate per-month exclusion flag.
 
 <a id="c8-0008-passive-income-history-eligibility-17-3-missing-calendar-months-are-not-zeroes"></a>
 #### 3. Missing calendar months are not zeroes
 
-The boundary does not create synthetic months.
-
-If a calendar month has no CLOSED `reporting_month`, it contributes neither a zero nor a denominator slot. Gaps remain gaps.
-
-The rolling window is the latest **12 eligible CLOSED reporting-month records**, ordered by `(year, month)`, not 12 calendar slots and not a calendar-year average.
-
-Before 12 eligible CLOSED months exist:
-
-```text
-actual_passive_income_avg =
-    sum(actual_net_passive_income for eligible available months)
-    / count(eligible available months)
-```
-
-After 12 eligible CLOSED months exist, only the latest 12 eligible CLOSED months participate.
-
-Money remains integer minor units / `Decimal` with `ROUND_HALF_UP`; binary `float` remains forbidden.
-
+Missing calendar months and the rolling 12-record denominator follow the same [C2 rule](#c2-master_spec-668-105-средний-фактический-пассивный-доход); use exact minor units / Decimal and ROUND_HALF_UP. The boundary never creates synthetic months.
 
 <a id="c8-0008-passive-income-history-eligibility-17-4-backward-compatibility-and-migration"></a>
 #### 4. Backward compatibility and migration
 
-R03-17 must add the persisted setting without silently changing existing results.
+The persisted setting preserves existing results unless the owner explicitly changes it.
 
 Normative migration/default behavior:
 
@@ -10910,15 +10920,15 @@ Capital-history/analytics eligibility is unrelated and remains unchanged.
 <a id="c8-0008-passive-income-history-eligibility-17-6-existing-consumer-upper-boundas-of-semantics-are-not-redefined-here"></a>
 #### 6. Existing consumer upper-bound/as-of semantics are not redefined here
 
-R03-16 defines only the new **lower eligibility boundary**. If a consumer already has an accepted upper/as-of scope, it keeps that scope and applies the lower boundary inside it.
+This setting defines only the **lower eligibility boundary**. If a consumer already has an accepted upper/as-of scope, it keeps that scope and applies the lower boundary inside it.
 
-R03-17 must not use this task as permission to redesign historical as-of semantics of Dashboard/Goals/exports beyond what their existing contracts require.
+The eligibility boundary does not change the existing historical as-of semantics of Dashboard, Goals or exports.
 
 
 <a id="c8-0008-passive-income-history-eligibility-17-7-ui-and-read-contract-metadata"></a>
 #### 7. UI and read-contract metadata
 
-R03-17 must expose enough backend-derived metadata for UI/help text without recalculating financial logic in React.
+The read contract exposes enough backend-derived metadata for UI/help text without recalculating financial logic in React.
 
 At minimum the relevant read result(s) must make available:
 
@@ -11478,7 +11488,7 @@ paths; plus frontend tests for editing and unknown-vs-0 display.
 <a id="c8-deterministic_insights-1"></a>
 ### Deterministic predicates and implications
 
-**Status:** implementation contract for issue #178.
+Historical design: #178.
 **Contract version:** `deterministic_insights_v1`
 **Ruleset version:** `v1`
 **Endpoint:** `GET /api/months/{month_id}/deterministic-insights`
@@ -11565,13 +11575,7 @@ version is echoed in the response so that cash-flow signals remain auditable.
 <a id="c8-deterministic_insights-1-reconciliation-and-ai-analysis-bundle-boundaries"></a>
 #### Reconciliation and AI Analysis Bundle boundaries
 
-The #170 normalized broker-reconciliation result is transient and is produced
-only during an explicit provider preview.  It is not persisted.  The v1 GET
-endpoint therefore does not call #170, cache its result, or emit a broker
-reconciliation insight from absent data.  A future follow-up may pass an
-already-built normalized result into a pure evaluator or add an additive
-preview-response integration, without introducing persistence or background
-provider work.
+The historical #170 live broker-reconciliation preview is retired under C4. The v1 GET endpoint does not call that provider, cache a normalized preview result, or emit a broker-position reconciliation insight from absent data. This retirement does not remove the independent persisted payout-reconciliation insight based on Close readiness.
 
 The optional deterministic-insights section is preserved in current AI Analysis Bundle schema `1.5.0` with strict allowlists and version
 invariants. This task's additive data-quality fields do not add deterministic
@@ -11673,7 +11677,7 @@ Required reason codes for this slice include:
 
 
 <a id="c8-r07-06a-risk-allocation-contract-10-implemented-metrics-in-this-slice"></a>
-#### Implemented metrics in this slice
+#### Implemented metrics
 
 
 <a id="c8-r07-06a-risk-allocation-contract-10-allocation-by-explicit-type--asset-class"></a>
@@ -13311,8 +13315,9 @@ Selective quote Apply reuses its immutable reviewed Preview, exact target snapsh
 
 ## 9. Providers, freshness, reconciliation and source units
 
-T-Invest market data, Alfa current snapshots, MyBroker historical originals, PDF realised payouts and MOEX identity/reference data have separate authority. No provider omission or empty/error result silently deletes facts or proves zero. Reconciliation preview is not Apply eligibility. Retain immutable source/quote provenance, exact Decimal parsing and version-specific typed diagnostics; never invent fallback protocol behavior.
+T-Invest market data, retained historical Alfa snapshot observations, MyBroker historical originals, PDF realised payouts and MOEX identity/reference data have separate authority. No provider omission or empty/error result silently deletes facts or proves zero. Reconciliation preview is not Apply eligibility. Retain immutable source/quote provenance, exact Decimal parsing and version-specific typed diagnostics; never invent fallback protocol behavior.
 
+<a id="c9-saved-instrument-reference-card"></a>
 ### Saved T-Invest instrument reference card (#1132)
 
 The reference card is an independent, persistent source-observation domain keyed
@@ -13554,7 +13559,7 @@ counter; notes do not. Legacy conversion preserves both forecast sides.
 <a id="c9-freshness_provenance-1"></a>
 ### Independent freshness clocks and provenance
 
-**Status:** implementation contract for issue #139.
+Historical design: #139.
 **Endpoint:** `GET /api/months/{month_id}/freshness-provenance`
 **Assembly:** `hermes_finance.services.freshness_provenance.build_freshness_provenance_summary`
 
@@ -13830,387 +13835,107 @@ If authentication is rejected, verify that the token is a current **read-only** 
 `--write-fixture` is optional and is not needed for a routine owner acceptance probe. Use it only when intentionally refreshing the sanitized deterministic fixture after an official API shape change; review the generated public fixture before committing it.
 
 <a id="c9-reconciliation-normalized-contract-8"></a>
-### Normalized comparison states and eligibility
+### Retired Alfa Pro normalized comparison (historical compatibility)
+
+The live Alfa Pro comparison was retired in #1036; [C4](#c4-0016-owner-approved-alfa-baseline-and-broker-mappings-19) owns the current removal and retained history rules. There is no live snapshot/reconciliation transport or provider-preview authority from this contract. Historical observations and accepted facts keep their original meanings. The old normalized API, state vocabulary and privacy/eligibility rules are retained in [the historical contract](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/ARCHITECTURE_AND_CONTRACTS.md#c9-reconciliation-normalized-contract-8) for interpreting old evidence, not as current implementation instructions.
 
 <a id="c9-reconciliation-normalized-contract-8-endpoint"></a>
-#### Endpoint
+#### Retired endpoint
 
-`POST /api/months/{reporting_month_id}/broker-reconciliation-preview`
-
-`POST /api/months/{reporting_month_id}/reconciliation-preview` is an equivalent
-short alias. The request has the existing broker snapshot preview mapping
-shape:
-
-```json
-{
-  "accounts": [
-    {"hermes_account_id": 1, "provider_account_id": "SYN-ACCOUNT-001"}
-  ],
-  "instruments": [
-    {"hermes_instrument_id": 10, "provider_instrument_id": "SYN-INSTRUMENT-001"}
-  ],
-  "expected_rows": [
-    {"hermes_account_id": 1, "instrument_id": 10, "fingerprint": "..."}
-  ],
-  "expected_snapshot_fingerprint": "..."
-}
-```
-
-`expected_rows` and `expected_snapshot_fingerprint` are optional. When present,
-they reuse the accepted preview/apply fingerprint semantics and a mismatch
-returns a stale, non-actionable result. The provider is called only during
-this explicit request.
-
+[Original contract, historical only](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/ARCHITECTURE_AND_CONTRACTS.md#c9-reconciliation-normalized-contract-8-endpoint).
 
 <a id="c9-reconciliation-normalized-contract-8-normalized-position-states"></a>
-#### Normalized position states
+#### Historical normalized position states
 
-Each response `rows[]` item has exactly one canonical `state`:
-
-| State | Meaning |
-|---|---|
-| `matched` | Account/instrument identity is resolved and Decimal quantities are equal. |
-| `differs` | Identity is resolved and the provider/local quantities differ. |
-| `missing_local` | A resolved provider position has no local Finance position. |
-| `missing_provider` | A local Finance position has no resolved provider row. |
-| `unresolved` | Mapping, duplicate identity, quantity, compatibility or freshness prevents a safe comparison. |
-
-An unresolved provider position is retained as a row with an explicit
-`reason`; it is never silently relabelled as `missing_local`. Safe display
-identifiers are limited to the existing mapping contract and normalized
-account/instrument label, ticker and ISIN fields where available.
-
+[Original contract, historical only](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/ARCHITECTURE_AND_CONTRACTS.md#c9-reconciliation-normalized-contract-8-normalized-position-states).
 
 <a id="c9-reconciliation-normalized-contract-8-values-and-gates"></a>
-#### Values and gates
+#### Historical comparison values and gates
 
-- `provider_broker_unit_price`, `provider_accounting_price`,
-  `provider_market_value`, `provider_accrued_interest_nkd` and
-  `provider_unrealized_result` are comparison-only observations. Their names
-  are listed in `comparison_only_fields`; none can overwrite Finance values.
-- Identity reuses explicit account mapping, explicit instrument mapping and
-  exact unique ISIN matching from the accepted reconciliation preview.
-- An incomplete, stale, non-eligible or compatibility-unknown snapshot is
-  fail-closed. The response keeps the diagnostic state/reason and exposes no
-  actionable position rows.
-- `diagnostics` and `diagnostic_report` reuse the sanitized Alfa compatibility
-  and fingerprint contract. They contain no raw provider payload, credential,
-  private value or runtime path.
-- `read_only` is always `true` and `eligible_for_apply` is always `false` for
-  this slice. There is no new apply endpoint, transaction import or background
-  refresh.
+[Original contract, historical only](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/ARCHITECTURE_AND_CONTRACTS.md#c9-reconciliation-normalized-contract-8-values-and-gates).
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18"></a>
-### Exact MOEX identity and source units
+### Exact MOEX identity and source units (retained adapter and historical contract)
+
+Direct MOEX ISS is disabled for production quotes and live mapping verification ([routing](../backend/src/hermes_finance/market_data/routing.py)); the retained adapter is not a production fallback. T-Invest owns production quotes; the explicit bounded MOEX identity/denomination lookup in C4 is separate and does not establish quote authority. The full [ADR 0009](adr/0009-moex-market-identity-and-quote-semantics.md) and [prior handbook section](https://github.com/LTstripes/hermes-finance/blob/a1a60f06f693bd020df58a6d3db2bc2eaf06da29/docs/ARCHITECTURE_AND_CONTRACTS.md#c9-0009-moex-market-identity-and-quote-semantics-18) preserve the detailed adapter contract and history. The retained rules below protect existing data and code, not a new integration.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-decision"></a>
 #### Decision
 
+No change to current provider authority or financial write paths is authorized by the historical decision.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-1-scope-of-supported-instruments-in-04"></a>
 #### 1. Scope of supported instruments in 0.4
 
-Automatic MOEX quote refresh supports only:
-
-- `stock`;
-- `fund`;
-- `bond`.
-
-A candidate is eligible only when the quote can be represented in the application's existing RUB per-unit money model without FX conversion.
-
-The following remain manual/unsupported in 0.4:
-
-- `currency`;
-- `gold`;
-- `other`;
-- any stock/fund/bond whose applicable quote or required face-value conversion is not RUB-compatible;
-- frozen/unlisted/non-MOEX assets without a valid compatible board mapping.
-
-Unsupported is a normal product state, not a system error. Manual prices remain a first-class workflow wherever `manual_price_allowed` permits them.
-
+The retained quote adapter supports stock/fund/bond only with a compatible RUB per-unit representation and no inferred FX; unsupported instruments retain manual pricing where allowed.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-2-canonical-moex-identity"></a>
 #### 2. Canonical MOEX identity
 
-`SECID` alone is not sufficient because one security can exist on more than one trading board and board semantics affect the quote.
-
-The logical canonical external identity is:
-
-```text
-provider = "moex_iss"
-engine
-market
-boardid
-secid
-```
-
-For 0.4 the expected compatible market families are:
-
-```text
-stock/fund -> engine=stock, market=shares
-bond       -> engine=stock, market=bonds
-```
-
-`ISIN` remains a validation/discovery attribute, not the whole identity. `ticker` is a human-facing hint, not a normative external key.
-
-If a local instrument has an ISIN and the candidate MOEX security exposes a different ISIN, the candidate is a hard mismatch and must not be persisted automatically.
-
-The existing `moex_secid` field may participate in migration/discovery, but a fully accepted mapping must include the board-aware logical identity above.
-
+Preserve board-aware `moex_iss` identity (`engine/market/boardid/secid`); SECID alone is insufficient. ISIN/ticker are validation/display attributes; conflicting ISIN is a hard mismatch. Legacy `moex_secid` is not a complete mapping.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-3-mapping-must-be-explicit"></a>
 #### 3. Mapping must be explicit
 
-Discovery may propose candidates; it must not persist a guessed mapping as truth.
-
-Logical mapping states are:
-
-- `unmapped` — no accepted external identity;
-- `mapped` — one explicit accepted MOEX identity;
-- `excluded` — owner has explicitly disabled external quote refresh for this instrument.
-
-If there are multiple compatible candidates/boards and no already accepted mapping, the result is `ambiguous` and requires owner choice.
-
-An exclusion is reversible. It skips the instrument during refresh without deleting manual values. Implementations may preserve the last mapping while disabled, but disabled state must win over the mapping for refresh eligibility.
-
-Exact persistence shape is owned by R04-03, but it must preserve all logical fields above and must not infer a mapping during migration.
-
+Explicit mapping only; ambiguous candidates require owner choice, exclusion is reversible and wins over mapping for refresh eligibility. Never infer mappings in migration or delete manual values.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-4-refresh-is-always-target-dateas-of-never-blindly-now"></a>
 #### 4. Refresh is always target-date/as-of, never blindly "now"
 
-Quote refresh targets one reporting month and therefore one valuation date.
-
-Define:
-
-```text
-target_date = min(reporting_month.snapshot_date, current_date_in_Europe/Moscow)
-```
-
-A MOEX proposal is valid only when:
-
-```text
-price_date <= target_date
-```
-
-The integration must never apply a later quote to an earlier monthly snapshot.
-
-For a current target trading day:
-
-1. use a valid `LAST` trade on the accepted board when available;
-2. otherwise fall back to the latest valid completed trading result on or before `target_date`.
-
-For a historical target date:
-
-1. use the latest valid historical trading-result price on the accepted board on or before `target_date`;
-2. never forward-fill from a later day.
-
-The client may search back at most 30 calendar days from `target_date`. If no valid quote exists in that window, status is `unavailable` and the manual price remains unchanged.
-
-`price_date` is the MOEX trading date of the selected quote, not the local HTTP-fetch date and not an invented reporting-month date.
-
-An optional exchange trade time may be returned as preview metadata, but the current persisted snapshot contract remains date-based.
-
+A quote may not be later than the target (min of snapshot date and Moscow evaluation date). Preserve actual trading date, not fetch/report date. The retained adapter's LAST/history fallback, board rules and 30-day search are specified in ADR 0009.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-5-freshness-policy"></a>
 #### 5. Freshness policy
 
-Freshness is a presentation/apply policy, not a financial formula.
-
-Define quote age:
-
-```text
-age_days = target_date - price_date
-```
-
-Classification:
-
-- `0..7` calendar days -> usable;
-- `8..30` calendar days -> `stale`;
-- older than 30 days -> no proposal / `unavailable`.
-
-This deliberately handles ordinary weekends/holidays without requiring an exchange-calendar dependency in 0.4, while flagging illiquid or suspended instruments.
-
-A stale proposal may be shown, but it is not selected for apply by default and requires explicit per-row owner selection. The UI must display its actual `price_date`.
-
+The retained adapter's historical freshness rules are 0–7 days usable, 8–30 stale, older unavailable; a stale proposal needs explicit row selection. Do not apply these as a new production MOEX path or override current provider policy.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-6-quote-field-semantics-for-stocks-and-funds"></a>
 #### 6. Quote field semantics for stocks and funds
 
-For a compatible stock/fund board:
-
-- current-day primary raw field: `LAST`;
-- historical raw field: the trading-result last/close value for that board/date, parsed according to the ISS history schema;
-- bid/offer midpoint is never synthesized;
-- `BID`, `OFFER`, indicative yields and unrelated reference fields are not fallback prices;
-- settlement/quote currency must be RUB-compatible for the 0.4 write path.
-
-The raw number is interpreted as cash RUB per one instrument only when the board metadata indicates a cash-per-instrument basis (`QUOTEBASIS=R`) or the applicable MOEX schema for the supported shares market defines the value as a monetary per-instrument price.
-
-Non-positive, non-finite or structurally malformed prices are rejected as `malformed_response`.
-
+Use supported cash-per-unit quote basis and documented LAST/history semantics; never synthesize bid/offer midpoint or accept malformed, nonpositive or nonfinite prices.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-7-bond-quote-conversion-is-mandatory-and-exact"></a>
 #### 7. Bond quote conversion is mandatory and exact
 
-MOEX bond prices may be quoted as a percentage of face value. A percentage quote must never be written directly into `market_price_per_unit_kopecks`.
-
-For a RUB bond with:
-
-```text
-QUOTEBASIS = F
-FACEVALUE = face value of one security
-raw_price = percent of face value
-```
-
-the proposed clean price per unit is:
-
-```text
-clean_price_rub = FACEVALUE * raw_price / 100
-```
-
-Conversion uses `Decimal` and the project financial rounding rule `ROUND_HALF_UP`, then stores integer kopecks.
-
-Example with synthetic values:
-
-```text
-FACEVALUE = 1000.00 RUB
-LAST/LASTPRICE = 97.25
-proposed clean price = 972.50 RUB per bond
-```
-
-If `QUOTEBASIS=R`, the raw value is cash per instrument and no percentage conversion is performed.
-
-Unknown quote basis, missing face value for `F`, or non-RUB face/settlement semantics -> `unsupported` or `malformed_response`; never guess.
-
+For RUB face-percentage quotes, exact clean RUB/unit = face value × percentage / 100; cash-per-unit quotes are not converted again. Unknown basis, absent face or incompatible currency is unsupported/malformed; never guess.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-8-accrued-interest-is-deliberately-not-automated-in-04"></a>
 #### 8. Accrued interest is deliberately not automated in 0.4
 
-MOEX exposes accrued-interest data, but 0.4 refresh updates only the existing clean `market_price_per_unit` proposal.
-
-It must not silently overwrite `PositionSnapshot.accrued_interest_kopecks`.
-
-Reason: the current snapshot model treats accrued interest as a separate additive value in market-value calculation, and automatically changing it would extend the financial/storage contract beyond the quote-only release.
-
-Therefore for bonds:
-
-- external proposal = clean price per unit;
-- existing accrued-interest value remains unchanged;
-- UI/provenance must not imply that the MOEX clean quote already includes the locally stored accrued interest.
-
-Automatic accrued-interest sourcing, if wanted later, requires a separate task/contract.
-
+A retained MOEX clean quote never silently overwrites or incorporates the separately stored accrued interest (NKD).
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-9-numeric-parsing"></a>
 #### 9. Numeric parsing
 
-External JSON numeric values must not introduce binary-float financial arithmetic.
-
-Normative boundary rule:
-
-- parse external numeric tokens/values into exact decimal representation immediately;
-- if an HTTP/JSON library materializes a Python/JS float first, convert only from its textual representation and never perform financial arithmetic on the binary float;
-- all bond conversion and RUB/kopeck conversion uses `Decimal` + `ROUND_HALF_UP`;
-- frontend never recomputes the authoritative proposed monetary value.
-
+Parse external values exactly; no binary-float financial arithmetic. Use Decimal/ROUND_HALF_UP and integer kopecks; backend owns monetary values.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-10-preview-and-error-model"></a>
 #### 10. Preview and error model
 
-A batch refresh is allowed to partially succeed.
-
-Per-instrument preview status set:
-
-```text
-ok
-stale
-unmapped
-excluded
-unsupported
-ambiguous
-unavailable
-network_error
-malformed_response
-```
-
-`ok` and explicitly selected `stale` rows are the only rows eligible for later apply.
-
-One failed instrument must not erase successful proposals for other instruments.
-
-A total transport failure may additionally produce a batch-level error, but local stored data remains unchanged.
-
-No background retry loop, cron, daemon or startup fetch is allowed. Retry is an explicit owner action. R04-02 must use bounded HTTP timeouts and bounded request/concurrency behavior.
-
+Retain partial success and explicit error/availability states per ADR 0009; one failure cannot erase valid proposals or change stored values. No background fetch/retry, bounded requests and timeouts, explicit retry only.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-11-draftclosed-month-semantics"></a>
 #### 11. Draft/closed month semantics
 
-Read-only preview may be requested explicitly for a closed month, but it must expose `apply_allowed=false`.
-
-Actual apply:
-
-- is allowed only for a `draft`/explicitly reopened reporting month;
-- must pass the existing editable-month guard on the backend write boundary;
-- never silently reopens or mutates a closed month.
-
-Mapping is instrument-level reference configuration and may be edited independently of historical month values, but editing mapping never rewrites historical snapshots.
-
+A historical/retained read-only preview is not apply authority. Apply is DRAFT/explicitly reopened only, with backend editability and reviewed source/target guards. Mapping edits never rewrite historical snapshots.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-12-data-usage--production-activation-gate"></a>
 #### 12. Data-usage / production-activation gate
 
-Technical architecture and parser work are allowed to proceed before production activation, but the product must not assume that unauthenticated delayed ISS automatically grants every intended automated-use right.
-
-Before R04-06 is accepted for real live apply, and again before 0.4 release, the owner/reviewer must record one of:
-
-1. the applicable MOEX terms/service explicitly permit this local single-user button-triggered usage; or
-2. the owner has obtained/accepted the appropriate MOEX information service/terms; or
-3. the production provider is changed to another source whose terms permit the intended use.
-
-Until that gate is recorded:
-
-- R04-02 may implement the provider adapter, deterministic parsers, mocked/public synthetic fixtures and a developer-only bounded live probe;
-- no startup/background fetch;
-- no release claim that live automated MOEX refresh is production-authorized;
-- normal stable `main` remains unaffected.
-
-This is a data-source usage gate, not a change to the local-only/no-auth architecture.
-
+Any future production MOEX quote activation requires a separate accepted product decision and verified permitted usage. Public accessibility or retained adapter/probe code is not authorization.
 
 <a id="c9-0009-moex-market-identity-and-quote-semantics-18-13-minimal-immutable-provenance-on-apply"></a>
 #### 13. Minimal immutable provenance on apply
 
-Changing an instrument mapping later must not rewrite the meaning of an already applied historical quote.
-
-Every externally applied quote must retain immutable minimal provenance logically equivalent to:
-
-```text
-provider = moex_iss (or accepted replacement provider)
-engine
-market
-boardid
-secid
-raw_price_kind
-raw_price_basis
-raw_price_decimal
-converted_price_kopecks
-price_date
-fetched_at_utc
-position_snapshot_id / target
-```
-
-Do not persist the full raw provider payload.
-
-`PositionSnapshot.price_source=moex` and `price_date` remain part of the normal snapshot contract. The exact additional storage representation is deferred to R04-06, but it must be snapshot/apply-specific rather than reconstructed from the instrument's current mapping.
+Preserve existing MOEX mappings and historical `PositionSnapshot.price_source=moex`/actual `price_date`. Applied provenance must be immutable and snapshot-specific (provider/board identity, raw kind/basis/decimal, converted amount, observation/fetch dates and target), never reconstructed from today's mapping; do not store full raw provider payloads.
 
 <a id="c9-0010-market-and-broker-provider-strategy-17"></a>
 ### Provider bounded contexts
 
 <a id="c9-0010-market-and-broker-provider-strategy-17-1-t-invest-is-the-selected-production-market-data-provider-for-04"></a>
-#### 1. T-Invest is the selected production market-data provider for 0.4
+#### 1. T-Invest is the selected production market-data provider
 
-The production market-data path for 0.4 will use T-Invest API through a dedicated read-only adapter behind the existing `MarketDataProvider` boundary.
+T-Invest API is the production market-data path through a dedicated read-only adapter behind the existing `MarketDataProvider` boundary.
 
 Reasons:
 
@@ -14230,7 +13955,7 @@ Recommended T-Invest identity:
 - validation/display attributes: ticker, class_code, ISIN;
 - FIGI is not canonical because T-Invest documents it as legacy/deprecated for new integrations.
 
-The current MOEX-shaped identity (`provider + engine + market + boardid + secid`) must not be perpetuated by stuffing T-Invest values into semantically incorrect fields. Before implementing the T-Invest adapter, R04 receives a small provider-neutral identity refactor.
+Do not stuff T-Invest values into semantically incorrect MOEX identity fields (`provider + engine + market + boardid + secid`). The market identity contract is provider-neutral.
 
 
 <a id="c9-0010-market-and-broker-provider-strategy-17-2-alfa-pro-is-the-bounded-broker-portfolio-snapshot-provider-for-alfa-accounts"></a>
@@ -14267,18 +13992,7 @@ Broker holdings and market quotes retain separate provider identity boundaries. 
 <a id="c9-0010-market-and-broker-provider-strategy-17-provider-neutral-identity-requirement"></a>
 #### Provider-neutral identity requirement
 
-The accepted R04-03 mapping schema was designed around MOEX board identity. That assumption is now too narrow.
-
-Before the T-Invest adapter is implemented:
-
-1. introduce a provider-neutral canonical market identity contract;
-2. preserve explicit owner mapping and no-silent-auto-map behavior;
-3. preserve existing MOEX mappings without fabricating T-Invest mappings;
-4. keep ISIN/ticker/class-code-like values as validation/discovery/display metadata, not necessarily the canonical provider key;
-5. keep R04-04 preview and R04-05 UI behavior provider-neutral;
-6. do not use field-name aliases that duplicate T-Invest `class_code` into both `market` and `boardid` merely to satisfy the old schema.
-
-The exact storage shape is an implementation decision for the dedicated identity-refactor task, but it must represent both:
+The provider-neutral canonical market identity contract preserves explicit owner mapping, no silent auto-map and existing MOEX mappings without fabricating T-Invest mappings. ISIN/ticker/class-code-like values are validation/discovery/display metadata, not necessarily the canonical key. Preview and mapping UI stay provider-neutral. Do not duplicate T-Invest `class_code` into `market` and `boardid` to fit the old schema. The contract represents both:
 
 - MOEX ISS board-aware identity;
 - T-Invest `instrument_uid` identity;
@@ -15328,17 +15042,15 @@ are allowed because they materially improve analysis of an explicitly exported f
 <a id="c10-ai_analysis_bundle-1-consumer-implementation-constraints"></a>
 #### Consumer implementation constraints
 
-Issue #129 may implement assembly/export on top of this contract, subject to independent review.
-It must:
+The AI Analysis Bundle exporter must:
 
 1. remain a read-only query path with no cloud or LLM call;
 2. map only allowlisted fields into dedicated DTOs;
 3. reuse the authoritative services in the table above;
 4. assign deterministic export-local refs and stable ordering;
 5. validate the generated instance against the declared schema before offering it for download;
-6. add integration tests proving no persistence writes and no technical-secret fields;
-7. keep UI/download behavior, filename, and explicit owner action in #129 scope rather than
-   retrofitting them into R07-01.
+6. retain integration tests proving no persistence writes and no technical-secret fields;
+7. retain the accepted UI/download behavior, filename, and explicit owner action.
 
 <a id="c10-ai_financial_review-1"></a>
 ### Financial review composition and consumer constraints
@@ -15417,18 +15129,10 @@ owner-entered context. The JSON file is canonical; a future Markdown download
 may be rendered from the same DTO in a later scope and must not have separate
 financial semantics. Markdown is not part of the #331 implementation scope.
 
-The existing contracts remain available during the transition:
-
-| Existing export | Role after #331 | Use it when |
-| --- | --- | --- |
-| `hermes.finance.ai_analysis_bundle` | Compact semantic/source contract | Debugging the AI contract, coverage and reason codes, or inspecting the lowest-level export source. It is not the recommended monthly handoff. |
-| `hermes.finance.portfolio_review_package` | Detailed portfolio-review envelope | Diagnosing allocation, concentration, freshness and profile-specific section states. Its full profile is a source for the canonical report. |
-| Legacy/raw finance report | Technical compatibility export | Migration, troubleshooting or repository-specific investigation. It is not recommended for ordinary AI analysis. |
-
-The recommended report has no concise/full selector. It is always the
-owner-facing full review. Technical package profiles remain independent and do
-not change the recommended choice.
-
+The report has no profile selector. The technical AI Analysis Bundle remains
+available for inspecting KPI coverage and reason codes. The full Portfolio
+Review Package is an internal source for allocation, concentration, freshness
+and section states. Its contract remains in the report's source metadata.
 
 <a id="c10-ai_financial_review-1-2-composition-boundary"></a>
 #### 2. Composition boundary
@@ -15945,19 +15649,9 @@ future/out-of-scope option.
 <a id="c10-ai_financial_review-1-72-additionaltechnical-exports--collapsed-and-secondary"></a>
 #### 7.2 Additional/technical exports — collapsed and secondary
 
-Use a `<details>`/secondary panel titled **Дополнительные / технические
-выгрузки**. Every item must explain what it contains, how it differs, when to
-use it and when not to choose it:
-
-- **AI Analysis Bundle** — compact semantic KPI/coverage/reason-code source;
-  use for contract debugging, not for the ordinary monthly handoff.
-- **Portfolio Review Package / Full** — detailed investment review with
-  allocation, concentration, freshness and section states; use for portfolio
-  diagnostics, while the recommended report already includes its useful data.
-- **Concise Portfolio Review Package** — profile-limited diagnostic view; use
-  only when a deliberately smaller technical package is needed.
-- **Legacy/raw finance export** — compatibility/debugging dump; use for
-  migration or investigation, not for ordinary AI analysis.
+The collapsed technical panel offers AI Analysis Bundle JSON and its Markdown
+companion for inspecting coverage and reason codes. Keep the monthly AI report
+and the single-month downloads visible outside that panel.
 
 Backup/restore remains a separate lower-priority local-database section and is
 not presented as an AI export.
@@ -15993,7 +15687,7 @@ secret fields, and unchanged behavior of the three existing export families.
 <a id="c10-portfolio_review_package-1"></a>
 ### Portfolio review identity and scope
 
-**Status:** first bounded slice for [issue #237](https://github.com/LTstripes/hermes-finance/issues/237).
+Historical design and acceptance: [#237](https://github.com/LTstripes/hermes-finance/issues/237).
 
 **Contract:** `hermes.finance.portfolio_review_package` version `1.1.0`.
 
@@ -16003,29 +15697,19 @@ secret fields, and unchanged behavior of the three existing export families.
 
 **Recommended #331 handoff:** [`AI_FINANCIAL_REVIEW.md`](#c10-ai_financial_review-1)
 
-This package remains the detailed portfolio-review/source envelope. The one
-recommended monthly AI handoff is the #331 report; this package is an additional
-technical/diagnostic export and is not the default choice in Export UI.
+The full package supplies AI Financial Review internally. Its standalone
+preview and downloads were retired in #1356. Retain both profile definitions
+for saved files and validate them against their declared schema.
 
+**Historical delivery scope (#237).** The following description of the original
+endpoint and UI applies only to releases before the retirement.
 
 <a id="c10-portfolio_review_package-1-scope-of-this-slice"></a>
-#### Scope of this slice
+#### Scope
 
-This slice records the gap audit, freezes the transport contract, and provides the
-local owner-triggered portfolio-review handoff. It adds a read-only package
-endpoint, a human-readable companion report, and a preview/download UI. It does
-not upload data, call a cloud service or LLM, persist an export, or refresh a
-provider.
+The package is a local owner-triggered read-only export: a package endpoint, a human-readable companion and a preview/download UI. It never uploads data, calls a cloud service or LLM, persists an export, or refreshes a provider.
 
-The current `hermes.finance.ai_analysis_bundle` contract is the source
-implementation for the first adapter. The review package `1.1.0` reports the bundle
-schema version it was projected from in `metadata.source_contract_version`, so that
-metadata advances with the bundle instead of being frozen at the initial value. The
-review package
-is one new output contract, not a second financial model: its sections deliberately reuse
-the existing bundle's money, availability, provenance, payout-counting, and
-closed-month semantics. A later assembler maps existing DTOs/read models into this
-contract without recalculating them.
+The package `1.1.0` projects the existing AI Analysis Bundle; `metadata.source_contract_version` identifies the bundle version actually used. It reuses existing authoritative money, availability, provenance, payout-counting and closed-month semantics without recalculating them.
 
 <a id="c10-portfolio_review_package-58"></a>
 ### Portfolio review profiles and coverage
@@ -16117,14 +15801,9 @@ profile-compatible fields; a major version is required for changed requiredness,
 units, counting semantics, or source meaning. Consumers dispatch on the major
 version and must validate the exact schema identified by the package.
 
-The package endpoint is available at `GET /api/export/portfolio-review-package`
-for an explicit local preview. `GET /api/export/portfolio-review-package/json`
-and `/markdown` download the same assembled DTO as JSON or a human-readable
-Markdown companion. The owner UI exposes concise/full profile selection, section
-status preview, and both downloads from the Export screen. Synthetic assistant
-evaluation remains fixture-based and does not use owner data. Owner UAT with real
-local data remains separate and no real package belongs in Git.
-
+The former `GET /api/export/portfolio-review-package` route and its `/json`
+and `/markdown` downloads are retired. Keep synthetic evaluation fixture-based
+and private owner files outside Git.
 
 ### Capital explanation read cost
 
@@ -16132,9 +15811,10 @@ The capital bridge reads only the required calendar-month result through the sam
 source/classification and exact-month proof rules as the full history. It does
 not calculate historical XIRR or build unrelated instrument projections. Pure
 bridge results may be reused only inside one coherent immutable read snapshot.
-Public summary and comparison defaults retain their explanation. Home explicitly
-requests `include_capital_change=false` on closed-report comparison and uses a
-separate query-cache identity; all other response fields are unchanged. The close
+Public summary and comparison defaults retain their explanation. Home first
+requests `include_capital_change=false` on closed-report comparison. After the main
+widgets settle it shares Capital's separate full-comparison cache for adjacent
+closed month-end snapshots. The close
 workflow skips the bridge because it never serializes or displays it.
 Summary and dashboard also accept `include_capital_change=false`, preserving all
 other response fields and using distinct frontend cache keys. The default remains
@@ -16149,6 +15829,7 @@ Both use the same merged payout calendar. The individual summary and ladder
 endpoints remain available for independent reads and retries. The income page
 starts the latest closed month's overview and total income as its route loads.
 
+<a id="returns-month-projection-reuse"></a>
 ### Returns and Month projection reuse
 
 Selected pure GET projections (Returns, month summary/dashboard, securities

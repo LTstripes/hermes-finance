@@ -82,7 +82,6 @@ from hermes_finance.api.performance_valuation_capture import (
     router as performance_valuation_capture_router,
 )
 from hermes_finance.api.planned_budget import router as planned_budget_router
-from hermes_finance.api.portfolio_review_package import router as portfolio_review_package_router
 from hermes_finance.api.portfolio_twrr import router as portfolio_twrr_router
 from hermes_finance.api.portfolio_xirr import router as portfolio_xirr_router
 from hermes_finance.api.positions import router as positions_router
@@ -96,6 +95,9 @@ from hermes_finance.api.risk_allocation import router as risk_allocation_router
 from hermes_finance.api.salary_tax import router as salary_tax_router
 from hermes_finance.api.savings import router as savings_router
 from hermes_finance.api.scenario_lab import router as scenario_lab_router
+from hermes_finance.api.security_reg_isin_mappings import (
+    router as security_reg_isin_mappings_router,
+)
 from hermes_finance.api.settings import router as settings_router
 from hermes_finance.api.source_instrument_returns import router as source_instrument_returns_router
 from hermes_finance.api.source_intake_result import router as source_intake_result_router
@@ -233,6 +235,7 @@ def create_app(
     application.include_router(accounts_router)
     application.include_router(backups_router)
     application.include_router(instruments_router)
+    application.include_router(security_reg_isin_mappings_router)
     application.include_router(instrument_cash_income_router)
     application.include_router(instrument_trades_router)
     application.include_router(instrument_what_if_router)
@@ -268,7 +271,6 @@ def create_app(
     application.include_router(exports_router)
     application.include_router(ai_analysis_bundle_router)
     application.include_router(ai_financial_review_router)
-    application.include_router(portfolio_review_package_router)
     application.include_router(goals_router)
     application.include_router(scenario_lab_router)
 

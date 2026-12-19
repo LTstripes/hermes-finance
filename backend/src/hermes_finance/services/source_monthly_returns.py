@@ -384,6 +384,8 @@ def _saved_totals(document):
 
 
 def _money(session, view, choices, gaps, *, selected_accounts=None, payout_groups=None):
+    if view["document"].get("money", []) == []:
+        return []
     if choices is not None or _SOURCE_SCOPE_READS not in session.info:
         return _read_money(
             session,

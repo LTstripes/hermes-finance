@@ -509,6 +509,8 @@ def test_capital_flow_card_purchase_and_saving_allocation(capital_flow_months, r
     flow = result.flow_breakdown
     assert flow is not None
     assert flow.monthly_flow.to_api() == ("100.00" if record_expense else "300.00")
+    assert flow.personal_savings == flow.monthly_flow
+    assert flow.investment_and_passive_income_known_subtotal == RubleAmount(0)
     assert flow.unexplained.to_api() == ("0.00" if record_expense else "-200.00")
     assert flow.end.kopecks - flow.start.kopecks == 10_000
     assert flow.investment_market_change.amount == RubleAmount(0)
@@ -549,7 +551,69 @@ def test_capital_flow_linked_pair_repayment_is_internal(capital_flow_months):
     flow = summary.capital_change.flow_breakdown
     assert flow.start == flow.end == RubleAmount(80_000)
     assert flow.monthly_flow == flow.unexplained == RubleAmount(0)
+    assert (
+        flow.personal_savings == flow.investment_and_passive_income_known_subtotal == RubleAmount(0)
+    )
     assert summary.capital_change.context_hints == ()
+
+
+@pytest.mark.parametrize(
+    "savings,closing_gold,investment,delta",
+    [
+        ("50000", "39990", "-10000", "40000"),
+        ("10000", "39990", "-10000", "0"),
+        ("5000", "39990", "-10000", "-5000"),
+        ("5000", "50990", "1000", "6000"),
+    ],
+)
+def test_capital_growth_sources_regroup_only_recorded_flow(
+    capital_flow_months, savings, closing_gold, investment, delta
+):
+    from hermes_finance.services.cash import create_cash_balance
+    from hermes_finance.services.positions import create_position_snapshot
+
+    session, jan, feb = capital_flow_months
+    account = create_account(session, name="Synthetic gold", account_type="other")
+    gold = create_instrument(session, name="Synthetic bar", instrument_type="gold")
+    for month, price in ((jan, "50000"), (feb, closing_gold)):
+        create_position_snapshot(
+            session,
+            reporting_month_id=month.id,
+            account_id=account.id,
+            instrument_id=gold.id,
+            quantity="1",
+            average_cost_per_unit="50000",
+            market_price_per_unit=price,
+            price_date=month.snapshot_date,
+        )
+    for kind, net, passive, included in (
+        ("side_income", savings, False, True),
+        ("other", "10", True, True),
+        ("other", "77", True, False),
+    ):
+        create_income_entry(
+            session,
+            reporting_month_id=feb.id,
+            income_type=kind,
+            name="Synthetic income",
+            gross_amount=str(int(net) + 1),
+            net_amount=net,
+            tax_amount="1",
+            include_in_passive_income=passive,
+            include_in_cash_flow=included,
+        )
+    create_cash_balance(
+        session,
+        reporting_month_id=feb.id,
+        account_id=account.id,
+        name="Synthetic savings and payout",
+        amount=str(int(savings) + 10),
+    )
+    flow = monthly_summary(session, feb.id).capital_change.flow_breakdown
+    assert flow.personal_savings == RubleAmount.from_api(savings)
+    assert flow.investment_and_passive_income_known_subtotal == RubleAmount.from_api(investment)
+    assert flow.unexplained == flow.investment_valuation_difference.amount == RubleAmount(0)
+    assert flow.end.kopecks - flow.start.kopecks == RubleAmount.from_api(delta).kopecks
 
 
 @pytest.mark.parametrize("case", ["same", "changed", "missing", "future", "partial"])
@@ -605,6 +669,7 @@ def test_capital_flow_gold_revaluation_preserves_unknown(capital_flow_months, ca
         return
     assert flow is not None
     gold = flow.physical_gold_revaluation
+    assert flow.investment_and_passive_income_known_subtotal == gold.known_subtotal
     if case == "same":
         assert gold.amount.to_api() == "-20.00"
         assert flow.unexplained == RubleAmount(0)
@@ -760,6 +825,10 @@ def test_capital_flow_investments_exclude_recorded_payouts(capital_flow_months, 
     assert flow.monthly_flow.to_api() == "18.00"
     investments = flow.investment_market_change
     valuation = flow.investment_valuation_difference
+    assert flow.personal_savings == RubleAmount(0)
+    assert flow.investment_and_passive_income_known_subtotal.kopecks == (
+        1800 + investments.known_subtotal.kopecks
+    )
     if case in {
         "known",
         "estimate",

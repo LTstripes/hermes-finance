@@ -231,7 +231,9 @@ def test_preview_apply_readback_exact_bridge_and_closed_months_unchanged(source)
 
 
 @pytest.mark.parametrize("fee_unknown", [False, True])
-def test_clean_overview_gold_ignores_fees_without_changing_receipt(source, fee_unknown):
+def test_clean_overview_gold_ignores_fees_without_changing_receipt(
+    source, fee_unknown, monkeypatch
+):
     from hermes_finance.services.ai_financial_review import assemble_ai_financial_review
     from hermes_finance.services.returns_overall import read_clean_overall
 
@@ -247,7 +249,16 @@ def test_clean_overview_gold_ignores_fees_without_changing_receipt(source, fee_u
     assert preview.json()["clean_result"]["value"] == "950000"
     response, request = confirm(session, payload)
     before = economic_rows(database)
+    read_histories = gold.read_gold_histories
+    history_reads = []
+
+    def counted_histories(*args, **kwargs):
+        history_reads.append(1)
+        return read_histories(*args, **kwargs)
+
+    monkeypatch.setattr(gold, "read_gold_histories", counted_histories)
     overview = read_clean_overall(session)
+    assert len(history_reads) == 1
     history = overview["gold"]["histories"][0]
     assert history["total_result"]["value"] == "950000"
     assert history["realized_result"]["value"] == "200000"

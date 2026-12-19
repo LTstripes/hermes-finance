@@ -602,7 +602,7 @@ test("selected scope shows producer-owned price, payouts and result with redempt
   ).toHaveTextContent("+70 ₽");
   expect(region.getByText(/Погашение включено в стоимость и сделки/)).toBeVisible();
   expect(screen.getByText("В отчёте AI: source-account-2")).not.toBeVisible();
-  fireEvent.click(screen.getByText("Подробнее о расчёте по счетам"));
+  fireEvent.click(screen.getByText("Проверить результат по счетам"));
   expect(screen.getByText("В отчёте AI: source-account-2")).toBeVisible();
 });
 
@@ -617,11 +617,22 @@ test("a credited registration dividend is shown once even when the raw event is 
     event_key: "synthetic-registration",
     event_date: "2030-05-24",
     net_payout_kopecks: "12345",
+    attribution_basis: "registration_scope",
+    cash_legs: [
+      {
+        role: "dividend",
+        date: "2030-05-24",
+        account_cash_kopecks: "12345",
+        instrument_flow_kopecks: "-12345",
+        source_references: [],
+        ownership: "synthetic-dividend",
+      },
+    ],
   };
   detail.analysis.events = [event];
   detail.credited_payouts = [
     {
-      event_key: event.event_key,
+      event_key: `${event.event_key}/0`,
       kind: event.kind,
       event_date: event.event_date,
       net_payout_kopecks: event.net_payout_kopecks,
@@ -635,6 +646,432 @@ test("a credited registration dividend is shown once even when the raw event is 
   fireEvent.click(await screen.findByText(/^Выплаты ·/));
   const table = within(screen.getByRole("table", { name: "Выплаты инструмента" }));
   expect(table.getAllByRole("row", { name: /24.05.2030.*Дивиденд.*123,45/ })).toHaveLength(1);
+  fireEvent.click(screen.getByText("Проверить результат по счетам"));
+  expect(screen.queryByText(/В списке зачислений бумаги его нет/)).toBeNull();
+  expect(screen.queryByText(/не совпадает с операцией|найдена исходная операция/)).toBeNull();
+});
+
+function bondCheckFixture() {
+  const card = instrumentCardFixture();
+  card.kind = "bond";
+  const [account] = card.accounts;
+  const detail = account.detail;
+  if (!detail?.clean) throw new Error("missing synthetic detail");
+  const clean = detail.clean;
+  account.clean = clean;
+  clean.opening_value.value = "9007199254740993";
+  detail.analysis.opening.reported_value_kopecks = detail.analysis.opening.economic_value_kopecks =
+    clean.opening_value.value;
+  clean.buys.value = "10001";
+  clean.sells.value = "9007199254740992";
+  clean.redemption.value = "10000";
+  clean.valuation_and_trades.value = "-2";
+  clean.coupons.value = clean.payouts.value = "125";
+  clean.pnl.value = clean.known_result.value = "123";
+  const credit = {
+    event_key: "coupon",
+    kind: "COUPON" as const,
+    event_date: "2030-05-16",
+    net_payout_kopecks: "125",
+  };
+  const sale = detail.analysis.events[0];
+  sale.native_source_account = "SYNTH-A";
+  sale.native_identity = "sale";
+  sale.native_trade_amount_kopecks = clean.sells.value;
+  sale.accrued_interest_kopecks = "5";
+  detail.analysis.events.push({
+    ...sale,
+    ...credit,
+    source_references: ["synthetic-xml", "synthetic-pdf"],
+    cash_legs: [
+      {
+        role: "coupon",
+        date: credit.event_date,
+        account_cash_kopecks: "125",
+        instrument_flow_kopecks: "-125",
+        source_references: [],
+        ownership: "synthetic",
+      },
+    ],
+  });
+  detail.credited_payouts = [{ ...credit, event_key: "coupon/0" }];
+  const purchase = {
+    ...sale,
+    event_key: "buy",
+    native_identity: "purchase",
+    kind: "BUY" as const,
+    quantity_delta: "1",
+    native_trade_amount_kopecks: clean.buys.value,
+    native_total_basis: "includes_paid_nkd",
+  };
+  const redemption = {
+    ...sale,
+    event_key: "redemption",
+    native_identity: null,
+    kind: "REDEMPTION" as const,
+    quantity_delta: "-1",
+    native_trade_amount_kopecks: null,
+    event_date: "2030-05-31",
+    cash_legs: [
+      {
+        role: "redemption",
+        date: "2030-05-31",
+        account_cash_kopecks: "10000",
+        instrument_flow_kopecks: "-10000",
+        source_references: [],
+        ownership: "repayment",
+      },
+    ],
+  };
+  detail.analysis.events.push(purchase, redemption);
+  const open = async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response(card)),
+    );
+    setup("/v2/returns/instrument/RU000A000002?detail_scope=source%3ASYNTH-A");
+    const trigger = await screen.findByText("Проверить результат по счетам");
+    fireEvent.click(trigger);
+    return trigger.closest("details");
+  };
+  return { account, detail, clean, open, sale, purchase, redemption };
+}
+
+test("account check compares exact kopecks including opening value, one redemption and one XML/PDF credit", async () => {
+  const { open } = bondCheckFixture();
+  const check = await open();
+  expect(check).toHaveTextContent("Итог и его составляющие за период сходятся до копейки");
+  expect(check).toHaveTextContent("Не подтверждена история с первой покупки");
+  expect(check).toHaveTextContent("1,25 ₽");
+  expect(check).not.toHaveTextContent("В списке зачислений бумаги его нет");
+});
+
+test("the account check shows a refusal once per operation and withholds a positive result", async () => {
+  const { detail, open } = bondCheckFixture();
+  const coupon = detail.analysis.events[1];
+  for (const key of ["one", "one", "two"])
+    detail.analysis.events.push({
+      ...coupon,
+      event_key: key,
+      kind: "UNRESOLVED",
+      isin: null,
+      effective_isin: null,
+      current: false,
+      counted: false,
+      classification: "unknown",
+      classification_origin: "user_choice",
+      classification_status: "confirmed",
+      reason_codes: ["payout_classification_conflict"],
+      cash_legs: [{ ...coupon.cash_legs[0], role: "unknown", ownership: key }],
+    });
+  const check = await open();
+  expect(check).toHaveTextContent("Возможная выплата по счёту 16.05.2030 · 1,25 ₽");
+  expect(screen.getAllByText(/выбрано «Не принимать»/)).toHaveLength(1);
+  expect(check).toHaveTextContent("Таких операций — 2.");
+  expect(check).not.toHaveTextContent(/сходятся|В списке зачислений бумаги его нет/);
+});
+
+test("balanced arithmetic does not hide a missing purchase and redemption", async () => {
+  const { detail, open } = bondCheckFixture();
+  detail.analysis.events.splice(2);
+  const check = await open();
+  expect(check).toHaveTextContent("В расчёте есть покупки (100,01 ₽)");
+  expect(check).toHaveTextContent("В расчёте есть погашение (100 ₽)");
+  expect(check).not.toHaveTextContent(/сходятся|Расхождение в расчёте/);
+});
+
+test.each(["scope", "isin", "date", "current", "amount"] as const)(
+  "a sale outside the account checks cannot cover a sale in the result (%s)",
+  async (field) => {
+    const { sale, detail, open } = bondCheckFixture();
+    if (field === "scope") sale.native_source_account = "SYNTH-B";
+    if (field === "isin") sale.isin = "RU000A000003";
+    if (field === "date") sale.cash_settlement_date = detail.period.start;
+    if (field === "current") sale.current = false;
+    if (field === "amount") sale.native_trade_amount_kopecks = null;
+    const check = await open();
+    expect(check).toHaveTextContent("В расчёте есть продажи");
+    expect(check).not.toHaveTextContent("сходятся");
+  },
+);
+
+test("settlement can be proved by linked principal despite a missing commission", async () => {
+  const { sale, redemption, detail, open } = bondCheckFixture();
+  sale.counted = false;
+  sale.commission_kopecks = null;
+  sale.reason_codes = ["trade_components_missing"];
+  sale.cash_settlement_date = detail.period.start;
+  sale.cash_legs = [
+    {
+      ...redemption.cash_legs[0],
+      role: "principal",
+      ownership: "principal",
+      account_cash_kopecks: "9007199254740992",
+      instrument_flow_kopecks: "-9007199254740992",
+    },
+  ];
+  redemption.cash_legs.push({ ...redemption.cash_legs[0], date: detail.period.start });
+  expect(await open()).toHaveTextContent("сходятся до копейки");
+});
+
+test.each(["key", "identity", "ownership"] as const)(
+  "repeated %s cannot give a positive check",
+  async (field) => {
+    const { sale, detail, redemption, open } = bondCheckFixture();
+    redemption.cash_legs[0].account_cash_kopecks = "9999";
+    if (field === "ownership") redemption.cash_legs[0].ownership = "synthetic";
+    else
+      detail.analysis.events.push({
+        ...sale,
+        event_key: field === "key" ? sale.event_key : "another",
+      });
+    const check = await open();
+    expect(check).toHaveTextContent(/повторяется|однозначно связать/);
+    if (field !== "ownership")
+      expect(check).toHaveTextContent("Погашение по зачислениям (99,99 ₽)");
+    expect(check).not.toHaveTextContent("сходятся");
+  },
+);
+
+test.each(["date", "scope", "isin", "uncounted"] as const)(
+  "an unrelated or unconfirmed redemption cannot back the amount (%s)",
+  async (field) => {
+    const { redemption, detail, open } = bondCheckFixture();
+    if (field === "date") redemption.cash_legs[0].date = detail.period.start;
+    if (field === "scope") redemption.native_source_account = "SYNTH-B";
+    if (field === "isin") redemption.isin = "RU000A000003";
+    if (field === "uncounted") redemption.counted = false;
+    const check = await open();
+    expect(check).toHaveTextContent(
+      /В расчёте есть погашение|Не подтверждено погашение|Не подтверждена привязка/,
+    );
+    expect(check).not.toHaveTextContent("сходятся");
+  },
+);
+
+test.each(["supported", "partial"] as const)(
+  "redemption legs are compared only against a comparable amount (%s)",
+  async (status) => {
+    const { redemption, clean, open } = bondCheckFixture();
+    clean.redemption.status = status;
+    const [leg] = redemption.cash_legs;
+    leg.account_cash_kopecks = "4999";
+    redemption.cash_legs.push({ ...leg, ownership: "second", account_cash_kopecks: "5000" });
+    const check = await open();
+    if (status === "supported")
+      expect(check).toHaveTextContent(
+        "Погашение по зачислениям (99,99 ₽) расходится с расчётом (100 ₽)",
+      );
+    else expect(check).not.toHaveTextContent("Погашение по зачислениям");
+    expect(check).not.toHaveTextContent("сходятся");
+  },
+);
+
+test("an unchanged payout total cannot hide a coupon classified as a dividend", async () => {
+  const { clean, open } = bondCheckFixture();
+  clean.coupons.value = "0";
+  clean.dividends.value = "125";
+  const check = await open();
+  expect(check).toHaveTextContent("Купоны по зачислениям (1,25 ₽) расходятся с расчётом (0 ₽)");
+  expect(check).not.toHaveTextContent("сходятся до копейки");
+});
+
+test("unknown coupon and partial dividend amounts cannot be compared as zero", async () => {
+  const { clean, open } = bondCheckFixture();
+  clean.coupons.value = null;
+  clean.coupons.status = "unavailable";
+  clean.dividends.value = "125";
+  clean.dividends.status = clean.payouts.status = "partial";
+  const check = await open();
+  expect(check).toHaveTextContent("Для сверки итога не хватает данных");
+  expect(check).not.toHaveTextContent(/по зачислениям|сходятся до копейки/);
+});
+
+test("a comparable dividend discrepancy is visible even when the coupon is unknown", async () => {
+  const { clean, detail, open } = bondCheckFixture();
+  const credit = detail.credited_payouts?.[0];
+  if (!credit) throw new Error("missing synthetic credit");
+  detail.analysis.events[1].kind = credit.kind = "DIVIDEND";
+  clean.coupons.value = clean.payouts.value = null;
+  clean.dividends.value = "124";
+  const check = await open();
+  expect(check).toHaveTextContent(
+    "Дивиденды по зачислениям (1,25 ₽) расходятся с расчётом (1,24 ₽)",
+  );
+  expect(check).not.toHaveTextContent("Купоны по зачислениям");
+});
+
+test.each([
+  ["COUPON", "payout_classification_conflict"],
+  ["DIVIDEND", "overlap_flow_choice_conflict"],
+] as const)(
+  "a disputed %s classification is shown once without assigning the kind or security",
+  async (kind, reason) => {
+    const { detail, open } = bondCheckFixture();
+    const credit = detail.analysis.events[1];
+    const event = {
+      ...credit,
+      kind,
+      event_key: "disputed",
+      classification: kind.toLowerCase(),
+      classification_origin: "user_choice",
+      classification_status: "confirmed",
+      isin: kind === "COUPON" ? null : credit.isin,
+      effective_isin: null,
+      current: false,
+      counted: false,
+      reason_codes: [reason],
+      cash_legs: [{ ...credit.cash_legs[0], ownership: "disputed" }],
+    };
+    detail.analysis.events.push(event, event);
+    const check = await open();
+    expect(
+      screen.getAllByText(
+        /Возможная выплата по счёту 16.05.2030 · 1,25 ₽. Вид операции не подтверждён/,
+      ),
+    ).toHaveLength(1);
+    expect(check).not.toHaveTextContent(/в выписке есть|Таких операций|Не принимать|сходятся/);
+  },
+);
+
+test("unknown and partial amounts never hide a one-kopeck mismatch or an unattributed credit", async () => {
+  const { clean, detail, open } = bondCheckFixture();
+  clean.opening_value.value = "9007199254740992";
+  clean.pnl.value = clean.dividends.value = null;
+  clean.payouts.status = "partial";
+  detail.analysis.events.push({
+    ...detail.analysis.events[1],
+    event_key: "unknown",
+    isin: null,
+    effective_isin: null,
+    counted: false,
+    current: false,
+  });
+  const check = await open();
+  expect(check).toHaveTextContent("Расхождение в расчёте — стоимость и сделки");
+  expect(check).toHaveTextContent("Неизвестно");
+  expect(check).toHaveTextContent("без привязки к бумаге в выписке есть купон 16.05.2030 · 1,25 ₽");
+  expect(check).not.toHaveTextContent("сходятся до копейки");
+});
+
+test("a stale statement, quantity mismatch, wrong valuation date and NKD conflict remain visible", async () => {
+  const { account, detail, clean, open } = bondCheckFixture();
+  account.proof_status = "stale";
+  account.valuation_date = "2030-05-30";
+  detail.analysis.closing.quantity = "3";
+  clean.buys.assumptions = ["source_nkd_conflict"];
+  const check = await open();
+  expect(check).toHaveTextContent("Подтверждение истории счёта устарело");
+  expect(check).toHaveTextContent("Нет оценки на конец периода");
+  expect(check).toHaveTextContent("Остаток на 31.05.2030 — 3 шт.");
+  expect(check).toHaveTextContent("В карточке другое количество — 0");
+  expect(check).toHaveTextContent("НКД в документах расходится");
+  expect(check).not.toHaveTextContent("сходятся до копейки");
+});
+
+test("one kopeck in the economic opening value prevents a false match even when the arithmetic balances", async () => {
+  const { detail, open } = bondCheckFixture();
+  detail.analysis.opening.economic_value_kopecks = "9007199254740992";
+  const check = await open();
+  expect(check).toHaveTextContent("Стоимость на начало периода расходится с оценкой на 30.04.2030");
+  expect(check).not.toHaveTextContent("сходятся до копейки");
+});
+
+test.each(["0", null])(
+  "a proved zero balance needs no separate NKD valuation (reported %s)",
+  async (reported) => {
+    const { detail, open } = bondCheckFixture();
+    const { closing, coverage } = detail.analysis;
+    closing.quantity = "0.00";
+    closing.reported_value_kopecks = reported;
+    closing.economic_value_kopecks = null;
+    closing.valuation_basis = "reported_unknown";
+    closing.reason_codes = ["bond_valuation_basis_unknown"];
+    if (reported === null) {
+      closing.reason_codes.push("missing_endpoint");
+      coverage.endpoints = { complete: false, reason_codes: ["missing_endpoint"] };
+    }
+    coverage.valuation = { complete: false, reason_codes: closing.reason_codes };
+    const check = await open();
+    expect(check).toHaveTextContent("сходятся до копейки");
+    expect(check).not.toHaveTextContent(/как в оценке учтён НКД|Не подтверждена стоимость/);
+  },
+);
+
+test.each(["value", "other reason", "unrelated coverage"] as const)(
+  "zero quantity cannot hide a discrepancy (%s)",
+  async (field) => {
+    const { clean, detail, open } = bondCheckFixture();
+    const { closing, coverage } = detail.analysis;
+    closing.economic_value_kopecks = null;
+    closing.reason_codes = ["bond_valuation_basis_unknown"];
+    if (field === "value") clean.closing_value.value = "1";
+    if (field === "other reason") closing.reason_codes.push("quantity_value_conflict");
+    if (field === "unrelated coverage")
+      coverage.valuation = { complete: false, reason_codes: ["face_value_assumed"] };
+    const check = await open();
+    expect(check).toHaveTextContent(
+      field === "value"
+        ? "расходится с нулевым остатком"
+        : field === "other reason"
+          ? "как в оценке учтён НКД"
+          : "Не подтверждена стоимость",
+    );
+    expect(check).not.toHaveTextContent("сходятся");
+  },
+);
+
+test("the analytical zero has no invented broker row and an uncertain NKD basis is disclosed", async () => {
+  const { detail, open } = bondCheckFixture();
+  detail.analysis.closing.reported_value_kopecks = null;
+  detail.analysis.opening.economic_value_kopecks = null;
+  detail.analysis.opening.reason_codes = ["bond_valuation_basis_unknown"];
+  const check = await open();
+  expect(check).toHaveTextContent("Остаток на 31.05.2030 — 0 шт.");
+  expect(check).toHaveTextContent("не подтверждено, как в оценке учтён НКД");
+  expect(check).not.toHaveTextContent("сходятся до копейки");
+});
+
+test.each(["amount", "kind", "date", "key"] as const)(
+  "a mismatched payout leg %s prevents a false match",
+  async (field) => {
+    const { detail, open } = bondCheckFixture();
+    const event = detail.analysis.events[1];
+    if (field === "amount")
+      event.net_payout_kopecks = event.cash_legs[0].account_cash_kopecks = "124";
+    if (field === "kind") event.kind = "DIVIDEND";
+    if (field === "date") event.cash_legs[0].date = "2030-05-15";
+    if (field === "key") event.event_key = "other-credit";
+    const check = await open();
+    expect(check).toHaveTextContent(
+      field === "key"
+        ? "Не для каждого зачисления найдена исходная операция"
+        : "не совпадает с операцией",
+    );
+    if (field === "amount") expect(check).toHaveTextContent("16.05.2030 (1,24 ₽)");
+    expect(check).not.toHaveTextContent("сходятся до копейки");
+  },
+);
+
+test("a disagreement between XML and PDF is explained by source", async () => {
+  const { detail, open } = bondCheckFixture();
+  detail.analysis.coverage.payouts = { complete: false, reason_codes: ["pdf_xml_payout_mismatch"] };
+  const check = await open();
+  expect(check).toHaveTextContent("Суммы выплат в XML и PDF расходятся.");
+  expect(check).not.toHaveTextContent("сходятся до копейки");
+});
+
+test("missing NKD and mismatched credited amounts prevent an affirmative check", async () => {
+  const { detail, open } = bondCheckFixture();
+  detail.analysis.events[0].accrued_interest_kopecks = null;
+  if (!detail.credited_payouts) throw new Error("missing synthetic credit");
+  detail.credited_payouts[0].net_payout_kopecks = "124";
+  const check = await open();
+  expect(check).toHaveTextContent("Не во всех сделках указан НКД");
+  expect(check).toHaveTextContent(
+    "Зачисления в списке (1,24 ₽) расходятся с выплатами в расчёте (1,25 ₽)",
+  );
+  expect(check).not.toHaveTextContent("сходятся до копейки");
 });
 
 test("unknown and genuine zero payout are not confused", async () => {
@@ -947,7 +1384,7 @@ test("partial component account sets are labelled known constituents without imp
   expect(screen.getByRole("heading", { name: "Из чего сложился результат" })).toBeVisible();
   expect(
     screen.getByText(
-      "Комиссии и налоги не входят в расчёт. НКД учтён в сделках, стоимости и купонах.",
+      "Комиссии и налоги не входят в расчёт. По облигациям берём суммы сделок и оценку с НКД, когда он известен. Купоны учитываем по зачислению.",
     ),
   ).toBeVisible();
   expect(
@@ -1184,7 +1621,7 @@ test.each(["2030-05-31", "2030-02-10"])(
     );
     expect(screen.queryByText(/Modified Dietz/)).toBeNull();
     expect(screen.queryByText(/1\s?572/)).toBeNull();
-    expect(screen.getByText("Подробнее о расчёте по счетам")).toBeInTheDocument();
+    expect(screen.getByText("Проверить результат по счетам")).toBeInTheDocument();
   },
 );
 

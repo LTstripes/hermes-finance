@@ -29,9 +29,11 @@ function payoutSummary(rows: BrokerWorkflowFileResult[]) {
 
 export function BrokerSourcesResult({
   files,
+  readError = false,
   children,
 }: {
   files: BrokerWorkflowFileResult[];
+  readError?: boolean;
   children?: ReactNode;
 }) {
   const grouped = new Map<number, BrokerWorkflowFileResult[]>();
@@ -43,7 +45,9 @@ export function BrokerSourcesResult({
   }
   const accounts = [...grouped.entries()]
     .map(([accountId, rows]) => {
-      const latest = rows.at(-1);
+      const latest =
+        [...rows].reverse().find((row) => row.positions != null && row.trades != null) ??
+        rows.at(-1);
       if (!latest) return null;
       return {
         ...latest,
@@ -71,11 +75,18 @@ export function BrokerSourcesResult({
       : "Подробная сводка по счетам";
   const summary =
     accounts.length > 0 ? `Подробная сводка по счетам · ${accountSummary}` : accountSummary;
+  const labelledSummary = readError ? `Данные не обновлены · ${summary}` : summary;
 
   return (
     <details data-testid="broker-sources-result-details">
-      <summary className={styles.resultSummary}>{summary}</summary>
+      <summary className={styles.resultSummary}>{labelledSummary}</summary>
       <div className={styles.resultDetails}>
+        {readError ? (
+          <p role="status">
+            Показан последний доступный результат. Обнови список файлов, чтобы проверить его
+            актуальность.
+          </p>
+        ) : null}
         {accounts.length ? (
           <section aria-label="Результат">
             <h3>Сводка по счетам</h3>

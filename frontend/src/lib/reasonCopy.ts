@@ -208,6 +208,7 @@ const COPY: Record<
   quantity_events_incomplete: "Не все движения количества подтверждены.",
   quantity_reconciliation_mismatch: "Количество не сверено с учтёнными движениями.",
   payout_link_unresolved_no_match: "Нужно точное сопоставление выплаты с инструментом.",
+  pdf_xml_payout_mismatch: "Суммы выплат в XML и PDF расходятся.",
   unattributed_income: "Есть выплата без подтверждённого инструмента.",
   unallocated_instrument_cost: "Не установлена принадлежность расхода инструменту.",
   overlap_income_ambiguous:

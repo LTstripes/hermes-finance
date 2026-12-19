@@ -3,7 +3,17 @@
 import hashlib
 import re
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    UploadFile,
+)
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -58,6 +68,35 @@ def read(month_id: int, session: Session = Depends(session_for_request)):
             return broker_sources.read_sources(session, month_id)
     except MyBrokerError as error:
         raise HTTPException(409, str(error)) from None
+
+
+@router.post("/{month_id}/broker-sources/xml/{intake_id}/auto-process")
+async def auto_process_xml(
+    month_id: int,
+    intake_id: int,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    session: Session = Depends(session_for_request),
+):
+    from hermes_finance.services.broker_xml_auto import auto_process
+
+    try:
+        return auto_process(
+            session,
+            request=request,
+            background_tasks=background_tasks,
+            month_id=month_id,
+            intake_id=intake_id,
+            filename=file.filename or "",
+            raw=await _bytes(file),
+        )
+    except MyBrokerError as error:
+        code = str(error)
+        return JSONResponse(
+            status_code=409,
+            content={"error": {"code": code, "message": code, "details": []}},
+        )
 
 
 @router.post("/{month_id}/broker-sources/instrument-link")

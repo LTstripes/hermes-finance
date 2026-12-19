@@ -322,7 +322,7 @@ def _script_directory(checkout: Path) -> ScriptDirectory:
 
 def _source_revisions(snapshot: Path, checkout: Path) -> tuple[str, ...]:
     try:
-        connection = sqlite3.connect(f"file:{snapshot.resolve().as_posix()}?mode=ro", uri=True)
+        connection = sqlite3.connect(snapshot.resolve().as_uri() + "?mode=ro", uri=True)
         try:
             rows = connection.execute(
                 "SELECT version_num FROM alembic_version ORDER BY version_num"
