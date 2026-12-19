@@ -13,6 +13,7 @@ export type BrokerWorkflowFileResult = {
   filenameDigest?: string;
   intakeId?: number;
   proofIds?: number[];
+  investmentProof?: "awaiting_xml" | "preview_failed" | "saved" | "reused";
   confirmed?: string[];
   unconfirmed?: string;
   attemptNeedsReview?: boolean;
@@ -392,15 +393,23 @@ export function mergeBrokerWorkflowFiles(
     if (next.sourceKind === "investment_pdf" && previous.uploadIndex != null) {
       updated.name = previous.name;
       updated.filenameDigest = previous.filenameDigest;
-      if (previous.status === "unconfirmed") return [previous];
+      // A saved PDF alone cannot verify a failed attempt with a different XML set.
+      if (
+        previous.status === "unconfirmed" ||
+        (previous.status === "partial" &&
+          !previous.proofIds?.length &&
+          previous.investmentProof !== "awaiting_xml")
+      )
+        return [previous];
       // Broker sources expose the highest proof id for this PDF across its accounts.
       const head = next.proofIds?.[0];
       if (head != null && previous.proofIds?.includes(head)) {
         // The compact GET has counts, but no movement-level review details.
         if (previous.status === "partial" && previous.details?.length) return [previous];
         updated.proofIds = previous.proofIds;
-        if (previous.status === "reused" && next.status === "processed") {
-          updated.status = "reused";
+        updated.investmentProof = previous.investmentProof;
+        if (previous.investmentProof === "reused") {
+          if (next.status === "processed") updated.status = "reused";
           updated.summary = `Использована ранее сохранённая сверка PDF. ${next.summary}`;
         }
       }

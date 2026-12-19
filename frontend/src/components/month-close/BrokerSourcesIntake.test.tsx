@@ -2867,6 +2867,7 @@ it("keeps pending prompts after native picker cancel and resets on explicit canc
       {
         name: "inv-only.pdf",
         status: "partial",
+        investmentProof: "awaiting_xml",
         summary: "PDF сохранён для сеанса; без XML сверить выплаты нельзя.",
       },
     ],
@@ -2988,6 +2989,7 @@ it("refreshes a pending investment PDF after manual reconciliation", async () =>
         name: file.name,
         status: "partial",
         sourceKind: "investment_pdf",
+        investmentProof: "awaiting_xml",
         summary: "PDF сохранён для сеанса; без XML сверить выплаты нельзя.",
       },
     ],
@@ -3010,6 +3012,70 @@ it("refreshes a pending investment PDF after manual reconciliation", async () =>
   expect(api.upload).toHaveBeenCalledTimes(1);
   expect(api.workflow).toHaveBeenCalledTimes(1);
 });
+
+it.each(["gap", "movement", "preview_failure"])(
+  "shows a PDF attempt separately from completeness after source refresh (%s)",
+  async (outcome) => {
+    const file = new File(["pdf"], "report.pdf");
+    const report = {
+      ...source(file.name, null),
+      filename: file.name,
+      kind: "investment_pdf" as const,
+      proof_state: "current" as const,
+      head_seq: 8,
+      row_count: 2,
+      accepted_count: outcome === "gap" ? 1 : 2,
+      xml_count: 1,
+      xml_linked_count: 1,
+    };
+    const { client } = mount();
+    api.upload.mockResolvedValue({
+      ...state(),
+      results: [
+        { index: 0, item: null, error: { code: "broker_source_investment_pdf", message: "PDF" } },
+      ],
+    });
+    const failed = outcome === "preview_failure";
+    api.workflow.mockResolvedValue({
+      files: [
+        {
+          name: file.name,
+          sourceKind: "investment_pdf",
+          status: "partial",
+          investmentProof: failed ? "preview_failed" : "reused",
+          proofIds: failed ? undefined : [8],
+          details: outcome === "movement" ? ["review"] : [],
+          summary: failed ? "PDF не сверён: другой набор XML." : "Часть данных требует сверки.",
+        },
+      ],
+    });
+    fireEvent.change(await screen.findByLabelText("Загрузить файлы"), {
+      target: { files: [file] },
+    });
+    await screen.findByRole("region", { name: "Последняя загрузка" });
+    api.read.mockResolvedValue(state([report]));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["broker-sources", month.id] });
+    });
+    const files = await screen.findByRole("region", { name: "Файлы месяца" });
+    expect(await within(files).findByText("Нужна проверка")).toBeVisible();
+    expect(files).toHaveTextContent(
+      failed ? "PDF не сверён: другой набор XML." : "Использована ранее сохранённая сверка PDF",
+    );
+    if (!failed) {
+      expect(files).toHaveTextContent(
+        outcome === "gap" ? "PDF 1/2" : "Часть операций требует сверки.",
+      );
+      api.read.mockResolvedValue(state([{ ...report, head_seq: 9, accepted_count: 2 }]));
+      await act(async () => {
+        await client.refetchQueries({ queryKey: ["broker-sources", month.id] });
+      });
+      expect(await within(files).findByText("Принят")).toBeVisible();
+      expect(files).not.toHaveTextContent("Использована ранее сохранённая сверка PDF");
+    }
+    expect(api.workflow).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("keeps an absent intake in the last upload when a different intake has the same digests", async () => {
   const file = new File(["xml"], "same.xml");

@@ -1173,24 +1173,28 @@ async function persistInvestmentProof(
     ) {
       if (proofs.some((report) => !report.filename)) {
         const pdfSha = (await brokerFileIdentity(pdf)).document_sha256;
-        const savedName = await saveInvestmentProofDisplayName(monthId, pdfSha, pdf.name);
-        if (savedName.financial_effects !== 0 || savedName.saved_proofs < 1)
-          throw new Error("Имя файла не сохранено в списке текущих сверок.");
-        const named = await getInvestmentReports();
-        const currentNamed = named.reports.filter(
-          (report) =>
-            report.pdf_sha256 === pdfSha &&
-            report.status === "current" &&
-            report.filename === pdf.name &&
-            report.covered_to === monthEnd &&
-            report.interval?.closing_date === monthEnd,
-        );
-        if (currentNamed.length !== persistence.proof_ids.length)
+        try {
+          const savedName = await saveInvestmentProofDisplayName(monthId, pdfSha, pdf.name);
+          if (savedName.financial_effects !== 0 || savedName.saved_proofs < 1)
+            throw new Error("Имя файла не сохранено в списке текущих сверок.");
+          const named = await getInvestmentReports();
+          const currentNamed = named.reports.filter(
+            (report) =>
+              report.pdf_sha256 === pdfSha &&
+              report.status === "current" &&
+              report.filename === pdf.name &&
+              report.covered_to === monthEnd &&
+              report.interval?.closing_date === monthEnd,
+          );
+          if (currentNamed.length !== persistence.proof_ids.length)
+            throw new Error("Сохранение имени файла не подтвердилось точным чтением.");
+          return { preview, proofIds: currentNamed.map((report) => report.proof_id), reused: true };
+        } catch {
           throw new UnconfirmedWriteError(
             "имени PDF",
             "Сохранение имени файла не подтвердилось точным чтением.",
           );
-        return { preview, proofIds: currentNamed.map((report) => report.proof_id), reused: true };
+        }
       }
       return { preview, proofIds: persistence.proof_ids, reused: true };
     }
@@ -1533,6 +1537,7 @@ export async function processBrokerMonthlyFiles(
     if (!xmlFiles.length) {
       for (const { row } of investmentPdfs) {
         row.status = "partial";
+        row.investmentProof = "awaiting_xml";
         row.summary = "PDF сохранён для сеанса; без XML сверить выплаты нельзя.";
       }
     } else {
@@ -1546,6 +1551,7 @@ export async function processBrokerMonthlyFiles(
           );
           row.status = reused ? "reused" : "processed";
           row.proofIds = proofIds;
+          row.investmentProof = reused ? "reused" : "saved";
           const confirmation = reused
             ? "Использована ранее сохранённая сверка PDF"
             : "Сверка PDF сохранена и перечитана";
@@ -1585,6 +1591,7 @@ export async function processBrokerMonthlyFiles(
             row.summary = `Сверка инвестиционного PDF не подтверждена точным чтением: ${error.message}`;
           } else {
             row.status = "partial";
+            row.investmentProof = "preview_failed";
             row.summary = `PDF не сверён: ${error instanceof Error ? error.message : "результат требует разбора"}`;
           }
         }

@@ -1446,6 +1446,7 @@ export function BrokerSourcesIntake({
     const matches = workflow?.files.filter((file) => matchesWorkflowFile(file, item)) ?? [];
     return (
       matches.find((file) => file.status === "unconfirmed") ??
+      matches.find((file) => file.investmentProof === "preview_failed") ??
       matches.find((file) => file.status === "partial") ??
       matches[0]
     );
@@ -1532,19 +1533,27 @@ export function BrokerSourcesIntake({
           ? workflowRow.summary.trim() || "Результат обработки не подтверждён чтением."
           : "";
     const pdfStatusSummary = () => {
+      if (workflowRow?.investmentProof === "preview_failed") return workflowRow.summary;
+      const reused = workflow?.files.some(
+        (file) =>
+          file.investmentProof === "reused" &&
+          file.proofIds?.includes(item.head_seq) &&
+          matchesWorkflowFile(file, item),
+      )
+        ? "Использована ранее сохранённая сверка PDF. "
+        : "";
       if (item.exceptions.includes("pdf_payout_row_invalid"))
-        return "Сверка неполная: в инвестиционном PDF есть неразборчивые строки выплат.";
+        return `${reused}Сверка неполная: в инвестиционном PDF есть неразборчивые строки выплат.`;
       if (
         item.proof_state === "stale" ||
         item.exceptions.includes("investment_proof_dependencies_changed")
       )
         return "Сверка PDF устарела после изменения источников.";
-      const reused = workflow?.files.some(
-        (file) => file.status === "reused" && matchesWorkflowFile(file, item),
-      )
-        ? "Использована ранее сохранённая сверка PDF. "
-        : "";
-      if (item.row_count === 0) return `${reused}В PDF нет строк выплат для сверки.`;
+      const review =
+        workflowRow?.status === "partial" && workflowRow.details?.length
+          ? "Часть операций требует сверки."
+          : "";
+      if (item.row_count === 0) return `${reused}${review || "В PDF нет строк выплат для сверки."}`;
       const pdfCounts =
         item.accepted_count != null && item.row_count != null
           ? `PDF ${item.accepted_count}/${item.row_count}`
@@ -1554,7 +1563,7 @@ export function BrokerSourcesIntake({
           ? `XML ${item.xml_linked_count}/${item.xml_count} выплат связаны`
           : "Связи с XML не подтверждены";
       const waiting = pendingPayoutDecisions ? payoutDecisionLabel(pendingPayoutDecisions) : "";
-      return reused + [pdfCounts, xmlCounts, waiting].filter(Boolean).join(" · ");
+      return reused + [pdfCounts, xmlCounts, waiting, review].filter(Boolean).join(" · ");
     };
     const incomePdfSummary = () => {
       if (item.row_count === 0) return "В депозитарном PDF нет выплат для проверки.";

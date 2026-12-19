@@ -2639,122 +2639,176 @@ it("recovers a lost investment PDF confirmation by reading its exact request", a
   expect(api.readProof).toHaveBeenCalledTimes(2);
 });
 
-it("links renamed copies of an investment PDF to one proof while retaining both attempts", async () => {
-  const xml = source("A", "a");
-  const route = { item: null, error: { code: "broker_source_investment_pdf", message: "PDF" } };
-  const preview = await api.previewProof();
-  api.previewProof.mockResolvedValueOnce(preview).mockResolvedValueOnce({
-    ...preview,
-    persistence: {
-      available: false,
-      reason_codes: ["investment_proof_already_saved"],
-      proof_ids: [8],
-      replacements: [],
-    },
-  });
-  api.reports.mockResolvedValue({
-    reports: [
-      {
-        proof_id: 8,
-        filename: "original.pdf",
-        pdf_sha256: "PDF-SHA",
-        status: "current",
-        financial_authority: "none",
-        covered_to: "2030-01-31",
-        interval: { closing_date: "2030-01-31" },
+it.each(["complete", "gap", "movement"])(
+  "links a renamed investment PDF to the original proof (%s)",
+  async (outcome) => {
+    const xml = source("A", "a");
+    const route = { item: null, error: { code: "broker_source_investment_pdf", message: "PDF" } };
+    const preview = await api.previewProof.getMockImplementation()?.();
+    if (outcome === "gap") preview.pdf_linked_payout_rows = 1;
+    if (outcome === "movement")
+      preview.intervals[0].unresolved_movements = [{ reason: "synthetic review" }];
+    api.previewProof.mockResolvedValueOnce(preview).mockResolvedValueOnce({
+      ...preview,
+      persistence: {
+        available: false,
+        reason_codes: ["investment_proof_already_saved"],
+        proof_ids: [8],
+        replacements: [],
       },
-    ],
-  });
-  const result = await processBrokerMonthlyFiles(
-    month,
-    [new File(["A"], "a.xml"), new File(["PDF"], "original.pdf"), new File(["PDF"], "copy.pdf")],
-    { items: [xml] },
-    [
-      { index: 0, item: xml, error: null },
-      { index: 1, ...route },
-      { index: 2, ...route },
-    ],
-    [
-      { index: 1, documentSha256: "PDF-SHA", filenameDigest: "first" },
-      { index: 2, documentSha256: "PDF-SHA", filenameDigest: "second" },
-    ],
-  );
-  expect(result.status).toBe("success");
-  expect(result.files.slice(1)).toMatchObject([
-    { name: "original.pdf", status: "processed", proofIds: [8] },
-    { name: "copy.pdf", status: "reused", proofIds: [8] },
-  ]);
-  expect(result.files[2].summary).toContain("Использована ранее сохранённая сверка");
-  expect(api.confirmProof).toHaveBeenCalledTimes(1);
-});
-
-it("reuses the exact current investment proof after Reload without another confirmation", async () => {
-  api.previewProof.mockResolvedValueOnce({
-    contract: "xml-pdf-source-return-preview-v1",
-    financial_apply_available: false,
-    close_available: false,
-    pdf_period: { covered_from: "2030-01-01", covered_to: "2030-01-31" },
-    pdf_payout_rows: 2,
-    pdf_linked_payout_rows: 2,
-    source_accounts: ["A"],
-    intervals: [
-      {
-        source_account: "A",
-        closing_date: "2030-01-31",
-        reconciliation: {
-          xml_payout_occurrences: 1,
-          linked_payout_occurrences: 1,
+    });
+    api.reports.mockResolvedValue({
+      reports: [
+        {
+          proof_id: 8,
+          filename: "original.pdf",
+          pdf_sha256: "PDF-SHA",
+          status: "current",
+          financial_authority: "none",
+          covered_to: "2030-01-31",
+          interval: { closing_date: "2030-01-31" },
         },
-        unresolved_movements: [],
-        unallocated_payouts: [],
-      },
-    ],
-    persistence: {
-      available: false,
-      reason_codes: ["investment_proof_already_saved"],
-      proof_ids: [8],
-      replacements: [],
-    },
-  });
-  api.reports.mockResolvedValueOnce({
-    reports: [
+      ],
+    });
+    const result = await processBrokerMonthlyFiles(
+      month,
+      [new File(["A"], "a.xml"), new File(["PDF"], "original.pdf"), new File(["PDF"], "copy.pdf")],
+      { items: [xml] },
+      [
+        { index: 0, item: xml, error: null },
+        { index: 1, ...route },
+        { index: 2, ...route },
+      ],
+      [
+        { index: 1, documentSha256: "PDF-SHA", filenameDigest: "first" },
+        { index: 2, documentSha256: "PDF-SHA", filenameDigest: "second" },
+      ],
+    );
+    const complete = outcome === "complete";
+    expect(result.status).toBe(complete ? "success" : "partial");
+    expect(result.files.slice(1)).toMatchObject([
       {
-        proof_id: 8,
-        pdf_sha256: "PDF-SHA",
-        pdf_linked_payout_rows: 1,
-        status: "current",
-        financial_authority: "none",
-        covered_to: "2030-01-31",
-        interval: { closing_date: "2030-01-31" },
+        name: "original.pdf",
+        status: complete ? "processed" : "partial",
+        proofIds: [8],
+        investmentProof: "saved",
       },
-    ],
-  });
-  api.reports.mockResolvedValueOnce({
-    reports: [
       {
-        proof_id: 9,
-        pdf_sha256: "PDF-SHA",
-        pdf_linked_payout_rows: 1,
-        filename: "investment.pdf",
-        status: "current",
-        financial_authority: "none",
-        covered_to: "2030-01-31",
-        interval: { closing_date: "2030-01-31" },
+        name: "copy.pdf",
+        status: complete ? "reused" : "partial",
+        proofIds: [8],
+        investmentProof: "reused",
       },
-    ],
-  });
-  const xml = new File(["A"], "a.xml");
-  const pdf = new File(["PDF"], "investment.pdf");
-  const item = source("A", "a");
-  const output = await processBrokerMonthlyFiles(month, [xml, pdf], { items: [item] }, [
-    { index: 0, item, error: null },
-    { index: 1, item: null, error: { code: "broker_source_investment_pdf", message: "PDF" } },
-  ]);
-  expect(output.status).toBe("success");
-  expect(api.confirmProof).not.toHaveBeenCalled();
-  expect(api.saveProofName).toHaveBeenCalledWith(12, "PDF-SHA", "investment.pdf");
-  expect(api.reports).toHaveBeenCalledTimes(2);
-});
+    ]);
+    expect(api.previewProof).toHaveBeenCalledTimes(2);
+    expect(result.files[2].summary).toContain("Использована ранее сохранённая сверка");
+    expect(api.confirmProof).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(["success", "save_failure", "read_failure", "preview_failure"])(
+  "requires exact investment proof name readback after Reload (%s)",
+  async (outcome) => {
+    if (outcome === "preview_failure")
+      api.previewProof.mockRejectedValueOnce(new Error("Другой набор XML."));
+    if (outcome === "save_failure") api.saveProofName.mockRejectedValueOnce(new Error("lost ACK"));
+    api.previewProof.mockResolvedValueOnce({
+      contract: "xml-pdf-source-return-preview-v1",
+      financial_apply_available: false,
+      close_available: false,
+      pdf_period: { covered_from: "2030-01-01", covered_to: "2030-01-31" },
+      pdf_payout_rows: 2,
+      pdf_linked_payout_rows: 2,
+      source_accounts: ["A"],
+      intervals: [
+        {
+          source_account: "A",
+          closing_date: "2030-01-31",
+          reconciliation: {
+            xml_payout_occurrences: 1,
+            linked_payout_occurrences: 1,
+          },
+          unresolved_movements: [],
+          unallocated_payouts: [],
+        },
+      ],
+      persistence: {
+        available: false,
+        reason_codes: ["investment_proof_already_saved"],
+        proof_ids: [8],
+        replacements: [],
+      },
+    });
+    api.reports.mockResolvedValueOnce({
+      reports: [
+        {
+          proof_id: 8,
+          pdf_sha256: "PDF-SHA",
+          pdf_linked_payout_rows: 1,
+          status: "current",
+          financial_authority: "none",
+          covered_to: "2030-01-31",
+          interval: { closing_date: "2030-01-31" },
+        },
+      ],
+    });
+    if (outcome === "read_failure") api.reports.mockRejectedValueOnce(new Error("GET failed"));
+    api.reports.mockResolvedValueOnce({
+      reports: [
+        {
+          proof_id: 9,
+          pdf_sha256: "PDF-SHA",
+          pdf_linked_payout_rows: 1,
+          filename: "investment.pdf",
+          status: "current",
+          financial_authority: "none",
+          covered_to: "2030-01-31",
+          interval: { closing_date: "2030-01-31" },
+        },
+      ],
+    });
+    const xml = new File(["A"], "a.xml");
+    const pdf = new File(["PDF"], "investment.pdf");
+    const item = source("A", "a");
+    const output = await processBrokerMonthlyFiles(
+      month,
+      [xml, pdf],
+      { items: [item] },
+      [
+        { index: 0, item, error: null },
+        { index: 1, item: null, error: { code: "broker_source_investment_pdf", message: "PDF" } },
+      ],
+      [{ index: 1, documentSha256: "PDF-SHA", filenameDigest: "investment-name" }],
+    );
+    expect(api.confirmProof).not.toHaveBeenCalled();
+    const attempt = output.files[1];
+    if (outcome === "success") {
+      expect(output.status).toBe("success");
+      expect(attempt).toMatchObject({ status: "reused", proofIds: [9] });
+      expect(api.saveProofName).toHaveBeenCalledWith(12, "PDF-SHA", "investment.pdf");
+      expect(api.reports).toHaveBeenCalledTimes(2);
+      return;
+    }
+    if (outcome === "preview_failure") {
+      expect(api.saveProofName).not.toHaveBeenCalled();
+      expect(attempt).toMatchObject({ status: "partial", investmentProof: "preview_failed" });
+      expect(attempt.summary).toContain("Другой набор XML");
+    } else {
+      expect(api.saveProofName).toHaveBeenCalledTimes(1);
+      expect(attempt).toMatchObject({ status: "unconfirmed", unconfirmed: "имени PDF" });
+    }
+    const oldProof = {
+      name: "Инвестиционный PDF",
+      sourceKind: "investment_pdf" as const,
+      documentSha256: "PDF-SHA",
+      filenameDigest: "unnamed",
+      proofIds: [8],
+      status: "processed" as const,
+      summary: "Сверка сохранена.",
+    };
+    expect(mergeBrokerWorkflowFiles([attempt], [oldProof])).toEqual([attempt]);
+  },
+);
 
 it.each([
   { pdfRows: 2, pdfLinked: 1, xmlCount: 1, xmlLinked: 1, pdfText: "1/2", xmlText: "1/1" },
