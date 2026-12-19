@@ -195,7 +195,7 @@ def _validate_sqlite_backup(path: Path, database: Database) -> None:
     candidate_connection: sqlite3.Connection | None = None
     live_connection: sqlite3.Connection | None = None
     try:
-        uri = f"file:{path.resolve().as_posix()}?mode=ro"
+        uri = path.resolve().as_uri() + "?mode=ro"
         candidate_connection = sqlite3.connect(uri, uri=True)
         integrity = candidate_connection.execute("PRAGMA integrity_check").fetchone()
         if integrity != ("ok",):

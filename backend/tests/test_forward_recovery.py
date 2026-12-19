@@ -164,7 +164,10 @@ def profile(tmp_path, old_snapshot, monkeypatch):
     (stable / ".git/HEAD").write_text("synthetic future detached HEAD")
     (stable / ".hermes-runtime-prepared.json").write_text("synthetic preparation proof")
     database = data / "finance.db"
-    (stable / ".env").write_text("HERMES_FINANCE_DATABASE_PATH=" + str(database) + "\n")
+    (stable / ".env").write_text(
+        f"HERMES_FINANCE_DATABASE_PATH={json.dumps(str(database), ensure_ascii=False)}\n",
+        encoding="utf-8",
+    )
     from hermes_finance import scratch_preflight
 
     monkeypatch.setattr(scratch_preflight, "_prepared", lambda _: None)
