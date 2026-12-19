@@ -239,6 +239,8 @@ def exception_views(session: Session, result: dict) -> list[dict]:
     rows = {r["id"]: r for r in result["operations"] if r["id"] is not None}
     for row in result["exceptions"]:
         reason = row["effective_reason"]
+        # Failed carry-over explains the review, but the original candidate determines its actions.
+        group_reason = row.get("kind_hint") if reason == "decision_not_transferred" else reason
         previous = next(
             (
                 r["previous"]
@@ -258,7 +260,7 @@ def exception_views(session: Session, result: dict) -> list[dict]:
                 operation_id=row["id"],
                 fingerprint=row["fingerprint"],
                 ordinal=row["ordinal"],
-                group=GROUPS.get(reason, "unknown_debit"),
+                group=GROUPS.get(group_reason, "unknown_debit"),
                 reason_code=reason,
                 date=row["operation_date"],
                 description=row["description"],

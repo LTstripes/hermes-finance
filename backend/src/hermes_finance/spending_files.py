@@ -7,13 +7,16 @@ import hashlib
 import json
 import re
 from collections import Counter
+from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Literal
 
 from hermes_finance.alfa_csv import AlfaRow, parse_alfa_csv, parse_date
 
 VERSION = "spending_diary_v1"
 UNCATEGORIZED = "Без категории"
+MAX_HISTORY_STATEMENT_BYTES = 16 * 1024 * 1024
 
 
 class FileProblem(ValueError):
@@ -65,6 +68,42 @@ def statement_period(filename: str) -> tuple[date, date] | None:
         except ValueError:
             pass
     return None
+
+
+@dataclass(frozen=True)
+class HistoryInspection:
+    month: str | None = None
+    row_count: int = 0
+    problem: (
+        Literal["invalid_file", "empty", "multiple_months", "period_mismatch", "too_large"] | None
+    ) = None
+
+
+def inspect_history_statement(filename: str, content: bytes) -> HistoryInspection:
+    """Route one complete CSV to a month without classifying or retaining its rows."""
+    if len(content) > MAX_HISTORY_STATEMENT_BYTES:
+        return HistoryInspection(problem="too_large")
+    if not filename.lower().endswith(".csv"):
+        return HistoryInspection(problem="invalid_file")
+    if not content.removeprefix(b"\xef\xbb\xbf").strip():
+        return HistoryInspection(problem="empty")
+    try:
+        parsed = parse_alfa_csv(content)
+    except ValueError:
+        return HistoryInspection(problem="invalid_file")
+    if parsed.errors:
+        return HistoryInspection(problem="invalid_file")
+    if not parsed.rows:
+        return HistoryInspection(problem="empty")
+    count = len(parsed.rows)
+    first = min(row.operation_date for row in parsed.rows)
+    last = max(row.operation_date for row in parsed.rows)
+    if (first.year, first.month) != (last.year, last.month):
+        return HistoryInspection(row_count=count, problem="multiple_months")
+    period = statement_period(filename)
+    if period and not (period[0] <= first and last <= period[1]):
+        return HistoryInspection(row_count=count, problem="period_mismatch")
+    return HistoryInspection(month=first.isoformat()[:7], row_count=count)
 
 
 def classify_alfa(row: AlfaRow) -> tuple[str, str | None]:

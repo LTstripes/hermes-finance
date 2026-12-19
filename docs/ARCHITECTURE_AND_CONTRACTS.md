@@ -388,6 +388,19 @@ Operation date spans alone never establish full coverage; source periods follow 
 
 API v1 (all under `/api/spending`, local only):
 
+- `POST /history/inspect` accepts a single multipart `statement` CSV (up to 16 MiB).
+  Each file is inspected independently, without a DB session or preview storage.
+  The no-store response contains only `{month,row_count,problem}`. A valid file
+  with one calendar month of operation dates returns `YYYY-MM`, the number of
+  rows and a null problem. A recognized filename period must contain every
+  operation date. A missing period does not block routing. Inspection establishes
+  neither coverage nor spending. File problems return HTTP 200 and a null month.
+  `multiple_months` and `period_mismatch` retain the parsed count. `invalid_file`
+  (including any unreadable row), `empty` and `too_large` return a count of zero.
+  A subsequent month preview still checks the complete file against current data.
+  The month preview marks exceptions on retained operations outside incoming
+  sets with `saved_only=true`. Resolve those in the saved month. If a draft
+  decision response is lost, rebuild the preview before allowing Apply.
 - `POST /uploads/preview`, `POST /uploads/apply`: multipart `file`, `source`,
   `month`; optional JSON `choices` (fingerprint, ordinal, action, category,
   duplicate_of_id), JSON `skip_error_lines`. Apply additionally requires
@@ -397,6 +410,9 @@ API v1 (all under `/api/spending`, local only):
   category proposals, outside-month/technical counts and the upload timing hint.
 - `PUT /operations/{id}/decision`: action/category/duplicate_of_id/remember;
   remember creates a merchant rule for expense/refund/not_spending decisions.
+  For an incoming refund candidate, the UI sends `remember=false` for
+  `not_spending` both in preview and during saved review. The choice affects
+  only that row. Existing merchant rules and transfer decisions are unchanged.
 - `GET /rules`, `PUT /rules`, `DELETE /rules/{id}`: scope/key/action/category.
   `GET /categories`, `PUT /categories/{id}`: display name and expense type.
 - `POST /links`: expense_entry_id, operation_ids, remember;

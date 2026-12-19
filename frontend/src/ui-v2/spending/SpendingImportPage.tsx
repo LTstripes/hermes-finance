@@ -1,9 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { ApiClientError } from "../../api/client";
 import {
   spendingApi,
+  type EntryLink,
   type FileKind,
   type PreviewDecision,
   type Resolution,
@@ -11,7 +12,7 @@ import {
   type SpendingMonth,
   type SpendingPreview,
 } from "../../api/spending";
-import { Button } from "../../components/ui";
+import { Button, ConfirmDialog } from "../../components/ui";
 import { formatMonthKey, pluralRu } from "../../lib/format";
 import { MonthNavigationGuard } from "../MonthNavigationGuard";
 import sheet from "../ReportSheet.module.css";
@@ -29,6 +30,7 @@ import {
   validMonth,
 } from "./common";
 import { needsDecision, type ResolvedException, SpendingExceptions } from "./SpendingExceptions";
+import { SpendingHistoryImport, type HistoryStep } from "./SpendingHistoryImport";
 import {
   FormatErrors,
   PreviewDetails,
@@ -237,12 +239,23 @@ function SavedReview({ month }: { month: string }) {
   );
 }
 
-function Upload({ month, changeMonth }: { month: string; changeMonth: (next: string) => void }) {
+type DraftChoice = ResolvedException | { separate: EntryLink };
+type UploadProps = { month: string } & (
+  | { history: HistoryStep }
+  | { changeMonth: (next: string) => void; startHistory: (files: File[]) => void }
+);
+
+function Upload(props: UploadProps) {
+  const { month } = props;
+  const history = "history" in props ? props.history : null;
   const navigate = useNavigate();
   const cache = useQueryClient();
-  const [files, setFiles] = useState<Files>({});
+  const [files, setFiles] = useState<Files>(() => (history ? { statement: history.file } : {}));
+  const [confirmSkip, setConfirmSkip] = useState(false);
+  const [choices, setChoices] = useState<DraftChoice[]>([]);
+  const [lostChoices, setLostChoices] = useState(false);
   const [preview, setPreview] = useState<SpendingPreview | null>(null);
-  const [resolved, setResolved] = useState<ResolvedException[]>([]);
+  const resolved = choices.filter((choice) => "item" in choice);
   const [confirmed, setConfirmed] = useState(false);
   const [skipped, setSkipped] = useState(false);
   const [busy, setBusy] = useState<Request | null>(null);
@@ -259,7 +272,8 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
   function changeFiles(kind: FileKind, file?: File) {
     setFiles((current) => ({ ...current, [kind]: file }));
     setPreview(null);
-    setResolved([]);
+    setChoices([]);
+    setLostChoices(false);
     setFailure(null);
     setConfirmed(false);
     setSkipped(false);
@@ -267,12 +281,14 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
   function begin(next: Request) {
     if (request.current) return false;
     request.current = next;
+    if (next === "apply" || next === "verify") history?.setPending(true);
     setBusy(next);
     setReceiptNote("");
     setFailure(null);
     return true;
   }
   function end() {
+    if (request.current === "apply" || request.current === "verify") history?.setPending(false);
     request.current = null;
     setBusy(null);
   }
@@ -281,7 +297,8 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
     setConfirmed(false);
     try {
       let next = await spendingApi.preview(month, files);
-      const carried: ResolvedException[] = [];
+      if (next.month !== month) throw new Error();
+      const carried: DraftChoice[] = [];
       if (replay) {
         if (skipped) {
           const lines = next.file_errors.flatMap((error) =>
@@ -290,7 +307,24 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
           if (lines.length)
             next = await spendingApi.decide(next.preview_id, { skip_error_lines: lines });
         }
-        for (const old of resolved) {
+        // Replay in confirmation order: separating a prior automatic match
+        // can free a purchase for a subsequent explicit link.
+        for (const old of choices) {
+          if ("separate" in old) {
+            if (
+              !next.entry_links.some(
+                (link) => JSON.stringify(link) === JSON.stringify(old.separate),
+              )
+            )
+              continue;
+            next = await spendingApi.decide(next.preview_id, {
+              entry_links: [
+                { expense_entry_id: old.separate.expense_entry_id, action: "separate" },
+              ],
+            });
+            carried.push(old);
+            continue;
+          }
           const item = next.exceptions.find(
             (entry) =>
               entry.id === old.item.id ||
@@ -298,7 +332,8 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
                 entry.fingerprint === old.item.fingerprint &&
                 entry.ordinal === old.item.ordinal),
           );
-          if (!item) continue;
+          if (!item || item.saved_only || item.group !== old.item.group) continue;
+          if (old.decision.action === "link" && old.decision.remember && !item.recurring) continue;
           const body = decisionBody(item, old.decision);
           if (!body) continue;
           if (
@@ -308,7 +343,14 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
             continue;
           if (
             old.decision.operation_ids?.some(
-              (id) => !item.candidates.some((candidate) => candidate.id === id),
+              (id) =>
+                !item.candidates.some((candidate) => candidate.id === id) ||
+                next.entry_links.some(
+                  (link) =>
+                    link.confirmed &&
+                    link.expense_entry_id !== item.expense_entry_id &&
+                    link.operation_ids.includes(id),
+                ),
             )
           )
             continue;
@@ -318,7 +360,8 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
       } else {
         setSkipped(false);
       }
-      setResolved(carried);
+      setLostChoices(replay && carried.length !== choices.length);
+      setChoices(carried);
       setPreview(next);
     } catch {
       setFailure("preview");
@@ -326,14 +369,27 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
       end();
     }
   }
-  async function decide(body: PreviewDecision, entry?: ResolvedException) {
+  // Each history month gets a fresh Upload instance, never a prefetched preview.
+  const started = useRef(false);
+  const heading = useRef<HTMLParagraphElement>(null);
+  const checkOnEntry = useEffectEvent(() => void check());
+  useEffect(() => {
+    if (!history || started.current) return;
+    started.current = true;
+    heading.current?.focus();
+    checkOnEntry();
+  }, [history]);
+
+  async function decide(body: PreviewDecision, entry?: DraftChoice) {
     if (!preview || !begin("decide")) return false;
     try {
       setPreview(await spendingApi.decide(preview.preview_id, body));
       setConfirmed(false);
       if (entry)
-        setResolved((previous) => [
-          ...previous.filter(({ item }) => item.id !== entry.item.id),
+        setChoices((previous) => [
+          ...previous.filter(
+            (old) => !("item" in old && "item" in entry && old.item.id === entry.item.id),
+          ),
           entry,
         ]);
       return true;
@@ -352,6 +408,10 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
   ) {
     cache.setQueryData(["spending", "month", month], saved);
     void cache.invalidateQueries({ queryKey: ["spending"], refetchType: "none" });
+    if (history) {
+      history.finish("saved", saved);
+      return;
+    }
     setLeaving(true);
     navigate(monthPath(month), { replace: true, state: { spending: { month, ...counts } } });
   }
@@ -373,7 +433,7 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
     }
   }
   async function apply() {
-    if (!preview || !begin("apply")) return;
+    if (!preview || blocked || !begin("apply")) return;
     let result: Awaited<ReturnType<typeof spendingApi.apply>>;
     try {
       result = await spendingApi.apply(preview.preview_id, confirmed, skipped);
@@ -387,7 +447,7 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
     try {
       const { month: applied, ...counts } = result;
       const saved = await spendingApi.month(month);
-      if (!readbackMatches(applied, saved)) throw new Error();
+      if (saved.month !== month || !readbackMatches(applied, saved)) throw new Error();
       finishApply(saved, counts);
     } catch {
       setFailure("readback");
@@ -405,9 +465,12 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
     files.statement && preview && !preview.sets.some((set) => set.kind === "statement"),
   );
   const stale = preview?.stale || failure === "stale";
+  // A lost decision response can leave the server draft ahead of the screen.
+  const needsRecheck = stale || failure === "decide" || failure === "preview";
   const blocked =
     busy !== null ||
-    stale ||
+    history?.blocked ||
+    needsRecheck ||
     failure === "readback" ||
     !preview?.applicable ||
     (preview.blocking.needs_removal_confirmation && !confirmed);
@@ -422,9 +485,24 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
       return row?.category ? { ...item, category: row.category } : item;
     }) ?? [];
   const deferred = exceptions.filter(needsDecision).length;
+  function skip() {
+    if (!request.current) history?.finish(failure === "readback" ? "uncertain" : "skipped");
+  }
+  const skipButton = history && (
+    <Button
+      disabled={busy !== null}
+      onClick={(event) => {
+        if (event.detail > 1) return;
+        if (choices.length || confirmed || failure === "readback") setConfirmSkip(true);
+        else skip();
+      }}
+    >
+      {failure === "readback" ? "Продолжить без подтверждения" : "Пропустить месяц"}
+    </Button>
+  );
   return (
     <>
-      {!leaving && (
+      {!history && !leaving && (
         <MonthNavigationGuard
           dirty={hasPreview && failure !== "readback"}
           pending={busy === "apply" || busy === "verify"}
@@ -433,51 +511,103 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
           discardLabel="Выйти"
         />
       )}
-      <UploadFiles
-        {...{ month, files, busy }}
-        changeFiles={changeFiles}
-        changeMonth={changeMonth}
-        onCheck={() => void check()}
-      />
+      {"changeMonth" in props ? (
+        <>
+          <UploadFiles
+            {...{ month, files, busy }}
+            changeFiles={changeFiles}
+            changeMonth={props.changeMonth}
+            onCheck={() => void check()}
+          />
+          {!files.statement && !files.manual && (
+            <div className={styles.fileField}>
+              <label className="btn btn--secondary">
+                Выбрать несколько выписок
+                <input
+                  aria-label="Выбрать несколько выписок"
+                  type="file"
+                  accept=".csv"
+                  multiple
+                  onChange={(event) => {
+                    const selected = Array.from(event.target.files ?? []);
+                    event.target.value = "";
+                    if (selected.length) props.startHistory(selected);
+                  }}
+                />
+              </label>
+              <span className={sheet.muted}>
+                Для истории выбери по одному CSV Альфа-Банка за месяц. Каждый месяц применишь
+                отдельно.
+              </span>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <p ref={heading} tabIndex={-1} className={styles.activeFile}>
+            <strong>{formatMonthKey(month)}</strong> · {props.history.file.name}
+            {busy === "preview" && " · Проверяем…"}
+          </p>
+          {(!preview?.sets.length || failure === "readback" || busy === "verify") && skipButton}
+          <ConfirmDialog
+            open={confirmSkip}
+            title={failure === "readback" ? "Продолжить без подтверждения?" : "Пропустить месяц?"}
+            description={
+              failure === "readback"
+                ? "Выписка могла сохраниться. Проверь расходы этого месяца отдельно."
+                : "Решения по этой выписке не сохранятся."
+            }
+            cancelLabel="Остаться"
+            confirmLabel={failure === "readback" ? "Продолжить" : "Пропустить"}
+            onCancel={() => setConfirmSkip(false)}
+            onConfirm={skip}
+          />
+        </>
+      )}
       {failure === "preview" && (
         <UiV2Notice title="Проверка не выполнена" retry={() => void check(hasPreview)}>
           Файлы не загружены, данные не изменились. Попробуй ещё раз.
         </UiV2Notice>
       )}
       {failure === "decide" && (
-        <UiV2Notice title="Не удалось принять решение" alert>
-          Попробуй ещё раз.
+        <UiV2Notice title="Не удалось подтвердить решение" alert>
+          Проверь файлы заново и повтори последнее решение.
         </UiV2Notice>
       )}
       {stale && (
-        <>
-          <UiV2Notice
-            title={`Расходы ${spendingMonthForm(month, "genitive")} изменились во время разбора файла`}
-            alert
-          >
-            Проверь файлы ещё раз.
-          </UiV2Notice>
-          <Button disabled={busy !== null} onClick={() => void check(true)}>
-            Проверить заново
-          </Button>
-        </>
+        <UiV2Notice
+          title={`Расходы ${spendingMonthForm(month, "genitive")} изменились во время разбора файла`}
+          alert
+        >
+          Проверь файлы ещё раз.
+        </UiV2Notice>
+      )}
+      {(stale || failure === "decide") && (
+        <Button disabled={busy !== null} onClick={() => void check(true)}>
+          Проверить заново
+        </Button>
       )}
       {(failure === "readback" || busy === "verify") && (
         <UiV2Notice title="Не удалось подтвердить сохранение" alert>
-          <p>
+          <span>
             {receiptNote ||
               "Можно проверить результат загрузки или открыть сохранённые расходы за месяц."}
-          </p>
-          <div className={styles.actions}>
+          </span>
+          <span className={styles.actions}>
             <Button disabled={busy !== null} onClick={() => void verifySave()}>
               {busy === "verify" ? "Проверяем сохранение…" : "Проверить сохранение ещё раз"}
             </Button>
             <Link to={monthPath(month)}>Открыть расходы месяца</Link>
-          </div>
+          </span>
         </UiV2Notice>
       )}
       {preview && failure !== "readback" && busy !== "verify" && (
         <>
+          {lostChoices && (
+            <UiV2Notice title="Не все решения перенесены" alert>
+              Данные изменились. Проверь операции и автоматические связи перед применением.
+            </UiV2Notice>
+          )}
           <FormatErrors preview={preview} />
           {preview.sets.length > 0 && (
             <div
@@ -489,10 +619,17 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
                   preview={preview}
                   confirmed={confirmed}
                   setConfirmed={setConfirmed}
-                  disabled={busy !== null || Boolean(stale)}
-                  onSeparate={(expense_entry_id) =>
-                    void decide({ entry_links: [{ expense_entry_id, action: "separate" }] })
-                  }
+                  disabled={busy !== null || Boolean(needsRecheck)}
+                  onSeparate={(expense_entry_id) => {
+                    const link = preview.entry_links.find(
+                      (item) => item.automatic && item.expense_entry_id === expense_entry_id,
+                    );
+                    if (!link) return;
+                    void decide(
+                      { entry_links: [{ expense_entry_id, action: "separate" }] },
+                      { separate: link },
+                    );
+                  }}
                 />
               </Section>
             </div>
@@ -503,6 +640,7 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
             <Section title="Нужно решить">
               {categories.isError && <UiV2WidgetState retry={() => void categories.refetch()} />}
               <SpendingExceptions
+                key={preview.preview_id}
                 items={
                   preview.sets.length > 0
                     ? exceptions.filter(
@@ -513,7 +651,7 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
                 resolved={resolved}
                 categories={categories.data ?? []}
                 month={month}
-                disabled={busy !== null || Boolean(stale) || !categories.data}
+                disabled={busy !== null || Boolean(needsRecheck) || !categories.data}
                 onResolve={(item, decision) => {
                   const body = decisionBody(item, decision);
                   if (body) void decide(body, { item, decision });
@@ -523,7 +661,7 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
                     <UnreadableRows
                       rows={manualRows}
                       skipped={skipped}
-                      disabled={busy !== null || Boolean(stale)}
+                      disabled={busy !== null || Boolean(needsRecheck)}
                       onSkip={(next) => {
                         void decide({
                           skip_error_lines: next
@@ -548,10 +686,18 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
                   <TotalChange preview={preview} />
                 </span>
                 <div className={styles.actions}>
-                  <Link className="btn btn--secondary" to={monthPath(month)}>
-                    Отмена
-                  </Link>
-                  <Button variant="primary" disabled={blocked} onClick={() => void apply()}>
+                  {skipButton || (
+                    <Link className="btn btn--secondary" to={monthPath(month)}>
+                      Отмена
+                    </Link>
+                  )}
+                  <Button
+                    variant="primary"
+                    disabled={blocked}
+                    onClick={(event) => {
+                      if (!history || event.detail <= 1) void apply();
+                    }}
+                  >
                     {busy === "apply" ? "Применяем…" : "Применить"}
                   </Button>
                 </div>
@@ -583,8 +729,24 @@ function Upload({ month, changeMonth }: { month: string; changeMonth: (next: str
   );
 }
 
+function UploadSession({ month }: { month: string }) {
+  const [, setParams] = useSearchParams();
+  const [historyFiles, setHistoryFiles] = useState<File[]>([]);
+  return historyFiles.length ? (
+    <SpendingHistoryImport files={historyFiles} reset={() => setHistoryFiles([])}>
+      {(active, history) => <Upload key={history.id} month={active} history={history} />}
+    </SpendingHistoryImport>
+  ) : (
+    <Upload
+      month={month}
+      changeMonth={(next) => setParams({ month: next })}
+      startHistory={setHistoryFiles}
+    />
+  );
+}
+
 export default function SpendingImportPage() {
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const requested = params.get("month");
   const month = requested ?? shiftMonth(currentMonth(), -1);
   const valid = validMonth(month) && params.getAll("month").length <= 1;
@@ -608,7 +770,7 @@ export default function SpendingImportPage() {
         ) : review ? (
           <SavedReview key={month} month={month} />
         ) : (
-          <Upload key={month} month={month} changeMonth={(next) => setParams({ month: next })} />
+          <UploadSession key={month} month={month} />
         )}
       </div>
     </UiV2Shell>
