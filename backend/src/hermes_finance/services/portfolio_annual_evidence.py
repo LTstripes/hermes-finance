@@ -6,7 +6,10 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from hermes_finance.services.returns_read_inputs import source_blockers
-from hermes_finance.services.source_money_classifications import default_classification
+from hermes_finance.services.source_money_classifications import (
+    default_classification,
+    source_reference,
+)
 from hermes_finance.services.source_monthly_returns import (
     _FINANCIAL_COMPLETENESS_BLOCKERS,
     _flow_coverage_complete,
@@ -144,6 +147,22 @@ def read_native_history(session, native, selected, native_scope):
         return None, None, None, (), {"overall_external_flows_incomplete"}, set()
 
 
+def _window_money_gaps(view, gaps, start, end):
+    """Filter only row-local gaps with a proven date. Keep the shared cache intact."""
+    outside = {
+        source_reference(view["id"], row)
+        for row in view["document"].get("money", [])
+        if view["covered_from"] <= row["date"] <= view["covered_to"]
+        and not start <= date.fromisoformat(row["date"]) <= end
+    }
+    return [
+        gap
+        for gap in gaps
+        if gap.code not in {"currency_unsupported", "classification_missing_legacy_intake"}
+        or gap.source_reference not in outside
+    ]
+
+
 def _read_native_history(session, native, selected, native_scope, *, window=None):
     """The comparison window only borrows B9 coverage, flow and adjustment rules."""
     reasons, estimates = set(), set()
@@ -202,6 +221,8 @@ def _read_native_history(session, native, selected, native_scope, *, window=None
         for key, flow in _money(session, view, None, gaps, payout_groups=payout_groups):
             if not window or start <= flow.event_date <= end:
                 groups[key].append(flow)
+        if window and gaps:
+            gaps = _window_money_gaps(view, gaps, start, end)
         if any(g.code != "broker_gift_external_flow" for g in gaps):
             reasons.add("overall_external_flows_incomplete")
 

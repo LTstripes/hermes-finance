@@ -682,3 +682,67 @@ def test_benchmark_checks_adjacent_eod_without_borrowing_later_activity(
         assert actual[0] is None and reason in actual[1]
     else:
         assert actual == baseline
+
+
+@pytest.mark.parametrize("currency", ["USD", "RUB"])
+@pytest.mark.parametrize(
+    ("event_date", "blocks"),
+    [
+        (START - timedelta(days=1), False),  # included in the opening EOD
+        (START, True),
+        (END, True),
+        (END + timedelta(days=12), False),
+        (END + timedelta(days=31), True),  # outside the statement itself
+    ],
+)
+def test_benchmark_overlapping_statement_money_gaps_keep_exact_dates_and_cached_history(
+    native_evidence, monkeypatch, currency, event_date, blocks
+):
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from hermes_finance.services import benchmark_evidence, portfolio_annual_evidence
+    from hermes_finance.services import source_monthly_returns as monthly
+
+    state = native_evidence
+    state.view["document"]["money"] = []
+    other = deepcopy(state.view)
+    other.update(
+        id=2,
+        document_sha256="synthetic-overlap",
+        covered_from=str(min(START, event_date)),
+        covered_to=str(END + timedelta(days=30)),
+    )
+    other["document"]["money"] = [
+        dict(
+            ordinal=1, source_account="SYNTH", currency=currency, date=str(event_date), amount="12"
+        )
+    ]
+    state.selected.append((SimpleNamespace(id=2), other, None))
+    # The live reader sees an unsupported currency or a missing legacy classification.
+    session = SimpleNamespace(info={monthly._SOURCE_SCOPE_READS: {}}, scalars=lambda query: ())
+    monkeypatch.setattr(monthly, "bound_import", lambda *a: None)
+    monkeypatch.setattr(portfolio_annual_evidence, "_money", monthly._money)
+    monkeypatch.setattr(
+        benchmark_evidence, "_source_read_inputs", lambda *a: (state.selected, {"SYNTH"})
+    )
+
+    def all_history_reasons():
+        return portfolio_annual_evidence._read_native_history(
+            session, "SYNTH", state.selected, {"SYNTH"}
+        )[4]
+
+    failure = "overall_external_flows_incomplete"
+    assert failure in all_history_reasons()
+    series, reasons = benchmark_evidence._native(session, "SYNTH", START - timedelta(days=1), END)
+    if blocks:
+        assert series is None and failure in reasons
+    else:
+        assert not reasons and series.flows[-1].amount_kopecks == 11000
+        state.blockers.add("unparsed_source_rows")
+        assert (
+            failure
+            in benchmark_evidence._native(session, "SYNTH", START - timedelta(days=1), END)[1]
+        )
+        state.blockers.clear()
+    assert failure in all_history_reasons()
