@@ -959,6 +959,10 @@ def test_monthly_capital_bridge_api_keeps_unexplained_separate(client, end, resi
     flow = change["flow_breakdown"]
     assert flow["basis"] == "monthly_flow_v1"
     assert flow["monthly_flow"] == _rub("0.00")
+    assert comparison["growth_sources"] == {
+        "personal_savings": _rub("0.00"),
+        "investment_and_passive_income_known_subtotal": _rub("0.00"),
+    }
     assert flow["unexplained"] == _rub(residual)
     assert flow["investment_market_change"]["amount"] == _rub("0.00")
     assert flow["investment_valuation_difference"]["amount"] == _rub("0.00")
@@ -1075,6 +1079,7 @@ def test_optional_capital_explanation_failure_preserves_closed_comparison(client
         read_cache._entries.clear()
         read_cache._size = 0
     expected["capital_change"] = None
+    del expected["growth_sources"]
     assert _comparison(client) == expected
     assert _comparison(client) == expected
     assert len(failures) == 2
@@ -1095,6 +1100,7 @@ def test_comparison_can_omit_unused_explanation_without_changing_other_fields(cl
     expected = _comparison(client)
     assert expected["capital_change"] is not None
     expected["capital_change"] = None
+    del expected["growth_sources"]
     monkeypatch.setattr(
         service,
         "monthly_capital_change",

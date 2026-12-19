@@ -1017,6 +1017,14 @@ not a separate explanation row. ExternalFlow is not added to monthly flow.
 Unknown funding or unrecorded spending remains in `unexplained`; no balancing
 amount is relabelled as a known component.
 
+Only the full closed-report comparison with a flow bridge supplies `growth_sources`.
+`personal_savings` is `monthly_flow` less the passive income included in that
+flow. `investment_and_passive_income_known_subtotal` combines that same income
+(including deposit interest and cash-flow-enabled passive OTHER) with the known
+market and physical gold changes. It preserves the flow's income perimeter,
+which can include payouts outside the capital roster. The component gaps and
+estimate flags still apply. Valuation difference and unexplained remain separate.
+
 Each investment, valuation-difference and gold component carries nullable `amount`,
 `known_subtotal`, per-account (gold: per-account/instrument) `items` and `reason_codes`. `amount` is
 NULL if any item is unavailable; a genuinely empty set is zero. The identity uses
@@ -15774,9 +15782,10 @@ The capital bridge reads only the required calendar-month result through the sam
 source/classification and exact-month proof rules as the full history. It does
 not calculate historical XIRR or build unrelated instrument projections. Pure
 bridge results may be reused only inside one coherent immutable read snapshot.
-Public summary and comparison defaults retain their explanation. Home explicitly
-requests `include_capital_change=false` on closed-report comparison and uses a
-separate query-cache identity; all other response fields are unchanged. The close
+Public summary and comparison defaults retain their explanation. Home first
+requests `include_capital_change=false` on closed-report comparison. After the main
+widgets settle it shares Capital's separate full-comparison cache for adjacent
+closed month-end snapshots. The close
 workflow skips the bridge because it never serializes or displays it.
 Summary and dashboard also accept `include_capital_change=false`, preserving all
 other response fields and using distinct frontend cache keys. The default remains

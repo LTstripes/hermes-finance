@@ -197,6 +197,8 @@ class CapitalChangeHint:
 class CapitalFlowBreakdown:
     start: RubleAmount
     monthly_flow: RubleAmount
+    personal_savings: RubleAmount
+    investment_and_passive_income_known_subtotal: RubleAmount
     investment_market_change: CapitalChangeComponent
     physical_gold_revaluation: CapitalChangeComponent
     unexplained: RubleAmount
@@ -210,6 +212,7 @@ def explain_capital_flow(
     start: RubleAmount,
     end: RubleAmount,
     monthly_flow: RubleAmount,
+    passive_income_in_flow: RubleAmount,
     investment_market_change: CapitalChangeComponent,
     physical_gold_revaluation: CapitalChangeComponent,
     investment_valuation_difference: CapitalChangeComponent = capital_change_component(()),
@@ -227,6 +230,14 @@ def explain_capital_flow(
         start=start,
         end=end,
         monthly_flow=monthly_flow,
+        # Regroup the same contributions for Home. Only passive income actually
+        # included in this flow moves across, never the analytics-only total.
+        personal_savings=RubleAmount(monthly_flow.kopecks - passive_income_in_flow.kopecks),
+        investment_and_passive_income_known_subtotal=RubleAmount(
+            passive_income_in_flow.kopecks
+            + investment_market_change.known_subtotal.kopecks
+            + physical_gold_revaluation.known_subtotal.kopecks
+        ),
         investment_market_change=investment_market_change,
         physical_gold_revaluation=physical_gold_revaluation,
         investment_valuation_difference=investment_valuation_difference,

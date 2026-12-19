@@ -249,6 +249,13 @@ def capital_change_to_out(result: MonthlyCapitalChange | None) -> MonthlyCapital
     )
 
 
+class CapitalGrowthSourcesOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    personal_savings: MoneyValue
+    investment_and_passive_income_known_subtotal: MoneyValue
+
+
 class ClosedReportComparisonOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -275,6 +282,9 @@ class ClosedReportComparisonOut(BaseModel):
     net_liquid_capital_reconciles: bool | None
     explanation: CapitalChangeExplanationOut | None
     capital_change: MonthlyCapitalChangeOut | None
+    growth_sources: CapitalGrowthSourcesOut | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class PassiveIncomeBreakdownOut(BaseModel):
@@ -508,8 +518,19 @@ def get_closed_report_comparison(
             == comparison.liquid_capital_net_delta.kopecks
         )
 
+    flow = comparison.capital_change.flow_breakdown if comparison.capital_change else None
     return ClosedReportComparisonOut(
         capital_change=capital_change_to_out(comparison.capital_change),
+        growth_sources=(
+            CapitalGrowthSourcesOut(
+                personal_savings=_money(flow.personal_savings),
+                investment_and_passive_income_known_subtotal=_money(
+                    flow.investment_and_passive_income_known_subtotal
+                ),
+            )
+            if flow is not None
+            else None
+        ),
         comparison_basis="latest_closed_to_previous_closed",
         availability=availability,
         asset_classes=list(comparison.asset_classes),
