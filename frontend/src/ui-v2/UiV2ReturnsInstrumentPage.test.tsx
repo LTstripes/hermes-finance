@@ -602,7 +602,7 @@ test("selected scope shows producer-owned price, payouts and result with redempt
   ).toHaveTextContent("+70 ₽");
   expect(region.getByText(/Погашение включено в стоимость и сделки/)).toBeVisible();
   expect(screen.getByText("В отчёте AI: source-account-2")).not.toBeVisible();
-  fireEvent.click(screen.getByText("Подробнее о расчёте по счетам"));
+  fireEvent.click(screen.getByText("Проверить результат по счетам"));
   expect(screen.getByText("В отчёте AI: source-account-2")).toBeVisible();
 });
 
@@ -635,6 +635,117 @@ test("a credited registration dividend is shown once even when the raw event is 
   fireEvent.click(await screen.findByText(/^Выплаты ·/));
   const table = within(screen.getByRole("table", { name: "Выплаты инструмента" }));
   expect(table.getAllByRole("row", { name: /24.05.2030.*Дивиденд.*123,45/ })).toHaveLength(1);
+  fireEvent.click(screen.getByText("Проверить результат по счетам"));
+  expect(screen.queryByText(/В списке зачислений бумаги его нет/)).toBeNull();
+});
+
+function bondCheckFixture() {
+  const card = instrumentCardFixture();
+  card.kind = "bond";
+  const [account] = card.accounts;
+  const detail = account.detail;
+  if (!detail?.clean) throw new Error("missing synthetic detail");
+  const clean = detail.clean;
+  account.clean = clean;
+  clean.opening_value.value = "9007199254740993";
+  clean.buys.value = "10001";
+  clean.sells.value = "9007199254740992";
+  clean.redemption.value = "10000";
+  clean.valuation_and_trades.value = "-2";
+  clean.coupons.value = clean.payouts.value = "125";
+  clean.pnl.value = clean.known_result.value = "123";
+  const credit = {
+    event_key: "coupon",
+    kind: "COUPON" as const,
+    event_date: "2030-05-16",
+    net_payout_kopecks: "125",
+  };
+  const sale = detail.analysis.events[0];
+  sale.accrued_interest_kopecks = "5";
+  detail.analysis.events.push({
+    ...sale,
+    ...credit,
+    source_references: ["synthetic-xml", "synthetic-pdf"],
+    cash_legs: [
+      {
+        role: "coupon",
+        date: credit.event_date,
+        account_cash_kopecks: "125",
+        instrument_flow_kopecks: "-125",
+        source_references: [],
+        ownership: "synthetic",
+      },
+    ],
+  });
+  detail.credited_payouts = [{ ...credit, event_key: "coupon/0" }];
+  const open = async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response(card)),
+    );
+    setup("/v2/returns/instrument/RU000A000002?detail_scope=source%3ASYNTH-A");
+    const trigger = await screen.findByText("Проверить результат по счетам");
+    fireEvent.click(trigger);
+    return trigger.closest("details");
+  };
+  return { account, detail, clean, open };
+}
+
+test("account check compares exact kopecks including opening value, one redemption and one XML/PDF credit", async () => {
+  const { open } = bondCheckFixture();
+  const check = await open();
+  expect(check).toHaveTextContent("Суммы за период сходятся до копейки");
+  expect(check).toHaveTextContent("Не подтверждена история с первой покупки");
+  expect(check).toHaveTextContent("1,25 ₽");
+  expect(check).not.toHaveTextContent("В списке зачислений бумаги его нет");
+});
+
+test("unknown and partial amounts never hide a one-kopeck mismatch or an unattributed credit", async () => {
+  const { clean, detail, open } = bondCheckFixture();
+  clean.opening_value.value = "9007199254740992";
+  clean.pnl.value = clean.dividends.value = null;
+  clean.payouts.status = "partial";
+  detail.analysis.events.push({
+    ...detail.analysis.events[1],
+    event_key: "unknown",
+    isin: null,
+    effective_isin: null,
+    counted: false,
+    current: false,
+  });
+  const check = await open();
+  expect(check).toHaveTextContent("Расхождение в расчёте — стоимость и сделки");
+  expect(check).toHaveTextContent("Неизвестно");
+  expect(check).toHaveTextContent("без привязки к бумаге в выписке есть купон 16.05.2030 · 1,25 ₽");
+  expect(check).not.toHaveTextContent("сходятся до копейки");
+});
+
+test("a stale statement, quantity mismatch, wrong valuation date and NKD conflict remain visible", async () => {
+  const { account, detail, clean, open } = bondCheckFixture();
+  account.proof_status = "stale";
+  account.valuation_date = "2030-05-30";
+  detail.analysis.closing.quantity = "3";
+  clean.buys.assumptions = ["source_nkd_conflict"];
+  const check = await open();
+  expect(check).toHaveTextContent("Подтверждение истории счёта устарело");
+  expect(check).toHaveTextContent("Нет оценки на конец периода");
+  expect(check).toHaveTextContent("На 31.05.2030 в выписке 3 шт.");
+  expect(check).toHaveTextContent("В карточке другое количество — 0");
+  expect(check).toHaveTextContent("НКД в документах расходится");
+  expect(check).not.toHaveTextContent("сходятся до копейки");
+});
+
+test("missing NKD and mismatched credited amounts prevent an affirmative check", async () => {
+  const { detail, open } = bondCheckFixture();
+  detail.analysis.events[0].accrued_interest_kopecks = null;
+  if (!detail.credited_payouts) throw new Error("missing synthetic credit");
+  detail.credited_payouts[0].net_payout_kopecks = "124";
+  const check = await open();
+  expect(check).toHaveTextContent("Не во всех сделках указан НКД");
+  expect(check).toHaveTextContent(
+    "Зачисления в списке (1,24 ₽) расходятся с выплатами в расчёте (1,25 ₽)",
+  );
+  expect(check).not.toHaveTextContent("сходятся до копейки");
 });
 
 test("unknown and genuine zero payout are not confused", async () => {
@@ -947,7 +1058,7 @@ test("partial component account sets are labelled known constituents without imp
   expect(screen.getByRole("heading", { name: "Из чего сложился результат" })).toBeVisible();
   expect(
     screen.getByText(
-      "Комиссии и налоги не входят в расчёт. НКД учтён в сделках, стоимости и купонах.",
+      "Комиссии и налоги не входят в расчёт. По облигациям берём суммы сделок и оценку с НКД, когда он известен. Купоны учитываем по зачислению.",
     ),
   ).toBeVisible();
   expect(
@@ -1184,7 +1295,7 @@ test.each(["2030-05-31", "2030-02-10"])(
     );
     expect(screen.queryByText(/Modified Dietz/)).toBeNull();
     expect(screen.queryByText(/1\s?572/)).toBeNull();
-    expect(screen.getByText("Подробнее о расчёте по счетам")).toBeInTheDocument();
+    expect(screen.getByText("Проверить результат по счетам")).toBeInTheDocument();
   },
 );
 

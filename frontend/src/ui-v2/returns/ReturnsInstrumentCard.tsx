@@ -38,6 +38,7 @@ import {
   visibleReturnReasons,
 } from "./ReturnsInfo";
 import { ReturnsInstrumentResult } from "./ReturnsInstrumentResult";
+import { InstrumentResultCheck } from "./InstrumentResultCheck";
 import { ReturnsResultMeta } from "./ReturnsResultMeta";
 import { InstrumentReferencePanel } from "./InstrumentReferencePanel";
 import { useAccountName } from "./useAccountName";
@@ -319,7 +320,7 @@ export function ReturnsInstrumentCard({
                         [
                           "Зафиксировано",
                           data.aggregate.realized_result,
-                          "Результат продаж и погашений за вычетом FIFO-стоимости выбывших лотов, плюс полученные купоны и дивиденды. НКД учтён в стоимости сделок; комиссии и налоги исключены.",
+                          "Результат продаж и погашений за вычетом FIFO-стоимости выбывших лотов, плюс полученные купоны и дивиденды. Комиссии и налоги исключены.",
                         ],
                         [
                           "В цене",
@@ -499,7 +500,8 @@ export function ReturnsInstrumentCard({
                 </p>
               )}
               <p className={sheet.muted}>
-                Комиссии и налоги не входят в расчёт. НКД учтён в сделках, стоимости и купонах.
+                Комиссии и налоги не входят в расчёт. По облигациям берём суммы сделок и оценку с
+                НКД, когда он известен. Купоны учитываем по зачислению.
               </p>
             </div>
           </section>
@@ -578,9 +580,14 @@ export function ReturnsInstrumentCard({
                 </table>
               </div>
               <details className={styles.details}>
-                <summary>Подробнее о расчёте по счетам</summary>
+                <summary>Проверить результат по счетам</summary>
+                <p>
+                  На каждом счёте из конечной стоимости вычитаем начальную и покупки. Прибавляем
+                  продажи, погашение и полученные выплаты. Сделки берём по дате расчётов, выплаты —
+                  по дате зачисления.
+                </p>
                 {data.accounts.map((account) => (
-                  <section key={account.scope}>
+                  <section key={account.scope} className={styles.accountCheck}>
                     <h3>{accountName(account.scope, account.label)}</h3>
                     {account.ai_account_ref && <small>В отчёте AI: {account.ai_account_ref}</small>}
                     <ReturnsResultMeta
@@ -619,29 +626,13 @@ export function ReturnsInstrumentCard({
                       }
                       reasonCodes={account.reason_codes.filter((code) => !shownCaveats.has(code))}
                     />
-                    {account.clean && (
-                      <div>
-                        <h4>Составляющие результата</h4>
-                        {(
-                          [
-                            ["Покупки", account.clean.buys],
-                            ["Продажи", account.clean.sells],
-                            ["Купоны", account.clean.coupons],
-                            ["Дивиденды", account.clean.dividends],
-                            ["Погашение", account.clean.redemption],
-                          ] as const
-                        )
-                          .filter(([, part]) => part.value !== null)
-                          .map(([label, part]) => (
-                            <p key={label}>
-                              {label}: {displayMetric(cleanMetric(part))}
-                              {part.status === "partial" && " · включены не все операции"}
-                            </p>
-                          ))}
-                      </div>
-                    )}
+                    <InstrumentResultCheck account={account} bond={data.kind === "bond"} />
                   </section>
                 ))}
+                <p>
+                  XML и PDF могут подтверждать одну выплату. Сверка сумм не проверяет все отказы и
+                  операции без привязки к бумаге.
+                </p>
                 <p>
                   «На вложенное» — результат позиции к сумме покупок, без пересчёта на год. Годовая
                   — XIRR по датам покупок, продаж и выплат; показывается после среднего срока
