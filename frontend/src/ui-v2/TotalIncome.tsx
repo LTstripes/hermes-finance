@@ -32,6 +32,14 @@ function Coverage({ window, target = 12 }: { window: TotalIncomeWindow; target?:
   ) : null;
 }
 
+function Swatch({ fill }: { fill: string }) {
+  return (
+    <svg width="18" height="14" aria-hidden="true">
+      <rect width="18" height="14" rx="2" fill={fill} />
+    </svg>
+  );
+}
+
 function IncomeChart({ data, window }: { data: Income; window: TotalIncomeWindow }) {
   const id = useId().replace(/:/g, "");
   const container = useRef<HTMLDivElement>(null);
@@ -51,6 +59,8 @@ function IncomeChart({ data, window }: { data: Income; window: TotalIncomeWindow
   );
   const bonus = geometry(window.bonus_smoothed_monthly);
   const showBonus = bonus > 0;
+  const estimateFill = `url(#${id}-estimate)`;
+  const bonusFill = `url(#${id}-bonus)`;
   const stacks = points.map((point) => [
     geometry(point.salary_net),
     geometry(point.passive_actual),
@@ -140,11 +150,11 @@ function IncomeChart({ data, window }: { data: Income; window: TotalIncomeWindow
                     const fill =
                       layer === 0
                         ? point.salary_is_estimate
-                          ? `url(#${id}-estimate)`
+                          ? estimateFill
                           : "var(--c-bond)"
                         : layer === 1
                           ? "var(--c-dep)"
-                          : `url(#${id}-bonus)`;
+                          : bonusFill;
                     const y1 = y(base),
                       y2 = y(base + value);
                     const cap = !parts
@@ -214,13 +224,13 @@ function IncomeChart({ data, window }: { data: Income; window: TotalIncomeWindow
             >
               <strong>{formatMonth(current.year, current.month)}</strong>
               <dl>
-                <dt>{current.salary_is_estimate ? "Зарплата · оценка" : "Зарплата"}</dt>
+                <dt>{current.salary_is_estimate ? "Зарплата · оценка" : "Зарплата · факт"}</dt>
                 <dd className="num">{moneyText(current.salary_net)}</dd>
                 <dt>Пассивный доход</dt>
                 <dd className="num">{moneyText(current.passive_actual)}</dd>
                 {showBonus && (
                   <>
-                    <dt>Премия в месяц</dt>
+                    <dt>Премия в пересчёте на месяц</dt>
                     <dd className="num">{moneyText(window.bonus_smoothed_monthly)}</dd>
                   </>
                 )}
@@ -230,18 +240,26 @@ function IncomeChart({ data, window }: { data: Income; window: TotalIncomeWindow
         </div>
       </div>
       <div className={styles.legend}>
+        {points.some((point) => !point.salary_is_estimate) && (
+          <span>
+            <Swatch fill="var(--c-bond)" />
+            Зарплата · факт
+          </span>
+        )}
+        {points.some((point) => point.salary_is_estimate) && (
+          <span>
+            <Swatch fill={estimateFill} />
+            Зарплата · оценка
+          </span>
+        )}
         <span>
-          <i style={{ background: "var(--c-bond)" }} />
-          Зарплата
-        </span>
-        <span>
-          <i style={{ background: "var(--c-dep)" }} />
+          <Swatch fill="var(--c-dep)" />
           Пассивный доход
         </span>
         {showBonus ? (
           <span data-testid="total-income-bonus-legend">
-            <i className={styles.bonus} />
-            Премия · в месяц
+            <Swatch fill={bonusFill} />
+            Премия в пересчёте на месяц
           </span>
         ) : null}
         {window.monthly_average !== null ? <span>┄ В месяц в среднем</span> : null}
