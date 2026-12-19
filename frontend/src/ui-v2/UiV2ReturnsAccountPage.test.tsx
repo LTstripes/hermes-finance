@@ -517,6 +517,61 @@ test.each(["contract", "interval", "endpoint"])(
   },
 );
 
+test("slow monthly requests announce once per selection without fetching or moving focus", async () => {
+  vi.useFakeTimers();
+  try {
+    const pending: ((response: Response) => void)[] = [];
+    install((url) =>
+      url.pathname.endsWith("overview")
+        ? new Promise((resolve) => pending.push(resolve))
+        : undefined,
+    );
+    const { unmount } = setup(
+      `/v2/returns/account?scope=source:SYNTH-A&start=${may.start}&end=${may.end}`,
+    );
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const slow = /Загрузка идёт дольше обычного/;
+    await advance(20);
+    const other = screen.getByRole("button", { name: "Учебный счёт Б" });
+    other.focus();
+    await advance(14_979);
+    expect(screen.queryByText(slow)).toBeNull();
+    expect(screen.getByText("Обычно до 15 секунд.")).toBeVisible();
+    await advance(1);
+    expect(screen.getByText(slow).closest('[role="status"]')).toHaveAttribute(
+      "aria-live",
+      "polite",
+    );
+    expect(screen.queryByText("Обычно до 15 секунд.")).toBeNull();
+    expect(other).toHaveFocus();
+    expect(pending).toHaveLength(1);
+    fireEvent.click(other);
+    await advance(20);
+    expect(screen.queryByText(slow)).toBeNull();
+    await act(async () => pending[0](response(overviewFixture())));
+    await advance(15_000);
+    expect(screen.getByText(slow)).toBeVisible();
+    expect(pending).toHaveLength(2);
+    choosePeriod("2030-03-31", "2030-04-29");
+    await advance(20);
+    expect(screen.queryByText(slow)).toBeNull();
+    expect(pending).toHaveLength(3);
+    await act(async () => pending[2](response({}, 503)));
+    await advance(15_100);
+    expect(screen.queryByText(slow)).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("Не удалось загрузить");
+    fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    await advance(20);
+    expect(pending).toHaveLength(4);
+    expect(screen.getByText("Обычно до 15 секунд.")).toBeVisible();
+    unmount();
+    await advance(15_000);
+    expect(pending).toHaveLength(4);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("late account response cannot populate the new scope; error hides cached financial results", async () => {
   let resolveA: (r: Response) => void = () => {};
   let fail = false;
