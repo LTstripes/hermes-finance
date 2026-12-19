@@ -65,11 +65,11 @@ test("an assumption, a conflicting choice and missing cash are not a confirmed r
   expect(payoutExceptions(account)[0]).toContain("Сведения об одной возможной выплате");
 });
 
-test("only unresolved payout hints in the selected account and period", () => {
+test("only unresolved or conflicting payout hints in the selected account and period", () => {
   const { account, events, row } = sample();
   events.push(
-    { ...row, kind: "COUPON" },
-    { ...row, kind: "DIVIDEND" },
+    { ...row, kind: "COUPON", reason_codes: ["unattributed_income"] },
+    { ...row, kind: "DIVIDEND", reason_codes: ["payout_link_missing"] },
     { ...row, reason_codes: ["unrecognized_money"] },
     { ...row, isin: "RU000A000099" },
     { ...row, native_source_account: "SYNTH-B" },

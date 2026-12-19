@@ -5,7 +5,7 @@ import { money } from "../SourceInstrumentDetail";
 import type { CleanInstrument, InstrumentCard } from "./cards";
 import styles from "./InstrumentCard.module.css";
 import { compareDecimal, dateLabel, validDate } from "./model";
-import { payoutExceptions } from "./payoutExceptions";
+import { conflictingPayoutType, payoutExceptions } from "./payoutExceptions";
 
 type Account = InstrumentCard["accounts"][number];
 type Part = CleanInstrument["pnl"];
@@ -26,8 +26,7 @@ function matches(total: Part, added: Part[], deducted: Part[] = []) {
 }
 
 function endpointCheck(point: InstrumentEndpoint<string>, part: Part, label: string) {
-  // The clean projection may use an analytical zero or a bond statement total.
-  // Do not derive either here or compare a bare reported price with an economic value.
+  // A reported bond price alone is not an economic value.
   if (part.value == null) return null;
   if (point.reason_codes.includes("bond_valuation_basis_unknown"))
     return `На ${label} периода не подтверждено, как в оценке учтён НКД.`;
@@ -37,6 +36,52 @@ function endpointCheck(point: InstrumentEndpoint<string>, part: Part, label: str
   if (value !== part.value)
     return `Стоимость на ${label} периода расходится с оценкой на ${dateLabel(point.date)} (${money(value)}).`;
   return null;
+}
+
+function endpointGaps({ clean, detail }: Account) {
+  if (!clean || !detail) return [];
+  const { opening, closing, coverage } = detail.analysis;
+  const explained = new Set<string>();
+  const gaps: string[] = [];
+  for (const [point, part, label] of [
+    [opening, clean.opening_value, "начало"],
+    [closing, clean.closing_value, "конец"],
+  ] as const) {
+    // _clean_endpoint accepts a proved empty position without a printed value.
+    if (
+      /^-?0+(?:\.0+)?$/.test(point.quantity ?? "") &&
+      (point.reported_value_kopecks === null || point.reported_value_kopecks === "0") &&
+      point.economic_value_kopecks === null &&
+      point.reason_codes.every(
+        (code) => code === "bond_valuation_basis_unknown" || code === "missing_endpoint",
+      ) &&
+      comparable(part)
+    ) {
+      if (part.value !== "0")
+        gaps.push(
+          `Стоимость на ${label} периода расходится с нулевым остатком на ${dateLabel(point.date)}.`,
+        );
+      else {
+        for (const code of point.reason_codes) explained.add(code);
+      }
+      continue;
+    }
+    const gap = endpointCheck(point, part, label);
+    if (gap) gaps.push(gap);
+  }
+  if (
+    !gaps.length &&
+    [coverage.endpoints, coverage.valuation].some(
+      ({ complete, reason_codes }) =>
+        !complete &&
+        (!reason_codes.length ||
+          clean.opening_value.value == null ||
+          clean.closing_value.value == null ||
+          reason_codes.some((code) => !explained.has(code))),
+    )
+  )
+    gaps.push("Не подтверждена стоимость на границах периода.");
+  return gaps;
 }
 
 // As in clean_trade_date, the linked principal takes precedence over settlement.
@@ -199,8 +244,8 @@ function payoutEvidence({ detail, clean }: Account) {
         issue = `Зачисление ${dateLabel(row.event_date)} (${money(row.net_payout_kopecks)}) не совпадает с операцией ${dateLabel(leg.date)} (${money(leg.account_cash_kopecks)}).`;
       seen.add(key);
     });
-    if (!linked) missing.set(event.event_key, event);
-    else if (unmatched) issue = "В списке зачислений есть только часть выплаты за период.";
+    if (!linked && !conflictingPayoutType(event)) missing.set(event.event_key, event);
+    if (linked && unmatched) issue = "В списке зачислений есть только часть выплаты за период.";
   }
   if (seen.size !== byKey.size) issue = "Не для каждого зачисления найдена исходная операция.";
   return { missing, issue };
@@ -257,8 +302,6 @@ export function InstrumentResultCheck({ account, bond }: { account: Account; bon
       p.reason_codes.includes("source_nkd_conflict"),
   );
   const { missing, issue } = payoutEvidence(account);
-  const openingGap = analysis && endpointCheck(analysis.opening, opening_value, "начало");
-  const closingGap = analysis && endpointCheck(analysis.closing, closing_value, "конец");
   const gaps = [
     account.proof_status !== "current" &&
       {
@@ -275,13 +318,7 @@ export function InstrumentResultCheck({ account, bond }: { account: Account; bon
       (coverage?.events.reason_codes.includes("incomplete_source_coverage")
         ? reasonCopy("incomplete_source_coverage", { surface: "returns" }).message
         : "Есть неподтверждённые операции."),
-    openingGap,
-    closingGap,
-    !openingGap &&
-      !closingGap &&
-      coverage &&
-      (!coverage.endpoints.complete || !coverage.valuation.complete) &&
-      "Не подтверждена стоимость на границах периода.",
+    ...endpointGaps(account),
     coverage?.payouts.reason_codes.includes("pdf_xml_payout_mismatch")
       ? reasonCopy("pdf_xml_payout_mismatch", { surface: "returns" }).message
       : coverage && !coverage.payouts.complete && "Не все выплаты подтверждены.",

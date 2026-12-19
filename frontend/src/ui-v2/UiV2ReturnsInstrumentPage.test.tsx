@@ -901,6 +901,39 @@ test("a comparable dividend discrepancy is visible even when the coupon is unkno
   expect(check).not.toHaveTextContent("Купоны по зачислениям");
 });
 
+test.each([
+  ["COUPON", "payout_classification_conflict"],
+  ["DIVIDEND", "overlap_flow_choice_conflict"],
+] as const)(
+  "a disputed %s classification is shown once without assigning the kind or security",
+  async (kind, reason) => {
+    const { detail, open } = bondCheckFixture();
+    const credit = detail.analysis.events[1];
+    const event = {
+      ...credit,
+      kind,
+      event_key: "disputed",
+      classification: kind.toLowerCase(),
+      classification_origin: "user_choice",
+      classification_status: "confirmed",
+      isin: kind === "COUPON" ? null : credit.isin,
+      effective_isin: null,
+      current: false,
+      counted: false,
+      reason_codes: [reason],
+      cash_legs: [{ ...credit.cash_legs[0], ownership: "disputed" }],
+    };
+    detail.analysis.events.push(event, event);
+    const check = await open();
+    expect(
+      screen.getAllByText(
+        /Возможная выплата по счёту 16.05.2030 · 1,25 ₽. Вид операции не подтверждён/,
+      ),
+    ).toHaveLength(1);
+    expect(check).not.toHaveTextContent(/в выписке есть|Таких операций|Не принимать|сходятся/);
+  },
+);
+
 test("unknown and partial amounts never hide a one-kopeck mismatch or an unattributed credit", async () => {
   const { clean, detail, open } = bondCheckFixture();
   clean.opening_value.value = "9007199254740992";
@@ -943,6 +976,50 @@ test("one kopeck in the economic opening value prevents a false match even when 
   expect(check).toHaveTextContent("Стоимость на начало периода расходится с оценкой на 30.04.2030");
   expect(check).not.toHaveTextContent("сходятся до копейки");
 });
+
+test.each(["0", null])(
+  "a proved zero balance needs no separate NKD valuation (reported %s)",
+  async (reported) => {
+    const { detail, open } = bondCheckFixture();
+    const { closing, coverage } = detail.analysis;
+    closing.quantity = "0.00";
+    closing.reported_value_kopecks = reported;
+    closing.economic_value_kopecks = null;
+    closing.valuation_basis = "reported_unknown";
+    closing.reason_codes = ["bond_valuation_basis_unknown"];
+    if (reported === null) {
+      closing.reason_codes.push("missing_endpoint");
+      coverage.endpoints = { complete: false, reason_codes: ["missing_endpoint"] };
+    }
+    coverage.valuation = { complete: false, reason_codes: closing.reason_codes };
+    const check = await open();
+    expect(check).toHaveTextContent("сходятся до копейки");
+    expect(check).not.toHaveTextContent(/как в оценке учтён НКД|Не подтверждена стоимость/);
+  },
+);
+
+test.each(["value", "other reason", "unrelated coverage"] as const)(
+  "zero quantity cannot hide a discrepancy (%s)",
+  async (field) => {
+    const { clean, detail, open } = bondCheckFixture();
+    const { closing, coverage } = detail.analysis;
+    closing.economic_value_kopecks = null;
+    closing.reason_codes = ["bond_valuation_basis_unknown"];
+    if (field === "value") clean.closing_value.value = "1";
+    if (field === "other reason") closing.reason_codes.push("quantity_value_conflict");
+    if (field === "unrelated coverage")
+      coverage.valuation = { complete: false, reason_codes: ["face_value_assumed"] };
+    const check = await open();
+    expect(check).toHaveTextContent(
+      field === "value"
+        ? "расходится с нулевым остатком"
+        : field === "other reason"
+          ? "как в оценке учтён НКД"
+          : "Не подтверждена стоимость",
+    );
+    expect(check).not.toHaveTextContent("сходятся");
+  },
+);
 
 test("the analytical zero has no invented broker row and an uncertain NKD basis is disclosed", async () => {
   const { detail, open } = bondCheckFixture();
