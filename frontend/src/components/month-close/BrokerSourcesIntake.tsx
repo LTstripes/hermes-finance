@@ -538,7 +538,6 @@ export function BrokerSourcesIntake({
           const sourceRecovered = previous?.unconfirmed === "списка источников";
           const row: BrokerWorkflowResult["files"][number] = {
             ...previousWithoutFinancialFacts,
-            ...(sourceRecovered ? { details: undefined } : {}),
             name: item.filename || "Выписка",
             status: unresolvedFinancialWrite
               ? "unconfirmed"

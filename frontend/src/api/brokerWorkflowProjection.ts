@@ -150,6 +150,17 @@ function payoutCountFromLabel(value?: string) {
   return Number.isSafeInteger(count) ? count : null;
 }
 
+function restoredXmlSummary(row: BrokerWorkflowFileResult) {
+  if (row.summary !== MISSING_XML_READBACK_SUMMARY) return row.summary;
+  return hasUnresolvedFinancialWrite(row)
+    ? `Финансовая запись (${row.unconfirmed}) не подтверждена актуальным чтением.`
+    : "Оригинал сохранён; финансовая запись для этой версии не подтверждена.";
+}
+
+function restoredXmlDetails(row: BrokerWorkflowFileResult) {
+  return row.details?.filter((detail) => detail !== MISSING_XML_READBACK_SUMMARY);
+}
+
 export function projectBrokerXmlSourceRow(
   row: BrokerWorkflowFileResult,
   source: BrokerSource,
@@ -208,12 +219,13 @@ export function projectBrokerXmlSourceRow(
       (choice) => choice.classification === "unknown" && choice.status === "confirmed",
     ).length ?? 0;
   const summary = unresolvedEarlierWrite
-    ? row.summary
+    ? restoredXmlSummary(row)
     : hasConfirmedFacts
       ? `Счёт «${row.accountName ?? "Счёт"}»: позиции ${row.positions}; остаток ${row.endingCash == null ? "не подтверждён" : formatMoney(row.endingCash)}; сделки ${row.trades}; ${payoutIssues.length ? `к решению: ${payoutDecisionCountLabel(payoutIssues.length)}` : `выплаты ${payouts}`}${declinedOperationCount ? `; отклонено операций: ${declinedOperationCount}` : ""}${row.attemptNeedsReview ? "; денежные операции также требуют проверки" : ""}${sourceNeedsReview ? `; замечания источника: ${projectedIssues.length || "требуют проверки"}` : ""}.`
-      : row.summary;
+      : restoredXmlSummary(row);
   return {
     ...row,
+    details: restoredXmlDetails(row),
     sourceProjectionFingerprint: sourceProjectionFingerprint(source),
     sourceKind: source.kind,
     identityKey:
@@ -409,19 +421,9 @@ export function mergeBrokerWorkflowFiles(
           ...updated,
           status: "unconfirmed",
           unconfirmed: previous.unconfirmed,
-          summary:
-            previous.summary === MISSING_XML_READBACK_SUMMARY
-              ? `Финансовая запись (${previous.unconfirmed}) не подтверждена актуальным чтением.`
-              : previous.summary,
+          summary: restoredXmlSummary(previous),
           confirmed: previous.confirmed,
-          details: [
-            ...new Set([
-              ...(previous.details ?? []).filter(
-                (detail) => detail !== MISSING_XML_READBACK_SUMMARY,
-              ),
-              ...(next.details ?? []),
-            ]),
-          ],
+          details: [...new Set([...(restoredXmlDetails(previous) ?? []), ...(next.details ?? [])])],
           financialReadbackVerified: false,
         },
       ];

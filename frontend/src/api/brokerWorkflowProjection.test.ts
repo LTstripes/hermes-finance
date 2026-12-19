@@ -391,6 +391,9 @@ it("keeps an unresolved Money phase across missing XML and base-receipt recovery
     financialReadbackVerified: false,
   });
   expect(recovered.positions).toBe(3);
+  const restored = projectBrokerXmlSourceRow(missing, source());
+  expect(restored.summary).toContain("Денежные операции");
+  expect(JSON.stringify(restored)).not.toContain("XML-выписка отсутствует");
   expect(recovered.summary).toContain("Денежные операции");
   expect(JSON.stringify(recovered)).not.toContain("XML-выписка отсутствует");
 });
