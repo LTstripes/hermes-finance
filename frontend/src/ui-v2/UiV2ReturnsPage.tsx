@@ -430,55 +430,56 @@ export default function UiV2ReturnsPage() {
             Обновляем…
           </p>
         )}
-        {data && (
-          <>
-            <div className={layout.toolbar}>
-              {data.source_accounts.length <= 4 ? (
-                <fieldset className={sheet.segmented} aria-label="Счета">
-                  {[{ scope: "all", label: "Все счета" }, ...data.source_accounts].map(
-                    (account) => (
-                      <button
-                        type="button"
-                        key={account.scope}
-                        aria-pressed={scope === account.scope}
-                        title={
-                          data.source_accounts.find((a) => a.scope === account.scope)?.account_link
-                            ?.source_account_id
-                        }
-                        onClick={() =>
-                          change({ accounts: account.scope === "all" ? null : account.scope })
-                        }
-                      >
-                        {label(account.scope, account.label)}
-                      </button>
-                    ),
-                  )}
-                </fieldset>
-              ) : (
-                <label className={sheet.select}>
-                  Счета
-                  <select
-                    aria-label="Счета"
-                    value={scope}
-                    onChange={(e) =>
-                      change({ accounts: e.target.value === "all" ? null : e.target.value })
+        {/* Keep batch feedback mounted while replacing the financial snapshot. */}
+        {query.data && (
+          <div className={layout.toolbar}>
+            {!data ? null : data.source_accounts.length <= 4 ? (
+              <fieldset className={sheet.segmented} aria-label="Счета">
+                {[{ scope: "all", label: "Все счета" }, ...data.source_accounts].map((account) => (
+                  <button
+                    type="button"
+                    key={account.scope}
+                    aria-pressed={scope === account.scope}
+                    title={
+                      data.source_accounts.find((a) => a.scope === account.scope)?.account_link
+                        ?.source_account_id
+                    }
+                    onClick={() =>
+                      change({ accounts: account.scope === "all" ? null : account.scope })
                     }
                   >
-                    <option value="all">Все счета</option>
-                    {data.source_accounts.map((account) => (
-                      <option
-                        key={account.scope}
-                        value={account.scope}
-                        title={account.account_link?.source_account_id}
-                      >
-                        {label(account.scope, account.label)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              <InstrumentReferenceBatchAction isins={referenceIsins} />
-            </div>
+                    {label(account.scope, account.label)}
+                  </button>
+                ))}
+              </fieldset>
+            ) : (
+              <label className={sheet.select}>
+                Счета
+                <select
+                  aria-label="Счета"
+                  value={scope}
+                  onChange={(e) =>
+                    change({ accounts: e.target.value === "all" ? null : e.target.value })
+                  }
+                >
+                  <option value="all">Все счета</option>
+                  {data.source_accounts.map((account) => (
+                    <option
+                      key={account.scope}
+                      value={account.scope}
+                      title={account.account_link?.source_account_id}
+                    >
+                      {label(account.scope, account.label)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <InstrumentReferenceBatchAction isins={referenceIsins} />
+          </div>
+        )}
+        {data && (
+          <>
             {accounts.length === 0 ? (
               <p role="alert">Выбранный счёт недоступен. Выбери другой счёт.</p>
             ) : (

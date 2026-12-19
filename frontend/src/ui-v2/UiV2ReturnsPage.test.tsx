@@ -554,6 +554,117 @@ test.each([
   },
 );
 
+test.each([200, 503])(
+  "filtered batch POST %s keeps its outcome while the table is reread, including GET retry",
+  async (status) => {
+    const tables: PendingRead[] = [];
+    const batch = "/api/instruments/reference/batch";
+    const calls = install(overallFixture(), (url, init) => {
+      if (url.pathname === batch)
+        return Promise.resolve(
+          response({ results: [{ isin: "TEST", status: "current" }] }, status),
+        );
+      if (url.pathname.endsWith("/overall")) return deferRead(tables, init);
+      return undefined;
+    });
+    setup("/v2/returns?accounts=all");
+    await waitFor(() => expect(tables).toHaveLength(1));
+    await act(async () => tables[0].finish(response(overallFixture())));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Обновить сведения по видимым бумагам" }),
+    );
+    await waitFor(() => expect(tables).toHaveLength(2));
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByRole("status", { name: "Загружаем доходность…" })).toBeVisible();
+    await act(async () => tables[1].finish(response({}, 503)));
+    fireEvent.click(await screen.findByRole("button", { name: "Повторить" }));
+    expect(screen.queryByRole("table")).toBeNull();
+    await waitFor(() => expect(tables).toHaveLength(3));
+    const fresh = overallFixture();
+    for (const row of fresh.instruments) row.short_name = "Новое название";
+    await act(async () => tables[2].finish(response(fresh)));
+    expect(await screen.findByRole("table")).toHaveTextContent("Новое название");
+    expect(
+      screen.getByText(status === 200 ? /Успешно обработано 1 из 1/ : /Пакет не завершён/),
+    ).toBeVisible();
+    expect(calls.filter((url) => url === batch)).toHaveLength(1);
+    expect(calls.some((url) => url.endsWith("/home-summary"))).toBe(false);
+    expect(screen.getByTestId("location")).toHaveTextContent("/v2/returns?accounts=all");
+  },
+);
+
+test.each(["current", "partial"])(
+  "batch retry after search only includes visible failures (visible status: %s)",
+  async (status) => {
+    const data = overallFixture();
+    const [hidden, visible] = data.instruments;
+    const posts: string[][] = [];
+    let finishRetry!: (value: Response) => void;
+    const calls = install(data, (url, init) => {
+      if (!url.pathname.endsWith("/reference/batch")) return undefined;
+      posts.push(JSON.parse(String(init?.body)).isins);
+      if (posts.length === 2)
+        return new Promise((resolve) => {
+          finishRetry = resolve;
+        });
+      return Promise.resolve(
+        response({
+          results: [
+            { isin: hidden.isin, status: "failed" },
+            { isin: visible.isin, status },
+          ],
+        }),
+      );
+    });
+    setup("/v2/returns?accounts=all");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Обновить сведения по видимым бумагам" }),
+    );
+    await screen.findByText(/Успешно обработано/);
+    fireEvent.change(await screen.findByRole("searchbox"), { target: { value: visible.isin } });
+    expect(screen.getByRole("table")).not.toHaveTextContent(hidden.name);
+    expect(screen.getByRole("table")).toHaveTextContent(visible.name);
+    const retry = { name: "Повторить только ошибки" };
+    if (status === "current") {
+      expect(screen.queryByRole("button", retry)).toBeNull();
+      expect(posts).toHaveLength(1);
+      return;
+    }
+    fireEvent.click(screen.getByRole("button", retry));
+    await waitFor(() => expect(posts[1]).toEqual([visible.isin]));
+    expect(screen.queryByText(/Успешно обработано/)).toBeNull();
+    await act(async () => finishRetry(response({}, 503)));
+    await screen.findByText(/Пакет не завершён/);
+    await screen.findByRole("table");
+    expect(screen.queryByText(/Успешно обработано/)).toBeNull();
+    expect(screen.queryByRole("button", retry)).toBeNull();
+    expect(calls.filter((url) => url.startsWith("/api/returns/overall"))).toHaveLength(3);
+    expect(posts).toHaveLength(2);
+  },
+);
+
+test("leaving a filtered overview cancels the post-write read and rejects its late result", async () => {
+  const client = createQueryClient();
+  const tables: PendingRead[] = [];
+  client.setQueryData(overviewQuery.queryKey, overallFixture());
+  install(overallFixture(), (url, init) =>
+    url.pathname.endsWith("/overall") ? deferRead(tables, init) : undefined,
+  );
+  const page = setup("/v2/returns?accounts=source:SYNTH-A", client);
+  await screen.findByRole("table");
+  act(() => notifyApiWrite("/api/instruments/reference/batch", "POST"));
+  await waitFor(() => expect(tables).toHaveLength(1));
+  act(() => notifyApiWrite("/api/instruments/reference/batch", "POST"));
+  await waitFor(() => expect(tables).toHaveLength(2));
+  expect(tables[0].signal.aborted).toBe(true);
+  page.unmount();
+  expect(tables[1].signal.aborted).toBe(true);
+  await act(async () => {
+    for (const { finish } of tables) finish(response(overallFixture()));
+  });
+  expect(client.getQueryState(overviewQuery.queryKey)?.isInvalidated).toBe(true);
+});
+
 test("restore still retires the pending subtotal and leaves the reload to the restore flow", async () => {
   const { client, pending } = await leaveHomeDuringRead();
   act(() => notifyApiWrite("/api/backups/synthetic/restore", "POST"));

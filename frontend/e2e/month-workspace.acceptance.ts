@@ -592,6 +592,8 @@ test("one selection applies two XML files and an exact depository payout PDF", a
   });
   expect(flows[0].statement_link).toMatchObject({ status: "active" });
 
+  // The import result can appear while the final reads still guard navigation.
+  await expect(page.getByRole("button", { name: "Обновить", exact: true })).toBeEnabled();
   await page.reload();
   const persistedFiles = page.getByRole("region", { name: "Файлы месяца" });
   await expect(persistedFiles).toContainText(files[0].name);
