@@ -24,6 +24,7 @@ def main():
         ReportingMonth,
     )
     from hermes_finance.services import source_intake
+    from hermes_finance.services.database_admission import database_admission
     from test_statement_import_broker_statement_provisional import (
         FILENAME_APRIL,
         _free_database,
@@ -68,10 +69,12 @@ def main():
 
         app.router.routes.insert(0, app.router.routes.pop())
         app.router.routes.insert(0, app.router.routes.pop())
-        try:
-            uvicorn.run(app, host="127.0.0.1", port=18790, access_log=False)
-        finally:
-            database.engine.dispose()
+        # As in the CLI, concurrent connections borrow one server-lifetime admission.
+        with database_admission(database.database_path):
+            try:
+                uvicorn.run(app, host="127.0.0.1", port=18790, access_log=False)
+            finally:
+                database.engine.dispose()
 
 
 if __name__ == "__main__":
