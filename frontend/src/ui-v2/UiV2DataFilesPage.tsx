@@ -284,9 +284,22 @@ function MonthExportState({
 export default function UiV2DataFilesPage() {
   const [params, setParams] = useSearchParams();
   const queryClient = useQueryClient();
-  const comparison = selectedComparison();
-  const [comparisonWarning, setComparisonWarning] = useState(false);
+  const [comparison, setComparison] = useState(selectedComparison);
+  const [comparisonWarning, setComparisonWarning] = useState("");
   const [includeComparison, setIncludeComparison] = useState(true);
+  useEffect(() => {
+    function changed() {
+      if (!comparison || selectedComparison() === comparison) return;
+      selectComparison(null);
+      setComparison(null);
+      if (includeComparison)
+        setComparisonWarning(
+          "Ряд индекса изменился. Для добавления сравнения повтори расчёт в Доходности.",
+        );
+    }
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, [comparison, includeComparison]);
   const [includeAiPurchases, setIncludeAiPurchases] = useState(false);
   const [downloadKind, setDownloadKind] = useState<DownloadKind | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -346,19 +359,35 @@ export default function UiV2DataFilesPage() {
   }
 
   async function downloadAiReview() {
-    setComparisonWarning(false);
+    if (comparison) setComparisonWarning("");
     setDownloadKind("ai-review");
     setDownloadError(null);
     setDownloadSuccess(null);
     try {
-      const selection = includeComparison ? comparison?.selection : undefined;
-      let file: ApiDownload;
-      try {
-        file = await downloadAiFinancialReviewJson(includeAiPurchases, undefined, selection);
-      } catch (error) {
-        if (!selection) throw error;
+      const requested = includeComparison ? comparison : null;
+      let file: ApiDownload | undefined;
+      if (requested && requested === selectedComparison()) {
+        try {
+          file = await downloadAiFinancialReviewJson(
+            includeAiPurchases,
+            undefined,
+            requested.selection,
+          );
+        } catch {
+          // The ordinary report remains available when the comparison fails.
+        }
+      }
+      if (!file || requested !== selectedComparison()) {
         file = await downloadAiFinancialReviewJson(includeAiPurchases);
-        setComparisonWarning(true);
+        if (requested) {
+          setComparisonWarning(
+            "Сравнение не удалось подтвердить. Отчёт скачан без него. Повтори расчёт в Доходности.",
+          );
+          if (requested !== selectedComparison()) {
+            selectComparison(null);
+            setComparison(null);
+          }
+        }
       }
       triggerDownload(file.blob, file.filename);
       setDownloadSuccess(`Файл ${file.filename} скачан.`);
@@ -428,6 +457,8 @@ export default function UiV2DataFilesPage() {
     }
     const candidate = restoreCandidate;
     selectComparison(null);
+    setComparison(null);
+    setComparisonWarning("");
     mutationInFlightRef.current = "restore";
     setRestoringBackupId(candidate.id);
     setRestoreError(null);
@@ -650,12 +681,7 @@ export default function UiV2DataFilesPage() {
           <div className={styles.cardGrid}>
             <article className={`${styles.card} ${styles.cardRecommended}`}>
               <h2 id="files-exports-title">Отчёт для AI</h2>
-              {comparisonWarning && (
-                <p role="alert">
-                  Сравнение не удалось подтвердить. Отчёт скачан без него. Повтори расчёт в
-                  Доходности.
-                </p>
-              )}
+              {comparisonWarning && <p role="alert">{comparisonWarning}</p>}
               <p>
                 Ежемесячный файл с капиталом, портфелем, динамикой, пассивным доходом, целями,
                 долгами, недвижимостью, будущими выплатами, сигналами качества и комментариями.

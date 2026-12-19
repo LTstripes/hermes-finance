@@ -6259,8 +6259,10 @@ Decimal points or commas are allowed. Index points are dimensionless.
   already includes that day's movements. Continuous flow evidence suffices
   without a from-zero declaration or intervening month-end valuations.
   Reject ambiguous transfers, unknowns of any size and excluded broker fees.
-  Apply the accepted promo-gift correction once. Never fall back to another
-  scope on missing source evidence.
+  Adjacent statements corroborate the requested EOD side. Explicit zero quantity
+  with zero value contributes no holding to its signature. Ignore unrelated
+  activity outside the window while retaining settlement-crossing checks.
+  Never fall back to another scope on missing source evidence.
 - For an unmapped account, use R08-02 account flows including its exact boundary
   inclusion decisions. Exclude nonzero deposits, unsupported position types and
   unconfirmed bond interest basis. Both paths retain internal trades, taxes,
@@ -6273,7 +6275,10 @@ Decimal points or commas are allowed. Index points are dimensionless.
   Reject a negative holding. Use exact rational units from Decimal levels,
   round only final units times closing level to integer kopecks, half up.
   Record each original date, applied level date and level with the signed
-  investor amount. Report actual minus conditional closing value. Only
+  investor amount. Keep the source closing observation and `actual_kopecks`
+  unchanged. Apply the signed `promo_adjustment_kopecks` once to obtain
+  `adjusted_actual_kopecks`, the closing operand for the actual XIRR and
+  `actual_minus_conditional_kopecks` (adjusted actual minus conditional). Only
   `net` plus `after_costs` permits that difference or comparative rates.
   For other bases both ending values remain illustrative with a reason.
 - Run the same Decimal XIRR solver on both dated schedules, replacing only
@@ -15117,8 +15122,9 @@ POST to the same route with the same input and `revision`. This emits
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
-the selected identity or result changed. The UI can then download the ordinary
-report with a visible warning. Both routes validate their own strict schema.
+the selected identity or result changed. The UI rechecks the browser's current
+series when downloading, including changes from another tab. A stale comparison
+falls back to the ordinary report with a visible warning. Both routes validate their own strict schema.
 `include_purchases=true` requests FIFO rows on the same report. In
 `sections.clean_returns.data`, `purchase_details=omitted` means the mode
 removed the detail fields, whereas `included` with a null instrument

@@ -76,13 +76,20 @@ function problem(r: Comparison) {
 
 function Outcome({ value: r }: { value: Comparison }) {
   const message = problem(r);
+  const adjusted = r.promo_adjustment_kopecks !== null && r.promo_adjustment_kopecks !== "0";
   return (
     <div aria-live="polite" className={styles.comparison}>
       <div className={styles.figures}>
         {r.actual_kopecks !== null && (
           <div className={styles.figure}>
-            <h2>Счёт на конец</h2>
-            <strong>{money(r.actual_kopecks)}</strong>
+            <h2>{adjusted ? "Счёт без подарка" : "Счёт на конец"}</h2>
+            <strong>{money(r.adjusted_actual_kopecks)}</strong>
+            {adjusted && (
+              <small>
+                На конец по выписке {money(r.actual_kopecks)} · поправка за подарок{" "}
+                {money(r.promo_adjustment_kopecks, true)}
+              </small>
+            )}
             {r.actual_xirr !== null && <small>XIRR · {rate(r.actual_xirr)} годовых</small>}
           </div>
         )}
@@ -97,7 +104,7 @@ function Outcome({ value: r }: { value: Comparison }) {
         )}
         {r.actual_minus_conditional_kopecks !== null && (
           <div className={styles.figure}>
-            <h2>Счёт минус индекс</h2>
+            <h2>{adjusted ? "Счёт без подарка минус индекс" : "Счёт минус индекс"}</h2>
             <strong>{money(r.actual_minus_conditional_kopecks, true)}</strong>
           </div>
         )}

@@ -313,40 +313,54 @@ describe("UI v2 Data files", () => {
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:month-export");
   });
 
-  it("reports a stale comparison and keeps the ordinary AI download available", async () => {
-    const selection = {
-      csv: "TEST",
-      revision: "stale",
-      account_id: 1,
-      start: "2030-01-31",
-      end: "2031-01-31",
-    };
-    storeSeries(selection.csv);
-    selectComparison({ label: "Synthetic · TEST", selection });
-    try {
-      const user = userEvent.setup();
-      const anchor = vi
-        .spyOn(HTMLAnchorElement.prototype, "click")
-        .mockImplementation(() => undefined);
-      vi.stubGlobal("URL", {
-        ...NativeURL,
-        createObjectURL: vi.fn(() => "blob:review"),
-        revokeObjectURL: vi.fn(),
-      });
-      const { calls, mount } = setup();
-      mount();
-      expect(await screen.findByLabelText(/Включить сравнение с индексом/)).toBeChecked();
-      await user.click(screen.getByRole("button", { name: "Выгрузить отчёт для AI" }));
-      await waitFor(() => expect(anchor).toHaveBeenCalledTimes(1));
-      const downloads = calls.filter((c) => c.path.includes("ai-financial-review"));
-      expect(downloads.map((c) => c.method)).toEqual(["POST", "GET"]);
-      expect(JSON.parse(downloads[0].body ?? "{}")).toEqual(selection);
-      expect(await screen.findByText(/Отчёт скачан без него/)).toBeInTheDocument();
-    } finally {
-      selectComparison(null);
-      storeSeries("");
-    }
-  });
+  it.each(["server", "removed", "replaced"])(
+    "rejects a stale comparison (%s) and keeps the ordinary AI download available",
+    async (reason) => {
+      const selection = {
+        csv: "TEST",
+        revision: "stale",
+        account_id: 1,
+        start: "2030-01-31",
+        end: "2031-01-31",
+      };
+      storeSeries(selection.csv);
+      selectComparison({ label: "Synthetic · TEST", selection });
+      try {
+        const user = userEvent.setup();
+        const anchor = vi
+          .spyOn(HTMLAnchorElement.prototype, "click")
+          .mockImplementation(() => undefined);
+        vi.stubGlobal("URL", {
+          ...NativeURL,
+          createObjectURL: vi.fn(() => "blob:review"),
+          revokeObjectURL: vi.fn(),
+        });
+        const { calls, mount } = setup();
+        mount();
+        expect(await screen.findByLabelText(/Включить сравнение с индексом/)).toBeChecked();
+        if (reason === "removed") {
+          storeSeries("");
+          fireEvent(window, new StorageEvent("storage"));
+          expect(screen.queryByLabelText(/Включить сравнение с индексом/)).not.toBeInTheDocument();
+          expect(await screen.findByText(/Ряд индекса изменился/)).toBeInTheDocument();
+        } else if (reason === "replaced") {
+          storeSeries("NEW"); // The storage event may still be queued when the user clicks.
+        }
+        await user.click(screen.getByRole("button", { name: "Выгрузить отчёт для AI" }));
+        await waitFor(() => expect(anchor).toHaveBeenCalledTimes(1));
+        const downloads = calls.filter((c) => c.path.includes("ai-financial-review"));
+        expect(downloads.map((c) => c.method)).toEqual(
+          reason === "server" ? ["POST", "GET"] : ["GET"],
+        );
+        if (reason === "server") expect(JSON.parse(downloads[0].body ?? "{}")).toEqual(selection);
+        if (reason !== "removed")
+          expect(await screen.findByText(/Отчёт скачан без него/)).toBeInTheDocument();
+      } finally {
+        selectComparison(null);
+        storeSeries("");
+      }
+    },
+  );
 
   it("downloads compact by default and includes purchases only on request", async () => {
     const user = userEvent.setup();

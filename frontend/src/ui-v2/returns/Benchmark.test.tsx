@@ -19,6 +19,8 @@ const result = {
     start: "2030-01-31",
     end: "2031-01-31",
     actual_kopecks: "11000",
+    promo_adjustment_kopecks: "0",
+    adjusted_actual_kopecks: "11000",
     conditional_kopecks: "11000",
     actual_minus_conditional_kopecks: "0",
     actual_xirr: "0.1",
@@ -97,4 +99,27 @@ it("does not use a late result for another account", async () => {
   await act(async () => resolve(Response.json(result)));
   expect(screen.queryByText("Счёт минус индекс")).not.toBeInTheDocument();
   expect(selectedComparison()).toBeNull();
+});
+
+it("separates the reported closing account value from the comparison without the promo gift", async () => {
+  await setup(async () =>
+    Response.json({
+      ...result,
+      comparison: {
+        ...result.comparison,
+        actual_kopecks: "11000",
+        promo_adjustment_kopecks: "-1000",
+        adjusted_actual_kopecks: "10000",
+        conditional_kopecks: "10000",
+        actual_xirr: "0",
+        conditional_xirr: "0",
+      },
+    }),
+  );
+  const heading = await screen.findByText("Счёт без подарка");
+  expect(heading.parentElement?.querySelector("strong")).toHaveTextContent("100 ₽");
+  expect(screen.getByText(/На конец по выписке/)).toHaveTextContent(
+    "На конец по выписке 110 ₽ · поправка за подарок −10 ₽",
+  );
+  expect(screen.getByText("Счёт без подарка минус индекс").parentElement).toHaveTextContent("0 ₽");
 });

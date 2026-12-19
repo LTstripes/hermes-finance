@@ -107,6 +107,8 @@ class Comparison(StrictRecord):
     )
     distributions: Literal["retained_once"] = "retained_once"
     actual_kopecks: str | None = None
+    promo_adjustment_kopecks: str | None = None
+    adjusted_actual_kopecks: str | None = None
     conditional_kopecks: str | None = None
     actual_minus_conditional_kopecks: str | None = None
     actual_xirr: str | None = None
@@ -128,11 +130,14 @@ def _rate(result):
     return None
 
 
-def compare(out, levels, flows):
+def compare(out, levels, flows, *, promo_adjustment=0):
     """Classified investor legs, including both endpoint valuations exactly once."""
     first, last = flows[0], flows[-1]
     movements = sorted(flows[1:-1], key=lambda f: (f.event_date, f.amount_kopecks))
     out.actual_kopecks = str(last.amount_kopecks)
+    out.promo_adjustment_kopecks = str(promo_adjustment)
+    adjusted = last.amount_kopecks + promo_adjustment
+    out.adjusted_actual_kopecks = str(adjusted)
     # Decimal levels and integer cash give rational units. Keep them exact:
     # even 60-digit recurring decimals can turn a full withdrawal negative.
     units = Fraction()
@@ -178,8 +183,8 @@ def compare(out, levels, flows):
     if out.series.payouts != out.account_payouts or out.series.costs != out.account_costs:
         out.reason_codes = ("basis_mismatch",)
         return out
-    out.actual_minus_conditional_kopecks = str(last.amount_kopecks - closing)
-    actual = calculate_xirr(flows)
+    out.actual_minus_conditional_kopecks = str(adjusted - closing)
+    actual = calculate_xirr([first, *movements, XirrCashFlow(last.event_date, adjusted)])
     conditional = calculate_xirr([first, *movements, XirrCashFlow(last.event_date, closing)])
     out.actual_xirr, out.actual_xirr_reasons = _rate(actual), actual.reason_codes
     out.conditional_xirr, out.conditional_xirr_reasons = (
@@ -192,7 +197,9 @@ def compare(out, levels, flows):
 @coherent_read_operation
 def read_comparison(session, request):
     series, levels = request._parsed_series
-    basis, flows, reasons = account_series(session, request.account_id, request.start, request.end)
+    basis, account_values, reasons = account_series(
+        session, request.account_id, request.start, request.end
+    )
     out = Comparison(
         start=request.start,
         end=request.end,
@@ -202,7 +209,7 @@ def read_comparison(session, request):
         short_period=(request.end - request.start).days < 365,
     )
     if not reasons:
-        compare(out, levels, flows)
+        compare(out, levels, account_values.flows, promo_adjustment=account_values.promo_adjustment)
     account = session.get(Account, request.account_id)
     identity = (
         [account.id, account.account_type, account.name, account.external_code] if account else None

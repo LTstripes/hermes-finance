@@ -13,6 +13,8 @@ export type Comparison = {
     costs: "after_costs" | "before_costs";
   };
   actual_kopecks: string | null;
+  promo_adjustment_kopecks: string | null;
+  adjusted_actual_kopecks: string | null;
   conditional_kopecks: string | null;
   actual_minus_conditional_kopecks: string | null;
   actual_xirr: string | null;

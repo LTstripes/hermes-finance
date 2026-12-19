@@ -11505,6 +11505,26 @@
             }
           ]
         },
+        "promo_adjustment_kopecks": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "adjusted_actual_kopecks": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "conditional_kopecks": {
           "anyOf": [
             {
@@ -11600,6 +11620,8 @@
         "order",
         "distributions",
         "actual_kopecks",
+        "promo_adjustment_kopecks",
+        "adjusted_actual_kopecks",
         "conditional_kopecks",
         "actual_minus_conditional_kopecks",
         "actual_xirr",

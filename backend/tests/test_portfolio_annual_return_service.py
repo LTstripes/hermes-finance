@@ -561,3 +561,124 @@ def test_comparison_rejects_adjustments_and_estimates_but_retains_internal_payou
     )
     assert schedule == ((START, 10000),)
     assert reasons | estimates == ({reason} if reason else set())
+
+
+def test_benchmark_preserves_promo_credit_in_statement_and_exports_the_adjustment(
+    native_evidence, monkeypatch, tmp_path
+):
+    from fastapi.testclient import TestClient
+    from test_benchmark_service import API, EXPORT, seed_closed, seed_native
+    from test_statement_import_mybroker import ACCOUNT
+
+    from hermes_finance.main import create_app
+    from hermes_finance.services import benchmark_evidence
+
+    db, _ = seed_closed(tmp_path, monkeypatch)
+    try:
+        key = seed_native(db)
+        state = native_evidence
+        state.rows.clear()
+        state.add(1000, classification="broker_promo_gift_excluded", status="confirmed")
+        state.view["money_classifications"][0]["date"] = START
+        state.view["document"]["rub_money"][0].update(
+            source_account=ACCOUNT, beginning_amount="100"
+        )
+        monkeypatch.setattr(
+            benchmark_evidence, "_source_read_inputs", lambda *a: (state.selected, {ACCOUNT})
+        )
+        start = START - timedelta(days=1)
+        body = dict(
+            account_id=key,
+            start=str(start),
+            end=str(END),
+            csv=f"MARKET;Fixture;v1;RUB;total_return;net;after_costs\ndate;level\n{start};100\n{END};100",
+        )
+        with TestClient(create_app(db)) as client:
+            data = client.post(API, json=body).json()
+            result = data["comparison"]
+            assert result["reason_codes"] == []
+            assert (
+                result["actual_kopecks"]
+                == result["observations"][-1]["investor_kopecks"]
+                == "11000"
+            )
+            assert result["promo_adjustment_kopecks"] == "-1000"
+            assert result["adjusted_actual_kopecks"] == result["conditional_kopecks"] == "10000"
+            assert result["actual_minus_conditional_kopecks"] == "0"
+            assert Decimal(result["actual_xirr"]) == 0
+            report = client.post(EXPORT, json=body | {"revision": data["revision"]}).json()
+            item = report["sections"]["returns_summary"]["data"]["benchmark"]
+            assert item.pop("account_ref").startswith("acct-")
+            assert item == result
+    finally:
+        db.engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        ("new_position", None),
+        ("repo", None),
+        ("unknown", None),
+        ("foreign", None),
+        ("mismatch", "closing_valuation"),
+        ("crossing", "unresolved_cutoff_trade"),
+    ],
+)
+def test_benchmark_checks_adjacent_eod_without_borrowing_later_activity(
+    native_evidence, monkeypatch, change, reason
+):
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from hermes_finance.services import benchmark_evidence as evidence
+
+    state = native_evidence
+    session = SimpleNamespace(info={})
+    monkeypatch.setattr(evidence, "_source_read_inputs", lambda *a: (state.selected, {"SYNTH"}))
+    start = START - timedelta(days=1)
+    baseline = evidence._native(session, "SYNTH", start, END)
+    assert baseline[0].flows[-1].amount_kopecks == 11000 and not baseline[1]
+    other = deepcopy(state.view)
+    other.update(
+        id=2,
+        covered_from=str(END + timedelta(days=1)),
+        covered_to=str(END + timedelta(days=30)),
+        proposals=[],
+    )
+    doc = other["document"]
+    doc["rub_money"][0].update(beginning_amount="110", ending_amount=None)
+    doc["endpoint_blockers"] = ["rub_money_incomplete"]
+    day = str(END + timedelta(days=9))
+    if change in {"new_position", "mismatch"}:
+        doc["positions"] = [
+            dict(
+                source_account="SYNTH",
+                isin="NEW",
+                beginning_actual_quantity="0" if change == "new_position" else "1",
+                beginning_value="0" if change == "new_position" else "10",
+                actual_quantity="1",
+                ending_value="10",
+            )
+        ]
+    if change in {"repo", "foreign", "crossing"}:
+        doc["trades"] = [
+            dict(
+                core=dict(
+                    currency="USD" if change == "foreign" else "RUB",
+                    trade_time=(str(END) if change == "crossing" else day) + "T10:00:00",
+                ),
+                state="settled",
+                repo_observed=change == "repo",
+                settlement_date=day,
+                depo_settlement_date=day,
+            )
+        ]
+    if change == "unknown":
+        other["money_classifications"] = [dict(date=day, classification="unknown")]
+    state.selected.append((SimpleNamespace(id=2), other, None))
+    actual = evidence._native(session, "SYNTH", start, END)
+    if reason:
+        assert actual[0] is None and reason in actual[1]
+    else:
+        assert actual == baseline
