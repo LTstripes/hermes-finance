@@ -246,7 +246,7 @@ function ExceptionRow({
         chosen === "link"
           ? item.recurring
           : chosen === "not_spending"
-            ? Boolean(item.remember_key)
+            ? item.group !== "refund" && Boolean(item.remember_key)
             : (chosen === "expense" || chosen === "refund") && Boolean(canRemember && remember),
     });
     setEditing(false);
