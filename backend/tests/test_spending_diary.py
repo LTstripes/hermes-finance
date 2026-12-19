@@ -94,6 +94,103 @@ def operation(session, reason=None):
     return next(r for r in rows if r["effective_reason"] == reason)
 
 
+def test_history_inspection_is_private_independent_and_stateless(db):
+    app = create_app(db)
+    queries = []
+    event.listen(db.engine, "before_cursor_execute", lambda *args: queries.append(args[2]))
+    with TestClient(app) as client:
+
+        def inspect(filename, content):
+            response = client.post(
+                "/api/spending/history/inspect", files={"statement": (filename, content)}
+            )
+            assert response.status_code == 200
+            assert response.headers["cache-control"] == "no-store"
+            return response.json()
+
+        statement = csv_file(
+            bank_row(operationDate="31.10.2030", transactionDate="01.11.2030"),
+            bank_row(operationDate="01.10.2030", transactionDate="", category="Переводы"),
+        )
+        expected = {"month": MONTH, "row_count": 2, "problem": None}
+        assert inspect("private.CSV", statement) == expected
+        assert inspect("Statement 01.10.2030 - 31.10.2030.csv", statement) == expected
+        assert inspect("Statement 15.09.2030 - 15.11.2030.csv", statement) == expected
+        rejected = {"month": None, "row_count": 2, "problem": "period_mismatch"}
+        assert inspect("Statement 02.10.2030 - 31.10.2030.csv", statement) == rejected
+        assert inspect("Statement 01.10.2030 - 30.10.2030.csv", statement) == rejected
+        assert inspect("Statement 01.11.2030 - 30.11.2030.csv", statement) == rejected
+        assert inspect("next.csv", csv_file(bank_row(operationDate="01.11.2030"))) == {
+            "month": "2030-11",
+            "row_count": 1,
+            "problem": None,
+        }
+    assert queries == []
+    assert not hasattr(app.state, "spending_previews")
+
+
+@pytest.mark.parametrize(
+    "filename,content,problem,count",
+    [
+        ("empty.csv", b"", "empty", 0),
+        ("bom.csv", b"\xef\xbb\xbf\n", "empty", 0),
+        ("header.csv", csv_file(), "empty", 0),
+        ("wrong.xlsx", csv_file(bank_row()), "invalid_file", 0),
+        ("encoding.csv", b"\xff", "invalid_file", 0),
+        ("header.csv", b"bad,header\n", "invalid_file", 0),
+        ("row.csv", csv_file(bank_row(), bank_row(amount="bad")), "invalid_file", 0),
+        (
+            "dates.csv",
+            csv_file(bank_row(), bank_row(operationDate="01.11.2030")),
+            "multiple_months",
+            2,
+        ),
+        (
+            "years.csv",
+            csv_file(bank_row(), bank_row(operationDate="03.10.2031")),
+            "multiple_months",
+            2,
+        ),
+    ],
+    ids=lambda value: "csv" if isinstance(value, bytes) else None,
+)
+def test_history_inspection_rejects_entire_file(db, filename, content, problem, count):
+    with TestClient(create_app(db)) as client:
+        response = client.post(
+            "/api/spending/history/inspect", files={"statement": (filename, content)}
+        )
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {"month": None, "row_count": count, "problem": problem}
+
+
+def test_history_inspection_single_file_and_size_limit(db):
+    limit = 16 * 1024 * 1024
+    # Keep each individual field below the CSV parser's field limit.
+    rows = [bank_row(comment="x" * 65_000)] * 256
+    padding = limit - len(csv_file(*rows, bank_row()))
+    exact = csv_file(*rows, bank_row(comment="x" * padding))
+    assert len(exact) == limit
+    with TestClient(create_app(db)) as client:
+
+        def inspect(*files):
+            response = client.post(
+                "/api/spending/history/inspect",
+                files=[("statement", ("test.csv", content)) for content in files],
+            )
+            assert response.status_code == 200
+            assert response.headers["cache-control"] == "no-store"
+            return response.json()
+
+        assert inspect(exact) == {"month": MONTH, "row_count": 257, "problem": None}
+        assert inspect(exact + b" ") == {"month": None, "row_count": 0, "problem": "too_large"}
+        assert inspect(csv_file(bank_row()), csv_file(bank_row())) == {
+            "month": None,
+            "row_count": 0,
+            "problem": "invalid_file",
+        }
+
+
 def test_parser_keeps_all_sixteen_columns_dates_accounts_and_directions():
     content = csv_file(
         bank_row(),

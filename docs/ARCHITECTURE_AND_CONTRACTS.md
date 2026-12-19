@@ -388,6 +388,16 @@ Operation date spans alone never establish full coverage; source periods follow 
 
 API v1 (all under `/api/spending`, local only):
 
+- `POST /history/inspect` accepts a single multipart `statement` CSV (up to 16 MiB).
+  Each file is inspected independently, without a DB session or preview storage.
+  The no-store response contains only `{month,row_count,problem}`. A valid file
+  with one calendar month of operation dates returns `YYYY-MM`, the number of
+  rows and a null problem. A recognized filename period must contain every
+  operation date. A missing period does not block routing. Inspection establishes
+  neither coverage nor spending. File problems return HTTP 200 and a null month.
+  `multiple_months` and `period_mismatch` retain the parsed count. `invalid_file`
+  (including any unreadable row), `empty` and `too_large` return a count of zero.
+  A subsequent month preview still checks the complete file against current data.
 - `POST /uploads/preview`, `POST /uploads/apply`: multipart `file`, `source`,
   `month`; optional JSON `choices` (fingerprint, ordinal, action, category,
   duplicate_of_id), JSON `skip_error_lines`. Apply additionally requires
