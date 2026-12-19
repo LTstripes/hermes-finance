@@ -512,8 +512,7 @@ def test_mapping_model_enforces_storage_constraints(db):
         assert list(session.scalars(select(SecurityRegIsinMapping))) == []
 
 
-@pytest.fixture
-def correction(db):
+def _correction(db, *, bound):
     from test_statement_import_broker_statement_provisional import FILENAME_APRIL, provisional_xml
 
     from hermes_finance.services import source_intake
@@ -539,8 +538,8 @@ def correction(db):
             ),
             filename=FILENAME_APRIL,
             request_id="synthetic-correction",
-            account_id=account.id,
-            reporting_month_id=month.id,
+            account_id=account.id if bound else None,
+            reporting_month_id=month.id if bound else None,
         )
         return (
             ack["intake_id"],
@@ -554,6 +553,54 @@ def correction(db):
                 isin=OTHER_ISIN,
             ),
         )
+
+
+@pytest.fixture
+def correction(db):
+    return _correction(db, bound=True)
+
+
+def test_unbound_correction_before_apply(db):
+    intake, _, selection = _correction(db, bound=False)
+    with db.session_factory() as session:
+        before = snapshot(db)
+        plan = mappings.preview_correction(session, **selection)
+        assert len(plan["drafts"]) == 2
+        assert before == snapshot(db)
+        result = mappings.correct_mapping(session, **selection, preview_token=plan["preview_token"])
+        assert result["changed"] == 2
+        payouts = [row for row in saved_rows(db, intake) if row.narrative == DIVIDEND_SECURITY]
+        assert [row.instrument_id for row in payouts] == [selection["instrument_id"]] * 2
+        after = snapshot(db)
+        assert {key for key in before if before[key] != after[key]} == {
+            "security_reg_isin_mappings",
+            "source_intake_money_classifications",
+            "source_return_proof_dependencies",
+        }
+        history = "source_return_proof_dependencies"
+        assert after[history][: len(before[history])] == before[history]
+
+
+@pytest.mark.parametrize("change", ["close", "partial", "other_month"])
+def test_unbound_correction_requires_exact_current_draft(db, change):
+    _, month_id, selection = _correction(db, bound=False)
+    with db.session_factory() as session:
+        plan = mappings.preview_correction(session, **selection)
+        assert len(plan["drafts"]) == 2
+        month = session.get(ReportingMonth, month_id)
+        if change == "close":
+            month.status = "closed"
+        elif change == "partial":
+            month.period_end = date(2030, 4, 29)
+        else:
+            month.period_start = date(2030, 5, 1)
+            month.period_end = date(2030, 5, 31)
+        session.commit()
+        before = snapshot(db)
+        assert not mappings.preview_correction(session, **selection)["drafts"]
+        with pytest.raises(ValueError, match="security_reg_mapping_stale"):
+            mappings.correct_mapping(session, **selection, preview_token=plan["preview_token"])
+        assert snapshot(db) == before
 
 
 @pytest.mark.parametrize(
