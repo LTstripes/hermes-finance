@@ -2032,6 +2032,8 @@ def test_saved_broker_xml_auto_resolves_first_seen_row_alias_from_filename_accou
 
 
 def test_saved_broker_xml_auto_eligible_stage_create_rejects_non_null_mapping_id():
+    from types import SimpleNamespace
+
     from hermes_finance.services.broker_xml_auto import _eligible
 
     preview = {
@@ -2051,7 +2053,22 @@ def test_saved_broker_xml_auto_eligible_stage_create_rejects_non_null_mapping_id
         "cash_reconciliation": None,
     }
 
-    assert _eligible(preview, 41, ["ROW-A"], []) is False
+    assert (
+        _eligible(
+            preview,
+            41,
+            ["ROW-A"],
+            [
+                SimpleNamespace(
+                    id=123,
+                    provider_identity="ROW-A",
+                    hermes_account_id=41,
+                    status="effective",
+                )
+            ],
+        )
+        is False
+    )
 
 
 def test_saved_broker_xml_auto_empty_statement_receipt_does_not_block_payout(database):
@@ -2073,7 +2090,7 @@ def test_saved_broker_xml_auto_empty_statement_receipt_does_not_block_payout(dat
     )
     assert automatic.status_code == 200, automatic.text
     result = automatic.json()
-    assert result["status"] != "unconfirmed", {
+    assert result["status"] == "processed", {
         key: result.get(key)
         for key in ("reason_code", "details", "statement_evidence", "money", "unconfirmed_phase")
     }

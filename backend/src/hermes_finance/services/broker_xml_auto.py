@@ -291,6 +291,18 @@ def _verify_statement_evidence(session, read, request_id, base_request_id, month
         raise MyBrokerError("broker_xml_auto_statement_readback_unconfirmed")
 
 
+def _statement_evidence_covered_ordinals(read):
+    statement = (read.get("accepted") or {}).get("statement_evidence") or {}
+    typed = statement.get("typed_evidence") or {}
+    covered = {row["ordinal"] for row in typed.get("ignored_money", [])}
+    covered.update(
+        row["occurrence"]["ordinal"]
+        for row in typed.get("internal_funding", [])
+        if row.get("occurrence")
+    )
+    return covered
+
+
 def _money_request_id(intent, preview, document_sha256, filename_digest):
     decisions = []
     for planned in preview.get("decisions", []):
@@ -595,6 +607,7 @@ def auto_process(session, *, request, background_tasks, month_id, intake_id, fil
         return result
 
     outcomes = {"statement_evidence": "skipped", "money": "not_started"}
+    statement_evidence_covered_ordinals = set()
     statement_needs_review = False
     unconfirmed_phase = None
     reason_code = "broker_xml_auto_refresh_schedule_failed" if refresh_error else None
@@ -616,13 +629,16 @@ def auto_process(session, *, request, background_tasks, month_id, intake_id, fil
             if statement.get("existing_request_id"):
                 existing_id = statement["existing_request_id"]
                 receipt_ids["statement_request_id"] = existing_id
-                _fresh_read(
+                statement_readback = _fresh_read(
                     session,
                     broker_money.read_money,
                     existing_id,
                     verify=lambda fresh, result: _verify_statement_evidence(
                         fresh, result, existing_id, base_request_id, month_id, account.id
                     ),
+                )
+                statement_evidence_covered_ordinals = _statement_evidence_covered_ordinals(
+                    statement_readback
                 )
                 outcomes["statement_evidence"] = existing_id
             elif not statement.get("can_apply"):
@@ -646,13 +662,16 @@ def auto_process(session, *, request, background_tasks, month_id, intake_id, fil
                     request_id=statement_request_id,
                     confirmation_digest=statement["confirmation_digest"],
                 )
-                _fresh_read(
+                statement_readback = _fresh_read(
                     session,
                     broker_money.read_money,
                     statement_request_id,
                     verify=lambda fresh, result: _verify_statement_evidence(
                         fresh, result, statement_request_id, base_request_id, month_id, account.id
                     ),
+                )
+                statement_evidence_covered_ordinals = _statement_evidence_covered_ordinals(
+                    statement_readback
                 )
                 outcomes["statement_evidence"] = statement_request_id
     except Exception as error:
@@ -677,6 +696,8 @@ def auto_process(session, *, request, background_tasks, month_id, intake_id, fil
                 for row in prepared.get("rows", [])
                 if row.get("status") == "needs_confirmation"
                 and row.get("classification") != "trade_settlement"
+                and row.get("occurrence", {}).get("ordinal")
+                not in statement_evidence_covered_ordinals
             ]
             if (
                 prepared.get("intent", {}).get("money_decisions")

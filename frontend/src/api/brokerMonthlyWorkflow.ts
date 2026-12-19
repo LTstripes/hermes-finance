@@ -55,6 +55,9 @@ import type { ReportingMonth } from "./types";
 
 export type { BrokerWorkflowFileResult, BrokerWorkflowResult } from "./brokerWorkflowProjection";
 
+const AUTO_XML_UNCONFIRMED =
+  "\u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0430\u044f \u043e\u0431\u0440\u0430\u0431\u043e\u0442\u043a\u0430 XML";
+
 export function payoutCountLabel(count: number): string {
   return count === 0 ? "0" : `${count} записано`;
 }
@@ -123,70 +126,27 @@ async function autoProcessFinancialPhasesVerified(
   monthId: number,
 ) {
   const document = exact.accepted.document;
-  if (!document || source.review_issues?.length) return false;
+  if (!baseReadbackIsCurrent(exact) || !document || source.review_issues?.length) return false;
   const baseExceptions = exact.exceptions ?? [];
-  if (baseExceptions.some((code) => code !== "money_semantics_unsupported")) return false;
   const declined = new Set(
     (source.money_decisions ?? [])
       .filter((choice) => choice.classification === "unknown" && choice.status === "confirmed")
-      .map((choice) => choice.ordinal),
+      .map((choice) => `${exact.import_id}:money:${choice.ordinal}`),
   );
   if (
-    (source.operation_issues ?? []).some((operation) => !declined.has(operation.occurrence.ordinal))
+    (source.operation_issues ?? []).some(
+      (operation) => !declined.has(moneyOccurrenceKey(operation.occurrence)),
+    )
   )
     return false;
 
   const tradeIdentities = new Set(document.trades.map((trade) => trade.identity));
-  const expectedOccurrences = document.money
-    .filter(
-      (row) =>
-        row.kind !== "settlement" ||
-        !row.trade_identity ||
-        !tradeIdentities.has(row.trade_identity),
-    )
-    .filter((row) => !declined.has(row.ordinal));
-  const expectedOccurrenceKeys = expectedOccurrences.map(
-    (row) => `${exact.import_id}:money:${row.ordinal}`,
-  );
-  const statementEvidenceExpected = document.money.some(
+  const standaloneRows = document.money.filter(
     (row) =>
-      row.kind === "unsupported" ||
-      row.kind === "internal_funding" ||
-      row.kind === "internal_transfer" ||
-      (Boolean(row.trade_identity) && row.kind !== "settlement"),
+      row.kind !== "settlement" || !row.trade_identity || !tradeIdentities.has(row.trade_identity),
   );
-  const readback = exact.money_acceptance;
-  if (expectedOccurrenceKeys.length) {
-    const acceptedOccurrences = (
-      readback?.accepted as
-        | { occurrences?: { import_id: number; section: string; ordinal: number }[] }
-        | null
-        | undefined
-    )?.occurrences;
-    const acceptedKeys = (acceptedOccurrences ?? []).map(
-      (occurrence) => `${occurrence.import_id}:${occurrence.section}:${occurrence.ordinal}`,
-    );
-    if (
-      readback?.contract_version !== "broker_money_v2" ||
-      readback.base_request_id !== exact.request_id ||
-      readback.reporting_month_id !== monthId ||
-      readback.account_id !== exact.account_id ||
-      !/^[0-9a-f]{64}$/.test(readback.confirmation_digest) ||
-      !readback.targets?.length ||
-      !readback.current_targets?.length ||
-      readback.targets.some((target) => !target.effective || target.exceptions.length > 0) ||
-      readback.current_targets.some(
-        (target) => !target.effective || target.exceptions.length > 0,
-      ) ||
-      !exactOccurrenceSet(expectedOccurrenceKeys, acceptedKeys)
-    )
-      return false;
-  }
-  if (!statementEvidenceExpected) {
-    if (!expectedOccurrenceKeys.length && baseExceptions.length && !exact.bookkeeping_ready)
-      return false;
-    return true;
-  }
+  if (!standaloneRows.length)
+    return exact.bookkeeping_ready === true || baseExceptions.length === 0;
 
   const material = JSON.stringify([
     "broker-xml-auto-statement",
@@ -198,48 +158,138 @@ async function autoProcessFinancialPhasesVerified(
   const statementRequestId = [...new Uint8Array(bytes)]
     .map((value) => value.toString(16).padStart(2, "0"))
     .join("");
-  try {
-    const statement = (await readBrokerMonth(statementRequestId)) as unknown as {
-      contract_version?: string;
-      request_id?: string;
-      base_request_id?: string;
-      reporting_month_id?: number;
-      account_id?: number;
-      confirmation_digest?: string;
-      accepted?: {
-        statement_evidence?: {
-          typed_evidence?: Record<string, unknown>;
-          trade_only_bindings?: unknown[];
-        };
-      };
-      targets?: { effective: boolean; exceptions: string[] }[];
-      current_targets?: { effective: boolean; exceptions: string[] }[];
-    };
-    const evidence = statement.accepted?.statement_evidence;
-    const hasEmptyTargetEvidence = Boolean(
-      evidence?.typed_evidence?.ignored_money ||
-        evidence?.typed_evidence?.internal_funding ||
-        evidence?.trade_only_bindings,
+
+  const covered = new Set<string>();
+  const v2 = exact.money_acceptance;
+  if (v2?.contract_version === "broker_money_v2" && moneyReceiptIsCurrent(v2, exact, monthId)) {
+    addMoneyOccurrences(
+      (v2.accepted as { occurrences?: unknown } | null)?.occurrences,
+      exact.import_id,
+      covered,
     );
-    return Boolean(
-      statement.contract_version === "broker_money_v3" &&
-        statement.request_id === statementRequestId &&
-        statement.base_request_id === exact.request_id &&
-        statement.reporting_month_id === monthId &&
-        statement.account_id === exact.account_id &&
-        /^[0-9a-f]{64}$/.test(statement.confirmation_digest ?? "") &&
-        evidence &&
-        (statement.targets ?? []).every(
-          (target) => target.effective && target.exceptions.length === 0,
-        ) &&
-        (statement.current_targets ?? []).every(
-          (target) => target.effective && target.exceptions.length === 0,
-        ) &&
-        ((statement.targets ?? []).length > 0 || hasEmptyTargetEvidence),
-    );
-  } catch {
-    return false;
   }
+
+  let v3: MoneyReadback | null | undefined = null;
+  if (v2?.contract_version === "broker_money_v3" && v2.request_id === statementRequestId) {
+    v3 = v2;
+  } else {
+    try {
+      v3 = (await readBrokerMonth(statementRequestId)) as unknown as MoneyReadback;
+    } catch (error) {
+      if (!(error instanceof ApiClientError && error.status === 404)) return false;
+    }
+  }
+  if (v3?.contract_version === "broker_money_v3") {
+    const proof = v3.accepted as {
+      occurrences?: unknown;
+      statement_evidence?: {
+        typed_evidence?: {
+          issues?: unknown[];
+          ignored_money?: unknown[];
+          internal_funding?: unknown[];
+        };
+        trade_only_bindings?: unknown[];
+      };
+      statement_groups?: unknown[];
+    } | null;
+    const evidence = proof?.statement_evidence;
+    const typed = evidence?.typed_evidence;
+    const hasEmptyTargetEvidence =
+      nonEmptyArray(typed?.ignored_money) ||
+      nonEmptyArray(typed?.internal_funding) ||
+      nonEmptyArray(evidence?.trade_only_bindings);
+    if (
+      moneyReceiptIsCurrent(v3, exact, monthId, "broker_money_v3", true, statementRequestId) &&
+      evidence &&
+      typed &&
+      Array.isArray(typed.issues) &&
+      typed.issues.length === 0 &&
+      ((v3.targets?.length ?? 0) > 0 || hasEmptyTargetEvidence)
+    ) {
+      addMoneyOccurrences(proof?.occurrences, exact.import_id, covered);
+      addMoneyOccurrences(proof?.statement_groups, exact.import_id, covered);
+      addMoneyOccurrences(typed.ignored_money, exact.import_id, covered);
+      addMoneyOccurrences(typed.internal_funding, exact.import_id, covered);
+      addMoneyOccurrences(evidence.trade_only_bindings, exact.import_id, covered);
+    }
+  }
+
+  return standaloneRows.every((row) => {
+    const key = `${exact.import_id}:money:${row.ordinal}`;
+    return covered.has(key) || declined.has(key);
+  });
+}
+
+function baseReadbackIsCurrent(exact: BrokerMonthReadback) {
+  return (
+    exact.status === "draft" &&
+    exact.accepted.document !== null &&
+    (exact.exceptions ?? []).every((code) => code === "money_semantics_unsupported")
+  );
+}
+
+function nonEmptyArray(value: unknown): value is unknown[] {
+  return Array.isArray(value) && value.length > 0;
+}
+
+function moneyReceiptIsCurrent(
+  read: MoneyReadback,
+  exact: BrokerMonthReadback,
+  monthId: number,
+  contract: MoneyReadback["contract_version"] = "broker_money_v2",
+  allowEmptyTargets = false,
+  requestId?: string,
+) {
+  return (
+    read.contract_version === contract &&
+    read.request_id.length > 0 &&
+    (requestId === undefined || read.request_id === requestId) &&
+    read.base_request_id === exact.request_id &&
+    read.reporting_month_id === monthId &&
+    read.account_id === exact.account_id &&
+    /^[0-9a-f]{64}$/.test(read.confirmation_digest) &&
+    (read.exceptions ?? []).every((code) => code === "money_semantics_unsupported") &&
+    moneyTargetsAreCurrent(read.targets, read.current_targets, allowEmptyTargets)
+  );
+}
+
+function moneyTargetsAreCurrent(
+  targets: MoneyReadback["targets"] | undefined,
+  currentTargets: MoneyReadback["current_targets"],
+  allowEmptyTargets: boolean,
+) {
+  if (!Array.isArray(targets) || !Array.isArray(currentTargets)) return false;
+  if (!allowEmptyTargets && (!targets.length || !currentTargets.length)) return false;
+  const currentByKey = new Map<string, (typeof currentTargets)[number]>();
+  for (const target of currentTargets) {
+    if (!target.effective || target.exceptions.length > 0) return false;
+    const key = JSON.stringify([target.role, target.target_id]);
+    if (currentByKey.has(key)) return false;
+    currentByKey.set(key, target);
+  }
+  const seen = new Set<string>();
+  return targets.every((target) => {
+    if (!target.effective || target.exceptions.length > 0) return false;
+    const key = JSON.stringify([target.role, target.target_id]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return currentByKey.has(key);
+  });
+}
+
+function addMoneyOccurrences(value: unknown, fallbackImportId: number, target: Set<string>) {
+  if (Array.isArray(value)) {
+    for (const row of value) addMoneyOccurrences(row, fallbackImportId, target);
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  const row = value as Record<string, unknown>;
+  if (Number.isInteger(row.ordinal)) {
+    const importId = Number.isInteger(row.import_id) ? Number(row.import_id) : fallbackImportId;
+    const section = typeof row.section === "string" ? row.section : "money";
+    target.add(`${importId}:${section}:${Number(row.ordinal)}`);
+  }
+  for (const nested of Object.values(row)) addMoneyOccurrences(nested, fallbackImportId, target);
 }
 
 function accountEvidenceForIdentity(
@@ -1346,17 +1396,19 @@ export async function processBrokerMonthlyFiles(
           row.trades = exact.accepted.trade_ids.length;
           row.endingCash = exact.accepted.cash_reconciliation?.statement_amount ?? null;
           const recoveredSource = saved ?? recoverySource ?? source;
-          acceptedXmlAccounts.add(exact.account_id);
-          for (const identity of new Set([
-            recoveredSource.filename_account,
-            ...recoveredSource.source_accounts,
-          ]))
-            if (identity) acceptedAliases.set(identity, exact.account_id);
-          let allPhasesVerified = await autoProcessFinancialPhasesVerified(
-            exact,
-            recoveredSource,
-            month.id,
-          );
+          const baseCurrent = baseReadbackIsCurrent(exact);
+          if (baseCurrent) {
+            acceptedXmlAccounts.add(exact.account_id);
+            for (const identity of new Set([
+              recoveredSource.filename_account,
+              ...recoveredSource.source_accounts,
+            ]))
+              if (identity) acceptedAliases.set(identity, exact.account_id);
+          }
+          const financialPhasesVerified =
+            baseCurrent &&
+            (await autoProcessFinancialPhasesVerified(exact, recoveredSource, month.id));
+          let allPhasesVerified = financialPhasesVerified;
           try {
             const flows = await listInvestmentFlows(month.id, exact.account_id);
             const payoutCount = flows.filter(
@@ -1370,7 +1422,9 @@ export async function processBrokerMonthlyFiles(
             row.confirmedPayoutCount = undefined;
             row.payouts = "не подтверждены чтением";
             row.payoutsStatus = "unavailable";
-            row.unconfirmed = PAYOUT_READ_UNCONFIRMED_PHASE;
+            row.unconfirmed = financialPhasesVerified
+              ? PAYOUT_READ_UNCONFIRMED_PHASE
+              : AUTO_XML_UNCONFIRMED;
           }
           row.financialReadbackVerified = allPhasesVerified;
           if (allPhasesVerified) {
@@ -1379,12 +1433,17 @@ export async function processBrokerMonthlyFiles(
             row.attemptNeedsReview = false;
           } else {
             row.status = "unconfirmed";
-            row.unconfirmed ??= "Автоматическая обработка XML";
+            row.unconfirmed = financialPhasesVerified
+              ? PAYOUT_READ_UNCONFIRMED_PHASE
+              : AUTO_XML_UNCONFIRMED;
           }
-          row.confirmed = ["Базовая финансовая запись XML подтверждена независимым чтением"];
-          row.summary = row.financialReadbackVerified
-            ? `Запись XML и применимые денежные этапы подтверждены независимым чтением. ${row.summary}`
-            : `База XML подтверждена; результат последующих этапов обработки не подтверждён. ${row.summary}`;
+          if (baseCurrent)
+            row.confirmed = ["Базовая финансовая запись XML подтверждена независимым чтением"];
+          row.summary = !baseCurrent
+            ? `XML-выписка прочитана, но её актуальность не подтверждена. ${row.summary}`
+            : row.financialReadbackVerified
+              ? `Запись XML и применимые денежные этапы подтверждены независимым чтением. ${row.summary}`
+              : `База XML подтверждена; результат последующих этапов обработки не подтверждён. ${row.summary}`;
         }
       } catch {
         row.details = ["auto_process_readback_unavailable"];
