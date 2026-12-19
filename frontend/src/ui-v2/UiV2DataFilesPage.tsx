@@ -1,4 +1,4 @@
-import { selectedComparison, selectComparison } from "../api/benchmark";
+import { discardComparison, selectedComparison, selectComparison } from "../api/benchmark";
 import { triggerDownload } from "../lib/download";
 import { brokerOriginalSession } from "../components/month-close/brokerOriginalSession";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -290,8 +290,8 @@ export default function UiV2DataFilesPage() {
   useEffect(() => {
     function changed() {
       if (!comparison || selectedComparison() === comparison) return;
-      selectComparison(null);
-      setComparison(null);
+      discardComparison(comparison);
+      setComparison(selectedComparison());
       if (includeComparison)
         setComparisonWarning(
           "Ряд индекса изменился. Для добавления сравнения повтори расчёт в Доходности.",
@@ -366,6 +366,7 @@ export default function UiV2DataFilesPage() {
     try {
       const requested = includeComparison ? comparison : null;
       let file: ApiDownload | undefined;
+      let stale = false;
       if (requested && requested === selectedComparison()) {
         try {
           file = await downloadAiFinancialReviewJson(
@@ -373,20 +374,27 @@ export default function UiV2DataFilesPage() {
             undefined,
             requested.selection,
           );
-        } catch {
-          // The ordinary report remains available when the comparison fails.
+        } catch (error) {
+          stale =
+            error instanceof ApiClientError &&
+            error.status === 409 &&
+            error.code === "conflict" &&
+            error.message === "benchmark_changed";
         }
       }
-      if (!file || requested !== selectedComparison()) {
+      if (requested && (stale || requested !== selectedComparison())) {
+        discardComparison(requested);
+        setComparison(selectedComparison());
+        file = undefined;
+      }
+      if (!file) {
         file = await downloadAiFinancialReviewJson(includeAiPurchases);
         if (requested) {
           setComparisonWarning(
-            "Сравнение не удалось подтвердить. Отчёт скачан без него. Повтори расчёт в Доходности.",
+            selectedComparison()
+              ? "Не удалось включить сравнение. Отчёт скачан без него. Попробуй выгрузить ещё раз."
+              : "Сравнение не удалось подтвердить. Отчёт скачан без него. Повтори расчёт в Доходности.",
           );
-          if (requested !== selectedComparison()) {
-            selectComparison(null);
-            setComparison(null);
-          }
         }
       }
       triggerDownload(file.blob, file.filename);
@@ -690,26 +698,28 @@ export default function UiV2DataFilesPage() {
                 <strong>Внимание:</strong> файл содержит финансовые данные. Приложение создаёт его
                 только локально — ничего не загружается и не отправляется автоматически.
               </div>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={includeAiPurchases}
-                  disabled={downloadKind !== null}
-                  onChange={(event) => setIncludeAiPurchases(event.target.checked)}
-                />{" "}
-                Включить историю покупок
-              </label>
-              {comparison && (
+              <div className={styles.reviewOptions}>
                 <label>
                   <input
                     type="checkbox"
-                    checked={includeComparison}
+                    checked={includeAiPurchases}
                     disabled={downloadKind !== null}
-                    onChange={(e) => setIncludeComparison(e.target.checked)}
-                  />{" "}
-                  Включить сравнение с индексом · {comparison.label}
+                    onChange={(event) => setIncludeAiPurchases(event.target.checked)}
+                  />
+                  <span>Включить историю покупок</span>
                 </label>
-              )}
+                {comparison && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={includeComparison}
+                      disabled={downloadKind !== null}
+                      onChange={(e) => setIncludeComparison(e.target.checked)}
+                    />
+                    <span>Включить сравнение с индексом · {comparison.label}</span>
+                  </label>
+                )}
+              </div>
               <div className={styles.buttonRow}>
                 <Button
                   variant="primary"

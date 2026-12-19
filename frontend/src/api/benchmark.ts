@@ -57,6 +57,9 @@ let current: Current | null = null;
 export function selectComparison(next: Current | null) {
   current = next;
 }
+export function discardComparison(expected: Current) {
+  if (current === expected) current = null;
+}
 export function selectedComparison() {
   return current && savedSeries() === current.selection.csv ? current : null;
 }

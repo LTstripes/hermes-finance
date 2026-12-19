@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { selectComparison, storeSeries } from "../api/benchmark";
+import { savedSeries, selectComparison, storeSeries } from "../api/benchmark";
 import type { BackupMetadata } from "../api/types";
 import { createQueryClient, queryKeys } from "../queryClient";
 import { uiV2Months } from "../test/uiV2Fixtures";
@@ -64,6 +64,7 @@ function setup({
   restoreNetworkError = false,
   restoreBodyReadError = false,
   restorePayload,
+  comparisonPost,
   path = "/v2/data/files",
 }: {
   months?: typeof uiV2Months;
@@ -74,6 +75,7 @@ function setup({
   restoreNetworkError?: boolean;
   restoreBodyReadError?: boolean;
   restorePayload?: unknown;
+  comparisonPost?: () => Response;
   path?: string;
 } = {}) {
   const client = createQueryClient();
@@ -120,7 +122,13 @@ function setup({
       );
     }
     if (method === "POST" && url.pathname === "/api/export/ai-financial-review/json")
-      return jsonResponse({}, 409);
+      return (
+        comparisonPost?.() ??
+        jsonResponse(
+          { error: { code: "conflict", message: "benchmark_changed", details: [] } },
+          409,
+        )
+      );
     if (method === "GET" && url.pathname === "/api/export/ai-financial-review/json") {
       return downloadResponse("hermes-ai-financial-review.json");
     }
@@ -335,9 +343,10 @@ describe("UI v2 Data files", () => {
           createObjectURL: vi.fn(() => "blob:review"),
           revokeObjectURL: vi.fn(),
         });
-        const { calls, mount } = setup();
-        mount();
+        const { calls, mount, fetchMock } = setup();
+        const view = mount();
         expect(await screen.findByLabelText(/Включить сравнение с индексом/)).toBeChecked();
+        await user.click(screen.getByLabelText("Включить историю покупок"));
         if (reason === "removed") {
           storeSeries("");
           fireEvent(window, new StorageEvent("storage"));
@@ -348,13 +357,86 @@ describe("UI v2 Data files", () => {
         }
         await user.click(screen.getByRole("button", { name: "Выгрузить отчёт для AI" }));
         await waitFor(() => expect(anchor).toHaveBeenCalledTimes(1));
-        const downloads = calls.filter((c) => c.path.includes("ai-financial-review"));
-        expect(downloads.map((c) => c.method)).toEqual(
-          reason === "server" ? ["POST", "GET"] : ["GET"],
-        );
-        if (reason === "server") expect(JSON.parse(downloads[0].body ?? "{}")).toEqual(selection);
         if (reason !== "removed")
           expect(await screen.findByText(/Отчёт скачан без него/)).toBeInTheDocument();
+        expect(screen.queryByLabelText(/Включить сравнение с индексом/)).not.toBeInTheDocument();
+        expect(screen.getByLabelText("Включить историю покупок")).toBeChecked();
+        await user.click(screen.getByRole("button", { name: "Выгрузить отчёт для AI" }));
+        await waitFor(() => expect(anchor).toHaveBeenCalledTimes(2));
+        const downloads = calls.filter((c) => c.path.includes("ai-financial-review"));
+        expect(downloads.map((c) => c.method)).toEqual(
+          reason === "server" ? ["POST", "GET", "GET"] : ["GET", "GET"],
+        );
+        for (const [url] of fetchMock.mock.calls.filter(([url]) =>
+          String(url).includes("ai-financial-review"),
+        ))
+          expect(String(url)).toContain("include_purchases=true");
+        if (reason === "server") {
+          expect(JSON.parse(downloads[0].body ?? "{}")).toEqual(selection);
+          expect(savedSeries()).toBe(selection.csv);
+          view.unmount();
+          mount();
+          expect(screen.queryByLabelText(/Включить сравнение с индексом/)).not.toBeInTheDocument();
+        }
+      } finally {
+        selectComparison(null);
+        storeSeries("");
+      }
+    },
+  );
+
+  it.each(["network", "maintenance", "newer"])(
+    "keeps the valid comparison available for the next AI download (%s)",
+    async (reason) => {
+      const selection = {
+        csv: "TEST",
+        revision: "first",
+        account_id: 1,
+        start: "2030-01-31",
+        end: "2031-01-31",
+      };
+      const latest = { ...selection, revision: "latest" };
+      storeSeries(selection.csv);
+      selectComparison({ label: "Synthetic", selection });
+      try {
+        const user = userEvent.setup();
+        const anchor = vi
+          .spyOn(HTMLAnchorElement.prototype, "click")
+          .mockImplementation(() => undefined);
+        vi.stubGlobal("URL", {
+          ...NativeURL,
+          createObjectURL: vi.fn(() => "blob:review"),
+          revokeObjectURL: vi.fn(),
+        });
+        const comparisonPost = vi
+          .fn(() => downloadResponse("review.json"))
+          .mockImplementationOnce(() => {
+            if (reason === "network") throw new Error("offline");
+            if (reason === "newer") selectComparison({ label: "Recalculated", selection: latest });
+            return jsonResponse(
+              {
+                error: {
+                  code: "conflict",
+                  message: reason === "newer" ? "benchmark_changed" : "database maintenance",
+                  details: [],
+                },
+              },
+              409,
+            );
+          });
+        const { calls, mount } = setup({ comparisonPost });
+        mount();
+        const button = await screen.findByRole("button", { name: "Выгрузить отчёт для AI" });
+        await user.click(button);
+        await waitFor(() => expect(anchor).toHaveBeenCalledTimes(1));
+        expect(screen.getByLabelText(/Включить сравнение с индексом/)).toBeChecked();
+        await user.click(button);
+        await waitFor(() => expect(anchor).toHaveBeenCalledTimes(2));
+        const downloads = calls.filter((c) => c.path.includes("ai-financial-review"));
+        expect(downloads.map((c) => c.method)).toEqual(["POST", "GET", "POST"]);
+        expect(JSON.parse(downloads[2].body ?? "{}")).toEqual(
+          reason === "newer" ? latest : selection,
+        );
       } finally {
         selectComparison(null);
         storeSeries("");
