@@ -52,6 +52,30 @@ def _recovery_readiness(database_path: Path) -> dict[str, str] | None:
     return values
 
 
+def _run_stable_server(launcher: str, config: uvicorn.Config) -> None:
+    """Accept a session-local stop only for this launcher and listening process."""
+    import _winapi
+
+    name = rf"Local\HermesFinance.Stop.{launcher}.{os.getpid()}"
+    event = _winapi.CreateEventW(0, True, False, name)
+    try:
+        if _winapi.GetLastError() == _winapi.ERROR_ALREADY_EXISTS:
+            raise RuntimeError("Stable stop event already exists")
+        server = uvicorn.Server(config)
+
+        async def check_stop() -> None:
+            if _winapi.WaitForSingleObject(event, 0) == _winapi.WAIT_OBJECT_0:
+                server.should_exit = True
+
+        config.callback_notify = check_stop
+        config.timeout_notify = 1
+        server.run()
+        if not server.started:
+            raise RuntimeError("Stable server did not start")
+    finally:
+        _winapi.CloseHandle(event)
+
+
 def main(arguments: list[str] | None = None) -> None:
     arguments = sys.argv[1:] if arguments is None else arguments
     if arguments[:1] == ["reg-isin"]:
@@ -85,6 +109,22 @@ def main(arguments: list[str] | None = None) -> None:
                 standard_app.state.recovery_readiness = recovery_readiness
             elif hasattr(standard_app.state, "recovery_readiness"):
                 del standard_app.state.recovery_readiness
+            launcher = os.environ.get("HERMES_FINANCE_STABLE_LAUNCHER", "")
+            if (
+                sys.platform == "win32"
+                and recovery_readiness is None
+                and settings.port == 8000
+                and not settings.reload
+                and re.fullmatch(r"[1-9][0-9]*\.[1-9][0-9]*", launcher)
+            ):
+                config = uvicorn.Config(
+                    standard_app,
+                    host=settings.host,
+                    port=settings.port,
+                    workers=1,
+                    log_config=_market_data_log_config(),
+                )
+                return _run_stable_server(launcher, config)
             uvicorn.run(
                 "hermes_finance.main:app",
                 host=settings.host,
