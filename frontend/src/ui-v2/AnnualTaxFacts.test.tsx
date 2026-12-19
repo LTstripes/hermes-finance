@@ -220,7 +220,7 @@ describe("Годовая сверка", () => {
     expect(screen.queryByText("Сохранить строку")).toBeNull();
     fireEvent.click(check);
     await screen.findByText("Строка отозвана.");
-    expect(screen.getByText("Добавить строку документа")).toHaveFocus();
+    await waitFor(() => expect(screen.getByText("Добавить строку документа")).toHaveFocus());
     expect(request.mock.calls[2][1]).toMatchObject({
       body: { previous_id: 3, document: { withdrawn: true } },
     });
