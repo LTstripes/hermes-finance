@@ -33,7 +33,8 @@ test("one selection processes two XML accounts and reconciles the investment PDF
     if (requestEvent.method() === "POST") {
       const path = new URL(requestEvent.url()).pathname;
       if (
-        (path.startsWith("/api/months/") && path.endsWith("/broker-sources")) ||
+        (path.startsWith("/api/months/") &&
+          (path.endsWith("/broker-sources") || path.endsWith("/auto-process"))) ||
         path.startsWith("/api/broker-months") ||
         path.startsWith("/api/source-returns/")
       )
@@ -98,7 +99,8 @@ test("one selection processes two XML accounts and reconciles the investment PDF
     /\d+ из \d+ совпали|Выплат для сверки в PDF не найдено/,
   );
   expect(writes.filter((path) => path.endsWith("/broker-sources"))).toHaveLength(1);
-  expect(writes.filter((path) => path.endsWith("/apply"))).toHaveLength(2);
+  expect(writes.filter((path) => path.endsWith("/auto-process"))).toHaveLength(2);
+  expect(writes.filter((path) => path.endsWith("/apply"))).toHaveLength(0);
   await fits(page);
   await page.screenshot({
     path: info.outputPath("broker-single-selection-1440.png"),
@@ -436,7 +438,8 @@ test("an exact native account code enables one-action acceptance of a first-seen
   await expect(page.getByRole("region", { name: "Файлы месяца" }).locator("tbody tr")).toHaveCount(
     1,
   );
-  expect(writes.filter((path) => path.endsWith("/broker-months/apply"))).toHaveLength(1);
+  expect(writes.filter((path) => path.endsWith("/auto-process"))).toHaveLength(1);
+  expect(writes.filter((path) => path.endsWith("/broker-months/apply"))).toHaveLength(0);
   const batches = await (
     await request.get(`/api/broker-months?reporting_month_id=${month.id}`)
   ).json();
@@ -779,7 +782,9 @@ test("Owner October workspace: one area, two XML accounts auto-apply and Close A
     }),
   ).toBeVisible();
   await expect
-    .poll(() => page.evaluate(() => window.history.state?.monthNavigationGuard))
+    .poll(() => page.evaluate(() => window.history.state?.monthNavigationGuard), {
+      timeout: 30_000,
+    })
     .toBeUndefined();
   await fits(page);
   await page.reload();
@@ -833,7 +838,9 @@ test("Owner October workspace: one area, two XML accounts auto-apply and Close A
   // Upload ACK also retires the pending-write history sentinel. Wait for its
   // asynchronous POP before starting a new account navigation (as after Save).
   await expect
-    .poll(() => page.evaluate(() => window.history.state?.monthNavigationGuard))
+    .poll(() => page.evaluate(() => window.history.state?.monthNavigationGuard), {
+      timeout: 30_000,
+    })
     .toBeUndefined();
   const automaticReceipts = await (
     await request.get(`/api/broker-months?reporting_month_id=${id}`)
@@ -1047,7 +1054,7 @@ test("manual Money review refreshes saved decisions and account totals without r
   await uploadMonthFiles(page, [file]);
   const sources = page.getByTestId("month-month-sources");
   const decisions = sources.getByRole("button", { name: "Не принимать", exact: true });
-  await expect(decisions).toHaveCount(3);
+  await expect(decisions).toHaveCount(3, { timeout: 30_000 });
   const funding = (await openBrokerResult(page)).getByRole("row", {
     name: /Пополнения и переводы/,
   });

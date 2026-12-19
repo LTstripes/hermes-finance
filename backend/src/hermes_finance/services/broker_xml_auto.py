@@ -387,7 +387,7 @@ def auto_process(session, *, request, background_tasks, month_id, intake_id, fil
         return _partial(
             source,
             "broker_xml_auto_account_unresolved",
-            "Оригинал сохранён; счёт не определяется однозначно.",
+            "Оригинал сохранён; точный идентификатор не определяет счёт однозначно.",
             ["account_unresolved"],
         )
     identities = _identities(source)
