@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { spendingApi, type SpendingMonth, type StatementInspection } from "../../api/spending";
 import { Button } from "../../components/ui";
@@ -84,6 +84,13 @@ export function SpendingHistoryImport({
   const active = rows.find((row) => row.status === "active");
   const saved = rows.filter((row) => row.status === "saved");
   const latest = saved.at(-1)?.month;
+  const firstProblem = useRef<HTMLLIElement>(null);
+  const problemsInQueue = rows.filter(
+    (row) =>
+      row.status === "failed" ||
+      row.status === "uncertain" ||
+      (row.status === "queued" && conflict(row, rows)),
+  );
   const dirty = Boolean(
     active ||
       inspecting ||
@@ -91,8 +98,15 @@ export function SpendingHistoryImport({
   );
 
   const update = useCallback((id: number, change: Partial<Row>) => {
+    // A later merchant rule can resolve exceptions in earlier months.
+    const mayChangeHistory = change.status === "saved" || change.status === "uncertain";
     setRows((current) =>
-      schedule(current.map((row) => (row.id === id ? { ...row, ...change } : row))),
+      schedule(
+        current.map((row) => {
+          if (row.id === id) return { ...row, ...change };
+          return mayChangeHistory && row.exceptions ? { ...row, exceptions: undefined } : row;
+        }),
+      ),
     );
   }, []);
 
@@ -132,9 +146,16 @@ export function SpendingHistoryImport({
       <Section
         title="История расходов"
         actions={
-          <span role="status">
-            Сохранено {saved.length} из {rows.length}
-          </span>
+          <>
+            {!inspecting && problemsInQueue.length > 0 && (
+              <Button variant="ghost" onClick={() => firstProblem.current?.focus()}>
+                Показать проблемы ({problemsInQueue.length})
+              </Button>
+            )}
+            <span role="status">
+              Сохранено {saved.length} из {rows.length}
+            </span>
+          </>
         }
       >
         <ul className={styles.historyFiles}>
@@ -145,7 +166,10 @@ export function SpendingHistoryImport({
               <li
                 key={row.id}
                 aria-current={row === active ? "step" : undefined}
-                ref={row === active ? revealRow : undefined}
+                tabIndex={row === problemsInQueue[0] ? -1 : undefined}
+                ref={
+                  row === active ? revealRow : row === problemsInQueue[0] ? firstProblem : undefined
+                }
               >
                 <span>{row.month && formatMonthKey(row.month)}</span>
                 <span title={row.file.name}>
@@ -211,7 +235,7 @@ export function SpendingHistoryImport({
             );
           })}
         </ul>
-        {rows.some((row) => row.status === "queued" && conflict(row, rows)) && (
+        {problemsInQueue.some((row) => row.status === "queued") && (
           <p className={sheet.muted}>
             Оставь по одной выписке за месяц. Остальные можно убрать из списка.
           </p>

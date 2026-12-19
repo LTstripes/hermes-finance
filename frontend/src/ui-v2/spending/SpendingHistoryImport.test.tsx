@@ -130,6 +130,8 @@ it("isolates invalid files and duplicate months without losing the active draft"
   await screen.findByText("Что изменится в феврале 2021");
   expect(screen.getAllByText("Несколько выписок за один месяц")).toHaveLength(2);
   expect(screen.getByText("Операции за несколько месяцев")).toBeVisible();
+  fireEvent.click(button("Показать проблемы (3)"));
+  expect(document.activeElement).toHaveTextContent("bad.csv");
   fireEvent.click(consent());
   fireEvent.click(button("Убрать duplicate.csv"));
   expect(consent()).toBeChecked();
@@ -193,6 +195,28 @@ it("does not offer to overwrite a month already saved when inspection is retried
   expect(screen.getByText("Сохранено")).toBeVisible();
   expect(previews).toEqual([`${jan} first.csv false`]);
   expect(screen.queryByRole("button", { name: "Применить" })).toBeNull();
+});
+
+it("drops older review counts when another month may have changed merchant rules", async () => {
+  const { select } = setup(async (path) => {
+    const month = { ...saved, month: path.includes(feb) ? feb : jan };
+    return Response.json(path.endsWith("/apply") ? { ...receipt, month } : month);
+  });
+  select("first.csv", "later.csv");
+  for (const title of ["Что изменится в январе 2021", "Что изменится в феврале 2021"]) {
+    await screen.findByText(title);
+    fireEvent.click(consent());
+    fireEvent.click(button("Применить"));
+  }
+  await screen.findByText("Сохранено 2 из 2");
+  expect(screen.getByRole("link", { name: "Открыть" })).toHaveAttribute(
+    "href",
+    `/v2/spending?month=${jan}`,
+  );
+  expect(screen.getByRole("link", { name: "Разобрать (2)" })).toHaveAttribute(
+    "href",
+    `/v2/spending/import?month=${feb}&review=1`,
+  );
 });
 
 it("keeps the existing single-month form once a file is selected", () => {

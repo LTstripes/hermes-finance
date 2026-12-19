@@ -250,6 +250,7 @@ function Upload(props: UploadProps) {
   const cache = useQueryClient();
   const [files, setFiles] = useState<Files>(() => (history ? { statement: history.file } : {}));
   const [confirmSkip, setConfirmSkip] = useState(false);
+  const edited = useRef(false);
   const [preview, setPreview] = useState<SpendingPreview | null>(null);
   const [resolved, setResolved] = useState<ResolvedException[]>([]);
   const [confirmed, setConfirmed] = useState(false);
@@ -353,6 +354,7 @@ function Upload(props: UploadProps) {
     if (!preview || !begin("decide")) return false;
     try {
       setPreview(await spendingApi.decide(preview.preview_id, body));
+      edited.current = true;
       setConfirmed(false);
       if (entry)
         setResolved((previous) => [
@@ -432,10 +434,12 @@ function Upload(props: UploadProps) {
     files.statement && preview && !preview.sets.some((set) => set.kind === "statement"),
   );
   const stale = preview?.stale || failure === "stale";
+  // A lost decision response can leave the server draft ahead of the screen.
+  const needsRecheck = stale || failure === "decide" || failure === "preview";
   const blocked =
     busy !== null ||
     history?.blocked ||
-    stale ||
+    needsRecheck ||
     failure === "readback" ||
     !preview?.applicable ||
     (preview.blocking.needs_removal_confirmation && !confirmed);
@@ -458,7 +462,7 @@ function Upload(props: UploadProps) {
       disabled={busy !== null}
       onClick={(event) => {
         if (event.detail > 1) return;
-        if (resolved.length || confirmed || failure === "readback") setConfirmSkip(true);
+        if (edited.current || confirmed || failure === "readback") setConfirmSkip(true);
         else skip();
       }}
     >
@@ -535,22 +539,22 @@ function Upload(props: UploadProps) {
         </UiV2Notice>
       )}
       {failure === "decide" && (
-        <UiV2Notice title="Не удалось принять решение" alert>
-          Попробуй ещё раз.
+        <UiV2Notice title="Не удалось подтвердить решение" alert>
+          Проверь файлы заново и повтори последнее решение.
         </UiV2Notice>
       )}
       {stale && (
-        <>
-          <UiV2Notice
-            title={`Расходы ${spendingMonthForm(month, "genitive")} изменились во время разбора файла`}
-            alert
-          >
-            Проверь файлы ещё раз.
-          </UiV2Notice>
-          <Button disabled={busy !== null} onClick={() => void check(true)}>
-            Проверить заново
-          </Button>
-        </>
+        <UiV2Notice
+          title={`Расходы ${spendingMonthForm(month, "genitive")} изменились во время разбора файла`}
+          alert
+        >
+          Проверь файлы ещё раз.
+        </UiV2Notice>
+      )}
+      {(stale || failure === "decide") && (
+        <Button disabled={busy !== null} onClick={() => void check(true)}>
+          Проверить заново
+        </Button>
       )}
       {(failure === "readback" || busy === "verify") && (
         <UiV2Notice title="Не удалось подтвердить сохранение" alert>
@@ -579,7 +583,7 @@ function Upload(props: UploadProps) {
                   preview={preview}
                   confirmed={confirmed}
                   setConfirmed={setConfirmed}
-                  disabled={busy !== null || Boolean(stale)}
+                  disabled={busy !== null || Boolean(needsRecheck)}
                   onSeparate={(expense_entry_id) =>
                     void decide({ entry_links: [{ expense_entry_id, action: "separate" }] })
                   }
@@ -593,6 +597,7 @@ function Upload(props: UploadProps) {
             <Section title="Нужно решить">
               {categories.isError && <UiV2WidgetState retry={() => void categories.refetch()} />}
               <SpendingExceptions
+                key={preview.preview_id}
                 items={
                   preview.sets.length > 0
                     ? exceptions.filter(
@@ -603,7 +608,7 @@ function Upload(props: UploadProps) {
                 resolved={resolved}
                 categories={categories.data ?? []}
                 month={month}
-                disabled={busy !== null || Boolean(stale) || !categories.data}
+                disabled={busy !== null || Boolean(needsRecheck) || !categories.data}
                 onResolve={(item, decision) => {
                   const body = decisionBody(item, decision);
                   if (body) void decide(body, { item, decision });
@@ -613,7 +618,7 @@ function Upload(props: UploadProps) {
                     <UnreadableRows
                       rows={manualRows}
                       skipped={skipped}
-                      disabled={busy !== null || Boolean(stale)}
+                      disabled={busy !== null || Boolean(needsRecheck)}
                       onSkip={(next) => {
                         void decide({
                           skip_error_lines: next

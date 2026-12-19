@@ -191,7 +191,12 @@ class PreviewStore:
         if lost:
             after["total_kopecks"] = None
         exceptions = insights.exception_views(session, after)
+        # The projection also contains retained rows (e.g. an earlier manual
+        # file). Only rows belonging to the incoming sets accept draft choices.
+        incoming = {diary._identity(row) for plan in plans for row in plan["incoming"]}
         for exception in exceptions:
+            if "fingerprint" in exception and diary._identity(exception) not in incoming:
+                exception["saved_only"] = True
             if exception["carried_over_failed"]:
                 exception["previous_decision"] = next(
                     (

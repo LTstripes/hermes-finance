@@ -135,6 +135,7 @@ export type ExceptionGroup =
 export type RowAction = "expense" | "refund" | "not_spending" | "separate" | "duplicate";
 type PreviousDecision = { action?: RowAction; decision?: RowAction; description?: string };
 export type SpendingException = {
+  saved_only?: boolean;
   id: string;
   expense_entry_id?: number;
   review_id?: number;

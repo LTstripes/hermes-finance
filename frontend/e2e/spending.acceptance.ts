@@ -489,6 +489,20 @@ test("history: successive statements use fresh previews and a local decision pre
   await page.getByRole("button", { name: "Проверить сохранение ещё раз" }).click();
   await expect(page.getByRole("heading", { name: /Что изменится в апреле 2024/ })).toBeVisible();
   expect(requests).toEqual(["preview", "apply", "verify", "preview"]);
+  await page.route(
+    "**/api/spending/preview/*/decisions",
+    async (route) => {
+      expect((await route.fetch()).ok()).toBe(true);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await page.getByRole("radio", { name: "Не трата", exact: true }).click();
+  const recheck = page.getByRole("button", { name: "Проверить заново", exact: true });
+  await expect(recheck).toBeVisible();
+  await expect(apply).toBeDisabled();
+  await recheck.click();
+  await expect(apply).toBeEnabled();
   await page.getByRole("radio", { name: "Не трата", exact: true }).click();
   await expect(page.getByText("✓ Не трата")).toBeVisible();
   await apply.click();
@@ -496,7 +510,7 @@ test("history: successive statements use fresh previews and a local decision pre
   await expect(page).toHaveURL(/\/v2\/spending\?month=2024-04$/);
   await page.reload();
   await expect(page.getByTestId("spending-history")).toBeVisible();
-  expect(requests).toEqual(["preview", "apply", "verify", "preview", "apply"]);
+  expect(requests).toEqual(["preview", "apply", "verify", "preview", "preview", "apply"]);
   const statementOnly = {
     loaded: true,
     has_statement: true,
@@ -506,4 +520,41 @@ test("history: successive statements use fresh previews and a local decision pre
   expect(await saved("2024-02")).toMatchObject({ ...statementOnly, total: { amount: "500.00" } });
   expect(await saved("2024-03")).toMatchObject({ loaded: false, total: null });
   expect(await saved("2024-04")).toMatchObject({ ...statementOnly, total: { amount: "80.00" } });
+});
+
+test("history: resolve a possible duplicate from a retained manual file after saving", async ({
+  page,
+  request,
+}) => {
+  const path = "/v2/spending/import?month=2023-10";
+  await page.goto(path);
+  await page.getByLabel("Ручной файл (.md)", { exact: true }).setInputFiles({
+    name: "expenses.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from(manual.toString().replace("2026-10", "2023-10")),
+  });
+  await page.getByRole("button", { name: "Проверить", exact: true }).click();
+  const apply = page.getByRole("button", { name: "Применить", exact: true });
+  await apply.click();
+  await expect(page).toHaveURL(/spending\?month=2023-10$/);
+  await page.goto(path);
+  await page.getByLabel("Выбрать несколько выписок", { exact: true }).setInputFiles({
+    name: "Statement 01.10.2023 - 31.10.2023.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from([header.join(","), bankRow("20.10.2023", "Магазин", "500")].join("\n")),
+  });
+  const separate = page.getByRole("radio", { name: "Отдельная трата" });
+  await expect(page.getByText(/Разбери её после сохранения месяца/)).toBeVisible();
+  await expect(separate).toHaveCount(0);
+  await apply.click();
+  await page.getByRole("link", { name: "Разобрать (1)" }).click();
+  await separate.click();
+  await expect(page.getByText("✓ Отдельная трата")).toBeVisible();
+  const saved = await request.get("/api/spending/months/2023-10");
+  expect(await saved.json()).toMatchObject({
+    has_statement: true,
+    has_manual: true,
+    open_exceptions: { count: 0 },
+    total: { amount: "1280.00" },
+  });
 });

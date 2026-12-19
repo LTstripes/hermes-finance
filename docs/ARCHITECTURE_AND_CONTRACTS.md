@@ -398,6 +398,9 @@ API v1 (all under `/api/spending`, local only):
   `multiple_months` and `period_mismatch` retain the parsed count. `invalid_file`
   (including any unreadable row), `empty` and `too_large` return a count of zero.
   A subsequent month preview still checks the complete file against current data.
+  The month preview marks exceptions on retained operations outside incoming
+  sets with `saved_only=true`. Resolve those in the saved month. If a draft
+  decision response is lost, rebuild the preview before allowing Apply.
 - `POST /uploads/preview`, `POST /uploads/apply`: multipart `file`, `source`,
   `month`; optional JSON `choices` (fingerprint, ordinal, action, category,
   duplicate_of_id), JSON `skip_error_lines`. Apply additionally requires
