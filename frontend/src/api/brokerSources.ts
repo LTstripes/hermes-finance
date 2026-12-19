@@ -72,6 +72,12 @@ export type BrokerSourceResult = {
   duplicate?: boolean;
   error: { code: string; message: string } | null;
 };
+export type BrokerXmlAutoPhaseOutcome =
+  | "skipped"
+  | "needs_review"
+  | "unconfirmed"
+  | "not_started"
+  | (string & {});
 export type BrokerXmlAutoProcessResult = {
   source: BrokerSource;
   base: {
@@ -92,8 +98,8 @@ export type BrokerXmlAutoProcessResult = {
       cash_reconciliation?: { statement_amount: string };
     };
   } | null;
-  statement_evidence: string | "skipped" | "needs_review" | "unconfirmed" | "not_started";
-  money: string | "skipped" | "needs_review" | "unconfirmed" | "not_started";
+  statement_evidence: BrokerXmlAutoPhaseOutcome;
+  money: BrokerXmlAutoPhaseOutcome;
   status: "processed" | "partial" | "unconfirmed";
   reason_code: string | null;
   summary: string;
@@ -105,9 +111,9 @@ export type BrokerXmlAutoProcessResult = {
   positions_count?: number;
   trades_count?: number;
   ending_cash?: string | null;
-  payout_count?: number;
+  payout_count?: number | null;
   accepted_aliases?: { identity: string; account_id: number }[];
-  has_standalone_money?: boolean;
+  has_standalone_money?: boolean | null;
   accepted_money_ordinals?: number[];
   receipts?: {
     base_request_id: string | null;

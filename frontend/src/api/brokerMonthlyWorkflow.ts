@@ -117,13 +117,15 @@ function autoProcessPhaseLabel(phase: string | null) {
   return phase ?? undefined;
 }
 
-function autoProcessFinancialPhasesVerified(
+async function autoProcessFinancialPhasesVerified(
   exact: BrokerMonthReadback,
   source: BrokerSource,
   monthId: number,
 ) {
   const document = exact.accepted.document;
   if (!document || source.review_issues?.length) return false;
+  const baseExceptions = exact.exceptions ?? [];
+  if (baseExceptions.some((code) => code !== "money_semantics_unsupported")) return false;
   const declined = new Set(
     (source.money_decisions ?? [])
       .filter((choice) => choice.classification === "unknown" && choice.status === "confirmed")
@@ -135,35 +137,109 @@ function autoProcessFinancialPhasesVerified(
     return false;
 
   const tradeIdentities = new Set(document.trades.map((trade) => trade.identity));
-  const expectedOrdinals = document.money
+  const expectedOccurrences = document.money
     .filter(
       (row) =>
         row.kind !== "settlement" ||
         !row.trade_identity ||
         !tradeIdentities.has(row.trade_identity),
     )
-    .map((row) => row.ordinal)
-    .filter((ordinal) => !declined.has(ordinal));
+    .filter((row) => !declined.has(row.ordinal));
+  const expectedOccurrenceKeys = expectedOccurrences.map(
+    (row) => `${exact.import_id}:money:${row.ordinal}`,
+  );
+  const statementEvidenceExpected = document.money.some(
+    (row) =>
+      row.kind === "unsupported" ||
+      row.kind === "internal_funding" ||
+      row.kind === "internal_transfer" ||
+      (Boolean(row.trade_identity) && row.kind !== "settlement"),
+  );
   const readback = exact.money_acceptance;
-  if (!expectedOrdinals.length && !readback) return true;
-  if (
-    !readback ||
-    readback.base_request_id !== exact.request_id ||
-    readback.reporting_month_id !== monthId ||
-    readback.account_id !== exact.account_id ||
-    readback.exceptions.length > 0 ||
-    !readback.targets?.length ||
-    !readback.current_targets?.length ||
-    readback.targets.some((target) => !target.effective || target.exceptions.length > 0) ||
-    readback.current_targets.some((target) => !target.effective || target.exceptions.length > 0)
-  )
+  if (expectedOccurrenceKeys.length) {
+    const acceptedOccurrences = (
+      readback?.accepted as
+        | { occurrences?: { import_id: number; section: string; ordinal: number }[] }
+        | null
+        | undefined
+    )?.occurrences;
+    const acceptedKeys = (acceptedOccurrences ?? []).map(
+      (occurrence) => `${occurrence.import_id}:${occurrence.section}:${occurrence.ordinal}`,
+    );
+    if (
+      readback?.contract_version !== "broker_money_v2" ||
+      readback.base_request_id !== exact.request_id ||
+      readback.reporting_month_id !== monthId ||
+      readback.account_id !== exact.account_id ||
+      !/^[0-9a-f]{64}$/.test(readback.confirmation_digest) ||
+      !readback.targets?.length ||
+      !readback.current_targets?.length ||
+      readback.targets.some((target) => !target.effective || target.exceptions.length > 0) ||
+      readback.current_targets.some(
+        (target) => !target.effective || target.exceptions.length > 0,
+      ) ||
+      !exactOccurrenceSet(expectedOccurrenceKeys, acceptedKeys)
+    )
+      return false;
+  }
+  if (!statementEvidenceExpected) {
+    if (!expectedOccurrenceKeys.length && baseExceptions.length && !exact.bookkeeping_ready)
+      return false;
+    return true;
+  }
+
+  const material = JSON.stringify([
+    "broker-xml-auto-statement",
+    exact.request_id,
+    source.document_sha256,
+    source.filename_digest,
+  ]);
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
+  const statementRequestId = [...new Uint8Array(bytes)]
+    .map((value) => value.toString(16).padStart(2, "0"))
+    .join("");
+  try {
+    const statement = (await readBrokerMonth(statementRequestId)) as unknown as {
+      contract_version?: string;
+      request_id?: string;
+      base_request_id?: string;
+      reporting_month_id?: number;
+      account_id?: number;
+      confirmation_digest?: string;
+      accepted?: {
+        statement_evidence?: {
+          typed_evidence?: Record<string, unknown>;
+          trade_only_bindings?: unknown[];
+        };
+      };
+      targets?: { effective: boolean; exceptions: string[] }[];
+      current_targets?: { effective: boolean; exceptions: string[] }[];
+    };
+    const evidence = statement.accepted?.statement_evidence;
+    const hasEmptyTargetEvidence = Boolean(
+      evidence?.typed_evidence?.ignored_money ||
+        evidence?.typed_evidence?.internal_funding ||
+        evidence?.trade_only_bindings,
+    );
+    return Boolean(
+      statement.contract_version === "broker_money_v3" &&
+        statement.request_id === statementRequestId &&
+        statement.base_request_id === exact.request_id &&
+        statement.reporting_month_id === monthId &&
+        statement.account_id === exact.account_id &&
+        /^[0-9a-f]{64}$/.test(statement.confirmation_digest ?? "") &&
+        evidence &&
+        (statement.targets ?? []).every(
+          (target) => target.effective && target.exceptions.length === 0,
+        ) &&
+        (statement.current_targets ?? []).every(
+          (target) => target.effective && target.exceptions.length === 0,
+        ) &&
+        ((statement.targets ?? []).length > 0 || hasEmptyTargetEvidence),
+    );
+  } catch {
     return false;
-  if (!expectedOrdinals.length) return true;
-  const acceptedOccurrences = (readback.accepted as { occurrences?: { ordinal: number }[] } | null)
-    ?.occurrences;
-  if (!acceptedOccurrences) return false;
-  const acceptedOrdinals = new Set(acceptedOccurrences.map((occurrence) => occurrence.ordinal));
-  return expectedOrdinals.every((ordinal) => acceptedOrdinals.has(ordinal));
+  }
 }
 
 function accountEvidenceForIdentity(
@@ -1148,14 +1224,16 @@ export async function processBrokerMonthlyFiles(
       const result = await autoProcessBrokerXmlSource(month.id, intakeId, file);
       const processedSource = result.source ?? source;
       row.details = result.details;
-      row.attemptNeedsReview = result.statement_needs_review;
+      row.attemptNeedsReview =
+        result.statement_needs_review ||
+        (result.status === "partial" && Boolean(result.reason_code));
       row.unconfirmed = autoProcessPhaseLabel(result.unconfirmed_phase);
       row.accountId = result.account_id ?? undefined;
       row.accountName = result.account_name ?? undefined;
       row.positions = result.positions_count;
       row.trades = result.trades_count;
       row.endingCash = result.ending_cash;
-      row.confirmedPayoutCount = result.payout_count;
+      row.confirmedPayoutCount = result.payout_count ?? undefined;
       row.financialReadbackVerified =
         result.base != null &&
         (result.status !== "unconfirmed" ||
@@ -1201,8 +1279,11 @@ export async function processBrokerMonthlyFiles(
       if (result.status === "unconfirmed")
         row.unconfirmed = autoProcessPhaseLabel(result.unconfirmed_phase) ?? "XML";
     } catch (error) {
-      const ambiguous =
-        error instanceof ApiClientError && (error.status === 0 || error.status >= 500);
+      const ambiguous = !(
+        error instanceof ApiClientError &&
+        error.status >= 400 &&
+        error.status < 500
+      );
       if (!ambiguous) {
         row.status = "partial";
         row.summary =
@@ -1215,7 +1296,8 @@ export async function processBrokerMonthlyFiles(
       row.status = "unconfirmed";
       row.unconfirmed = "Автоматическая обработка XML";
       row.summary = "Ответ автоматической обработки не получен; повторная запись не отправлялась.";
-      row.payouts = "не подтверждены чтением";
+      row.payouts =
+        "\u043d\u0435 \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043d\u044b \u0447\u0442\u0435\u043d\u0438\u0435\u043c";
       row.payoutsStatus = "unavailable";
       try {
         const [sourcesRead, batchesRead] = await Promise.allSettled([
@@ -1263,13 +1345,42 @@ export async function processBrokerMonthlyFiles(
           row.positions = exact.accepted.position_ids.length;
           row.trades = exact.accepted.trade_ids.length;
           row.endingCash = exact.accepted.cash_reconciliation?.statement_amount ?? null;
-          row.financialReadbackVerified = autoProcessFinancialPhasesVerified(
+          const recoveredSource = saved ?? recoverySource ?? source;
+          acceptedXmlAccounts.add(exact.account_id);
+          for (const identity of new Set([
+            recoveredSource.filename_account,
+            ...recoveredSource.source_accounts,
+          ]))
+            if (identity) acceptedAliases.set(identity, exact.account_id);
+          let allPhasesVerified = await autoProcessFinancialPhasesVerified(
             exact,
-            saved ?? recoverySource ?? source,
+            recoveredSource,
             month.id,
           );
-          if (row.financialReadbackVerified) row.status = "processed";
-          else row.status = "unconfirmed";
+          try {
+            const flows = await listInvestmentFlows(month.id, exact.account_id);
+            const payoutCount = flows.filter(
+              (flow) => flow.flow_type === "coupon" || flow.flow_type === "dividend",
+            ).length;
+            row.confirmedPayoutCount = payoutCount;
+            row.payouts = payoutCountLabel(payoutCount);
+            row.payoutsStatus = "ready";
+          } catch {
+            allPhasesVerified = false;
+            row.confirmedPayoutCount = undefined;
+            row.payouts = "не подтверждены чтением";
+            row.payoutsStatus = "unavailable";
+            row.unconfirmed = PAYOUT_READ_UNCONFIRMED_PHASE;
+          }
+          row.financialReadbackVerified = allPhasesVerified;
+          if (allPhasesVerified) {
+            row.status = "processed";
+            row.unconfirmed = undefined;
+            row.attemptNeedsReview = false;
+          } else {
+            row.status = "unconfirmed";
+            row.unconfirmed ??= "Автоматическая обработка XML";
+          }
           row.confirmed = ["Базовая финансовая запись XML подтверждена независимым чтением"];
           row.summary = row.financialReadbackVerified
             ? `Запись XML и применимые денежные этапы подтверждены независимым чтением. ${row.summary}`

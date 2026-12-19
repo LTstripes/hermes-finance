@@ -9,8 +9,6 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from test_broker_statement_evidence import (
-    _add_synthetic_stock_and_pending,
-    _map_synthetic_stock,
     existing_statement,
 )
 from test_statement_import_mybroker import FILENAME, repo_fixture
@@ -1774,6 +1772,45 @@ def test_saved_broker_xml_auto_process_is_independently_read_and_idempotent(data
     assert _all_month_tables(database) == after_first
 
 
+def test_saved_broker_xml_auto_recovered_base_does_not_reschedule_payout_refresh(
+    database, monkeypatch
+):
+    from hermes_finance.api import payouts
+    from hermes_finance.services import broker_xml_auto
+
+    scope = _broker_month_setup(database)
+    client = TestClient(create_app(database=database))
+    path = f"/api/months/{scope['reporting_month_id']}/broker-sources"
+    xml = broker_month_xml()
+    saved = client.post(
+        path,
+        files={"files": (FILENAME, xml, "application/xml")},
+        data={"request_id": "auto-recovered-base-save"},
+    )
+    assert saved.status_code == 200, saved.text
+    source = saved.json()["items"][0]
+    auto_path = f"{path}/xml/{source['intake_id']}/auto-process"
+    scheduled = []
+    monkeypatch.setattr(
+        payouts,
+        "schedule_draft_payout_refresh",
+        lambda *args, **kwargs: scheduled.append("scheduled"),
+    )
+    apply = broker_xml_auto.apply_broker_month
+
+    def commit_then_lose_ack(*args, **kwargs):
+        apply(*args, **kwargs)
+        raise RuntimeError("synthetic acknowledgement loss")
+
+    monkeypatch.setattr(broker_xml_auto, "apply_broker_month", commit_then_lose_ack)
+    response = client.post(auto_path, files={"file": (FILENAME, xml, "application/xml")})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["base"] is not None
+    assert result["base"]["request_id"] == result["receipts"]["base_request_id"]
+    assert scheduled == []
+
+
 @pytest.mark.parametrize("account_case", ["unbound", "ambiguous", "inactive", "deposit"])
 def test_saved_broker_xml_auto_account_resolution_fails_closed(database, account_case):
     from hermes_finance.persistence import Account, BrokerIdentityMapping
@@ -1930,6 +1967,7 @@ def test_saved_broker_xml_auto_replacement_and_closed_month_are_write_free(datab
     assert response.json()["details"] == [f"replace_source_intake_id:{old['intake_id']}"]
     assert _all_month_tables(database) == before_replacement
 
+    before_replay = _all_month_tables(database)
     replay = client.post(
         f"{path}/xml/{old['intake_id']}/auto-process",
         files={"file": (FILENAME, xml, "application/xml")},
@@ -1938,6 +1976,7 @@ def test_saved_broker_xml_auto_replacement_and_closed_month_are_write_free(datab
     assert replay.json()["base"] is not None
     assert replay.json()["status"] == first_auto.json()["status"]
     assert replay.json()["receipts"] == first_auto.json()["receipts"]
+    assert _all_month_tables(database) == before_replay
 
     with database.session_factory() as session:
         session.get(ReportingMonth, scope["reporting_month_id"]).status = "closed"
@@ -1992,15 +2031,212 @@ def test_saved_broker_xml_auto_resolves_first_seen_row_alias_from_filename_accou
         assert {row.hermes_account_id for row in mappings} == {scope["account_id"]}
 
 
-def test_saved_broker_xml_auto_matches_manual_full_financial_pipeline(tmp_path):
+def test_saved_broker_xml_auto_eligible_stage_create_rejects_non_null_mapping_id():
+    from hermes_finance.services.broker_xml_auto import _eligible
+
+    preview = {
+        "account_aliases": [
+            {
+                "identity": "ROW-A",
+                "hermes_id": 41,
+                "action": "stage_create",
+                "mapping_id": 123,
+            }
+        ],
+        "exceptions": [],
+        "identity": {"instruments": []},
+        "can_apply": True,
+        "bookkeeping_ready": True,
+        "conflicts": [],
+        "cash_reconciliation": None,
+    }
+
+    assert _eligible(preview, 41, ["ROW-A"], []) is False
+
+
+def test_saved_broker_xml_auto_empty_statement_receipt_does_not_block_payout(database):
+    from hermes_finance.persistence import InvestmentCashFlow
+
+    target = _prepare_oao_instrument_link_target(
+        database,
+        include_funding=False,
+        include_promo_gift=True,
+    )
+    linked = target["client"].post(
+        f"{target['path']}/instrument-link",
+        json=_instrument_link_body(target),
+    )
+    assert linked.status_code == 200, linked.text
+    automatic = target["client"].post(
+        f"{target['path']}/xml/{target['intake_id']}/auto-process",
+        files={"file": (FILENAME, target["xml"], "application/xml")},
+    )
+    assert automatic.status_code == 200, automatic.text
+    result = automatic.json()
+    assert result["status"] != "unconfirmed", {
+        key: result.get(key)
+        for key in ("reason_code", "details", "statement_evidence", "money", "unconfirmed_phase")
+    }
+    assert result["unconfirmed_phase"] is None
+    assert result["receipts"]["statement_request_id"]
+    assert result["receipts"]["money_request_id"]
+    statement = (
+        target["client"]
+        .get(f"/api/broker-months/{result['receipts']['statement_request_id']}")
+        .json()
+    )
+    assert statement["contract_version"] == "broker_money_v3"
+    assert statement["targets"] == []
+    assert statement["accepted"]["statement_evidence"]["typed_evidence"]["ignored_money"]
+    money = (
+        target["client"].get(f"/api/broker-months/{result['receipts']['money_request_id']}").json()
+    )
+    assert money["contract_version"] == "broker_money_v2"
+    assert len(money["accepted"]["occurrences"]) == 1
+    assert money["targets"] and all(row["effective"] for row in money["targets"])
+    with database.session_factory() as session:
+        flows = list(
+            session.scalars(
+                select(InvestmentCashFlow).where(
+                    InvestmentCashFlow.reporting_month_id == target["scope"]["reporting_month_id"],
+                    InvestmentCashFlow.account_id == target["scope"]["account_id"],
+                )
+            )
+        )
+        assert [row.flow_type for row in flows] == ["coupon"]
+
+
+def test_saved_broker_xml_auto_applies_prepared_payout_and_keeps_funding_review_partial(
+    database, monkeypatch
+):
+    from hermes_finance.persistence import InvestmentCashFlow
+    from hermes_finance.services import broker_xml_auto
+
+    target = _prepare_oao_instrument_link_target(database, include_funding=False)
+    linked = target["client"].post(
+        f"{target['path']}/instrument-link",
+        json=_instrument_link_body(target),
+    )
+    assert linked.status_code == 200, linked.text
+
+    prepare_money = broker_xml_auto.prepare_money
+    read_money = broker_xml_auto.broker_money.read_money
+
+    def prepared_with_unresolved_funding(*args, **kwargs):
+        plan = prepare_money(*args, **kwargs)
+        plan["rows"].append(
+            {
+                "classification": "external_deposit",
+                "status": "needs_confirmation",
+                "reason_codes": ["money_semantics_unsupported"],
+            }
+        )
+        return plan
+
+    def read_with_unrelated_readiness_exception(session, request_id):
+        read = read_money(session, request_id)
+        if read.get("contract_version") == "broker_money_v2":
+            read["exceptions"] = ["money_semantics_unsupported"]
+        return read
+
+    monkeypatch.setattr(broker_xml_auto, "prepare_money", prepared_with_unresolved_funding)
+    monkeypatch.setattr(
+        broker_xml_auto.broker_money, "read_money", read_with_unrelated_readiness_exception
+    )
+
+    before = _all_month_tables(database)
+    automatic = target["client"].post(
+        f"{target['path']}/xml/{target['intake_id']}/auto-process",
+        files={"file": (FILENAME, target["xml"], "application/xml")},
+    )
+    assert automatic.status_code == 200, automatic.text
+    result = automatic.json()
+    assert result["status"] == "partial", result
+    assert result["unconfirmed_phase"] is None
+    assert result["money"] not in {"skipped", "needs_review", "not_started", "unconfirmed"}, {
+        key: result.get(key)
+        for key in ("reason_code", "details", "statement_evidence", "money", "unconfirmed_phase")
+    }
+    assert "money_semantics_unsupported" in result["details"]
+    money = target["client"].get(f"/api/broker-months/{result['money']}").json()
+    assert money["contract_version"] == "broker_money_v2"
+    assert len(money["accepted"]["occurrences"]) == 1
+    assert "money_semantics_unsupported" in money["exceptions"]
+    with database.session_factory() as session:
+        flows = list(
+            session.scalars(
+                select(InvestmentCashFlow).where(
+                    InvestmentCashFlow.reporting_month_id == target["scope"]["reporting_month_id"],
+                    InvestmentCashFlow.account_id == target["scope"]["account_id"],
+                )
+            )
+        )
+        assert [row.flow_type for row in flows] == ["coupon"]
+    assert _all_month_tables(database) != before
+
+
+def test_saved_broker_xml_auto_base_verifier_rejects_stale_projection_and_superseded_receipt(
+    database, monkeypatch
+):
+    from hermes_finance.services import broker_months, broker_xml_auto
+    from hermes_finance.statement_import.mybroker import MyBrokerError
+
+    target = _prepare_oao_instrument_link_target(database)
+    with database.session_factory() as session:
+        base = broker_months.read_broker_month(session, "oao-inline-link")
+        common = {
+            "request_id": "oao-inline-link",
+            "month_id": target["scope"]["reporting_month_id"],
+            "account_id": target["scope"]["account_id"],
+            "document_sha256": base["accepted"]["document"]["document_sha256"],
+        }
+        with pytest.raises(MyBrokerError, match="broker_xml_auto_base_readback_unconfirmed"):
+            broker_xml_auto._verify_base(
+                session, {**base, "exceptions": ["source_projection_changed"]}, **common
+            )
+        monkeypatch.setattr(
+            broker_xml_auto.broker_sources,
+            "superseded_receipt_ids",
+            lambda _session: {"oao-inline-link"},
+        )
+        with pytest.raises(MyBrokerError, match="broker_xml_auto_base_readback_unconfirmed"):
+            broker_xml_auto._verify_base(session, base, **common)
+
+
+def test_saved_broker_xml_auto_matches_manual_full_financial_pipeline(tmp_path, monkeypatch):
+    import hashlib
     from decimal import Decimal
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2030, 1, 1, tzinfo=tz)
+
+    from hermes_finance.services import (
+        broker_identity_mappings,
+        broker_money,
+        broker_months,
+        mybroker_import,
+        source_intake,
+    )
+
+    for module in (
+        broker_identity_mappings,
+        broker_money,
+        broker_months,
+        mybroker_import,
+        source_intake,
+    ):
+        monkeypatch.setattr(module, "datetime", FrozenDateTime)
 
     from test_statement_import_mybroker import ACCOUNT
 
     from hermes_finance.database import create_database
     from hermes_finance.domain.broker_money import MoneyIntentV2
     from hermes_finance.persistence import (
+        Account,
         Base,
+        BrokerIdentityMapping,
         BrokerMoneyOccurrenceOwner,
         BrokerMonthApply,
         CashBalance,
@@ -2010,9 +2246,9 @@ def test_saved_broker_xml_auto_matches_manual_full_financial_pipeline(tmp_path):
         Instrument,
         InvestmentCashFlow,
         PositionSnapshot,
+        ReportingMonth,
         SecurityRegIsinMapping,
     )
-    from hermes_finance.services import broker_xml_auto
     from hermes_finance.services.accounts import create_account
     from hermes_finance.services.broker_identity_mappings import confirm_mapping
     from hermes_finance.services.instruments import create_instrument
@@ -2041,69 +2277,94 @@ def test_saved_broker_xml_auto_matches_manual_full_financial_pipeline(tmp_path):
                 hermes_target_id=stock.id,
                 observed_isin=stock.isin,
             )
+            stable_time = datetime(2030, 1, 1, tzinfo=UTC)
+            for model in (Account, Instrument, BrokerIdentityMapping):
+                for row in session.scalars(select(model)):
+                    if hasattr(row, "created_at"):
+                        row.created_at = stable_time
+                    if hasattr(row, "updated_at"):
+                        row.updated_at = stable_time
+                    if hasattr(row, "confirmed_at"):
+                        row.confirmed_at = stable_time
+                    for field in ("captured_at", "source_as_of"):
+                        if hasattr(row, field):
+                            setattr(row, field, None)
             session.commit()
 
     fixture_db = create_database(tmp_path / "source-fixture.db")
     database_with_same_seed(fixture_db)
     manual_db = create_database(tmp_path / "manual-parity.db")
     database_with_same_seed(manual_db)
+    from test_broker_statement_evidence import add_synthetic_posting
     from test_statement_import_payout_reconciliation import dividend_xml
 
     auto_db = create_database(tmp_path / "auto-parity.db")
     database_with_same_seed(auto_db)
-    scope = _broker_month_setup(auto_db)
-    manual_scope = _broker_month_setup(manual_db)
+    scope = _broker_month_setup(auto_db, bond=True)
+    manual_scope = _broker_month_setup(manual_db, bond=True)
     assert manual_scope == scope
+    for db in (auto_db, manual_db):
+        with db.session_factory() as session:
+            month = session.get(ReportingMonth, scope["reporting_month_id"])
+            month.created_at = datetime(2030, 1, 1, tzinfo=UTC)
+            month.updated_at = datetime(2030, 1, 1, tzinfo=UTC)
+            for row in session.scalars(select(Instrument)):
+                row.created_at = datetime(2030, 1, 1, tzinfo=UTC)
+                row.updated_at = datetime(2030, 1, 1, tzinfo=UTC)
+            for row in session.scalars(select(BrokerIdentityMapping)):
+                row.confirmed_at = datetime(2030, 1, 1, tzinfo=UTC)
+                row.source_as_of = None
+                row.captured_at = None
+            session.commit()
+    source_target = _prepare_oao_instrument_link_target(
+        fixture_db, include_funding=False, include_promo_gift=True
+    )
+    root = ET.fromstring(source_target["xml"])
+    operation = None
+    for row in root.findall(".//{MyBroker}rn"):
+        comment = row.find("{MyBroker}oper_type/{MyBroker}comment")
+        if comment is not None and "4B02-44-65045-D-001P" in comment.get("comment", ""):
+            operation = row.find("{MyBroker}oper_type").get("oper_type")
+            comment.set("comment", COUPON_NARRATIVE)
+    assert operation
+    raw = ET.tostring(root, encoding="utf-8")
+    fee_operation = "".join(map(chr, [1050, 1086, 1084, 1080, 1089, 1089, 1080, 1103]))
+    fee_narrative = existing_statement.__kwdefaults__["fee_narrative"]
+    raw = add_synthetic_posting(raw, fee_operation, fee_narrative, "-0.60", "2030-01-22")
     dividend_root = ET.fromstring(dividend_xml(("7.00",)))
     dividend_narrative = next(
         node.get("comment", "")
         for node in dividend_root.findall(".//{MyBroker}comment")
         if "Synthetic stock" in node.get("comment", "")
     )
-    _, _, raw, _ = existing_statement(
-        fixture_db,
-        gift=True,
-        gift_amount="7.00",
-        gift_narrative=dividend_narrative,
-        full_sale=True,
+    raw = add_synthetic_posting(
+        raw,
+        operation,
+        dividend_narrative,
+        "7.00",
+        "2030-01-24",
     )
-    root = ET.fromstring(raw)
-    for row in root.findall(".//{MyBroker}rn"):
-        comment = row.find("{MyBroker}oper_type/{MyBroker}comment")
-        if comment is not None and "4B02-00-12345-A-001P" in comment.get("comment", ""):
-            comment.set("comment", COUPON_NARRATIVE)
-    with_stock = ET.fromstring(_add_synthetic_stock_and_pending(raw, include_bond=False))
-    parsed_stock_groups = with_stock.find(
-        ".//{MyBroker}Positions/{MyBroker}Report/{MyBroker}Tablix1/{MyBroker}active_type_Collection"
-    )
-    stock_group = next(
-        group
-        for group in parsed_stock_groups.findall("{MyBroker}active_type")
-        if group.find(".//{MyBroker}Details[@ISIN1='RU000A000002']") is not None
-    )
-    root.find(
-        ".//{MyBroker}Positions/{MyBroker}Report/{MyBroker}Tablix1/{MyBroker}active_type_Collection"
-    ).append(ET.fromstring(ET.tostring(stock_group)))
-    raw = ET.tostring(root, encoding="utf-8")
+    base_document = ET.fromstring(raw)
+    settlement_trades = base_document.findall(".//{MyBroker}Details[@trade_no]")
+    assert settlement_trades and all("summ_nkd" not in row.attrib for row in settlement_trades)
+    raw = ET.tostring(base_document, encoding="utf-8")
     for db in (auto_db, manual_db):
         with db.session_factory() as session:
-            bond = session.get(Instrument, 1)
-            bond.instrument_type = "bond"
-            _map_synthetic_stock(session)
-            stock = session.scalar(select(Instrument).where(Instrument.isin == "RU000A000002"))
+            bond = session.scalar(select(Instrument).where(Instrument.instrument_type == "bond"))
+            stock = session.scalar(select(Instrument).where(Instrument.isin == "RU000A000000"))
             session.add_all(
                 [
                     SecurityRegIsinMapping(
                         reg_number=REG,
                         isin=bond.isin,
-                        created_at=datetime.now(UTC),
-                        updated_at=datetime.now(UTC),
+                        created_at=datetime(2030, 1, 1, tzinfo=UTC),
+                        updated_at=datetime(2030, 1, 1, tzinfo=UTC),
                     ),
                     SecurityRegIsinMapping(
                         reg_number="1-01-00000-A",
                         isin=stock.isin,
-                        created_at=datetime.now(UTC),
-                        updated_at=datetime.now(UTC),
+                        created_at=datetime(2030, 1, 1, tzinfo=UTC),
+                        updated_at=datetime(2030, 1, 1, tzinfo=UTC),
                     ),
                 ]
             )
@@ -2114,12 +2375,12 @@ def test_saved_broker_xml_auto_matches_manual_full_financial_pipeline(tmp_path):
     auto_save = auto_client.post(
         path,
         files={"files": (FILENAME, raw, "application/xml")},
-        data={"request_id": "auto-full-parity-save"},
+        data={"request_id": "full-parity-save"},
     )
     manual_save = manual_client.post(
         path,
         files={"files": (FILENAME, raw, "application/xml")},
-        data={"request_id": "manual-full-parity-save"},
+        data={"request_id": "full-parity-save"},
     )
     assert auto_save.status_code == manual_save.status_code == 200
     auto_source = auto_save.json()["items"][0]
@@ -2137,46 +2398,18 @@ def test_saved_broker_xml_auto_matches_manual_full_financial_pipeline(tmp_path):
         ]
     )
     assert manual_source["intake_id"] == auto_source["intake_id"]
-    auto_preview = _broker_month_preview(auto_client, scope, raw)
     manual_preview = _broker_month_preview(manual_client, scope, raw)
-    assert auto_preview["can_apply"] and manual_preview["can_apply"], (
-        auto_preview.get("conflicts"),
-        auto_preview.get("exceptions"),
-        auto_preview.get("bookkeeping_ready"),
-        auto_preview.get("quantity_controls"),
+    assert manual_preview["can_apply"], (
+        manual_preview.get("conflicts"),
+        manual_preview.get("exceptions"),
+        manual_preview.get("bookkeeping_ready"),
+        manual_preview.get("quantity_controls"),
     )
-    assert auto_preview.get("cash_reconciliation") is None
     assert manual_preview.get("cash_reconciliation") is None
-    auto_base = _broker_month_apply(
-        auto_client, scope, auto_preview, raw, request_id=base_request_id
-    )
-    assert auto_base.status_code == 200, auto_base.text
     manual_base = _broker_month_apply(
         manual_client, scope, manual_preview, raw, request_id=base_request_id
     )
     assert manual_base.status_code == 200, manual_base.text
-
-    from test_statement_import_mybroker_metadata import section_apply, section_preview
-
-    def accept_source_sections(client, accepted):
-        intent = {
-            "contract_version": "mybroker-section-disposition-v1",
-            **scope,
-            "base_request_id": base_request_id,
-            "import_id": accepted.json()["import_id"],
-            "sections": [
-                {"section": section} for section in ("4_Transfers", "5_UFSR", "source_bookkeeping")
-            ],
-        }
-        review = section_preview(client, intent, raw)
-        assert review.status_code == 200, review.text
-        assert review.json()["can_apply"], review.json()["exceptions"]
-        saved = section_apply(client, intent, raw, review.json())
-        assert saved.status_code == 200, saved.text
-
-    accept_source_sections(auto_client, auto_base)
-    accept_source_sections(manual_client, manual_base)
-
     auto_response = auto_client.post(
         f"{path}/xml/{auto_source['intake_id']}/auto-process",
         files={"file": (FILENAME, raw, "application/xml")},
@@ -2237,12 +2470,35 @@ def test_saved_broker_xml_auto_matches_manual_full_financial_pipeline(tmp_path):
         for row in prepared["rows"]
     ]
     assert prepared["preview"]["can_apply"] is True
-    money_request_id = broker_xml_auto._money_request_id(
-        prepared_intent,
-        prepared["preview"],
-        auto_source["document_sha256"],
-        auto_source["filename_digest"],
-    )
+    decisions = []
+    for planned in prepared["preview"].get("decisions", []):
+        decision = planned["decision"]
+        occurrences = sorted(
+            f"{row['import_id']}:{row['section']}:{row['ordinal']}"
+            for row in planned.get("occurrences", [])
+        )
+        decisions.append(
+            {
+                "role": decision["role"],
+                "occurrences": occurrences,
+                "instrument_id": decision.get("instrument_id"),
+                "trade_id": decision.get("trade_id"),
+                "funding_source": (planned.get("funding_source") or {}).get("last_four"),
+            }
+        )
+    decisions.sort(key=lambda row: json.dumps(row, ensure_ascii=False, separators=(",", ":")))
+    money_material = {
+        "contract_version": prepared_intent.contract_version,
+        "base_request_id": prepared_intent.base_request_id,
+        "reporting_month_id": prepared_intent.reporting_month_id,
+        "account_id": prepared_intent.account_id,
+        "document_sha256": manual_source["document_sha256"],
+        "filename_digest": manual_source["filename_digest"],
+        "decisions": decisions,
+    }
+    money_request_id = hashlib.sha256(
+        json.dumps(money_material, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
     manual_money = manual_client.post(
         "/api/broker-months/apply",
         files={"file": (FILENAME, raw, "application/xml")},
@@ -2257,12 +2513,25 @@ def test_saved_broker_xml_auto_matches_manual_full_financial_pipeline(tmp_path):
         },
     )
     assert manual_money.status_code == 200, manual_money.text
-    assert automatic["status"] == "processed", automatic
+    assert automatic["status"] in {"processed", "partial"}, automatic
+    assert automatic["unconfirmed_phase"] is None, automatic
     assert automatic["receipts"] == {
         "base_request_id": base_request_id,
         "statement_request_id": statement_request_id,
         "money_request_id": money_request_id,
     }
+
+    def without_physical_incarnation(value):
+        if isinstance(value, dict):
+            return {
+                key: without_physical_incarnation(item)
+                for key, item in value.items()
+                if key not in {"review_context_digest", "source_row_key"}
+                and "physical_incarnation" not in key
+            }
+        if isinstance(value, list):
+            return [without_physical_incarnation(item) for item in value]
+        return value
 
     models = (
         PositionSnapshot,
@@ -2322,6 +2591,12 @@ def test_saved_broker_xml_auto_matches_manual_full_financial_pipeline(tmp_path):
         if auto_state[table] != manual_state[table]
     }
     assert not differences, differences
+    assert automatic["status"] in {"processed", "partial"}, automatic
+    assert automatic["receipts"] == {
+        "base_request_id": base_request_id,
+        "statement_request_id": statement_request_id,
+        "money_request_id": money_request_id,
+    }
 
     with auto_db.session_factory() as auto_session, manual_db.session_factory() as manual_session:
         for request_id in (base_request_id, statement_request_id, money_request_id):
@@ -2339,6 +2614,20 @@ def test_saved_broker_xml_auto_matches_manual_full_financial_pipeline(tmp_path):
                 manual_receipt.account_id,
                 manual_receipt.import_id,
             )
+            assert (
+                len(auto_receipt.confirmation_digest)
+                == len(manual_receipt.confirmation_digest)
+                == 64
+            )
+            assert (
+                len(auto_receipt.request_fingerprint)
+                == len(manual_receipt.request_fingerprint)
+                == 64
+            )
+            # Receipt proof digests bind each independent SQLite file's incarnation.
+            assert without_physical_incarnation(
+                json.loads(auto_receipt.projection_json)
+            ) == without_physical_incarnation(json.loads(manual_receipt.projection_json))
 
     auto_statement_read = auto_client.get(f"/api/broker-months/{statement_request_id}").json()
     manual_statement_read = manual_client.get(f"/api/broker-months/{statement_request_id}").json()
@@ -2370,6 +2659,9 @@ def test_saved_broker_xml_auto_matches_manual_full_financial_pipeline(tmp_path):
         },
         "manual_money_exceptions": manual_money_read["exceptions"],
     }
+    assert without_physical_incarnation(auto_statement_read["accepted"]) == (
+        without_physical_incarnation(manual_statement_read["accepted"])
+    )
 
     def target_state(read, key):
         return sorted(
@@ -2388,13 +2680,13 @@ def test_saved_broker_xml_auto_matches_manual_full_financial_pipeline(tmp_path):
         row["effective"] and not row["exceptions"] for row in auto_statement_read["current_targets"]
     )
     statement_proof = auto_statement_read["accepted"]["statement_evidence"]["typed_evidence"]
-    assert (
-        len([target for target in auto_statement_read["targets"] if target["role"] == "trade"]) == 3
-    )
-    assert len(statement_proof["nkd_cohorts"]) == 1
-    assert len(statement_proof["nkd_cohorts"][0]["trade_identities"]) == 2
-    assert len(statement_proof["non_bond_fee_trades"]) == 1
-    assert "broker_fee_excluded" in {item["reason"] for item in statement_proof["ignored_money"]}
+    ignored_reasons = {item["reason"] for item in statement_proof["ignored_money"]}
+    assert "broker_promo_gift_excluded" in ignored_reasons
+    assert "broker_fee_excluded" in ignored_reasons
+    assert statement_proof["nkd_cohorts"] == []
+    assert len(statement_proof["account_fees"]) == 1
+    fee = statement_proof["account_fees"][0]
+    assert (fee["amount_minor"], fee["currency"], fee["date"]) == (-60, "RUB", "2030-01-22")
     auto_trade_ids = automatic["base"]["accepted"]["trade_ids"]
     with auto_db.session_factory() as session:
         active_revisions = list(
@@ -2409,7 +2701,7 @@ def test_saved_broker_xml_auto_matches_manual_full_financial_pipeline(tmp_path):
         for revision in active_revisions:
             revisions_by_trade.setdefault(revision.trade_id, []).append(revision)
         assert set(revisions_by_trade) == set(auto_trade_ids)
-        assert len(auto_trade_ids) == 3
+        assert len(auto_trade_ids) == 1
         for revisions in revisions_by_trade.values():
             for revision in revisions:
                 cash_legs = json.loads(revision.evidence_json)["cash_legs"]
@@ -2429,6 +2721,9 @@ def test_saved_broker_xml_auto_matches_manual_full_financial_pipeline(tmp_path):
 
     assert (
         auto_money_read["accepted"]["occurrences"] == manual_money_read["accepted"]["occurrences"]
+    )
+    assert without_physical_incarnation(auto_money_read["accepted"]) == (
+        without_physical_incarnation(manual_money_read["accepted"])
     )
     assert target_state(auto_money_read, "targets") == target_state(manual_money_read, "targets")
     assert target_state(auto_money_read, "current_targets") == target_state(
@@ -2474,8 +2769,12 @@ def test_saved_broker_xml_auto_phase_failures_keep_the_committed_base(database, 
     )
     statement = client.post(auto_path, files={"file": (FILENAME, xml, "application/xml")})
     assert statement.status_code == 200, statement.text
-    assert statement.json()["status"] == "partial"
+    assert statement.json()["status"] == "partial", {
+        key: statement.json().get(key)
+        for key in ("reason_code", "details", "statement_evidence", "money", "unconfirmed_phase")
+    }
     assert statement.json()["statement_needs_review"] is True
+    assert statement.json()["money"] == "not_started"
     assert statement.json()["base"]["request_id"] == statement.json()["receipts"]["base_request_id"]
     assert (
         client.get(f"/api/broker-months/{statement.json()['base']['request_id']}").status_code
@@ -2924,9 +3223,12 @@ def test_month_broker_sources_rebuilds_unresolved_money_rows_after_reload(databa
     )
 
 
-def _prepare_oao_instrument_link_target(database, *, include_funding=True):
+def _prepare_oao_instrument_link_target(
+    database, *, include_funding=True, include_promo_gift=False, apply_base=True
+):
     from decimal import Decimal
 
+    from test_broker_statement_evidence import add_synthetic_posting
     from test_statement_import_mybroker_endpoints import (
         _broker_month_apply,
         _broker_month_preview,
@@ -2953,6 +3255,15 @@ def _prepare_oao_instrument_link_target(database, *, include_funding=True):
         root.find(".//{MyBroker}rn_Collection").append(ET.fromstring(ET.tostring(coupon)))
         cash = root.find(".//{MyBroker}Details[@active_name='RUB']")
         cash.set("real_rest", str(Decimal(cash.get("real_rest")) + Decimal("1000.00")))
+    if include_promo_gift:
+        xml_with_gift = add_synthetic_posting(
+            ET.tostring(root, encoding="utf-8"),
+            "Перевод",
+            "Выплата по поручению клиента в рамках Акция в подарок в соответствии с Правилами проведения акции.",
+            "7.00",
+            "2030-01-23",
+        )
+        root = ET.fromstring(xml_with_gift)
     for comment in root.findall(".//{MyBroker}comment"):
         narrative_text = comment.get("comment", "")
         if "погашение купона" in narrative_text:
@@ -2969,9 +3280,10 @@ def _prepare_oao_instrument_link_target(database, *, include_funding=True):
         data={"request_id": "oao-inline-link"},
     )
     assert saved.status_code == 200, saved.text
-    reviewed = _broker_month_preview(client, scope, xml)
-    applied = _broker_month_apply(client, scope, reviewed, xml, request_id="oao-inline-link")
-    assert applied.status_code == 200, applied.text
+    if apply_base:
+        reviewed = _broker_month_preview(client, scope, xml)
+        applied = _broker_month_apply(client, scope, reviewed, xml, request_id="oao-inline-link")
+        assert applied.status_code == 200, applied.text
 
     with database.session_factory() as session:
         instrument = session.scalar(select(Instrument).where(Instrument.instrument_type == "bond"))

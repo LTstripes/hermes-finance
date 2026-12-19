@@ -31,6 +31,7 @@ from hermes_finance.services.broker_statement_evidence import (
     apply_statement_evidence,
     preview_statement_evidence,
 )
+from hermes_finance.services.broker_statement_money import statement_proof_blockers
 from hermes_finance.statement_import.mybroker import PROVIDER, MyBrokerError, digest
 
 
@@ -105,9 +106,9 @@ def _eligible(preview, account_id, identities, mappings):
     aliases_resolved = bool(aliases) and all(
         row.get("hermes_id") == account_id
         and (
-            row.get("action") == "stage_create"
-            and row.get("mapping_id") is None
-            or any(
+            (row.get("mapping_id") is None)
+            if row.get("action") == "stage_create"
+            else any(
                 mapping.id == row.get("mapping_id")
                 and mapping.provider_identity == row.get("identity")
                 and mapping.hermes_account_id == account_id
@@ -164,45 +165,63 @@ def _active_base(session, month_id, account_id, document_sha256):
     return None
 
 
-def _verify_base(base, *, request_id, month_id, account_id, document_sha256, confirmation=None):
+def _verify_base(
+    session,
+    base,
+    *,
+    request_id,
+    month_id,
+    account_id,
+    document_sha256,
+    confirmation=None,
+):
+    receipt = session.get(BrokerMonthApply, request_id, populate_existing=True)
     accepted = base.get("accepted", {})
     document = accepted.get("document") or {}
     if (
-        base.get("request_id") != request_id
+        receipt is None
+        or journal.kind(receipt) != journal.SOURCE
+        or request_id in broker_sources.superseded_receipt_ids(session)
+        or base.get("request_id") != request_id
         or base.get("reporting_month_id") != month_id
         or base.get("account_id") != account_id
         or base.get("status") != "draft"
+        or not isinstance(document, dict)
         or document.get("document_sha256") != document_sha256
-        or not isinstance(accepted.get("source_digest"), str)
-        or len(accepted["source_digest"]) != 64
-        or not isinstance(accepted.get("projection_digest"), str)
-        or len(accepted["projection_digest"]) != 64
+        or not re.fullmatch(r"[0-9a-f]{64}", accepted.get("source_digest") or "")
+        or not re.fullmatch(r"[0-9a-f]{64}", accepted.get("projection_digest") or "")
+        or set(base.get("exceptions", [])) - {"money_semantics_unsupported"}
         or (confirmation is not None and base.get("confirmation_digest") != confirmation)
     ):
         raise MyBrokerError("broker_xml_auto_base_readback_unconfirmed")
 
 
 def _verify_money(
+    session,
     read,
     request_id,
     base_request_id,
     month_id,
     account_id,
     occurrences=None,
-    *,
-    allowed_global_exceptions=(),
 ):
+    receipt = session.get(BrokerMonthApply, request_id, populate_existing=True)
     proof = read.get("accepted", {})
     actual = proof.get("occurrences", [])
     targets = read.get("targets", [])
     current_targets = read.get("current_targets", [])
     if (
-        read.get("request_id") != request_id
+        receipt is None
+        or journal.kind(receipt) != journal.MONEY_V2
+        or request_id in broker_sources.superseded_receipt_ids(session)
+        or read.get("contract_version") != broker_money.CONTRACT_V2
+        or proof.get("contract_version") != broker_money.CONTRACT_V2
+        or read.get("request_id") != request_id
         or read.get("base_request_id") != base_request_id
         or read.get("reporting_month_id") != month_id
         or read.get("account_id") != account_id
+        or (receipt.reporting_month_id, receipt.account_id) != (month_id, account_id)
         or not re.fullmatch(r"[0-9a-f]{64}", read.get("confirmation_digest") or "")
-        or set(read.get("exceptions", [])) - set(allowed_global_exceptions)
         or not targets
         or not current_targets
         or any(not row.get("effective") or row.get("exceptions") for row in targets)
@@ -222,8 +241,54 @@ def _verify_money(
         def key(row):
             return row["import_id"], row["section"], row["ordinal"]
 
-        if sorted(map(key, actual)) != sorted(map(key, occurrences)):
+        actual_keys = [key(row) for row in actual]
+        expected_keys = [key(row) for row in occurrences]
+        if (
+            len(set(actual_keys)) != len(actual_keys)
+            or len(set(expected_keys)) != len(expected_keys)
+            or set(actual_keys) != set(expected_keys)
+        ):
             raise MyBrokerError("broker_xml_auto_money_occurrences_unconfirmed")
+
+
+def _verify_statement_evidence(session, read, request_id, base_request_id, month_id, account_id):
+    receipt = session.get(BrokerMonthApply, request_id, populate_existing=True)
+    proof = read.get("accepted", {})
+    targets = read.get("targets", [])
+    current_targets = read.get("current_targets", [])
+    statement = proof.get("statement_evidence", {})
+    typed = statement.get("typed_evidence", {})
+    empty_target_evidence = bool(
+        typed.get("ignored_money")
+        or typed.get("internal_funding")
+        or statement.get("trade_only_bindings")
+    )
+    if (
+        receipt is None
+        or journal.kind(receipt) != journal.MONEY_V3
+        or request_id in broker_sources.superseded_receipt_ids(session)
+        or read.get("contract_version") != broker_money.CONTRACT_V3
+        or proof.get("contract_version") != broker_money.CONTRACT_V3
+        or read.get("request_id") != request_id
+        or read.get("base_request_id") != base_request_id
+        or read.get("reporting_month_id") != month_id
+        or read.get("account_id") != account_id
+        or not re.fullmatch(r"[0-9a-f]{64}", read.get("confirmation_digest") or "")
+    ):
+        raise MyBrokerError("broker_xml_auto_statement_readback_unconfirmed")
+
+    if (
+        statement_proof_blockers(session, receipt, proof)
+        or any(not row.get("effective") or row.get("exceptions") for row in targets)
+        or any(not row.get("effective") or row.get("exceptions") for row in current_targets)
+        or any(
+            (row.get("role"), row.get("target_id"))
+            not in {(current.get("role"), current.get("target_id")) for current in current_targets}
+            for row in targets
+        )
+        or (not targets and not empty_target_evidence)
+    ):
+        raise MyBrokerError("broker_xml_auto_statement_readback_unconfirmed")
 
 
 def _money_request_id(intent, preview, document_sha256, filename_digest):
@@ -274,9 +339,12 @@ def _partial(source, reason_code, summary, details=None, receipts=None):
     }
 
 
-def _fresh_read(session, reader, *args):
+def _fresh_read(session, reader, *args, verify=None):
     with Session(session.get_bind(), autoflush=False) as fresh:
-        return reader(fresh, *args)
+        result = reader(fresh, *args)
+        if verify is not None:
+            verify(fresh, result)
+        return result
 
 
 def auto_process(session, *, request, background_tasks, month_id, intake_id, filename, raw):
@@ -357,13 +425,18 @@ def auto_process(session, *, request, background_tasks, month_id, intake_id, fil
         base_request_id = base_receipt.request_id
         receipt_ids["base_request_id"] = base_request_id
         try:
-            base = _fresh_read(session, read_broker_month, base_request_id)
-            _verify_base(
-                base,
-                request_id=base_request_id,
-                month_id=month_id,
-                account_id=account.id,
-                document_sha256=source["document_sha256"],
+            base = _fresh_read(
+                session,
+                read_broker_month,
+                base_request_id,
+                verify=lambda fresh, result: _verify_base(
+                    fresh,
+                    result,
+                    request_id=base_request_id,
+                    month_id=month_id,
+                    account_id=account.id,
+                    document_sha256=source["document_sha256"],
+                ),
             )
         except Exception:
             result = _partial(
@@ -443,14 +516,19 @@ def auto_process(session, *, request, background_tasks, month_id, intake_id, fil
             except Exception as error:
                 refresh_error = error
         try:
-            base = _fresh_read(session, read_broker_month, base_request_id)
-            _verify_base(
-                base,
-                request_id=base_request_id,
-                month_id=month_id,
-                account_id=account.id,
-                document_sha256=source["document_sha256"],
-                confirmation=plan["confirmation_digest"],
+            base = _fresh_read(
+                session,
+                read_broker_month,
+                base_request_id,
+                verify=lambda fresh, result: _verify_base(
+                    fresh,
+                    result,
+                    request_id=base_request_id,
+                    month_id=month_id,
+                    account_id=account.id,
+                    document_sha256=source["document_sha256"],
+                    confirmation=plan["confirmation_digest"],
+                ),
             )
             if accepted is not None and (
                 base["accepted"]["source_digest"] != accepted["accepted"]["source_digest"]
@@ -462,14 +540,19 @@ def auto_process(session, *, request, background_tasks, month_id, intake_id, fil
             # The writer has its own transaction. If it committed, retain the
             # exact receipt facts for the honest partial/unconfirmed response.
             try:
-                base = _fresh_read(session, read_broker_month, base_request_id)
-                _verify_base(
-                    base,
-                    request_id=base_request_id,
-                    month_id=month_id,
-                    account_id=account.id,
-                    document_sha256=source["document_sha256"],
-                    confirmation=plan["confirmation_digest"],
+                base = _fresh_read(
+                    session,
+                    read_broker_month,
+                    base_request_id,
+                    verify=lambda fresh, result: _verify_base(
+                        fresh,
+                        result,
+                        request_id=base_request_id,
+                        month_id=month_id,
+                        account_id=account.id,
+                        document_sha256=source["document_sha256"],
+                        confirmation=plan["confirmation_digest"],
+                    ),
                 )
                 if accepted is not None and (
                     base["accepted"]["source_digest"] != accepted["accepted"]["source_digest"]
@@ -500,12 +583,6 @@ def auto_process(session, *, request, background_tasks, month_id, intake_id, fil
                 )
                 result.update(status="unconfirmed", unconfirmed_phase="base")
                 return result
-        if apply_error is not None:
-            try:
-                schedule_draft_payout_refresh(request, background_tasks, base)
-            except Exception as error:
-                refresh_error = error
-
     if not base or base.get("request_id") != base_request_id:
         result = _partial(
             source,
@@ -517,7 +594,7 @@ def auto_process(session, *, request, background_tasks, month_id, intake_id, fil
         result.update(status="unconfirmed", unconfirmed_phase="base")
         return result
 
-    outcomes = {"statement_evidence": "skipped", "money": "skipped"}
+    outcomes = {"statement_evidence": "skipped", "money": "not_started"}
     statement_needs_review = False
     unconfirmed_phase = None
     reason_code = "broker_xml_auto_refresh_schedule_failed" if refresh_error else None
@@ -539,14 +616,13 @@ def auto_process(session, *, request, background_tasks, month_id, intake_id, fil
             if statement.get("existing_request_id"):
                 existing_id = statement["existing_request_id"]
                 receipt_ids["statement_request_id"] = existing_id
-                read = _fresh_read(session, broker_money.read_money, existing_id)
-                _verify_money(
-                    read,
+                _fresh_read(
+                    session,
+                    broker_money.read_money,
                     existing_id,
-                    base_request_id,
-                    month_id,
-                    account.id,
-                    allowed_global_exceptions={"money_semantics_unsupported"},
+                    verify=lambda fresh, result: _verify_statement_evidence(
+                        fresh, result, existing_id, base_request_id, month_id, account.id
+                    ),
                 )
                 outcomes["statement_evidence"] = existing_id
             elif not statement.get("can_apply"):
@@ -570,14 +646,13 @@ def auto_process(session, *, request, background_tasks, month_id, intake_id, fil
                     request_id=statement_request_id,
                     confirmation_digest=statement["confirmation_digest"],
                 )
-                read = _fresh_read(session, broker_money.read_money, statement_request_id)
-                _verify_money(
-                    read,
+                _fresh_read(
+                    session,
+                    broker_money.read_money,
                     statement_request_id,
-                    base_request_id,
-                    month_id,
-                    account.id,
-                    allowed_global_exceptions={"money_semantics_unsupported"},
+                    verify=lambda fresh, result: _verify_statement_evidence(
+                        fresh, result, statement_request_id, base_request_id, month_id, account.id
+                    ),
                 )
                 outcomes["statement_evidence"] = statement_request_id
     except Exception as error:
@@ -619,16 +694,25 @@ def auto_process(session, *, request, background_tasks, month_id, intake_id, fil
                     for occ in item.get("occurrences", [])
                 ]
                 try:
-                    existing = _fresh_read(session, broker_money.read_money, request_id)
+                    existing = _fresh_read(
+                        session,
+                        broker_money.read_money,
+                        request_id,
+                        verify=lambda fresh, result: _verify_money(
+                            fresh,
+                            result,
+                            request_id,
+                            base_request_id,
+                            month_id,
+                            account.id,
+                            expected,
+                        ),
+                    )
                 except MyBrokerError as error:
                     if str(error) != "broker_month_not_found":
                         raise
                     existing = None
-                if existing is not None:
-                    _verify_money(
-                        existing, request_id, base_request_id, month_id, account.id, expected
-                    )
-                else:
+                if existing is None:
                     broker_money.apply_money(
                         session,
                         prepared_intent,
@@ -636,13 +720,24 @@ def auto_process(session, *, request, background_tasks, month_id, intake_id, fil
                         confirmation_digest=preview["confirmation_digest"],
                         request_id=request_id,
                     )
-                    existing = _fresh_read(session, broker_money.read_money, request_id)
-                    _verify_money(
-                        existing, request_id, base_request_id, month_id, account.id, expected
+                    existing = _fresh_read(
+                        session,
+                        broker_money.read_money,
+                        request_id,
+                        verify=lambda fresh, result: _verify_money(
+                            fresh,
+                            result,
+                            request_id,
+                            base_request_id,
+                            month_id,
+                            account.id,
+                            expected,
+                        ),
                     )
                 outcomes["money"] = request_id
-            elif money_review_rows:
-                outcomes["money"] = "needs_review"
+            if money_review_rows:
+                if outcomes["money"] == "not_started":
+                    outcomes["money"] = "needs_review"
                 details.extend(
                     code for row in money_review_rows for code in row.get("reason_codes", [])
                 )
@@ -664,7 +759,9 @@ def auto_process(session, *, request, background_tasks, month_id, intake_id, fil
     try:
         facts = _fresh_read(
             session,
-            lambda fresh: _post_facts(fresh, base, source, account.id, outcomes, receipt_ids),
+            lambda fresh: _post_facts(
+                fresh, base, source, month_id, intake_id, account.id, outcomes, receipt_ids
+            ),
         )
     except Exception as error:
         facts = {
@@ -727,7 +824,23 @@ def _summary_for(facts, statement_needs_review, reason_code, unconfirmed_phase, 
     )
 
 
-def _post_facts(session, base, source, account_id, outcomes, receipt_ids):
+def _post_facts(session, base, source, month_id, intake_id, account_id, outcomes, receipt_ids):
+    fresh_source = next(
+        (
+            item
+            for item in broker_sources.read_sources(session, month_id)["items"]
+            if item.get("intake_id") == intake_id
+        ),
+        None,
+    )
+    if (
+        fresh_source is None
+        or fresh_source.get("kind") != "mybroker_xml"
+        or fresh_source.get("document_sha256") != source.get("document_sha256")
+        or fresh_source.get("filename_digest") != source.get("filename_digest")
+    ):
+        raise MyBrokerError("broker_xml_auto_source_readback_unconfirmed")
+    source = fresh_source
     cash = ((base.get("accepted") or {}).get("cash_reconciliation") or {}).get("statement_amount")
     if cash is None:
         cash_row = session.get(CashBalance, base.get("accepted", {}).get("cash_id"))
@@ -754,6 +867,7 @@ def _post_facts(session, base, source, account_id, outcomes, receipt_ids):
         if not isinstance(money_request_id, str) or money_request_id in {
             "skipped",
             "needs_review",
+            "not_started",
             "unconfirmed",
         }:
             continue
