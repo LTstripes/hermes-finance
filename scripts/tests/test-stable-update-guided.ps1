@@ -147,17 +147,34 @@ $script:syntheticProcessTree = @(
     $script:syntheticListenerOwner = 501
     $launcher = $script:syntheticProcessTree[1]
     $command = $launcher.CommandLine
-    foreach ($badCommand in @($command.Replace('start-local.ps1', 'start-local.ps1.other'), $command.Replace('-File ', '-Command echo '), "$command -ExitAfterReady")) {
+    $hidden = $command.Replace('-File ', '-WindowStyle Hidden -File ')
+    $launcher.CommandLine = $hidden
+    $hiddenOwner = & $realStableProcess $stable
+    Check ($hiddenOwner.ProcessId -eq 500 -and $hiddenOwner.ListenerId -eq 501) 'hidden dedicated launcher proves the same Stable owner'
+    foreach ($badCommand in @(
+        $hidden.Replace('-File ', '-WindowStyle Hidden -File '),
+        $hidden.Replace('Hidden', 'Minimized'),
+        $hidden.Replace('-WindowStyle', '-Other'),
+        $command.Replace('-ExecutionPolicy ', '-WindowStyle Hidden -ExecutionPolicy '),
+        $hidden.Replace($stable, $main)
+    )) {
         $launcher.CommandLine = $badCommand
         Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
     }
+    foreach ($start in @($command, $hidden)) {
+        foreach ($badCommand in @($start.Replace('start-local.ps1', 'start-local.ps1.other'), $start.Replace('-File ', '-Command echo '), "$start -ExitAfterReady")) {
+            $launcher.CommandLine = $badCommand
+            Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
+        }
+        $launcher.CommandLine = $start
+        $script:syntheticProcessTree[0].CommandLine = 'uv run other run --locked --offline --no-sync hermes-finance-api'
+        Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
+        $script:syntheticProcessTree[0].CommandLine = 'uv run --locked --offline --no-sync hermes-finance-api'
+        $launcher.CreationDate = $script:syntheticStart.AddMinutes(2)
+        Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
+        $launcher.CreationDate = $script:syntheticStart
+    }
     $launcher.CommandLine = $command
-    $script:syntheticProcessTree[0].CommandLine = 'uv run other run --locked --offline --no-sync hermes-finance-api'
-    Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
-    $script:syntheticProcessTree[0].CommandLine = 'uv run --locked --offline --no-sync hermes-finance-api'
-    $launcher.CreationDate = $script:syntheticStart.AddMinutes(2)
-    Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
-    $launcher.CreationDate = $script:syntheticStart
 
     function Get-Process { param($Id,$ErrorAction) return $script:syntheticStopProcess }
     $script:syntheticStopProcess = [pscustomobject]@{

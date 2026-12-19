@@ -130,7 +130,7 @@ function Get-HermesGuidedStableProcess {
             # arguments, a shared interactive shell or a recycled PID is not proof.
             $path = [regex]::Escape($stableStart)
             $file = if ($stableStart -match '\s') { '"' + $path + '"' } else { '(?:"' + $path + '"|' + $path + ')' }
-            $command = '^(?:"[^"]+"|\S+)\s+(?:(?:-NoProfile|-ExecutionPolicy\s+Bypass)\s+)*-File\s+' + $file + '\s*$'
+            $command = '^(?:"[^"]+"|\S+)\s+(?:(?:-NoProfile|-ExecutionPolicy\s+Bypass)\s+)*(?:-WindowStyle\s+Hidden\s+)?-File\s+' + $file + '\s*$'
             if ($null -ne $parent -and [string]$parent.Name -match '^(powershell|pwsh)(\.exe)?$' -and
                 [string]$parent.CommandLine -match $command -and
                 $parent.CreationDate -is [datetime] -and $cursor.CreationDate -is [datetime] -and
