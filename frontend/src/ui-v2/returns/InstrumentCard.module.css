@@ -385,6 +385,38 @@
   font-weight: var(--w-semibold);
 }
 
+.accountCheck {
+  margin: 14px 0;
+  padding: 14px 0;
+  border-block: 1px solid var(--line);
+}
+
+.accountCheck + .accountCheck {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.check {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+  gap: 12px;
+  margin: 12px 0;
+  padding: 12px;
+  background: var(--line-2);
+  font-size: var(--t-sm);
+}
+
+.check dt {
+  color: var(--muted);
+  font-size: var(--t-xs);
+}
+
+.check dd {
+  margin: 4px 0 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 .details p {
   color: var(--ink-2);
   font-size: var(--t-sm);
