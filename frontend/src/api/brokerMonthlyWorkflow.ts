@@ -1190,8 +1190,9 @@ async function persistInvestmentProof(
             "имени PDF",
             "Сохранение имени файла не подтвердилось точным чтением.",
           );
+        return { preview, proofIds: currentNamed.map((report) => report.proof_id), reused: true };
       }
-      return preview;
+      return { preview, proofIds: persistence.proof_ids, reused: true };
     }
     throw new UnconfirmedWriteError(
       "сверки инвестиционного PDF",
@@ -1250,7 +1251,7 @@ async function persistInvestmentProof(
       )
     )
       throw new Error("Независимое чтение не подтвердило PDF-сверку.");
-    return preview;
+    return { preview, proofIds: readback.proof_ids, reused: false };
   } catch (error) {
     throw new UnconfirmedWriteError(
       "сверки инвестиционного PDF",
@@ -1280,7 +1281,10 @@ export async function processBrokerMonthlyFiles(
     const filenameDigest = outcome?.item?.filename_digest ?? identity?.filenameDigest;
     return {
       name: file.name,
-      sourceKind: outcome?.item?.kind,
+      sourceKind:
+        outcome?.error?.code === "broker_source_investment_pdf"
+          ? "investment_pdf"
+          : outcome?.item?.kind,
       uploadIndex: index,
       ...(documentSha256 ? { documentSha256 } : {}),
       ...(filenameDigest ? { filenameDigest } : {}),
@@ -1534,9 +1538,18 @@ export async function processBrokerMonthlyFiles(
     } else {
       for (const { row, file } of investmentPdfs) {
         try {
-          const preview = await persistInvestmentProof(month.id, xmlFiles, file, monthEnd);
-          row.status = "processed";
-          row.confirmed = ["Сверка PDF сохранена и перечитана"];
+          const { preview, proofIds, reused } = await persistInvestmentProof(
+            month.id,
+            xmlFiles,
+            file,
+            monthEnd,
+          );
+          row.status = reused ? "reused" : "processed";
+          row.proofIds = proofIds;
+          const confirmation = reused
+            ? "Использована ранее сохранённая сверка PDF"
+            : "Сверка PDF сохранена и перечитана";
+          row.confirmed = [confirmation];
           const xmlPayouts = preview.intervals.reduce(
             (count, interval) => count + interval.reconciliation.xml_payout_occurrences,
             0,
@@ -1547,7 +1560,7 @@ export async function processBrokerMonthlyFiles(
           );
           const linkedPdfRows = preview.pdf_linked_payout_rows;
           const totalPdfRows = preview.pdf_payout_rows;
-          row.summary = `PDF: ${linkedPdfRows}/${totalPdfRows} строк совпали; XML: ${linkedPayouts}/${xmlPayouts} выплат связаны. Сверка сохранена.`;
+          row.summary = `PDF: ${linkedPdfRows}/${totalPdfRows} строк совпали; XML: ${linkedPayouts}/${xmlPayouts} выплат связаны. ${confirmation}.`;
           if (
             linkedPdfRows !== totalPdfRows ||
             preview.intervals.some(
@@ -1563,7 +1576,7 @@ export async function processBrokerMonthlyFiles(
               ...(interval.unresolved_movements ?? []).map((movement) => movement.reason),
               ...interval.unallocated_payouts.map((payout) => payout.reason),
             ]);
-            row.summary = `Сверка PDF сохранена и перечитана; PDF ${linkedPdfRows}/${totalPdfRows} строк, XML ${linkedPayouts}/${xmlPayouts} выплат связаны. Часть данных требует сверки.`;
+            row.summary = `${confirmation}; PDF ${linkedPdfRows}/${totalPdfRows} строк, XML ${linkedPayouts}/${xmlPayouts} выплат связаны. Часть данных требует сверки.`;
           }
         } catch (error) {
           if (error instanceof UnconfirmedWriteError) {

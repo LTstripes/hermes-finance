@@ -391,6 +391,8 @@ it("keeps an unresolved Money phase across missing XML and base-receipt recovery
     financialReadbackVerified: false,
   });
   expect(recovered.positions).toBe(3);
+  expect(recovered.summary).toContain("Денежные операции");
+  expect(JSON.stringify(recovered)).not.toContain("XML-выписка отсутствует");
 });
 
 it("uses intake identity before digests when checking whether XML is present on server", () => {

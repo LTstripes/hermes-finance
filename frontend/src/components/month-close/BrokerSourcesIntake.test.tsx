@@ -952,13 +952,23 @@ it("keeps a current-attempt XML row unconfirmed when the invalidated GET omits i
       },
     ],
   });
-  mount();
+  const { client } = mount();
   fireEvent.change(await screen.findByLabelText("Загрузить файлы"), { target: { files: [file] } });
 
   const attention = await screen.findByRole("region", { name: "Последняя загрузка" });
   expect(within(attention).getByText(/ожидаемая XML-выписка отсутствует/i)).toBeVisible();
   expect(screen.getByText(/Нужно проверить:/)).toBeVisible();
   expect(reads).toBe(4);
+
+  api.read.mockResolvedValue(state([{ ...saved, state: "file_saved" as const }]));
+  await act(async () => {
+    await client.refetchQueries({ queryKey: ["broker-sources", month.id] });
+  });
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(await within(files).findByText(file.name)).toBeVisible();
+  await waitFor(() => expect(screen.queryByText(/XML-выписка отсутствует/)).toBeNull());
+  expect(within(files).getByText(/Оригинал сохранён/)).toBeVisible();
+  expect(within(files).queryByText("Принят")).toBeNull();
 });
 
 it("clears source staleness on a real same-millisecond invalidate refetch", async () => {
@@ -1098,60 +1108,69 @@ it("keeps an unconfirmed Money write through a failed source read and successful
   expect(client.getQueryState(["broker-sources", month.id])?.status).toBe("success");
 });
 
-it("retains a rejected duplicate row in the last upload after source-read recovery", async () => {
-  const xml = new File(["accepted bytes"], "same.xml");
-  const duplicate = new File(["different bytes"], "same.xml");
-  const saved = {
-    ...source("same.xml", 1),
-    document_sha256: "accepted bytes-sha",
-    filename_digest: "same-name-digest",
-    filename: "same.xml",
-    account_id: 41,
-  };
-  api.identity.mockImplementation(async (file: File) => ({
-    document_sha256: `${await file.text()}-sha`,
-    filename_digest: "same-name-digest",
-  }));
-  api.intake.mockResolvedValue({ id: 1, document_sha256: saved.document_sha256, head_seq: 1 });
-  let reads = 0;
-  let finishRecovery!: (value: BrokerSources) => void;
-  api.read.mockImplementation(async () => {
-    reads += 1;
-    if (reads <= 2) return state([saved]);
-    if (reads === 3) throw new Error("post-write source read failed");
-    return new Promise<BrokerSources>((resolve) => {
-      finishRecovery = resolve;
+it.each(["automatic", "manual"])(
+  "retains a rejected duplicate row after %s source-read recovery",
+  async (mode) => {
+    const xml = new File(["accepted bytes"], "same.xml");
+    const duplicate = new File(["different bytes"], "same.xml");
+    const saved = {
+      ...source("same.xml", 1),
+      document_sha256: "accepted bytes-sha",
+      filename_digest: "same-name-digest",
+      filename: "same.xml",
+      account_id: 41,
+    };
+    api.identity.mockImplementation(async (file: File) => ({
+      document_sha256: `${await file.text()}-sha`,
+      filename_digest: "same-name-digest",
+    }));
+    api.intake.mockResolvedValue({ id: 1, document_sha256: saved.document_sha256, head_seq: 1 });
+    let reads = 0;
+    let finishRecovery!: (value: BrokerSources) => void;
+    api.read.mockImplementation(async () => {
+      reads += 1;
+      if (reads <= 2) return state([saved]);
+      if (reads === 3 || (mode === "manual" && reads <= 6))
+        throw new Error("post-write source read failed");
+      return new Promise<BrokerSources>((resolve) => {
+        finishRecovery = resolve;
+      });
     });
-  });
-  api.upload.mockResolvedValue({
-    ...state([saved]),
-    results: [
-      { index: 0, item: saved, error: null },
-      {
-        index: 1,
-        item: null,
-        error: {
-          code: "source_intake_original_mismatch",
-          message: "Другой оригинал с этим именем.",
+    api.upload.mockResolvedValue({
+      ...state([saved]),
+      results: [
+        { index: 0, item: saved, error: null },
+        {
+          index: 1,
+          item: null,
+          error: {
+            code: "source_intake_original_mismatch",
+            message: "Другой оригинал с этим именем.",
+          },
         },
-      },
-    ],
-  });
-  mount();
-  fireEvent.change(await screen.findByLabelText("Загрузить файлы"), {
-    target: { files: [xml, duplicate] },
-  });
+      ],
+    });
+    mount();
+    fireEvent.change(await screen.findByLabelText("Загрузить файлы"), {
+      target: { files: [xml, duplicate] },
+    });
 
-  const attention = await screen.findByRole("region", { name: "Последняя загрузка" });
-  expect(within(attention).getByText("Другой оригинал с этим именем.")).toBeVisible();
-  expect(await screen.findByText(/Данные не обновлены/)).toBeVisible();
-  await waitFor(() => expect(api.read).toHaveBeenCalledTimes(4));
-  await act(async () => finishRecovery(state([saved])));
-  await waitFor(() => expect(screen.queryByText(/Данные не обновлены/)).not.toBeInTheDocument());
-  expect(within(attention).getByText("Другой оригинал с этим именем.")).toBeVisible();
-  expect(within(attention).getByText("Ошибка")).toBeVisible();
-  expect(api.upload).toHaveBeenCalledTimes(1);
-});
+    const attention = await screen.findByRole("region", { name: "Последняя загрузка" });
+    expect(within(attention).getByText("Другой оригинал с этим именем.")).toBeVisible();
+    expect(await screen.findByText(/Данные не обновлены/)).toBeVisible();
+    if (mode === "manual") {
+      await screen.findByText("Список выписок не подтверждён", {}, { timeout: 3000 });
+      fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    }
+    await waitFor(() => expect(api.read).toHaveBeenCalledTimes(mode === "manual" ? 7 : 4));
+    await act(async () => finishRecovery(state([saved])));
+    await waitFor(() => expect(screen.queryByText(/Данные не обновлены/)).not.toBeInTheDocument());
+    expect(within(attention).getByText("Другой оригинал с этим именем.")).toBeVisible();
+    expect(within(attention).getByText("Ошибка")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Повторить проблемные файлы" })).toBeEnabled();
+    expect(api.upload).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("updates an existing result when a refreshed source gains review issues", async () => {
   const saved = {
@@ -2942,4 +2961,85 @@ it("does not mask unconfirmed/partial attempt on saved file, omits checkmark on 
   expect(await within(files).findAllByText("Нужна проверка")).not.toHaveLength(0);
   expect(await within(files).findByText("Комиссия требует проверки.")).toBeVisible();
   expect(within(files).queryByText("Принят")).toBeNull();
+});
+
+it("refreshes a pending investment PDF after manual reconciliation", async () => {
+  const file = new File(["pdf"], "report.pdf");
+  const report = {
+    ...source(file.name, null),
+    filename: file.name,
+    kind: "investment_pdf" as const,
+    proof_state: "current" as const,
+    row_count: 1,
+    accepted_count: 1,
+    xml_count: 1,
+    xml_linked_count: 1,
+  };
+  const { client } = mount();
+  api.upload.mockResolvedValue({
+    ...state(),
+    results: [
+      { index: 0, item: null, error: { code: "broker_source_investment_pdf", message: "PDF" } },
+    ],
+  });
+  api.workflow.mockResolvedValue({
+    files: [
+      {
+        name: file.name,
+        status: "partial",
+        sourceKind: "investment_pdf",
+        summary: "PDF сохранён для сеанса; без XML сверить выплаты нельзя.",
+      },
+    ],
+  });
+  fireEvent.change(await screen.findByLabelText("Загрузить файлы"), { target: { files: [file] } });
+  expect(await screen.findByText(/без XML сверить/)).toBeVisible();
+  api.read.mockResolvedValue(state([{ ...report, accepted_count: null }]));
+  await act(async () => {
+    await client.refetchQueries({ queryKey: ["broker-sources", month.id] });
+  });
+  const pending = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(await within(pending).findByText("Нужна проверка")).toBeVisible();
+  api.read.mockResolvedValue(state([report]));
+  await act(async () => {
+    await client.refetchQueries({ queryKey: ["broker-sources", month.id] });
+  });
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(await within(files).findByText("Принят")).toBeVisible();
+  expect(screen.queryByText(/без XML сверить/)).toBeNull();
+  expect(api.upload).toHaveBeenCalledTimes(1);
+  expect(api.workflow).toHaveBeenCalledTimes(1);
+});
+
+it("keeps an absent intake in the last upload when a different intake has the same digests", async () => {
+  const file = new File(["xml"], "same.xml");
+  const first = { ...source(file.name, 81), filename: file.name };
+  const replacement = { ...first, intake_id: 82 };
+  api.read
+    .mockResolvedValueOnce(state())
+    .mockResolvedValueOnce(state([first]))
+    .mockResolvedValue(state([replacement]));
+  api.intake.mockResolvedValue({ id: 81, document_sha256: first.document_sha256, head_seq: 1 });
+  api.upload.mockResolvedValue({
+    ...state([first]),
+    results: [{ index: 0, item: first, error: null }],
+  });
+  api.workflow.mockResolvedValue({
+    files: [
+      {
+        name: file.name,
+        intakeId: 81,
+        sourceKind: "mybroker_xml",
+        status: "saved",
+        summary: "Оригинал сохранён.",
+      },
+    ],
+  });
+  mount();
+  fireEvent.change(await screen.findByLabelText("Загрузить файлы"), { target: { files: [file] } });
+  const attention = await screen.findByRole("region", { name: "Последняя загрузка" });
+  expect(within(attention).getByText(/XML-выписка отсутствует/)).toBeVisible();
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(await within(files).findByText("Принят")).toBeVisible();
+  expect(within(files).queryByText(/XML-выписка отсутствует/)).toBeNull();
 });

@@ -3511,6 +3511,57 @@ it("recovers a lost investment PDF confirmation by reading its exact request", a
   expect(api.readProof).toHaveBeenCalledTimes(2);
 });
 
+it("links renamed copies of an investment PDF to one proof while retaining both attempts", async () => {
+  const xml = source("A", "a");
+  const route = { item: null, error: { code: "broker_source_investment_pdf", message: "PDF" } };
+  const preview = await api.previewProof();
+  api.previewProof
+    .mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce({
+      ...preview,
+      persistence: {
+        available: false,
+        reason_codes: ["investment_proof_already_saved"],
+        proof_ids: [8],
+        replacements: [],
+      },
+    });
+  api.reports.mockResolvedValue({
+    reports: [
+      {
+        proof_id: 8,
+        filename: "original.pdf",
+        pdf_sha256: "PDF-SHA",
+        status: "current",
+        financial_authority: "none",
+        covered_to: "2030-01-31",
+        interval: { closing_date: "2030-01-31" },
+      },
+    ],
+  });
+  const result = await processBrokerMonthlyFiles(
+    month,
+    [new File(["A"], "a.xml"), new File(["PDF"], "original.pdf"), new File(["PDF"], "copy.pdf")],
+    { items: [xml] },
+    [
+      { index: 0, item: xml, error: null },
+      { index: 1, ...route },
+      { index: 2, ...route },
+    ],
+    [
+      { index: 1, documentSha256: "PDF-SHA", filenameDigest: "first" },
+      { index: 2, documentSha256: "PDF-SHA", filenameDigest: "second" },
+    ],
+  );
+  expect(result.status).toBe("success");
+  expect(result.files.slice(1)).toMatchObject([
+    { name: "original.pdf", status: "processed", proofIds: [8] },
+    { name: "copy.pdf", status: "reused", proofIds: [8] },
+  ]);
+  expect(result.files[2].summary).toContain("Использована ранее сохранённая сверка");
+  expect(api.confirmProof).toHaveBeenCalledTimes(1);
+});
+
 it("reuses the exact current investment proof after Reload without another confirmation", async () => {
   api.previewProof.mockResolvedValueOnce({
     contract: "xml-pdf-source-return-preview-v1",
