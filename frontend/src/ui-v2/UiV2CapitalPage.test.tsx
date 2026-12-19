@@ -1061,6 +1061,7 @@ it("explains the month through income minus expenses and flags unrecorded card s
   ).toBeVisible();
   const hints = screen.getByTestId("capital-market-hints");
   expect(within(hints).getAllByRole("listitem")).toHaveLength(1);
+  expect(residual).toHaveAccessibleDescription(/Пока не подтверждено.*Сверь позиции/);
   expect(hints).toHaveTextContent("Сверь позиции и деньги в капитале с выписками на 30.09.2026.");
   expect(screen.getByTestId("capital-card-hint")).toHaveTextContent(
     /Долг по кредитке вырос на 300 ₽, а расходов за месяц внесено 50 ₽/,
@@ -1135,6 +1136,7 @@ it.each([
     };
     mount();
     expect(await screen.findByTestId("capital-unexplained")).toHaveTextContent("−30 ₽");
+    expect(screen.getByTestId("capital-unexplained")).toHaveAccessibleDescription(new RegExp(hint));
     expect(screen.getAllByText(hint)).toHaveLength(1);
     if (difference === null) {
       expect(screen.queryByText("Разница оценки капитала и выписок")).toBeNull();

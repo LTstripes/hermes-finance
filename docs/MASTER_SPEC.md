@@ -609,7 +609,7 @@ Capital shows a monthly change explanation for adjacent month-end snapshots:
 брокера — с ними; это разница основы оценки, а не прибыль или убыток. Это объяснение
 основы учёта, а не подтверждение причины каждого расхождения. Если рынок счёта
 неизвестен, его разница оценки тоже неизвестна с той же причиной.
-При отрицательном остатке под мостом одна нейтральная строка: «Сюда попадают мелкие
+При отрицательном остатке к шагу «Необъяснённый остаток» привязана одна нейтральная строка: «Сюда попадают мелкие
 расходы, которые не вносятся отдельно, и всё неподтверждённое»; не объявлять остаток
 доказанными расходами. Подпись «Необъяснённый остаток» сохраняется.
 Проценты, купоны и дивиденды входят в поток один раз. Откладывание и погашение
@@ -656,7 +656,9 @@ keep mandatory rows apart and show a missing value as a dash. Without any planne
 row, expense coverage and a link to the Month budget replace the plan table. Savings
 are omitted only when every row and the authoritative total are known zero. Capital leads with
 liquid capital, its backend change against the previous closed report and the
-composition chart; the monthly bridge is a waterfall of the same backend
+composition chart. Its expandable monthly table follows the selected period
+and amount/share mode, including gaps, coverage and debts in rubles, and is
+keyboard accessible. The monthly bridge is a waterfall of the same backend
 amounts. The page title carries the closed-report chip instead of a separate
 context row.
 
