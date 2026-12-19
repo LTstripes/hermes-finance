@@ -26,6 +26,7 @@ from hermes_finance.domain.monthly_summary import (
 )
 from hermes_finance.domain.risk_allocation import RiskSupportStatus
 from hermes_finance.domain.values import RubleAmount
+from hermes_finance.persistence import Account, Instrument, ReportingMonth
 from hermes_finance.services.accounts import list_accounts
 from hermes_finance.services.ai_analysis_bundle import (
     ACTIVE_ACCOUNT_SNAPSHOT_MISSING,
@@ -687,14 +688,12 @@ def _coverage(value: object) -> dict[str, object]:
     return {"status": status, "reason_codes": _reason_codes(source.get("reason_codes"))}
 
 
-def _export_ref_maps(session: Session) -> tuple[dict[int, str], dict[int, str]]:
+def _export_ref_maps(
+    accounts: list[Account], instruments: list[Instrument]
+) -> tuple[dict[int, str], dict[int, str]]:
     """Recreate the source bundle's local ref assignment without exporting IDs."""
-    accounts = sorted(
-        list_accounts(session), key=lambda item: (item.name, item.account_type, item.id)
-    )
-    instruments = sorted(
-        list_instruments(session), key=lambda item: (item.name, item.instrument_type, item.id)
-    )
+    accounts = sorted(accounts, key=lambda item: (item.name, item.account_type, item.id))
+    instruments = sorted(instruments, key=lambda item: (item.name, item.instrument_type, item.id))
     used: set[str] = set()
     account_refs = {row.id: _bundle_slug("acct", row.name, used) for row in accounts}
     instrument_refs = {row.id: _bundle_slug("inst", row.name, used) for row in instruments}
@@ -1677,6 +1676,8 @@ def assemble_portfolio_review_package(
     forecast_version: str = DEFAULT_FORECAST_VERSION,
     top_n: int = DEFAULT_TOP_N,
     _source_bundle: Mapping[str, object] | None = None,
+    _source_months: list[ReportingMonth] | None = None,
+    _source_ref_maps: tuple[dict[int, str], dict[int, str]] | None = None,
 ) -> dict[str, object]:
     """Compose the v1 package from existing backend-authoritative read models."""
     if profile not in {"concise", "full"}:
@@ -1697,7 +1698,7 @@ def assemble_portfolio_review_package(
     base_metadata = _mapping(base.get("metadata"), label="AI bundle metadata")
     base_scope = _mapping(base.get("coverage"), label="AI bundle coverage")
     current_portfolio = _mapping(base.get("current_portfolio"), label="AI bundle current portfolio")
-    months = list_reporting_months(session)
+    months = _source_months if _source_months is not None else list_reporting_months(session)
     history = [
         _dynamics_point(item)
         for item in _list(base.get("reporting_history"), label="AI bundle reporting history")
@@ -1743,7 +1744,11 @@ def assemble_portfolio_review_package(
     evaluation_day = evaluated_on or generated_clock.date()
 
     position_data = _position_data(current_portfolio)
-    account_ref_by_id, instrument_ref_by_id = _export_ref_maps(session)
+    account_ref_by_id, instrument_ref_by_id = (
+        _source_ref_maps
+        if _source_ref_maps is not None
+        else _export_ref_maps(list_accounts(session), list_instruments(session))
+    )
     freshness_summary = build_freshness_provenance_summary(
         session,
         current_month.id,
