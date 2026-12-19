@@ -542,6 +542,7 @@ test("slow monthly requests announce once per selection without fetching or movi
       "aria-live",
       "polite",
     );
+    expect(screen.getByText(slow).closest('[aria-busy="true"]')).toBeNull();
     expect(screen.queryByText("Обычно до 15 секунд.")).toBeNull();
     expect(other).toHaveFocus();
     expect(pending).toHaveLength(1);

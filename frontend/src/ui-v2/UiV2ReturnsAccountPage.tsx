@@ -274,6 +274,7 @@ export default function UiV2ReturnsAccountPage() {
         showRefresh={false}
         active="returns"
         busy={busy}
+        localBusyRegion
         header={
           <div className={sheet.titleRow}>
             <h1>Доходность</h1>
