@@ -135,6 +135,36 @@
   font-size: var(--t-xs);
 }
 
+.growth dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 6px 12px;
+  font-size: var(--t-sm);
+}
+
+.growth dd {
+  font-family: var(--f-num);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.growth dd[data-tone] {
+  font-weight: var(--w-semibold);
+}
+
+.growth dd[data-tone="negative"] {
+  color: var(--neg);
+}
+
+.growth dd[data-tone="positive"] {
+  color: var(--pos);
+}
+
+.growth p {
+  margin-top: 6px;
+}
+
 .heroMeta {
   display: grid;
   grid-template-columns: auto auto;

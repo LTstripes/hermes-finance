@@ -757,6 +757,11 @@ export type ClosedReportComparison = {
   net_liquid_capital_reconciles: boolean | null;
   explanation: CapitalChangeExplanation | null;
   capital_change?: MonthlyCapitalChange | null;
+  /** Only alongside a monthly flow bridge. Its existing component gaps still apply. */
+  growth_sources?: {
+    personal_savings: MoneyValue;
+    investment_and_passive_income_known_subtotal: MoneyValue;
+  };
 };
 
 export type LinkedPairEndpoint = {
