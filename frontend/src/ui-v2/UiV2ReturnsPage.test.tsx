@@ -593,6 +593,56 @@ test.each([200, 503])(
   },
 );
 
+test.each(["current", "partial"])(
+  "batch retry after search only includes visible failures (visible status: %s)",
+  async (status) => {
+    const data = overallFixture();
+    const [hidden, visible] = data.instruments;
+    const posts: string[][] = [];
+    let finishRetry!: (value: Response) => void;
+    const calls = install(data, (url, init) => {
+      if (!url.pathname.endsWith("/reference/batch")) return undefined;
+      posts.push(JSON.parse(String(init?.body)).isins);
+      if (posts.length === 2)
+        return new Promise((resolve) => {
+          finishRetry = resolve;
+        });
+      return Promise.resolve(
+        response({
+          results: [
+            { isin: hidden.isin, status: "failed" },
+            { isin: visible.isin, status },
+          ],
+        }),
+      );
+    });
+    setup("/v2/returns?accounts=all");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Обновить сведения по видимым бумагам" }),
+    );
+    await screen.findByText(/Успешно обработано/);
+    fireEvent.change(await screen.findByRole("searchbox"), { target: { value: visible.isin } });
+    expect(screen.getByRole("table")).not.toHaveTextContent(hidden.name);
+    expect(screen.getByRole("table")).toHaveTextContent(visible.name);
+    const retry = { name: "Повторить только ошибки" };
+    if (status === "current") {
+      expect(screen.queryByRole("button", retry)).toBeNull();
+      expect(posts).toHaveLength(1);
+      return;
+    }
+    fireEvent.click(screen.getByRole("button", retry));
+    await waitFor(() => expect(posts[1]).toEqual([visible.isin]));
+    expect(screen.queryByText(/Успешно обработано/)).toBeNull();
+    await act(async () => finishRetry(response({}, 503)));
+    await screen.findByText(/Пакет не завершён/);
+    await screen.findByRole("table");
+    expect(screen.queryByText(/Успешно обработано/)).toBeNull();
+    expect(screen.queryByRole("button", retry)).toBeNull();
+    expect(calls.filter((url) => url.startsWith("/api/returns/overall"))).toHaveLength(3);
+    expect(posts).toHaveLength(2);
+  },
+);
+
 test("leaving a filtered overview cancels the post-write read and rejects its late result", async () => {
   const client = createQueryClient();
   const tables: PendingRead[] = [];

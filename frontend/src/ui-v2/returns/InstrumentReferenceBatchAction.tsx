@@ -1,5 +1,4 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
 import {
   type InstrumentReferenceBatchResult,
   refreshInstrumentReferenceBatch,
@@ -17,15 +16,12 @@ async function refreshChunks(isins: string[]): Promise<InstrumentReferenceBatchR
 
 export function InstrumentReferenceBatchAction({ isins }: { isins: string[] }) {
   const queryClient = useQueryClient();
-  const [results, setResults] = useState<InstrumentReferenceBatchResult[] | null>(null);
   const uniqueIsins = [...new Set(isins)].filter(Boolean);
   const refresh = useMutation({
     mutationFn: refreshChunks,
-    onSuccess: async (nextResults) => {
-      setResults(nextResults);
-      await queryClient.invalidateQueries({ queryKey: ["instrument-reference"] });
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["instrument-reference"] }),
   });
+  const results = refresh.data;
   const skipped = results?.filter((item) => item.reason_code === "mapping_required") ?? [];
   const failed =
     results?.filter(
@@ -33,16 +29,15 @@ export function InstrumentReferenceBatchAction({ isins }: { isins: string[] }) {
         item.reason_code !== "mapping_required" &&
         (item.status === "failed" || item.status === "partial"),
     ) ?? [];
+  const failedIsins = new Set(failed.map((item) => item.isin));
+  const retryIsins = uniqueIsins.filter((isin) => failedIsins.has(isin));
   const completed = results?.filter((item) => item.status === "current").length ?? 0;
 
   return (
     <div className={styles.batch}>
       <button
         type="button"
-        onClick={() => {
-          setResults(null);
-          refresh.mutate(uniqueIsins);
-        }}
+        onClick={() => refresh.mutate(uniqueIsins)}
         disabled={uniqueIsins.length === 0 || refresh.isPending}
       >
         {refresh.isPending ? "Обновляем сведения…" : "Обновить сведения по видимым бумагам"}
@@ -56,14 +51,10 @@ export function InstrumentReferenceBatchAction({ isins }: { isins: string[] }) {
         <p role="status" className={styles.note}>
           Успешно обработано {completed} из {results.length}; пропущено без привязки:{" "}
           {skipped.length}; ошибок: {failed.length}.
-          {failed.length > 0 && (
+          {retryIsins.length > 0 && (
             <>
               {" "}
-              <button
-                type="button"
-                onClick={() => refresh.mutate(failed.map((item) => item.isin))}
-                disabled={uniqueIsins.length === 0 || refresh.isPending}
-              >
+              <button type="button" onClick={() => refresh.mutate(retryIsins)}>
                 Повторить только ошибки
               </button>
             </>
