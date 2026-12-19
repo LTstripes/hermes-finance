@@ -184,6 +184,18 @@ describe("UI v2 Data files", () => {
     );
   });
 
+  it("keeps the technical bundle available without a standalone portfolio package", async () => {
+    const user = userEvent.setup();
+    const { mount } = setup();
+    mount();
+    await user.click(await screen.findByText("Технические выгрузки"));
+    expect(screen.getByRole("button", { name: "Скачать пакет анализа (JSON)" })).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Подготовить пакет для анализа" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Профиль пакета")).not.toBeInTheDocument();
+  });
+
   it("keeps read-only exports and mutating backups in separate surfaces", async () => {
     const { calls, mount } = setup();
     mount();

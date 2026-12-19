@@ -1911,7 +1911,6 @@ def assemble_ai_financial_review(
     account_ref_by_id, instrument_ref_by_id = _export_ref_maps(account_rows, instrument_rows)
     package = assemble_portfolio_review_package(
         session,
-        profile="full",
         generated_at=generated_at,
         evaluated_on=evaluated_on,
         forecast_version=version,

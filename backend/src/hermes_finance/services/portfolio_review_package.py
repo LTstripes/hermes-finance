@@ -13,7 +13,6 @@ from collections.abc import Mapping
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal
 
 from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 from sqlalchemy.orm import Session
@@ -74,10 +73,7 @@ CORE_SECTIONS = (
     "future_cash_flows",
     "freshness",
 )
-FULL_ONLY_SECTIONS = ("allocation", "context", "deterministic_insights")
-ALL_SECTIONS = (*CORE_SECTIONS, *FULL_ONLY_SECTIONS)
-
-Profile = Literal["concise", "full"]
+ALL_SECTIONS = (*CORE_SECTIONS, "allocation", "context", "deterministic_insights")
 
 _CODE_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 _KEY_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -176,286 +172,6 @@ def validate_portfolio_review_package(package: dict[str, object]) -> None:
         raise PortfolioReviewPackageValidationError(
             "generated portfolio-review package failed schema validation"
         ) from error
-
-
-def canonical_json(package: dict[str, object]) -> str:
-    return json.dumps(package, ensure_ascii=False, indent=2) + "\n"
-
-
-_MARKDOWN_SECTION_LABELS = {
-    "capital": "Капитал",
-    "positions": "Позиции",
-    "dynamics": "Динамика",
-    "passive_income": "Пассивный доход",
-    "future_cash_flows": "Будущие денежные потоки",
-    "freshness": "Актуальность данных",
-    "allocation": "Распределение и концентрация",
-    "context": "Контекст целей, долгов и налогов",
-    "deterministic_insights": "Детерминированные сигналы",
-}
-_MARKDOWN_STATUS_LABELS = {
-    "included": "включён",
-    "partial": "включён частично",
-    "unavailable": "недоступен",
-    "omitted": "опущен профилем",
-}
-_MARKDOWN_REASON_LABELS = {
-    "authoritative_market_value_change_unavailable": "нет принятой модели изменения рыночной стоимости",
-    "cash_flow_adjusted_return_unavailable": "доходность с учётом денежных потоков не рассчитана",
-    "incomplete_12_month_window": "доступно менее 12 закрытых месяцев",
-    "no_authoritative_aggregate": "нет принятого агрегата",
-    ACTIVE_ACCOUNT_SNAPSHOT_MISSING: "нет снимка по активному счёту в капитале",
-    "no_eligible_closed_months": "нет подходящих закрытых месяцев",
-    "profile_concise": "раздел исключён профилем concise",
-    "risk_allocation_unavailable": "распределение недоступно в принятой read model",
-    "deterministic_insights_unavailable": "детерминированные сигналы недоступны",
-    "reporting_history_gap": "в истории есть пропущенные календарные месяцы",
-    "personal_tax_unknown": "налоговый статус части ожидаемых доходов неизвестен",
-    "quote_stale": "часть оценок старше принятого окна свежести",
-    FUTURE_DATED_VALUATION: "оценка датирована позже снимка отчётного периода",
-}
-
-
-def portfolio_review_package_filename(*, as_of_date: date, profile: Profile, media: str) -> str:
-    """Return a stable local filename for a package download."""
-    if profile not in {"concise", "full"}:
-        raise ValueError("profile must be concise or full")
-    if media not in {"json", "markdown"}:
-        raise ValueError("media must be json or markdown")
-    extension = "md" if media == "markdown" else "json"
-    return f"hermes-portfolio-review-{as_of_date.isoformat()}-{profile}.{extension}"
-
-
-def _markdown_period(value: object) -> str:
-    period = _mapping(value, label="markdown period")
-    year = period.get("year")
-    month = period.get("month")
-    return (
-        f"{year:04d}-{month:02d}"
-        if isinstance(year, int) and isinstance(month, int)
-        else "неизвестно"
-    )
-
-
-def _markdown_money(value: object) -> str:
-    source = value if isinstance(value, Mapping) else {}
-    if source.get("availability") != "available":
-        reasons = _reason_codes(source.get("reason_codes"))
-        reason = next(
-            (
-                _MARKDOWN_REASON_LABELS.get(code)
-                for code in reasons
-                if code in _MARKDOWN_REASON_LABELS
-            ),
-            None,
-        )
-        return f"недоступно ({reason or 'нет подтверждённого значения'})"
-    money = source.get("value")
-    if not isinstance(money, Mapping):
-        return "недоступно (нет подтверждённого значения)"
-    amount = money.get("amount")
-    return f"{amount} ₽" if isinstance(amount, str) else "недоступно (нет подтверждённого значения)"
-
-
-def _markdown_ratio(value: object) -> str:
-    source = value if isinstance(value, Mapping) else {}
-    if source.get("availability") != "available" or not isinstance(source.get("value_pct"), str):
-        return "недоступно"
-    return f"{source['value_pct']}%"
-
-
-def _markdown_provenance(value: object) -> str:
-    source = value if isinstance(value, Mapping) else {}
-    provider = source.get("provider")
-    return str(provider or source.get("source_kind") or "неизвестно")
-
-
-def _markdown_section_state(section: Mapping[str, object]) -> str:
-    status = section.get("status")
-    label = _MARKDOWN_STATUS_LABELS.get(str(status), "неизвестен")
-    reasons = _reason_codes(section.get("reason_codes"))
-    readable = next(
-        (_MARKDOWN_REASON_LABELS.get(code) for code in reasons if code in _MARKDOWN_REASON_LABELS),
-        None,
-    )
-    return f"{label}{f' — {readable}' if readable else ''}"
-
-
-def _markdown_positions(data: Mapping[str, object], lines: list[str]) -> None:
-    instruments = {
-        item.get("ref"): item.get("name")
-        for item in _list(data.get("instruments"), label="markdown instruments")
-        if isinstance(item, Mapping)
-    }
-    lines.extend(
-        [
-            f"- Счета: {len(_list(data.get('accounts'), label='markdown accounts'))}",
-            f"- Позиции: {len(_list(data.get('items'), label='markdown positions'))}",
-            "",
-            "| Счёт | Инструмент | Количество | Стоимость | Дата цены | Источник оценки |",
-            "| --- | --- | ---: | ---: | --- | --- |",
-        ]
-    )
-    for item in _list(data.get("items"), label="markdown positions"):
-        source = _mapping(item, label="markdown position")
-        instrument = instruments.get(source.get("instrument_ref")) or "инструмент без названия"
-        lines.append(
-            f"| {source.get('account_ref') or 'счёт не указан'} | {instrument} | "
-            f"{source.get('quantity') or 'неизвестно'} | {_markdown_money(source.get('market_value'))} | "
-            f"{_mapping(source.get('price_date'), label='markdown price date').get('value') or 'неизвестно'} | "
-            f"{_markdown_provenance(source.get('valuation_provenance'))} |"
-        )
-
-
-def render_portfolio_review_markdown(package: dict[str, object]) -> str:
-    """Render a human-readable report from the already assembled package DTO."""
-    validate_portfolio_review_package(package)
-    metadata = _mapping(package["metadata"], label="package metadata")
-    scope = _mapping(package["scope"], label="package scope")
-    sections = _mapping(package["sections"], label="package sections")
-    profile = str(package["profile"])
-    lines = [
-        f"# Finance — пакет для анализа ({profile})",
-        "",
-        f"- Отчётный период: {_markdown_period(scope['reporting_period'])}",
-        f"- Статус периода: {scope['reporting_status']}",
-        f"- Срез на: {metadata['as_of_date']}",
-        f"- Сформирован: {metadata['generated_at']}",
-        "",
-        "Этот локальный отчёт составлен из того же DTO без изменения учёта, что и JSON-пакет. Никакие данные не отправляются автоматически.",
-        "",
-        "## Состав пакета",
-        "",
-    ]
-    for name in ALL_SECTIONS:
-        section = _mapping(sections[name], label=f"package section {name}")
-        lines.append(f"- **{_MARKDOWN_SECTION_LABELS[name]}**: {_markdown_section_state(section)}")
-    lines.append("")
-
-    capital = sections["capital"].get("data")
-    if isinstance(capital, Mapping):
-        lines.extend(
-            [
-                "## Капитал",
-                "",
-                f"- Ликвидные активы: {_markdown_money(capital.get('liquid_assets_total'))}",
-                f"- Долги, включённые в расчёт: {_markdown_money(capital.get('included_debts'))}",
-                f"- Чистый ликвидный капитал: {_markdown_money(capital.get('liquid_capital_net'))}",
-                f"- Капитал в недвижимости: {_markdown_money(capital.get('property_equity'))}",
-                f"- Совокупный капитал: {_markdown_money(capital.get('total_net_worth'))}",
-                "",
-            ]
-        )
-
-    positions = sections["positions"].get("data")
-    if isinstance(positions, Mapping):
-        lines.extend(["## Позиции", ""])
-        _markdown_positions(positions, lines)
-        lines.append("")
-
-    dynamics = sections["dynamics"].get("data")
-    if isinstance(dynamics, Mapping):
-        lines.extend(
-            [
-                "## Динамика",
-                "",
-                "| Период | Статус | Чистый ликвидный капитал | Фактический пассивный доход | Доходность |",
-                "| --- | --- | ---: | ---: | ---: |",
-            ]
-        )
-        for item in _list(dynamics.get("history"), label="markdown dynamics"):
-            point = _mapping(item, label="markdown dynamics point")
-            lines.append(
-                f"| {_markdown_period(point['period'])} | {point.get('status') or 'неизвестно'} | "
-                f"{_markdown_money(point.get('liquid_capital_net'))} | "
-                f"{_markdown_money(point.get('passive_income_actual'))} | "
-                f"{_markdown_ratio(point.get('investment_return'))} |"
-            )
-        missing = _list(dynamics.get("missing_calendar_periods"), label="markdown missing periods")
-        lines.append(f"\nПропущенных календарных месяцев: {len(missing)}.")
-        lines.append("")
-
-    passive = sections["passive_income"].get("data")
-    if isinstance(passive, Mapping):
-        rolling = _mapping(passive.get("rolling_actual_average"), label="markdown rolling income")
-        forecast = _mapping(passive.get("forecast"), label="markdown income forecast")
-        lines.extend(
-            [
-                "## Пассивный доход",
-                "",
-                f"- Среднее фактическое значение: {_markdown_money(rolling.get('value'))}",
-                f"- Месяцев в среднем: {rolling.get('eligible_month_count')}",
-                f"- Прогноз в месяц: {_markdown_money(forecast.get('monthly_total'))}",
-                f"- Прогноз в год: {_markdown_money(forecast.get('annual_total'))}",
-                "",
-            ]
-        )
-
-    future = sections["future_cash_flows"].get("data")
-    if isinstance(future, Mapping):
-        lines.extend(
-            [
-                "## Будущие денежные потоки",
-                "",
-                f"- Всего по календарю: {_markdown_money(future.get('calendar_total'))}",
-                f"- Доходная часть без погашения: {_markdown_money(future.get('non_principal_calendar_amount_total'))}",
-                f"- Погашение основного капитала: {_markdown_money(future.get('principal_total'))}",
-                f"- Событий: {len(_list(future.get('items'), label='markdown future flows'))}",
-                "",
-            ]
-        )
-
-    freshness = sections["freshness"].get("data")
-    if isinstance(freshness, Mapping):
-        lines.extend(
-            [
-                "## Актуальность данных",
-                "",
-                f"- Оценено на: {freshness.get('evaluated_on') or 'неизвестно'}",
-                f"- Целевая дата оценки котировок: {freshness.get('quote_valuation_target_date') or 'неизвестно'}",
-            ]
-        )
-        for family in _list(freshness.get("families"), label="markdown freshness families"):
-            item = _mapping(family, label="markdown freshness family")
-            lines.append(f"- {item.get('family_id')}: {item.get('status')}")
-        lines.append("")
-
-    insights = sections["deterministic_insights"].get("data")
-    if isinstance(insights, Mapping):
-        lines.extend(["## Детерминированные сигналы", ""])
-        items = _list(insights.get("items"), label="markdown insights")
-        if not items:
-            lines.append("- Сигналов нет.")
-        for item in items:
-            insight = _mapping(item, label="markdown insight")
-            lines.append(f"- **{insight.get('severity')}**: {insight.get('message')}")
-        lines.append("")
-
-    field_states = _list(package.get("field_states"), label="markdown field states")
-    unavailable = sum(
-        1
-        for item in field_states
-        if isinstance(item, Mapping) and item.get("status") == "unavailable"
-    )
-    omitted = sum(
-        1 for item in field_states if isinstance(item, Mapping) and item.get("status") == "omitted"
-    )
-    lines.extend(
-        [
-            "## Ограничения",
-            "",
-            f"- Недоступных полей: {unavailable}",
-            f"- Полей, опущенных профилем: {omitted}",
-        ]
-    )
-    warnings = _list(package.get("warnings"), label="markdown warnings")
-    if warnings:
-        lines.extend(["", "### Предупреждения", ""])
-        for warning in warnings:
-            item = _mapping(warning, label="markdown warning")
-            lines.append(f"- {item.get('message')}")
-    lines.extend(["", "Канонический машинно-читаемый артефакт — JSON-пакет из того же DTO.", ""])
-    return "\n".join(lines)
 
 
 def _mapping(value: object, *, label: str) -> dict[str, object]:
@@ -1670,7 +1386,6 @@ def _warnings(
 def assemble_portfolio_review_package(
     session: Session,
     *,
-    profile: Profile = "full",
     generated_at: datetime | None = None,
     evaluated_on: date | None = None,
     forecast_version: str = DEFAULT_FORECAST_VERSION,
@@ -1680,8 +1395,6 @@ def assemble_portfolio_review_package(
     _source_ref_maps: tuple[dict[int, str], dict[int, str]] | None = None,
 ) -> dict[str, object]:
     """Compose the v1 package from existing backend-authoritative read models."""
-    if profile not in {"concise", "full"}:
-        raise ValueError("profile must be concise or full")
     version = forecast_version.strip()
     if not version:
         raise ValueError("forecast_version must not be empty")
@@ -1868,114 +1581,97 @@ def assemble_portfolio_review_package(
             )
         )
 
-    if profile == "full":
-        try:
-            risk_result = risk_allocation_for_month(
-                session,
-                current_month.id,
-                top_n=top_n,
-                forecast_version=version,
-                valuation_eligible=not future_dated_valuation,
-            )
-        except LookupError:
-            risk_result = None
-        if risk_result is None:
-            allocation_reasons = ["risk_allocation_unavailable"]
-            if future_dated_valuation:
-                allocation_reasons.insert(0, FUTURE_DATED_VALUATION)
-            sections["allocation"] = _section(
-                status="unavailable", reasons=allocation_reasons, data=None
-            )
-            field_states.append(
-                _field_state(
-                    "sections.allocation",
-                    "unavailable",
-                    allocation_reasons,
-                    "The accepted risk-allocation read model was unavailable for this snapshot.",
-                )
-            )
-            section_reasons["allocation"] = allocation_reasons
-        else:
-            allocation_reasons = (
-                [FUTURE_DATED_VALUATION]
-                if future_dated_valuation
-                else list(risk_result.portfolio_source_coverage.capital_reason_codes)
-            )
-            sections["allocation"] = _section(
-                status="partial" if allocation_reasons else "included",
-                reasons=allocation_reasons,
-                data=_risk_allocation_data(
-                    risk_result,
-                    position_data,
-                    account_ref_by_id=account_ref_by_id,
-                    instrument_ref_by_id=instrument_ref_by_id,
-                    reporting_period=current_period,
-                    valuation_eligible=not future_dated_valuation,
-                ),
-            )
-            section_reasons["allocation"] = allocation_reasons
-
-        context_source = _mapping(base, label="AI bundle")
-        context_data, context_reasons = _context_data(
-            context_source,
-            capital_snapshot_missing=snapshot_missing and not future_dated_valuation,
+    try:
+        risk_result = risk_allocation_for_month(
+            session,
+            current_month.id,
+            top_n=top_n,
+            forecast_version=version,
+            valuation_eligible=not future_dated_valuation,
         )
-        sections["context"] = _section(
-            status="partial" if context_reasons else "included",
-            reasons=context_reasons,
-            data=context_data,
+    except LookupError:
+        risk_result = None
+    if risk_result is None:
+        allocation_reasons = ["risk_allocation_unavailable"]
+        if future_dated_valuation:
+            allocation_reasons.insert(0, FUTURE_DATED_VALUATION)
+        sections["allocation"] = _section(
+            status="unavailable", reasons=allocation_reasons, data=None
         )
-        section_reasons["context"] = context_reasons
-
-        try:
-            insights_result = build_deterministic_insights(
-                session,
-                current_month.id,
-                evaluated_on=evaluation_day,
-                forecast_version=version,
-                valuation_eligible=not future_dated_valuation,
+        field_states.append(
+            _field_state(
+                "sections.allocation",
+                "unavailable",
+                allocation_reasons,
+                "The accepted risk-allocation read model was unavailable for this snapshot.",
             )
-        except LookupError:
-            insights_result = None
-        if insights_result is None:
-            insight_reasons = ["deterministic_insights_unavailable"]
-            sections["deterministic_insights"] = _section(
-                status="unavailable", reasons=insight_reasons, data=None
-            )
-            field_states.append(
-                _field_state(
-                    "sections.deterministic_insights",
-                    "unavailable",
-                    insight_reasons,
-                    "The accepted deterministic-insights read model was unavailable.",
-                )
-            )
-            section_reasons["deterministic_insights"] = insight_reasons
-        else:
-            sections["deterministic_insights"] = _section(
-                status="partial" if future_dated_valuation else "included",
-                reasons=[FUTURE_DATED_VALUATION] if future_dated_valuation else [],
-                data=_deterministic_data(insights_result),
-            )
-            section_reasons["deterministic_insights"] = (
-                [FUTURE_DATED_VALUATION] if future_dated_valuation else []
-            )
+        )
+        section_reasons["allocation"] = allocation_reasons
     else:
-        for name in FULL_ONLY_SECTIONS:
-            sections[name] = _section(
-                status="omitted",
-                reasons=["profile_concise"],
-                data=None,
+        allocation_reasons = (
+            [FUTURE_DATED_VALUATION]
+            if future_dated_valuation
+            else list(risk_result.portfolio_source_coverage.capital_reason_codes)
+        )
+        sections["allocation"] = _section(
+            status="partial" if allocation_reasons else "included",
+            reasons=allocation_reasons,
+            data=_risk_allocation_data(
+                risk_result,
+                position_data,
+                account_ref_by_id=account_ref_by_id,
+                instrument_ref_by_id=instrument_ref_by_id,
+                reporting_period=current_period,
+                valuation_eligible=not future_dated_valuation,
+            ),
+        )
+        section_reasons["allocation"] = allocation_reasons
+
+    context_source = _mapping(base, label="AI bundle")
+    context_data, context_reasons = _context_data(
+        context_source,
+        capital_snapshot_missing=snapshot_missing and not future_dated_valuation,
+    )
+    sections["context"] = _section(
+        status="partial" if context_reasons else "included",
+        reasons=context_reasons,
+        data=context_data,
+    )
+    section_reasons["context"] = context_reasons
+
+    try:
+        insights_result = build_deterministic_insights(
+            session,
+            current_month.id,
+            evaluated_on=evaluation_day,
+            forecast_version=version,
+            valuation_eligible=not future_dated_valuation,
+        )
+    except LookupError:
+        insights_result = None
+    if insights_result is None:
+        insight_reasons = ["deterministic_insights_unavailable"]
+        sections["deterministic_insights"] = _section(
+            status="unavailable", reasons=insight_reasons, data=None
+        )
+        field_states.append(
+            _field_state(
+                "sections.deterministic_insights",
+                "unavailable",
+                insight_reasons,
+                "The accepted deterministic-insights read model was unavailable.",
             )
-            field_states.append(
-                _field_state(
-                    f"sections.{name}",
-                    "omitted",
-                    ["profile_concise"],
-                    "The concise profile omits this extended review section.",
-                )
-            )
-            section_reasons[name] = ["profile_concise"]
+        )
+        section_reasons["deterministic_insights"] = insight_reasons
+    else:
+        sections["deterministic_insights"] = _section(
+            status="partial" if future_dated_valuation else "included",
+            reasons=[FUTURE_DATED_VALUATION] if future_dated_valuation else [],
+            data=_deterministic_data(insights_result),
+        )
+        section_reasons["deterministic_insights"] = (
+            [FUTURE_DATED_VALUATION] if future_dated_valuation else []
+        )
 
     field_states.sort(key=lambda item: item["path"])
     calculation_versions = _mapping(
@@ -2015,7 +1711,7 @@ def assemble_portfolio_review_package(
         "schema_name": SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
         "metadata": metadata,
-        "profile": profile,
+        "profile": "full",
         "scope": {
             "reporting_period": current_period,
             "reporting_status": current_portfolio.get("reporting_status"),
@@ -2023,7 +1719,7 @@ def assemble_portfolio_review_package(
             "history_start_period": history[0]["period"],
             "history_end_period": history[-1]["period"],
             "missing_calendar_periods": [_period(item) for item in missing_periods],
-            "requested_sections": list(ALL_SECTIONS if profile == "full" else CORE_SECTIONS),
+            "requested_sections": list(ALL_SECTIONS),
         },
         "sections": {name: sections[name] for name in ALL_SECTIONS},
         "field_states": field_states,

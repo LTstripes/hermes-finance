@@ -15092,18 +15092,10 @@ owner-entered context. The JSON file is canonical; a future Markdown download
 may be rendered from the same DTO in a later scope and must not have separate
 financial semantics. Markdown is not part of the #331 implementation scope.
 
-The existing contracts remain available during the transition:
-
-| Existing export | Role after #331 | Use it when |
-| --- | --- | --- |
-| `hermes.finance.ai_analysis_bundle` | Compact semantic/source contract | Debugging the AI contract, coverage and reason codes, or inspecting the lowest-level export source. It is not the recommended monthly handoff. |
-| `hermes.finance.portfolio_review_package` | Detailed portfolio-review envelope | Diagnosing allocation, concentration, freshness and profile-specific section states. Its full profile is a source for the canonical report. |
-| Legacy/raw finance report | Technical compatibility export | Migration, troubleshooting or repository-specific investigation. It is not recommended for ordinary AI analysis. |
-
-The recommended report has no concise/full selector. It is always the
-owner-facing full review. Technical package profiles remain independent and do
-not change the recommended choice.
-
+The report has no profile selector. The technical AI Analysis Bundle remains
+available for inspecting KPI coverage and reason codes. The full Portfolio
+Review Package is an internal source for allocation, concentration, freshness
+and section states. Its contract remains in the report's source metadata.
 
 <a id="c10-ai_financial_review-1-2-composition-boundary"></a>
 #### 2. Composition boundary
@@ -15620,19 +15612,9 @@ future/out-of-scope option.
 <a id="c10-ai_financial_review-1-72-additionaltechnical-exports--collapsed-and-secondary"></a>
 #### 7.2 Additional/technical exports — collapsed and secondary
 
-Use a `<details>`/secondary panel titled **Дополнительные / технические
-выгрузки**. Every item must explain what it contains, how it differs, when to
-use it and when not to choose it:
-
-- **AI Analysis Bundle** — compact semantic KPI/coverage/reason-code source;
-  use for contract debugging, not for the ordinary monthly handoff.
-- **Portfolio Review Package / Full** — detailed investment review with
-  allocation, concentration, freshness and section states; use for portfolio
-  diagnostics, while the recommended report already includes its useful data.
-- **Concise Portfolio Review Package** — profile-limited diagnostic view; use
-  only when a deliberately smaller technical package is needed.
-- **Legacy/raw finance export** — compatibility/debugging dump; use for
-  migration or investigation, not for ordinary AI analysis.
+The collapsed technical panel offers AI Analysis Bundle JSON and its Markdown
+companion for inspecting coverage and reason codes. Keep the monthly AI report
+and the single-month downloads visible outside that panel.
 
 Backup/restore remains a separate lower-priority local-database section and is
 not presented as an AI export.
@@ -15678,10 +15660,12 @@ Historical design and acceptance: [#237](https://github.com/LTstripes/hermes-fin
 
 **Recommended #331 handoff:** [`AI_FINANCIAL_REVIEW.md`](#c10-ai_financial_review-1)
 
-This package remains the detailed portfolio-review/source envelope. The one
-recommended monthly AI handoff is the #331 report; this package is an additional
-technical/diagnostic export and is not the default choice in Export UI.
+The full package supplies AI Financial Review internally. Its standalone
+preview and downloads were retired in #1356. Retain both profile definitions
+for saved files and validate them against their declared schema.
 
+**Historical delivery scope (#237).** The following description of the original
+endpoint and UI applies only to releases before the retirement.
 
 <a id="c10-portfolio_review_package-1-scope-of-this-slice"></a>
 #### Scope
@@ -15780,14 +15764,9 @@ profile-compatible fields; a major version is required for changed requiredness,
 units, counting semantics, or source meaning. Consumers dispatch on the major
 version and must validate the exact schema identified by the package.
 
-The package endpoint is available at `GET /api/export/portfolio-review-package`
-for an explicit local preview. `GET /api/export/portfolio-review-package/json`
-and `/markdown` download the same assembled DTO as JSON or a human-readable
-Markdown companion. The owner UI exposes concise/full profile selection, section
-status preview, and both downloads from the Export screen. Synthetic assistant
-evaluation remains fixture-based and does not use owner data. Owner UAT with real
-local data remains separate and no real package belongs in Git.
-
+The former `GET /api/export/portfolio-review-package` route and its `/json`
+and `/markdown` downloads are retired. Keep synthetic evaluation fixture-based
+and private owner files outside Git.
 
 ### Capital explanation read cost
 
