@@ -205,9 +205,18 @@ describe("Годовая сверка", () => {
       });
     fireEvent.click(await screen.findByText("Исправить"));
     fireEvent.click(screen.getByText("Отозвать строку"));
+    confirm.mockReturnValueOnce(false);
+    fireEvent.click(await screen.findByText("Отменить ввод и перечитать"));
+    expect(confirm).toHaveBeenLastCalledWith(
+      expect.stringContaining("Изменение могло сохраниться. Черновик будет сброшен"),
+    );
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(screen.getByLabelText("Сумма по документу, ₽")).toHaveValue("0.00");
     confirm.mockRestore();
     fireEvent.click(await screen.findByText("Повторить отзыв"));
     const check = await screen.findByText("Повторить проверку");
+    expect(screen.getByText("Перечитать")).toBeVisible();
+    expect(screen.queryByText("Отменить ввод и перечитать")).toBeNull();
     expect(screen.queryByText("Сохранить строку")).toBeNull();
     fireEvent.click(check);
     await screen.findByText("Строка отозвана.");
@@ -223,6 +232,29 @@ describe("Годовая сверка", () => {
       "GET",
     ]);
   });
+  it.each([true, false])(
+    "requires discard confirmation only before POST acknowledgement (%s)",
+    async (lostAck) => {
+      start();
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      try {
+        request.mockResolvedValueOnce(saved);
+        if (!lostAck) request.mockResolvedValueOnce({ id: 4 });
+        request.mockRejectedValueOnce(new Error()).mockRejectedValueOnce(new Error());
+        fireEvent.click(await screen.findByText("Исправить"));
+        fireEvent.click(screen.getByText("Сохранить строку"));
+        fireEvent.click(
+          await screen.findByText(lostAck ? "Отменить ввод и перечитать" : "Перечитать"),
+        );
+        await screen.findByText(/Не удалось получить счета/);
+        expect(confirm).toHaveBeenCalledTimes(lostAck ? 1 : 0);
+        expect(screen.queryByLabelText("Сумма по документу, ₽")).toBeNull();
+        expect(request.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+      } finally {
+        confirm.mockRestore();
+      }
+    },
+  );
   it.each(["scope", "version"])(
     "does not confirm a stale %s after readback retry",
     async (reason) => {

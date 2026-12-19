@@ -622,9 +622,18 @@ function Reconciliation({ initialYear }: { initialYear: number }) {
             type="button"
             className={styles.toolbarButton}
             disabled={saving}
-            onClick={() => refreshAccounts(false)}
+            onClick={() => {
+              if (
+                retry.id === undefined &&
+                !window.confirm(
+                  "Ответ не получен. Изменение могло сохраниться. Черновик будет сброшен, даже если перечитать данные не удастся. Отменить ввод и перечитать?",
+                )
+              )
+                return;
+              refreshAccounts(false);
+            }}
           >
-            Перечитать
+            {retry.id === undefined ? "Отменить ввод и перечитать" : "Перечитать"}
           </button>
         </div>
       )}
