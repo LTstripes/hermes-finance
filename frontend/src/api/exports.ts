@@ -1,3 +1,4 @@
+import type { BenchmarkExport } from "./benchmark";
 import { type ApiDownload, apiDownload } from "./client";
 
 export function downloadMarkdownReport(
@@ -34,10 +35,12 @@ export function downloadAiAnalysisBundleMarkdown(signal?: AbortSignal): Promise<
 export function downloadAiFinancialReviewJson(
   includePurchases = false,
   signal?: AbortSignal,
+  comparison?: BenchmarkExport,
 ): Promise<ApiDownload> {
   const query = includePurchases ? "?include_purchases=true" : "";
   return apiDownload(`/api/export/ai-financial-review/json${query}`, {
-    method: "GET",
+    method: comparison ? "POST" : "GET",
+    body: comparison,
     signal,
   });
 }

@@ -17,6 +17,7 @@ export function notifyApiWrite(path: string, method = "GET") {
   // its own evidence or another form's consent.
   const pathname = path.split("?")[0];
   const spendingApply = /^\/api\/spending\/preview\/[^/]+\/apply$/.test(pathname);
+  if (pathname === "/api/returns/benchmark") return;
   if (
     !spendingApply &&
     /\/(?:[^/]*(?:preview|prepare|inspect|lookup|search|probe)|scenario-lab|broker-statement-what-if|broker-statement-provisional|ai-analysis-bundle|export)(?:\/|$)/.test(
