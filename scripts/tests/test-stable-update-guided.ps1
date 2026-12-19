@@ -229,6 +229,15 @@ function Invoke-HermesStableUpdate {
     $targetTag = "v$normalizedVersion"
 
     if ($PreflightOnly) {
+        if ($TargetVersion -eq '1.2.4') {
+            throw "Stable update failed at stage 'dependency-proof'; status=stable-checkout-unchanged; auto-start=not-attempted; db-migration=not-attempted. synthetic-secret C:\private\file"
+        }
+        if ($TargetVersion -eq '1.2.5') {
+            throw "Stable update failed at stage 'unknown-stage'; status=stable-checkout-unchanged; auto-start=not-attempted; db-migration=not-attempted. synthetic-secret"
+        }
+        if ($TargetVersion -eq '1.2.6') {
+            throw "Stable update failed at stage 'dependency-proof'; status=backup-verified-checkout-not-switched; auto-start=not-attempted; db-migration=not-attempted. synthetic-secret"
+        }
         return [pscustomobject]@{
             Status                     = 'preflight-ready'
             CurrentTag                 = 'v1.2.2'
@@ -280,6 +289,14 @@ function Invoke-HermesStableUpdate {
     if ($parsedPreflight.MigrationMetadataUnchanged -ne $true) { throw 'child-process preflight MigrationMetadataUnchanged mismatch' }
     if (-not (@($parsedPreflight.CurrentSchemaHeads).Count -eq 1 -and $parsedPreflight.CurrentSchemaHeads[0] -eq '0072abcd')) { throw 'child-process preflight CurrentSchemaHeads mismatch' }
     if (-not (@($parsedPreflight.TargetSchemaHeads).Count -eq 1 -and $parsedPreflight.TargetSchemaHeads[0] -eq '0073abcd')) { throw 'child-process preflight TargetSchemaHeads mismatch' }
+
+    $preflightPlan.Version = '1.2.4'
+    Reject { & $realGuidedUpdate -Plan $preflightPlan -PreflightOnly } '*dependency-proof*Check Git, GitHub CLI, Python and Windows PowerShell*'
+    foreach ($version in @('1.2.5', '1.2.6')) {
+        $preflightPlan.Version = $version
+        Reject { & $realGuidedUpdate -Plan $preflightPlan -PreflightOnly } 'OPS02 preflight failed; Stable remains running and unchanged.'
+    }
+    $preflightPlan.Version = '1.2.3'
 
     $powerShellExe = (Get-Command powershell.exe -ErrorAction Stop).Source
     $preflightScriptPath = Join-Path $preflightScripts 'update-stable.ps1'

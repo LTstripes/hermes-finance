@@ -408,7 +408,25 @@ function Invoke-HermesGuidedUpdate {
     }
     finally { $env:PSModulePath = $previousModulePath }
     if ($exitCode -ne 0) {
-        if ($PreflightOnly) { throw 'OPS02 preflight failed; Stable remains running and unchanged.' }
+        if ($PreflightOnly) {
+            # Only translate the known preflight status prefix. Child output can
+            # contain private paths or command details and must never be echoed.
+            $pattern = "(?m)^ERROR: Stable update failed at stage '(target-version-proof|checkout-path-proof|dependency-proof|data-path-proof|origin-proof|current-checkout-proof|target-release-proof)'; status=stable-checkout-unchanged; auto-start=not-attempted; db-migration=not-attempted\."
+            if ($output -cmatch $pattern) {
+                $failedStage = $Matches[1]
+                $hint = switch ($failedStage) {
+                    'target-version-proof' { 'Check the selected release version.' }
+                    'checkout-path-proof' { 'Check the explicit checkout paths and links.' }
+                    'dependency-proof' { 'Check Git, GitHub CLI, Python and Windows PowerShell.' }
+                    'data-path-proof' { 'Check the configured database and backup paths.' }
+                    'origin-proof' { 'Check the canonical Git origin.' }
+                    'current-checkout-proof' { 'Check the current Stable checkout and release.' }
+                    'target-release-proof' { 'Check the published target release and schema proof.' }
+                }
+                throw "OPS02 preflight failed at $failedStage; Stable remains running and unchanged. $hint"
+            }
+            throw 'OPS02 preflight failed; Stable remains running and unchanged.'
+        }
         throw "OPS02 failed; Start was not offered. Inspect the existing operation receipt before retrying."
     }
     if ($PreflightOnly) {

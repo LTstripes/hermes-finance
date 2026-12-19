@@ -294,6 +294,11 @@ try {
     Assert-True (@($commandLines | Where-Object { $_ -eq "uv sync --locked" }).Count -eq 1) "Repeated Prepare must not reinstall the backend."
     Assert-True (@($commandLines | Where-Object { $_ -eq "npm ci --no-audit --no-fund" }).Count -eq 1) "Repeated Prepare must not reinstall the frontend."
     Assert-True (@($commandLines | Where-Object { $_ -eq "npm run build" }).Count -eq 2) "Each explicit Prepare may rebuild the requested frontend proof."
+    foreach ($check in @("uv sync --locked --dry-run --offline", "npm ls --all --depth=0 --json --omit=optional --loglevel=silent")) {
+        $beforeCount = @($commandLinesAfterValidation | Where-Object { $_ -eq $check }).Count
+        $afterCount = @($commandLines | Where-Object { $_ -eq $check }).Count
+        Assert-True (($afterCount - $beforeCount) -eq 1) "No-op Prepare must check '$check' once."
+    }
 
     $backendInventoryPath = Join-Path $checkout "backend\.venv\installed-packages.txt"
     Write-Utf8NoBom -Path $backendInventoryPath -Content "synthetic-backend==9.9.9`n"
@@ -309,6 +314,12 @@ try {
         -WorkingDirectory $repoRoot `
         -Arguments @("-Checkout", $checkout, "-Prepare")
     Assert-True ($repairBackendEnvironment.ExitCode -eq 0) "Prepare must repair a mutated backend package environment: $($repairBackendEnvironment.Output)"
+    $afterRepair = @(Get-Content -LiteralPath $commandLog)
+    foreach ($check in @("uv sync --locked --dry-run --offline", "npm ls --all --depth=0 --json --omit=optional --loglevel=silent")) {
+        $beforeCount = @($commandLines | Where-Object { $_ -eq $check }).Count
+        $afterCount = @($afterRepair | Where-Object { $_ -eq $check }).Count
+        Assert-True (($afterCount - $beforeCount) -eq 2) "Prepare must recheck '$check' after a repair."
+    }
     Assert-True ((Get-Content -LiteralPath $backendInventoryPath -Raw).Trim() -eq "synthetic-backend==1.0.0") "Prepare must recreate the expected backend package inventory."
     $backendEnvironmentValid = Invoke-PowerShellFile `
         -Script (Join-Path $checkout "scripts\prepare-runtime.ps1") `

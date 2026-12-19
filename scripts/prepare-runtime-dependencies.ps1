@@ -164,6 +164,7 @@ try {
         $status = Get-DependencyStatus -Root $resolvedCheckout -Uv $uv -Npm $npm
     }
 
+    $changed = $false
     if ($Repair -or ($Prepare -and -not $status.BackendReady)) {
         Write-Host $(if ($Repair) { "Repairing locked backend dependencies..." } else { "Preparing locked backend dependencies..." }) -ForegroundColor Cyan
         Push-Location (Join-Path $resolvedCheckout "backend")
@@ -176,6 +177,7 @@ try {
         finally {
             Pop-Location
         }
+        $changed = $true
     }
 
     if ($Repair -or ($Prepare -and -not $status.FrontendReady)) {
@@ -190,9 +192,11 @@ try {
         finally {
             Pop-Location
         }
+        $changed = $true
     }
 
-    if ($Prepare -or $Repair) {
+    # Recheck after a sync or install. A no-op Prepare already has both checks.
+    if ($changed) {
         $status = Get-DependencyStatus -Root $resolvedCheckout -Uv $uv -Npm $npm
     }
 
