@@ -6230,6 +6230,64 @@ valuation, membership or in-kind fact is inferred, approximated or backfilled.
 Portfolio scope semantics and reason codes are unchanged.
 
 
+<a id="c7-single-account-comparison"></a>
+#### Single-account total-return comparison (#1131)
+
+Read-only `POST /api/returns/benchmark` accepts an explicit included brokerage/IIS
+`account_id`, ISO `start < end` and one UTF-8 `csv` string. Browser import accepts
+up to 800,000 bytes. Header example and two level observations:
+
+```text
+MARKET;Provider;v1;RUB;total_return;net;after_costs
+date;level
+2030-01-31;100
+2031-01-31;110
+```
+
+Use short public ASCII codes for identifier, source and version. The file declares
+dividend treatment (`gross` or `net`) separately from expenses (`before_costs`
+or `after_costs`). The user supplies these declarations. There is no upstream
+verification, price-index conversion, network refresh, account write or Close action.
+Reject duplicate dates, invalid or nonpositive levels and unsupported headers.
+Decimal points or commas are allowed. Index points are dimensionless.
+
+- For a mapped MyBroker source, require unique current account identity, exact
+  native RUB cash plus all positions at both EODs, consistent competing
+  observations, supported stock or reviewed dirty bond endpoints, non-provisional
+  currency and no unresolved settlement crossing a boundary. Use the B9 coverage,
+  occurrence and classification reader on `(start, end]`. The starting balance
+  already includes that day's movements. Continuous flow evidence suffices
+  without a from-zero declaration or intervening month-end valuations.
+  Reject ambiguous transfers, unknowns of any size and excluded broker fees.
+  Adjacent statements corroborate the requested EOD side. Explicit zero quantity
+  with zero value contributes no holding to its signature. Ignore unrelated
+  activity outside the window while retaining settlement-crossing checks.
+  Never fall back to another scope on missing source evidence.
+- For an unmapped account, use R08-02 account flows including its exact boundary
+  inclusion decisions. Exclude nonzero deposits, unsupported position types and
+  unconfirmed bond interest basis. Both paths retain internal trades, taxes,
+  costs and payouts inside account value. No second coupon or dividend enters
+  investor flows.
+- Require an exact observation on both boundaries and each included movement
+  date, including non-trading days. No lookback, interpolation or future quote.
+  At the opening level buy fractional units equal to opening kopecks divided
+  by the level. At each flow date buy contributions then sell withdrawals.
+  Reject a negative holding. Use exact rational units from Decimal levels,
+  round only final units times closing level to integer kopecks, half up.
+  Record each original date, applied level date and level with the signed
+  investor amount. Keep the source closing observation and `actual_kopecks`
+  unchanged. Apply the signed `promo_adjustment_kopecks` once to obtain
+  `adjusted_actual_kopecks`, the closing operand for the actual XIRR and
+  `actual_minus_conditional_kopecks` (adjusted actual minus conditional). Only
+  `net` plus `after_costs` permits that difference or comparative rates.
+  For other bases both ending values remain illustrative with a reason.
+- Run the same Decimal XIRR solver on both dated schedules, replacing only
+  closing value. Keep each solver's nullable outcome and reasons separately.
+  Rates are annual fractions on actual days / 365, shown and exported to six
+  decimal places half up. Money and levels use strings. The response contains
+  `comparison` and a local `revision` bound to account identity and result
+  for the optional [AI report](#c10-ai_financial_review-1).
+
 <a id="c7-r08-02-portfolio-xirr-8-fail-closed-calculation"></a>
 #### Fail-closed calculation
 
@@ -15057,8 +15115,16 @@ The AI Analysis Bundle exporter must:
 <a id="c10-ai_financial_review-1"></a>
 ### Financial review composition and consumer constraints
 
-**Current generation:** one read-only JSON download,
-`GET /api/export/ai-financial-review/json`, emitting only `3.6.0`.
+**Current generation** uses `GET /api/export/ai-financial-review/json` for
+the ordinary read-only `3.6.0` download. With a selected [index comparison](#c7-single-account-comparison),
+POST to the same route with the same input and `revision`. This emits
+[`3.7.0`](schemas/ai_financial_review.v3_7.schema.json) with
+`sections.returns_summary.data.benchmark` containing the same backend comparison
+and a file-local `account_ref`. The report excludes raw CSV, revision, database
+and source account IDs. Recompute in the report snapshot and return 409 when
+the selected identity or result changed. The UI rechecks the browser's current
+series when downloading, including changes from another tab. A stale comparison
+falls back to the ordinary report with a visible warning. Both routes validate their own strict schema.
 `include_purchases=true` requests FIFO rows on the same report. In
 `sections.clean_returns.data`, `purchase_details=omitted` means the mode
 removed the detail fields, whereas `included` with a null instrument
@@ -15069,8 +15135,8 @@ fractions in the AI JSON are rounded half-up to at most six decimal places
 (1 = 100%); the saved/read-model values, kopecks, and quantities are unchanged.
 This presentation precision is not applied to percentage-point TWRR or to prices.
 The UI sends no `format_version`. That retired query parameter returns `422`
-(including an explicit `3.6.0`), with guidance that only `3.6.0` is generated and
-the parameter must be omitted. Validation occurs before assembly. The unsuffixed
+(including an explicit `3.6.0`), with guidance on the applicable version.
+Omit the parameter. Validation occurs before assembly. The unsuffixed
 `GET /api/export/ai-financial-review` is removed. `forecast_version` and
 `generated_at` retain their existing validation; responses retain attachment
 filenames, `Cache-Control: no-store`, `nosniff` and rollback after the read.
@@ -15078,7 +15144,7 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Generated schema:** [`3.6.0`](schemas/ai_financial_review.v3_6.schema.json).
+**Ordinary download schema** [`3.6.0`](schemas/ai_financial_review.v3_6.schema.json).
 The [synthetic 3.6.0 report](schemas/ai_financial_review.v3_6.synthetic.json) uses
 the compact mode.
 Historical [`3.5.0`](schemas/ai_financial_review.v3_5.schema.json), [`3.4.0`](schemas/ai_financial_review.v3_4.schema.json), [`3.3.0`](schemas/ai_financial_review.v3_3.schema.json), [`3.2.0`](schemas/ai_financial_review.v3_2.schema.json), [`3.1.0`](schemas/ai_financial_review.v3_1.schema.json),

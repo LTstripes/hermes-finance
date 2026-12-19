@@ -1,3 +1,4 @@
+import { Benchmark } from "./returns/Benchmark";
 import { GoldResultSplit } from "./returns/GoldResultSplit";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, type MouseEvent, Suspense, useEffect, useMemo, useState } from "react";
@@ -477,6 +478,14 @@ export default function UiV2ReturnsPage() {
             )}
             <InstrumentReferenceBatchAction isins={referenceIsins} />
           </div>
+        )}
+        {data && (
+          <Benchmark
+            key={scope}
+            initialId={
+              accounts.length === 1 ? accounts[0].account_link?.financial_account_id : null
+            }
+          />
         )}
         {data && (
           <>

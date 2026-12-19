@@ -536,3 +536,213 @@ def test_inception_declaration_is_sealed_bound_and_not_a_balance_guess(monkeypat
     monkeypatch.setattr(proofs, "_report_rows", lambda *a: [(row, plan)])
     first = START - timedelta(days=1) if change == "first_before" else START
     assert _inception_attested(None, "SYNTH", [view], first) == (change is None)
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("broker_fee_excluded", "excluded_fee_basis"),
+        ("unknown", "overall_small_unknown_assumed_internal"),
+        ("coupon", None),
+        ("dividend", None),
+        ("trade_settlement", None),
+    ],
+)
+def test_comparison_rejects_adjustments_and_estimates_but_retains_internal_payouts(
+    native_evidence, kind, reason
+):
+    from hermes_finance.services.portfolio_annual_evidence import _read_native_history
+
+    native_evidence.add(
+        -100 if kind == "broker_fee_excluded" else 100, classification=kind, status="confirmed"
+    )
+    _, _, _, schedule, reasons, estimates = _read_native_history(
+        None, "SYNTH", native_evidence.selected, {"SYNTH"}, window=(START, END)
+    )
+    assert schedule == ((START, 10000),)
+    assert reasons | estimates == ({reason} if reason else set())
+
+
+def test_benchmark_preserves_promo_credit_in_statement_and_exports_the_adjustment(
+    native_evidence, monkeypatch, tmp_path
+):
+    from fastapi.testclient import TestClient
+    from test_benchmark_service import API, EXPORT, seed_closed, seed_native
+    from test_statement_import_mybroker import ACCOUNT
+
+    from hermes_finance.main import create_app
+    from hermes_finance.services import benchmark_evidence
+
+    db, _ = seed_closed(tmp_path, monkeypatch)
+    try:
+        key = seed_native(db)
+        state = native_evidence
+        state.rows.clear()
+        state.add(1000, classification="broker_promo_gift_excluded", status="confirmed")
+        state.view["money_classifications"][0]["date"] = START
+        state.view["document"]["rub_money"][0].update(
+            source_account=ACCOUNT, beginning_amount="100"
+        )
+        monkeypatch.setattr(
+            benchmark_evidence, "_source_read_inputs", lambda *a: (state.selected, {ACCOUNT})
+        )
+        start = START - timedelta(days=1)
+        body = dict(
+            account_id=key,
+            start=str(start),
+            end=str(END),
+            csv=f"MARKET;Fixture;v1;RUB;total_return;net;after_costs\ndate;level\n{start};100\n{END};100",
+        )
+        with TestClient(create_app(db)) as client:
+            data = client.post(API, json=body).json()
+            result = data["comparison"]
+            assert result["reason_codes"] == []
+            assert (
+                result["actual_kopecks"]
+                == result["observations"][-1]["investor_kopecks"]
+                == "11000"
+            )
+            assert result["promo_adjustment_kopecks"] == "-1000"
+            assert result["adjusted_actual_kopecks"] == result["conditional_kopecks"] == "10000"
+            assert result["actual_minus_conditional_kopecks"] == "0"
+            assert Decimal(result["actual_xirr"]) == 0
+            report = client.post(EXPORT, json=body | {"revision": data["revision"]}).json()
+            item = report["sections"]["returns_summary"]["data"]["benchmark"]
+            assert item.pop("account_ref").startswith("acct-")
+            assert item == result
+    finally:
+        db.engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        ("new_position", None),
+        ("repo", None),
+        ("unknown", None),
+        ("foreign", None),
+        ("mismatch", "closing_valuation"),
+        ("crossing", "unresolved_cutoff_trade"),
+    ],
+)
+def test_benchmark_checks_adjacent_eod_without_borrowing_later_activity(
+    native_evidence, monkeypatch, change, reason
+):
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from hermes_finance.services import benchmark_evidence as evidence
+
+    state = native_evidence
+    session = SimpleNamespace(info={})
+    monkeypatch.setattr(evidence, "_source_read_inputs", lambda *a: (state.selected, {"SYNTH"}))
+    start = START - timedelta(days=1)
+    baseline = evidence._native(session, "SYNTH", start, END)
+    assert baseline[0].flows[-1].amount_kopecks == 11000 and not baseline[1]
+    other = deepcopy(state.view)
+    other.update(
+        id=2,
+        covered_from=str(END + timedelta(days=1)),
+        covered_to=str(END + timedelta(days=30)),
+        proposals=[],
+    )
+    doc = other["document"]
+    doc["rub_money"][0].update(beginning_amount="110", ending_amount=None)
+    doc["endpoint_blockers"] = ["rub_money_incomplete"]
+    day = str(END + timedelta(days=9))
+    if change in {"new_position", "mismatch"}:
+        doc["positions"] = [
+            dict(
+                source_account="SYNTH",
+                isin="NEW",
+                beginning_actual_quantity="0" if change == "new_position" else "1",
+                beginning_value="0" if change == "new_position" else "10",
+                actual_quantity="1",
+                ending_value="10",
+            )
+        ]
+    if change in {"repo", "foreign", "crossing"}:
+        doc["trades"] = [
+            dict(
+                core=dict(
+                    currency="USD" if change == "foreign" else "RUB",
+                    trade_time=(str(END) if change == "crossing" else day) + "T10:00:00",
+                ),
+                state="settled",
+                repo_observed=change == "repo",
+                settlement_date=day,
+                depo_settlement_date=day,
+            )
+        ]
+    if change == "unknown":
+        other["money_classifications"] = [dict(date=day, classification="unknown")]
+    state.selected.append((SimpleNamespace(id=2), other, None))
+    actual = evidence._native(session, "SYNTH", start, END)
+    if reason:
+        assert actual[0] is None and reason in actual[1]
+    else:
+        assert actual == baseline
+
+
+@pytest.mark.parametrize("currency", ["USD", "RUB"])
+@pytest.mark.parametrize(
+    ("event_date", "blocks"),
+    [
+        (START - timedelta(days=1), False),  # included in the opening EOD
+        (START, True),
+        (END, True),
+        (END + timedelta(days=12), False),
+        (END + timedelta(days=31), True),  # outside the statement itself
+    ],
+)
+def test_benchmark_overlapping_statement_money_gaps_keep_exact_dates_and_cached_history(
+    native_evidence, monkeypatch, currency, event_date, blocks
+):
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from hermes_finance.services import benchmark_evidence, portfolio_annual_evidence
+    from hermes_finance.services import source_monthly_returns as monthly
+
+    state = native_evidence
+    state.view["document"]["money"] = []
+    other = deepcopy(state.view)
+    other.update(
+        id=2,
+        document_sha256="synthetic-overlap",
+        covered_from=str(min(START, event_date)),
+        covered_to=str(END + timedelta(days=30)),
+    )
+    other["document"]["money"] = [
+        dict(
+            ordinal=1, source_account="SYNTH", currency=currency, date=str(event_date), amount="12"
+        )
+    ]
+    state.selected.append((SimpleNamespace(id=2), other, None))
+    # The live reader sees an unsupported currency or a missing legacy classification.
+    session = SimpleNamespace(info={monthly._SOURCE_SCOPE_READS: {}}, scalars=lambda query: ())
+    monkeypatch.setattr(monthly, "bound_import", lambda *a: None)
+    monkeypatch.setattr(portfolio_annual_evidence, "_money", monthly._money)
+    monkeypatch.setattr(
+        benchmark_evidence, "_source_read_inputs", lambda *a: (state.selected, {"SYNTH"})
+    )
+
+    def all_history_reasons():
+        return portfolio_annual_evidence._read_native_history(
+            session, "SYNTH", state.selected, {"SYNTH"}
+        )[4]
+
+    failure = "overall_external_flows_incomplete"
+    assert failure in all_history_reasons()
+    series, reasons = benchmark_evidence._native(session, "SYNTH", START - timedelta(days=1), END)
+    if blocks:
+        assert series is None and failure in reasons
+    else:
+        assert not reasons and series.flows[-1].amount_kopecks == 11000
+        state.blockers.add("unparsed_source_rows")
+        assert (
+            failure
+            in benchmark_evidence._native(session, "SYNTH", START - timedelta(days=1), END)[1]
+        )
+        state.blockers.clear()
+    assert failure in all_history_reasons()

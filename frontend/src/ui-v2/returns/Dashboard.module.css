@@ -770,3 +770,71 @@
     flex-wrap: wrap;
   }
 }
+
+.benchmark {
+  margin: 0 0 20px;
+  font-size: var(--t-sm);
+  line-height: 1.5;
+}
+.benchmark summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+.comparison {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+.comparison p,
+.comparison .namesPanel {
+  margin: 0;
+}
+.comparison .namesPanel {
+  align-items: end;
+}
+.comparison select {
+  max-width: 340px;
+}
+.comparison input,
+.comparison select {
+  font: inherit;
+  color: var(--ink-2);
+}
+.comparison small {
+  color: var(--muted);
+}
+.comparison table {
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.comparison :global(.btn--primary) {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--surface);
+}
+.comparison :global(.btn--primary):hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+.comparison .seriesPicker {
+  position: relative;
+  display: block;
+  cursor: pointer;
+  color: var(--accent);
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  max-width: 320px;
+  overflow-wrap: anywhere;
+}
+.seriesPicker:focus-within {
+  outline: 2px solid var(--accent);
+}
+.seriesPicker input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  width: 100%;
+  cursor: pointer;
+}
