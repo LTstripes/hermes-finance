@@ -1445,7 +1445,11 @@ export function BrokerSourcesIntake({
   });
   function workflowFileFor(item: BrokerSource) {
     const matches = workflow?.files.filter((file) => matchesWorkflowFile(file, item)) ?? [];
-    return matches.find((file) => file.status === "unconfirmed") ?? matches[0];
+    return (
+      matches.find((file) => file.status === "unconfirmed") ??
+      matches.find((file) => file.status === "partial") ??
+      matches[0]
+    );
   }
   type SourceStatus = "accepted" | "needs_review" | "error" | "stale";
   function sourceStatus(item: BrokerSource): SourceStatus {
@@ -1541,7 +1545,7 @@ export function BrokerSourcesIntake({
       )
         ? "Использована ранее сохранённая сверка PDF. "
         : "";
-      if (item.row_count === 0) return reused + "В PDF нет строк выплат для сверки.";
+      if (item.row_count === 0) return `${reused}В PDF нет строк выплат для сверки.`;
       const pdfCounts =
         item.accepted_count != null && item.row_count != null
           ? `PDF ${item.accepted_count}/${item.row_count}`

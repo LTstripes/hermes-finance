@@ -384,6 +384,8 @@ export function mergeBrokerWorkflowFiles(
       // Broker sources expose the highest proof id for this PDF across its accounts.
       const head = next.proofIds?.[0];
       if (head != null && previous.proofIds?.includes(head)) {
+        // The compact GET has counts, but no movement-level review details.
+        if (previous.status === "partial" && previous.details?.length) return [previous];
         updated.proofIds = previous.proofIds;
         if (previous.status === "reused" && next.status === "processed") {
           updated.status = "reused";

@@ -421,3 +421,34 @@ it("uses intake identity before digests when checking whether XML is present on 
   expect(result.summary).toContain("отсутствует в повторном чтении источников");
   expect(result.positions).toBeUndefined();
 });
+
+it("keeps exact proof uncertainty and outstanding PDF issues when counts alone match", () => {
+  const current: BrokerWorkflowFileResult = {
+    name: "saved.pdf",
+    sourceKind: "investment_pdf",
+    documentSha256: "same-pdf",
+    filenameDigest: "saved-name",
+    status: "processed",
+    proofIds: [8],
+    summary: "Сверка сохранена.",
+  };
+  const prior: BrokerWorkflowFileResult = {
+    ...current,
+    name: "renamed.pdf",
+    filenameDigest: "other-name",
+    uploadIndex: 0,
+    status: "partial",
+    details: ["unresolved movement"],
+    summary: "Часть данных требует сверки.",
+  };
+  const uncertain: BrokerWorkflowFileResult = {
+    ...prior,
+    status: "unconfirmed",
+    unconfirmed: "сверки инвестиционного PDF",
+  };
+  expect(mergeBrokerWorkflowFiles([prior], [current])).toEqual([prior]);
+  expect(mergeBrokerWorkflowFiles([uncertain], [current])).toEqual([uncertain]);
+  expect(mergeBrokerWorkflowFiles([prior], [{ ...current, proofIds: [9] }])).toMatchObject([
+    { name: "renamed.pdf", status: "processed", proofIds: [9] },
+  ]);
+});
