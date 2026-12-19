@@ -1,3 +1,4 @@
+import type { InstrumentEndpoint, InstrumentEvent } from "../../api/sourceReturns";
 import { formatQuantity } from "../../lib/format";
 import { reasonCopy } from "../../lib/reasonCopy";
 import { money } from "../SourceInstrumentDetail";
@@ -25,6 +26,20 @@ function matches(total: Part, added: Part[], deducted: Part[] = []) {
   return sum([total, ...deducted]) === sum(added);
 }
 
+function endpointCheck(point: InstrumentEndpoint<string>, part: Part, label: string) {
+  // The clean projection may use an analytical zero or a bond statement total.
+  // Do not derive either here or compare a bare reported price with an economic value.
+  if (part.value == null) return null;
+  if (point.reason_codes.includes("bond_valuation_basis_unknown"))
+    return `На ${label} периода не подтверждено, как в оценке учтён НКД.`;
+  const value = point.economic_value_kopecks;
+  if (point.reason_codes.length || value == null || !/^-?\d+$/.test(value))
+    return `Нет сопоставимой оценки на ${label} периода.`;
+  if (value !== part.value)
+    return `Стоимость на ${label} периода расходится с оценкой на ${dateLabel(point.date)} (${money(value)}).`;
+  return null;
+}
+
 function payoutCheck({ detail, clean }: Account) {
   const credits = detail?.credited_payouts;
   const amount = clean?.payouts.value;
@@ -38,6 +53,45 @@ function payoutCheck({ detail, clean }: Account) {
   if (paid !== BigInt(amount))
     return `Зачисления в списке (${money(String(paid))}) расходятся с выплатами в расчёте (${money(amount)}).`;
   return null;
+}
+
+function payoutEvidence({ detail, clean }: Account) {
+  const missing: InstrumentEvent<string>[] = [];
+  const credits = detail?.credited_payouts;
+  if (!detail || !credits) return { missing };
+  // apply_clean_detail keys a credited leg as <event_key>/<index>. The credited
+  // list also includes registration-based dividends with counted=false.
+  const byKey = new Map(credits.map((row) => [row.event_key, row]));
+  const seen = new Set<string>();
+  let issue: string | undefined;
+  for (const event of detail.analysis.events) {
+    if (event.kind !== "COUPON" && event.kind !== "DIVIDEND") continue;
+    if (event.isin && event.isin !== clean?.isin) continue;
+    let linked = false;
+    let unmatched = false;
+    event.cash_legs.forEach((leg, index) => {
+      const key = `${event.event_key}/${index}`;
+      const row = byKey.get(key);
+      if (!row) {
+        if (leg.date > detail.period.start && leg.date <= detail.period.end) unmatched = true;
+        return;
+      }
+      linked = true;
+      if (seen.has(key) || !event.isin)
+        issue = "Не удалось однозначно связать зачисление с операцией бумаги.";
+      else if (event.kind !== row.kind)
+        issue = `Вид выплаты за ${dateLabel(row.event_date)} не совпадает с операцией.`;
+      else if (leg.date <= detail.period.start || leg.date > detail.period.end)
+        issue = `Зачисление за ${dateLabel(leg.date)} выходит за границы периода.`;
+      else if (leg.date !== row.event_date || leg.account_cash_kopecks !== row.net_payout_kopecks)
+        issue = `Зачисление ${dateLabel(row.event_date)} (${money(row.net_payout_kopecks)}) не совпадает с операцией ${dateLabel(leg.date)} (${money(leg.account_cash_kopecks)}).`;
+      seen.add(key);
+    });
+    if (!linked) missing.push(event);
+    else if (unmatched) issue = "В списке зачислений есть только часть выплаты за период.";
+  }
+  if (seen.size !== byKey.size) issue = "Не для каждого зачисления найдена исходная операция.";
+  return { missing, issue };
 }
 
 export function InstrumentResultCheck({ account, bond }: { account: Account; bond: boolean }) {
@@ -83,19 +137,9 @@ export function InstrumentResultCheck({ account, bond }: { account: Account; bon
         (e.kind === "BUY" || e.kind === "SELL") &&
         e.accrued_interest_kopecks == null,
     );
-  const credits = detail?.credited_payouts;
-  // apply_clean_detail keys a credited leg as <event_key>/<index>. A raw event
-  // can be uncounted while its registration-based payment is credited.
-  const credited = new Set(credits?.map((row) => row.event_key));
-  const missing =
-    credits &&
-    analysis?.events.filter(
-      (e) =>
-        (e.kind === "COUPON" || e.kind === "DIVIDEND") &&
-        (e.isin === clean.isin || !e.isin) &&
-        !credited.has(e.event_key) &&
-        !e.cash_legs.some((_, i) => credited.has(`${e.event_key}/${i}`)),
-    );
+  const { missing, issue } = payoutEvidence(account);
+  const openingGap = analysis && endpointCheck(analysis.opening, opening_value, "начало");
+  const closingGap = analysis && endpointCheck(analysis.closing, closing_value, "конец");
   const gaps = [
     account.proof_status !== "current" &&
       {
@@ -112,10 +156,16 @@ export function InstrumentResultCheck({ account, bond }: { account: Account; bon
       (coverage?.events.reason_codes.includes("incomplete_source_coverage")
         ? reasonCopy("incomplete_source_coverage", { surface: "returns" }).message
         : "Есть неподтверждённые операции."),
-    coverage &&
+    openingGap,
+    closingGap,
+    !openingGap &&
+      !closingGap &&
+      coverage &&
       (!coverage.endpoints.complete || !coverage.valuation.complete) &&
       "Не подтверждена стоимость на границах периода.",
-    coverage && !coverage.payouts.complete && "Не все выплаты подтверждены.",
+    coverage?.payouts.reason_codes.includes("pdf_xml_payout_mismatch")
+      ? reasonCopy("pdf_xml_payout_mismatch", { surface: "returns" }).message
+      : coverage && !coverage.payouts.complete && "Не все выплаты подтверждены.",
     wrongQuantity
       ? `В карточке другое количество — ${formatQuantity(detail.closing_quantity)}.`
       : detail &&
@@ -125,6 +175,7 @@ export function InstrumentResultCheck({ account, bond }: { account: Account; bon
       ? reasonCopy("source_nkd_conflict", { surface: "returns" }).message
       : missingNkd && "Не во всех сделках указан НКД отдельной суммой.",
     detail && payoutCheck(account),
+    issue,
   ].filter(Boolean);
   const parts = [
     ["Стоимость в конце", closing_value],
@@ -145,7 +196,7 @@ export function InstrumentResultCheck({ account, bond }: { account: Account; bon
     incomplete && "Для сверки итога не хватает данных.",
     ...gaps,
   ].filter(Boolean);
-  if (!result.length && !missing?.length && account.included && !account.reason_codes.length)
+  if (!result.length && !missing.length && account.included && !account.reason_codes.length)
     result.push(
       estimated ? "Расчёт за период содержит допущения." : "Суммы за период сходятся до копейки.",
     );
@@ -166,14 +217,14 @@ export function InstrumentResultCheck({ account, bond }: { account: Account; bon
       {!!result.length && <p>{result.join(" ")}</p>}
       {analysis && (
         <p>
-          На {dateLabel(analysis.closing.date)} в выписке{" "}
-          {quantity == null ? "нет количества." : `${formatQuantity(quantity)} шт.`}{" "}
+          Остаток на {dateLabel(analysis.closing.date)} —{" "}
+          {quantity == null ? "неизвестен." : `${formatQuantity(quantity)} шт.`}{" "}
           {analysis.history_complete_since_acquisition
             ? "Есть история с первой покупки."
             : "Не подтверждена история с первой покупки."}
         </p>
       )}
-      {missing?.map((e) => (
+      {missing.map((e) => (
         <p key={e.event_key}>
           {e.isin ? "По бумаге" : "По счёту без привязки к бумаге"} в выписке есть{" "}
           {e.kind === "COUPON" ? "купон" : "дивиденд"} {e.event_date && dateLabel(e.event_date)} ·{" "}
