@@ -6781,7 +6781,19 @@ rewrite recorded operations or rows in CLOSED months. A T-Invest-only dividend
 suggestion still requires an explicit user confirmation that saves the owner
 crosswalk before the financial write; a reference match alone never records it.
 
-Owner editing is backend-only through `hermes-finance-api reg-isin`:
+**Справочники → Регистрационные номера** reads existing owner mappings from
+`GET /api/security-reg-isin-mappings`. To correct one, choose a catalog instrument
+with an unambiguous ISIN. `POST /{id}/preview` under that route compares the old and
+new targets and lists affected unrecorded DRAFT payouts without writing. Explicit
+confirmation via `PUT /{id}` rechecks the mapping, selection and preview under the
+write reservation. Stale previews and changes that would retire an active dividend
+proof are rejected. The mapping (including its existing note) and eligible derived
+links are saved atomically. CLOSED history, recorded payouts, refusals and manual
+decisions are preserved. Operation-specific type and currency checks still apply.
+The UI rereads the list to verify the result. Retrying that read never repeats
+the write. This flow does not run financial Apply.
+
+Offline management remains available through `hermes-finance-api reg-isin`:
 `list`, `set <reg> <isin> [--note <text>]`, `remove <reg>`, `import <csv>` and `relink`.
 Every command requires an explicit `HERMES_FINANCE_DATABASE_PATH` selecting an
 existing database already migrated to the checkout's head; it neither starts the
@@ -6792,7 +6804,7 @@ Upserts preserve id/creation time and leave update time unchanged for identical
 values. A blank/omitted note on `set` clears the note; removing an absent key is
 idempotent. Real values are imported locally only, outside tracked fixtures/CI.
 
-Mapping edits do not rewrite saved links. Explicit `reg-isin relink` refreshes the
+CLI mapping edits do not rewrite saved links. Explicit `reg-isin relink` refreshes the
 four derived link fields on existing classification rows in one reserved transaction,
 using current mappings/catalog/effective identities. It preserves occurrence/source
 identity, classifications, manual decisions, origin/status and decision timestamps;
