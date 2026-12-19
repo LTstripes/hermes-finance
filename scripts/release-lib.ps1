@@ -646,15 +646,20 @@ function Get-HermesReleaseView {
         [Parameter(Mandatory = $true)]
         $Context,
         [Parameter(Mandatory = $true)]
-        [string]$Tag
+        [string]$Tag,
+        [switch]$RetryReadTimeout
     )
 
     $apiPath = "repos/$($script:HermesReleaseSlug)/releases/tags/$Tag"
-    $result = Invoke-HermesTool `
-        -Context $Context `
-        -Name "gh" `
-        -ArgumentList @("api", "--method", "GET", $apiPath) `
-        -AllowFailure
+    $read = @("api", "--method", "GET", $apiPath)
+    $result = Invoke-HermesTool -Context $Context -Name "gh" -ArgumentList $read -AllowFailure
+    # OPS02 only. Retry this GET once, never the operation or an HTTP response.
+    $timeout = 'Get "https://api.github.com/' + $apiPath + '": net/http: TLS handshake timeout'
+    if ($RetryReadTimeout -and $result.ExitCode -eq 1 -and
+        [string]::IsNullOrWhiteSpace($result.Stdout) -and
+        ([string]$result.Stderr).Trim() -ceq $timeout) {
+        $result = Invoke-HermesTool -Context $Context -Name "gh" -ArgumentList $read -AllowFailure
+    }
 
     if ([int]$result.ExitCode -eq 0) {
         if ([string]::IsNullOrWhiteSpace([string]$result.Stdout)) {

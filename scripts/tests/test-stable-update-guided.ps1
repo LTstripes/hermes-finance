@@ -82,7 +82,6 @@ $valid = "UNRELATED=synthetic-secret`nOTHER_KEY=synthetic-secret-other-key`nHERM
 Write-Selector $valid
 $realMain = ${function:Assert-HermesGuidedMain}
 $realStableProcess = ${function:Get-HermesGuidedStableProcess}
-$realStableClose = ${function:Close-HermesGuidedStableWindow}
 $script:realStableStop = ${function:Stop-HermesGuidedStable}
 $script:syntheticListenerOwner = 501
 $script:syntheticListeners = @()
@@ -92,9 +91,10 @@ $script:failListenerInspection = $false
 $script:failTcpProbe = $false
 $script:failCim = $false
 $script:multipleSyntheticOwners = $false
+$script:syntheticStart = [datetime]::Now
 $script:syntheticProcessTree = @(
-    [pscustomobject]@{ ProcessId=501; ParentProcessId=500; Name='uv.exe'; CommandLine='uv run --locked hermes-finance-api' },
-    [pscustomobject]@{ ProcessId=500; ParentProcessId=1; Name='powershell.exe'; CommandLine=('powershell.exe -File "' + (Join-Path $stable 'scripts/start-local.ps1') + '"') }
+    [pscustomobject]@{ ProcessId=501; ParentProcessId=500; CreationDate=$script:syntheticStart.AddMinutes(1); Name='uv.exe'; CommandLine='uv run --locked --offline --no-sync hermes-finance-api' },
+    [pscustomobject]@{ ProcessId=500; ParentProcessId=1; CreationDate=$script:syntheticStart; Name='powershell.exe'; CommandLine=('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $stable 'scripts/start-local.ps1') + '"') }
 )
 & {
     function Get-HermesGuidedListeners {
@@ -144,19 +144,63 @@ $script:syntheticProcessTree = @(
     $script:multipleSyntheticOwners = $false
     $script:syntheticListenerOwner = 999
     Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
+    $script:syntheticListenerOwner = 501
+    $launcher = $script:syntheticProcessTree[1]
+    $command = $launcher.CommandLine
+    foreach ($badCommand in @($command.Replace('start-local.ps1', 'start-local.ps1.other'), $command.Replace('-File ', '-Command echo '), "$command -ExitAfterReady")) {
+        $launcher.CommandLine = $badCommand
+        Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
+    }
+    $launcher.CommandLine = $command
+    $script:syntheticProcessTree[0].CommandLine = 'uv run other run --locked --offline --no-sync hermes-finance-api'
+    Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
+    $script:syntheticProcessTree[0].CommandLine = 'uv run --locked --offline --no-sync hermes-finance-api'
+    $launcher.CreationDate = $script:syntheticStart.AddMinutes(2)
+    Reject { & $realStableProcess $stable } '*runtime_owner_unknown*'
+    $launcher.CreationDate = $script:syntheticStart
+
     function Get-Process { param($Id,$ErrorAction) return $script:syntheticStopProcess }
-    $script:syntheticStopProcess = [pscustomobject]@{ MainWindowHandle=[IntPtr]::Zero }
-    Reject { Assert-HermesGuidedStableWindow -ProcessId 500 } '*runtime_stop_no_window*'
-    $script:syntheticStopProcess = [pscustomobject]@{ MainWindowHandle=[IntPtr]1 }
-    Assert-HermesGuidedStableWindow -ProcessId 500
-    $script:syntheticStopProcess = [pscustomobject]@{}
+    $script:syntheticStopProcess = [pscustomobject]@{
+        Handle=1; StartTime=$owned.CreationDate; HasExited=$false; MainWindowHandle=[IntPtr]::Zero; ExitCode=0
+    }
+    $script:syntheticStopProcess | Add-Member ScriptMethod Dispose {}
     $script:syntheticStopProcess | Add-Member ScriptMethod CloseMainWindow { return $true }
     $script:syntheticStopProcess | Add-Member ScriptMethod WaitForExit { param($Milliseconds) return ($Milliseconds -eq 30000) }
-    & $realStableClose -ProcessId 500 -TimeoutSeconds 30
-    $script:syntheticStopProcess = [pscustomobject]@{}
-    $script:syntheticStopProcess | Add-Member ScriptMethod CloseMainWindow { return $false }
-    $script:syntheticStopProcess | Add-Member ScriptMethod WaitForExit { param($Milliseconds) return $true }
-    Reject { & $realStableClose -ProcessId 500 -TimeoutSeconds 30 } '*did not accept a graceful close request*'
+    Reject { Invoke-HermesGuidedStopRequest $owned -InspectOnly } '*runtime_stop_no_window*'
+    $script:syntheticStopProcess.MainWindowHandle = [IntPtr]1
+    Invoke-HermesGuidedStopRequest $owned
+    $script:syntheticStopProcess | Add-Member -Force ScriptMethod CloseMainWindow { return $false }
+    Reject { Invoke-HermesGuidedStopRequest $owned } '*window close refused*'
+    $script:syntheticStopProcess.StartTime = $script:syntheticStart.AddSeconds(1)
+    Reject { Invoke-HermesGuidedStopRequest $owned } '*runtime_stop_unknown*'
+    $script:syntheticStopProcess.StartTime = $owned.CreationDate
+    $script:syntheticStopProcess.MainWindowHandle = [IntPtr]::Zero
+    $name = "Local\HermesFinance.Stop.500.$($owned.CreationDate.ToFileTimeUtc()).501"
+    $signal = [Threading.EventWaitHandle]::new($false, 'ManualReset', $name)
+    try {
+        Invoke-HermesGuidedStopRequest $owned -InspectOnly
+        Check (-not $signal.WaitOne(0)) 'inspection alone never signals'
+        $owned.ListenerId = 502
+        Reject { Invoke-HermesGuidedStopRequest $owned -InspectOnly } '*runtime_stop_no_window*'
+        $owned.ListenerId = 501
+        $owned.ListenerCreated = $script:syntheticStart
+        Reject { & $script:realStableStop ([pscustomobject]@{ Stable=$stable }) $owned } '*runtime_owner_unknown*'
+        Check (-not $signal.WaitOne(0)) 'changed listener identity blocks before a signal'
+        $owned.ListenerCreated = $script:syntheticProcessTree[0].CreationDate
+        function Invoke-HermesGuidedGit { return 'v1.1.0' }
+        function Invoke-RestMethod { return [pscustomobject]@{ version='1.1.1' } }
+        Reject { & $script:realStableStop ([pscustomobject]@{ Stable=$stable }) $owned } '*runtime_owner_unknown*'
+        Check (-not $signal.WaitOne(0)) 'health mismatch blocks before a signal'
+        function Invoke-RestMethod { return [pscustomobject]@{ version='1.1.0' } }
+        Reject { & $script:realStableStop ([pscustomobject]@{ Stable=$stable }) $owned } '*runtime_stop_failed*'
+        Check ($signal.WaitOne(0)) 'only the exact windowless event was signalled'
+        $script:syntheticStopProcess.ExitCode = 1
+        Reject { Invoke-HermesGuidedStopRequest $owned } '*did not exit cleanly*'
+        $script:syntheticStopProcess.ExitCode = 0
+        $script:syntheticStopProcess | Add-Member -Force ScriptMethod WaitForExit { return $false }
+        Reject { Invoke-HermesGuidedStopRequest $owned } '*did not exit cleanly*'
+    }
+    finally { $signal.Dispose() }
 }
 
 # Real git: successful commands that write stderr (as git pull does) must not
@@ -294,7 +338,7 @@ function Invoke-HermesStableUpdate {
     Reject { & $realGuidedUpdate -Plan $preflightPlan -PreflightOnly } '*dependency-proof*Check Git, GitHub CLI, Python and Windows PowerShell*'
     foreach ($version in @('1.2.5', '1.2.6')) {
         $preflightPlan.Version = $version
-        Reject { & $realGuidedUpdate -Plan $preflightPlan -PreflightOnly } 'OPS02 preflight failed; Stable remains running and unchanged.'
+        Reject { & $realGuidedUpdate -Plan $preflightPlan -PreflightOnly } 'OPS02 preflight failed; no stop or update attempted.'
     }
     $preflightPlan.Version = '1.2.3'
 
@@ -337,7 +381,7 @@ function Invoke-HermesGuidedUpdate {
     Check ($Plan.Database -ceq $db -and $Plan.Backup -eq (Join-Path $root 'Backups/stable-1.2.3-update')) 'explicit updater arguments'
     if ($PreflightOnly) {
         $script:preflights++; $script:sequence += 'preflight'
-        if ($script:failPreflight) { throw 'OPS02 preflight failed; Stable remains running and unchanged.' }
+        if ($script:failPreflight) { throw 'OPS02 preflight failed; no stop or update attempted.' }
         return [pscustomobject]@{
             Status = 'preflight-ready'
             TargetCommit = $script:expectedTargetCommit
@@ -356,7 +400,7 @@ function Invoke-HermesGuidedUpdate {
     if ($script:failUpdate) { throw 'synthetic update failure' }
 }
 function Start-HermesGuidedStable { param($Plan) $script:starts++; $script:sequence += 'start' }
-function Get-HermesGuidedStableProcess { param($Stable) if ($script:runtimeRunning) { return [pscustomobject]@{ ProcessId=500 } }; return $null }
+function Get-HermesGuidedStableProcess { param($Stable) if ($script:runtimeRunning) { return [pscustomobject]@{ ProcessId=500; CreationDate=$script:syntheticStart; ListenerId=501; ListenerCreated=$script:syntheticStart } }; return $null }
 function Invoke-RestMethod { param($Uri,$TimeoutSec) return [pscustomobject]@{ version=$script:stableTag.Substring(1) } }
 function Stop-HermesGuidedStable { param($Plan) $script:stops++; $script:sequence += 'stop' }
 Push-Location $main
@@ -443,17 +487,17 @@ exit $LASTEXITCODE
     }
     function Assert-HermesGuidedStartEnvironment { param($Plan) }
     $script:failPreflight = $true
-    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*OPS02 preflight failed; Stable remains running and unchanged*'
-    Check ($script:stops -eq 0 -and $script:updates -eq 0 -and $script:starts -eq 0) 'failed OPS02 target preflight keeps Stable running'
+    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*OPS02 preflight failed; no stop or update attempted*'
+    Check ($script:stops -eq 0 -and $script:updates -eq 0 -and $script:starts -eq 0) 'failed OPS02 target preflight does not assume a running Stable'
     $script:failPreflight = $false
     $script:stableTag = 'v1.1.0'; $script:runtimeRunning = $true
     $script:schemaTransitionRequired = $false
     $script:preflights = 0; $script:updates = 0; $script:starts = 0; $script:stops = 0; $script:sequence = @()
-    function Get-Process { param($Id, $ErrorAction) return [pscustomobject]@{ MainWindowHandle=[IntPtr]::Zero } }
+    function Get-Process { param($Id, $ErrorAction) return $script:syntheticStopProcess }
     function Stop-HermesGuidedStable { param($Plan) & $script:realStableStop $Plan }
     $noWindowBackup = Join-Path $root 'Backups/stable-1.2.3-update'
     Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*runtime_stop_no_window*'
-    Check ($script:sequence -join ',' -ceq 'preflight' -and $script:preflights -eq 1) 'windowless Stable is detected after read-only preflight'
+    Check ($script:sequence.Count -eq 0 -and $script:preflights -eq 0) 'legacy windowless Stable is detected before network preflight'
     Check ($script:stops -eq 0 -and $script:updates -eq 0 -and $script:starts -eq 0 -and -not (Test-Path -LiteralPath $noWindowBackup)) 'windowless Stable blocks before backup, update, or Start'
     function Stop-HermesGuidedStable { param($Plan) $script:stops++; $script:sequence += 'stop' }
     $script:stableTag = 'v1.1.0'; $script:runtimeRunning = $false
@@ -548,12 +592,12 @@ exit $LASTEXITCODE
     [IO.Directory]::SetCreationTimeUtc($script:targetProfilePath, $originalProfileCreation)
     $missingReceipt = $script:receiptPath
     $script:receiptPath = Join-Path $root 'missing-o4-receipt.json'
-    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*receipt is missing*Stable remains running*'
+    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*receipt is missing*'
     Check ($script:stops -eq $stopsBeforeReceiptFailure) 'missing O4 receipt leaves Stable untouched'
     $script:receiptPath = $missingReceipt
     $duplicateReceipt = Join-Path $root 'o4-receipt-duplicate.json'
     [IO.File]::WriteAllText($duplicateReceipt, $receiptText)
-    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*receipt is ambiguous*Stable remains running*'
+    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*receipt is ambiguous*'
     Check ($script:stops -eq $stopsBeforeReceiptFailure) 'ambiguous O4 receipt leaves Stable untouched'
     Remove-Item -LiteralPath $duplicateReceipt -Force
     $script:sequence = @()

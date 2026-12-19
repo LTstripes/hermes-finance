@@ -283,6 +283,8 @@ function New-TestWorld {
         TargetTreePaths         = @($TargetTreePaths)
         CurrentTrackedPaths     = @($CurrentTrackedPaths)
         IgnoredPaths            = @($IgnoredPaths)
+        ProbeFailure            = ""
+        ProbeFailuresLeft       = 0
         TargetMissing           = [bool]$TargetMissing
         TargetUnannotated       = [bool]$TargetUnannotated
         TargetDraft             = [bool]$TargetDraft
@@ -555,6 +557,11 @@ function Invoke-TestGh {
     if (-not $isCurrent -and -not $isTarget) {
         return New-TestResult -ExitCode 1 -Stderr "Not Found (HTTP 404)"
     }
+    if ($State.ProbeFailuresLeft -gt 0) {
+        $State.ProbeFailuresLeft--
+        $failure = $State.ProbeFailure.Replace("{path}", $apiPath)
+        return New-TestResult -ExitCode 1 -Stderr $failure
+    }
     if ($isTarget -and $State.TargetMissing) {
         return New-TestResult -ExitCode 1 -Stderr "Not Found (HTTP 404)"
     }
@@ -792,6 +799,30 @@ foreach ($case in @(
         } | Out-Null
         Assert-Equal -Expected 0 -Actual @($world.State.Calls | Where-Object { $_.Name -eq "python" }).Count -Label "$($case.Name) backup count"
         Assert-NoStableMutation -World $world -Label $case.Name
+    }
+}
+
+$timeout = 'Get "https://api.github.com/{path}": net/http: TLS handshake timeout'
+Invoke-TestCase "one exact release GET timeout repeats only the failed read" {
+    $world = New-TestWorld -BackupFailure
+    $world.State.ProbeFailure = $timeout
+    $world.State.ProbeFailuresLeft = 1
+    Invoke-TestExpectedFailure -Pattern "verified-backup" -Script { Invoke-TestUpdate -World $world } | Out-Null
+    $reads = @($world.State.Calls | Where-Object { $_.Name -eq "gh" })
+    Assert-Equal -Expected 3 -Actual $reads.Count -Label "two current and one target GET"
+    Assert-Equal -Expected ($reads[0].Arguments -join " ") -Actual ($reads[1].Arguments -join " ") -Label "same GET"
+    Assert-Equal -Expected 1 -Actual @($world.State.Calls | Where-Object { $_.Name -eq "python" }).Count -Label "one backup attempt"
+    Assert-NoStableMutation -World $world -Label "failed backup after successful second read"
+}
+Invoke-TestCase "repeated timeout, unknown endpoint or HTTP error blocks before mutation" {
+    foreach ($failure in @($timeout, $timeout.Replace("{path}", "other"), "Forbidden (HTTP 403)")) {
+        $world = New-TestWorld
+        $world.State.ProbeFailure = $failure
+        $world.State.ProbeFailuresLeft = 2
+        Invoke-TestExpectedFailure -Pattern "current-checkout-proof" -Script { Invoke-TestUpdate -World $world } | Out-Null
+        $expected = if ($failure -ceq $timeout) { 2 } else { 1 }
+        Assert-Equal -Expected $expected -Actual @($world.State.Calls | Where-Object { $_.Name -eq "gh" }).Count -Label "bounded GET"
+        Assert-NoStableMutation -World $world -Label "read failure"
     }
 }
 

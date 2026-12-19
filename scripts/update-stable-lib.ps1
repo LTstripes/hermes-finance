@@ -502,7 +502,7 @@ function Assert-HermesStableCurrentRelease {
         throw "Stable current release tag $tag does not prove the current checkout commit."
     }
 
-    $release = Get-HermesReleaseView -Context $Context -Tag $tag
+    $release = Get-HermesReleaseView -Context $Context -Tag $tag -RetryReadTimeout
     if (-not [bool]$release.Exists) {
         throw "Stable current release $tag is not a published GitHub Release."
     }
@@ -543,7 +543,7 @@ function Assert-HermesStableTargetRelease {
         throw "Target release $Tag has no exact peeled commit SHA."
     }
 
-    $release = Get-HermesReleaseView -Context $Context -Tag $Tag
+    $release = Get-HermesReleaseView -Context $Context -Tag $Tag -RetryReadTimeout
     if (-not [bool]$release.Exists) {
         throw "Target release $Tag is not a published GitHub Release."
     }

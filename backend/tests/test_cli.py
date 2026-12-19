@@ -1,3 +1,5 @@
+import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -82,6 +84,46 @@ def test_cli_initializes_configured_database(monkeypatch: MonkeyPatch, tmp_path:
 
     assert database_call == {"path": database_path}
     assert engine.dispose_calls == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Stable stop event")
+def test_stable_start_owns_only_its_stop_event(monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
+    import _winapi
+    import asyncio
+
+    launcher = f"{os.getpid()}.123"
+    name = rf"Local\HermesFinance.Stop.{launcher}.{os.getpid()}"
+    engine = StubEngine()
+    monkeypatch.setenv("HERMES_FINANCE_STABLE_LAUNCHER", launcher)
+    monkeypatch.setenv("HERMES_FINANCE_DATABASE_PATH", str(tmp_path / "stable.db"))
+    monkeypatch.setenv("HERMES_FINANCE_PORT", "8000")
+    monkeypatch.setenv("HERMES_FINANCE_RELOAD", "false")
+    monkeypatch.setattr(cli, "upgrade_database", lambda _: None)
+    monkeypatch.setattr(cli, "create_database", lambda _: SimpleNamespace(engine=engine))
+
+    def run(server: uvicorn.Server) -> None:
+        server.started = True
+        asyncio.run(server.on_tick(0))
+        assert not server.should_exit
+        event = _winapi.OpenEventW(2, False, name)  # EVENT_MODIFY_STATE
+        try:
+            _winapi.SetEvent(event)
+            server.last_notified = 0
+            assert asyncio.run(server.on_tick(10))
+        finally:
+            _winapi.CloseHandle(event)
+
+    monkeypatch.setattr(uvicorn.Server, "run", run)
+    cli.main()
+    assert engine.dispose_calls == 1
+    event = _winapi.CreateEventW(0, True, False, name)
+    try:
+        assert _winapi.GetLastError() != _winapi.ERROR_ALREADY_EXISTS
+        with pytest.raises(RuntimeError, match="already exists"):
+            cli.main()
+        assert engine.dispose_calls == 2
+    finally:
+        _winapi.CloseHandle(event)
 
 
 @pytest.fixture(scope="module")
