@@ -27,6 +27,8 @@ type Receipt = {
 
 function conflictMessage(error: unknown) {
   if (!(error instanceof ApiClientError) || error.status !== 409) return;
+  if (error.message === "payout_involved_scope_requires_reopen")
+    return "Исправление затронет закрытый период сверки выплат. Повторная проверка не поможет.";
   return error.message === "security_reg_mapping_in_use"
     ? "Изменение затронет подтверждённую выплату или её сверку. Исправить связь здесь нельзя."
     : "Данные изменились. Сверь текущую связь и проверь исправление заново.";

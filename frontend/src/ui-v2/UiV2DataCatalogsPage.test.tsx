@@ -538,15 +538,59 @@ describe("UiV2DataCatalogsPage", () => {
       expect(screen.queryByText("Подтвердить исправление")).toBeNull();
     });
 
-    it("explains protected dividends and does not offer a write", async () => {
+    it.each(["PUT", "GET"])(
+      "dismisses Back during %s when the independent read succeeds",
+      async (step) => {
+        const user = userEvent.setup();
+        let release!: (response: Response) => void;
+        const pending = new Promise<Response>((resolve) => {
+          release = resolve;
+        });
+        const ack = Response.json({ mapping: current, changed: 2 });
+        brokerFetchMock
+          .mockResolvedValueOnce(list())
+          .mockResolvedValueOnce(Response.json(preview))
+          .mockReturnValueOnce(step === "PUT" ? pending : Promise.resolve(ack))
+          .mockReturnValueOnce(step === "GET" ? pending : Promise.resolve(refreshed()));
+        renderPage(path);
+        await check(user);
+        await user.click(await screen.findByText("Подтвердить исправление"));
+        await screen.findByText(
+          step === "PUT" ? "Сохраняем исправление…" : "Проверяем сохранённую связь…",
+        );
+        const protectedEntry = window.history.state.monthNavigationGuard;
+        expect(protectedEntry).toBeTruthy();
+        window.history.back();
+        expect(await screen.findByText("Сохранение ещё не подтверждено")).toBeVisible();
+        release(step === "PUT" ? ack : refreshed());
+        expect(await screen.findByText(/Исправление сохранено/)).toHaveFocus();
+        await waitFor(() =>
+          expect(window.history.state?.monthNavigationGuard).not.toBe(protectedEntry),
+        );
+        await user.tab();
+        const edit = screen.getByRole("button", { name: "Исправить" });
+        expect(edit).toHaveFocus();
+        await user.click(edit);
+        expect(screen.queryByRole("alertdialog")).toBeNull();
+        await user.click(screen.getByRole("button", { name: "Отмена" }));
+      },
+    );
+
+    it.each([
+      ["security_reg_mapping_in_use", /подтверждённую выплату или её сверку/],
+      [
+        "payout_involved_scope_requires_reopen",
+        /закрытый период сверки выплат. Повторная проверка не поможет/,
+      ],
+    ] as const)("explains %s and does not offer a write", async (code, message) => {
       const user = userEvent.setup();
       brokerFetchMock
         .mockResolvedValueOnce(list())
-        .mockResolvedValueOnce(rejection("security_reg_mapping_in_use"))
+        .mockResolvedValueOnce(rejection(code))
         .mockResolvedValueOnce(list());
       renderPage(path);
       await check(user);
-      expect(await screen.findByText(/подтверждённую выплату или её сверку/)).toBeInTheDocument();
+      expect(await screen.findByText(message)).toBeInTheDocument();
       expect(brokerFetchMock.mock.calls.map(([, options]) => options.method)).toEqual([
         "GET",
         "POST",
