@@ -6,6 +6,8 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createQueryClient, queryKeys } from "../queryClient";
+import { confirmSourceReturnProof } from "../api/sourceReturns";
+import { UiV2Shell } from "./UiV2Shell";
 import {
   makeUiV2CapitalHistory,
   makeUiV2Comparison,
@@ -380,6 +382,68 @@ it("keeps the capital hero independent and shares a signed monthly explanation o
   expect(reads.filter((read) => read === fullRead)).toHaveLength(1);
 });
 
+it("rereads both comparisons on return after the source confirmation POST", async () => {
+  const { mount, client, change, reads, rub } = growthSetup();
+  const view = mount();
+  await screen.findByText(investmentLabel);
+  view.unmount();
+  const returns = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/v2/returns"]}>
+        <UiV2Shell active="returns" header="Доходность">
+          Источники
+        </UiV2Shell>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  vi.mocked(fetch).mockResolvedValueOnce(
+    new Response(
+      JSON.stringify({
+        source_account: "SYNTH",
+        request_id: "saved",
+        proof: { status: "current" },
+      }),
+    ),
+  );
+  await act(async () => {
+    await confirmSourceReturnProof(
+      "SYNTH",
+      {
+        source_account: "SYNTH",
+        version: "source_return_custody_v1",
+        preview_digest: "a".repeat(64),
+        form_token: "synthetic",
+        source_count: 1,
+        cancellation_months: [],
+        table_deltas: {},
+        other_table_deltas: 0,
+        trigger_deltas: 0,
+        financial_effects: 0,
+        financial_authority: "none",
+      },
+      "saved",
+    );
+  });
+  for (const key of [queryKeys.closedReportComparison, queryKeys.closedReportComparisonBasic])
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  returns.unmount();
+  const flow = change.flow_breakdown;
+  if (!flow) throw new Error("Missing flow");
+  flow.investment_valuation_difference = {
+    amount: rub("5.00"),
+    known_subtotal: rub("5.00"),
+    items: [],
+    reason_codes: [],
+  };
+  flow.unexplained = rub("-5.00");
+  mount();
+  expect((await screen.findByText("Разница оценки")).nextElementSibling).toHaveTextContent("+5 ₽");
+  expect(reads.filter((read) => read === fullRead)).toHaveLength(2);
+  expect(reads.filter((read) => read === `${fullRead}?include_capital_change=false`)).toHaveLength(
+    2,
+  );
+});
+
 it("keeps one full read through Refresh and cancels it on departure", async () => {
   const { mount, reads, state, client } = growthSetup();
   const view = mount();
@@ -430,18 +494,83 @@ it.each(["0.00", "1234.00"])(
       amount === "0.00" ? "—" : "+1 234 ₽",
     );
     expect(screen.getByText(/инвестиций.*брокерских счетов/)).toBeVisible();
+    expect(screen.getByText("Разница оценки · нет данных").nextElementSibling).toHaveTextContent(
+      "—",
+    );
     expect(screen.getByText("Не объяснено").nextElementSibling).toHaveTextContent(
       amount === "0.00" ? "−10 000 ₽" : "−11 234 ₽",
     );
   },
 );
 
-it("rejects stale growth, retries locally and separates the valuation basis", async () => {
-  const { mount, state, change, rub, client } = growthSetup();
+it.each(["-11.11", "0.00"])(
+  "marks partial valuation even for a known subtotal of %s",
+  async (value) => {
+    const { mount, change, rub } = growthSetup();
+    const flow = change.flow_breakdown;
+    if (!flow) throw new Error("Missing flow");
+    const partial = (amount: string) => ({
+      amount: null,
+      known_subtotal: rub(amount),
+      reason_codes: [],
+      items: [
+        { account_id: 1, instrument_id: null, amount: rub(amount), reason_codes: [] },
+        { account_id: 2, instrument_id: null, amount: null, reason_codes: [] },
+      ],
+    });
+    flow.investment_market_change = partial("-10000.00");
+    flow.investment_valuation_difference = partial(value);
+    flow.unexplained = rub(value === "0.00" ? "0.00" : "11.11");
+    mount();
+    const basis = await screen.findByText("Разница оценки · известная часть");
+    expect(basis.nextElementSibling).toHaveTextContent(value === "0.00" ? "0 ₽" : "−11,11 ₽");
+  },
+);
+
+it("keeps kopecks in the hero delta and each offsetting contribution", async () => {
+  const { mount, state, sources, change, rub } = growthSetup();
+  const flow = change.flow_breakdown;
+  if (!flow || !state.comparison.current) throw new Error("Missing flow or current month");
+  flow.end = state.comparison.current.liquid_capital_net = rub("2761400.01");
+  state.comparison.liquid_capital_net_delta = rub("-2499.99");
+  sources.personal_savings = flow.monthly_flow = rub("100.01");
+  sources.investment_and_passive_income_known_subtotal = rub("-2600.00");
+  flow.investment_market_change = {
+    amount: rub("-2600.00"),
+    known_subtotal: rub("-2600.00"),
+    items: [],
+    reason_codes: [],
+  };
+  mount();
+  await screen.findByText(investmentLabel);
+  expect(screen.getByTestId("v2-capital-change")).toHaveTextContent("−2 499,99 ₽");
+  expect(screen.getByText("Накопления").nextElementSibling).toHaveTextContent("+100,01 ₽");
+  expect(screen.getByText(investmentLabel).nextElementSibling).toHaveTextContent("−2 600 ₽");
+});
+
+it("points to a full refresh if reopening removed a report and its bridge", async () => {
+  const { client, state, mount } = growthSetup();
+  client.setQueryData(queryKeys.closedReportComparison, {
+    ...state.comparison,
+    availability: "previous_closed_report_unavailable",
+    previous: null,
+    capital_change: null,
+    growth_sources: undefined,
+  });
+  mount();
+  expect(await screen.findByText(/Данные отчётов не совпадают.*Обновить/)).toBeVisible();
+  expect(screen.queryByText(investmentLabel)).toBeNull();
+});
+
+it("refreshes stale reports together, retries network failure locally and separates the valuation basis", async () => {
+  const { mount, state, change, rub, client, reads } = growthSetup();
   change.previous_reporting_month_id = 88;
   mount();
   const hero = within(await screen.findByRole("region", { name: "Главные показатели" }));
-  const retry = await hero.findByRole("button", { name: "Повторить" });
+  await hero.findByText(/Данные отчётов не совпадают.*Обновить/);
+  expect(hero.queryByRole("button", { name: "Повторить" })).toBeNull();
+  const retry = screen.getByRole("button", { name: "Обновить" });
+  await waitFor(() => expect(retry).toBeEnabled());
   expect(hero.queryByText(investmentLabel)).toBeNull();
   change.previous_reporting_month_id = 90;
   state.growthError = true;
@@ -464,6 +593,10 @@ it("rejects stale growth, retries locally and separates the valuation basis", as
   expect((await hero.findByText("Разница оценки")).nextElementSibling).toHaveTextContent("+0,01 ₽");
   expect(hero.getByText("Не объяснено").nextElementSibling).toHaveTextContent("−0,01 ₽");
   expect(hero.getByTestId("v2-capital-change")).toHaveTextContent("+40 000 ₽");
+  expect(reads.filter((read) => read === fullRead)).toHaveLength(3);
+  expect(reads.filter((read) => read === `${fullRead}?include_capital_change=false`)).toHaveLength(
+    2,
+  );
 });
 
 it("names affected accounts beside the known subtotal and comparison", async () => {

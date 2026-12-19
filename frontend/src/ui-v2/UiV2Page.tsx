@@ -52,6 +52,7 @@ import { UiV2Shell } from "./UiV2Shell";
 import { isQueryReady, UiV2Notice, UiV2WidgetState } from "./UiV2StateBlocks";
 import { accountingStartLabel, comparedToLabel } from "./uiV2Copy";
 import {
+  moneyDeltaText,
   moneyText as money,
   percentText,
   moneyTone as tone,
@@ -257,7 +258,7 @@ function CapitalHero({
                     <span aria-hidden="true">{deltaTone === "negative" ? "▼" : "▲"}</span>
                   ) : null}
                   <span aria-describedby="v2-change-definition" data-testid="v2-capital-change">
-                    {deltaUnavailable ? "—" : wholeDelta(comparison.liquid_capital_net_delta)}
+                    {deltaUnavailable ? "—" : moneyDeltaText(comparison.liquid_capital_net_delta)}
                   </span>
                   {!deltaUnavailable && comparison.liquid_capital_net_delta_pct ? (
                     // Backend rounds once to 0.1; the page only formats it.

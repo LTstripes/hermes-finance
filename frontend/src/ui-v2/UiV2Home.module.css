@@ -137,13 +137,14 @@
 
 .growth dl {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(8em, 1fr) minmax(0, max-content);
   align-items: baseline;
   gap: 6px 12px;
   font-size: var(--t-sm);
 }
 
 .growth dd {
+  overflow-wrap: anywhere;
   font-family: var(--f-num);
   font-variant-numeric: tabular-nums;
   text-align: right;

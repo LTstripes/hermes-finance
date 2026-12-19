@@ -10,7 +10,7 @@ import { queryKeys } from "../queryClient";
 import { reportIndex } from "./monthSelection";
 import styles from "./UiV2Home.module.css";
 import { isQueryReady } from "./UiV2StateBlocks";
-import { moneyDeltaText, moneyTone, moneyWholeDeltaText as delta } from "./valueFormat";
+import { moneyDeltaText as delta, moneyTone } from "./valueFormat";
 
 /** Keep the observer on Home across Refresh, even while the hero is temporarily hidden. */
 export function useHomeGrowthSources(comparison: ClosedReportComparison | undefined) {
@@ -66,21 +66,28 @@ export function HomeGrowthSources({
   const change = full?.capital_change;
   const flow = change?.flow_breakdown;
   const sources = full?.growth_sources;
+  // A lifecycle change can remove the previous report and the bridge together.
+  // Retrying only the full read would leave the compact comparison stale.
   if (
-    !change ||
-    full?.availability !== "available" ||
-    full?.comparison_basis !== comparison.comparison_basis ||
-    full.current?.reporting_month_id !== comparison.current?.reporting_month_id ||
-    full.previous?.reporting_month_id !== comparison.previous?.reporting_month_id ||
-    change.reporting_month_id !== comparison.current?.reporting_month_id ||
-    change.previous_reporting_month_id !== comparison.previous?.reporting_month_id ||
-    full.current?.snapshot_date !== comparison.current?.snapshot_date ||
-    full.previous?.snapshot_date !== comparison.previous?.snapshot_date ||
-    (flow &&
-      (change.period_end !== comparison.current?.snapshot_date ||
-        flow.start.amount !== comparison.previous?.liquid_capital_net?.amount ||
-        flow.end.amount !== comparison.current?.liquid_capital_net?.amount))
+    full &&
+    (full.availability !== "available" ||
+      full.comparison_basis !== comparison.comparison_basis ||
+      full.current?.reporting_month_id !== comparison.current?.reporting_month_id ||
+      full.previous?.reporting_month_id !== comparison.previous?.reporting_month_id ||
+      full.current?.snapshot_date !== comparison.current?.snapshot_date ||
+      full.previous?.snapshot_date !== comparison.previous?.snapshot_date ||
+      (change &&
+        (change.reporting_month_id !== comparison.current?.reporting_month_id ||
+          change.previous_reporting_month_id !== comparison.previous?.reporting_month_id)) ||
+      (flow &&
+        (change?.period_end !== comparison.current?.snapshot_date ||
+          flow.start.amount !== comparison.previous?.liquid_capital_net?.amount ||
+          flow.end.amount !== comparison.current?.liquid_capital_net?.amount)))
   )
+    return (
+      <p className={styles.note}>Данные отчётов не совпадают. Нажми «Обновить» вверху страницы.</p>
+    );
+  if (!full || !change)
     return (
       <p className={styles.returnsRetry}>
         Разбивка временно недоступна.{" "}
@@ -95,6 +102,9 @@ export function HomeGrowthSources({
   const market = flow.investment_market_change;
   const gold = flow.physical_gold_revaluation;
   const basis = flow.investment_valuation_difference;
+  const knownBasis =
+    basis.amount ??
+    (basis.items.some((item) => item.amount !== null) ? basis.known_subtotal : null);
   const investments = sources.investment_and_passive_income_known_subtotal;
   const missing = [
     market.amount === null &&
@@ -123,29 +133,22 @@ export function HomeGrowthSources({
             переоценку золота.
           </HelpTip>
         </dt>
-        <dd
-          title={moneyDeltaText(sources.personal_savings)}
-          data-tone={moneyTone(sources.personal_savings)}
-        >
-          {delta(sources.personal_savings)}
-        </dd>
+        <dd data-tone={moneyTone(sources.personal_savings)}>{delta(sources.personal_savings)}</dd>
         <dt>Инвестиции и пассивный доход</dt>
-        <dd
-          title={unknown ? undefined : moneyDeltaText(investments)}
-          data-tone={moneyTone(investments)}
-        >
-          {unknown ? "—" : delta(investments)}
-        </dd>
-        {moneyTone(basis.known_subtotal) !== "neutral" ? (
+        <dd data-tone={moneyTone(investments)}>{unknown ? "—" : delta(investments)}</dd>
+        {basis.amount === null || moneyTone(basis.amount) !== "neutral" ? (
           <>
-            <dt>Разница оценки</dt>
-            <dd title={moneyDeltaText(basis.known_subtotal)}>{delta(basis.known_subtotal)}</dd>
+            <dt>
+              Разница оценки
+              {basis.amount === null && (knownBasis ? " · известная часть" : " · нет данных")}
+            </dt>
+            <dd>{delta(knownBasis, "—")}</dd>
           </>
         ) : null}
         {moneyTone(flow.unexplained) !== "neutral" ? (
           <>
             <dt>Не объяснено</dt>
-            <dd title={moneyDeltaText(flow.unexplained)}>{delta(flow.unexplained)}</dd>
+            <dd>{delta(flow.unexplained)}</dd>
           </>
         ) : null}
       </dl>
