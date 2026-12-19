@@ -66,7 +66,7 @@ def _deposits(session, months):
     }
 
 
-def _gold(session, months):
+def _gold(session, months, *, histories=None):
     from hermes_finance.services.owner_manual_gold_history import read_gold_histories
 
     closed = {month.id: month for month in months if month.status == "closed"}
@@ -131,8 +131,11 @@ def _gold(session, months):
                 ),
             }
         )
-    histories = []
-    for row in read_gold_histories(session, include_events=False):
+    histories = (
+        read_gold_histories(session, include_events=False) if histories is None else histories
+    )
+    projected_histories = []
+    for row in histories:
         observed = row["result"]
         instrument = session.get(Instrument, row["instrument_id"])
         if instrument and instrument.instrument_type == "gold" and instrument.currency == "RUB":
@@ -167,7 +170,7 @@ def _gold(session, months):
 
         interval = observed.get("period") or {}
         opening, closing = interval.get("covered_from"), interval.get("covered_to")
-        histories.append(
+        projected_histories.append(
             {
                 "account_id": row["account_id"],
                 "instrument_id": row["instrument_id"],
@@ -198,18 +201,18 @@ def _gold(session, months):
         )
     return {
         "snapshots": result,
-        "histories": histories,
+        "histories": projected_histories,
         "targets": [row for _, row in sorted(targets.items())],
         "period_result": _unknown(
             "gold_history_results_have_individual_periods"
-            if histories
+            if projected_histories
             else "gold_dated_trade_history_unavailable"
         ),
         "reason_codes": [
             "gold_results_keep_individual_periods",
             "owner_attested_source_not_financial_close",
         ]
-        if histories
+        if projected_histories
         else ["gold_period_return_unproven", "snapshot_result_not_period_return"],
     }
 
@@ -224,6 +227,7 @@ def _source_accounts(
     native_instruments=True,
     requested_isin=None,
     clean_replacements=frozenset(),
+    clean_scopes=frozenset(),
     canonical=None,
 ):
     if canonical is None:
@@ -267,7 +271,11 @@ def _source_accounts(
             )
             continue
         selected, _ = _source_read_inputs(session, account)
-        metadata = _identities([view for _, view, error in selected if not error and view])
+        metadata = (
+            {}
+            if scope in clean_scopes
+            else _identities([view for _, view, error in selected if not error and view])
+        )
         extended = proof
         if proof and any(
             original is not None and original.covered_to.isoformat() > proof["covered_to"]
@@ -337,6 +345,22 @@ def _source_accounts(
             captured_analyses[scope] = analyses
         if captured_reports is not None:
             captured_reports[scope] = proof if proof and status == "current" else None
+        period = result["period"] if result else None
+        account_row = {
+            "scope": scope,
+            "label": labels[scope],
+            "account_link": links[account],
+            "period": period,
+            "valuation_date": result["valuation_date"] if result else None,
+            "result": {**result, "account_link": links[account]} if result else None,
+            "proof_status": status,
+            "reason_codes": reasons,
+            "instrument_count": 0,
+        }
+        if scope in clean_scopes:
+            # The clean projection supplies the displayed instrument count.
+            accounts.append(account_row)
+            continue
         display = (
             source_investment_proofs.read_report_display_candidates(
                 session, source_account=account, proof_id=proof["proof_id"]
@@ -365,7 +389,6 @@ def _source_accounts(
             for isin in keys
         ]
         names = returns_view._catalogue_names(session, prototypes)
-        period = result["period"] if result else None
         for row in prototypes:
             meta = metadata[row.isin]
             if row.isin in analyses:
@@ -418,19 +441,8 @@ def _source_accounts(
                     **item,
                 }
             )
-        accounts.append(
-            {
-                "scope": scope,
-                "label": labels[scope],
-                "account_link": links[account],
-                "period": period,
-                "valuation_date": result["valuation_date"] if result else None,
-                "result": {**result, "account_link": links[account]} if result else None,
-                "proof_status": status,
-                "reason_codes": reasons,
-                "instrument_count": len(keys),
-            }
-        )
+        account_row["instrument_count"] = len(keys)
+        accounts.append(account_row)
     instruments = []
     for isin, rows in sorted(grouped.items()):
         names = {r["name"] for r in rows if r["name"] != isin}
@@ -724,6 +736,7 @@ def read_overall(
     include_instrument_details=False,
     native_instruments=True,
     _clean_replacements=frozenset(),
+    _gold_histories=None,
 ):
     with source_read_snapshot(session):
         months = returns_view._months(session)
@@ -743,11 +756,12 @@ def read_overall(
             native_instruments=native_instruments,
             defer_history_proof_xirr=not native_instruments,
             clean_replacements=replaceable,
+            clean_scopes=_clean_replacements,
         )
         for instrument in instruments:
             for account in instrument["accounts"]:
                 account["canonical_account_id"] = account["account_link"]["financial_account_id"]
-        gold = _gold(session, months)
+        gold = _gold(session, months, histories=_gold_histories)
         return {
             "contract_version": "returns_overall_v1",
             "overall": {
@@ -818,16 +832,21 @@ def _clean_overview_projection(
             include_position_rates=not home_summary,
             include_position_results=not home_summary,
         )
-        legacy = (
-            _home_source_components(session)
-            if securities_only
-            else read_overall(
+        if securities_only:
+            legacy = _home_source_components(session)
+            gold_histories = []
+        else:
+            from hermes_finance.services.owner_manual_gold_history import read_gold_histories
+
+            gold_histories = read_gold_histories(session, include_events=False)
+            clean_scopes = {row["scope"] for row in clean["accounts"]}
+            legacy = read_overall(
                 session,
                 include_instrument_details=False,
                 native_instruments=False,
-                _clean_replacements={row["scope"] for row in clean["accounts"]},
+                _clean_replacements=clean_scopes,
+                _gold_histories=gold_histories,
             )
-        )
         indexed = {row["scope"]: row for row in legacy["source_accounts"]}
         instruments = {}
         conflicts = {
@@ -849,19 +868,9 @@ def _clean_overview_projection(
                 )
 
         def metric(value, *, rate=False):
-            reasons = list(value["reason_codes"]) + list(value["assumptions"])
-            if value["status"] == "partial":
-                reasons.append("clean_partial_result")
-            result = returns_view.metric(
-                value["value"],
-                reasons=reasons,
-                method="modified_dietz" if rate else "clean_instrument_return_v1",
-                unit="fraction" if rate else "kopecks",
-                estimate=value["status"] != "supported",
+            return returns_view._clean_metric(
+                value, rate=rate, for_position_comparison=False if rate else None
             )
-            if rate:
-                result["for_position_comparison"] = False
-            return result
 
         def subtotal(items, name):
             values = [item[name] for item in items]
@@ -984,12 +993,8 @@ def _clean_overview_projection(
             c["included"] for c in legacy["mixed_result"]["components"]
         )
         from hermes_finance.services.clean_instrument_return import clean_gold_metric
-        from hermes_finance.services.owner_manual_gold_history import read_gold_histories
 
-        gold_rows = {
-            (row["account_id"], row["instrument_id"]): row
-            for row in read_gold_histories(session, include_events=False)
-        }
+        gold_rows = {(row["account_id"], row["instrument_id"]): row for row in gold_histories}
         for history in legacy["gold"]["histories"]:
             row = gold_rows[(history["account_id"], history["instrument_id"])]
             history["total_result"] = clean_gold_metric(

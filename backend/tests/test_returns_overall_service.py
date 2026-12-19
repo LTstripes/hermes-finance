@@ -1608,6 +1608,32 @@ def test_clean_overview_replaces_only_unavailable_legacy_interval(
         assert overall.read_clean_overall(session, include_instrument_details=True) == expected
 
 
+def test_clean_metric_projection_preserves_status_reasons_and_comparison_flag():
+    raw = {
+        "value": "0",
+        "reason_codes": ["source_gap", "shared"],
+        "assumptions": ["shared", "estimated"],
+        "status": "partial",
+    }
+    amount = overall.returns_view._clean_metric(raw)
+    assert amount == {
+        "value": "0",
+        "reason_codes": ["source_gap", "shared", "estimated", "clean_partial_result"],
+        "method": "clean_instrument_return_v1",
+        "unit": "kopecks",
+        "estimate": True,
+    }
+    rate = overall.returns_view._clean_metric(raw, rate=True, for_position_comparison=False)
+    assert rate == {
+        "value": "0",
+        "reason_codes": ["source_gap", "shared", "estimated", "clean_partial_result"],
+        "method": "modified_dietz",
+        "unit": "fraction",
+        "estimate": True,
+        "for_position_comparison": False,
+    }
+
+
 def test_home_summary_matches_full_projection_without_rates_or_position_decomposition(
     db, monkeypatch
 ):

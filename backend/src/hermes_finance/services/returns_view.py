@@ -49,6 +49,23 @@ def metric(value=None, *, reasons=(), method="", unit="kopecks", estimate=True):
     }
 
 
+def _clean_metric(value, *, rate=False, for_position_comparison=None):
+    """Convert one clean metric without changing its status or assumptions."""
+    reasons = list(value["reason_codes"]) + list(value["assumptions"])
+    if value["status"] == "partial":
+        reasons.append("clean_partial_result")
+    result = metric(
+        value["value"],
+        reasons=reasons,
+        method="modified_dietz" if rate else "clean_instrument_return_v1",
+        unit="fraction" if rate else "kopecks",
+        estimate=value["status"] != "supported",
+    )
+    if for_position_comparison is not None:
+        result["for_position_comparison"] = for_position_comparison
+    return result
+
+
 def bounds(start, end):
     return {"start": start, "end": end}
 
@@ -782,18 +799,6 @@ def read_clean_source_overview(session, *, scope, start, end):
             source = read_clean_account(session, resolved, first, last)
             instruments = []
 
-            def converted(raw, *, rate=False):
-                reasons = list(raw["reason_codes"]) + list(raw["assumptions"])
-                if raw["status"] == "partial":
-                    reasons.append("clean_partial_result")
-                return metric(
-                    raw["value"],
-                    reasons=reasons,
-                    method="modified_dietz" if rate else "clean_instrument_return_v1",
-                    unit="fraction" if rate else "kopecks",
-                    estimate=raw["status"] != "supported",
-                )
-
             def subtotal(name):
                 values = [row[name] for row in source["instruments"]]
                 known = [int(value["value"]) for value in values if value["value"] is not None]
@@ -816,10 +821,10 @@ def read_clean_source_overview(session, *, scope, start, end):
                         if row["closing_value"]["value"] is not None
                         else None,
                         "account_link": link,
-                        "pnl": converted(pnl),
-                        "rate": converted(row["modified_dietz"], rate=True),
-                        "coupons": converted(row["coupons"]),
-                        "dividends": converted(row["dividends"]),
+                        "pnl": _clean_metric(pnl),
+                        "rate": _clean_metric(row["modified_dietz"], rate=True),
+                        "coupons": _clean_metric(row["coupons"]),
+                        "dividends": _clean_metric(row["dividends"]),
                         "conditional": False,
                     }
                 )
@@ -866,19 +871,6 @@ def apply_clean_detail(detail, clean):
     from dataclasses import replace
 
     from hermes_finance.domain.instrument_return import Metric as DomainMetric
-
-    def converted(raw, *, rate=False):
-        reasons = list(raw["reason_codes"]) + list(raw["assumptions"])
-        if raw["status"] == "partial":
-            reasons.append("clean_partial_result")
-        return metric(
-            raw["value"],
-            reasons=reasons,
-            method="modified_dietz" if rate else "clean_instrument_return_v1",
-            unit="fraction" if rate else "kopecks",
-            estimate=raw["status"] != "supported",
-        )
-
     from hermes_finance.services.clean_instrument_return import credited_payout_legs
 
     analysis = detail["analysis"]
@@ -913,12 +905,12 @@ def apply_clean_detail(detail, clean):
     detail.update(
         contract_version="returns_source_detail_v2",
         clean=clean,
-        pnl=converted(pnl),
-        rate=converted(clean["modified_dietz"], rate=True),
-        coupons=converted(clean["coupons"]),
-        dividends=converted(clean["dividends"]),
-        buys=converted(clean["buys"]),
-        sells=converted(clean["sells"]),
+        pnl=_clean_metric(pnl),
+        rate=_clean_metric(clean["modified_dietz"], rate=True),
+        coupons=_clean_metric(clean["coupons"]),
+        dividends=_clean_metric(clean["dividends"]),
+        buys=_clean_metric(clean["buys"]),
+        sells=_clean_metric(clean["sells"]),
         conditional=False,
         conditional_pnl=metric(reasons=("legacy_cash_economics_omitted",)),
         conditional_rate=metric(reasons=("legacy_cash_economics_omitted",), unit="fraction"),

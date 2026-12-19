@@ -14,6 +14,7 @@ SEMANTIC_MODULES = (
     "api/read_cache.py",
     "services/returns_home.py",
     "services/returns_overall.py",
+    "services/returns_view.py",
     "services/portfolio_annual_return.py",
     "services/portfolio_annual_evidence.py",
     "domain/clean_instrument_return.py",
@@ -77,6 +78,7 @@ SEMANTIC_MODULES = (
 # V25 accepts signed second trade IDs with a numeric-only v24 receipt compatibility edge.
 # Investment proof derivation and inputs are unchanged from V23.
 # The overview uses the same pinned inputs and eligibility after batching.
+# Shared clean metric projection moved to returns_view; proof derivation and inputs are unchanged.
 # The XIRR shortcut reaches the original bracket after certifying a unique root.
 # V23 adds clean gold FIFO decomposition. Source operands and receipt
 # dependencies stay unchanged; V22 retains exact-dependency compatibility.
@@ -87,7 +89,7 @@ SEMANTIC_MODULES = (
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
     "source_investment_semantics_v33",
-    "99331885ff07260cda4ec2ecd0428e1f665a9d0d259fea5c02f2ce4475f91459",
+    "89a6b430dcb39630702620ff04715c8884e2f373b7971d626fd1b1297dd2fd25",
 )
 
 
