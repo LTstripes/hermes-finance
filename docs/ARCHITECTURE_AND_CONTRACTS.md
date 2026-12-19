@@ -6781,15 +6781,16 @@ rewrite recorded operations or rows in CLOSED months. A T-Invest-only dividend
 suggestion still requires an explicit user confirmation that saves the owner
 crosswalk before the financial write; a reference match alone never records it.
 
-**Справочники → Регистрационные номера** reads existing owner mappings from
+**Счета и инструменты → Регистрационные номера** reads existing owner mappings from
 `GET /api/security-reg-isin-mappings`. To correct one, choose a catalog instrument
 with an unambiguous ISIN. `POST /{id}/preview` under that route compares the old and
 new targets and lists affected unrecorded DRAFT payouts without writing. Explicit
 confirmation via `PUT /{id}` rechecks the mapping, selection and preview under the
 write reservation. Stale previews and changes that would retire an active dividend
-proof are rejected. The mapping (including its existing note) and eligible derived
-links are saved atomically. CLOSED history, recorded payouts, refusals and manual
-decisions are preserved. Operation-specific type and currency checks still apply.
+proof or payout reconciliation are rejected. The mapping and eligible derived
+links are saved atomically, retaining the note. CLOSED history, recorded payouts,
+refusals and manual decisions are preserved. Operation-specific type and currency
+checks still apply.
 The UI rereads the list to verify the result. Retrying that read never repeats
 the write. This flow does not run financial Apply.
 
