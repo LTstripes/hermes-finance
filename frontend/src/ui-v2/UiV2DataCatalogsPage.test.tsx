@@ -538,6 +538,39 @@ describe("UiV2DataCatalogsPage", () => {
       expect(screen.queryByText("Подтвердить исправление")).toBeNull();
     });
 
+    it("keeps Back truthful when the mapping write succeeds but readback fails", async () => {
+      const user = userEvent.setup();
+      let release!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+      brokerFetchMock
+        .mockResolvedValueOnce(list())
+        .mockResolvedValueOnce(Response.json(preview))
+        .mockReturnValueOnce(pending)
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce(refreshed());
+      renderPage(path);
+      await check(user);
+      await user.click(await screen.findByText("Подтвердить исправление"));
+      await screen.findByText("Сохраняем исправление…");
+      window.history.back();
+      expect(await screen.findByText("Сохранение ещё не подтверждено")).toBeVisible();
+      release(Response.json({ mapping: current, changed: 2 }));
+      await screen.findByText(/Не удалось перечитать справочник/);
+      expect(screen.getByRole("alertdialog")).toHaveTextContent("Результат не подтверждён");
+      await user.click(screen.getByRole("button", { name: "Остаться" }));
+      await user.click(screen.getByText("Перечитать связи"));
+      expect(await screen.findByText(/Исправление сохранено/)).toHaveFocus();
+      expect(brokerFetchMock.mock.calls.map(([, options]) => options.method)).toEqual([
+        "GET",
+        "POST",
+        "PUT",
+        "GET",
+        "GET",
+      ]);
+    });
+
     it.each(["PUT", "GET"])(
       "dismisses Back during %s when the independent read succeeds",
       async (step) => {

@@ -361,7 +361,18 @@ export function RegistrationMappingsPanel() {
           cancel();
         }}
       >
-        <MonthNavigationGuard dirty={dirty} pending={!!busy} onDiscard={close} />
+        <MonthNavigationGuard
+          dirty={dirty}
+          pending={!!busy}
+          onDiscard={close}
+          discardTitle={receipt ? "Результат не подтверждён" : undefined}
+          discardDescription={
+            receipt
+              ? "Можно остаться и перечитать связи без повторной отправки исправления."
+              : undefined
+          }
+          discardLabel={receipt ? "Перейти без проверки" : undefined}
+        />
         {editing && (
           <div className={styles.registrationForm} inert={discard}>
             <h2>Рег. номер {editing.reg_number}</h2>
@@ -433,7 +444,7 @@ export function RegistrationMappingsPanel() {
         )}
         <ConfirmDialog
           open={discard}
-          title="Закрыть без сохранения?"
+          title={receipt ? "Закрыть без проверки?" : "Закрыть без сохранения?"}
           description={
             receipt
               ? "Результат не подтверждён. После закрытия проверь сохранённую связь."

@@ -206,7 +206,7 @@ def _link(row):
     )
 
 
-def _relink_rows(session, target_regs, reference_drafts_only):
+def _relink_rows(session, target_regs, reference_drafts_only, *, include_unbound=False):
     """Share read-only selection between reference refresh and owner preview/commit."""
     editable = {}
     source_rows = {}
@@ -249,6 +249,14 @@ def _relink_rows(session, target_regs, reference_drafts_only):
                 )
             )
             if imported is None:
+                # As in list_month_intakes, an unbound original is visible in
+                # its exact month. The correction must never bind the source.
+                if include_unbound and month_id is None and state["account_id"] is None:
+                    matches = [key for key, period in periods.items() if period == covered]
+                    if len(matches) != 1 or month_statuses[matches[0]] != "draft":
+                        return False
+                    scopes[intake_id]["unbound_draft"] = matches[0]
+                    return True
                 return month_statuses.get(month_id) == "draft" and periods.get(month_id) == covered
             if imported.id in retired_import_ids(session):
                 return False
@@ -343,6 +351,11 @@ def _relink_rows(session, target_regs, reference_drafts_only):
             yield row, None
             continue
         scope = scopes[row.intake_id]
+        if "unbound_draft" in scope:
+            start, end = periods[scope["unbound_draft"]]
+            if row.date is None or not start <= row.date <= end:
+                yield row, None
+                continue
         if row.intake_id in source_rows:
             from hermes_finance.services.broker_money import effective_occurrence
             from hermes_finance.services.broker_money_ownership import owners
@@ -442,7 +455,9 @@ def _correction_plan(
     resolver.reg_isins[reg_number] = isin
     references = resolver.registration_targets.get(reg_number, set())
     drafts, dependencies, changes = [], [], []
-    for row, scope in _relink_rows(session, {reg_number}, reference_drafts_only=True):
+    for row, scope in _relink_rows(
+        session, {reg_number}, reference_drafts_only=True, include_unbound=True
+    ):
         if scope is None or row.amount_kopecks is None or row.amount_kopecks <= 0:
             continue
         security = parse_money_security(row.narrative)
