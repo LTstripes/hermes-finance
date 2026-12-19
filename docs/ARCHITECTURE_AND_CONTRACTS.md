@@ -10387,6 +10387,43 @@ portfolio_result_with_tax_benefit =
 
 ---
 
+#### Annual documentary comparison
+
+`GET /api/annual-tax-facts?account_id=…&tax_year=…` reads one coherent local
+snapshot for an explicit brokerage/IIS account. Account names imply no broker
+affiliation. Coverage is per line. No document proves completeness of a year.
+
+- For an active Alfa PDF event use its latest accepted revision and exact linked
+  cash flow. Check event and revision identity, payment date, account, instrument,
+  kind and RUB before comparing gross, withheld tax and net independently.
+  The date is the payment's scope. An unavailable tax on a statement-created flow
+  masks its technical zero. For MyBroker net-only flows show the source interval
+  and current Money receipt, subject to proof blockers. A dividend tax annotation
+  remains document-only. Never derive tax from net or an assumed rate.
+- Read IIS contributions and each benefit by tax year. Show receipt date only
+  for received benefits. Only explicit full calendar-year lines compare to the
+  annual contribution or type-A status. Withholding compares only to an explicitly
+  selected same-day RUB payment bound by its values and current PDF revision
+  or accepted XML occurrence set. A standalone manual flow has no stable identity
+  across SQLite id reuse. Show it without offering a persistent payment link.
+  Multiple XML confirmations and PDF evidence refer to one economic payment
+  regardless of import order. A missing
+  equivalent, including a standalone refund, cannot justify a sum or a match.
+  Missing confirmation, incomparable scope, different and equal are distinct.
+- Migration `0082_annual_tax_facts` adds an empty SQLite table of independent
+  document versions. `POST /api/annual-tax-facts` binds account, year and current
+  database/form scope. The opaque scope includes the external code and changes
+  on ORM account recreation even when SQLite reuses an identical id and fields.
+  HTTP 409 `annual_tax_scope_changed` retires the stale form and requires account
+  reselection. Other conflicts keep the draft. Source identifier, line and kind identify one chain per
+  account/year. Store the period, stated coverage and exact decimal RUB string
+  or status. No uploaded bytes. Serialize writes. An identical retry returns the
+  same version. Correction, restoration or withdrawal requires the current predecessor,
+  otherwise return 409. Only the latest non-withdrawn head supplies evidence.
+  Account foreign keys protect history even after withdrawal. Downgrade refuses
+  nonempty evidence. Recovery uses the existing database backup and forward path.
+  No changes to planner, actuals, exports, Returns, closed history or Close gates.
+
 <a id="c8-0002-opening-ytd-gross-21"></a>
 ### Opening tax YTD selection and double-count prevention
 

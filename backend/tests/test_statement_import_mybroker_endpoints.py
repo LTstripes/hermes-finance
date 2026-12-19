@@ -3245,6 +3245,16 @@ def test_money_typed_pdf_corroborates_same_payout_in_both_orders_without_tax_inv
         assert fresh.scalar(select(func.count()).select_from(InvestmentCashFlow)) == 1
         assert fresh.scalar(select(func.count()).select_from(BrokerMoneyOccurrenceOwner)) == 2
 
+    from hermes_finance.services.annual_tax_facts import read as read_annual
+
+    with database.session_factory() as fresh:
+        annual = read_annual(fresh, intent.account_id, 2030)
+        assert len(annual.payments) == 1
+        assert len(annual.rows) == 5
+        assert {r.origin for r in annual.rows} == {"Альфа · выплата по PDF", "MyBroker · выплата"}
+        assert all(r.document == r.record == "1000.00" for r in annual.rows if r.field == "net")
+        assert all(r.document is r.record is None for r in annual.rows if r.field == "withheld")
+
 
 def test_money_unrelated_month_cash_and_typed_payout_preserve_independent_authority(database):
     from test_statement_import_apply import apply as income_apply
