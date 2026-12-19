@@ -522,6 +522,48 @@ test("leaving Returns cancels the inherited request and filtered entries never i
   expect(filtered.pending).toHaveLength(1);
 });
 
+test.each([
+  { search: "view=overview", endpoint: "/home-summary", key: headlineKey },
+  { search: "accounts=all", endpoint: "/overall", key: overviewQuery.queryKey },
+])(
+  "backup creation preserves the pending $endpoint and the finished table",
+  async ({ search, endpoint, key }) => {
+    const client = createQueryClient();
+    client.setQueryData(["backups"], []);
+    const pending: PendingRead[] = [];
+    install(overallFixture(), (url, init) =>
+      url.pathname.endsWith(endpoint) ? deferRead(pending, init) : undefined,
+    );
+    setup(`/v2/returns?${search}`, client);
+    await screen.findByRole("navigation", { name: "Разделы доходности" });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    act(() => notifyApiWrite("/api/backups", "POST"));
+    expect(client.getQueryState(["backups"])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(key)?.fetchStatus).toBe("fetching");
+    expect(pending.map(({ signal }) => signal.aborted)).toEqual([false]);
+    await act(async () =>
+      pending[0].finish(response(endpoint === "/overall" ? overallFixture() : subtotal("4200"))),
+    );
+    await screen.findByRole("table");
+    expect(pending).toHaveLength(1);
+    act(() => notifyApiWrite("/api/backups", "POST"));
+    expect(client.getQueryState(overviewQuery.queryKey)?.isInvalidated).toBe(false);
+    expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+    expect(screen.getByRole("table")).toBeVisible();
+    expect(pending).toHaveLength(1);
+  },
+);
+
+test("restore still retires the pending subtotal and leaves the reload to the restore flow", async () => {
+  const { client, pending } = await leaveHomeDuringRead();
+  act(() => notifyApiWrite("/api/backups/synthetic/restore", "POST"));
+  expect(pending.map(({ signal }) => signal.aborted)).toEqual([true]);
+  await act(async () => pending[0].finish(response(subtotal("113300"))));
+  expect(client.getQueryState(headlineKey)?.isInvalidated).toBe(true);
+  expect(client.getQueryData(headlineKey)).toBeUndefined();
+  expect(screen.queryByRole("region", { name: "Результат" })).toBeNull();
+});
+
 test("a late table response cannot revive the overview after a write", async () => {
   const client = createQueryClient();
   client.setQueryData(headlineKey, homeSummaryFixture(overallFixture()));

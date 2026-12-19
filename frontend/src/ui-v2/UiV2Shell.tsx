@@ -1,4 +1,4 @@
-import { useIsFetching, useQueryClient } from "@tanstack/react-query";
+import { matchQuery, type Query, useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, useLocation } from "react-router";
 import { subscribeApiWrites } from "../api/client";
@@ -114,7 +114,17 @@ export function UiV2Shell({
   const fetching = useIsFetching();
   useEffect(
     () =>
-      subscribeApiWrites(({ pathname }) => {
+      subscribeApiWrites(({ pathname, method }) => {
+        const returnsKeys = [headlineKey, overviewQuery.queryKey];
+        // Creation changes no figures and has no reload to replace a cancelled
+        // GET. Preserve both pending and settled projections, never on restore.
+        if (method === "POST" && pathname === "/api/backups") {
+          const predicate = (query: Query) =>
+            !returnsKeys.some((queryKey) => matchQuery({ queryKey, exact: true }, query));
+          void queryClient.cancelQueries({ type: "inactive", predicate });
+          void queryClient.invalidateQueries({ refetchType: "none", predicate });
+          return;
+        }
         // Source commands own ACK -> GET and the subsequent catalogue refresh.
         // Invalidating these dependencies at transport completion retires the
         // source session before it can consume its own ACK (including lost ACKs).
@@ -132,14 +142,13 @@ export function UiV2Shell({
         void queryClient.cancelQueries({ type: "inactive" });
         // A pending Returns projection has no writer readback. Cancel before
         // invalidating: cancellation restores the state from before the GET.
-        const pendingReturns = [headlineKey, overviewQuery.queryKey].filter(
+        const pendingReturns = returnsKeys.filter(
           (queryKey) => queryClient.isFetching({ queryKey, exact: true, type: "active" }) > 0,
         );
         for (const queryKey of pendingReturns)
           void queryClient.cancelQueries({ queryKey, exact: true });
         void queryClient.invalidateQueries({ refetchType: "none", predicate });
-        // The plate has no writer readback of its own. Restore owns its full
-        // refresh; backup creation changes no financial facts or month status.
+        // Restore owns its full refresh, including the working month plate.
         if (pathname.startsWith("/api/backups")) return;
         for (const queryKey of pendingReturns)
           void queryClient.refetchQueries({ queryKey, exact: true, type: "active" });
