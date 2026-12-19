@@ -9,19 +9,17 @@ import { compareDecimal, dateLabel } from "./model";
 type Account = InstrumentCard["accounts"][number];
 type Part = CleanInstrument["pnl"];
 
+function comparable(part: Part): part is Part & { value: string } {
+  return (
+    part.value !== null &&
+    /^-?\d+$/.test(part.value) &&
+    (part.status === "supported" || part.status === "provisional")
+  );
+}
+
 // Compare the supplied amounts only. No reconstructed cash flows or replacement result.
 function matches(total: Part, added: Part[], deducted: Part[] = []) {
-  const values = [total, ...added, ...deducted];
-  if (
-    values.some(
-      (p) =>
-        p.value === null ||
-        !/^-?\d+$/.test(p.value) ||
-        p.status === "partial" ||
-        p.status === "unavailable",
-    )
-  )
-    return null;
+  if (![total, ...added, ...deducted].every(comparable)) return null;
   const sum = (parts: Part[]) => parts.reduce((n, part) => n + BigInt(part.value as string), 0n);
   return sum([total, ...deducted]) === sum(added);
 }
@@ -42,16 +40,27 @@ function endpointCheck(point: InstrumentEndpoint<string>, part: Part, label: str
 
 function payoutCheck({ detail, clean }: Account) {
   const credits = detail?.credited_payouts;
-  const amount = clean?.payouts.value;
   if (!credits) return "Нет списка зачислений для сверки выплат.";
   if (new Set(credits.map((row) => row.event_key)).size !== credits.length)
     return "В списке зачислений повторяется одна и та же операция.";
   if (credits.some((row) => !/^-?\d+$/.test(row.net_payout_kopecks)))
     return "В списке зачислений есть выплата без суммы.";
-  if (amount == null || !/^-?\d+$/.test(amount)) return null;
-  const paid = credits.reduce((n, row) => n + BigInt(row.net_payout_kopecks), 0n);
-  if (paid !== BigInt(amount))
-    return `Зачисления в списке (${money(String(paid))}) расходятся с выплатами в расчёте (${money(amount)}).`;
+  if (!clean) return null;
+  const paid = { COUPON: 0n, DIVIDEND: 0n };
+  for (const row of credits) {
+    if (row.kind !== "COUPON" && row.kind !== "DIVIDEND") return "Вид зачисления не определён.";
+    paid[row.kind] += BigInt(row.net_payout_kopecks);
+  }
+  const total = paid.COUPON + paid.DIVIDEND;
+  if (comparable(clean.payouts) && total !== BigInt(clean.payouts.value))
+    return `Зачисления в списке (${money(String(total))}) расходятся с выплатами в расчёте (${money(clean.payouts.value)}).`;
+  for (const [label, part, amount] of [
+    ["Купоны", clean.coupons, paid.COUPON],
+    ["Дивиденды", clean.dividends, paid.DIVIDEND],
+  ] as const) {
+    if (comparable(part) && amount !== BigInt(part.value))
+      return `${label} по зачислениям (${money(String(amount))}) расходятся с расчётом (${money(part.value)}).`;
+  }
   return null;
 }
 

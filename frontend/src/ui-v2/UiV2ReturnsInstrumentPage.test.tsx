@@ -715,6 +715,40 @@ test("account check compares exact kopecks including opening value, one redempti
   expect(check).not.toHaveTextContent("В списке зачислений бумаги его нет");
 });
 
+test("an unchanged payout total cannot hide a coupon classified as a dividend", async () => {
+  const { clean, open } = bondCheckFixture();
+  clean.coupons.value = "0";
+  clean.dividends.value = "125";
+  const check = await open();
+  expect(check).toHaveTextContent("Купоны по зачислениям (1,25 ₽) расходятся с расчётом (0 ₽)");
+  expect(check).not.toHaveTextContent("сходятся до копейки");
+});
+
+test("unknown coupon and partial dividend amounts cannot be compared as zero", async () => {
+  const { clean, open } = bondCheckFixture();
+  clean.coupons.value = null;
+  clean.coupons.status = "unavailable";
+  clean.dividends.value = "125";
+  clean.dividends.status = clean.payouts.status = "partial";
+  const check = await open();
+  expect(check).toHaveTextContent("Для сверки итога не хватает данных");
+  expect(check).not.toHaveTextContent(/по зачислениям|сходятся до копейки/);
+});
+
+test("a comparable dividend discrepancy is visible even when the coupon is unknown", async () => {
+  const { clean, detail, open } = bondCheckFixture();
+  const credit = detail.credited_payouts?.[0];
+  if (!credit) throw new Error("missing synthetic credit");
+  detail.analysis.events[1].kind = credit.kind = "DIVIDEND";
+  clean.coupons.value = clean.payouts.value = null;
+  clean.dividends.value = "124";
+  const check = await open();
+  expect(check).toHaveTextContent(
+    "Дивиденды по зачислениям (1,25 ₽) расходятся с расчётом (1,24 ₽)",
+  );
+  expect(check).not.toHaveTextContent("Купоны по зачислениям");
+});
+
 test("unknown and partial amounts never hide a one-kopeck mismatch or an unattributed credit", async () => {
   const { clean, detail, open } = bondCheckFixture();
   clean.opening_value.value = "9007199254740992";
