@@ -1431,6 +1431,34 @@ class IisContribution(Base):
     notes: Mapped[str | None] = mapped_column(String(2000), nullable=True)
 
 
+class AnnualTaxFact(Base):
+    """Immutable line versions. Only the latest version can supply evidence."""
+
+    __tablename__ = "annual_tax_facts"
+    __table_args__ = (
+        CheckConstraint("tax_year BETWEEN 1900 AND 9999", name="ck_annual_tax_year"),
+        Index(
+            "uq_annual_tax_line",
+            "account_id",
+            "tax_year",
+            "line_key",
+            unique=True,
+            sqlite_where=text("previous_id IS NULL"),
+        ),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    tax_year: Mapped[int] = mapped_column(Integer)
+    line_key: Mapped[str] = mapped_column(String(64))
+    previous_id: Mapped[int | None] = mapped_column(
+        ForeignKey("annual_tax_facts.id", ondelete="RESTRICT"), unique=True
+    )
+    document_json: Mapped[str] = mapped_column(Text)
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+
+
 class TaxBenefit(Base):
     __tablename__ = "tax_benefits"
     __table_args__ = (

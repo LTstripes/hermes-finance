@@ -367,3 +367,73 @@
     padding: 14px;
   }
 }
+
+.factFields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: end;
+  margin: 14px 0;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.factFields label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--muted);
+  font-size: var(--t-xs);
+}
+.factFields input,
+.factFields select {
+  min-height: 42px;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--field-line);
+  border-radius: var(--r-sm);
+  padding: 8px;
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+}
+.factFields legend {
+  font-weight: var(--w-semibold);
+  margin-bottom: 12px;
+}
+.factsTable {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: var(--t-sm);
+}
+.factsTable th,
+.factsTable td {
+  text-align: left;
+  vertical-align: top;
+  padding: 12px 8px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.factsTable th:first-child {
+  width: 17%;
+}
+.factsTable small,
+.factsTable details {
+  display: block;
+  margin-block: 5px;
+  color: var(--muted);
+  font-size: var(--t-xs);
+}
+.factsTable summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.factsTable [data-state="match"] strong {
+  color: var(--accent);
+}
+.factsTable [data-state="different"] strong {
+  color: var(--fc-ink);
+  background: var(--fc-soft);
+}
