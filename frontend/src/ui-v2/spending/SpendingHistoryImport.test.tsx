@@ -227,6 +227,16 @@ it.each([false, true])(
   "replays confirmed separations only for identical links (changed %s)",
   async (changed) => {
     const ids: number[] = [];
+    const match = {
+      id: "entry:4",
+      expense_entry_id: 4,
+      group: "entry_link",
+      category: "Продукты",
+      amount: { amount: "500.00" },
+      candidates: [
+        { id: 1, description: "Покупка", amount_kopecks: 50000, operation_date: "2021-01-02" },
+      ],
+    };
     const link = (id: number) => ({
       expense_entry_id: id,
       automatic: true,
@@ -238,12 +248,12 @@ it.each([false, true])(
     const { select } = setup(
       async (_path, body) => {
         ids.push(JSON.parse(String(body)).entry_links[0].expense_entry_id);
-        if (ids.length === 2) throw new Error();
+        if (ids.length === 3) throw new Error();
         return Response.json({
           preview_id: jan,
           month: jan,
           applicable: true,
-          exceptions: [],
+          exceptions: ids.at(-1) === 1 ? [match] : [],
           file_errors: [],
           sets: [{ kind: "statement", label: "Счёт", removed_items: [], removed: 0 }],
           entry_links: [link(2)],
@@ -254,7 +264,13 @@ it.each([false, true])(
           blocking: { needs_removal_confirmation: false },
         });
       },
-      () => ({ entry_links: [link(changed && ids.length ? 3 : 1), link(2)] }),
+      () => ({
+        exceptions: [match],
+        entry_links: [
+          { ...link(changed && ids.length ? 3 : 1), confirmed: true, operation_ids: [1] },
+          link(2),
+        ],
+      }),
     );
     select("first.csv");
     fireEvent.click(await screen.findByText("Связано автоматически: 2"));
@@ -262,10 +278,12 @@ it.each([false, true])(
     await screen.findByText("Связано автоматически: 1");
     fireEvent.click(button("Пропустить месяц"));
     fireEvent.click(button("Остаться"));
+    fireEvent.click(screen.getByRole("radio", { name: "Это она" }));
+    await screen.findByText(/✓ Это она/);
     fireEvent.click(button("Отменить связь"));
     fireEvent.click(await screen.findByRole("button", { name: "Проверить заново" }));
     await screen.findByText(changed ? "Не все решения перенесены" : "Связано автоматически: 1");
-    await waitFor(() => expect(ids).toEqual(changed ? [1, 2] : [1, 2, 1]));
+    await waitFor(() => expect(ids).toEqual(changed ? [1, 4, 2] : [1, 4, 2, 1, 4]));
     if (!changed) await waitFor(() => expect(button("Применить")).toBeEnabled());
   },
 );

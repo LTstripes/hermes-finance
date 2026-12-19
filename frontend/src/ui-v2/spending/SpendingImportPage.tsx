@@ -239,6 +239,7 @@ function SavedReview({ month }: { month: string }) {
   );
 }
 
+type DraftChoice = ResolvedException | { separate: EntryLink };
 type UploadProps = { month: string } & (
   | { history: HistoryStep }
   | { changeMonth: (next: string) => void; startHistory: (files: File[]) => void }
@@ -251,10 +252,10 @@ function Upload(props: UploadProps) {
   const cache = useQueryClient();
   const [files, setFiles] = useState<Files>(() => (history ? { statement: history.file } : {}));
   const [confirmSkip, setConfirmSkip] = useState(false);
-  const [separated, setSeparated] = useState<EntryLink[]>([]);
+  const [choices, setChoices] = useState<DraftChoice[]>([]);
   const [lostChoices, setLostChoices] = useState(false);
   const [preview, setPreview] = useState<SpendingPreview | null>(null);
-  const [resolved, setResolved] = useState<ResolvedException[]>([]);
+  const resolved = choices.filter((choice) => "item" in choice);
   const [confirmed, setConfirmed] = useState(false);
   const [skipped, setSkipped] = useState(false);
   const [busy, setBusy] = useState<Request | null>(null);
@@ -271,8 +272,7 @@ function Upload(props: UploadProps) {
   function changeFiles(kind: FileKind, file?: File) {
     setFiles((current) => ({ ...current, [kind]: file }));
     setPreview(null);
-    setResolved([]);
-    setSeparated([]);
+    setChoices([]);
     setLostChoices(false);
     setFailure(null);
     setConfirmed(false);
@@ -298,8 +298,7 @@ function Upload(props: UploadProps) {
     try {
       let next = await spendingApi.preview(month, files);
       if (next.month !== month) throw new Error();
-      const carried: ResolvedException[] = [];
-      const sameLinks: EntryLink[] = [];
+      const carried: DraftChoice[] = [];
       if (replay) {
         if (skipped) {
           const lines = next.file_errors.flatMap((error) =>
@@ -308,7 +307,24 @@ function Upload(props: UploadProps) {
           if (lines.length)
             next = await spendingApi.decide(next.preview_id, { skip_error_lines: lines });
         }
-        for (const old of resolved) {
+        // Replay in confirmation order: separating a prior automatic match
+        // can free a purchase for a subsequent explicit link.
+        for (const old of choices) {
+          if ("separate" in old) {
+            if (
+              !next.entry_links.some(
+                (link) => JSON.stringify(link) === JSON.stringify(old.separate),
+              )
+            )
+              continue;
+            next = await spendingApi.decide(next.preview_id, {
+              entry_links: [
+                { expense_entry_id: old.separate.expense_entry_id, action: "separate" },
+              ],
+            });
+            carried.push(old);
+            continue;
+          }
           const item = next.exceptions.find(
             (entry) =>
               entry.id === old.item.id ||
@@ -316,7 +332,7 @@ function Upload(props: UploadProps) {
                 entry.fingerprint === old.item.fingerprint &&
                 entry.ordinal === old.item.ordinal),
           );
-          if (!item || item.saved_only) continue;
+          if (!item || item.saved_only || item.group !== old.item.group) continue;
           const body = decisionBody(item, old.decision);
           if (!body) continue;
           if (
@@ -326,31 +342,25 @@ function Upload(props: UploadProps) {
             continue;
           if (
             old.decision.operation_ids?.some(
-              (id) => !item.candidates.some((candidate) => candidate.id === id),
+              (id) =>
+                !item.candidates.some((candidate) => candidate.id === id) ||
+                next.entry_links.some(
+                  (link) =>
+                    link.confirmed &&
+                    link.expense_entry_id !== item.expense_entry_id &&
+                    link.operation_ids.includes(id),
+                ),
             )
           )
             continue;
           next = await spendingApi.decide(next.preview_id, body);
           carried.push({ item, decision: old.decision });
         }
-        // An automatic match can change between previews. Only replay its
-        // cancellation for the same entry, operations, amounts and state.
-        for (const old of separated) {
-          if (!next.entry_links.some((link) => JSON.stringify(link) === JSON.stringify(old)))
-            continue;
-          next = await spendingApi.decide(next.preview_id, {
-            entry_links: [{ expense_entry_id: old.expense_entry_id, action: "separate" }],
-          });
-          sameLinks.push(old);
-        }
       } else {
         setSkipped(false);
       }
-      setLostChoices(
-        replay && (carried.length !== resolved.length || sameLinks.length !== separated.length),
-      );
-      setSeparated(sameLinks);
-      setResolved(carried);
+      setLostChoices(replay && carried.length !== choices.length);
+      setChoices(carried);
       setPreview(next);
     } catch {
       setFailure("preview");
@@ -369,14 +379,16 @@ function Upload(props: UploadProps) {
     checkOnEntry();
   }, [history]);
 
-  async function decide(body: PreviewDecision, entry?: ResolvedException) {
+  async function decide(body: PreviewDecision, entry?: DraftChoice) {
     if (!preview || !begin("decide")) return false;
     try {
       setPreview(await spendingApi.decide(preview.preview_id, body));
       setConfirmed(false);
       if (entry)
-        setResolved((previous) => [
-          ...previous.filter(({ item }) => item.id !== entry.item.id),
+        setChoices((previous) => [
+          ...previous.filter(
+            (old) => !("item" in old && "item" in entry && old.item.id === entry.item.id),
+          ),
           entry,
         ]);
       return true;
@@ -480,8 +492,7 @@ function Upload(props: UploadProps) {
       disabled={busy !== null}
       onClick={(event) => {
         if (event.detail > 1) return;
-        if (resolved.length || separated.length || confirmed || failure === "readback")
-          setConfirmSkip(true);
+        if (choices.length || confirmed || failure === "readback") setConfirmSkip(true);
         else skip();
       }}
     >
@@ -613,10 +624,9 @@ function Upload(props: UploadProps) {
                       (item) => item.automatic && item.expense_entry_id === expense_entry_id,
                     );
                     if (!link) return;
-                    void decide({ entry_links: [{ expense_entry_id, action: "separate" }] }).then(
-                      (ok) => {
-                        if (ok) setSeparated((previous) => [...previous, link]);
-                      },
+                    void decide(
+                      { entry_links: [{ expense_entry_id, action: "separate" }] },
+                      { separate: link },
                     );
                   }}
                 />
