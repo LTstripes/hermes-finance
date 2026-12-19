@@ -34,6 +34,16 @@ def _valid_isin(value):
     )
 
 
+def supports_payout(instrument, kind, currency):
+    """Operation eligibility is stricter than the owner's offline crosswalk."""
+    return (
+        instrument is not None
+        and instrument.is_active
+        and instrument.currency == currency == "RUB"
+        and instrument.instrument_type == ("bond" if kind == "coupon" else "stock")
+    )
+
+
 class MoneyInstrumentResolver:
     """Index catalog identifiers, effective MyBroker aliases and owner crosswalks.
 
