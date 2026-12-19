@@ -307,6 +307,11 @@ def _public(row: dict) -> dict:
     result["kind_hint"] = (
         "cash_withdrawal" if row.get("reason") == "cash_withdrawal_decision" else None
     )
+    if (
+        row.get("reason") == "refund_candidate"
+        and result["effective_reason"] == "decision_not_transferred"
+    ):
+        result["kind_hint"] = "refund_candidate"
     result["remember_key"] = row.get("merchant_key") if row.get("source") == "alfa_csv" else None
     result["remember_default"] = (
         row.get("effective_reason") == "uncategorized" and row.get("source") == "alfa_csv"

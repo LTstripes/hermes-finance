@@ -1539,6 +1539,49 @@ def test_preview_changed_items_lost_receipts_outside_range_and_cash_hint(session
     assert not cash["counted_now"] and cash["remember_key"] == "ATM"
 
 
+@pytest.mark.parametrize(
+    "category,reason,group",
+    [
+        ("Продукты", "refund_candidate", "refund"),
+        ("Переводы СБП", "transfer_decision", "unknown_debit"),
+    ],
+)
+def test_changed_replenishment_keeps_refund_choices_only_for_refund_candidates(
+    db, category, reason, group
+):
+    def statement(amount):
+        return csv_file(bank_row(type="Пополнение", amount=amount, category=category))
+
+    with db.session_factory() as session:
+        named_upload(session, statement("30"))
+        old = operation(session, reason)
+        diary.decide_operation(session, old["id"], action="not_spending")
+        session.commit()
+
+    with TestClient(create_app(db)) as client:
+        preview = client.post(
+            "/api/spending/preview",
+            data=dict(month=MONTH),
+            files={
+                "statement": ("Statement 01.10.2030 - 31.10.2030.CSV", statement("35"), "text/csv")
+            },
+        ).json()
+        applied = client.post(
+            f"/api/spending/preview/{preview['preview_id']}/apply", json=dict(confirm_removal=True)
+        )
+        assert applied.status_code == 200, applied.text
+        saved = client.get(f"/api/spending/exceptions?month={MONTH}").json()["items"]
+
+    for items in (preview["exceptions"], saved):
+        row = next(item for item in items if "fingerprint" in item)
+        assert row["group"] == group
+        assert row["reason_code"] == "decision_not_transferred" and row["carried_over_failed"]
+        assert not row["counted_now"] and row["previous_decision"] is None
+        (receipt,) = row["previous_decisions"]
+        assert receipt["fingerprint"] == old["fingerprint"] != row["fingerprint"]
+        assert receipt["decision"] == "not_spending"
+
+
 def test_remembered_preview_rule_recalculates_other_rows_and_apply_matches(db):
     with TestClient(create_app(db)) as client:
         preview = client.post(
