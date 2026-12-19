@@ -136,6 +136,8 @@ test("one selection processes two XML accounts and reconciles the investment PDF
   const confirmations = () =>
     writes.filter((path) => path.endsWith("/investment-reports/confirm")).length;
   expect(confirmations()).toBe(1);
+  const refresh = page.getByRole("button", { name: "Обновить", exact: true });
+  await expect(refresh).toBeEnabled();
   await input.setInputFiles([...files.slice(0, 2), { ...files[2], name: "Копия отчёта.pdf" }]);
   await expect(pdfRow).toContainText("Использована ранее сохранённая сверка PDF", {
     timeout: 30000,
@@ -143,6 +145,7 @@ test("one selection processes two XML accounts and reconciles the investment PDF
   await expect(filesTable.locator("tbody tr")).toHaveCount(3);
   expect(confirmations()).toBe(1);
   await fits(page);
+  await expect(refresh).toBeEnabled();
   await page.reload();
   await expect(page.getByRole("region", { name: "Файлы месяца" }).locator("tbody tr")).toHaveCount(
     3,
