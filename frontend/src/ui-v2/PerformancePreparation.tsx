@@ -647,12 +647,14 @@ function AccountPreparation({
 
 export function PerformancePreparation({
   accounts,
+  retryAccounts,
   context,
   membershipGaps,
 }: {
   accounts: Account[] | undefined;
   context: PerformanceContext;
   membershipGaps?: number[];
+  retryAccounts?: () => void;
 }) {
   const [params, setParams] = useSearchParams();
   const { hash } = useLocation();
@@ -710,6 +712,7 @@ export function PerformancePreparation({
         <select
           ref={selector}
           aria-label="Счёт для проверки"
+          disabled={!accounts}
           value={selected ?? ""}
           onChange={(e) => {
             const next = new URLSearchParams(params);
@@ -720,11 +723,13 @@ export function PerformancePreparation({
           }}
         >
           <option value="">
-            {returnTo && !loaded
-              ? "Проверяем историю участия…"
-              : returnTo && !membershipGaps?.length && !selected
-                ? "Нет подтверждённого списка счетов для проверки"
-                : "Выбери счёт"}
+            {retryAccounts && !accounts
+              ? "Список счетов недоступен"
+              : !loaded
+                ? "Проверяем историю участия…"
+                : returnTo && !membershipGaps?.length && !selected
+                  ? "Нет подтверждённого списка счетов для проверки"
+                  : "Выбери счёт"}
           </option>
           {accounts
             ?.filter((a) => context.scope === "portfolio" || a.id === context.accountId)
@@ -736,7 +741,18 @@ export function PerformancePreparation({
             ))}
         </select>
       </label>
-      {raw && (!account || (context.scope === "account" && selected !== context.accountId)) ? (
+      {!accounts ? (
+        retryAccounts ? (
+          <p role="alert">
+            Не удалось прочитать список счетов.{" "}
+            <button type="button" onClick={retryAccounts}>
+              Повторить загрузку счетов
+            </button>
+          </p>
+        ) : (
+          <p role="status">Загружаем список счетов…</p>
+        )
+      ) : raw && (!account || (context.scope === "account" && selected !== context.accountId)) ? (
         <p role="alert">Счёт подготовки не соответствует контексту. Выбери его явно.</p>
       ) : account ? (
         <>

@@ -475,6 +475,12 @@ export default function ReturnsPerformanceDiagnostics() {
       next.delete("account_id");
     }
     if ("start" in patch || "end" in patch) next.delete("month");
+    if (
+      next.get("prepare_reason") === "membership_history" &&
+      ("scope" in patch || "account_id" in patch || "start" in patch || "end" in patch)
+    ) {
+      next.delete("prepare_account");
+    }
     next.set("diagnostics", "performance");
     void setParams(next, { preventScrollReset: true });
   };
@@ -735,6 +741,7 @@ export default function ReturnsPerformanceDiagnostics() {
       {context && context.view === "accounts" ? (
         <PerformancePreparation
           accounts={accounts}
+          retryAccounts={accountsQuery.isError ? () => void accountsQuery.refetch() : undefined}
           context={context}
           membershipGaps={readinessQuery.isPending ? undefined : membershipGaps}
         />
