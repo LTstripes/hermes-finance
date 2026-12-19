@@ -6789,8 +6789,10 @@ confirmation via `PUT /{id}` rechecks the mapping, selection and preview under t
 write reservation. Stale previews and changes that would retire an active dividend
 proof or payout reconciliation are rejected. The mapping and eligible derived
 links are saved atomically, retaining the note. CLOSED history, recorded payouts,
-refusals and manual decisions are preserved. Operation-specific type and currency
-checks still apply.
+refusals and manual decisions are preserved. A manual mapping remains valid in
+the catalog even when the target is inactive or unsuitable for a payout's type
+or currency. The affected payout stays unresolved without a derived instrument
+ID, including on subsequent source saves and reference refreshes.
 The UI rereads the list to verify the result. Retrying that read never repeats
 the write. This flow does not run financial Apply.
 
