@@ -660,6 +660,8 @@ export function PerformancePreparation({
   const { hash } = useLocation();
   const navigate = useNavigate();
   const selector = useRef<HTMLSelectElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
   const membership = params.get("prepare_reason") === "membership_history";
   const selection = membership && params.get("portfolio_selection");
   const returnTo = selection
@@ -668,16 +670,17 @@ export function PerformancePreparation({
   // The diagnostics and the monthly overview expand above this anchor asynchronously.
   const overviewLoading = useIsFetching({ queryKey: ["returns", "overview"] }) > 0;
   const loaded = accounts !== undefined && (!returnTo || membershipGaps !== undefined);
+  const target = loaded ? selector : !accounts && retryAccounts ? retryButton : heading;
   useEffect(() => {
-    if (loaded && membership && hash === "#performance-preparation") {
-      selector.current?.focus();
-      selector.current?.scrollIntoView?.({ block: "center" });
+    if (membership && hash === "#performance-preparation") {
+      target.current?.focus();
+      target.current?.scrollIntoView?.({ block: "center" });
     }
-  }, [loaded, hash, membership]);
+  }, [target, hash, membership]);
   useEffect(() => {
-    if (returnTo && !overviewLoading && selector.current === document.activeElement)
-      selector.current?.scrollIntoView?.({ block: "center" });
-  }, [returnTo, overviewLoading]);
+    if (returnTo && !overviewLoading && target.current === document.activeElement)
+      target.current?.scrollIntoView?.({ block: "center" });
+  }, [returnTo, overviewLoading, target]);
   const raw =
     params.get("prepare_account") ??
     (context.accountId === null ? null : String(context.accountId));
@@ -692,7 +695,9 @@ export function PerformancePreparation({
       aria-label="Подготовка данных"
       className={`${styles.composition} ${styles.preparation}`}
     >
-      <h3>{membership ? "История участия счетов" : "Подготовка данных"}</h3>
+      <h3 ref={heading} tabIndex={-1}>
+        {membership ? "История участия счетов" : "Подготовка данных"}
+      </h3>
       {!membership && params.get("prepare_reason") ? (
         <p>Проверяем: {diagnosticCopy(params.get("prepare_reason") ?? "unknown_reason").title}</p>
       ) : null}
@@ -745,7 +750,7 @@ export function PerformancePreparation({
         retryAccounts ? (
           <p role="alert">
             Не удалось прочитать список счетов.{" "}
-            <button type="button" onClick={retryAccounts}>
+            <button ref={retryButton} type="button" onClick={retryAccounts}>
               Повторить загрузку счетов
             </button>
           </p>

@@ -446,7 +446,7 @@ describe("ReturnsPerformanceDiagnostics", () => {
   it("waits for the account catalogue and allows retry without claiming a mismatch", async () => {
     const scenario = { portfolio: readinessFixture({}), accountsError: true };
     const { mount, reads } = setup(
-      `/v2/returns/account?start=${START}&end=${END}&scope=account%3A1&diagnostics=performance&prepare_reason=membership_history&prepare_account=1&portfolio_selection=view%3Dportfolio`,
+      `/v2/returns/account?start=${START}&end=${END}&scope=account%3A1&diagnostics=performance&prepare_reason=membership_history&prepare_account=1&portfolio_selection=view%3Dportfolio#performance-preparation`,
       undefined,
       scenario,
     );
@@ -454,12 +454,34 @@ describe("ReturnsPerformanceDiagnostics", () => {
     expect(screen.getByText("Загружаем список счетов…")).toBeVisible();
     expect(screen.queryByText(/Счёт подготовки не соответствует/)).toBeNull();
     const retry = await screen.findByRole("button", { name: "Повторить загрузку счетов" });
+    expect(retry).toHaveFocus();
     expect(screen.queryByText(/Счёт подготовки не соответствует/)).toBeNull();
     scenario.accountsError = false;
     fireEvent.click(retry);
     await waitFor(() => expect(screen.getByLabelText("Счёт для проверки")).toHaveValue("1"));
+    await waitFor(() => expect(screen.getByLabelText("Счёт для проверки")).toHaveFocus());
     expect(reads.filter((r) => r === "GET /api/accounts")).toHaveLength(2);
     expect(reads.every((r) => r.startsWith("GET "))).toBe(true);
+  });
+
+  it("keeps account selection available without guessing a target when leaving portfolio scope", async () => {
+    const { mount, reads } = setup(
+      `${PORTFOLIO_PATH}&diagnostics=performance&prepare_reason=membership_history&portfolio_selection=view%3Dportfolio`,
+    );
+    mount();
+    await screen.findByRole("option", { name: "Брокерский счёт" });
+    const beforeSwitch = reads.length;
+    fireEvent.change(screen.getByLabelText("Охват"), { target: { value: "account" } });
+    await waitFor(() => expect(screen.getByLabelText("Счёт")).toBeEnabled());
+    expect(screen.getByLabelText("Охват")).toHaveValue("account");
+    expect(screen.getByLabelText("Счёт")).toHaveValue("");
+    expect(reads.slice(beforeSwitch).filter((read) => read.includes("scope=account"))).toEqual([]);
+    fireEvent.change(screen.getByLabelText("Счёт"), { target: { value: "3" } });
+    await waitFor(() => expect(screen.getByLabelText("Счёт для проверки")).toHaveValue("3"));
+    expect(screen.getByRole("link", { name: "Вернуться к результату портфеля" })).toHaveAttribute(
+      "href",
+      "/v2/returns?view=portfolio",
+    );
   });
 
   it("drops the previous membership target when switching accounts inside diagnostics", async () => {

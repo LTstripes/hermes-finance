@@ -430,6 +430,8 @@ export default function ReturnsPerformanceDiagnostics() {
 
   const context = parsed.context;
   const contextError = parsed.error;
+  // A newly chosen account scope has no valid context until the user picks an account.
+  const accountScope = params.get("scope") === "account";
 
   const readinessQuery = useQuery({
     enabled: context !== null && context.view === "accounts",
@@ -654,7 +656,7 @@ export default function ReturnsPerformanceDiagnostics() {
                     account_id: scope === "portfolio" ? null : params.get("account_id"),
                   });
                 }}
-                value={context?.scope ?? "portfolio"}
+                value={accountScope ? "account" : "portfolio"}
               >
                 <option value="portfolio">Портфель</option>
                 <option value="account">Счёт</option>
@@ -666,7 +668,7 @@ export default function ReturnsPerformanceDiagnostics() {
               Счёт
               <select
                 aria-label="Счёт"
-                disabled={context?.scope !== "account"}
+                disabled={!accountScope}
                 onChange={(event) => applyParams({ account_id: event.target.value || null })}
                 value={
                   context?.accountId !== null && context?.accountId !== undefined
