@@ -1,6 +1,5 @@
 import { Component, lazy, type ReactNode, Suspense, useLayoutEffect } from "react";
 import { QueryObserver, useQuery, useQueryClient } from "@tanstack/react-query";
-import { subscribeApiWrites } from "../api/client";
 import { incomeMonths, incomeOverview, incomeTotal } from "./incomeQueries";
 import { latestClosedMonth } from "./monthSelection";
 import { Navigate, useLocation, useSearchParams, useParams } from "react-router";
@@ -165,40 +164,40 @@ export function UiV2ReturnsEntry() {
 function ReturnsOverviewEntry({ unfiltered }: { unfiltered: boolean }) {
   const client = useQueryClient();
   const invalidated = useReturnsInvalidated(headlineKey);
+  const overviewInvalidated = useReturnsInvalidated(overviewQuery.queryKey);
   const needsHeadline =
     unfiltered &&
-    !client.getQueryData(overviewQuery.queryKey) &&
+    (overviewInvalidated || !client.getQueryData(overviewQuery.queryKey)) &&
     (!client.getQueryData(headlineKey) || invalidated);
   // Subscribe before Home's passive cleanup can abort the same pending GET.
   // The page consumes the result when its chunk loads. Leaving still cancels it.
   useLayoutEffect(() => {
     if (!needsHeadline) return;
-    const retireRead = () => {
-      const state = client.getQueryState(headlineKey);
-      if (!state || state.fetchStatus === "idle") return false;
-      const selection = { queryKey: headlineKey, exact: true };
-      // A background refresh still has status "success". Cancellation rolls
-      // back to the pre-fetch state, which can predate the write as well.
-      void client.cancelQueries(selection);
-      void client.invalidateQueries({ ...selection, refetchType: "none" });
-      return true;
-    };
-    if (invalidated) retireRead();
     const observer = new QueryObserver(client, {
       queryKey: headlineKey,
       queryFn: ({ signal }) => getHomeSummary(signal),
       staleTime: 5 * 60 * 1000,
     });
     const unsubscribe = observer.subscribe(() => {});
-    // A further write during revalidation won't flip isInvalidated again.
-    const stopWrites = subscribeApiWrites(() => {
-      if (retireRead() && invalidated) void observer.refetch();
+    // Direct invalidation may have no refetch. Retire only a read that was
+    // already pending at invalidation, before Refresh can start a new GET.
+    const stopInvalidation = client.getQueryCache().subscribe((event) => {
+      if (
+        event.type !== "updated" ||
+        event.action.type !== "invalidate" ||
+        event.query !== observer.getCurrentQuery() ||
+        event.query.state.fetchStatus === "idle"
+      )
+        return;
+      const selection = { queryKey: headlineKey, exact: true };
+      void client.cancelQueries(selection);
+      void client.invalidateQueries(selection);
     });
     return () => {
-      stopWrites();
+      stopInvalidation();
       unsubscribe();
     };
-  }, [client, needsHeadline, invalidated]);
+  }, [client, needsHeadline]);
   return (
     <SuspenseFrame>
       <UiV2ReturnsPage />

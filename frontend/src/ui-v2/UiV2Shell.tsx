@@ -4,6 +4,7 @@ import { Link, useLocation } from "react-router";
 import { subscribeApiWrites } from "../api/client";
 import { Button } from "../components/ui";
 import { queryKeys } from "../queryClient";
+import { headlineKey, overviewQuery } from "./returns/overall";
 
 import { screenTitle } from "./screenTitle";
 import { rememberInstrumentScroll, restoreInstrumentScroll } from "./instrumentScroll";
@@ -129,10 +130,19 @@ export function UiV2Shell({
         // independent writer readbacks. An inactive pre-write response must not
         // make an obsolete cache entry reusable on the next navigation.
         void queryClient.cancelQueries({ type: "inactive" });
+        // A pending Returns projection has no writer readback. Cancel before
+        // invalidating: cancellation restores the state from before the GET.
+        const pendingReturns = [headlineKey, overviewQuery.queryKey].filter(
+          (queryKey) => queryClient.isFetching({ queryKey, exact: true, type: "active" }) > 0,
+        );
+        for (const queryKey of pendingReturns)
+          void queryClient.cancelQueries({ queryKey, exact: true });
         void queryClient.invalidateQueries({ refetchType: "none", predicate });
         // The plate has no writer readback of its own. Restore owns its full
         // refresh; backup creation changes no financial facts or month status.
         if (pathname.startsWith("/api/backups")) return;
+        for (const queryKey of pendingReturns)
+          void queryClient.refetchQueries({ queryKey, exact: true, type: "active" });
         void queryClient.refetchQueries({
           queryKey: queryKeys.monthWorkingStatus,
           exact: true,
