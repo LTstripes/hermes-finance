@@ -407,6 +407,9 @@ API v1 (all under `/api/spending`, local only):
   category proposals, outside-month/technical counts and the upload timing hint.
 - `PUT /operations/{id}/decision`: action/category/duplicate_of_id/remember;
   remember creates a merchant rule for expense/refund/not_spending decisions.
+  For an incoming refund candidate, the UI sends `remember=false` for
+  `not_spending` both in preview and during saved review. The choice affects
+  only that row. Existing merchant rules and transfer decisions are unchanged.
 - `GET /rules`, `PUT /rules`, `DELETE /rules/{id}`: scope/key/action/category.
   `GET /categories`, `PUT /categories/{id}`: display name and expense type.
 - `POST /links`: expense_entry_id, operation_ids, remember;

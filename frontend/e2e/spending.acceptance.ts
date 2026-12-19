@@ -12,10 +12,11 @@ function bankRow(
   category = "Продукты",
   direction = "Списание",
   currency = "RUR",
+  transactionDate = "",
 ) {
   return [
-    `${day}.10.2026`,
-    "",
+    day.includes(".") ? day : `${day}.10.2026`,
+    transactionDate,
     "Тестовый счёт",
     "SYNTHETIC-0001",
     "",
@@ -434,4 +435,75 @@ month: ${period}
   await expect(page).toHaveURL(/\/v2\/spending\?month=2023-01$/);
   await expect(page.getByRole("status").filter({ hasText: /обновлён/ })).toBeVisible();
   expect(applications).toBe(1);
+});
+
+test("history: successive statements use fresh previews and a local decision preserves earlier spending", async ({
+  page,
+  request,
+}) => {
+  const statementFor = (name: string, ...rows: string[]) => ({
+    name,
+    mimeType: "text/csv",
+    buffer: Buffer.from([header.join(","), ...rows].join("\n")),
+  });
+  const merchant = "Синтетический продавец";
+  const february = statementFor(
+    "Statement 01.02.2024 - 29.02.2024.csv",
+    bankRow("29.02.2024", merchant, "500", "Продукты", "Списание", "RUR", "01.03.2024"),
+  );
+  const april = statementFor(
+    "Statement 01.04.2024 - 30.04.2024.csv",
+    bankRow("10.04.2024", merchant, "30", "Продукты", "Пополнение"),
+    bankRow("12.04.2024", "Другой магазин", "80"),
+  );
+  const saved = async (month: string) => {
+    const response = await request.get(`/api/spending/months/${month}`);
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  await page.goto("/v2/spending/import?month=2024-04");
+  const requests: string[] = [];
+  page.on("request", (req) => {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/spending/preview") requests.push("preview");
+    if (/^\/api\/spending\/preview\/[^/]+\/apply$/.test(path)) requests.push("apply");
+    if (/^\/api\/spending\/preview\/[^/]+\/result$/.test(path)) requests.push("verify");
+  });
+  await page
+    .getByLabel("Выбрать несколько выписок", { exact: true })
+    .setInputFiles([april, february]);
+  const apply = page.getByRole("button", { name: "Применить", exact: true });
+  await expect(page.getByRole("heading", { name: /Что изменится в феврале 2024/ })).toBeVisible();
+  expect((await saved("2024-02")).loaded).toBe(false);
+  expect(requests).toEqual(["preview"]);
+  await page.route(
+    "**/api/spending/preview/*/apply",
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await apply.click();
+  await page.getByRole("button", { name: "Проверить сохранение ещё раз" }).click();
+  await expect(page.getByRole("heading", { name: /Что изменится в апреле 2024/ })).toBeVisible();
+  expect(requests).toEqual(["preview", "apply", "verify", "preview"]);
+  await page.getByRole("radio", { name: "Не трата", exact: true }).click();
+  await expect(page.getByText("✓ Не трата")).toBeVisible();
+  await apply.click();
+  await page.getByRole("link", { name: "Открыть расходы", exact: true }).click();
+  await expect(page).toHaveURL(/\/v2\/spending\?month=2024-04$/);
+  await page.reload();
+  await expect(page.getByTestId("spending-history")).toBeVisible();
+  expect(requests).toEqual(["preview", "apply", "verify", "preview", "apply"]);
+  const statementOnly = {
+    loaded: true,
+    has_statement: true,
+    has_manual: false,
+    coverage: { full: true },
+  };
+  expect(await saved("2024-02")).toMatchObject({ ...statementOnly, total: { amount: "500.00" } });
+  expect(await saved("2024-03")).toMatchObject({ loaded: false, total: null });
+  expect(await saved("2024-04")).toMatchObject({ ...statementOnly, total: { amount: "80.00" } });
 });
