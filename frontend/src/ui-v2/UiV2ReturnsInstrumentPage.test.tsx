@@ -861,6 +861,7 @@ test.each(["key", "identity", "ownership"] as const)(
     expect(check).toHaveTextContent(/повторяется|однозначно связать/);
     if (field !== "ownership")
       expect(check).toHaveTextContent("Погашение по зачислениям (99,99 ₽)");
+    else expect(check).not.toHaveTextContent("Погашение по зачислениям");
     expect(check).not.toHaveTextContent("сходятся");
   },
 );
