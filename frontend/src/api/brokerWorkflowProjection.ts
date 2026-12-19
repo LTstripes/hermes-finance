@@ -5,13 +5,15 @@ export const PAYOUT_READ_UNCONFIRMED_PHASE = "выплат" as const;
 
 export type BrokerWorkflowFileResult = {
   name: string;
-  status: "saved" | "processed" | "partial" | "failed" | "unconfirmed";
+  status: "saved" | "processed" | "reused" | "partial" | "failed" | "unconfirmed";
   summary: string;
   identityKey?: string;
   uploadIndex?: number;
   documentSha256?: string;
   filenameDigest?: string;
   intakeId?: number;
+  proofIds?: number[];
+  investmentProof?: "awaiting_xml" | "preview_failed" | "saved" | "reused";
   confirmed?: string[];
   unconfirmed?: string;
   attemptNeedsReview?: boolean;
@@ -69,7 +71,9 @@ export function projectBrokerWorkflowResult(
         filenameDigest: file.filenameDigest,
       }),
   }));
-  const processedCount = files.filter((file) => file.status === "processed").length;
+  const processedCount = files.filter(
+    (file) => file.status === "processed" || file.status === "reused",
+  ).length;
   const failedCount = files.filter((file) => file.status === "failed").length;
   const partialCount = files.filter(
     (file) => file.status === "partial" || file.status === "saved",
@@ -147,6 +151,17 @@ function payoutCountFromLabel(value?: string) {
   return Number.isSafeInteger(count) ? count : null;
 }
 
+function restoredXmlSummary(row: BrokerWorkflowFileResult) {
+  if (row.summary !== MISSING_XML_READBACK_SUMMARY) return row.summary;
+  return hasUnresolvedFinancialWrite(row)
+    ? `Финансовая запись (${row.unconfirmed}) не подтверждена актуальным чтением.`
+    : "Оригинал сохранён; финансовая запись для этой версии не подтверждена.";
+}
+
+function restoredXmlDetails(row: BrokerWorkflowFileResult) {
+  return row.details?.filter((detail) => detail !== MISSING_XML_READBACK_SUMMARY);
+}
+
 export function projectBrokerXmlSourceRow(
   row: BrokerWorkflowFileResult,
   source: BrokerSource,
@@ -205,12 +220,13 @@ export function projectBrokerXmlSourceRow(
       (choice) => choice.classification === "unknown" && choice.status === "confirmed",
     ).length ?? 0;
   const summary = unresolvedEarlierWrite
-    ? row.summary
+    ? restoredXmlSummary(row)
     : hasConfirmedFacts
       ? `Счёт «${row.accountName ?? "Счёт"}»: позиции ${row.positions}; остаток ${row.endingCash == null ? "не подтверждён" : formatMoney(row.endingCash)}; сделки ${row.trades}; ${payoutIssues.length ? `к решению: ${payoutDecisionCountLabel(payoutIssues.length)}` : `выплаты ${payouts}`}${declinedOperationCount ? `; отклонено операций: ${declinedOperationCount}` : ""}${row.attemptNeedsReview ? "; денежные операции также требуют проверки" : ""}${sourceNeedsReview ? `; замечания источника: ${projectedIssues.length || "требуют проверки"}` : ""}.`
-      : row.summary;
+      : restoredXmlSummary(row);
   return {
     ...row,
+    details: restoredXmlDetails(row),
     sourceProjectionFingerprint: sourceProjectionFingerprint(source),
     sourceKind: source.kind,
     identityKey:
@@ -300,8 +316,16 @@ export function markBrokerXmlMissingFromReadback(
   };
 }
 
-function sameWorkflowSource(left: BrokerWorkflowFileResult, right: BrokerWorkflowFileResult) {
+type WorkflowIdentity = Pick<
+  BrokerWorkflowFileResult,
+  "intakeId" | "sourceKind" | "documentSha256" | "filenameDigest"
+>;
+
+export function sameWorkflowSource(left: WorkflowIdentity, right: WorkflowIdentity) {
   if (left.intakeId != null && right.intakeId != null) return left.intakeId === right.intakeId;
+  if (left.sourceKind && right.sourceKind && left.sourceKind !== right.sourceKind) return false;
+  if (left.sourceKind === "investment_pdf" && right.sourceKind === "investment_pdf")
+    return left.documentSha256 != null && left.documentSha256 === right.documentSha256;
   return (
     left.documentSha256 != null &&
     left.filenameDigest != null &&
@@ -345,7 +369,9 @@ export function mergeBrokerWorkflowFiles(
   const merged = current.flatMap<BrokerWorkflowFileResult>((previous) => {
     if (previous.status === "failed") return [previous];
     const refreshedIndex = refreshed.findIndex(
-      (candidate, index) => !consumed.has(index) && sameWorkflowSource(previous, candidate),
+      (candidate, index) =>
+        (!consumed.has(index) || candidate.sourceKind === "investment_pdf") &&
+        sameWorkflowSource(previous, candidate),
     );
     if (refreshedIndex < 0) {
       if (previous.sourceKind === "mybroker_xml") {
@@ -364,6 +390,30 @@ export function mergeBrokerWorkflowFiles(
       ...(previous.uploadIndex == null ? {} : { uploadIndex: previous.uploadIndex }),
       identityKey: previous.identityKey ?? next.identityKey,
     };
+    if (next.sourceKind === "investment_pdf" && previous.uploadIndex != null) {
+      updated.name = previous.name;
+      updated.filenameDigest = previous.filenameDigest;
+      // A saved PDF alone cannot verify a failed attempt with a different XML set.
+      if (
+        previous.status === "unconfirmed" ||
+        (previous.status === "partial" &&
+          !previous.proofIds?.length &&
+          previous.investmentProof !== "awaiting_xml")
+      )
+        return [previous];
+      // Broker sources expose the highest proof id for this PDF across its accounts.
+      const head = next.proofIds?.[0];
+      if (head != null && previous.proofIds?.includes(head)) {
+        // The compact GET has counts, but no movement-level review details.
+        if (previous.status === "partial" && previous.details?.length) return [previous];
+        updated.proofIds = previous.proofIds;
+        updated.investmentProof = previous.investmentProof;
+        if (previous.investmentProof === "reused") {
+          if (next.status === "processed") updated.status = "reused";
+          updated.summary = `Использована ранее сохранённая сверка PDF. ${next.summary}`;
+        }
+      }
+    }
     if (
       next.sourceKind === "mybroker_xml" &&
       next.financialReadbackVerified !== true &&
@@ -380,9 +430,9 @@ export function mergeBrokerWorkflowFiles(
           ...updated,
           status: "unconfirmed",
           unconfirmed: previous.unconfirmed,
-          summary: previous.summary,
+          summary: restoredXmlSummary(previous),
           confirmed: previous.confirmed,
-          details: [...new Set([...(previous.details ?? []), ...(next.details ?? [])])],
+          details: [...new Set([...(restoredXmlDetails(previous) ?? []), ...(next.details ?? [])])],
           financialReadbackVerified: false,
         },
       ];

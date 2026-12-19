@@ -19,12 +19,10 @@ export function payoutExceptions(account: InstrumentCard["accounts"][number]): s
   const messages = new Map<string, string>();
   for (const event of detail.analysis.events) {
     const { event_key, event_date: date, reason_codes: reasons, cash_legs } = event;
-    const unknown =
-      event.kind === "UNRESOLVED" &&
-      event.classification === "unknown" &&
-      reasons.includes("payout_classification_conflict");
+    const unresolved =
+      event.kind === "UNRESOLVED" && reasons.includes("payout_classification_conflict");
     if (
-      (!unknown && !conflictingPayoutType(event)) ||
+      (!unresolved && !conflictingPayoutType(event)) ||
       `source:${event.native_source_account}` !== scope ||
       (event.isin && event.isin !== detail.isin) ||
       (event.effective_isin && event.effective_isin !== detail.isin) ||
@@ -44,11 +42,12 @@ export function payoutExceptions(account: InstrumentCard["accounts"][number]): s
       ].includes(code),
     );
     const manual =
-      unknown &&
+      unresolved &&
+      event.classification === "unknown" &&
       event.classification_origin === "user_choice" &&
       event.classification_status === "confirmed";
     const decision =
-      unknown && conflict
+      unresolved && (conflict || event.classification !== "unknown")
         ? "Сведения об операции расходятся"
         : manual
           ? "При разборе операции выбрано «Не принимать»"

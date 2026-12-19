@@ -6814,7 +6814,9 @@ crosswalk before the financial write; a reference match alone never records it.
 **Счета и инструменты → Регистрационные номера** reads existing owner mappings from
 `GET /api/security-reg-isin-mappings`. To correct one, choose a catalog instrument
 with an unambiguous ISIN. `POST /{id}/preview` under that route compares the old and
-new targets and lists affected unrecorded DRAFT payouts without writing. Explicit
+new targets and lists affected unrecorded DRAFT payouts without writing. For
+an unbound XML before import, only an exact, unique DRAFT period can qualify.
+Updating its derived links does not bind the source to a month or account. Explicit
 confirmation via `PUT /{id}` rechecks the mapping, selection and preview under the
 write reservation. Stale previews and changes that would retire an active dividend
 proof or payout reconciliation are rejected. The mapping and eligible derived

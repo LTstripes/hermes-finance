@@ -38,6 +38,7 @@ $inherited = $database
 $encoding = New-Object Text.UTF8Encoding($true)
 $names = @("HERMES_FINANCE_DATABASE_PATH", "HERMES_SYNTHETIC_DATABASE_ROOT", "HERMES_DATABASE_TEST_MODE", "HERMES_DATABASE_TEST_LOG", "HERMES_DATABASE_TEST_PYTHON", "HERMES_DATABASE_TEST_EXPECTED", "HERMES_DATABASE_TEST_RESTORE_EXPECTED", "HERMES_FINANCE_RECOVERY_READINESS_TOKEN", "HERMES_FINANCE_RECOVERY_DATABASE_IDENTITY", "HERMES_FINANCE_RECOVERY_CHECKOUT_SHA", "UV_PROJECT_ENVIRONMENT")
 $saved = @{}
+$names += 'HERMES_FINANCE_STABLE_LAUNCHER'
 foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, "Process") }
 try {
     Remove-Item Env:HERMES_FINANCE_DATABASE_PATH -ErrorAction SilentlyContinue
@@ -96,6 +97,10 @@ function Get-HermesPreviewStartBinding { param($Checkout) return [pscustomobject
 function Assert-HermesPreviewPinnedRuntimeBoundary { param($Checkout) if ($env:HERMES_DATABASE_TEST_MODE -eq "pinned") { return $env:HERMES_DATABASE_TEST_EXPECTED }; return $null }
 function Start-Process {
     param($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle, [switch]$NoNewWindow, [switch]$PassThru)
+    if ($env:HERMES_DATABASE_TEST_MODE -eq "cooperative") {
+        return Microsoft.PowerShell.Management\Start-Process -FilePath $env:HERMES_DATABASE_TEST_PYTHON -ArgumentList @('-I', 'synthetic.py') -WorkingDirectory $WorkingDirectory -NoNewWindow -PassThru
+    }
+    if ($env:HERMES_FINANCE_STABLE_LAUNCHER) { throw "Unexpected stop capability on smoke or pinned runtime" }
     if ($env:HERMES_DATABASE_TEST_MODE -in @("preview", "pinned", "recovery")) {
         if ($env:HERMES_FINANCE_DATABASE_PATH -cne $env:HERMES_DATABASE_TEST_EXPECTED) { throw "Wrong pinned child environment" }
         if ($env:HERMES_DATABASE_TEST_MODE -eq "recovery" -and
@@ -131,12 +136,14 @@ function Stop-ProcessTree { param($Process, $Name) }
     $source = $source.Insert($at, $injection + [char]10)
     $source = $source.Replace('exit $exitCode', @'
 if ($env:HERMES_FINANCE_DATABASE_PATH -cne $env:HERMES_DATABASE_TEST_RESTORE_EXPECTED) { throw "Caller environment was not restored" }
+if ($env:HERMES_FINANCE_STABLE_LAUNCHER -cne "inherited") { throw "Stop capability environment was not restored" }
 Add-Content -LiteralPath $env:HERMES_DATABASE_TEST_LOG -Value "restored"
 exit $exitCode
 '@)
     [IO.File]::WriteAllText("$checkout/scripts/start-local.ps1", $source, $encoding)
     $powerShell = Join-Path $env:SystemRoot "System32/WindowsPowerShell/v1.0/powershell.exe"
     $env:HERMES_DATABASE_TEST_PYTHON = $python
+    $env:HERMES_FINANCE_STABLE_LAUNCHER = "inherited"
     $env:HERMES_DATABASE_TEST_EXPECTED = $database
     foreach ($name in @("HERMES_FINANCE_RECOVERY_READINESS_TOKEN", "HERMES_FINANCE_RECOVERY_DATABASE_IDENTITY", "HERMES_FINANCE_RECOVERY_CHECKOUT_SHA")) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
     foreach ($mode in @("equal", "relative", "different", "missing", "launch-failure", "pinned", "preview", "recovery", "recovery-invalid", "recovery-invalid-db")) {
@@ -170,9 +177,51 @@ exit $exitCode
         Check (($log -contains "guard") -eq ($mode -notin @("preview", "pinned", "recovery", "recovery-invalid", "recovery-invalid-db"))) "pinned/recovery starts preserve existing admission: $mode"
         Check (-not $output.Contains($database) -and -not $output.Contains("synthetic-private-value")) "stock output contains no paths or dotenv values: $mode"
     }
+    # Real Windows event, launcher wait loop and Uvicorn shutdown. The synthetic
+    # app uses an ephemeral loopback port, no Finance app, database or uv.
+    $guided = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repo 'scripts/update-stable-guided.ps1'), [ref]$tokens, [ref]$parseErrors)
+    $request = $guided.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-HermesGuidedStopRequest' }, $true)
+    . ([scriptblock]::Create($request.Extent.Text))
+    $env:HERMES_DATABASE_TEST_MODE = 'cooperative'
+    $env:HERMES_DATABASE_TEST_LOG = Join-Path $root 'cooperative.log'
+    $env:HERMES_FINANCE_DATABASE_PATH = $database
+    $env:HERMES_DATABASE_TEST_RESTORE_EXPECTED = $database
+    [IO.File]::WriteAllText($envFile, "HERMES_FINANCE_DATABASE_PATH='$database'", $encoding)
+    [IO.File]::WriteAllText("$checkout/backend/synthetic.py", @'
+import os
+from pathlib import Path
+import uvicorn
+from hermes_finance.cli import _run_stable_server
+
+class BoundedServer(uvicorn.Server):
+    async def on_tick(self, counter):
+        if counter == 0:
+            Path("ready").write_text(str(os.getpid()))
+        if counter >= 150:
+            raise RuntimeError("synthetic stop timed out")
+        return await super().on_tick(counter)
+
+    async def shutdown(self, sockets=None):
+        await super().shutdown(sockets)
+        Path("stopped").touch()
+
+uvicorn.Server = BoundedServer
+config = uvicorn.Config(None, host="127.0.0.1", port=0, lifespan="off", log_level="error")
+_run_stable_server(os.environ["HERMES_FINANCE_STABLE_LAUNCHER"], config)
+'@)
+    $child = Start-Process -FilePath $powerShell -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"' + $checkout + '/scripts/start-local.ps1"')) -NoNewWindow -PassThru
+    $deadline = [datetime]::UtcNow.AddSeconds(20)
+    $ready = "$checkout/backend/ready"
+    while (-not $child.HasExited -and [datetime]::UtcNow -lt $deadline -and -not (Test-Path -LiteralPath $ready)) { Start-Sleep -Milliseconds 100 }
+    Check (-not $child.HasExited -and (Test-Path -LiteralPath $ready)) 'synthetic Uvicorn ready'
+    $owner = [pscustomobject]@{ ProcessId=$child.Id; CreationDate=$child.StartTime; ListenerId=[int][IO.File]::ReadAllText($ready) }
+    Invoke-HermesGuidedStopRequest $owner -InspectOnly
+    Check (-not $child.HasExited) 'inspection never stops the launcher'
+    Invoke-HermesGuidedStopRequest $owner
+    Check ($child.HasExited -and (Test-Path -LiteralPath "$checkout/backend/stopped")) 'server shutdown and successful launcher exit'
 }
 finally {
     foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], "Process") }
 }
-# Only synthetic temporary files are retained; no DB/listener/runtime was opened.
+# Only synthetic temporary files are retained.
 Write-Output "Start database environment synthetic regression: PASS ($script:checks checks)"

@@ -99,7 +99,7 @@ function operationGaps({ clean, detail, scope }: Account, bond: boolean) {
     day > detail.period.start && day <= detail.period.end && validDate(day);
   const keys = new Set<string>();
   const trades = new Set<string>();
-  const owners = new Set<string>();
+  const owners = new Map<string, InstrumentEvent<string>["kind"]>();
   const sides = new Set<string>();
   const gaps = new Set<string>();
   let redeemed: bigint | null = null;
@@ -149,9 +149,9 @@ function operationGaps({ clean, detail, scope }: Account, bond: boolean) {
         gaps.add(
           `Не удалось однозначно связать зачисление за ${dateLabel(leg.date)} с одной операцией.`,
         );
-        ambiguousRedemption = true;
+        if (redemption || owners.get(leg.ownership) === "REDEMPTION") ambiguousRedemption = true;
       }
-      owners.add(leg.ownership);
+      owners.set(leg.ownership, event.kind);
       if (!redemption) continue;
       if (
         !event.counted ||

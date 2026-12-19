@@ -132,6 +132,26 @@ test("one selection processes two XML accounts and reconciles the investment PDF
   ).toHaveLength(2);
   const after = await (await request.get(inventoryUrl)).json();
   expect(after.digest).not.toBe(before.digest);
+
+  const confirmations = () =>
+    writes.filter((path) => path.endsWith("/investment-reports/confirm")).length;
+  expect(confirmations()).toBe(1);
+  const refresh = page.getByRole("button", { name: "Обновить", exact: true });
+  await expect(refresh).toBeEnabled();
+  await input.setInputFiles([...files.slice(0, 2), { ...files[2], name: "Копия отчёта.pdf" }]);
+  await expect(pdfRow).toContainText("Использована ранее сохранённая сверка PDF", {
+    timeout: 30000,
+  });
+  await expect(filesTable.locator("tbody tr")).toHaveCount(3);
+  expect(confirmations()).toBe(1);
+  await fits(page);
+  await expect(refresh).toBeEnabled();
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Файлы месяца" }).locator("tbody tr")).toHaveCount(
+    3,
+  );
+  await expect(pdfRow).not.toContainText("Использована ранее сохранённая сверка PDF");
+  expect(confirmations()).toBe(1);
 });
 
 test("accepted XML can be replaced and deleted from the month file list", async ({
@@ -592,6 +612,8 @@ test("one selection applies two XML files and an exact depository payout PDF", a
   });
   expect(flows[0].statement_link).toMatchObject({ status: "active" });
 
+  // The import result can appear while the final reads still guard navigation.
+  await expect(page.getByRole("button", { name: "Обновить", exact: true })).toBeEnabled();
   await page.reload();
   const persistedFiles = page.getByRole("region", { name: "Файлы месяца" });
   await expect(persistedFiles).toContainText(files[0].name);

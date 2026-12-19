@@ -19,6 +19,7 @@ $backendDir = Join-Path $repoRoot "backend"
 $frontendDir = Join-Path $repoRoot "frontend"
 $frontendDist = Join-Path $frontendDir "dist"
 $backendProcess = $null
+$cooperativeStop = $false
 $exitCode = 0
 $previewRequested = $PSBoundParameters.ContainsKey("PreviewPort")
 $selectedPort = 8000
@@ -580,6 +581,7 @@ try {
         "HERMES_FINANCE_HOST",
         "HERMES_FINANCE_PORT",
         "HERMES_FINANCE_RELOAD",
+        "HERMES_FINANCE_STABLE_LAUNCHER",
         "HERMES_FINANCE_DATABASE_PATH",
         "HERMES_FINANCE_FRONTEND_DIST",
         "HERMES_FINANCE_RECOVERY_READINESS_TOKEN",
@@ -596,6 +598,7 @@ try {
         $env:HERMES_FINANCE_HOST = "127.0.0.1"
         $env:HERMES_FINANCE_PORT = [string]$selectedPort
         $env:HERMES_FINANCE_RELOAD = "false"
+        $env:HERMES_FINANCE_STABLE_LAUNCHER = $null
         $env:HERMES_FINANCE_FRONTEND_DIST = $frontendDist
         $env:UV_OFFLINE = "1"
         $env:UV_PROJECT_ENVIRONMENT = [IO.Path]::GetFullPath((Join-Path $backendDir ".venv"))
@@ -638,6 +641,10 @@ try {
             }
             else {
                 Clear-HermesUnpinnedDatabaseOverride -Checkout $repoRoot
+                if (-not $ExitAfterReady) {
+                    $cooperativeStop = $true
+                    $env:HERMES_FINANCE_STABLE_LAUNCHER = "$PID.$([Diagnostics.Process]::GetCurrentProcess().StartTime.ToFileTimeUtc())"
+                }
             }
             $backendArguments = @("run", "--locked", "--offline", "--no-sync", "hermes-finance-api")
         }
@@ -654,6 +661,7 @@ try {
         else {
             Write-Host "Starting Finance production backend..." -ForegroundColor Cyan
             $backendProcess = Start-Process -FilePath $uv -ArgumentList $backendArguments -WorkingDirectory $backendDir -NoNewWindow -PassThru
+            if ($cooperativeStop) { $null = $backendProcess.Handle }
         }
     }
     finally {
@@ -697,6 +705,10 @@ try {
     else {
         Write-Host "Press Ctrl+C to stop Finance." -ForegroundColor DarkGray
         while ($true) {
+            if ($cooperativeStop) {
+                if (-not $backendProcess.WaitForExit(1000)) { continue }
+                if ($backendProcess.ExitCode -eq 0) { break }
+            }
             Assert-ProcessRunning -Process $backendProcess -Name "Backend"
             if ($previewRequested) {
                 $current = Get-HermesPreviewProcessIdentity -Backend $backendProcess

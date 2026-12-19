@@ -752,6 +752,8 @@ test("source-first original → reviewed atomic DRAFT → GET → global Close; 
   expect(blocked.final_review.close_readiness.items).toContainEqual(
     expect.objectContaining({ code: "money_semantics_unsupported", severity: "hard_blocker" }),
   );
+  // The receipt appears before the month queries have finished refreshing.
+  await expect(page.getByRole("button", { name: "Обновить", exact: true })).toBeEnabled();
   await monthPanel(page, "close");
   await expect(page.getByRole("button", { name: "Закрыть месяц", exact: true })).toBeDisabled();
   const denied = await request.post("/api/months/2/close");
