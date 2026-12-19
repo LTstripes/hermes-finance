@@ -9,11 +9,14 @@ vi.mock("../api/client", async (importOriginal) => ({
   apiRequest: vi.fn(),
 }));
 const request = vi.mocked(apiRequest);
+const accounts = [
+  { id: 1, name: "Синтетика А", account_type: "iis" },
+  { id: 2, name: "Синтетика Б", account_type: "brokerage" },
+];
+const replacement = [{ ...accounts[0], id: 7 }];
+const reportForReplacement = { account_id: 7, account_name: accounts[0].name, account_type: "iis" };
 function start() {
-  request.mockReset().mockResolvedValueOnce([
-    { id: 1, name: "Синтетика А", account_type: "iis" },
-    { id: 2, name: "Синтетика Б", account_type: "brokerage" },
-  ]);
+  request.mockReset().mockResolvedValueOnce(accounts);
   render(
     <MemoryRouter>
       <AnnualTaxFacts year={2031} />
@@ -68,7 +71,11 @@ describe("Годовая сверка", () => {
     const other = { ...initial, account_name: "Новый счёт", account_type: "brokerage" };
     request
       .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(accounts)
       .mockResolvedValueOnce(other)
+      .mockResolvedValueOnce([
+        { ...accounts[0], name: other.account_name, account_type: other.account_type },
+      ])
       .mockResolvedValueOnce(other);
     await screen.findByText("Добавить строку документа");
     fireEvent.click(screen.getByText("Перечитать"));
@@ -82,7 +89,9 @@ describe("Годовая сверка", () => {
     start();
     request
       .mockResolvedValueOnce(initial)
-      .mockResolvedValueOnce({ ...initial, scope: "replacement" });
+      .mockResolvedValueOnce(accounts)
+      .mockResolvedValueOnce({ ...initial, scope: "replacement" })
+      .mockResolvedValueOnce(accounts);
     await screen.findByText("Добавить строку документа");
     fireEvent.click(screen.getByText("Перечитать"));
     expect(await screen.findByRole("alert")).toHaveTextContent("Выбери счёт снова");
@@ -102,7 +111,8 @@ describe("Годовая сверка", () => {
           details: [],
         }),
       )
-      .mockResolvedValueOnce({ ...initial, scope: "replacement" });
+      .mockResolvedValueOnce(replacement)
+      .mockResolvedValueOnce({ ...initial, ...reportForReplacement, scope: "replacement" });
     fireEvent.click(await screen.findByText("Исправить"));
     fireEvent.change(screen.getByLabelText("Сумма по документу, ₽"), { target: { value: "1,25" } });
     fireEvent.click(screen.getByText("Сохранить строку"));
@@ -112,9 +122,51 @@ describe("Годовая сверка", () => {
     await screen.findByText(/Выбери счёт снова/);
     expect(screen.queryByText("Сохранить строку")).toBeNull();
     expect(screen.queryByText("Добавить строку документа")).toBeNull();
-    fireEvent.change(screen.getByLabelText(/Счёт для сверки/), { target: { value: "1" } });
+    const select = screen.getByLabelText(/Счёт для сверки/);
+    expect(select).toHaveValue("0");
+    expect(screen.queryByRole("option", { name: /№1$/ })).toBeNull();
+    fireEvent.change(select, { target: { value: "7" } });
     fireEvent.click(await screen.findByText("Добавить строку документа"));
+    expect(request.mock.calls.at(-1)?.[0]).toBe("/api/annual-tax-facts?account_id=7&tax_year=2031");
     expect(screen.getByLabelText("Сумма по документу, ₽")).toHaveValue("");
+  });
+  it("refreshes a missing account, handles failure and an empty list, and never chooses its replacement", async () => {
+    start();
+    request
+      .mockRejectedValueOnce(
+        new ApiClientError(404, { code: "not_found", message: "deleted", details: [] }),
+      )
+      .mockRejectedValueOnce(new Error())
+      .mockResolvedValueOnce([{ id: 9, name: "Другой", account_type: "cash" }])
+      .mockResolvedValueOnce(replacement);
+    await screen.findByText(/Не удалось получить счета/);
+    expect(screen.getByLabelText(/Счёт для сверки/)).toBeDisabled();
+    fireEvent.click(screen.getByText("Перечитать"));
+    await screen.findByText(/пока нет брокерских/);
+    fireEvent.click(screen.getByText("Перечитать"));
+    await screen.findByRole("option", { name: /№7$/ });
+    expect(screen.getByLabelText(/Счёт для сверки/)).toHaveValue("0");
+    expect(request.mock.calls.slice(2).map(([path]) => path)).toEqual([
+      "/api/accounts",
+      "/api/accounts",
+      "/api/accounts",
+    ]);
+    expect(screen.queryByText("Добавить строку документа")).toBeNull();
+  });
+  it("drops deleted accounts on manual refresh while retaining the year", async () => {
+    start();
+    request
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce({ ...initial, tax_year: 2032 })
+      .mockResolvedValueOnce(replacement);
+    await screen.findByText("Добавить строку документа");
+    fireEvent.change(screen.getByLabelText("Год сверки"), { target: { value: "2032" } });
+    await screen.findByText("Добавить строку документа");
+    fireEvent.click(screen.getByText("Перечитать"));
+    await screen.findByRole("option", { name: /№7$/ });
+    expect(screen.getByLabelText("Год сверки")).toHaveValue(2032);
+    expect(screen.getByLabelText(/Счёт для сверки/)).toHaveValue("0");
+    expect(screen.queryByText("Добавить строку документа")).toBeNull();
   });
   it("restores the withdrawn head as a new revision", async () => {
     start();
@@ -124,16 +176,82 @@ describe("Годовая сверка", () => {
         withdrawn: [[{ id: 2, document: { ...doc, withdrawn: true } }]],
       })
       .mockResolvedValueOnce({ id: 3 })
+      .mockRejectedValueOnce(new Error())
       .mockResolvedValueOnce(saved);
     fireEvent.click(await screen.findByText("Восстановить или исправить"));
     expect(screen.queryByText("Отозвать строку")).toBeNull();
     fireEvent.click(screen.getByText("Сохранить строку"));
+    fireEvent.click(await screen.findByText("Повторить проверку"));
     await screen.findByText("Расходится");
     expect(request.mock.calls[2][1]).toMatchObject({
       method: "POST",
       body: { previous_id: 2, document: doc },
     });
   });
+
+  it("replays only the exact withdrawal on lost POST, then uses GET only for failed verification", async () => {
+    start();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(true);
+    request
+      .mockResolvedValueOnce(saved)
+      .mockRejectedValueOnce(
+        new ApiClientError(0, { code: "network_error", message: "offline", details: [] }),
+      )
+      .mockResolvedValueOnce({ id: 4 })
+      .mockRejectedValueOnce(new Error())
+      .mockResolvedValueOnce({
+        ...initial,
+        withdrawn: [[...saved.rows[0].history, { id: 4, document: { ...doc, withdrawn: true } }]],
+      });
+    fireEvent.click(await screen.findByText("Исправить"));
+    fireEvent.click(screen.getByText("Отозвать строку"));
+    confirm.mockRestore();
+    fireEvent.click(await screen.findByText("Повторить отзыв"));
+    const check = await screen.findByText("Повторить проверку");
+    expect(screen.queryByText("Сохранить строку")).toBeNull();
+    fireEvent.click(check);
+    await screen.findByText("Строка отозвана.");
+    expect(screen.getByText("Добавить строку документа")).toHaveFocus();
+    expect(request.mock.calls[2][1]).toMatchObject({
+      body: { previous_id: 3, document: { withdrawn: true } },
+    });
+    expect(request.mock.calls[3]).toEqual(request.mock.calls[2]);
+    expect(request.mock.calls.slice(2).map(([, init]) => init?.method)).toEqual([
+      "POST",
+      "POST",
+      "GET",
+      "GET",
+    ]);
+  });
+  it.each(["scope", "version"])(
+    "does not confirm a stale %s after readback retry",
+    async (reason) => {
+      start();
+      const history = [
+        ...saved.rows[0].history,
+        { id: 4, document: doc },
+        { id: 5, document: doc },
+      ];
+      request
+        .mockResolvedValueOnce(saved)
+        .mockResolvedValueOnce({ id: 4 })
+        .mockRejectedValueOnce(new Error())
+        .mockResolvedValueOnce({
+          ...saved,
+          scope: reason === "scope" ? "changed" : "epoch",
+          rows: [{ ...saved.rows[0], history }],
+        })
+        .mockResolvedValueOnce(replacement);
+      fireEvent.click(await screen.findByText("Исправить"));
+      fireEvent.click(screen.getByText("Сохранить строку"));
+      fireEvent.click(await screen.findByText("Повторить проверку"));
+      await screen.findByText(
+        reason === "scope" ? /Выбери счёт снова/ : /После записи строка изменилась/,
+      );
+      expect(screen.queryByText("Строка сохранена.")).toBeNull();
+      expect(request.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    },
+  );
 
   it("shows only the selected account and rejects a mismatched year", async () => {
     start();
@@ -146,6 +264,7 @@ describe("Годовая сверка", () => {
           }),
       )
       .mockResolvedValueOnce({ ...initial, account_id: 2, tax_year: 2032 })
+      .mockResolvedValueOnce(accounts)
       .mockResolvedValueOnce({
         ...initial,
         account_id: 2,
@@ -157,9 +276,9 @@ describe("Годовая сверка", () => {
     fireEvent.click(screen.getByText("Перечитать"));
     await screen.findByText(/За этот год нет поддерживаемых/);
     complete(saved);
-    await waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(5));
     expect(screen.queryByText("Справка А")).toBeNull();
-    expect(request.mock.calls[3][0]).toBe("/api/annual-tax-facts?account_id=2&tax_year=2031");
+    expect(request.mock.calls[4][0]).toBe("/api/annual-tax-facts?account_id=2&tax_year=2031");
   });
   it("retains the exact draft after failed readback and confirms the retry", async () => {
     start();
@@ -167,7 +286,6 @@ describe("Годовая сверка", () => {
       .mockResolvedValueOnce(initial)
       .mockResolvedValueOnce({ id: 3 })
       .mockRejectedValueOnce(new Error())
-      .mockResolvedValueOnce({ id: 3 })
       .mockResolvedValueOnce(saved);
     fireEvent.click(await screen.findByText("Добавить строку документа"));
     for (const [name, value] of [
@@ -183,10 +301,14 @@ describe("Годовая сверка", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Не удалось подтвердить");
     expect(screen.getByLabelText("Год сверки")).toBeDisabled();
     expect(screen.getByLabelText("Сумма по документу, ₽")).toHaveValue("0,00");
-    fireEvent.click(screen.getByText("Сохранить строку"));
+    fireEvent.click(await screen.findByText("Повторить проверку"));
     await screen.findByText("Расходится");
     expect(screen.getByText("0 ₽")).toBeVisible();
-    expect(request.mock.calls[2]).toEqual(request.mock.calls[4]);
+    expect(request.mock.calls.slice(2).map(([, init]) => init?.method)).toEqual([
+      "POST",
+      "GET",
+      "GET",
+    ]);
     expect(request.mock.calls[2][1]).toMatchObject({
       method: "POST",
       body: { account_id: 1, tax_year: 2031, scope: "epoch", document: doc },

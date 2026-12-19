@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { listAccounts } from "../api/accounts";
 import {
   type AnnualReport,
@@ -169,43 +169,73 @@ function empty(year: number, iis: boolean): TaxDocument {
 
 type Editor = { document: TaxDocument; original?: FactVersion };
 
-function Reconciliation({
-  accounts: initialAccounts,
-  initialYear,
-}: {
-  accounts: Account[];
-  initialYear: number;
-}) {
-  const [accounts, setAccounts] = useState(initialAccounts);
-  const [accountId, setAccount] = useState(accounts[0].id);
+function Reconciliation({ initialYear }: { initialYear: number }) {
+  const [accounts, setAccounts] = useState<Account[]>();
+  const [listFailed, setListFailed] = useState(false);
+  const [accountId, setAccount] = useState<number>();
   const [yearText, setYear] = useState(String(initialYear));
   const year = Number(yearText);
   const valid = /^[0-9]{4}$/.test(yearText) && year >= 1900;
-  const account = accounts.find((a) => a.id === accountId);
+  const account = accounts?.find((a) => a.id === accountId);
   const iis = account?.account_type === "iis";
   const [report, setReport] = useState<AnnualReport>();
   const prior = useRef<Pick<AnnualReport, "account_id" | "tax_year" | "scope"> | null>(null);
-  const [reload, setReload] = useState(0);
+  const [retry, setRetry] = useState<{ document: TaxDocument; id?: number }>();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [editor, setEditor] = useState<Editor>();
   const [saving, setSaving] = useState(false);
   const add = useRef<HTMLButtonElement>(null);
   const first = useRef<HTMLInputElement>(null);
+  const editing = !!editor;
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (editing) first.current?.focus();
+    else if (wasEditing.current) add.current?.focus();
+    wasEditing.current = editing;
+  }, [editing]);
   const doc = editor?.document;
   const original = editor?.original;
   function change(patch: Partial<TaxDocument>) {
     if (editor && doc) setEditor({ ...editor, document: { ...doc, ...patch } });
   }
+  const refreshAccounts = useCallback((reselect: boolean) => {
+    setEditor(undefined);
+    setRetry(undefined);
+    setReport(undefined);
+    setAccounts(undefined);
+    setListFailed(false);
+    if (reselect) setAccount(0);
+  }, []);
   useEffect(() => {
-    void reload;
+    if (accounts || listFailed) return;
+    const controller = new AbortController();
+    void listAccounts(controller.signal)
+      .then((rows) => {
+        if (controller.signal.aborted) return;
+        const fresh = rows.filter(
+          (a) => a.account_type === "iis" || a.account_type === "brokerage",
+        );
+        setAccounts(fresh);
+        setAccount((id) =>
+          id === undefined ? (fresh[0]?.id ?? 0) : fresh.some((a) => a.id === id) ? id : 0,
+        );
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setListFailed(true);
+      });
+    return () => controller.abort();
+  }, [accounts, listFailed]);
+  useEffect(() => {
     const controller = new AbortController();
     setReport(undefined);
     setError("");
     setNotice("");
-    if (!account) {
+    if (!accounts) return;
+    if (!account || !accountId) {
       prior.current = null;
-      setError("Сведения о счёте изменились. Старая форма закрыта. Выбери счёт снова.");
+      if (accounts.length)
+        setError("Сведения о счёте изменились. Старая форма закрыта. Выбери счёт снова.");
       return;
     }
     if (valid)
@@ -222,24 +252,19 @@ function Reconciliation({
             r.account_name !== account.name ||
             r.account_type !== account.account_type
           ) {
-            setAccounts((list) =>
-              list.map((a) =>
-                a.id === accountId
-                  ? { ...a, name: r.account_name, account_type: r.account_type }
-                  : a,
-              ),
-            );
-            setAccount(0);
+            refreshAccounts(true);
             return;
           }
           prior.current = { account_id: accountId, tax_year: year, scope: r.scope };
           setReport(r);
         })
-        .catch(() => {
-          if (!controller.signal.aborted) setError("Не удалось загрузить сверку.");
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          if (err instanceof ApiClientError && err.status === 404) refreshAccounts(true);
+          else setError("Не удалось загрузить сверку.");
         });
     return () => controller.abort();
-  }, [account, accountId, year, valid, reload]);
+  }, [accounts, account, accountId, year, valid, refreshAccounts]);
   function open(original?: FactVersion) {
     const document = original ? { ...original.document, withdrawn: false } : empty(year, iis);
     const stale = !!document.payment && !report?.payments[document.payment];
@@ -247,58 +272,74 @@ function Reconciliation({
     setEditor({ document, original });
     setError(stale ? "Прежняя выплата недоступна. Выбери выплату заново или измени охват." : "");
     setNotice("");
-    requestAnimationFrame(() => first.current?.focus());
   }
   function close() {
     setEditor(undefined);
+    setRetry(undefined);
     setError("");
-    requestAnimationFrame(() => add.current?.focus());
   }
-  function resetSelection() {
-    setEditor(undefined);
-    setReport(undefined);
-    setAccount(0);
-  }
-  async function write(document: TaxDocument) {
+  async function write(document: TaxDocument, acceptedId?: number) {
     if (!report || saving) return;
     setSaving(true);
     setError("");
-    let saved = false;
+    let id = acceptedId;
     try {
-      const { id } = await saveDocument(report, document, original?.id);
-      saved = true;
-      const latest = await annualReport(accountId, year);
-      const versions = [...latest.rows.map((r) => r.history), ...latest.withdrawn];
+      // Acknowledged writes are final. Only a missing acknowledgement can replay the same intent.
+      if (id === undefined) id = (await saveDocument(report, document, original?.id)).id;
+      const latest = await annualReport(report.account_id, report.tax_year);
       if (latest.scope !== report.scope) {
-        resetSelection();
+        refreshAccounts(true);
         return;
       }
-      if (!versions.some((h) => h.at(-1)?.id === id)) throw new Error();
+      const versions = [...latest.rows.map((r) => r.history), ...latest.withdrawn];
+      const history = versions.find((h) =>
+        h.some((v) => v.id === id && v.document.withdrawn === document.withdrawn),
+      );
+      if (!history) throw new Error();
       setReport(latest);
       close();
-      setNotice(document.withdrawn ? "Строка отозвана." : "Строка сохранена.");
+      if (history.at(-1)?.id !== id) {
+        setError("После записи строка изменилась. Показана её последняя версия.");
+        return;
+      }
+      setNotice(
+        document.withdrawn
+          ? "Строка отозвана."
+          : original?.document.withdrawn
+            ? "Строка восстановлена."
+            : "Строка сохранена.",
+      );
     } catch (err) {
       if (
         err instanceof ApiClientError &&
-        (err.code === "annual_tax_scope_changed" || (saved && err.status === 404))
+        (err.code === "annual_tax_scope_changed" || err.status === 404)
       ) {
-        resetSelection();
+        refreshAccounts(true);
         return;
       }
-      setError(
-        saved
-          ? "Запись сохранена. Не удалось подтвердить текущую версию. Повтори сохранение для проверки."
-          : err instanceof ApiClientError && err.status === 409
+      if (id !== undefined) {
+        setRetry({ document, id });
+        setError(
+          `${document.withdrawn ? "Отзыв принят." : original?.document.withdrawn ? "Восстановление принято." : "Строка сохранена."} Не удалось подтвердить текущую версию. Повтори проверку без новой записи.`,
+        );
+      } else if (!(err instanceof ApiClientError) || err.status === 0 || err.status >= 500) {
+        setRetry({ document });
+        setError("Ответ не получен. Можно повторить тот же запрос или перечитать данные.");
+      } else {
+        setRetry(undefined);
+        setError(
+          err.status === 409
             ? "Проверь период и выбранную выплату. Если строка уже есть или изменилась, перечитай сверку и исправь текущую версию."
             : "Сохранение не подтверждено. Проверь поля и повтори попытку.",
-      );
+        );
+      }
     } finally {
       setSaving(false);
     }
   }
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!doc) return;
+    if (!doc || retry) return;
     const amount = doc.kind === "benefit" ? null : normalizeMoneyInput(doc.amount ?? "");
     if (doc.kind !== "benefit" && (!amount || amount.startsWith("-"))) {
       setError("Введи неотрицательную сумму с точностью до копейки.");
@@ -309,9 +350,12 @@ function Reconciliation({
   return (
     <>
       <MonthNavigationGuard
-        dirty={!!editor}
-        pending={saving}
-        onDiscard={() => setEditor(undefined)}
+        dirty={!!editor && retry?.id === undefined}
+        pending={saving && retry?.id === undefined}
+        onDiscard={() => {
+          setRetry(undefined);
+          setEditor(undefined);
+        }}
       />
       <div className={styles.factFields}>
         <label>
@@ -328,12 +372,12 @@ function Reconciliation({
         <label>
           Счёт для сверки
           <select
-            disabled={!!editor}
-            value={accountId}
+            disabled={!!editor || !accounts?.length}
+            value={accountId ?? 0}
             onChange={(e) => setAccount(Number(e.target.value))}
           >
             {!account && <option value={0}>Выбери счёт</option>}
-            {accounts.map((a) => (
+            {accounts?.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name} · {a.account_type === "iis" ? "ИИС" : "Брокерский"} №{a.id}
               </option>
@@ -345,7 +389,8 @@ function Reconciliation({
             <button
               type="button"
               className={styles.toolbarButton}
-              onClick={() => setReload((n) => n + 1)}
+              disabled={!accounts && !listFailed}
+              onClick={() => refreshAccounts(false)}
             >
               Перечитать
             </button>
@@ -362,7 +407,13 @@ function Reconciliation({
           </>
         )}
       </div>
-      {!valid ? (
+      {listFailed ? (
+        <p role="alert">Не удалось получить счета. Нажми «Перечитать».</p>
+      ) : !accounts ? (
+        <p role="status">Загружаю счета…</p>
+      ) : !accounts.length ? (
+        <p>В справочнике пока нет брокерских счетов или ИИС.</p>
+      ) : !valid ? (
         <p role="alert">Введи год от 1900 до 9999.</p>
       ) : !report && !error ? (
         <p role="status">Загружаю сверку…</p>
@@ -370,7 +421,7 @@ function Reconciliation({
       {notice && <p role="status">{notice}</p>}
       {report && doc && (
         <form onSubmit={submit}>
-          <fieldset disabled={saving} className={styles.factFields}>
+          <fieldset disabled={saving || !!retry} className={styles.factFields}>
             <legend>{original ? "Исправление строки" : "Введено по документу"}</legend>
             <label>
               Тип документа
@@ -527,28 +578,56 @@ function Reconciliation({
                 />
               </label>
             )}
-            <button className={styles.toolbarButton} type="submit">
-              {saving ? "Сохраняю…" : "Сохранить строку"}
-            </button>
-            <button className={styles.toolbarButton} type="button" onClick={close}>
-              Отмена
-            </button>
-            {original && !original.document.withdrawn && (
-              <button
-                type="button"
-                className={styles.toolbarButton}
-                onClick={() => {
-                  if (window.confirm("Отозвать строку? Она останется в истории."))
-                    void write({ ...original.document, withdrawn: true });
-                }}
-              >
-                Отозвать строку
-              </button>
+            {!retry && (
+              <>
+                <button className={styles.toolbarButton} type="submit">
+                  {saving ? "Сохраняю…" : "Сохранить строку"}
+                </button>
+                <button className={styles.toolbarButton} type="button" onClick={close}>
+                  Отмена
+                </button>
+                {original && !original.document.withdrawn && (
+                  <button
+                    type="button"
+                    className={styles.toolbarButton}
+                    onClick={() => {
+                      if (window.confirm("Отозвать строку? Она останется в истории."))
+                        void write({ ...original.document, withdrawn: true });
+                    }}
+                  >
+                    Отозвать строку
+                  </button>
+                )}
+              </>
             )}
           </fieldset>
         </form>
       )}
       {error && <p role="alert">{error}</p>}
+      {retry && (
+        <div className={styles.factFields}>
+          <button
+            type="button"
+            className={styles.toolbarButton}
+            disabled={saving}
+            onClick={() => void write(retry.document, retry.id)}
+          >
+            {retry.id !== undefined
+              ? "Повторить проверку"
+              : retry.document.withdrawn
+                ? "Повторить отзыв"
+                : "Повторить сохранение"}
+          </button>
+          <button
+            type="button"
+            className={styles.toolbarButton}
+            disabled={saving}
+            onClick={() => refreshAccounts(false)}
+          >
+            Перечитать
+          </button>
+        </div>
+      )}
       {report && !editor && <Table report={report} edit={open} />}
     </>
   );
@@ -556,26 +635,6 @@ function Reconciliation({
 
 export function AnnualTaxFacts({ year }: { year: number }) {
   const [open, setOpen] = useState(false);
-  const [accounts, setAccounts] = useState<Account[]>();
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    if (!open) return;
-    const controller = new AbortController();
-    void listAccounts(controller.signal)
-      .then((rows) => {
-        if (!controller.signal.aborted)
-          setAccounts(
-            rows.filter((a) => a.account_type === "iis" || a.account_type === "brokerage"),
-          );
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setFailed(true);
-          setOpen(false);
-        }
-      });
-    return () => controller.abort();
-  }, [open]);
   return (
     <UiV2Panel
       eyebrow="По документам"
@@ -585,14 +644,7 @@ export function AnnualTaxFacts({ year }: { year: number }) {
       wide
       action={
         !open && (
-          <button
-            type="button"
-            className={styles.toolbarButton}
-            onClick={() => {
-              setOpen(true);
-              setFailed(false);
-            }}
-          >
+          <button type="button" className={styles.toolbarButton} onClick={() => setOpen(true)}>
             Открыть сверку
           </button>
         )
@@ -602,15 +654,7 @@ export function AnnualTaxFacts({ year }: { year: number }) {
         Взносы, статусы вычетов и выплаты по одному счёту. Расхождения показывают разницу между
         источниками и не определяют налог к уплате.
       </p>
-      {failed && <p role="alert">Не удалось получить счета. Попробуй открыть сверку ещё раз.</p>}
-      {open &&
-        (!accounts ? (
-          <p role="status">Загружаю счета…</p>
-        ) : accounts.length === 0 ? (
-          <p>В справочнике пока нет брокерских счетов или ИИС.</p>
-        ) : (
-          <Reconciliation accounts={accounts} initialYear={year} />
-        ))}
+      {open && <Reconciliation initialYear={year} />}
     </UiV2Panel>
   );
 }
