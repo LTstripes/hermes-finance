@@ -1,9 +1,15 @@
+import { Link, useSearchParams } from "react-router";
+import { performanceDetailHref } from "../capitalPerformanceContext";
 import sheet from "../ReportSheet.module.css";
 import { displayCompactRate, periodLabel, type Period } from "./model";
 import styles from "./AssetResult.module.css";
+import { canonicalId, validDetailPeriod } from "./navigation";
+import { portfolioSelectionQuery } from "./portfolioSelection";
+import { Info } from "./ReturnsInfo";
 
 type Rate = { value: string | null; reason: string | null };
 export type SelectedRates = {
+  membership_review?: { scope: "account" | "portfolio"; account_ids: number[] } | null;
   period: Period | null;
   xirr: Rate;
   twrr: Rate;
@@ -16,8 +22,8 @@ const reasons: Record<string, string> = {
   gold_funding: "Нужно подтвердить, с какого счёта оплачены сделки с золотом.",
   historical_fx: "Нужна подтверждённая оценка в рублях.",
   period: "Нужны две подтверждённые оценки на разные даты.",
-  membership: "Нужно подтвердить состав счетов за выбранный период.",
-  membership_history: "Нужно подтвердить состав счетов за выбранный период.",
+  membership: "Не удалось однозначно определить состав счетов за выбранный период.",
+  membership_history: "Не удалось однозначно определить состав счетов за выбранный период.",
   deposit_flows: "Нужны подтверждённые даты и суммы движений по вкладам.",
   gold_valuation: "Нужна подтверждённая стоимость остатка золота на границах периода.",
   class_flows: "Нужны оценки и полная история движений выбранных классов.",
@@ -31,10 +37,50 @@ const reasons: Record<string, string> = {
   xirr_root: "По этим потокам нельзя определить единственную годовую ставку.",
   twrr_base: "Для расчёта нужна положительная начальная стоимость.",
 };
+function membershipHref(data: SelectedRates, params: URLSearchParams) {
+  const review = data.membership_review;
+  const period = data.period;
+  const missing = [data.xirr, data.twrr].some(
+    (m) => m.value === null && (m.reason === "membership" || m.reason === "membership_history"),
+  );
+  if (!missing || !review || !validDetailPeriod(period)) return null;
+  if (
+    ["start", "end"].some((k) => params.getAll(k).length > 1) ||
+    (params.has("start") && params.get("start") !== period.start) ||
+    (params.has("end") && params.get("end") !== period.end)
+  )
+    return null;
+  const ids = review.account_ids;
+  if (
+    !ids.length ||
+    ids.some((id) => canonicalId(id) === null) ||
+    (review.scope === "account" && ids.length !== 1)
+  )
+    return null;
+  const href = performanceDetailHref({
+    ...period,
+    scope: review.scope,
+    accountId: review.scope === "account" ? ids[0] : null,
+    view: "accounts",
+  });
+  const extra = new URLSearchParams({
+    prepare_reason: "membership_history",
+    portfolio_selection: portfolioSelectionQuery(params),
+  });
+  if (ids.length === 1) extra.set("prepare_account", String(ids[0]));
+  return `${href}&${extra}#performance-preparation`;
+}
+
 export function PortfolioRates({ data }: { data: SelectedRates }) {
+  const [params] = useSearchParams();
+  const review = membershipHref(data, params);
   const fields = [
-    ["XIRR годовых", data.xirr],
-    ["TWRR за период", data.twrr],
+    ["XIRR годовых", data.xirr, "Годовая доходность с учётом дат и сумм вводов и выводов денег."],
+    [
+      "TWRR за период",
+      data.twrr,
+      "Доходность за указанный период без влияния внешних денежных потоков.",
+    ],
   ] as const;
   const messages = fields.map(([, m]) =>
     m.value === null
@@ -46,29 +92,39 @@ export function PortfolioRates({ data }: { data: SelectedRates }) {
     <section aria-label="Доходность выбранного состава">
       {data.period && <p className={styles.meta}>Расчёт за {periodLabel(data.period)}</p>}
       <div className={styles.rates}>
-        {fields.map(([name, metric], i) => (
+        {fields.map(([name, metric, explanation], i) => (
           <div key={name}>
             <span className={sheet.figureLabel}>{name}</span>
-            <strong>
-              {metric.value === null
-                ? "—"
-                : (i === 0 && data.estimate ? "≈ " : "") +
-                  displayCompactRate(
-                    {
-                      value: metric.value,
-                      unit: "fraction",
-                      method: "",
-                      reason_codes: [],
-                      estimate: false,
-                    },
-                    false,
-                  )}
-            </strong>
+            <div className={styles.rateValue}>
+              <strong>
+                {metric.value === null
+                  ? "—"
+                  : (i === 0 && data.estimate ? "≈ " : "") +
+                    displayCompactRate(
+                      {
+                        value: metric.value,
+                        unit: "fraction",
+                        method: "",
+                        reason_codes: [],
+                        estimate: false,
+                      },
+                      false,
+                    )}
+              </strong>
+              <Info label={name}>
+                <p>{explanation}</p>
+              </Info>
+            </div>
             {!same && messages[i] && <small className={styles.meta}>{messages[i]}</small>}
           </div>
         ))}
       </div>
       {same && <small className={styles.meta}>{messages[0]}</small>}
+      {review && (
+        <div>
+          <Link to={review}>Проверить состав счетов</Link>
+        </div>
+      )}
       {data.estimate && data.xirr.value !== null && (
         <small className={styles.meta}>Годовая ставка предварительная.</small>
       )}

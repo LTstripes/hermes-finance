@@ -485,6 +485,7 @@ export default function ReturnsPerformanceDiagnostics() {
   }, [context, closedSnapshots]);
 
   let content: React.ReactNode;
+  let membershipGaps: number[] = [];
   if (contextError?.code === "class_account_scope") {
     content = (
       <UiV2Notice title="По классам — только весь портфель">
@@ -537,6 +538,10 @@ export default function ReturnsPerformanceDiagnostics() {
     );
   } else {
     const readiness = readinessQuery.data as PerformanceReadiness;
+    membershipGaps =
+      readiness.diagnostics.find(
+        (d) => d.key === "membership_history" && hasWorkingAction(d.action.capability),
+      )?.refs.account_ids ?? [];
     const attribution = attributionQuery.data ?? null;
     const bridgeReady = context.scope !== "portfolio" || isQueryReady(attributionQuery);
     content = (
@@ -728,7 +733,11 @@ export default function ReturnsPerformanceDiagnostics() {
         />
       ) : null}
       {context && context.view === "accounts" ? (
-        <PerformancePreparation accounts={accounts} context={context} />
+        <PerformancePreparation
+          accounts={accounts}
+          context={context}
+          membershipGaps={readinessQuery.isPending ? undefined : membershipGaps}
+        />
       ) : null}
     </section>
   );

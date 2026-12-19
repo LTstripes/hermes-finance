@@ -84,8 +84,17 @@
 }
 .rates > div {
   display: grid;
+  align-content: start;
   gap: 3px;
   max-width: 32ch;
+}
+.rateValue {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.rateValue summary {
+  cursor: pointer;
 }
 .rates strong {
   font-family: var(--f-num);

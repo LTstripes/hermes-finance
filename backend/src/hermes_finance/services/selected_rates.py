@@ -77,7 +77,25 @@ def _full_account_rates(session, expected, explicit_account, start, end, *, exac
         or not expected.issubset(members)
         or (exact_members and members != expected)
     ):
-        return _missing("membership")
+        result = _missing("membership")
+        # A selection mismatch alone does not imply a repairable history gap.
+        # Project only the action from the very same readiness read.
+        for diagnostic in ready.diagnostics:
+            if (
+                diagnostic.key == "membership_history"
+                and diagnostic.action.kind == "review_scope"
+                and diagnostic.action.capability == "available"
+                and diagnostic.refs.account_ids
+            ):
+                gaps = set(diagnostic.refs.account_ids)
+                if expected - members <= gaps and (
+                    not exact_members or (gaps <= expected and members <= expected)
+                ):
+                    result["membership_review"] = dict(
+                        scope=scope.value, account_ids=list(diagnostic.refs.account_ids)
+                    )
+                break
+        return result
 
     selected_ids = expected if explicit_account else members
     if has_unlinked_savings_transfers(session, selected_ids, start, end):
@@ -215,18 +233,19 @@ def selected_rates(
         first, last = annual["first_operation_date"], annual["valuation_date"]
         if start is None or (start, end) == (first, last):
             period = {"start": first, "end": last} if first and last and first < last else None
-            twrr = _metric(reason="period")
+            account_rates = {"twrr": _metric(reason="period")}
             if ids and period:
-                twrr = _full_account_rates(
+                account_rates = _full_account_rates(
                     session, ids, len(ids) == 1, first, last, exact_members=len(ids) > 1
-                )["twrr"]
+                )
             return dict(
                 period=period,
                 xirr=_metric(
                     annual["rate"]["value"],
                     None if annual["rate"]["value"] is not None else "broker_history",
                 ),
-                twrr=twrr,
+                twrr=account_rates["twrr"],
+                membership_review=account_rates.get("membership_review"),
                 pnl_kopecks=annual["pnl"]["value"],
                 estimate=annual["rate"]["estimate"],
             )
