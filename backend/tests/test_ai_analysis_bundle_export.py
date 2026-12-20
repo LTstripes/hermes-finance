@@ -2079,6 +2079,109 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
     assert not any(isinstance(value, float) for value in _walk(payload))
 
 
+@pytest.mark.parametrize(
+    ("old", "current", "nullable"),
+    [
+        pytest.param(
+            {
+                "amount": _money("0"),
+                "nominal": {"amount": "1000", "currency": "USD"},
+                "money_flow_total": {"amount": "2345", "currency": "EUR"},
+            },
+            {
+                "amount": _money("15"),
+                "nominal": _money("1000"),
+                "money_flow_total": {"amount": "3000", "currency": "EUR"},
+            },
+            {},
+            id="amount-and-currency-deltas",
+        ),
+        pytest.param(
+            {"amount": {"amount": "10", "currency": "USD"}},
+            {"amount": _money("15")},
+            {},
+            id="both-changed",
+        ),
+        pytest.param({}, {"amount": _money("0")}, {}, id="first-amount"),
+        pytest.param(
+            {},
+            {"coupon_interest_rate": "12.5", "rate": "12.5"},
+            {"rate": None},
+            id="first-rate",
+        ),
+    ],
+)
+def test_ai_financial_review_exports_previous_event_values(
+    app_context: tuple[TestClient, Database],
+    monkeypatch: pytest.MonkeyPatch,
+    old: dict,
+    current: dict,
+    nullable: dict,
+) -> None:
+    from hermes_finance.services import instrument_reference
+
+    client, database = app_context
+    _seed_history(client)
+    before = {"kind": "CPN", "provider_event_id": "PRIVATE-OLD", **old}
+    after = {"kind": "CPN", "provider_event_id": "PRIVATE-NEW", "status": "EXECUTED", **current}
+    saved = {
+        "status": "current",
+        "reason_codes": [],
+        "data": {"catalog": {"name": "Synthetic Bond", "type": "bond"}, "source": "T-Invest"},
+        "groups": {},
+        "coverage": {},
+        "field_freshness": {},
+        "events": [
+            {
+                "kind": "CPN",
+                "data": after,
+                "previous_changed_content": instrument_reference._changed_before(before, after),
+                "last_seen_at": GENERATED_AT,
+                "last_confirmed_at": GENERATED_AT,
+            }
+        ],
+    }
+    original = deepcopy(saved)
+    monkeypatch.setattr(instrument_reference, "read_instrument_reference", lambda *_: saved)
+    with _forbid_sql_writes(database.engine):
+        response = client.get(
+            "/api/export/ai-financial-review/json", params={"generated_at": GENERATED_AT}
+        )
+    assert response.status_code == 200, response.text
+    section = response.json()["sections"]["instrument_reference_data"]
+    event = section["data"]["instruments"][0]["events"][0]
+    assert event["data"] == {"kind": "CPN", "status": "EXECUTED", **current}
+    assert event["previous_changed_content"] == {"status": None, **old, **nullable}
+    assert saved == original
+    comparison_schema = FINANCIAL_REVIEW_SCHEMA_PATH.with_name(
+        "ai_financial_review.v3_7.schema.json"
+    )
+    definitions = json.loads(comparison_schema.read_text(encoding="utf-8"))["$defs"]
+    Draft202012Validator(
+        {"$defs": definitions, "$ref": "#/$defs/instrument_reference_section"},
+        format_checker=FormatChecker(),
+    ).validate(section)
+
+
+def test_previous_event_content_leaves_invalid_values_for_schema_validation() -> None:
+    from hermes_finance.services.ai_financial_review import _previous_event_content
+
+    current = {"amount": _money("1"), "nominal": _money("200"), "money_flow_total": _money("123")}
+    definitions = _financial_review_validator().schema["$defs"]
+    validator = Draft202012Validator(
+        {"$defs": definitions, "$ref": "#/$defs/instrument_reference_event_previous"}
+    )
+    for invalid in (
+        {"amount": {}},
+        {"nominal": {"currency": None}},
+        {"money_flow_total": {"amount": "5", "extra": "bad"}},
+        {"unknown": None},
+        {"coupon_interest_rate": None},
+    ):
+        previous = _previous_event_content(invalid, current, set())
+        assert not validator.is_valid(previous)
+
+
 def test_ai_financial_review_uses_one_snapshot_when_price_changes_mid_read(
     app_context: tuple[TestClient, Database],
     monkeypatch: pytest.MonkeyPatch,
