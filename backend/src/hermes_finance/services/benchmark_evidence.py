@@ -103,6 +103,26 @@ def _native_endpoint(views, day, reviewed):
     return values.pop()[0], None
 
 
+def _settlement_views(views, earlier, first, last):
+    """Check previous crossings, corroboration and omissions on the trade day only."""
+    days, identities = set(), set()
+    for view in earlier + views:
+        for trade in view["document"].get("trades", []):
+            if _crosses_cutoff(trade, first, last):
+                days.add(trade["core"]["trade_time"][:10])
+                if trade.get("identity"):
+                    identities.add(trade["identity"])
+    return views + [
+        v
+        for v in earlier
+        if any(v["covered_from"] <= day <= v["covered_to"] for day in days)
+        or any(
+            t.get("identity") in identities or _crosses_cutoff(t, first, last)
+            for t in v["document"].get("trades", [])
+        )
+    ]
+
+
 def _native(session, native, start, end):
     selected, scope = _source_read_inputs(session, native)
     if scope != {native} or any(err or not view for _, view, err in selected):
@@ -118,16 +138,7 @@ def _native(session, native, start, end):
     # cutoff. Include its overlapping settlement evidence, never its balances
     # or cash flows. Unrelated history before those trades stays out of scope.
     earlier = [v for _, v, _ in selected if v["covered_to"] < first]
-    earliest = min(
-        (
-            trade["core"]["trade_time"][:10]
-            for v in earlier + views
-            for trade in v["document"].get("trades", [])
-            if _crosses_cutoff(trade, first, last)
-        ),
-        default=first,
-    )
-    settlement_views = views + [v for v in earlier if v["covered_to"] >= earliest]
+    settlement_views = _settlement_views(views, earlier, first, last)
     documents = [v["document"] for v in settlement_views]
     if any(_native_scope(doc) != scope for doc in documents):
         return None, ("overall_account_mapping_unproven",)

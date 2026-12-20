@@ -23,7 +23,7 @@ from hermes_finance.persistence import (
     InstrumentMarketMapping,
     InstrumentReferenceData,
 )
-from hermes_finance.services import benchmark, source_intake
+from hermes_finance.services import benchmark, benchmark_evidence, source_intake
 from hermes_finance.services.ai_financial_review import (
     AiFinancialReviewValidationError,
     validate_ai_financial_review,
@@ -297,6 +297,29 @@ def test_pre_window_settlement_crossing(tmp_path, source_returns_database_factor
             assert response.json()["reason_codes"][0] == expected
     finally:
         db.engine.dispose()
+
+
+def test_resolved_prior_trade_does_not_pull_in_unrelated_inferred_period():
+    core = {"trade_time": "2030-04-15"}
+    pending = dict(core=core, identity="pair", state="pending")
+    settled = pending | dict(
+        state="settled", settlement_date="2030-04-17", depo_settlement_date="2030-04-17"
+    )
+
+    def view(start, end, *trades, inferred=False):
+        warnings = ["period_inferred_from_content"] if inferred else []
+        return dict(
+            covered_from=start, covered_to=end, document=dict(trades=trades, warnings=warnings)
+        )
+
+    early = view("2030-04-01", "2030-04-15", pending)
+    full = view("2030-04-01", "2030-04-29", settled)
+    overlap = view("2030-04-14", "2030-04-18")
+    unrelated = view("2030-05-01", "2030-05-31", inferred=True)
+    current = view("2030-07-01", "2030-07-31")
+    assert benchmark_evidence._settlement_views(
+        [current], [early, full, overlap, unrelated], "2030-06-30", "2030-07-31"
+    ) == [current, early, full, overlap]
 
 
 def seed_closed(tmp_path, monkeypatch, *, isin=None):
