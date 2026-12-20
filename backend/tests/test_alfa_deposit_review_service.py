@@ -10,6 +10,7 @@ from hermes_finance.services.alfa_deposit_review import (
     DepositMovement,
     classify_deposit_row,
     reconcile_deposit,
+    reconcile_rollover,
 )
 
 START = date(2030, 4, 1)
@@ -179,3 +180,64 @@ def test_missing_and_unsupported_data_never_imply_zero():
     assert review(movement(2, -1, category=OWN), previous_kopecks=0).calculated_kopecks is None
     with pytest.raises(ValueError):
         review(row, deposit_type="other")
+
+
+def rollover(**changes):
+    return reconcile_rollover(
+        **{
+            "opening": movement(4, 100_000, OPENING.replace("TEST01", "TEST02")),
+            "principal_return": movement(2, 90_000),
+            "principal_reinvested_kopecks": 80_000,
+            "interest_payment": movement(3, 2_000, PAYOUT),
+            "interest_reinvested_kopecks": 1_500,
+            "other_savings_kopecks": 10_000,
+            "confirmed": True,
+            **changes,
+        }
+    )
+
+
+def test_only_confirmed_reinvested_parts_explain_opening_without_counting_interest_twice():
+    result = rollover()
+    assert result.opening_kopecks == 100_000
+    assert result.principal_return_kopecks == 90_000
+    assert result.principal_reinvested_kopecks == 80_000
+    assert result.interest_reinvested_kopecks == 1_500
+    assert result.other_savings_kopecks == 10_000
+    assert result.new_money_kopecks is None
+    assert result.unallocated_kopecks == 8_500
+    assert rollover(new_money_kopecks=0).new_money_kopecks == 0
+    assert rollover(new_money_kopecks=8_500).unallocated_kopecks == 0
+    for flag in (False, "true", 1):
+        pending = rollover(confirmed=flag)
+        assert pending.unallocated_kopecks == pending.opening_kopecks
+        assert pending.principal_return_kopecks is pending.principal_reinvested_kopecks is None
+        assert pending.interest_reinvested_kopecks is pending.other_savings_kopecks is None
+        assert pending.new_money_kopecks is None
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"principal_return": movement(2, -90_000)},
+        {"principal_return": movement(3, 90_000)},
+        {"principal_return": movement(2, 90_000, PAYOUT)},
+        {"principal_return": movement(2, 90_000, SAVINGS, category="Накопления")},
+        {"principal_return": movement(2, 90_000, OPENING)},
+        {"principal_return": movement(2, 90_000, day=3)},
+        {"principal_return": None},
+        {"opening": movement(4, 100_000)},
+        {"interest_payment": movement(3, 2_000)},
+        {"interest_payment": movement(3, 2_000, PAYOUT.replace("TEST01", "TEST02"))},
+        {"interest_payment": None},
+        {"interest_reinvested_kopecks": 2_001},
+        {"principal_reinvested_kopecks": 90_001, "other_savings_kopecks": None},
+        {"new_money_kopecks": 8_501},
+        {"new_money_kopecks": True},
+        {"new_money_kopecks": "0"},
+        {"other_savings_kopecks": -1},
+    ],
+)
+def test_rollover_rejects_double_counting_and_invalid_or_unsupported_allocations(changes):
+    with pytest.raises(ValueError):
+        rollover(**changes)

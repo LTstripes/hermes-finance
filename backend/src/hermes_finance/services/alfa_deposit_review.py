@@ -225,3 +225,95 @@ def reconcile_deposit(
         unknown_lines=tuple(r.line for r in unknown),
         messages=tuple(messages),
     )
+
+
+@dataclass(frozen=True)
+class RolloverReview:
+    opening_kopecks: int
+    unallocated_kopecks: int
+    principal_return_kopecks: int | None = None
+    principal_reinvested_kopecks: int | None = None
+    interest_reinvested_kopecks: int | None = None
+    other_savings_kopecks: int | None = None
+    new_money_kopecks: int | None = None
+
+
+def reconcile_rollover(
+    *,
+    opening: AlfaRow,
+    principal_return: AlfaRow | None = None,
+    principal_reinvested_kopecks: int | None = None,
+    interest_payment: AlfaRow | None = None,
+    interest_reinvested_kopecks: int | None = None,
+    other_savings_kopecks: int | None = None,
+    new_money_kopecks: int | None = None,
+    confirmed: bool = False,
+) -> RolloverReview:
+    """Explain one opening from distinct credits in one CSV, without adjusting balances.
+
+    The owner must confirm the link and each disjoint amount. Only a credit to the
+    receiving account confirmed entirely as principal qualifies as principal_return.
+    Never infer repayment from a description, debit, matching amount or date. Neither
+    an opening nor interest qualifies. New money excludes the owner's other savings.
+    """
+    rows = [opening, *(r for r in (principal_return, interest_payment) if r is not None)]
+    if any(
+        not isinstance(r, AlfaRow)
+        or type(r.line) is not int
+        or r.line < 2
+        or type(r.amount_kopecks) is not int
+        or not 0 < r.amount_kopecks <= _MAX_STORED
+        or not _eligible(r)
+        or r.direction != "Пополнение"
+        or not _ACCOUNT_NUMBER.fullmatch(r.fields["accountNumber"].strip())
+        for r in rows
+    ):
+        raise ValueError("Нужны проведённые рублёвые зачисления с полными номерами счетов.")
+    if len({r.line for r in rows}) != len(rows):
+        raise ValueError("Одна строка выписки не может использоваться дважды.")
+    if any(r.transaction_date > opening.transaction_date for r in rows):
+        raise ValueError("Источник зачислен после открытия вклада.")
+    movement = classify_deposit_row(opening)
+    if not movement or movement.kind != "deposit_opening":
+        raise ValueError("Не подтверждено открытие нового вклада.")
+    if principal_return is not None:
+        principal = classify_deposit_row(principal_return)
+        if principal and principal.kind != "own_transfer":
+            raise ValueError("Открытие и проценты нельзя зачесть как возврат тела.")
+    if interest_payment is not None:
+        interest = classify_deposit_row(interest_payment)
+        if (
+            not interest
+            or interest.kind != "deposit_interest"
+            or _contract(interest_payment) == _contract(opening)
+        ):
+            raise ValueError("Нужна отдельная выплата процентов по прежнему вкладу.")
+    parts = (
+        principal_reinvested_kopecks,
+        interest_reinvested_kopecks,
+        other_savings_kopecks,
+        new_money_kopecks,
+    )
+    known = [amount for amount in parts if amount is not None]
+    if (
+        any(type(amount) is not int or amount < 0 for amount in known)
+        or sum(known) > opening.amount_kopecks
+    ):
+        raise ValueError("Проверьте разбивку суммы открытия в копейках.")
+    for amount, source in (
+        (principal_reinvested_kopecks, principal_return),
+        (interest_reinvested_kopecks, interest_payment),
+    ):
+        if amount and (source is None or amount > source.amount_kopecks):
+            raise ValueError("Нет подтверждённого зачисления на указанную сумму переноса.")
+    if confirmed is not True:
+        return RolloverReview(opening.amount_kopecks, opening.amount_kopecks)
+    return RolloverReview(
+        opening_kopecks=opening.amount_kopecks,
+        unallocated_kopecks=opening.amount_kopecks - sum(known),
+        principal_return_kopecks=principal_return.amount_kopecks if principal_return else None,
+        principal_reinvested_kopecks=principal_reinvested_kopecks,
+        interest_reinvested_kopecks=interest_reinvested_kopecks,
+        other_savings_kopecks=other_savings_kopecks,
+        new_money_kopecks=new_money_kopecks,
+    )
