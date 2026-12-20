@@ -1,11 +1,17 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
 import type { ExceptionGroup, SpendingException, SpendingHistoryItem } from "../../api/spending";
 import { pluralRu } from "../../lib/format";
 import { spendingComparisonNote, spendingMonthForm } from "../uiV2Copy";
-import { coverageLabel } from "./common";
+import { comparisonPeriod, coverageLabel, signedPercent } from "./common";
+import { HistoryChart } from "./SpendingCharts";
 import { needsDecision, SpendingExceptions } from "./SpendingExceptions";
 import { previewProblem } from "./previewCopy";
+
+vi.mock("../../components/charts/CssResponsiveContainer", () => ({
+  CssResponsiveContainer: () => null,
+}));
 
 const history: SpendingHistoryItem = {
   month: "2026-10",
@@ -14,6 +20,8 @@ const history: SpendingHistoryItem = {
   partial: false,
   has_statement: true,
   has_manual: true,
+  statement_account_count: 2,
+  included_sources: ["alfa_csv", "manual_md"],
   coverage: { from: null, to: null, full: true },
   by_type: { mandatory: null, comfortable: null, other: null },
   refunds_total: null,
@@ -21,17 +29,70 @@ const history: SpendingHistoryItem = {
 };
 
 describe("spending status and comparison", () => {
+  it("keeps exact totals, unrecorded months and keyboard selection in a single history tooltip", async () => {
+    const select = vi.fn();
+    const user = userEvent.setup();
+    const amount = { amount: "-123.45", currency: "RUB" };
+    const items = [
+      { ...history, month: "2026-08", loaded: false },
+      { ...history, month: "2026-09", total: amount, refunds_total: amount },
+      { ...history, total: history.month_entries_total },
+    ];
+    render(<HistoryChart items={items} selected={history.month} selectMonth={select} />);
+    const september = screen.getByRole("button", { name: /Сентябрь/ });
+    fireEvent.pointerEnter(september);
+    expect(screen.getByRole("tooltip")).toHaveTextContent(/Возвраты.*−123,45/);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.pointerEnter(september);
+    fireEvent.pointerLeave(september);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    await user.tab();
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Нет данных");
+    await user.keyboard("{ArrowRight}{ArrowRight}");
+    expect(screen.getByRole("tooltip")).toHaveTextContent(/Октябрь.*Итого.*0 ₽/);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    await user.keyboard("{ArrowLeft}{Enter}");
+    expect(september).toHaveFocus();
+    expect(select).toHaveBeenCalledWith("2026-09");
+  });
+
+  it("distinguishes zero change from a small change", () => {
+    expect(signedPercent("0.00")).toBe("0,0%");
+    expect(signedPercent("-0.25", true)).toBe("▼ 0,3%");
+  });
+
   it.each([
-    [{}, "Выписка + ручной файл"],
-    [{ has_manual: false }, "Только выписка"],
-    [{ has_statement: false }, "Только ручной файл"],
+    [{}, "Альфа + ручной файл"],
+    [
+      { included_sources: ["alfa_csv", "expense_entries"], has_manual: false },
+      "Альфа + записи отчёта",
+    ],
+    [{ included_sources: ["manual_md"], has_statement: false }, "Ручной файл"],
+    [{ included_sources: ["alfa_csv"] }, "Альфа"],
+    [{ included_sources: [] }, "Нет учтённых операций"],
     [
       { partial: true, coverage: { from: "2026-10-01", to: "2026-10-16", full: false } },
-      "Частично: 01.10–16.10",
+      "Альфа + ручной файл · частично · 01.10–16.10",
     ],
     [{ loaded: false }, "Нет данных"],
-  ])("reads coverage from backend (%j)", (patch, label) => {
-    expect(coverageLabel({ ...history, ...patch })).toBe(label);
+  ] as [Partial<SpendingHistoryItem>, string][])(
+    "reads coverage from backend (%j)",
+    (patch, label) => {
+      expect(coverageLabel({ ...history, ...patch })).toBe(label);
+    },
+  );
+
+  it.each([
+    [["2026-01"], "1 месяц · январь 2026"],
+    [["2026-01", "2026-02"], "2 месяца · январь–февраль 2026"],
+    [["2025-11", "2025-12", "2026-01"], "3 месяца · ноябрь 2025–январь 2026"],
+    [["2026-03", "2026-05", "2026-08"], "3 месяца · март, май, август 2026"],
+  ] as [string[], string][])("shows the actual months %j", (months, label) => {
+    expect(comparisonPeriod(months.map((month) => ({ month }))).replaceAll("\u00a0", " ")).toEqual(
+      label,
+    );
   });
 
   it("declines every month and reports exactly one comparison gap", () => {
@@ -59,9 +120,9 @@ describe("spending status and comparison", () => {
         { month: "2026-06", has_manual: false },
         { month: "2026-09", has_manual: false },
       ]),
-    ).toBe("Сравнение неточное: в июне и сентябре нет ручного файла, траты там могли быть выше.");
+    ).toBe("В июне и сентябре нет ручного файла.");
     expect(spendingComparisonNote(false, [{ month: "2026-06", has_manual: true }])).toBe(
-      "Сравнение неточное: в этом месяце нет ручного файла, наличные и Сбер не учтены.",
+      "В этом месяце нет ручного файла.",
     );
     expect(spendingComparisonNote(true, [{ month: "2026-06", has_manual: true }])).toBeNull();
     expect(spendingComparisonNote(false, [{ month: "2026-06", has_manual: false }])).toBeNull();

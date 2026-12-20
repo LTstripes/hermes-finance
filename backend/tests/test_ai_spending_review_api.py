@@ -66,7 +66,7 @@ def test_sparse_history_in_one_read_snapshot_preserves_unknown_zero_and_full_sta
     report = response.json()
     assert set(report) == {"schema_name", "schema_version", "currency", "months", "gaps", "notes"}
     assert report["schema_name"] == "hermes.finance.ai_spending_review"
-    assert report["schema_version"] == "1.0.0"
+    assert report["schema_version"] == "1.1.0"
     assert report["currency"] == "RUB"
     assert report["gaps"] == [{"from": "1901-01", "to": "2030-08"}]
     empty, entries, bank = report["months"]
@@ -77,11 +77,19 @@ def test_sparse_history_in_one_read_snapshot_preserves_unknown_zero_and_full_sta
     assert entries["month"] == "2030-09"
     assert entries["coverage_kind"] == "not_loaded"
     assert entries["has_month_entries"] and entries["total"] is None
+    assert entries["statement_account_set"] is None and entries["statement_account_count"] == 0
+    assert entries["by_source"] == {"expense_entries": "90071992547409.93"}
     assert entries["known_subtotal"] == entries["by_type"]["mandatory"] == "90071992547409.93"
     assert bank == {
         "month": MONTH,
         "coverage_kind": "statement_only",
         "statement_full": True,
+        "statement_from": "2030-10-01",
+        "statement_to": "2030-10-31",
+        "statement_account_count": 1,
+        "statement_account_set": 1,
+        "processing": {"count": 0, "amount": "0.00"},
+        "by_source": {"alfa_csv": "0.01"},
         "has_month_entries": False,
         "open_questions": 0,
         "total": "0.01",
@@ -90,6 +98,47 @@ def test_sparse_history_in_one_read_snapshot_preserves_unknown_zero_and_full_sta
         "by_type": {"mandatory": "0.00", "comfortable": "0.00", "other": "0.01"},
         "by_category": [{"name": "Продукты", "amount": "0.01", "refunds": "0.00"}],
     }
+
+
+def test_file_local_account_sets_and_included_processing_survive_a_zero_total(db):
+    with db.session_factory() as session:
+        for month, account in [(8, "A"), (9, "B")]:
+            upload(
+                session,
+                csv_file(
+                    bank_row(
+                        operationDate=f"03.{month:02d}.2030", accountNumber=f"SYNTHETIC-{account}"
+                    )
+                ),
+                month=f"2030-{month:02d}",
+            )
+        fields = dict(amount="123.45", status="В обработке")
+        named_upload(
+            session,
+            csv_file(
+                bank_row(**fields),
+                bank_row(type="Пополнение", **fields),
+                bank_row(category="Между своими счетами", **fields),
+            ),
+        )
+        session.commit()
+    with TestClient(create_app(db)) as client:
+        export = client.get(URL)
+        assert "SYNTHETIC" not in export.text
+        months = export.json()["months"]
+        assert [m["statement_account_set"] for m in months] == [1, 2, 1]
+        assert months[-1]["processing"] == {"count": 1, "amount": "123.45"}
+        with db.session_factory() as session:
+            refund = diary.read_month(session, MONTH)["exceptions"][0]
+            diary.decide_operation(session, refund["id"], action="refund", category="Продукты")
+            session.commit()
+        saved = client.get(f"/api/spending/months/{MONTH}").json()
+        assert saved["processing_count"] == 2
+        assert saved["processing_total"]["amount"] == "0.00"
+        result = client.get(URL).json()["months"][-1]
+        assert result["processing"] == {"count": 2, "amount": "0.00"}
+        assert result["by_source"] == {"alfa_csv": "0.00"}
+        assert result["total"] == "0.00" and result["open_questions"] == 0
 
 
 def test_effective_categories_refunds_and_private_data_boundaries(db):
@@ -177,6 +226,8 @@ def test_report_candidate_counts_both_amounts_until_linked(db):
 
     pending, saved = _check_duplicate_review(db, total="1000.02", questions=1)
     assert pending["has_month_entries"] and pending["coverage_kind"] == "statement_only"
+    assert pending["by_source"] == {"alfa_csv": "500.01", "expense_entries": "500.01"}
+    assert saved["included_sources"] == ["alfa_csv", "expense_entries"]
     (candidate,) = saved["month_link_candidates"]
     assert candidate["expense_entry_id"] == expense_id
     assert candidate["operation_ids"] == [bank["id"]]
@@ -188,6 +239,8 @@ def test_report_candidate_counts_both_amounts_until_linked(db):
     linked, saved = _check_duplicate_review(db, total="500.01", questions=0)
     assert saved["month_link_candidates"] == []
     assert linked["has_month_entries"]
+    assert saved["included_sources"] == ["alfa_csv"]
+    assert linked["by_source"] == {"alfa_csv": "500.01"}
     assert linked["by_type"] == {"mandatory": "0.00", "comfortable": "0.00", "other": "500.01"}
 
 

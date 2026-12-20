@@ -1168,9 +1168,9 @@ def test_comparison_skips_partial_and_takes_three_latest_full_months(session):
     comparison = result["comparison"]
     assert comparison["average_total"]["amount"] == "200.00"
     assert comparison["delta_percent"] == "150.00"
-    assert comparison["months"] == [
-        dict(month=f"2030-{m:02d}", has_manual=False) for m in (6, 8, 9)
-    ]
+    assert [m["month"] for m in comparison["months"]] == ["2030-06", "2030-08", "2030-09"]
+    assert all(m["same_accounts"] and not m["has_manual"] for m in comparison["months"])
+    assert comparison["same_accounts"] is None
     assert comparison["caveat"] == "missing_manual"
     food = next(category for category in result["categories"] if category["name"] == "Продукты")
     new = next(category for category in result["categories"] if category["name"] == "Новая")
@@ -1181,6 +1181,46 @@ def test_comparison_skips_partial_and_takes_three_latest_full_months(session):
     )
     assert new["average_3m"]["amount"] == "0.00" and new["delta_percent"] is None and new["is_new"]
     assert diary.read_month(session, "2030-07")["comparison"] is None
+
+
+def test_comparison_uses_full_account_sets_without_replacing_the_default_sample(session):
+    # Same number of accounts is not the same set. Order and repeated appearances do not matter.
+    for month, last, accounts in [
+        (5, 31, "BA"),
+        (6, 30, "AC"),
+        (7, 15, "AB"),
+        (8, 31, "CD"),
+        (9, 30, "AB"),
+        (10, 31, "BA"),
+    ]:
+        result = named_upload(
+            session,
+            csv_file(
+                *[
+                    bank_row(
+                        operationDate=f"03.{month:02d}.2030",
+                        accountNumber=f"SYNTHETIC-{key}",
+                        amount=str(month),
+                    )
+                    for key in accounts
+                ]
+            ),
+            month=f"2030-{month:02d}",
+            filename=f"Statement 01.{month:02d}.2030 - {last}.{month:02d}.2030.CSV",
+        )
+        if month == 6:
+            assert result["comparison"]["same_accounts"] is None
+            assert not result["comparison"]["months"][0]["same_accounts"]
+    assert result["statement_account_count"] == 2
+    ordinary = result["comparison"]
+    assert [item["same_accounts"] for item in ordinary["months"]] == [False, False, True]
+    assert ordinary["average_total"]["amount"] == "15.33"
+    assert result["categories"][0]["average_3m"] == ordinary["average_total"]
+    alternate = ordinary["same_accounts"]
+    assert [item["month"] for item in alternate["months"]] == ["2030-05", "2030-09"]
+    assert alternate["average_total"]["amount"] == "14.00"
+    assert alternate["delta_percent"] == "42.86"
+    assert "SYNTHETIC" not in str(ordinary)
 
 
 def test_shares_sources_processing_returns_top_daily_and_category_history(session):

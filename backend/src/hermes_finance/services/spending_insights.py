@@ -40,6 +40,15 @@ def delta(current: int, average: Decimal) -> str | None:
     )
 
 
+def statement_account_sets(uploads: list[SpendingUpload]) -> dict[str, frozenset[str]]:
+    """Keep account values inside the reader. Only compare sets or publish counts."""
+    accounts = defaultdict(set)
+    for upload in uploads:
+        if upload.source == "alfa_csv":
+            accounts[upload.month].add(upload.account)
+    return {month: frozenset(values) for month, values in accounts.items()}
+
+
 def coverage_status(
     session: Session, month: str, overrides: list[dict] | None = None, *, saved_uploads=None
 ) -> dict:
@@ -93,6 +102,7 @@ def coverage_status(
         common_from = common_to = None
     return dict(
         has_statement=has_statement,
+        statement_account_count=len(statements),
         has_manual=has_manual,
         coverage={
             "from": common_from,
@@ -353,6 +363,61 @@ def _daily(result: dict, *, today: date | None = None) -> list[dict]:
     return points if result["loaded"] else []
 
 
+def _comparison(session: Session, result: dict, previous: dict) -> tuple[dict | None, list[dict]]:
+    if not result["loaded"] or result["partial"]:
+        return None, []
+    accounts = statement_account_sets(diary._objects(session, SpendingUpload))
+    current = accounts.get(result["month"])
+    recent, matching = [], []
+    # Full months require a statement. Skip non-matching uploads once the
+    # ordinary sample is full, even if the same accounts last appeared years ago.
+    for month in sorted(accounts, reverse=True):
+        if month >= result["month"]:
+            continue
+        same = accounts[month] == current
+        if len(recent) == 3 and not same:
+            continue
+        past = previous if month == previous["month"] else diary.read_month_base(session, month)
+        if not past["coverage"]["full"] or past["total_kopecks"] is None:
+            continue
+        if len(recent) < 3:
+            recent.append(past)
+        if same:
+            matching.append(past)
+            if len(matching) == 3:
+                break
+    if not recent:
+        return None, []
+
+    def summarize(sample):
+        average = Decimal(sum(past["total_kopecks"] for past in sample)) / len(sample)
+        return dict(
+            average_total=money(average),
+            delta_percent=delta(result["total_kopecks"], average)
+            if result["total_kopecks"] is not None
+            else None,
+            months=[
+                dict(
+                    month=past["month"],
+                    has_manual=past["has_manual"],
+                    statement_account_count=past["statement_account_count"],
+                    same_accounts=accounts[past["month"]] == current,
+                    included_sources=list(past["sources"]),
+                )
+                for past in reversed(sample)
+            ],
+        )
+
+    comparison = summarize(recent)
+    comparison["caveat"] = (
+        "missing_manual"
+        if result["has_manual"] and any(not past["has_manual"] for past in recent)
+        else None
+    )
+    comparison["same_accounts"] = summarize(matching) if matching and matching != recent else None
+    return comparison, recent
+
+
 def enrich_month(session: Session, result: dict) -> dict:
     month = result["month"]
     result["total"] = money(result["total_kopecks"]) if result["loaded"] else None
@@ -365,6 +430,7 @@ def enrich_month(session: Session, result: dict) -> dict:
         sources[_source(item)] += item["amount_kopecks"]
         types[item["expense_type"]] += item["amount_kopecks"]
     result["by_source"] = {key: money(value) for key, value in sources.items()}
+    result["included_sources"] = list(result["sources"])
     result["by_type"] = {
         key: money(value) if result["loaded"] else None for key, value in types.items()
     }
@@ -404,34 +470,7 @@ def enrich_month(session: Session, result: dict) -> dict:
         undated_total=money(result["undated_kopecks"] - sources["month_entries"]),
         month_entries_total=money(sources["month_entries"]),
     )
-    comparison_months = []
-    if result["loaded"] and not result["partial"]:
-        for candidate in reversed(diary.known_months(session)):
-            if candidate >= month:
-                continue
-            past = diary.read_month_base(session, candidate)
-            if past["loaded"] and past["coverage"]["full"] and past["total_kopecks"] is not None:
-                comparison_months.append(past)
-                if len(comparison_months) == 3:
-                    break
-    result["comparison"] = None
-    if comparison_months:
-        average = sum(
-            (Decimal(past["total_kopecks"]) for past in comparison_months), Decimal(0)
-        ) / len(comparison_months)
-        result["comparison"] = dict(
-            average_total=money(average),
-            delta_percent=delta(result["total_kopecks"], average)
-            if result["total_kopecks"] is not None
-            else None,
-            months=[
-                dict(month=past["month"], has_manual=past["has_manual"])
-                for past in reversed(comparison_months)
-            ],
-            caveat="missing_manual"
-            if result["has_manual"] and any(not past["has_manual"] for past in comparison_months)
-            else None,
-        )
+    result["comparison"], comparison_months = _comparison(session, result, previous)
     previous_sums = []
     for past in comparison_months:
         sums = defaultdict(int)
@@ -554,7 +593,9 @@ def history(
                 coverage=result["coverage"],
                 partial=result["partial"],
                 has_statement=result["has_statement"],
+                statement_account_count=result["statement_account_count"],
                 has_manual=result["has_manual"],
+                included_sources=sorted({item["source"] for item in contributions}),
                 month_entries_total=money(entries),
             )
         )
@@ -698,7 +739,7 @@ def enrich_preview(
     ]
     public["technical"] = dict(count=len(technical), items=technical)
     public["processing"] = dict(
-        count=sum(row["included"] and row["status"] == "В обработке" for row in effective),
+        count=public["after"]["processing_count"],
         amount=money(public["after"]["pending_kopecks"]),
     )
 

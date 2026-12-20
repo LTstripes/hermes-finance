@@ -291,7 +291,20 @@ def review(
         ],
         full_month_confirmed=full_month,
         diary={
-            **{k: p[k] for k in ("added", "changed", "removed", "total_before", "total_after")},
+            **{
+                k: p[k]
+                for k in (
+                    "added",
+                    "changed",
+                    "removed",
+                    "total_before",
+                    "total_after",
+                    "processing",
+                    "coverage_kind",
+                    "statement_account_count",
+                    "included_sources",
+                )
+            },
             "coverage": {
                 k: v.isoformat() if k in ("from", "to") and v else v
                 for k, v in p["coverage"].items()

@@ -628,7 +628,7 @@ def _read(
     day_sources = defaultdict(lambda: defaultdict(int))
     origins = defaultdict(int)
     detail_sources = {key: defaultdict(int) for key in ("undated", "returns", "pending")}
-    pending = returns = undated = 0
+    pending = processing_count = returns = undated = 0
     for item in contributions:
         amount = item["amount_kopecks"]
         item["category_id"] = category_index.resolve(item["category"])
@@ -647,10 +647,11 @@ def _read(
             undated += amount
             detail_sources["undated"][item["source"]] += amount
         if item["pending"]:
+            processing_count += 1
+            pending += amount
             detail_sources["pending"][item["source"]] += amount
         if amount < 0:
             detail_sources["returns"][item["source"]] += amount
-        pending += amount if item["pending"] else 0
         returns += amount if amount < 0 else 0
     reviews = [
         dict(id=r.id, reason=r.reason, previous=json.loads(r.previous_json))
@@ -707,6 +708,7 @@ def _read(
         undated_kopecks=undated,
         returns_kopecks=returns,
         pending_kopecks=pending,
+        processing_count=processing_count,
         sources=dict(sorted(sources.items())),
         origins=dict(sorted(origins.items())),
         detail_sources={key: dict(sorted(value.items())) for key, value in detail_sources.items()},

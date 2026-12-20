@@ -43,6 +43,12 @@ function historyItem(month: string, hasData: boolean): SpendingHistoryItem {
     partial,
     has_statement: hasData,
     has_manual: hasData && month !== "2026-09",
+    statement_account_count: hasData ? 2 : 0,
+    included_sources: !hasData
+      ? []
+      : month === "2026-09"
+        ? ["alfa_csv", "expense_entries"]
+        : ["alfa_csv", "manual_md", "expense_entries"],
     refunds_total: hasData ? money("-250") : null,
     month_entries_total: money(hasData ? "35000" : "0"),
   };
@@ -77,6 +83,7 @@ const monthData: SpendingMonth = {
     month_entries: money("35000"),
   },
   processing_total: money("4000"),
+  processing_count: 1,
   categories: [
     {
       ...categories[0],
@@ -112,9 +119,14 @@ const monthData: SpendingMonth = {
     average_total: money("43000"),
     delta_percent: "19.8",
     months: [
-      { month: "2026-06", has_manual: true },
-      { month: "2026-09", has_manual: false },
+      { ...historyItem("2026-06", true), same_accounts: true },
+      { ...historyItem("2026-09", true), same_accounts: false },
     ],
+    same_accounts: {
+      average_total: money("51500"),
+      delta_percent: "0.00",
+      months: [{ ...historyItem("2026-06", true), same_accounts: true }],
+    },
   },
   cash: { withdrawn: null, recorded: money("4250") },
   entry_links: [
