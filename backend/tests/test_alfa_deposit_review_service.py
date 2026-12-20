@@ -193,11 +193,14 @@ def test_missing_and_unsupported_data_never_imply_zero():
         review(row, deposit_type="other")
 
 
+PRINCIPAL = "Возврат тела вклада"
+
+
 def rollover(**changes):
     return reconcile_rollover(
         **{
             "opening": movement(4, 100_000, OPENING.replace("TEST01", "TEST02")),
-            "principal_return": movement(2, 90_000),
+            "principal_return": movement(2, 90_000, PRINCIPAL),
             "principal_reinvested_kopecks": 80_000,
             "interest_payment": movement(3, 2_000, PAYOUT),
             "interest_reinvested_kopecks": 1_500,
@@ -230,12 +233,12 @@ def test_only_confirmed_reinvested_parts_explain_opening_without_counting_intere
 @pytest.mark.parametrize(
     "changes",
     [
-        {"principal_return": movement(2, -90_000)},
-        {"principal_return": movement(3, 90_000)},
+        {"principal_return": movement(2, -90_000, PRINCIPAL)},
+        {"principal_return": movement(3, 90_000, PRINCIPAL)},
         {"principal_return": movement(2, 90_000, PAYOUT)},
         {"principal_return": movement(2, 90_000, SAVINGS, category="Накопления")},
         {"principal_return": movement(2, 90_000, OPENING)},
-        {"principal_return": movement(2, 90_000, day=3)},
+        {"principal_return": movement(2, 90_000, PRINCIPAL, day=3)},
         {"principal_return": None},
         {"opening": movement(4, 100_000)},
         {"interest_payment": movement(3, 2_000)},
@@ -252,3 +255,30 @@ def test_only_confirmed_reinvested_parts_explain_opening_without_counting_intere
 def test_rollover_rejects_double_counting_and_invalid_or_unsupported_allocations(changes):
     with pytest.raises(ValueError):
         rollover(**changes)
+
+
+@pytest.mark.parametrize("purpose", [PRINCIPAL, "Возврат тела депозита", "ПОГАШЕНИЕ  депозита"])
+def test_principal_purpose_allows_only_owner_confirmed_return(purpose):
+    credit = movement(2, 90_000, purpose)
+    assert rollover(principal_return=credit).principal_return_kopecks == 90_000
+    assert rollover(principal_return=credit, confirmed=False).principal_return_kopecks is None
+
+
+@pytest.mark.parametrize(
+    "credit",
+    [
+        movement(2, 90_000),
+        movement(2, 90_000, "Зарплата"),
+        movement(2, 90_000, "Вознаграждение"),
+        movement(2, 90_000, "Покупки"),
+        movement(2, 90_000, "Перевод", category=OWN),
+        movement(2, 90_000, PRINCIPAL, category="Зарплата"),
+        movement(2, 90_000, PRINCIPAL, category="Покупки"),
+        movement(2, 90_000, comment=PRINCIPAL),
+        movement(2, 90_000, "Возврат тела вклада и процентов"),
+        movement(2, 90_000, "Погашение депозита", comment="С процентами"),
+    ],
+)
+def test_confirmation_cannot_relabel_unrelated_or_mixed_credit_as_principal(credit):
+    with pytest.raises(ValueError, match="возврата тела вклада"):
+        rollover(principal_return=credit, confirmed=True)
