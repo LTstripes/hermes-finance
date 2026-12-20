@@ -22,7 +22,8 @@ export const spendingPath = "/v2/spending";
 
 // Only the full comparison contains the diary. Rules can affect earlier months too.
 export function invalidateDiaryComparison(cache: QueryClient) {
-  void cache.invalidateQueries({ queryKey: queryKeys.closedReportComparison, exact: true });
+  // The lazy Capital section can render cached data before it starts a new read.
+  void cache.resetQueries({ queryKey: queryKeys.closedReportComparison, exact: true });
 }
 export const typeLabels = {
   mandatory: "Обязательные",

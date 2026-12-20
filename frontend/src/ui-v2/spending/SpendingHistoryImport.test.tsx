@@ -162,12 +162,12 @@ it("retries inspection and uses only the receipt after a lost Apply response", a
   select("retry.csv");
   fireEvent.click(await screen.findByRole("button", { name: "Повторить retry.csv" }));
   await screen.findByText("Что изменится в январе 2021");
-  expect(client.getQueryState(comparison)?.isInvalidated).toBe(false);
+  expect(client.getQueryData(comparison)).toEqual({});
   fireEvent.click(consent());
   fireEvent.click(button("Применить"));
   const verify = await screen.findByRole("button", { name: "Проверить сохранение ещё раз" });
-  expect(client.getQueryState(comparison)?.isInvalidated).toBe(true);
-  expect(client.getQueryState(basic)?.isInvalidated).toBe(false);
+  expect(client.getQueryData(comparison)).toBeUndefined();
+  expect(client.getQueryData(basic)).toEqual({});
   fireEvent.click(verify);
   await screen.findByText("Сохранено 1 из 1");
   expect(screen.getByText("Только выписка")).toBeVisible();
