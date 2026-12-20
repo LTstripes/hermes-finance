@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -19,12 +20,13 @@ from hermes_finance.domain.monthly_summary import MonthlyCapitalChange
 from hermes_finance.domain.portfolio_source_coverage import PortfolioSourceCoverage
 from hermes_finance.domain.reporting import ReportingMonthStatus
 from hermes_finance.domain.values import RubleAmount
-from hermes_finance.persistence import ReportingMonth
+from hermes_finance.persistence import ReportingMonth, SpendingUpload
 from hermes_finance.services.asset_allocation import (
     ASSET_CLASSES,
     AssetClassSlice,
     asset_allocation_for_months,
 )
+from hermes_finance.services.expenses import total_expenses
 from hermes_finance.services.linked_pairs import linked_pairs_for_months
 from hermes_finance.services.liquid_capital import liquid_capital_for_months
 from hermes_finance.services.portfolio_source_coverage import (
@@ -93,6 +95,56 @@ class ClosedReportComparison:
     linked_pair_net_contribution_delta: RubleAmount | None
     explanation: CapitalChangeExplanation | None
     capital_change: MonthlyCapitalChange | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CapitalSpendingContext:
+    month: str
+    coverage_kind: Literal["statement_only", "manual_only", "statement_and_manual"]
+    partial: bool
+    status: Literal["available", "needs_review", "pending"]
+    expense_delta: RubleAmount | None
+    adjusted_unexplained: RubleAmount | None
+
+
+def capital_spending_context(
+    session: Session, comparison: ClosedReportComparison
+) -> CapitalSpendingContext | None:
+    """Project the diary only for Capital, inside the comparison endpoint's snapshot."""
+    from hermes_finance.services.spending_diary import read_month_base
+
+    current = comparison.current
+    flow = comparison.capital_change.flow_breakdown if comparison.capital_change else None
+    if current is None or flow is None:
+        return None
+    month = f"{current.year:04d}-{current.month:02d}"
+    # Expense entries alone are not diary coverage. Skip the full reader in that case.
+    uploaded = select(SpendingUpload.id).where(SpendingUpload.month == month).limit(1)
+    if session.scalar(uploaded) is None:
+        return None
+
+    diary = read_month_base(session, month)
+    total = diary["total_kopecks"]
+    delta = adjusted = None
+    if diary["unresolved"] or total is None:
+        status = "needs_review"
+    elif any(item["pending"] for item in diary["contributions"]):
+        status = "pending"
+    else:
+        status = "available"
+        # Cash already deducted every expense type. Diary net includes unlinked
+        # entries and replaces confirmed entries with their actual operation sums.
+        recorded = total_expenses(session, current.reporting_month_id)
+        delta = RubleAmount(total - recorded.kopecks)
+        adjusted = RubleAmount(flow.unexplained.kopecks + delta.kopecks)
+    return CapitalSpendingContext(
+        month=month,
+        coverage_kind=diary["coverage_kind"],
+        partial=diary["partial"],
+        status=status,
+        expense_delta=delta,
+        adjusted_unexplained=adjusted,
+    )
 
 
 def _amount_delta(current: RubleAmount, previous: RubleAmount) -> RubleAmount:

@@ -1041,6 +1041,33 @@ market and physical gold changes. It preserves the flow's income perimeter,
 which can include payouts outside the capital roster. The component gaps and
 estimate flags still apply. Valuation difference and unexplained remain separate.
 
+The full `GET /api/analytics/closed-report-comparison` also projects optional
+top-level `spending_context` (#1227 T5). It requires a flow bridge and a saved
+[diary upload](#c2-spending-diary) for the current CLOSED month. The light
+request, dashboard, monthly summary and exports omit it. The same read snapshot
+supplies both the bridge and the effective diary month, including corrections
+saved after Close. No monthly fact, bridge component or growth source changes.
+
+For `status=available` the two signed RUB amounts use integer kopecks:
+
+```
+expense_delta = diary.total_kopecks - cash_recorded_expenses
+adjusted_unexplained = flow_breakdown.unexplained + expense_delta
+```
+
+The diary net includes refunds and unlinked monthly expenses. Confirmed
+links replace the linked report amount with the included operations.
+`cash_recorded_expenses` includes every expense type deducted from cash.
+An uploaded empty manual file can give zero delta. A negative delta remains
+negative. This scenario makes no claim about the cause of the original residual.
+
+An unknown total or unresolved item (including possible duplicates) gives
+`needs_review`. Otherwise any included pending operation gives `pending`, even
+when pending amounts offset. Both statuses withhold both amounts as NULL.
+Every status carries `month` (YYYY-MM), `coverage_kind` (`statement_only`,
+`manual_only` or `statement_and_manual`) and the diary's `partial` flag for
+incomplete or unproven statement periods. Only these aggregates are exposed.
+
 Each investment, valuation-difference and gold component carries nullable `amount`,
 `known_subtotal`, per-account (gold: per-account/instrument) `items` and `reason_codes`. `amount` is
 NULL if any item is unavailable; a genuinely empty set is zero. The identity uses

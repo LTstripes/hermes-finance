@@ -52,12 +52,13 @@ import {
   UNASSIGNED_CASH_KEY,
 } from "./capitalHoldings";
 import { selectNewestDraftAfterLatestClosed, sortReportingMonths } from "./monthSelection";
+import { monthPath, validMonth } from "./spending/common";
 import sheet from "./ReportSheet.module.css";
 import capitalStyles from "./UiV2Capital.module.css";
 import { UiV2Shell } from "./UiV2Shell";
 import { isQueryReady, UiV2Loading, UiV2Notice, UiV2WidgetState } from "./UiV2StateBlocks";
 import { UiV2Tabs } from "./UiV2Tabs";
-import { moneyText as money, moneyTone } from "./valueFormat";
+import { moneyDeltaText, moneyText as money, moneyTone } from "./valueFormat";
 import { wholeMoneyText as whole, wholeMoneyDeltaText as wholeDelta } from "./wholeMoney";
 
 type HistoryWindow = 3 | 12 | "all";
@@ -334,11 +335,13 @@ function CapitalChange({ comparison }: { comparison: ClosedReportComparison | un
     return null;
   const flow = change.flow_breakdown;
   if (flow) {
+    const month = `${comparison.current.year}-${String(comparison.current.month).padStart(2, "0")}`;
     return (
       <CapitalFlowChange
         eyebrow={formatMonth(comparison.current.year, comparison.current.month)}
         flow={flow}
         hints={change.context_hints ?? []}
+        spending={comparison.spending_context?.month === month ? comparison.spending_context : null}
       />
     );
   }
@@ -425,14 +428,46 @@ const goldGaps = new Map([
   ],
 ]);
 
+function DiaryExplanation({
+  diary,
+}: {
+  diary: NonNullable<ClosedReportComparison["spending_context"]>;
+}) {
+  const sources = {
+    statement_only: "Только выписка",
+    manual_only: "Только ручные записи",
+    statement_and_manual: "Выписка и ручные записи",
+  };
+  const { status, expense_delta, adjusted_unexplained } = diary;
+  return (
+    <p>
+      {status === "available" && expense_delta && adjusted_unexplained ? (
+        <>
+          С дневником остаток составил бы <strong>{moneyDeltaText(adjusted_unexplained)}</strong>.
+          Изменение расходов относительно отчёта {moneyDeltaText(expense_delta)}.{" "}
+        </>
+      ) : status === "pending" ? (
+        "В дневнике есть операции в обработке. Сравнение появится после их проведения и обновления выписки. "
+      ) : (
+        "Чтобы сравнить остаток с дневником, разбери спорные расходы. "
+      )}
+      {sources[diary.coverage_kind]}
+      {diary.partial ? ". Полный месяц по выписке не подтверждён" : ""}.{" "}
+      {validMonth(diary.month) && <Link to={monthPath(diary.month)}>Открыть расходы за месяц</Link>}
+    </p>
+  );
+}
+
 function CapitalFlowChange({
   eyebrow,
   flow,
   hints,
+  spending,
 }: {
   eyebrow: string;
   flow: CapitalFlowBreakdown;
   hints: CapitalChangeHint[];
+  spending: ClosedReportComparison["spending_context"];
 }) {
   const market = componentStep("Рынок: брокерский и ИИС", flow.investment_market_change);
   const valuation = flow.investment_valuation_difference
@@ -474,8 +509,9 @@ function CapitalFlowChange({
       label: "Необъяснённый остаток",
       amount: flow.unexplained,
       note:
-        flow.unexplained_hint || unknown.length || unavailableHints.length ? (
+        spending || flow.unexplained_hint || unknown.length || unavailableHints.length ? (
           <>
+            {spending && <DiaryExplanation diary={spending} />}
             {flow.unexplained_hint ? (
               <p className={sheet.gapNote}>{flow.unexplained_hint}</p>
             ) : null}
@@ -509,6 +545,8 @@ function CapitalFlowChange({
           остаётся в необъяснённом остатке. Разница оценки капитала и выписок: капитал считает
           облигации без НКД и не включает мелкие рубли на счетах, а выписка брокера — с ними; это
           разница основы оценки, а не прибыль или убыток.
+          {spending &&
+            " Сравнение с дневником учитывает только разницу расходов. Оно меняется при обновлении дневника. Суммы закрытого отчёта остаются прежними."}
         </HelpTip>
       }
       id="capital-change-title"
@@ -518,8 +556,10 @@ function CapitalFlowChange({
       {hints.map((hint) => (
         <p className={sheet.gapNote} data-testid="capital-card-hint" key={hint.reason_code}>
           Долг по кредитке вырос на {whole(hint.card_debt_growth)}, а расходов за месяц внесено{" "}
-          {whole(hint.recorded_expenses)}. Если это покупки, внесите их в расходы месяца — тогда
-          остаток уменьшится.
+          {whole(hint.recorded_expenses)}.{" "}
+          {spending
+            ? "Проверь, какие покупки уже есть в дневнике."
+            : "Если это покупки, внесите их в расходы месяца — тогда остаток уменьшится."}
         </p>
       ))}
     </SheetSection>

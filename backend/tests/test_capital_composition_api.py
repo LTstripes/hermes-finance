@@ -11,6 +11,7 @@ import pytest
 from _month_close_helpers import close_fixture_month_http
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from test_spending_diary import MONTH, bank_row, csv_file, md_file, upload
 
 from hermes_finance.api.analytics import _delta_pct
 from hermes_finance.database import create_database
@@ -19,6 +20,8 @@ from hermes_finance.domain.values import RubleAmount
 from hermes_finance.main import create_app
 from hermes_finance.persistence import Base, CashBalance, PositionSnapshot
 from hermes_finance.services import capital_composition as capital_composition_service
+from hermes_finance.services import spending_diary as diary
+from hermes_finance.services.expenses import create_expense_entry
 from hermes_finance.services.positions import update_position_snapshot
 from hermes_finance.services.reporting_months import reopen_reporting_month
 
@@ -981,6 +984,143 @@ def test_monthly_capital_bridge_api_keeps_unexplained_separate(client, end, resi
     dashboard = client.get(f"/api/months/{feb}/dashboard")
     assert dashboard.status_code == 200, dashboard.text
     assert dashboard.json()["summary"]["capital_change"] == change
+
+
+@pytest.fixture
+def closed_october(client):
+    sep = _create_month(client, year=2030, month=9, snapshot_date="2030-09-30")
+    oct_id = _create_month(client, year=2030, month=10, snapshot_date="2030-10-31")
+    _create_cash(client, sep, "1000.00")
+    _create_cash(client, oct_id, "600.00")
+    with client.app.state.database.session_factory() as session:
+        for kind, amount in (("mandatory", "100.01"), ("comfortable", "20"), ("other", "30")):
+            expense = create_expense_entry(
+                session, reporting_month_id=oct_id, category=kind, expense_type=kind, amount=amount
+            )
+            if kind == "mandatory":
+                expense_id = expense.id
+    for month_id in (sep, oct_id):
+        response = close_fixture_month_http(client, month_id)
+        assert response.status_code == 200, response.text
+    return oct_id, expense_id
+
+
+def test_capital_spending_reconciles_only_confirmed_links_without_changing_report(
+    client, closed_october
+):
+    oct_id, expense_id = closed_october
+    before = _comparison(client)
+    assert "spending_context" not in before
+    flow = before["capital_change"]["flow_breakdown"]
+    assert flow["monthly_flow"] == _rub("-150.01")
+    assert flow["unexplained"] == _rub("-249.99")
+
+    with client.app.state.database.session_factory() as session:
+        month = upload(session, csv_file(bank_row(amount="100.01"), bank_row(amount="270")))[
+            "month"
+        ]
+        session.commit()
+    # Possible duplicate with the report blocks the projection even with a known subtotal.
+    assert month["total_kopecks"] == 52002
+    assert _comparison(client) == {
+        **before,
+        "spending_context": {
+            "month": MONTH,
+            "coverage_kind": "statement_only",
+            "partial": True,
+            "status": "needs_review",
+            "expense_delta": None,
+            "adjusted_unexplained": None,
+        },
+    }
+    with client.app.state.database.session_factory() as session:
+        matched = next(row for row in month["operations"] if row["amount_kopecks"] == 10001)
+        diary.create_link(session, expense_id, [matched["id"]])
+        upload(session, md_file(("", "-20.01", "Продукты", "Private", "нал")), source="manual_md")
+        session.commit()
+    # Linked purchase is already deducted, unlinked report expenses stay in cash.
+    assert _comparison(client) == {
+        **before,
+        "spending_context": {
+            "month": MONTH,
+            "coverage_kind": "statement_and_manual",
+            "partial": True,
+            "status": "available",
+            "expense_delta": _rub("249.99"),
+            "adjusted_unexplained": _rub("0.00"),
+        },
+    }
+    light = client.get("/api/analytics/closed-report-comparison?include_capital_change=false")
+    assert light.status_code == 200 and "spending_context" not in light.json()
+    dashboard = client.get(f"/api/months/{oct_id}/dashboard").json()
+    assert dashboard["summary"]["capital_change"] == before["capital_change"]
+    assert "spending_context" not in dashboard["summary"]
+    export = client.get("/api/export/ai-financial-review/json")
+    assert export.status_code == 200 and "spending_context" not in export.text
+    assert export.json()["sections"]["monthly_capital_bridge"]["data"]["flow_breakdown"] == flow
+
+
+def test_capital_spending_pending_then_replaced_with_signed_difference(client, closed_october):
+    _, expense_id = closed_october
+    with client.app.state.database.session_factory() as session:
+        purchase = bank_row(amount="97", transactionDate="", status="В обработке")
+        result = upload(session, csv_file(purchase))["month"]
+        diary.create_link(session, expense_id, [result["operations"][0]["id"]])
+        session.commit()
+    pending = _comparison(client)["spending_context"]
+    assert pending["status"] == "pending"
+    assert pending["expense_delta"] is pending["adjusted_unexplained"] is None
+    with client.app.state.database.session_factory() as session:
+        upload(session, csv_file(bank_row(amount="97")))
+        session.commit()
+    assert _comparison(client)["spending_context"] == {
+        **pending,
+        "status": "available",
+        "expense_delta": _rub("-3.01"),
+        "adjusted_unexplained": _rub("-253.00"),
+    }
+    with client.app.state.database.session_factory() as session:
+        diary.set_rule(session, scope="merchant", key="МАГАЗИН", action="not_spending")
+        assert diary.read_month_base(session, MONTH)["total_kopecks"] is None
+        session.commit()
+    assert _comparison(client)["spending_context"] == {**pending, "status": "needs_review"}
+
+
+def test_capital_spending_pins_same_snapshot_and_distinguishes_uploaded_empty(
+    client, closed_october, monkeypatch
+):
+    from hermes_finance.api import analytics
+
+    database = client.app.state.database
+    with database.engine.connect() as connection:
+        assert connection.exec_driver_sql("PRAGMA journal_mode=WAL").scalar_one() == "wal"
+    with database.session_factory() as writer:
+        upload(writer, md_file(month="2030-09"), month="2030-09", source="manual_md")
+        writer.commit()
+    original = analytics.closed_report_comparison
+
+    def interleaved(*args, **kwargs):
+        comparison = original(*args, **kwargs)
+        with database.session_factory() as writer:
+            upload(writer, md_file(), source="manual_md")
+            writer.commit()
+        return comparison
+
+    monkeypatch.setattr(analytics, "closed_report_comparison", interleaved)
+    first = _comparison(client)
+    assert "spending_context" not in first
+    monkeypatch.setattr(analytics, "closed_report_comparison", original)
+    assert _comparison(client) == {
+        **first,
+        "spending_context": {
+            "month": MONTH,
+            "coverage_kind": "manual_only",
+            "partial": False,
+            "status": "available",
+            "expense_delta": _rub("0.00"),
+            "adjusted_unexplained": _rub("-249.99"),
+        },
+    }
 
 
 @pytest.mark.parametrize("expenses", ["0.00", "199.99", "200.00", "200.01"])
