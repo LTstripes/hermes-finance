@@ -262,10 +262,13 @@ class CapitalSpendingContextOut(BaseModel):
 
     month: str
     coverage_kind: Literal["statement_only", "manual_only", "statement_and_manual"]
+    includes_report_entries: bool
     partial: bool
     status: Literal["available", "needs_review", "pending"]
     expense_delta: MoneyValue | None
     adjusted_unexplained: MoneyValue | None
+    adjusted_monthly_flow: MoneyValue | None
+    adjusted_personal_savings: MoneyValue | None
 
 
 class ClosedReportComparisonOut(BaseModel):
@@ -541,10 +544,13 @@ def get_closed_report_comparison(
             CapitalSpendingContextOut(
                 month=spending.month,
                 coverage_kind=spending.coverage_kind,
+                includes_report_entries=spending.includes_report_entries,
                 partial=spending.partial,
                 status=spending.status,
                 expense_delta=_optional_money(spending.expense_delta),
                 adjusted_unexplained=_optional_money(spending.adjusted_unexplained),
+                adjusted_monthly_flow=_optional_money(spending.adjusted_monthly_flow),
+                adjusted_personal_savings=_optional_money(spending.adjusted_personal_savings),
             )
             if spending is not None
             else None

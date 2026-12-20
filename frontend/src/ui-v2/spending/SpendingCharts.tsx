@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   Bar,
   ComposedChart,
@@ -20,7 +20,9 @@ import { formatMonthKey } from "../../lib/format";
 import { rubleAxisTick } from "../rubleAxis";
 import sheet from "../ReportSheet.module.css";
 import { wholeMoneyText } from "../wholeMoney";
+import { moneyText } from "../valueFormat";
 import {
+  ChartAmount,
   coverageLabel,
   isNonzero,
   Money,
@@ -96,33 +98,105 @@ function HistoryTick({
     </text>
   );
 }
-function historyTip(item: SpendingHistoryItem, mini: boolean) {
-  if (!item.loaded) return `${formatMonthKey(item.month)} · Нет данных`;
-  return [
-    `${formatMonthKey(item.month)}: ${wholeMoneyText(item.total)}`,
-    ...(!mini
-      ? types.map((type) => `${typeLabels[type]}: ${wholeMoneyText(item.by_type[type])}`)
-      : []),
-    coverageLabel(item),
-    isNonzero(item.refunds_total) ? `Возвраты: ${wholeMoneyText(item.refunds_total)}` : "",
-    !mini && isNonzero(item.month_entries_total)
-      ? `в т. ч. записи месяца ${wholeMoneyText(item.month_entries_total)}`
-      : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
-}
-export function HistoryChart({
-  items,
-  selected,
-  selectMonth,
-  mini = false,
-}: {
+type HistoryProps = {
   items: SpendingHistoryItem[];
   selected: string;
   selectMonth: (month: string) => void;
   mini?: boolean;
-}) {
+};
+
+function HistoryButtons({ items, selected, selectMonth, mini }: HistoryProps) {
+  const id = useId();
+  const [active, setActive] = useState<string | null>(null);
+  const index = items.findIndex((item) => item.month === active);
+  const item = items[index];
+  const x = ((index + 0.5) / items.length) * 100;
+  useEffect(() => {
+    if (!active) return;
+    function dismiss(event: KeyboardEvent) {
+      if (event.key === "Escape") setActive(null);
+    }
+    document.addEventListener("keydown", dismiss);
+    return () => document.removeEventListener("keydown", dismiss);
+  }, [active]);
+  return (
+    <div className={styles.monthButtons}>
+      {items.map((row) => (
+        <button
+          key={row.month}
+          type="button"
+          onClick={() => selectMonth(row.month)}
+          aria-label={`${formatMonthKey(row.month)}: ${row.loaded ? `${moneyText(row.total)}, ` : ""}${coverageLabel(row).toLowerCase()}`}
+          aria-pressed={row.month === selected}
+          aria-describedby={row === item ? id : undefined}
+          onPointerEnter={() => setActive(row.month)}
+          onPointerMove={({ currentTarget, clientY }) => {
+            const { top, height } = currentTarget.getBoundingClientRect();
+            currentTarget.parentElement?.style.setProperty(
+              "--tip-y",
+              `${((clientY - top) / height) * 100}%`,
+            );
+          }}
+          onPointerLeave={() => setActive(null)}
+          onFocus={({ currentTarget }) => {
+            currentTarget.parentElement?.style.removeProperty("--tip-y");
+            setActive(row.month);
+          }}
+          onBlur={() => setActive(null)}
+          onKeyDown={(event) => {
+            const button = event.currentTarget;
+            const next =
+              event.key === "ArrowRight"
+                ? button.nextElementSibling
+                : event.key === "ArrowLeft"
+                  ? button.previousElementSibling
+                  : null;
+            if (next instanceof HTMLButtonElement) {
+              event.preventDefault();
+              next.focus();
+            }
+          }}
+        />
+      ))}
+      {item && (
+        <div
+          id={id}
+          role="tooltip"
+          className={`chart-tooltip composition-tooltip ${styles.monthTip}`}
+          style={x > 50 ? { right: `calc(${100 - x}% + 26px)` } : { left: `calc(${x}% + 26px)` }}
+        >
+          <strong>{formatMonthKey(item.month)}</strong>
+          {item.loaded && (
+            <>
+              {!mini &&
+                types.map((type) => (
+                  <ChartAmount
+                    key={type}
+                    label={typeLabels[type]}
+                    color={typeColors[type]}
+                    value={item.by_type[type]}
+                  />
+                ))}
+              <ChartAmount label="Итого" value={item.total} />
+              {isNonzero(item.refunds_total) && (
+                <ChartAmount label="Возвраты" value={item.refunds_total} />
+              )}
+              {!mini && isNonzero(item.month_entries_total) && (
+                <ChartAmount label="Записи отчёта" value={item.month_entries_total} />
+              )}
+            </>
+          )}
+          <span className={sheet.figureDetail}>
+            {coverageLabel(item)}
+            {item.statement_account_count > 0 &&
+              ` · счетов в выписке ${item.statement_account_count}`}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+export function HistoryChart({ items, selected, selectMonth, mini = false }: HistoryProps) {
   const pattern = useId();
   const [table, setTable] = useState(false);
   const keys = mini ? (["category"] as const) : types;
@@ -253,19 +327,7 @@ export function HistoryChart({
             </Line>
           </ComposedChart>
         </CssResponsiveContainer>
-        <div className={styles.monthButtons}>
-          {items.map((item) => (
-            <button
-              key={item.month}
-              type="button"
-              onClick={() => selectMonth(item.month)}
-              aria-label={`${formatMonthKey(item.month)}: ${item.loaded ? `${wholeMoneyText(item.total)}, ${coverageLabel(item).toLowerCase()}` : "Нет данных"}`}
-              aria-pressed={item.month === selected}
-            >
-              <span aria-hidden="true">{historyTip(item, mini)}</span>
-            </button>
-          ))}
-        </div>
+        <HistoryButtons items={items} selected={selected} selectMonth={selectMonth} mini={mini} />
       </div>
       {!mini && (
         <>
@@ -283,7 +345,7 @@ export function HistoryChart({
               </li>
             )}
             {items.some((item) => item.has_statement && !item.has_manual) && (
-              <li>○ Только выписка</li>
+              <li>○ Без ручного файла</li>
             )}
             {items.some((item) => !item.loaded) && <li>— Нет данных</li>}
           </ul>
@@ -382,15 +444,20 @@ export function DailyChart({ month, daily }: { month: string; daily: SpendingMon
                   const point = points.find((item) => item.day === Number(label));
                   if (!active || !point || (!point.now && !point.past)) return null;
                   return (
-                    <div className={styles.chartTip}>
-                      {point.day} {spendingMonthForm(month, "genitive")}:{" "}
-                      <Money value={point.now} />
+                    <div className="chart-tooltip composition-tooltip">
+                      {point.now && (
+                        <ChartAmount
+                          label={`${point.day} ${spendingMonthForm(month, "genitive")}`}
+                          color="var(--accent)"
+                          value={point.now}
+                        />
+                      )}
                       {point.past && (
-                        <>
-                          {" "}
-                          · в {spendingMonthForm(previousMonth, "prepositional")} к этому дню{" "}
-                          <Money value={point.past} />
-                        </>
+                        <ChartAmount
+                          label={`${point.day} ${spendingMonthForm(previousMonth, "genitive")}`}
+                          color="var(--faint)"
+                          value={point.past}
+                        />
                       )}
                     </div>
                   );

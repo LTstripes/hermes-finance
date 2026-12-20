@@ -4,7 +4,17 @@ import type { MoneyValue } from "./types";
 export type ExpenseType = "mandatory" | "comfortable" | "other";
 export type SpendingSource = "alfa" | "cash" | "sber" | "manual_other" | "month_entries";
 export type Coverage = { from: string | null; to: string | null; full: boolean };
-export type SpendingHistoryItem = {
+type SpendingSources = {
+  has_manual: boolean;
+  statement_account_count: number;
+  included_sources: ("alfa_csv" | "manual_md" | "expense_entries")[];
+};
+export type SpendingComparison = {
+  average_total: MoneyValue;
+  delta_percent: string | null;
+  months: (SpendingSources & { month: string; same_accounts: boolean })[];
+};
+export type SpendingHistoryItem = SpendingSources & {
   month: string;
   loaded: boolean;
   total: MoneyValue | null;
@@ -21,7 +31,6 @@ export type SpendingHistoryItem = {
   coverage: Coverage;
   partial: boolean;
   has_statement: boolean;
-  has_manual: boolean;
   month_entries_total: MoneyValue;
 };
 type History = { items: SpendingHistoryItem[]; has_more: boolean };
@@ -68,16 +77,13 @@ export type EntryLink = {
 type Day = { day: number; cumulative: MoneyValue };
 export type SpendingMonth = SpendingHistoryItem & {
   known_subtotal: MoneyValue;
+  processing_count: number;
   processing_total: MoneyValue;
   by_source: Record<SpendingSource, MoneyValue>;
   categories: CategoryAmount[];
   categories_by_type: Record<ExpenseType, CategoryAmount[]>;
   positive_categories: CategoryAmount[];
-  comparison: {
-    average_total: MoneyValue;
-    delta_percent: string | null;
-    months: { month: string; has_manual: boolean }[];
-  } | null;
+  comparison: (SpendingComparison & { same_accounts: SpendingComparison | null }) | null;
   cash: { withdrawn: MoneyValue | null; recorded: MoneyValue };
   entry_links: EntryLink[];
   open_exceptions: { count: number; excluded_count: number; double_risk_count: number };

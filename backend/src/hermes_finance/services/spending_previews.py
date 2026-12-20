@@ -225,13 +225,13 @@ class PreviewStore:
             exceptions=exceptions,
             technical=dict(count=len(technical), items=technical),
             processing=dict(
-                count=sum(
-                    row["included"] and row["status"] == "В обработке"
-                    for row in after["operations"]
-                ),
+                count=after["processing_count"],
                 amount=insights.money(after["pending_kopecks"]),
             ),
             coverage=after["coverage"],
+            coverage_kind=after["coverage_kind"],
+            statement_account_count=after["statement_account_count"],
+            included_sources=list(after["sources"]),
             file_errors=errors,
             out_of_month={
                 "count": sum(span["count"] for span in outside),

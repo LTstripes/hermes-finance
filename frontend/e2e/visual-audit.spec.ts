@@ -353,10 +353,15 @@ test("spending menu opens at the top even with a cached month @viewport-owned", 
       .getByRole("navigation", { name: "Основная навигация" })
       .getByRole("link", { name: "Расходы" })
       .click();
-    await expect(page.getByText("Выписка + ручной файл", { exact: true })).toBeVisible();
+    await expect(
+      page.getByText("Альфа + ручной файл + записи отчёта", { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText(/Среднее за 2 месяца · июнь, сентябрь\s2026/)).toBeVisible();
     await expect(page.getByText(/Пока видны только записи отчёта/)).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Расходы", exact: true })).toBeInViewport();
     await expect(page.getByRole("combobox", { name: "Месяц", exact: true })).toBeInViewport();
+    await page.getByText("Сравнить с месяцами с теми же счетами").click();
+    await expect(page.getByText(/Среднее за 1 месяц · июнь\s2026/)).toBeVisible();
     await page.goBack();
     await expect(page).toHaveURL(capital);
     await expect(page.getByTestId("capital-net")).toBeVisible();

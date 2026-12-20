@@ -71,6 +71,8 @@ SEMANTIC_MODULES = (
 )
 
 # Pin the revision alongside the digest so bumping either alone fails the guard.
+# Benchmark preview and canonical settlement checks only gate this comparison.
+# Investment proofs, retained inputs and numeric kernels are unchanged.
 # V27 adjusts account analytical closing operands without writing balances.
 # Historical XML/PDF proofs retain their exact prior account calculations.
 # Current file-list names and PDF proof retirement change evidence display only;
@@ -93,7 +95,7 @@ SEMANTIC_MODULES = (
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
     "source_investment_semantics_v33",
-    "8f85154b010057f6cada5b14c70bc86be0dc8ff73fdab539fd16f19f88fca1ac",
+    "0a44f76f279f08ab1661cc76895cd3a49ffec963a0611128768662aefc7ec933",
 )
 
 

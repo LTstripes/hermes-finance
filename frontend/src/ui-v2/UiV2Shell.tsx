@@ -192,7 +192,10 @@ export function UiV2Shell({
             H
           </span>
           <span>
-            Finance<small>Только на этом компьютере</small>
+            Finance
+            <small>
+              {window.location.port === "18869" ? "Test · порт 18869" : "Только на этом компьютере"}
+            </small>
           </span>
         </Link>
         <nav aria-label="Основная навигация" className={styles.navigation}>

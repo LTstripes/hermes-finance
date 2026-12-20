@@ -40,6 +40,8 @@ import { ClassAllocation, Limits } from "./CapitalAllocationSheet";
 import { type BridgeStep, CapitalBridgeChart } from "./CapitalBridgeChart";
 import { CapitalDraftValuation } from "./CapitalDraftValuation";
 import { ClosedReportTitle } from "./ClosedReportTitle";
+import { useDiaryBasis } from "./DiaryBasis";
+import { goldGaps } from "./capitalPerformanceCopy";
 import {
   buildHoldingRows,
   filterHoldingRows,
@@ -338,6 +340,7 @@ function CapitalChange({ comparison }: { comparison: ClosedReportComparison | un
     const month = `${comparison.current.year}-${String(comparison.current.month).padStart(2, "0")}`;
     return (
       <CapitalFlowChange
+        key={month}
         eyebrow={formatMonth(comparison.current.year, comparison.current.month)}
         flow={flow}
         hints={change.context_hints ?? []}
@@ -413,29 +416,16 @@ function componentStep(label: string, component: CapitalChangeComponent): Bridge
   return null;
 }
 
-const goldGaps = new Map([
-  [
-    "capital_gold_endpoints_unproven",
-    "Для переоценки золота нужны подтверждённые оценки на обе даты.",
-  ],
-  [
-    "capital_gold_scope_unproven",
-    "Золото нельзя сопоставить на две даты из-за типа инструмента или валюты оценки.",
-  ],
-  [
-    "capital_gold_quantity_changed_history_unproven",
-    "Количество золота изменилось. История операций не подтверждена.",
-  ],
-]);
-
 function DiaryExplanation({
   diary,
+  active,
 }: {
   diary: NonNullable<ClosedReportComparison["spending_context"]>;
+  active: boolean;
 }) {
   const sources = {
-    statement_only: "Только выписка",
-    manual_only: "Только ручные записи",
+    statement_only: diary.includes_report_entries ? "Выписка" : "Только выписка",
+    manual_only: diary.includes_report_entries ? "Ручные записи" : "Только ручные записи",
     statement_and_manual: "Выписка и ручные записи",
   };
   const { status, expense_delta, adjusted_unexplained } = diary;
@@ -443,7 +433,14 @@ function DiaryExplanation({
     <p>
       {status === "available" && expense_delta && adjusted_unexplained ? (
         <>
-          С дневником остаток составил бы <strong>{moneyDeltaText(adjusted_unexplained)}</strong>.
+          {active ? (
+            "Показан расчёт с дневником. Итог капитала прежний."
+          ) : (
+            <>
+              С дневником остаток составил бы{" "}
+              <strong>{moneyDeltaText(adjusted_unexplained)}</strong>.
+            </>
+          )}{" "}
           Изменение расходов относительно отчёта {moneyDeltaText(expense_delta)}.{" "}
         </>
       ) : status === "pending" ? (
@@ -452,6 +449,7 @@ function DiaryExplanation({
         "Чтобы сравнить остаток с дневником, разбери спорные расходы. "
       )}
       {sources[diary.coverage_kind]}
+      {diary.includes_report_entries ? " + записи отчёта" : ""}
       {diary.partial ? ". Полный месяц по выписке не подтверждён" : ""}.{" "}
       {validMonth(diary.month) && <Link to={monthPath(diary.month)}>Открыть расходы за месяц</Link>}
     </p>
@@ -469,6 +467,7 @@ function CapitalFlowChange({
   hints: CapitalChangeHint[];
   spending: ClosedReportComparison["spending_context"];
 }) {
+  const { controls, adjusted } = useDiaryBasis(spending);
   const market = componentStep("Рынок: брокерский и ИИС", flow.investment_market_change);
   const valuation = flow.investment_valuation_difference
     ? componentStep("Разница оценки капитала и выписок", flow.investment_valuation_difference)
@@ -501,18 +500,22 @@ function CapitalFlowChange({
   ];
   const steps: BridgeStep[] = [
     { label: "Начало месяца", amount: flow.start, kind: "level" },
-    { label: "Доходы минус расходы", amount: flow.monthly_flow, kind: "change" },
+    {
+      label: "Доходы минус расходы",
+      amount: adjusted?.adjusted_monthly_flow ?? flow.monthly_flow,
+      kind: "change",
+    },
     ...(market ? [market] : []),
     ...(valuation ? [valuation] : []),
     ...(gold ? [gold] : []),
     {
       label: "Необъяснённый остаток",
-      amount: flow.unexplained,
+      amount: adjusted?.adjusted_unexplained ?? flow.unexplained,
       note:
         spending || flow.unexplained_hint || unknown.length || unavailableHints.length ? (
           <>
-            {spending && <DiaryExplanation diary={spending} />}
-            {flow.unexplained_hint ? (
+            {spending && <DiaryExplanation diary={spending} active={!!adjusted} />}
+            {!adjusted && flow.unexplained_hint ? (
               <p className={sheet.gapNote}>{flow.unexplained_hint}</p>
             ) : null}
             {unknown.length > 0 ? (
@@ -552,16 +555,18 @@ function CapitalFlowChange({
       id="capital-change-title"
       title="Как изменился капитал за месяц"
     >
+      {controls}
       <CapitalBridgeChart steps={steps} />
-      {hints.map((hint) => (
-        <p className={sheet.gapNote} data-testid="capital-card-hint" key={hint.reason_code}>
-          Долг по кредитке вырос на {whole(hint.card_debt_growth)}, а расходов за месяц внесено{" "}
-          {whole(hint.recorded_expenses)}.{" "}
-          {spending
-            ? "Проверь, какие покупки уже есть в дневнике."
-            : "Если это покупки, внесите их в расходы месяца — тогда остаток уменьшится."}
-        </p>
-      ))}
+      {!adjusted &&
+        hints.map((hint) => (
+          <p className={sheet.gapNote} data-testid="capital-card-hint" key={hint.reason_code}>
+            Долг по кредитке вырос на {whole(hint.card_debt_growth)}, а расходов за месяц внесено{" "}
+            {whole(hint.recorded_expenses)}.{" "}
+            {spending
+              ? "Проверь, какие покупки уже есть в дневнике."
+              : "Если это покупки, внесите их в расходы месяца — тогда остаток уменьшится."}
+          </p>
+        ))}
     </SheetSection>
   );
 }

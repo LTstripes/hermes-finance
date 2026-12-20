@@ -765,10 +765,13 @@ export type ClosedReportComparison = {
   spending_context?: {
     month: string;
     coverage_kind: "statement_only" | "manual_only" | "statement_and_manual";
+    includes_report_entries?: boolean;
     partial: boolean;
     status: "available" | "needs_review" | "pending";
     expense_delta: MoneyValue | null;
     adjusted_unexplained: MoneyValue | null;
+    adjusted_monthly_flow?: MoneyValue | null;
+    adjusted_personal_savings?: MoneyValue | null;
   } | null;
 };
 

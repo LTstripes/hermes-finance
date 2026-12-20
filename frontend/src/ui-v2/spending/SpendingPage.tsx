@@ -1,7 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigationType, useSearchParams } from "react-router";
-import { spendingApi, type ExpenseType, type SpendingMonth } from "../../api/spending";
+import {
+  spendingApi,
+  type ExpenseType,
+  type SpendingComparison,
+  type SpendingMonth,
+} from "../../api/spending";
 import { Button, HelpTip, Select, Table, Td } from "../../components/ui";
 import { formatMonthKey, formatPercent, pluralRu } from "../../lib/format";
 import sheet from "../ReportSheet.module.css";
@@ -14,11 +19,13 @@ import {
   UiV2WidgetState,
 } from "../UiV2StateBlocks";
 import { spendingComparisonNote, spendingMonthForm } from "../uiV2Copy";
+import { moneyText } from "../valueFormat";
 import { coordinate, DailyChart, HistoryChart } from "./SpendingCharts";
 import { CategoryTrendChart } from "./CategoryTrendChart";
 import { ExpenseTabs } from "./ExpenseTabs";
 import { operationForms, Operations } from "./SpendingOperations";
 import {
+  comparisonPeriod,
   coverageLabel,
   currentMonth,
   importPath,
@@ -41,10 +48,29 @@ import {
 } from "./common";
 import styles from "./Spending.module.css";
 
+function comparisonNote(data: SpendingMonth, sample: SpendingComparison) {
+  const accounts = sample.months.some((m) => !m.same_accounts);
+  const entries = data.included_sources.includes("expense_entries");
+  const differentEntries = sample.months.some(
+    (m) => m.included_sources.includes("expense_entries") !== entries,
+  );
+  return [
+    accounts &&
+      (data.has_statement
+        ? "Состав счетов в выписках различается."
+        : "В этом месяце нет выписки Альфы."),
+    differentEntries && "Записи отчёта входят не во все итоги.",
+    spendingComparisonNote(data.has_manual, sample.months),
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 function MonthFigures({ data }: { data: SpendingMonth }) {
   const { comparison, month, cash, open_exceptions: exceptions } = data;
   const location = useLocation();
-  const note = comparison && spendingComparisonNote(data.has_manual, comparison.months);
+  const note = comparison && comparisonNote(data, comparison);
+  const matching = comparison?.same_accounts;
   const split = [
     exceptions.excluded_count ? `вне итога — ${exceptions.excluded_count}` : "",
     exceptions.double_risk_count ? `с риском двойного учёта — ${exceptions.double_risk_count}` : "",
@@ -67,10 +93,16 @@ function MonthFigures({ data }: { data: SpendingMonth }) {
                 <Money value={comparison.average_total} />
               </strong>
               <span className={sheet.figureLabel}>
-                Среднее за 3 мес{" "}
+                Среднее за {comparisonPeriod(comparison.months)}
                 <HelpTip label="Период среднего">
-                  {comparison.months.map((item) => formatMonthKey(item.month)).join(", ")}.
-                  Частичные месяцы в среднее не входят. {note}
+                  Учитываются до трёх последних полных месяцев с известным итогом.
+                  {comparison.months.map((item) => (
+                    <span className={styles.linkFact} key={item.month}>
+                      {formatMonthKey(item.month)} · {item.statement_account_count}{" "}
+                      {pluralRu(item.statement_account_count, ["счёт", "счета", "счетов"])}
+                      {!item.same_accounts && " · другой состав"}
+                    </span>
+                  ))}
                 </HelpTip>
               </span>
             </div>
@@ -91,6 +123,21 @@ function MonthFigures({ data }: { data: SpendingMonth }) {
           </p>
         )}
       </div>
+      {note && (
+        <div className={sheet.gapNote}>
+          {note}
+          {matching && (
+            <details key={month} className={styles.sameAccounts}>
+              <summary>Сравнить с месяцами с теми же счетами</summary>
+              Среднее за {comparisonPeriod(matching.months)} ·{" "}
+              <Money value={matching.average_total} />
+              {matching.delta_percent !== null &&
+                ` · ${signedPercent(matching.delta_percent)} к среднему`}
+              . {comparisonNote(data, matching)}
+            </details>
+          )}
+        </div>
+      )}
       <div className={`${sheet.figureDetail} ${styles.sources}`}>
         <span className={styles.status}>
           <span
@@ -101,18 +148,20 @@ function MonthFigures({ data }: { data: SpendingMonth }) {
           >
             {coverageLabel(data)}
           </span>
+          {data.has_statement && (
+            <span>
+              В выписке {data.statement_account_count}{" "}
+              {pluralRu(data.statement_account_count, ["счёт", "счета", "счетов"])}
+            </span>
+          )}
           <HelpTip label="Что входит в итог">
             {data.partial &&
               "Выписка покрывает часть месяца. Можно загрузить выписку за остальные дни. "}
             {data.has_manual
               ? "Ручной файл учитывает расходы, внесённые тобой. "
-              : "Ручной файл не загружен. Отдельно записанные наличные покупки и покупки по карте Сбера сюда не попали. "}
+              : "Ручной файл не загружен. "}
             {!data.has_statement && "Выписка Альфы не загружена. "}
-            {data.has_statement &&
-              data.total &&
-              !isNonzero(data.total) &&
-              !sources.some((source) => isNonzero(data.by_source[source])) &&
-              "В выписке нет покупок: все операции — переводы или технические. "}
+            Записи отчёта входят в итог отдельно, пока не связаны с покупками.
           </HelpTip>
         </span>
         {sources
@@ -130,11 +179,12 @@ function MonthFigures({ data }: { data: SpendingMonth }) {
               </span>
             );
           })}
-        {isNonzero(data.processing_total) && (
+        {data.processing_count > 0 && (
           <span>
-            В обработке <Money value={data.processing_total} />{" "}
-            <HelpTip label="Покупки в обработке">
-              Эти покупки уже входят в итог. После проводки сумма может измениться.
+            В обработке {data.processing_count} {pluralRu(data.processing_count, operationForms)} на{" "}
+            <span className="num">{moneyText(data.processing_total)}</span>{" "}
+            <HelpTip label="Операции в обработке">
+              Эти операции уже учтены. После проводки сумма может измениться.
             </HelpTip>
           </span>
         )}

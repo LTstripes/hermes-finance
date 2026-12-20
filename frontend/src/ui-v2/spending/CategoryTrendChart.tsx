@@ -6,7 +6,7 @@ import { CssResponsiveContainer } from "../../components/charts/CssResponsiveCon
 import { Table, Td, Th } from "../../components/ui";
 import { formatMonthKey } from "../../lib/format";
 import { rubleAxisTick } from "../rubleAxis";
-import { coverageLabel, Money, sourceLabels } from "./common";
+import { ChartAmount, coverageLabel, Money, sourceLabels } from "./common";
 import styles from "./Spending.module.css";
 
 const colors = [
@@ -107,13 +107,17 @@ export function CategoryTrendChart({
                   const item = items.find((row) => row.month === label);
                   if (!active || !item) return null;
                   return (
-                    <div className={styles.chartTip}>
-                      <strong>{formatMonthKey(item.month)}</strong> · {coverageLabel(item)}
+                    <div className="chart-tooltip composition-tooltip">
+                      <strong>{formatMonthKey(item.month)}</strong>
                       {visible.map((category) => (
-                        <div key={category.id}>
-                          {category.name} · <Money value={amount(item, category.id, source)} />
-                        </div>
+                        <ChartAmount
+                          key={category.id}
+                          label={category.name}
+                          color={colors[categories.indexOf(category) % colors.length]}
+                          value={amount(item, category.id, source)}
+                        />
                       ))}
+                      {coverageLabel(item)}
                     </div>
                   );
                 }}

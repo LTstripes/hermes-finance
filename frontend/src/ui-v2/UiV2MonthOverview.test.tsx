@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -132,6 +132,22 @@ describe("Month overview (#1079 stage 2)", () => {
     },
   );
 
+  it("keeps known capital and passive income without implying a loss on incomplete snapshots", () => {
+    const workflow = makeUiV2Workflow();
+    if (!workflow.final_review.available) throw new Error("Review missing");
+    const { kpis } = workflow.final_review;
+    kpis.liquid_capital_delta = { amount: "-123.00", currency: "RUB" };
+    kpis.portfolio_source_coverage = {
+      status: "partial",
+      reason_codes: [],
+      missing_account_ids: [],
+    };
+    const view = render(<MonthKpis workflow={workflow} />);
+    expect(view.container).toHaveTextContent("известная часть капитала");
+    expect(view.container).not.toHaveTextContent("−123 ₽");
+    expect(view.container).toHaveTextContent("к прошлому месяцу");
+  });
+
   it("uses only the explicit empty broker step in an open month", () => {
     const workflow = makeUiV2Workflow();
     expect(isIncompleteMonthDraft(workflow)).toBe(false);
@@ -158,16 +174,20 @@ describe("Month overview (#1079 stage 2)", () => {
     workflow.checklist.expenses.mandatory_items = [];
     renderOverview(workflow);
     expect(screen.getByText(INCOMPLETE_MONTH_COPY)).toBeVisible();
-    const remaining = screen.getByRole("navigation", { name: "Что осталось" });
-    const links = within(remaining).getAllByRole("link");
-    expect(links.slice(0, 3).map((link) => link.getAttribute("href"))).toEqual([
+    expect(screen.queryByRole("navigation", { name: "Что осталось" })).toBeNull();
+    const filter = screen.getByRole("button", { name: "Только незавершённые · 4" });
+    const nav = screen.getByRole("navigation", { name: "Разделы месяца" });
+    fireEvent.click(filter);
+    const links = within(nav).getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
       pathFor("income"),
       pathFor("budget"),
       pathFor("brokers"),
+      pathFor("positions"),
+      pathFor("close"),
     ]);
-    expect(links).toHaveLength(4);
-    expect(links[3]).toHaveTextContent("и ещё 1");
-    expect(links[3]).toHaveAttribute("href", pathFor(""));
+    fireEvent.click(filter);
+    expect(within(nav).getAllByRole("link")).toHaveLength(10);
     expect(screen.getByRole("progressbar")).toHaveAttribute(
       "value",
       String(workflow.checklist.completed_count),
@@ -228,7 +248,7 @@ describe("Month overview (#1079 stage 2)", () => {
     const nav = screen.getByRole("navigation", { name: "Разделы месяца" });
     expect(within(nav).getAllByRole("link")).toHaveLength(10);
     expect(within(nav).getByRole("heading", { level: 2 })).toHaveTextContent("Что требует решения");
-    expect(within(nav).getAllByText("Готово 4 из 9")).toHaveLength(2);
+    expect(within(nav).getByText("Готово 4 из 9")).toBeVisible();
 
     const brokers = within(nav).getByRole("link", { name: /Брокерские выписки/ });
     expect(brokers).toHaveAccessibleName(/требует решения/);

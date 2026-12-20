@@ -1,5 +1,12 @@
 import type { BenchmarkExport } from "./benchmark";
-import { type ApiDownload, apiDownload } from "./client";
+import { type ApiDownload, apiDownload, apiRequest } from "./client";
+
+export function getSpendingReviewPeriod(signal?: AbortSignal) {
+  return apiRequest<{ first: string | null; last: string | null; months: number }>(
+    "/api/export/ai-spending-review/period",
+    { signal, cache: "no-store" },
+  );
+}
 
 export function downloadMarkdownReport(
   monthId: number,

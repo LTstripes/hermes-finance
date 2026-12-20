@@ -187,17 +187,15 @@ test("incomplete month draft keeps honest KPIs, next steps and panel findings at
             "value",
             String(workflow.checklist.completed_count),
           );
-          if (!panel)
-            await expect(
-              page.getByRole("navigation", { name: "Что осталось" }).getByRole("link"),
-            ).toHaveCount(4);
-          if (!panel)
-            await expect(
-              page.getByRole("navigation", { name: "Что осталось" }).getByRole("link", {
-                name: "и ещё 1",
-                exact: true,
-              }),
-            ).toBeVisible();
+          if (!panel) {
+            const filter = page.getByRole("button", { name: "Только незавершённые · 4" });
+            const sections = page.getByRole("navigation", { name: "Разделы месяца" });
+            await filter.click();
+            await expect(sections.getByRole("link")).toHaveCount(5);
+            await expect(sections.getByRole("link", { name: /Брокерские выписки/ })).toBeVisible();
+            await filter.click();
+            await expect(sections.getByRole("link")).toHaveCount(10);
+          }
         }
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),

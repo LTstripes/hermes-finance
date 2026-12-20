@@ -101,16 +101,19 @@ class ClosedReportComparison:
 class CapitalSpendingContext:
     month: str
     coverage_kind: Literal["statement_only", "manual_only", "statement_and_manual"]
+    includes_report_entries: bool
     partial: bool
     status: Literal["available", "needs_review", "pending"]
     expense_delta: RubleAmount | None
     adjusted_unexplained: RubleAmount | None
+    adjusted_monthly_flow: RubleAmount | None
+    adjusted_personal_savings: RubleAmount | None
 
 
 def capital_spending_context(
     session: Session, comparison: ClosedReportComparison
 ) -> CapitalSpendingContext | None:
-    """Project the diary only for Capital, inside the comparison endpoint's snapshot."""
+    """Use one read snapshot for the optional diary scenario on Home and Capital."""
     from hermes_finance.services.spending_diary import read_month_base
 
     current = comparison.current
@@ -140,10 +143,17 @@ def capital_spending_context(
     return CapitalSpendingContext(
         month=month,
         coverage_kind=diary["coverage_kind"],
+        includes_report_entries="expense_entries" in diary["sources"],
         partial=diary["partial"],
         status=status,
         expense_delta=delta,
         adjusted_unexplained=adjusted,
+        adjusted_monthly_flow=_amount_delta(flow.monthly_flow, delta)
+        if delta is not None
+        else None,
+        adjusted_personal_savings=(
+            _amount_delta(flow.personal_savings, delta) if delta is not None else None
+        ),
     )
 
 

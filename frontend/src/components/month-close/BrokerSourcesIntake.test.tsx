@@ -272,6 +272,14 @@ it("restores the verified PDF summary from saved state after a reload", async ()
   expect(screen.queryByText(/Это сверка, не денежная запись/)).not.toBeInTheDocument();
 });
 
+it("does not report a zero count before files have loaded", async () => {
+  api.read.mockReturnValue(new Promise(() => {}));
+  mount();
+  const files = await screen.findByRole("region", { name: "Файлы месяца" });
+  expect(within(files).getByRole("heading", { name: "Загруженные файлы" })).toBeVisible();
+  expect(within(files).getByText(/Загружаем файлы/)).toBeVisible();
+});
+
 it("shows a retryable file-read error without reporting zero files", async () => {
   const saved = { ...source("retry.xml"), filename: "retry.xml" };
   api.read.mockRejectedValue(new Error("synthetic GET failure"));

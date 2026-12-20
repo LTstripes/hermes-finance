@@ -187,6 +187,12 @@ async function installFilesApi(page: Page, hasBackups = true) {
       await route.fulfill({ status: 200, json: uiV2Months });
       return;
     }
+    if (request.method() === "GET" && url.pathname === "/api/export/ai-spending-review/period") {
+      const response = syntheticApiResponse(url, request.method(), "content");
+      if (!response) throw new Error("Missing spending period fixture");
+      await route.fulfill({ status: 200, json: response.json });
+      return;
+    }
     if (request.method() === "GET" && url.pathname === "/api/backups") {
       await route.fulfill({ status: 200, json: hasBackups ? [backup] : [] });
       return;

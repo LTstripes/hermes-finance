@@ -126,11 +126,21 @@
   grid-column: 1 / -1;
 }
 
-.counter {
-  color: var(--muted);
-  font-family: var(--f-num);
-  font-size: var(--t-xs);
-  font-variant-numeric: tabular-nums;
+.filter {
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 5px 9px;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--t-sm);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.filter[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: currentColor;
+  font-weight: var(--w-semibold);
 }
 
 .group {
@@ -327,25 +337,6 @@
   display: grid;
   gap: 32px;
   min-width: 0;
-}
-
-.remaining ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.remaining a {
-  display: grid;
-  gap: 4px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--line-2);
-  text-decoration: none;
-}
-
-.remaining span {
-  color: var(--muted);
-  font-size: var(--t-sm);
 }
 
 .expenses {

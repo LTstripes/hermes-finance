@@ -769,6 +769,9 @@ export function syntheticApiResponse(
   }
   if (/^\/api\/iis\/\d+\/(contributions|benefits)$/.test(path)) return { json: [] };
   if (path === "/api/tax-iis-planner") return { json: taxPlanner };
+  if (path === "/api/export/ai-spending-review/period" && method === "GET") {
+    return { json: { first: "2026-01", last: "2026-10", months: 10 } };
+  }
   if (path === "/api/backups" && method === "GET") return { json: backups };
   if (path === "/api/goals/summary") return { json: [] };
   if (path === "/api/goals" && method === "GET") return { json: [] };

@@ -1031,6 +1031,7 @@ test("gold exact target opens only its source and never dispatches a financial w
 });
 
 test("dirty gold form blocks instrument navigation and survives summary refresh", async () => {
+  const errors = vi.spyOn(console, "error");
   install();
   setup("/v2/returns?capital_account=10&gold_instrument=20");
   const quantity = await screen.findByLabelText("Заявленное количество на конец истории, г");
@@ -1048,6 +1049,10 @@ test("dirty gold form blocks instrument navigation and survives summary refresh"
   fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
   await screen.findByRole("table");
   expect(screen.getByLabelText("Заявленное количество на конец истории, г")).toHaveValue("3.25");
+  expect(
+    errors.mock.calls.some(([text]) => String(text).includes("Cannot update a component")),
+  ).toBe(false);
+  errors.mockRestore();
 });
 
 test("instrument results retain each account's money, rate and own dates, including missing evidence", async () => {

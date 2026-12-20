@@ -111,10 +111,14 @@ def _returns(session, month, groups):
     return sorted(gaps)
 
 
+def _broker_hint(row: AlfaRow) -> bool:
+    text = " ".join(row.fields[k] for k in ("category", "merchant", "comment"))
+    return bool(re.search(r"\b(?:брокер\w*|иис)\b", text, re.I))
+
+
 def broker_debit(row: AlfaRow) -> bool:
     """A review signal only, including when the posting falls in the next month."""
-    text = " ".join(row.fields[k] for k in ("category", "merchant", "comment"))
-    return row.direction == "Списание" and bool(re.search(r"\b(?:брокер\w*|иис)\b", text, re.I))
+    return row.direction == "Списание" and _broker_hint(row)
 
 
 def _bank(session, rows, month, groups):
@@ -168,6 +172,24 @@ def _bank(session, rows, month, groups):
     return list(savings.values()), exceptions
 
 
+def _balanced_internal(bucket) -> bool:
+    """Summarize equal bank legs for review only. Individual pairs remain ambiguous."""
+    outgoing, incoming = bucket["debits"], bucket["credits"]
+    if len(outgoing) < 2 or len(outgoing) != len(incoming):
+        return False
+    if bucket["broker_credits"] or bucket["h2_credits"] or bucket["returns_credits"]:
+        return False
+    if any(
+        _broker_hint(row) or row.fields["category"].strip().casefold() != "между своими счетами"
+        for row in outgoing + incoming
+    ):
+        return False
+    # A round trip through the same account needs its own chronology.
+    origins = {row.fields["accountNumber"].strip() for row in outgoing}
+    destinations = {row.fields["accountNumber"].strip() for row in incoming}
+    return origins.isdisjoint(destinations)
+
+
 def _status(bucket):
     debits, credits = bucket["debits"], bucket["credits"]
     money, older, returns = (
@@ -213,6 +235,7 @@ def review_alfa_funding(session: Session, rows: list[AlfaRow], period_start: dat
                 date=day.isoformat(),
                 amount_kopecks=amount,
                 status=_status(bucket),
+                balanced_internal_candidate=_balanced_internal(bucket),
                 debit_lines=[r.line for r in bucket["debits"]],
                 credit_lines=[r.line for r in bucket["credits"]],
                 broker_credits=bucket["broker_credits"],

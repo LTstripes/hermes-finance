@@ -360,6 +360,54 @@ function growthSetup() {
 const investmentLabel = "Инвестиции и пассивный доход";
 const fullRead = "GET /api/analytics/closed-report-comparison";
 
+it("switches the explanation with server figures without changing closed capital or passive income", async () => {
+  const { state, mount, rub } = growthSetup();
+  state.comparison.spending_context = {
+    month: "2031-07",
+    coverage_kind: "statement_only",
+    status: "available",
+    partial: true,
+    expense_delta: rub("321.05"),
+    adjusted_personal_savings: rub("49678.95"),
+    adjusted_monthly_flow: rub("49678.95"),
+    adjusted_unexplained: rub("321.05"),
+  };
+  mount();
+  const toggle = await screen.findByRole("button", { name: "С дневником" });
+  const before = screen.getByTestId("v2-capital").textContent;
+  const passive = (await screen.findByTestId("v2-passive-actual")).textContent;
+  fireEvent.click(toggle);
+  expect(screen.getByText("Накопления").nextElementSibling).toHaveTextContent("+49 678,95 ₽");
+  expect(screen.getByText("Не объяснено").nextElementSibling).toHaveTextContent("+321,05 ₽");
+  expect(screen.getByText(/Неполный период/)).toBeInTheDocument();
+  expect(screen.getByTestId("v2-capital").textContent).toBe(before);
+  expect(screen.getByTestId("v2-passive-actual").textContent).toBe(passive);
+  fireEvent.click(screen.getByRole("button", { name: "По отчёту" }));
+  expect(screen.queryByText("Не объяснено")).toBeNull();
+  expect(screen.getByText("Накопления").nextElementSibling).toHaveTextContent("+50 000 ₽");
+});
+
+it.each(["pending", "needs_review", "other_month"] as const)(
+  "does not enable a %s diary on Home",
+  async (status) => {
+    const { state, mount, rub } = growthSetup();
+    state.comparison.spending_context = {
+      month: status === "other_month" ? "2031-06" : "2031-07",
+      coverage_kind: "statement_only",
+      status: status === "other_month" ? "available" : status,
+      partial: false,
+      expense_delta: rub("20"),
+      adjusted_personal_savings: rub("49980"),
+      adjusted_monthly_flow: rub("49980"),
+      adjusted_unexplained: rub("20"),
+    };
+    mount();
+    expect(await screen.findByText(investmentLabel)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "С дневником" })).toBeNull();
+    if (status === "pending") expect(screen.getByText(/платежи в обработке/)).toBeVisible();
+  },
+);
+
 it("keeps the capital hero independent and shares a signed monthly explanation on return", async () => {
   const { state, mount, reads } = growthSetup();
   let finish = () => {};
@@ -502,6 +550,54 @@ it.each(["0.00", "1234.00"])(
     );
   },
 );
+
+it("explains incomplete valuation by account and opens the corresponding returns period", async () => {
+  const { mount, change, rub } = growthSetup();
+  const flow = change.flow_breakdown;
+  if (!flow) throw new Error("Missing flow");
+  flow.investment_market_change = {
+    amount: null,
+    known_subtotal: rub("0.00"),
+    items: [
+      {
+        account_id: uiV2Accounts[0].id,
+        instrument_id: null,
+        amount: null,
+        reason_codes: [],
+        unavailable_hint: "Сверь остатки в выписке.",
+      },
+    ],
+    reason_codes: [],
+  };
+  flow.investment_market_change.items.push({
+    account_id: uiV2Accounts[1].id,
+    instrument_id: null,
+    amount: rub("0.00"),
+    reason_codes: ["capital_investment_source_estimate"],
+  });
+  flow.physical_gold_revaluation = {
+    amount: null,
+    known_subtotal: rub("0.00"),
+    items: [
+      {
+        account_id: uiV2Accounts[0].id,
+        instrument_id: 1,
+        amount: null,
+        reason_codes: ["capital_gold_quantity_changed_history_unproven"],
+      },
+    ],
+    reason_codes: [],
+  };
+  mount();
+  fireEvent.click(await screen.findByText("Расчёт по счетам"));
+  const hint = await screen.findByText(/Сверь остатки в выписке/);
+  await waitFor(() => expect(hint).toHaveTextContent(uiV2Accounts[0].name));
+  expect(screen.getByText(/Количество золота изменилось/)).toBeVisible();
+  expect(screen.getByText(/рынок.*по оценке/)).toHaveTextContent(uiV2Accounts[1].name);
+  expect(
+    screen.getByRole("link", { name: /Доходность за этот месяц/ }).getAttribute("href"),
+  ).toContain("2031-07-31");
+});
 
 it.each(["-11.11", "0.00"])(
   "marks partial valuation even for a known subtotal of %s",

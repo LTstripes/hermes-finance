@@ -13,7 +13,7 @@ from hermes_finance.services.accounts import create_account
 from hermes_finance.services.deposits import create_deposit_snapshot
 from hermes_finance.services.expenses import create_expense_entry, create_saving_allocation
 from hermes_finance.services.reporting_months import create_reporting_month
-from hermes_finance.services.spending_diary import create_link
+from hermes_finance.services.spending_diary import create_link, decide_operation
 
 NUMBER = "1" * 20
 OPEN = "Открытие депозита №SYNTH01 от 051030 Клиент №PRIVATE на 100 дней"
@@ -30,6 +30,33 @@ def credit(merchant, amount, **fields):
         category="Пополнения",
     )
     return bank_row(**(defaults | fields))
+
+
+def test_diary_processing_counts_only_included_rows_even_when_amounts_offset(tmp_path, db):
+    statement = tmp_path / FILE
+    fields = dict(accountNumber=NUMBER, amount="123.45", status="В обработке")
+    content = csv_file(
+        bank_row(**fields),
+        bank_row(type="Пополнение", **fields),
+        bank_row(category="Между своими счетами", **fields),
+    )
+    statement.write_bytes(content)
+    result = review_file(db.database_path, statement)
+    assert result["outside_posting_month_lines"] == []
+    diary = result["diary"]
+    assert diary["processing"] == {"count": 1, "amount": {"amount": "123.45", "currency": "RUB"}}
+    assert diary["coverage_kind"] == "statement_only"
+    assert diary["statement_account_count"] == 1
+    assert diary["included_sources"] == ["alfa_csv"]
+    with db.session_factory() as session:
+        upload(session, content)
+        refund = operation(session, "refund_candidate")
+        decide_operation(session, refund["id"], action="refund", category="Продукты")
+        session.commit()
+    diary = review_file(db.database_path, statement)["diary"]
+    assert diary["processing"] == {"count": 2, "amount": {"amount": "0.00", "currency": "RUB"}}
+    assert diary["total_after"]["amount"] == "0.00"
+    assert diary["included_sources"] == ["alfa_csv"]
 
 
 def test_cli_preview_is_local_read_only_and_redacted(tmp_path, db, capsys):
@@ -88,6 +115,10 @@ def test_cli_preview_is_local_read_only_and_redacted(tmp_path, db, capsys):
     (deposit,) = result["deposits"]
     assert deposit["account_id"] == account_id
     assert deposit["type_conflict"] and deposit["needs_review"]
+    assert deposit["binding"] == "temporary"
+    assert deposit["statement_types"] == ["deposit"]
+    assert deposit["current_snapshot_type"] == "savings"
+    assert deposit["previous_snapshot"] is deposit["review"]["previous_kopecks"] is None
     assert deposit["review"]["calculated_kopecks"] == 77823
     assert deposit["review"]["rate_basis_points"] == 950
     assert deposit["review"]["difference_kopecks"] == 123
@@ -187,6 +218,34 @@ def test_file_lines_skip_retained_rows_and_preserve_invalid_links(tmp_path, db):
         dict(group="entry_link", reason="invalid_link", line=None, link_id=link_id)
         in replaced["questions"]
     )
+
+
+def test_old_balance_is_visible_but_never_reused_for_new_contract(tmp_path, db):
+    with db.session_factory() as session:
+        month = create_reporting_month(session, year=2030, month=9, snapshot_date=date(2030, 9, 30))
+        account = create_account(session, name="SYNTH", account_type="deposit")
+        create_deposit_snapshot(
+            session,
+            reporting_month_id=month.id,
+            account_id=account.id,
+            name=account.name,
+            deposit_type="deposit",
+            balance="100",
+            annual_rate="10",
+            actual_interest_received="0",
+        )
+        target = account.id
+    file = tmp_path / FILE
+    file.write_bytes(csv_file(credit(OPEN, "120")))
+    result = review_file(
+        db.database_path, file, full_month=True, bindings=[(2, target)], openings=[2]
+    )
+    (deposit,) = result["deposits"]
+    assert deposit["previous_snapshot"] == dict(
+        date="2030-09-30", closed=False, deposit_type="deposit", balance_kopecks=10000
+    )
+    assert deposit["review"]["previous_kopecks"] is None
+    assert deposit["review"]["calculated_kopecks"] == 12000
 
 
 def test_new_account_without_snapshot_uses_opening_without_bind(tmp_path, db):

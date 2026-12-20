@@ -88,7 +88,27 @@ def test_duplicate_and_self_pairs_are_not_bound(database):
     )
     same, multiple = result["groups"]
     assert same["status"] == multiple["status"] == "ambiguous"
+    assert not same["balanced_internal_candidate"]
+    assert multiple["balanced_internal_candidate"]
+    for extra in (debit, movement(SOURCE_B)):
+        (unbalanced,) = review(
+            database, 5, debit, debit, movement(SOURCE_B), movement(SOURCE_B), extra
+        )["groups"]
+        assert not unbalanced["balanced_internal_candidate"]
     assert multiple["debit_lines"] == [2, 3] and multiple["credit_lines"] == [4, 5]
+
+
+def test_balanced_review_never_dismisses_broker_signals_or_round_trips(database):
+    for first, last in (
+        (movement(type="Списание", merchant="На брокерский счёт"), movement(SOURCE_B)),
+        (movement(type="Списание"), movement(SOURCE_B, merchant="Вывод с ИИС")),
+        (movement(type="Списание"), movement(SOURCE_A)),
+    ):
+        result = review(database, 5, first, movement(type="Списание"), movement(SOURCE_B), last)
+        (group,) = result["groups"]
+        assert group["status"] == "ambiguous"
+        assert not group["balanced_internal_candidate"]
+        assert result["new_money_kopecks"] is None
 
 
 def test_current_money_is_counted_once_and_revoked_proof_cannot_fall_back(database):

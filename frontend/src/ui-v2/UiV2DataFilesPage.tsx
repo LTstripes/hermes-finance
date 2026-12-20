@@ -13,6 +13,7 @@ import {
   downloadAiSpendingReviewJson,
   downloadJsonReport,
   downloadMarkdownReport,
+  getSpendingReviewPeriod,
 } from "../api/exports";
 import { listMonths } from "../api/months";
 import type { BackupMetadata, ReportingMonth, RestoreResponse } from "../api/types";
@@ -24,7 +25,7 @@ import {
   OverflowMenu,
   OverflowMenuItem,
 } from "../components/ui";
-import { formatDate, formatMonth } from "../lib/format";
+import { formatDate, formatMonth, formatMonthKey } from "../lib/format";
 import { labelOf, MONTH_STATUS_LABELS } from "../lib/labels";
 import { queryKeys } from "../queryClient";
 import { latestClosedMonth, sortReportingMonths } from "./monthSelection";
@@ -322,6 +323,15 @@ export default function UiV2DataFilesPage() {
   const months = useMemo(() => sortReportingMonths(monthsQuery.data ?? []), [monthsQuery.data]);
   const monthParams = params.getAll("month");
   const closedMonth = latestClosedMonth(months);
+  const overviewMonth = isQueryReady(monthsQuery) ? (closedMonth ?? months[0]) : undefined;
+  const periodQuery = useQuery({
+    queryKey: ["spending", "export-period"],
+    queryFn: ({ signal }) => getSpendingReviewPeriod(signal),
+    staleTime: 0,
+    retry: false,
+  });
+  const period =
+    isQueryReady(periodQuery) && !periodQuery.isFetching ? periodQuery.data : undefined;
   const resolution: ExportMonthResolution =
     isQueryReady(monthsQuery) && monthParams.length === 0 && months.length > 0
       ? closedMonth
@@ -703,6 +713,12 @@ export default function UiV2DataFilesPage() {
                 <section aria-labelledby="financial-review-title">
                   <div>
                     <h3 id="financial-review-title">Финансовый обзор</h3>
+                    {overviewMonth && (
+                      <p>
+                        <strong>На {formatDate(overviewMonth.snapshot_date)}</strong> ·{" "}
+                        {closedMonth ? "последний закрытый месяц" : "черновик"}
+                      </p>
+                    )}
                     <p>
                       Капитал и портфель в динамике, краткий бюджет, пассивный доход, цели, долги,
                       недвижимость и будущие выплаты.
@@ -716,7 +732,7 @@ export default function UiV2DataFilesPage() {
                           disabled={downloadsDisabled}
                           onChange={(event) => setIncludeAiPurchases(event.target.checked)}
                         />
-                        <span>Включить историю покупок</span>
+                        <span>Включить историю покупок бумаг</span>
                       </label>
                       {comparison && (
                         <label>
@@ -745,6 +761,22 @@ export default function UiV2DataFilesPage() {
                 <section aria-labelledby="spending-review-title">
                   <div>
                     <h3 id="spending-review-title">Расходы за все годы</h3>
+                    {period?.last && period.first ? (
+                      <p>
+                        <strong>
+                          {formatMonthKey(period.first)}
+                          {period.last !== period.first && ` — ${formatMonthKey(period.last)}`}
+                        </strong>{" "}
+                        · {period.months} мес.
+                        {overviewMonth &&
+                          overviewMonth.snapshot_date.slice(0, 7) !== period.last &&
+                          " Отчёты заканчиваются в разные месяцы."}
+                      </p>
+                    ) : period ? (
+                      <p>Пока нет истории расходов.</p>
+                    ) : periodQuery.isError ? (
+                      <p>Не удалось уточнить период расходов.</p>
+                    ) : null}
                     <p>
                       Суммы по месяцам, типам и категориям, возвраты и пробелы в данных. В файл
                       входят названия категорий, в том числе созданных тобой. Без описаний операций
