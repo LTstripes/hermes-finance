@@ -16,7 +16,14 @@ import {
 import sheet from "../ReportSheet.module.css";
 import { UiV2Shell } from "../UiV2Shell";
 import { UiV2Notice, UiV2Skeleton, UiV2WidgetState } from "../UiV2StateBlocks";
-import { monthPath, Section, spendingPath, TypeSelect, validMonth } from "./common";
+import {
+  invalidateDiaryComparison,
+  monthPath,
+  Section,
+  spendingPath,
+  TypeSelect,
+  validMonth,
+} from "./common";
 import { ExpenseTabs } from "./ExpenseTabs";
 import styles from "./Spending.module.css";
 
@@ -138,6 +145,7 @@ export default function SpendingRulesPage() {
       await cache.invalidateQueries({ queryKey: ["spending"] });
       return false;
     } finally {
+      invalidateDiaryComparison(cache);
       setBusy(false);
     }
   }

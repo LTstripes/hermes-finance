@@ -79,8 +79,9 @@ function setup(
     }
     return extra(route, init.body);
   });
+  const client = new QueryClient();
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/v2/spending/import?month=2020-06"]}>
         <SpendingImportPage />
       </MemoryRouter>
@@ -90,7 +91,7 @@ function setup(
     fireEvent.change(screen.getByLabelText("Выбрать несколько выписок"), {
       target: { files: names.map(csv) },
     });
-  return { requests, previews, select };
+  return { requests, previews, select, client };
 }
 
 it("waits for readback before previewing the next month and resets removal consent", async () => {
@@ -150,16 +151,24 @@ it("isolates invalid files and duplicate months without losing the active draft"
 });
 
 it("retries inspection and uses only the receipt after a lost Apply response", async () => {
-  const { requests, select } = setup(async (path) => {
+  const { requests, select, client } = setup(async (path) => {
     if (path.endsWith("/apply")) throw new Error();
     return Response.json(receipt);
   });
+  const comparison = ["closed-report-comparison"];
+  const basic = [...comparison, "without-explanation"];
+  client.setQueryData(comparison, {});
+  client.setQueryData(basic, {});
   select("retry.csv");
   fireEvent.click(await screen.findByRole("button", { name: "Повторить retry.csv" }));
   await screen.findByText("Что изменится в январе 2021");
+  expect(client.getQueryState(comparison)?.isInvalidated).toBe(false);
   fireEvent.click(consent());
   fireEvent.click(button("Применить"));
-  fireEvent.click(await screen.findByRole("button", { name: "Проверить сохранение ещё раз" }));
+  const verify = await screen.findByRole("button", { name: "Проверить сохранение ещё раз" });
+  expect(client.getQueryState(comparison)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(basic)?.isInvalidated).toBe(false);
+  fireEvent.click(verify);
   await screen.findByText("Сохранено 1 из 1");
   expect(screen.getByText("Только выписка")).toBeVisible();
   expect(requests.filter((path) => path.endsWith("/apply"))).toEqual([`POST preview/${jan}/apply`]);
