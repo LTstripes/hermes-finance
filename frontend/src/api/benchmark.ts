@@ -1,6 +1,7 @@
 import { apiRequest } from "./client";
 
-type Selection = { account_id: number; start: string; end: string; csv: string };
+type AccountPeriod = { account_id: number; start: string; end: string };
+type Selection = AccountPeriod & { csv: string };
 export type BenchmarkExport = Selection & { revision: string };
 export type Comparison = {
   start: string;
@@ -31,6 +32,14 @@ export type Comparison = {
     role: "opening" | "closing" | "contribution" | "withdrawal";
   }[];
 };
+export function previewAccount(body: AccountPeriod, signal: AbortSignal) {
+  return apiRequest<{ reason_codes: string[] }>("/api/returns/benchmark/preview", {
+    method: "POST",
+    body,
+    signal,
+  });
+}
+
 export function compareAccount(body: Selection, signal: AbortSignal) {
   return apiRequest<{ comparison: Comparison; revision: string }>("/api/returns/benchmark", {
     method: "POST",

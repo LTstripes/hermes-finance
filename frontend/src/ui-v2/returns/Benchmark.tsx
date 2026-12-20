@@ -1,10 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
+import { skipToken, useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { listAccounts } from "../../api/accounts";
 import {
   compareAccount,
   type Comparison,
+  previewAccount,
   savedSeries,
   storeSeries,
   selectComparison,
@@ -12,6 +13,7 @@ import {
 } from "../../api/benchmark";
 import { ApiClientError, subscribeApiWrites } from "../../api/client";
 import { Button } from "../../components/ui";
+import { reasonCopy, UNAVAILABLE_REASON } from "../../lib/reasonCopy";
 import { dateLabel, displayMetric, periodLabel, unavailable } from "./model";
 import styles from "./Dashboard.module.css";
 
@@ -32,22 +34,20 @@ function money(value: string | null, signed = false) {
 function rate(value: string | null) {
   return displayMetric({ ...unavailable, value, unit: "fraction" });
 }
-function problem(r: Comparison) {
-  const codes = r.reason_codes;
-  if (codes.includes("basis_mismatch"))
-    return "У счёта учтены налоги и расходы. У индекса другая база, поэтому разницу и ставки не показываем.";
-  if (codes.includes("missing_level"))
-    return (
-      "Нет уровня индекса на " +
-      dateLabel(r.blocked_date ?? "") +
-      ". Нужна точная дата, даже в выходной."
-    );
-  if (codes.includes("insufficient_units"))
-    return "На " + dateLabel(r.blocked_date ?? "") + " для вывода не хватило бы денег в индексе.";
+function accountProblem(codes: string[], start: string, end: string) {
+  if (!codes.length) return null;
   if (codes.includes("account_unavailable"))
     return "Выбери брокерский счёт или ИИС, включённый в доходность.";
   if (codes.includes("unresolved_cutoff_trade"))
-    return "На границе периода остаётся незавершённая сделка или РЕПО.";
+    return "На границе периода не подтверждены расчёты по сделке или поставка бумаг.";
+  if (codes.includes("overlapping_trade_conflict"))
+    return "Выписки расходятся в данных об одной сделке. Проверь отчёты за пересекающиеся даты.";
+  if (codes.includes("repo_semantics_unsupported"))
+    return "В периоде есть сделки РЕПО. Сравнение с индексом их пока не поддерживает.";
+  if (codes.includes("overall_external_flows_incomplete"))
+    return "Нет полной истории пополнений и выводов за период. Проверь выписки и разбор операций.";
+  if (codes.includes("overall_small_unknown_assumed_internal"))
+    return "В выписке есть нераспознанные операции меньше 100 ₽. Уточни их назначение.";
   if (codes.includes("currency_unsupported"))
     return "Нужно подтвердить, что все оценки и операции счёта в рублях.";
   if (codes.includes("overall_account_mapping_unproven"))
@@ -62,11 +62,23 @@ function problem(r: Comparison) {
     return "Не подтверждён сопоставимый состав позиций на границах периода.";
   if (codes.includes("source_period_inferred")) return "В выписке нет точных дат периода.";
   if (codes.some((c) => c.includes("opening")))
-    return "Нет согласованной оценки бумаг и денег на " + dateLabel(r.start) + ".";
+    return `Нет согласованной оценки бумаг и денег на ${dateLabel(start)}.`;
   if (codes.some((c) => c.includes("closing")))
-    return "Нет согласованной оценки бумаг и денег на " + dateLabel(r.end) + ".";
-  if (codes.length)
-    return "Нужны подтверждённые оценки, состав счёта и все внешние движения за выбранный период.";
+    return `Нет согласованной оценки бумаг и денег на ${dateLabel(end)}.`;
+  const { message } = reasonCopy(codes[0]);
+  return message === UNAVAILABLE_REASON
+    ? "Нужны подтверждённые оценки, состав счёта и все внешние движения за выбранный период."
+    : message;
+}
+function problem(r: Comparison) {
+  const codes = r.reason_codes;
+  if (codes.includes("basis_mismatch"))
+    return "У счёта учтены налоги и расходы. У индекса другая база, поэтому разницу и ставки не показываем.";
+  if (codes.includes("missing_level"))
+    return `Нет уровня индекса на ${dateLabel(r.blocked_date ?? "")}. Нужна точная дата, даже в выходной.`;
+  if (codes.includes("insufficient_units"))
+    return `На ${dateLabel(r.blocked_date ?? "")} для вывода не хватило бы денег в индексе.`;
+  if (codes.length) return accountProblem(codes, r.start, r.end);
   const errors = [...r.actual_xirr_reasons, ...r.conditional_xirr_reasons];
   if (errors.includes("not_computable_xirr_root_ambiguity"))
     return "Для этих потоков XIRR неоднозначна.";
@@ -177,6 +189,16 @@ export function Benchmark({ initialId }: { initialId?: number | null }) {
   const active = useRef<AbortController | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const account = available.find((a) => a.id === id);
+  const [generation, setGeneration] = useState(0);
+  const period =
+    account && start && end && start < end && !csv && !file
+      ? { account_id: account.id, start, end }
+      : null;
+  const preview = useQuery({
+    queryKey: ["benchmark-preview", period, generation],
+    queryFn: period ? ({ signal }) => previewAccount(period, signal) : skipToken,
+    gcTime: 0,
+  });
   const reset = useCallback(() => {
     active.current?.abort();
     setBusy(false);
@@ -187,6 +209,7 @@ export function Benchmark({ initialId }: { initialId?: number | null }) {
   useEffect(() => {
     const invalidate = () => {
       reset();
+      setGeneration((n) => n + 1);
       setCsv(savedSeries());
     };
     const unsubscribe = subscribeApiWrites(invalidate);
@@ -316,6 +339,23 @@ export function Benchmark({ initialId }: { initialId?: number | null }) {
               </div>
               {start && end && start >= end && (
                 <p role="alert">Конечная оценка должна быть позже начальной.</p>
+              )}
+              {period && (
+                <p aria-live="polite">
+                  {preview.isError ? (
+                    <>
+                      Не удалось проверить данные счёта.{" "}
+                      <button type="button" onClick={() => void preview.refetch()}>
+                        Повторить проверку
+                      </button>
+                    </>
+                  ) : preview.isPending ? (
+                    "Проверяем оценки и движения по счёту…"
+                  ) : (
+                    (accountProblem(preview.data.reason_codes, start, end) ??
+                    "Данных по счёту достаточно. В CSV нужны уровни индекса на даты оценок, пополнений и выводов.")
+                  )}
+                </p>
               )}
               <details>
                 <summary>Формат CSV и пример</summary>

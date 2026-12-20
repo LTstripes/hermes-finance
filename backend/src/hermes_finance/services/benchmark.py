@@ -16,13 +16,11 @@ from hermes_finance.persistence import Account
 from hermes_finance.services.benchmark_evidence import account_series
 
 
-class Input(BaseModel):
+class AccountPeriod(BaseModel):
     model_config = ConfigDict(extra="forbid")
     account_id: int = Field(gt=0, le=2**63 - 1, strict=True)
     start: date
     end: date
-    csv: str = Field(min_length=1, max_length=800_000)
-    _parsed_series = PrivateAttr()
 
     @field_validator("start", "end", mode="before")
     @classmethod
@@ -39,6 +37,15 @@ class Input(BaseModel):
     def interval(self):
         if self.start >= self.end:
             raise ValueError("invalid comparison period")
+        return self
+
+
+class Input(AccountPeriod):
+    csv: str = Field(min_length=1, max_length=800_000)
+    _parsed_series = PrivateAttr()
+
+    @model_validator(mode="after")
+    def validate_series(self):
         self._parsed_series = parse_series(self.csv)
         return self
 
@@ -192,6 +199,13 @@ def compare(out, levels, flows, *, promo_adjustment=0):
         conditional.reason_codes,
     )
     return out
+
+
+@coherent_read_operation
+def preview_account(session, request: AccountPeriod):
+    """Check only the account evidence. Comparison always reads it again."""
+    _, _, reasons = account_series(session, request.account_id, request.start, request.end)
+    return reasons
 
 
 @coherent_read_operation
