@@ -595,12 +595,45 @@ exit $LASTEXITCODE
         Check ($script:stops -eq $stopsBeforeRevisionFailure -and $script:updates -eq 0) 'malformed revision still blocks before Stop/update'
     }
     $receipt.source_alembic_revisions = $sourceRevisions
+    # The Owner-local directory may also contain settings, inventory and other releases.
+    [IO.File]::WriteAllText((Join-Path $root 'settings.json'), '{"version":1}')
+    [IO.File]::WriteAllText((Join-Path $root 'inventory.json'), '{"profiles":[]}')
+    [IO.File]::WriteAllText((Join-Path $root 'partial.json'), '{"status":"rehearsed"}')
+    [IO.File]::WriteAllText((Join-Path $root 'no-source.json'), (ConvertTo-Json @{
+        status = 'rehearsed'; selected_recovery_sha = $script:expectedTargetCommit
+    }))
+    [IO.File]::WriteAllText((Join-Path $root 'other-release.json'), $receiptText.Replace($script:expectedTargetCommit, ('c' * 40)))
+    [IO.File]::WriteAllText((Join-Path $root 'other-source.json'), $receiptText.Replace($script:expectedArtifactSha, ('d' * 64)))
+    [IO.File]::WriteAllText((Join-Path $root 'null.json'), 'null')
+    [IO.File]::WriteAllText((Join-Path $root 'array.json'), "[$receiptText]")
+    [IO.File]::WriteAllText((Join-Path $root 'array-status.json'), $receiptText.Replace('"rehearsed"', '["rehearsed"]'))
+    [IO.File]::WriteAllText((Join-Path $root 'invalid.json'), '{')
     [IO.File]::WriteAllText($script:receiptPath, $receiptText)
-    $receipt.selected_recovery_sha = 'c' * 40
-    [IO.File]::WriteAllText($script:receiptPath, ($receipt | ConvertTo-Json -Compress -Depth 4))
+    Assert-HermesGuidedRecoveryReceipt `
+        -Preflight ([pscustomobject]@{ TargetCommit=$script:expectedTargetCommit; SchemaProof='exact'; TargetSchemaHeads=$targetSchemaHeads }) `
+        -ReceiptPath $script:receiptPath `
+        -TargetProfilePath $script:targetProfilePath `
+        -ArtifactSha256 $script:expectedArtifactSha
+    Check $true 'only the selected O4 receipt matches in a shared directory'
     $stopsBeforeReceiptFailure = $script:stops
-    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*O4 recovery receipt gate failed*'
-    Check ($script:stops -eq $stopsBeforeReceiptFailure -and $script:updates -eq 0) 'wrong candidate SHA blocks before Stop/update'
+    $selectedPath = $script:receiptPath
+    foreach ($invalidFile in @('invalid.json', 'partial.json', 'other-release.json', 'other-source.json', 'array.json', 'array-status.json')) {
+        $script:receiptPath = Join-Path $root $invalidFile
+        Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*O4 recovery receipt gate failed*'
+        Check ($script:stops -eq $stopsBeforeReceiptFailure -and $script:updates -eq 0 -and $script:starts -eq 0) "invalid selection $invalidFile blocks before Stop/update/Start"
+    }
+    $script:receiptPath = $selectedPath
+    $incompleteReceipt = $receipt.Clone()
+    $incompleteReceipt.Remove('validated')
+    [IO.File]::WriteAllText($script:receiptPath, ($incompleteReceipt | ConvertTo-Json -Compress -Depth 4))
+    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*receipt proof is incomplete*'
+    Check ($script:stops -eq $stopsBeforeReceiptFailure -and $script:updates -eq 0 -and $script:starts -eq 0) 'incomplete proof blocks before Stop/update/Start'
+    $sidecarText = [IO.File]::ReadAllText($sidecarPath)
+    [IO.File]::WriteAllText($sidecarPath, $sidecarText.Replace($script:expectedArtifactSha, ('d' * 64)))
+    [IO.File]::WriteAllText($script:receiptPath, $receiptText)
+    Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*target profile does not match*'
+    Check ($script:stops -eq $stopsBeforeReceiptFailure -and $script:updates -eq 0 -and $script:starts -eq 0) 'mismatched profile blocks before Stop/update/Start'
+    [IO.File]::WriteAllText($sidecarPath, $sidecarText)
     [IO.File]::WriteAllText($script:receiptPath, $receiptText)
     $originalProfileCreation = [IO.Directory]::GetCreationTimeUtc($script:targetProfilePath)
     [IO.Directory]::SetCreationTimeUtc($script:targetProfilePath, [DateTime]::UtcNow.AddMinutes(5))
@@ -615,7 +648,7 @@ exit $LASTEXITCODE
     $duplicateReceipt = Join-Path $root 'o4-receipt-duplicate.json'
     [IO.File]::WriteAllText($duplicateReceipt, $receiptText)
     Reject { Invoke-HermesGuidedOperation $main $stable '1.2.3' } '*receipt is ambiguous*'
-    Check ($script:stops -eq $stopsBeforeReceiptFailure) 'ambiguous O4 receipt leaves Stable untouched'
+    Check ($script:stops -eq $stopsBeforeReceiptFailure -and $script:updates -eq 0 -and $script:starts -eq 0) 'ambiguous O4 receipt leaves Stable untouched'
     Remove-Item -LiteralPath $duplicateReceipt -Force
     $script:sequence = @()
     $script:preflights = 0
