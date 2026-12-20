@@ -701,33 +701,35 @@ export default function UiV2DataFilesPage() {
               </div>
               <div className={styles.reviews}>
                 <section aria-labelledby="financial-review-title">
-                  <h3 id="financial-review-title">Финансовый обзор</h3>
-                  <p>
-                    Капитал и портфель в динамике, краткий бюджет, пассивный доход, цели, долги,
-                    недвижимость и будущие выплаты.
-                  </p>
-                  {comparisonWarning && <p role="alert">{comparisonWarning}</p>}
-                  <div className={styles.reviewOptions}>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={includeAiPurchases}
-                        disabled={downloadsDisabled}
-                        onChange={(event) => setIncludeAiPurchases(event.target.checked)}
-                      />
-                      <span>Включить историю покупок</span>
-                    </label>
-                    {comparison && (
+                  <div>
+                    <h3 id="financial-review-title">Финансовый обзор</h3>
+                    <p>
+                      Капитал и портфель в динамике, краткий бюджет, пассивный доход, цели, долги,
+                      недвижимость и будущие выплаты.
+                    </p>
+                    {comparisonWarning && <p role="alert">{comparisonWarning}</p>}
+                    <div className={styles.reviewOptions}>
                       <label>
                         <input
                           type="checkbox"
-                          checked={includeComparison}
+                          checked={includeAiPurchases}
                           disabled={downloadsDisabled}
-                          onChange={(e) => setIncludeComparison(e.target.checked)}
+                          onChange={(event) => setIncludeAiPurchases(event.target.checked)}
                         />
-                        <span>Включить сравнение с индексом · {comparison.label}</span>
+                        <span>Включить историю покупок</span>
                       </label>
-                    )}
+                      {comparison && (
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={includeComparison}
+                            disabled={downloadsDisabled}
+                            onChange={(e) => setIncludeComparison(e.target.checked)}
+                          />
+                          <span>Включить сравнение с индексом · {comparison.label}</span>
+                        </label>
+                      )}
+                    </div>
                   </div>
                   <div className={styles.buttonRow}>
                     <Button
@@ -741,12 +743,14 @@ export default function UiV2DataFilesPage() {
                   {downloadNotice("ai-review")}
                 </section>
                 <section aria-labelledby="spending-review-title">
-                  <h3 id="spending-review-title">Расходы за все годы</h3>
-                  <p>
-                    Суммы по месяцам, типам и категориям, возвраты и пробелы в данных. В файл входят
-                    названия категорий, в том числе созданных тобой. Без описаний операций и
-                    реквизитов.
-                  </p>
+                  <div>
+                    <h3 id="spending-review-title">Расходы за все годы</h3>
+                    <p>
+                      Суммы по месяцам, типам и категориям, возвраты и пробелы в данных. В файл
+                      входят названия категорий, в том числе созданных тобой. Без описаний операций
+                      и реквизитов.
+                    </p>
+                  </div>
                   <div className={styles.buttonRow}>
                     <Button
                       variant="secondary"
