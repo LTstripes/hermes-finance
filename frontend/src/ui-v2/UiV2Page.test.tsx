@@ -569,10 +569,31 @@ it("explains incomplete valuation by account and opens the corresponding returns
     ],
     reason_codes: [],
   };
+  flow.investment_market_change.items.push({
+    account_id: uiV2Accounts[1].id,
+    instrument_id: null,
+    amount: rub("0.00"),
+    reason_codes: ["capital_investment_source_estimate"],
+  });
+  flow.physical_gold_revaluation = {
+    amount: null,
+    known_subtotal: rub("0.00"),
+    items: [
+      {
+        account_id: uiV2Accounts[0].id,
+        instrument_id: 1,
+        amount: null,
+        reason_codes: ["capital_gold_quantity_changed_history_unproven"],
+      },
+    ],
+    reason_codes: [],
+  };
   mount();
   fireEvent.click(await screen.findByText("Расчёт по счетам"));
   const hint = await screen.findByText(/Сверь остатки в выписке/);
   await waitFor(() => expect(hint).toHaveTextContent(uiV2Accounts[0].name));
+  expect(screen.getByText(/Количество золота изменилось/)).toBeVisible();
+  expect(screen.getByText(/рынок.*по оценке/)).toHaveTextContent(uiV2Accounts[1].name);
   expect(
     screen.getByRole("link", { name: /Доходность за этот месяц/ }).getAttribute("href"),
   ).toContain("2031-07-31");

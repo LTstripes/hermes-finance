@@ -211,6 +211,7 @@ def trade_report(day, *, pending=False, **fields):
         (["pending", "early_cash"], "2030-03-31", "unresolved_cutoff_trade"),
         (["pending", "early_delivery"], "2030-03-31", "unresolved_cutoff_trade"),
         (["pending", "late_cash"], "2030-03-31", "unresolved_cutoff_trade"),
+        (["late_cash", "pending"], "2030-03-31", "unresolved_cutoff_trade"),
         (["pending", "late_delivery"], "2030-03-31", "unresolved_cutoff_trade"),
         (["pending", "missing_delivery"], "2030-03-31", "unresolved_cutoff_trade"),
         (["pending", "changed"], "2030-03-31", "overlapping_trade_conflict"),
@@ -263,6 +264,15 @@ def test_benchmark_uses_consistent_settlement_evidence(
                 assert source["statement_from"] == "2030-04-01"
                 assert source["statement_to"] in {"2030-04-15", "2030-04-20", "2030-04-30"}
                 assert source["event_date"] == "2030-04-15"
+                if set(reports) & {
+                    "late_cash",
+                    "late_delivery",
+                    "early_cash",
+                    "early_delivery",
+                    "repo",
+                    "missing_delivery",
+                }:
+                    assert source["statement_to"] == "2030-04-30"
             else:
                 assert "source" not in preview.json()
             if reason:

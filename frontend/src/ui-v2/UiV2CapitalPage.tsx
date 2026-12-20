@@ -41,6 +41,7 @@ import { type BridgeStep, CapitalBridgeChart } from "./CapitalBridgeChart";
 import { CapitalDraftValuation } from "./CapitalDraftValuation";
 import { ClosedReportTitle } from "./ClosedReportTitle";
 import { useDiaryBasis } from "./DiaryBasis";
+import { goldGaps } from "./capitalPerformanceCopy";
 import {
   buildHoldingRows,
   filterHoldingRows,
@@ -414,21 +415,6 @@ function componentStep(label: string, component: CapitalChangeComponent): Bridge
     };
   return null;
 }
-
-const goldGaps = new Map([
-  [
-    "capital_gold_endpoints_unproven",
-    "Для переоценки золота нужны подтверждённые оценки на обе даты.",
-  ],
-  [
-    "capital_gold_scope_unproven",
-    "Золото нельзя сопоставить на две даты из-за типа инструмента или валюты оценки.",
-  ],
-  [
-    "capital_gold_quantity_changed_history_unproven",
-    "Количество золота изменилось. История операций не подтверждена.",
-  ],
-]);
 
 function DiaryExplanation({
   diary,

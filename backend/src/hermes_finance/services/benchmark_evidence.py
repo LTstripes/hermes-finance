@@ -139,6 +139,33 @@ def _settlement_views(views, earlier, first, last):
     ]
 
 
+def _blocking_view(views, trade, first, last, *, repo=False):
+    """Attribute a merged state to the observation carrying the actual blocker."""
+    traded = trade["core"]["trade_time"][:10]
+    cutoff = first if traded <= first else last
+    fields = [
+        field
+        for field in ("settlement_date", "depo_settlement_date")
+        if trade.get(field) is not None and not traded <= trade[field] <= cutoff
+    ]
+    candidates = []
+    for view in views:
+        for row in view["document"].get("trades", []):
+            if row is not trade and (
+                not trade.get("identity") or row.get("identity") != trade["identity"]
+            ):
+                continue
+            if repo:
+                matches = row["repo_observed"]
+            else:
+                matches = row["state"] == trade["state"] and (
+                    not fields or any(row.get(field) == trade[field] for field in fields)
+                )
+            if matches:
+                candidates.append(view)
+    return max(candidates, key=lambda v: (v["covered_to"], v["covered_from"]), default=None)
+
+
 def _native(session, native, start, end, evidence=None):
     selected, scope = _source_read_inputs(session, native)
     if scope != {native} or any(err or not view for _, view, err in selected):
@@ -189,12 +216,18 @@ def _native(session, native, start, end, evidence=None):
                 trade[field] is not None and trade[field] < trade["core"]["trade_time"][:10]
                 for field in ("settlement_date", "depo_settlement_date")
             ):
-                _record_source(evidence, view, trade_day)
+                if evidence is not None:
+                    source = _blocking_view(settlement_views, trade, first, last)
+                    if source:
+                        _record_source(evidence, source, trade_day)
                 return None, ("unresolved_cutoff_trade",)
             if not in_window:
                 continue
             if trade["repo_observed"]:
-                _record_source(evidence, view, trade_day)
+                if evidence is not None:
+                    source = _blocking_view(settlement_views, trade, first, last, repo=True)
+                    if source:
+                        _record_source(evidence, source, trade_day)
                 return None, ("repo_semantics_unsupported",)
             if normalize_currency(trade["core"]["currency"]) != "RUB" or any(
                 not _rub(p) for p in view["proposals"] if p["isin"] == trade["core"]["isin"]

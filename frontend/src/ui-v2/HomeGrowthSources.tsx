@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useDiaryBasis } from "./DiaryBasis";
+import { goldGaps } from "./capitalPerformanceCopy";
 import { monthPath, validMonth } from "./spending/common";
 
 import { listAccounts } from "../api/accounts";
@@ -78,7 +79,14 @@ function InvestmentDetails({
                 {" · "}
                 {label}
                 {" · "}
-                {item.amount ? delta(item.amount) : item.unavailable_hint || "Нет данных"}
+                {item.amount
+                  ? delta(item.amount)
+                  : item.unavailable_hint ||
+                    item.reason_codes.map((code) => goldGaps.get(code)).find(Boolean) ||
+                    "Нет данных"}
+                {item.amount &&
+                  item.reason_codes.includes("capital_investment_source_estimate") &&
+                  " · по оценке"}
               </p>
             );
           })}
