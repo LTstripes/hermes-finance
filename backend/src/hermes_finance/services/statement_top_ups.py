@@ -5,6 +5,7 @@ No source coverage or portfolio classification is inferred from these events.
 """
 
 from calendar import monthrange
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 
@@ -27,6 +28,45 @@ class StatementTopUpTotal:
     reason_codes: tuple[str, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class StatementFunding:
+    account_id: int
+    account_type: str
+    day: date
+    flow_id: str
+    contribution_kopecks: int | None
+    reasons: tuple[str, ...]
+
+
+def statement_funding(session: Session, *, month: date | None = None) -> Iterator[StatementFunding]:
+    """Iterate once per canonical target inside the caller's coherent read."""
+    for receipt, proof, target in broker_money.latest_proofs(session).values():
+        if target["role"] != "account_funding":
+            continue
+        account = session.get(Account, receipt.account_id)
+        if account is None or account.account_type not in {"brokerage", "iis"}:
+            continue
+        # Frozen facts locate a retired/deleted target's exclusion, not its amount.
+        facts = target.get("facts") or {}
+        day = date.fromisoformat(facts["event_date"])
+        if month is not None and day.replace(day=1) != month:
+            continue
+        flow = session.get(HistoricalOwnerFlow, target["target_id"])
+        reasons = broker_money.proof_blockers(session, receipt, proof, target)
+        if flow is None or flow.account_id != receipt.account_id or flow.currency != "RUB":
+            reasons = [*reasons, "statement_funding_scope_mismatch"]
+        yield StatementFunding(
+            receipt.account_id,
+            account.account_type,
+            day,
+            target["target_id"],
+            flow.boundary_amount_kopecks
+            if not reasons and flow.direction == "contribution"
+            else None,
+            tuple(reasons),
+        )
+
+
 @coherent_read_operation
 def statement_top_up_totals(session: Session) -> tuple[StatementTopUpTotal, ...]:
     """Count each canonical funding target once, using its latest proof only.
@@ -35,28 +75,16 @@ def statement_top_up_totals(session: Session) -> tuple[StatementTopUpTotal, ...]
     Replays and corroborating/overlapping statements are not extra cash movements.
     """
     groups: dict[tuple[int, int, int], list] = {}
-    for receipt, proof, target in broker_money.latest_proofs(session).values():
-        if target["role"] != "account_funding":
-            continue
-        account = session.get(Account, receipt.account_id)
-        if account is None or account.account_type not in {"brokerage", "iis"}:
-            continue
-        flow = session.get(HistoricalOwnerFlow, target["target_id"])
-        # Frozen facts locate a retired/deleted target's exclusion, not its amount.
-        facts = target.get("facts") or {}
-        day = date.fromisoformat(facts["event_date"])
-        key = (receipt.account_id, day.year, day.month)
+    for event in statement_funding(session):
+        key = (event.account_id, event.day.year, event.day.month)
         group = groups.setdefault(key, [0, 0, 0, set()])
-        reasons = broker_money.proof_blockers(session, receipt, proof, target)
-        if flow is None or flow.account_id != receipt.account_id or flow.currency != "RUB":
-            reasons = [*reasons, "statement_funding_scope_mismatch"]
-        if reasons:
+        if event.reasons:
             group[2] += 1
-            group[3].update(reasons)
+            group[3].update(event.reasons)
         else:
             group[1] += 1
-            if flow.direction == "contribution":
-                group[0] += flow.boundary_amount_kopecks
+            if event.contribution_kopecks is not None:
+                group[0] += event.contribution_kopecks
     return tuple(
         StatementTopUpTotal(
             account_id=account_id,
