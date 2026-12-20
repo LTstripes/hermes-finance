@@ -700,6 +700,10 @@ identity, исходную позицию и все revisions. Новую исп
 
 Привязка, использованная при подтверждении, закрепляется за счётом. Для баланса обе даты снимка должны совпадать с последними днями своих месяцев. При промежуточном исходящем остатке предлагаются только подтверждённые проценты для существующего снимка на конец текущего месяца. Строка с неопределимым номером в выбранном месяце блокирует расчёт по файлу. При создании снимка предпросмотр показывает применяемую ставку и указывает, если она унаследована.
 
+The optional local `hermes_finance.alfa_review` command reads a single committed SQLite snapshot in read-only mode. The diary uses operation dates and the existing replacement preview. Statement period detection also accepts the exact `Statement1 DD.MM.YYYY - DD.MM.YYYY (N).CSV` form with an optional numeric copy suffix. A period in the filename does not assert completeness for deposit calculations. Temporary row references and bindings are valid only for the supplied bytes and snapshot. The command emits no Apply receipt.
+
+For deposit review use posted movements, whole kopecks and rates in basis points. Flag type conflicts and retain unknowns. A verified new term can start from zero only with one opening and no earlier or simultaneous postings. A split of one opening uses distinct confirmed credits for returned principal and paid interest, plus separately confirmed existing savings and new money. It explains the opening without changing balances. Unallocated amounts remain unexplained. Match transfers by date and amount only to present candidates. Preserve multiplicity and keep effective Money, earlier owner flows and Returns evidence separate. Never sum these views or infer new money from the budget allocations.
+
 Income's 14/30-day planning windows additionally expose an undated deposit
 estimate over the exact `[from_date, to_date)` interval: snapshot balance × annual
 basis-point rate × actual days / days in the respective calendar year (365/366).

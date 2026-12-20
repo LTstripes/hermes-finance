@@ -50,6 +50,17 @@ def review(*rows, **options):
     )
 
 
+def test_short_year_matches_payout_and_cannot_fund_its_own_contract():
+    opening = movement(2, 1000, OPENING.replace("01042030", "010430"), day=1)
+    payout = movement(3, 27, PAYOUT, day=1)
+    assert classify_deposit_row(opening).kind == "deposit_opening"
+    assert review(opening, payout).rate_basis_points == 1025
+    with pytest.raises(ValueError, match="прежнему"):
+        reconcile_rollover(
+            opening=opening, interest_payment=payout, interest_reinvested_kopecks=27, confirmed=True
+        )
+
+
 def test_opening_requires_confirmation_and_interest_is_counted_once():
     opening = movement(2, 100_001, OPENING, day=1)
     payout = movement(3, 123, PAYOUT)

@@ -15,7 +15,7 @@ _INTEREST = re.compile(
     re.IGNORECASE,
 )
 _OPENING = re.compile(
-    r"Открытие депозита №\s*([\w-]+) от (\d{8}) Клиент №\s*[\w-]+ на ([1-9]\d{0,4}) (?:дня|день|дней)",
+    r"Открытие депозита №\s*([\w-]+) от (\d{6}(?:\d{2})?) Клиент №\s*[\w-]+ на ([1-9]\d{0,4}) (?:дня|день|дней)",
     re.IGNORECASE,
 )
 
@@ -55,6 +55,13 @@ def _eligible(row: AlfaRow) -> bool:
     )
 
 
+def _contract_day(raw: str) -> date:
+    digits = raw.replace(".", "")
+    if len(digits) == 6:
+        digits = digits[:4] + "20" + digits[4:]
+    return datetime.strptime(digits, "%d%m%Y").date()
+
+
 def classify_deposit_row(row: AlfaRow) -> DepositMovement | None:
     """Recognize evidence only. Neither the account type nor the binding is inferred."""
     if not _eligible(row):
@@ -80,7 +87,7 @@ def classify_deposit_row(row: AlfaRow) -> DepositMovement | None:
     if match is None:
         return None
     try:
-        started = datetime.strptime(match[2], "%d.%m.%Y" if payout else "%d%m%Y").date()
+        started = _contract_day(match[2])
     except ValueError:
         return None
     if started > row.transaction_date:
@@ -91,11 +98,11 @@ def classify_deposit_row(row: AlfaRow) -> DepositMovement | None:
     return DepositMovement("deposit_opening", term_days=int(match[3]))
 
 
-def _contract(row: AlfaRow) -> tuple[str, str]:
+def _contract(row: AlfaRow) -> tuple[str, date]:
     """Compare proven references locally, never expose them in review data."""
     merchant = " ".join(row.fields["merchant"].split())
     match = _OPENING.fullmatch(merchant) or _INTEREST.fullmatch(merchant)
-    return match[1], match[2].replace(".", "")
+    return match[1], _contract_day(match[2])
 
 
 def _balance(booked, openings, previous, confirmed_opening, contracts, messages):

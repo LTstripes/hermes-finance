@@ -1,0 +1,169 @@
+"""Synthetic local CLI tests. Never use application runtimes or personal statements."""
+
+import json
+import sqlite3
+from datetime import date
+
+import pytest
+from test_spending_diary import bank_row, csv_file
+from test_spending_diary import db as db
+
+from hermes_finance.alfa_review import main, review_file
+from hermes_finance.services.accounts import create_account
+from hermes_finance.services.deposits import create_deposit_snapshot
+from hermes_finance.services.expenses import create_expense_entry, create_saving_allocation
+from hermes_finance.services.reporting_months import create_reporting_month
+
+NUMBER = "1" * 20
+OPEN = "Открытие депозита №SYNTH01 от 051030 Клиент №PRIVATE на 100 дней"
+PAID = "Выплата проц по деп.№ SYNTH01 от 05.10.2030;Проц ставка 9.50"
+FILE = "Statement1 01.10.2030 - 31.10.2030 (1).CSV"
+
+
+def credit(merchant, amount, **fields):
+    defaults = dict(
+        accountNumber=NUMBER,
+        merchant=merchant,
+        amount=amount,
+        type="Пополнение",
+        category="Пополнения",
+    )
+    return bank_row(**(defaults | fields))
+
+
+def test_cli_preview_is_local_read_only_and_redacted(tmp_path, db, capsys):
+    with db.session_factory() as s:
+        month = create_reporting_month(s, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+        account = create_account(s, name="PRIVATE", account_type="savings")
+        create_deposit_snapshot(
+            s,
+            reporting_month_id=month.id,
+            account_id=account.id,
+            name=account.name,
+            deposit_type="savings",
+            balance="777",
+            annual_rate="10",
+            actual_interest_received="0",
+        )
+        create_saving_allocation(
+            s, reporting_month_id=month.id, destination="PRIVATE", amount="107"
+        )
+        create_expense_entry(
+            s,
+            reporting_month_id=month.id,
+            category="Квартплата",
+            amount="45",
+            expense_type="mandatory",
+            is_recurring=True,
+        )
+        account_id = account.id
+    folder = tmp_path / "данные # %20"
+    folder.mkdir()
+    path = folder / "снимок %.sqlite3"
+    with sqlite3.connect(db.database_path) as source, sqlite3.connect(path) as snapshot:
+        source.backup(snapshot)
+    statement = folder / FILE
+    statement.write_bytes(
+        csv_file(
+            credit(OPEN, "777"),
+            credit(PAID, "1.23", transactionDate="28.10.2030"),
+            bank_row(accountNumber="2" * 20, merchant="ЕИРЦ PRIVATE", amount="41", category="ЖКУ"),
+        )
+    )
+    original = path.read_bytes(), statement.read_bytes()
+    args = ["--database", str(path), "--statement", str(statement), "--bind", "2", str(account_id)]
+    assert main(args + ["--new-opening", "2", "--full-month"]) == 0
+    output = capsys.readouterr()
+    assert not output.err
+    result = json.loads(output.out)
+    for secret in ("PRIVATE", "SYNTH", NUMBER, "ЕИРЦ", str(path), FILE):
+        assert secret not in str(result)
+    assert result["month_state"] == "draft"
+    assert result["diary"]["coverage"] == {"from": "2030-10-01", "to": "2030-10-31", "full": True}
+    assert result["diary"]["added"] == 3
+    assert result["diary"]["recurring"][0]["status"] == "review"
+    assert {q["line"] for q in result["diary"]["questions"]} == {2, 3}
+    (deposit,) = result["deposits"]
+    assert deposit["account_id"] == account_id
+    assert deposit["type_conflict"] and deposit["needs_review"]
+    assert deposit["review"]["calculated_kopecks"] == 77823
+    assert deposit["review"]["rate_basis_points"] == 950
+    assert deposit["review"]["difference_kopecks"] == 123
+    assert result["saved_allocations"][0]["amount_kopecks"] == 10700
+    assert result["funding"]["new_money_kopecks"] is None
+    assert result["rollover"] is None
+    assert main(args + ["--bind", "3", str(account_id)]) == 1
+    assert main(args + ["--new-opening", "3"]) == 1
+    assert main(args + ["--full-month"]) == 0
+    assert (
+        json.loads(capsys.readouterr().out)["deposits"][0]["review"]["calculated_kopecks"] is None
+    )
+    assert (path.read_bytes(), statement.read_bytes()) == original
+
+
+def test_new_term_split_requires_confirmation_and_distinct_sources(tmp_path, db, capsys):
+    statement = tmp_path / FILE
+    statement.write_bytes(
+        csv_file(
+            credit(OPEN, "100"),
+            credit("PRIVATE", "83", accountNumber="2" * 20),
+            credit(PAID.replace("SYNTH01", "SYNTH02"), "5", accountNumber="3" * 20),
+            credit(PAID, "6", transactionDate="20.10.2030"),
+        )
+    )
+    args = [
+        "--database",
+        str(db.database_path),
+        "--statement",
+        str(statement),
+        "--new-opening",
+        "2",
+    ]
+    parts = ["--confirmed-rollover", "2", "3", "8000", "4", "500", "-", "1200"]
+    assert main(args + parts) == 1
+    args += ["--full-month"]
+    assert main(args + parts) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["month_state"] is None
+    assert data["rollover"] == dict(
+        opening_kopecks=10000,
+        principal_return_kopecks=8300,
+        principal_reinvested_kopecks=8000,
+        interest_reinvested_kopecks=500,
+        other_savings_kopecks=None,
+        new_money_kopecks=1200,
+        unallocated_kopecks=300,
+    )
+    assert data["deposits"][0]["review"]["interest_kopecks"] == 600
+    assert main(args + parts + parts) == 1
+    assert main(args + parts[:-1] + ["1501"]) == 1
+    assert main(args + parts[:4] + ["3"] + parts[5:]) == 1
+    assert main(args + parts[:4] + ["5"] + parts[5:]) == 1
+    assert main(args + parts[:2] + ["9"] + parts[3:]) == 1
+
+
+def test_missing_identity_and_partial_coverage_hold_back_balances(tmp_path, db):
+    file = tmp_path / FILE
+    file.write_bytes(csv_file(credit(OPEN, "50"), bank_row()))
+    result = review_file(db.database_path, file, full_month=True, openings=[2])
+    assert result["unidentified_account_lines"] == [3]
+    assert result["deposits"][0]["review"]["calculated_kopecks"] is None
+    partial = tmp_path / "Statement 01.10.2030 - 21.10.2030.CSV"
+    partial.write_bytes(csv_file(credit(OPEN, "50")))
+    with pytest.raises(ValueError, match="partial"):
+        review_file(db.database_path, partial, full_month=True)
+    assert (
+        review_file(db.database_path, partial)["deposits"][0]["review"]["calculated_kopecks"]
+        is None
+    )
+
+
+def test_cli_fails_without_creating_or_echoing_files(tmp_path, db, capsys):
+    path = tmp_path / "PRIVATE.db"
+    file = tmp_path / "PRIVATE.csv"
+    file.write_bytes(b"PRIVATE")
+    for p in (path, db.database_path):
+        assert main(["--database", str(p), "--statement", str(file)]) == 1
+    output = capsys.readouterr()
+    assert not output.out and output.err and "PRIVATE" not in output.err
+    assert not path.exists()
