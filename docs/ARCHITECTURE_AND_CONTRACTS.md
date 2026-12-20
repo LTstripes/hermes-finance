@@ -15167,6 +15167,32 @@ The AI Analysis Bundle exporter must:
 6. retain integration tests proving no persistence writes and no technical-secret fields;
 7. retain the accepted UI/download behavior, filename, and explicit owner action.
 
+<a id="c10-ai-spending-review"></a>
+### Spending review for AI
+
+`GET /api/export/ai-spending-review/json` downloads `hermes-ai-spending-review.json`
+as a local attachment with `Cache-Control: no-store`. The file is independent
+of the financial review, the optional benchmark and the FIFO purchase setting.
+It uses the [diary reader](#c2-spending-diary) in one read snapshot. No provider
+refresh or external upload takes place.
+
+`hermes.finance.ai_spending_review` version `1.0.0` uses RUB decimal strings.
+`months` covers all years in ascending order, including months with only
+report expense entries. `gaps` lists missing intervals between recorded months.
+An empty history returns 404 with `no_spending_history`.
+
+- `coverage_kind` and `statement_full` describe uploaded sources and their
+  period coverage. `has_month_entries` describes the separate report entries.
+  None guarantees that all personal spending was captured.
+- `open_questions` flags unresolved work. `total` stays null without a diary
+  upload or when the diary cannot determine the total. `known_subtotal`,
+  `by_type` and `by_category` describe the known portion. Signed `refunds`
+  already reduce these amounts. Confirmed links count once. Adding the
+  financial review’s budget to these amounts would double-count expenses.
+- The file includes category labels, which can contain user-entered text.
+  It omits individual transactions, counterparties, notes, account details,
+  source files and internal identifiers.
+
 <a id="c10-ai_financial_review-1"></a>
 ### Financial review composition and consumer constraints
 

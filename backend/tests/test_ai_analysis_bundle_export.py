@@ -1747,6 +1747,7 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
                         "nominal_current": {"amount": "950", "currency": "RUB"},
                         "issuer_name": "Synthetic Issuer",
                         "borrower_name": "Synthetic Borrower",
+                        "exchange": "SYNTH",
                         "source": "T-Invest",
                         "source_as_of": "2026-05-01",
                         "field_sources": {"borrower_name": "GetAssetBy"},
@@ -1764,28 +1765,32 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
                 ),
                 groups_json=json.dumps(
                     {
-                        name: {
-                            "status": status,
+                        **{
+                            name: {
+                                "status": "current",
+                                "last_attempt_at": stamped.isoformat(),
+                                "last_success_at": stamped.isoformat(),
+                                "last_complete_success_at": stamped.isoformat(),
+                                "last_changed_at": stamped.isoformat(),
+                                "preserved_omitted_fields": [],
+                            }
+                            for name in ("identity", "bond_terms", "asset_details")
+                        },
+                        "events": {
+                            "status": "partial",
                             "last_attempt_at": stamped.isoformat(),
-                            "last_success_at": stamped.isoformat(),
-                            "last_complete_success_at": (
-                                stamped.isoformat() if status == "current" else None
-                            ),
-                            "last_changed_at": stamped.isoformat(),
                             "preserved_omitted_fields": [],
-                        }
-                        for name, status in (
-                            ("identity", "current"),
-                            ("bond_terms", "current"),
-                            ("asset_details", "current"),
-                            ("events", "partial"),
-                        )
+                        },
                     }
                 ),
                 field_freshness_json=json.dumps(
                     {
                         "maturity_date": stamped.isoformat(),
                         "nominal_current": stamped.isoformat(),
+                        "exchange": stamped.isoformat(),
+                        "field_sources": stamped.isoformat(),
+                        "source_conflicts": stamped.isoformat(),
+                        "asset_uid": stamped.isoformat(),
                     }
                 ),
                 coverage_json=json.dumps(
@@ -1871,6 +1876,10 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
             "/api/export/ai-financial-review/json",
             params={"generated_at": GENERATED_AT},
         )
+        with_purchases = client.get(
+            "/api/export/ai-financial-review/json",
+            params={"generated_at": GENERATED_AT, "include_purchases": True},
+        )
 
     assert response.status_code == 200, response.text
     payload = json.loads(response.content.decode("utf-8"))
@@ -1894,8 +1903,26 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
 
     sections = payload["sections"]
     reference = sections["instrument_reference_data"]
+    assert with_purchases.status_code == 200, with_purchases.text
+    assert with_purchases.json()["sections"]["instrument_reference_data"] == reference
     reference_record = reference["data"]["instruments"][0]
     assert reference["status"] == "partial"
+    assert reference_record["groups"]["events"] == {
+        "status": "partial",
+        "last_attempt_at": stamped.isoformat(),
+        "last_success_at": None,
+        "last_complete_success_at": None,
+        "last_changed_at": None,
+        "preserved_omitted_fields": [],
+    }
+    for clock in ("last_success_at", "last_complete_success_at", "last_changed_at"):
+        assert reference_record["groups"]["identity"][clock] == stamped.isoformat()
+    assert reference_record["field_freshness"] == {
+        "maturity_date": stamped.isoformat(),
+        "nominal_current": stamped.isoformat(),
+    }
+    assert reference_record["reference_data"]["exchange"] == "SYNTH"
+    assert reference_record["reference_data"]["field_sources"] == {"borrower_name": "GetAssetBy"}
     assert reference_record["financial_period_end"] == "2026-04-30"
     assert reference_record["reference_as_of"]["source_as_of"] == "2026-05-01"
     assert reference_record["reference_data"]["nominal_current"] == {

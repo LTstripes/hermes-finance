@@ -83,6 +83,26 @@
   background: var(--neg-soft);
   color: var(--neg);
 }
+.reviews {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  column-gap: 32px;
+}
+.reviews h3 {
+  margin: 0;
+  font-size: var(--t-md);
+  font-weight: var(--w-semibold);
+}
+.reviews section {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  padding-top: 18px;
+}
+.reviews .muted {
+  margin-top: 12px;
+  font-size: var(--t-sm);
+}
 .reviewOptions {
   display: grid;
   gap: 8px;

@@ -10,6 +10,7 @@ from hermes_finance import __version__
 from hermes_finance.api.accounts import router as accounts_router
 from hermes_finance.api.ai_analysis_bundle import router as ai_analysis_bundle_router
 from hermes_finance.api.ai_financial_review import router as ai_financial_review_router
+from hermes_finance.api.ai_spending_review import router as ai_spending_review_router
 from hermes_finance.api.analytics import router as analytics_router
 from hermes_finance.api.annual_tax_facts import router as annual_tax_facts_router
 from hermes_finance.api.asset_result import router as asset_result_router
@@ -273,6 +274,7 @@ def create_app(
     application.include_router(exports_router)
     application.include_router(ai_analysis_bundle_router)
     application.include_router(ai_financial_review_router)
+    application.include_router(ai_spending_review_router)
     application.include_router(goals_router)
     application.include_router(scenario_lab_router)
 

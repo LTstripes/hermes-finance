@@ -1,0 +1,256 @@
+"""Synthetic spending download, without a portfolio or a closed reporting month."""
+
+from datetime import date
+
+from fastapi.testclient import TestClient
+from sqlalchemy import event, select
+from test_ai_analysis_bundle_export import _forbid_sql_writes
+from test_spending_diary import MONTH, bank_row, csv_file, md_file, named_upload, upload
+from test_spending_diary import db as db
+
+from hermes_finance.main import create_app
+from hermes_finance.persistence import SpendingCategory
+from hermes_finance.services import spending_diary as diary
+from hermes_finance.services.expenses import create_expense_entry
+from hermes_finance.services.reporting_months import create_reporting_month
+
+URL = "/api/export/ai-spending-review/json"
+
+
+def test_no_history_even_with_empty_report(db):
+    with db.session_factory() as session:
+        create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+        session.commit()
+    with TestClient(create_app(db)) as client:
+        response = client.get(URL)
+    assert response.status_code == 404
+    assert response.json() == {
+        "error": {"code": "not_found", "message": "no_spending_history", "details": []}
+    }
+
+
+def test_sparse_history_in_one_read_snapshot_preserves_unknown_zero_and_full_statement(db):
+    with db.session_factory() as session:
+        named_upload(session, csv_file(bank_row(amount="0.01")))
+        month = create_reporting_month(session, year=2030, month=9, snapshot_date=date(2030, 9, 30))
+        create_expense_entry(
+            session,
+            reporting_month_id=month.id,
+            category="Жильё",
+            expense_type="mandatory",
+            amount="90071992547409.93",
+        )
+        upload(session, md_file(month="1900-12"), source="manual_md", month="1900-12")
+        session.commit()
+    queries = []
+
+    def record(conn, cursor, statement, *_):
+        if statement.lstrip().upper().startswith("SELECT"):
+            queries.append((statement, conn.connection.driver_connection.in_transaction))
+
+    with TestClient(create_app(db)) as client:
+        event.listen(db.engine, "before_cursor_execute", record)
+        try:
+            response = client.get(URL)
+        finally:
+            event.remove(db.engine, "before_cursor_execute", record)
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/json; charset=utf-8"
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["content-disposition"] == (
+        'attachment; filename="hermes-ai-spending-review.json"'
+    )
+    assert 0 < len(queries) <= 10
+    assert all(in_transaction for _, in_transaction in queries)
+    report = response.json()
+    assert set(report) == {"schema_name", "schema_version", "currency", "months", "gaps", "notes"}
+    assert report["schema_name"] == "hermes.finance.ai_spending_review"
+    assert report["schema_version"] == "1.0.0"
+    assert report["currency"] == "RUB"
+    assert report["gaps"] == [{"from": "1901-01", "to": "2030-08"}]
+    empty, entries, bank = report["months"]
+    assert empty["month"] == "1900-12"
+    assert empty["coverage_kind"] == "manual_only"
+    assert empty["total"] == empty["known_subtotal"] == "0.00"
+    assert empty["by_category"] == []
+    assert entries["month"] == "2030-09"
+    assert entries["coverage_kind"] == "not_loaded"
+    assert entries["has_month_entries"] and entries["total"] is None
+    assert entries["known_subtotal"] == entries["by_type"]["mandatory"] == "90071992547409.93"
+    assert bank == {
+        "month": MONTH,
+        "coverage_kind": "statement_only",
+        "statement_full": True,
+        "has_month_entries": False,
+        "open_questions": 0,
+        "total": "0.01",
+        "known_subtotal": "0.01",
+        "refunds": "0.00",
+        "by_type": {"mandatory": "0.00", "comfortable": "0.00", "other": "0.01"},
+        "by_category": [{"name": "Продукты", "amount": "0.01", "refunds": "0.00"}],
+    }
+
+
+def test_effective_categories_refunds_and_private_data_boundaries(db):
+    with db.session_factory() as session:
+        upload(
+            session,
+            csv_file(
+                bank_row(category="HIDDEN-ALIAS", merchant="HIDDEN-SHOP", comment="HIDDEN-NOTE"),
+                bank_row(category="Переводы", merchant="HIDDEN-PERSON"),
+            ),
+        )
+        category = session.scalar(
+            select(SpendingCategory).where(SpendingCategory.name == "HIDDEN-ALIAS")
+        )
+        category.name = "Хобби"
+        category.expense_type = "comfortable"
+        month = create_reporting_month(
+            session, year=2030, month=10, snapshot_date=date(2030, 10, 31)
+        )
+        create_expense_entry(
+            session,
+            reporting_month_id=month.id,
+            category="Хобби",
+            expense_type="mandatory",
+            amount="20.10",
+            notes="HIDDEN-REPORT",
+        )
+        upload(
+            session,
+            md_file(("", "-22.37", "Книги", "HIDDEN-MANUAL", "нал")),
+            source="manual_md",
+        )
+        expected = diary.read_month(session, MONTH)
+        session.commit()
+    with TestClient(create_app(db)) as client:
+        response = client.get(URL)
+    assert response.status_code == 200, response.text
+    assert "HIDDEN" not in response.text and "SYNTHETIC" not in response.text
+    assert "fingerprint" not in response.text and "raw_json" not in response.text
+    (result,) = response.json()["months"]
+    assert result["coverage_kind"] == "statement_and_manual"
+    assert not result["statement_full"] and result["has_month_entries"]
+    # The transfer awaits a decision and the manual refund introduced a new category.
+    assert result["open_questions"] == expected["open_exceptions"]["count"] == 2
+    assert result["total"] == expected["total"]["amount"] == "497.73"
+    assert result["refunds"] == "-22.37"
+    assert result["by_type"] == {"mandatory": "20.10", "comfortable": "500.00", "other": "-22.37"}
+    assert result["by_category"] == [
+        {"name": "Книги", "amount": "-22.37", "refunds": "-22.37"},
+        {"name": "Хобби", "amount": "520.10", "refunds": "0.00"},
+    ]
+
+
+def _check_duplicate_review(db, *, total, questions):
+    with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
+        download = client.get(URL)
+        month = client.get(f"/api/spending/months/{MONTH}")
+    assert download.status_code == 200, download.text
+    assert month.status_code == 200, month.text
+    (review,) = download.json()["months"]
+    saved = month.json()
+    assert review["month"] == saved["month"] == MONTH
+    assert review["open_questions"] == saved["open_exceptions"]["count"] == questions
+    assert review["total"] == saved["total"]["amount"] == total
+    assert review["known_subtotal"] == saved["known_subtotal"]["amount"] == total
+    assert review["by_type"] == {key: value["amount"] for key, value in saved["by_type"].items()}
+    assert review["by_category"] == [{"name": "Продукты", "amount": total, "refunds": "0.00"}]
+    return review, saved
+
+
+def test_report_candidate_counts_both_amounts_until_linked(db):
+    with db.session_factory() as session:
+        month = create_reporting_month(
+            session, year=2030, month=10, snapshot_date=date(2030, 10, 31)
+        )
+        expense_id = create_expense_entry(
+            session,
+            reporting_month_id=month.id,
+            category="Продукты",
+            expense_type="mandatory",
+            amount="500.01",
+        ).id
+        (bank,) = named_upload(session, csv_file(bank_row(amount="500.01")))["operations"]
+        session.commit()
+
+    pending, saved = _check_duplicate_review(db, total="1000.02", questions=1)
+    assert pending["has_month_entries"] and pending["coverage_kind"] == "statement_only"
+    (candidate,) = saved["month_link_candidates"]
+    assert candidate["expense_entry_id"] == expense_id
+    assert candidate["operation_ids"] == [bank["id"]]
+    assert pending["by_type"] == {"mandatory": "500.01", "comfortable": "0.00", "other": "500.01"}
+
+    with db.session_factory() as session:
+        diary.create_link(session, expense_id, [bank["id"]])
+        session.commit()
+    linked, saved = _check_duplicate_review(db, total="500.01", questions=0)
+    assert saved["month_link_candidates"] == []
+    assert linked["has_month_entries"]
+    assert linked["by_type"] == {"mandatory": "0.00", "comfortable": "0.00", "other": "500.01"}
+
+
+def test_manual_duplicate_counts_only_statement_before_and_after_confirmation(db):
+    with db.session_factory() as session:
+        (bank,) = named_upload(session, csv_file(bank_row()))["operations"]
+        upload(session, md_file(("03.10", "500", "Книги", "ручная", "альфа")), source="manual_md")
+        session.commit()
+
+    pending, saved = _check_duplicate_review(db, total="500.00", questions=1)
+    assert pending["coverage_kind"] == "statement_and_manual"
+    (manual,) = saved["exceptions"]
+    assert manual["source"] == "manual_md" and not manual["included"]
+    assert manual["effective_reason"] == "possible_duplicate"
+    assert manual["duplicate_candidates"] == [bank["id"]]
+    assert saved["sources"] == {"alfa_csv": 50_000}
+
+    with db.session_factory() as session:
+        diary.decide_operation(
+            session, manual["id"], action="duplicate", duplicate_of_id=bank["id"]
+        )
+        session.commit()
+    confirmed, saved = _check_duplicate_review(db, total="500.00", questions=0)
+    assert saved["sources"] == {"alfa_csv": 50_000}
+    decision = next(row for row in saved["operations"] if row["id"] == manual["id"])
+    assert decision["effective_action"] == "duplicate" and not decision["included"]
+    assert confirmed == {**pending, "open_questions": 0}
+
+
+def test_linked_report_expense_counted_once_and_invalid_link_keeps_known_part(db):
+    with db.session_factory() as session:
+        month = create_reporting_month(
+            session, year=2030, month=10, snapshot_date=date(2030, 10, 31)
+        )
+        expense = create_expense_entry(
+            session,
+            reporting_month_id=month.id,
+            category="Продукты",
+            expense_type="mandatory",
+            amount="480",
+        )
+        row = named_upload(session, csv_file(bank_row()))["operations"][0]
+        diary.create_link(session, expense.id, [row["id"]])
+        session.commit()
+    with TestClient(create_app(db)) as client:
+        (linked,) = client.get(URL).json()["months"]
+        assert linked["total"] == linked["known_subtotal"] == "500.00"
+        assert linked["has_month_entries"] and not linked["open_questions"]
+        with db.session_factory() as session:
+            diary.set_rule(session, scope="merchant", key="МАГАЗИН", action="not_spending")
+            session.commit()
+        (broken,) = client.get(URL).json()["months"]
+        assert broken["total"] is None and broken["open_questions"] == 1
+        assert broken["known_subtotal"] == broken["by_type"]["mandatory"] == "480.00"
+
+
+def test_more_than_twelve_uploaded_months_without_reporting_months(db):
+    months = [f"2029-{number:02d}" for number in range(1, 13)] + ["2030-01"]
+    with db.session_factory() as session:
+        for month in reversed(months):
+            upload(session, md_file(month=month), source="manual_md", month=month)
+        session.commit()
+    with TestClient(create_app(db)) as client:
+        report = client.get(URL).json()
+    assert [item["month"] for item in report["months"]] == months
+    assert report["gaps"] == []

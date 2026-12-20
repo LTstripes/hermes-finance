@@ -10,6 +10,7 @@ import {
   downloadAiAnalysisBundleJson,
   downloadAiAnalysisBundleMarkdown,
   downloadAiFinancialReviewJson,
+  downloadAiSpendingReviewJson,
   downloadJsonReport,
   downloadMarkdownReport,
 } from "../api/exports";
@@ -41,10 +42,12 @@ type ExportMonthResolution = DataMonthResolution | { kind: "no-closed" };
 type MonthExportFormat = "markdown" | "json";
 type DownloadKind =
   | "ai-review"
+  | "ai-spending"
   | "month-markdown"
   | "month-json"
   | "bundle-markdown"
   | "bundle-json";
+type DownloadNotice = { kind: DownloadKind; tone: "success" | "error" | "muted"; text: string };
 type RestoreErrorKind = "confirmed" | "unknown";
 const CONFIRMED_RESTORE_FAILURE_CODES = new Set([
   "bad_request",
@@ -155,8 +158,7 @@ function MonthExportState({
   setParams,
   downloadKind,
   onDownload,
-  downloadError,
-  downloadSuccess,
+  disabled,
 }: {
   monthsQuery: UseQueryResult<ReportingMonth[]>;
   resolution: ExportMonthResolution;
@@ -165,8 +167,7 @@ function MonthExportState({
   setParams: ReturnType<typeof useSearchParams>[1];
   downloadKind: DownloadKind | null;
   onDownload: (format: MonthExportFormat) => void;
-  downloadError: string | null;
-  downloadSuccess: string | null;
+  disabled: boolean;
 }) {
   if (monthsQuery.isError) {
     return (
@@ -251,27 +252,17 @@ function MonthExportState({
           </select>
         </div>
       </div>
-      {downloadError ? (
-        <div className={styles.error} role="alert">
-          {downloadError}
-        </div>
-      ) : null}
-      {downloadSuccess ? (
-        <div className={styles.success} role="status">
-          {downloadSuccess}
-        </div>
-      ) : null}
       <div className={styles.buttonRow}>
         <Button
           variant="primary"
-          disabled={downloadKind !== null || selectedMonth === null}
+          disabled={disabled || selectedMonth === null}
           onClick={() => onDownload("markdown")}
         >
           {downloadKind === "month-markdown" ? "Готовим Markdown…" : "Скачать Markdown"}
         </Button>
         <Button
           variant="secondary"
-          disabled={downloadKind !== null || selectedMonth === null}
+          disabled={disabled || selectedMonth === null}
           onClick={() => onDownload("json")}
         >
           {downloadKind === "month-json" ? "Готовим JSON…" : "Скачать JSON"}
@@ -302,8 +293,9 @@ export default function UiV2DataFilesPage() {
   }, [comparison, includeComparison]);
   const [includeAiPurchases, setIncludeAiPurchases] = useState(false);
   const [downloadKind, setDownloadKind] = useState<DownloadKind | null>(null);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
-  const [downloadSuccess, setDownloadSuccess] = useState<string | null>(null);
+  const [notice, setNotice] = useState<DownloadNotice | null>(null);
+  const pendingDownload = useRef<AbortController | null>(null);
+  useEffect(() => () => pendingDownload.current?.abort(), []);
   const [creatingBackup, setCreatingBackup] = useState(false);
   const [backupError, setBackupError] = useState<string | null>(null);
   const [backupSuccess, setBackupSuccess] = useState<string | null>(null);
@@ -338,90 +330,101 @@ export default function UiV2DataFilesPage() {
       : resolveDataMonth(monthParams, months, isQueryReady(monthsQuery));
   const selectedMonth = resolution.kind === "ready" ? resolution.month : null;
 
-  async function downloadMonth(format: MonthExportFormat) {
-    if (selectedMonth === null) return;
-    const kind = format === "markdown" ? "month-markdown" : "month-json";
+  const downloadsDisabled =
+    downloadKind !== null || restoreCandidate !== null || restoringBackupId !== null;
+
+  function downloadNotice(...kinds: DownloadKind[]) {
+    if (!notice || !kinds.includes(notice.kind)) return null;
+    return (
+      <div className={styles[notice.tone]} role={notice.tone === "error" ? "alert" : "status"}>
+        {notice.text}
+      </div>
+    );
+  }
+
+  async function download(
+    kind: DownloadKind,
+    request: (signal: AbortSignal) => Promise<ApiDownload>,
+  ) {
+    if (downloadsDisabled || pendingDownload.current) return;
+    const controller = new AbortController();
+    pendingDownload.current = controller;
     setDownloadKind(kind);
-    setDownloadError(null);
-    setDownloadSuccess(null);
+    setNotice(null);
     try {
-      const file =
-        format === "markdown"
-          ? await downloadMarkdownReport(selectedMonth.id)
-          : await downloadJsonReport(selectedMonth.id);
+      const file = await request(controller.signal);
+      if (controller.signal.aborted) return;
       triggerDownload(file.blob, file.filename);
-      setDownloadSuccess(`Файл ${file.filename} скачан.`);
+      setNotice({ kind, tone: "success", text: `Файл ${file.filename} скачан.` });
     } catch (error) {
-      setDownloadError(formatApiError(error));
+      if (controller.signal.aborted) return;
+      if (
+        kind === "ai-spending" &&
+        error instanceof ApiClientError &&
+        error.status === 404 &&
+        error.code === "not_found" &&
+        error.message === "no_spending_history"
+      ) {
+        setNotice({
+          kind,
+          tone: "muted",
+          text: "Данных пока нет. Загрузи файл в разделе «Расходы» или добавь траты в отчёт за месяц.",
+        });
+      } else {
+        setNotice({
+          kind,
+          tone: "error",
+          text:
+            kind === "ai-spending"
+              ? "Не удалось скачать расходы. Попробуй ещё раз."
+              : formatApiError(error),
+        });
+      }
     } finally {
+      pendingDownload.current = null;
       setDownloadKind(null);
     }
   }
 
-  async function downloadAiReview() {
+  function downloadMonth(format: MonthExportFormat) {
+    if (selectedMonth === null) return;
+    const request = format === "markdown" ? downloadMarkdownReport : downloadJsonReport;
+    return download(`month-${format}`, (signal) => request(selectedMonth.id, signal));
+  }
+
+  async function requestAiReview(signal: AbortSignal) {
     if (comparison) setComparisonWarning("");
-    setDownloadKind("ai-review");
-    setDownloadError(null);
-    setDownloadSuccess(null);
-    try {
-      const requested = includeComparison ? comparison : null;
-      let file: ApiDownload | undefined;
-      let stale = false;
-      if (requested && requested === selectedComparison()) {
-        try {
-          file = await downloadAiFinancialReviewJson(
-            includeAiPurchases,
-            undefined,
-            requested.selection,
-          );
-        } catch (error) {
-          stale =
-            error instanceof ApiClientError &&
-            error.status === 409 &&
-            error.code === "conflict" &&
-            error.message === "benchmark_changed";
-        }
+    const requested = includeComparison ? comparison : null;
+    let file: ApiDownload | undefined;
+    let stale = false;
+    if (requested && requested === selectedComparison()) {
+      try {
+        file = await downloadAiFinancialReviewJson(includeAiPurchases, signal, requested.selection);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        stale =
+          error instanceof ApiClientError &&
+          error.status === 409 &&
+          error.code === "conflict" &&
+          error.message === "benchmark_changed";
       }
-      if (requested && (stale || requested !== selectedComparison())) {
-        discardComparison(requested);
-        setComparison(selectedComparison());
-        file = undefined;
-      }
-      if (!file) {
-        file = await downloadAiFinancialReviewJson(includeAiPurchases);
-        if (requested) {
-          setComparisonWarning(
-            selectedComparison()
-              ? "Не удалось включить сравнение. Отчёт скачан без него. Попробуй выгрузить ещё раз."
-              : "Сравнение не удалось подтвердить. Отчёт скачан без него. Повтори расчёт в Доходности.",
-          );
-        }
-      }
-      triggerDownload(file.blob, file.filename);
-      setDownloadSuccess(`Файл ${file.filename} скачан.`);
-    } catch (error) {
-      setDownloadError(formatApiError(error));
-    } finally {
-      setDownloadKind(null);
     }
-  }
-
-  async function downloadBundle(format: "markdown" | "json") {
-    setDownloadKind(format === "markdown" ? "bundle-markdown" : "bundle-json");
-    setDownloadError(null);
-    setDownloadSuccess(null);
-    try {
-      const file =
-        format === "markdown"
-          ? await downloadAiAnalysisBundleMarkdown()
-          : await downloadAiAnalysisBundleJson();
-      triggerDownload(file.blob, file.filename);
-      setDownloadSuccess(`Файл ${file.filename} скачан.`);
-    } catch (error) {
-      setDownloadError(formatApiError(error));
-    } finally {
-      setDownloadKind(null);
+    if (requested && (stale || requested !== selectedComparison())) {
+      discardComparison(requested);
+      setComparison(selectedComparison());
+      file = undefined;
     }
+    if (!file) {
+      file = await downloadAiFinancialReviewJson(includeAiPurchases, signal);
+      if (requested) {
+        setComparisonWarning(
+          selectedComparison()
+            ? "Не удалось включить сравнение. Отчёт скачан без него. Попробуй выгрузить ещё раз."
+            : "Сравнение не удалось подтвердить. Отчёт скачан без него. Повтори расчёт в Доходности.",
+        );
+      }
+    }
+    return file;
   }
 
   async function handleCreateBackup() {
@@ -457,6 +460,7 @@ export default function UiV2DataFilesPage() {
   async function handleRestore() {
     if (
       restoreCandidate === null ||
+      pendingDownload.current ||
       mutationInFlightRef.current !== null ||
       creatingBackup ||
       restoringBackupId !== null
@@ -464,6 +468,7 @@ export default function UiV2DataFilesPage() {
       return;
     }
     const candidate = restoreCandidate;
+    setNotice(null);
     selectComparison(null);
     setComparison(null);
     setComparisonWarning("");
@@ -529,9 +534,10 @@ export default function UiV2DataFilesPage() {
           <OverflowMenuItem
             danger
             aria-label={`Восстановить резервную копию ${backup.name}`}
-            disabled={creatingBackup || restoringBackupId !== null}
+            disabled={creatingBackup || restoringBackupId !== null || downloadKind !== null}
             onClick={() => {
               if (
+                pendingDownload.current ||
                 mutationInFlightRef.current !== null ||
                 creatingBackup ||
                 restoringBackupId !== null
@@ -688,46 +694,76 @@ export default function UiV2DataFilesPage() {
         >
           <div className={styles.cardGrid}>
             <article className={`${styles.card} ${styles.cardRecommended}`}>
-              <h2 id="files-exports-title">Отчёт для AI</h2>
-              {comparisonWarning && <p role="alert">{comparisonWarning}</p>}
-              <p>
-                Ежемесячный файл с капиталом, портфелем, динамикой, пассивным доходом, целями,
-                долгами, недвижимостью, будущими выплатами, сигналами качества и комментариями.
-              </p>
+              <h2 id="files-exports-title">Отчёты для AI</h2>
               <div className={styles.warning} role="note">
-                <strong>Внимание:</strong> файл содержит финансовые данные. Приложение создаёт его
-                только локально — ничего не загружается и не отправляется автоматически.
+                Оба файла содержат финансовые данные. Приложение создаёт их локально и никуда не
+                отправляет.
               </div>
-              <div className={styles.reviewOptions}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={includeAiPurchases}
-                    disabled={downloadKind !== null}
-                    onChange={(event) => setIncludeAiPurchases(event.target.checked)}
-                  />
-                  <span>Включить историю покупок</span>
-                </label>
-                {comparison && (
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={includeComparison}
-                      disabled={downloadKind !== null}
-                      onChange={(e) => setIncludeComparison(e.target.checked)}
-                    />
-                    <span>Включить сравнение с индексом · {comparison.label}</span>
-                  </label>
-                )}
-              </div>
-              <div className={styles.buttonRow}>
-                <Button
-                  variant="primary"
-                  disabled={downloadKind !== null}
-                  onClick={() => void downloadAiReview()}
-                >
-                  {downloadKind === "ai-review" ? "Готовим отчёт…" : "Выгрузить отчёт для AI"}
-                </Button>
+              <div className={styles.reviews}>
+                <section aria-labelledby="financial-review-title">
+                  <div>
+                    <h3 id="financial-review-title">Финансовый обзор</h3>
+                    <p>
+                      Капитал и портфель в динамике, краткий бюджет, пассивный доход, цели, долги,
+                      недвижимость и будущие выплаты.
+                    </p>
+                    {comparisonWarning && <p role="alert">{comparisonWarning}</p>}
+                    <div className={styles.reviewOptions}>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={includeAiPurchases}
+                          disabled={downloadsDisabled}
+                          onChange={(event) => setIncludeAiPurchases(event.target.checked)}
+                        />
+                        <span>Включить историю покупок</span>
+                      </label>
+                      {comparison && (
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={includeComparison}
+                            disabled={downloadsDisabled}
+                            onChange={(e) => setIncludeComparison(e.target.checked)}
+                          />
+                          <span>Включить сравнение с индексом · {comparison.label}</span>
+                        </label>
+                      )}
+                    </div>
+                  </div>
+                  <div className={styles.buttonRow}>
+                    <Button
+                      variant="primary"
+                      disabled={downloadsDisabled}
+                      onClick={() => void download("ai-review", requestAiReview)}
+                    >
+                      {downloadKind === "ai-review" ? "Готовим отчёт…" : "Выгрузить отчёт для AI"}
+                    </Button>
+                  </div>
+                  {downloadNotice("ai-review")}
+                </section>
+                <section aria-labelledby="spending-review-title">
+                  <div>
+                    <h3 id="spending-review-title">Расходы за все годы</h3>
+                    <p>
+                      Суммы по месяцам, типам и категориям, возвраты и пробелы в данных. В файл
+                      входят названия категорий, в том числе созданных тобой. Без описаний операций
+                      и реквизитов.
+                    </p>
+                  </div>
+                  <div className={styles.buttonRow}>
+                    <Button
+                      variant="secondary"
+                      disabled={downloadsDisabled}
+                      onClick={() => void download("ai-spending", downloadAiSpendingReviewJson)}
+                    >
+                      {downloadKind === "ai-spending"
+                        ? "Готовим расходы…"
+                        : "Скачать расходы (JSON)"}
+                    </Button>
+                  </div>
+                  {downloadNotice("ai-spending")}
+                </section>
               </div>
             </article>
 
@@ -737,9 +773,8 @@ export default function UiV2DataFilesPage() {
                 Скачай существующие Markdown или JSON отчёты для явно выбранного отчётного месяца.
               </p>
               <MonthExportState
-                downloadError={downloadError}
+                disabled={downloadsDisabled}
                 downloadKind={downloadKind}
-                downloadSuccess={downloadSuccess}
                 monthsQuery={monthsQuery}
                 onDownload={(format) => void downloadMonth(format)}
                 params={params}
@@ -747,6 +782,7 @@ export default function UiV2DataFilesPage() {
                 selectedMonth={selectedMonth}
                 setParams={setParams}
               />
+              {downloadNotice("month-markdown", "month-json")}
             </article>
           </div>
 
@@ -763,8 +799,8 @@ export default function UiV2DataFilesPage() {
                 <div className={styles.buttonRow}>
                   <Button
                     variant="primary"
-                    disabled={downloadKind !== null}
-                    onClick={() => void downloadBundle("json")}
+                    disabled={downloadsDisabled}
+                    onClick={() => void download("bundle-json", downloadAiAnalysisBundleJson)}
                   >
                     {downloadKind === "bundle-json"
                       ? "Готовим JSON…"
@@ -772,14 +808,17 @@ export default function UiV2DataFilesPage() {
                   </Button>
                   <Button
                     variant="secondary"
-                    disabled={downloadKind !== null}
-                    onClick={() => void downloadBundle("markdown")}
+                    disabled={downloadsDisabled}
+                    onClick={() =>
+                      void download("bundle-markdown", downloadAiAnalysisBundleMarkdown)
+                    }
                   >
                     {downloadKind === "bundle-markdown"
                       ? "Готовим Markdown…"
                       : "Скачать Markdown-компаньон"}
                   </Button>
                 </div>
+                {downloadNotice("bundle-markdown", "bundle-json")}
               </section>
               <MyBrokerImportPanel />
             </div>
