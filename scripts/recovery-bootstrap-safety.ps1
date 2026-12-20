@@ -480,9 +480,14 @@ function Invoke-HermesOwnedRecoveryBootstrap {
         if (-not $createdNew) {
             throw "bootstrap-ownership"
         }
-        $powerShell = Join-Path $PSHOME "powershell.exe"
         $startInfo = New-Object Diagnostics.ProcessStartInfo
-        $startInfo.FileName = $powerShell
+        $windowsPowerShellHome = $PSHOME
+        if ($PSVersionTable.PSEdition -eq 'Core') {
+            # The owned boundary runs in Windows PowerShell even when launched from pwsh.
+            $windowsPowerShellHome = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0'
+            $startInfo.EnvironmentVariables['PSModulePath'] = Join-Path $windowsPowerShellHome 'Modules'
+        }
+        $startInfo.FileName = Join-Path $windowsPowerShellHome 'powershell.exe'
         $startInfo.Arguments = @(
             '-NoProfile',
             '-ExecutionPolicy',
