@@ -762,6 +762,14 @@ export type ClosedReportComparison = {
     personal_savings: MoneyValue;
     investment_and_passive_income_known_subtotal: MoneyValue;
   };
+  spending_context?: {
+    month: string;
+    coverage_kind: "statement_only" | "manual_only" | "statement_and_manual";
+    partial: boolean;
+    status: "available" | "needs_review" | "pending";
+    expense_delta: MoneyValue | null;
+    adjusted_unexplained: MoneyValue | null;
+  } | null;
 };
 
 export type LinkedPairEndpoint = {

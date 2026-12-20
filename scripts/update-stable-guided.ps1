@@ -237,6 +237,20 @@ function Format-HermesGuidedCommand {
     return "& $($values[0]) -StableCheckout $($values[1]) -TargetVersion $($values[2]) -RecoveryReceiptPath $($values[3]) -RecoveryTargetProfilePath $($values[4]) -RecoveryArtifactSha256 $($values[5])"
 }
 
+function Read-HermesGuidedReceipt {
+    param([string]$Path)
+    $json = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop
+    # ConvertFrom-Json can unwrap a one-element array. Only a root object can be a receipt.
+    if ($json -notmatch '^\s*\{') { return $null }
+    $record = ConvertFrom-Json -InputObject $json -ErrorAction Stop
+    # These three fields identify a potential duplicate even before checking the full proof.
+    foreach ($name in @('status', 'selected_recovery_sha', 'artifact_sha256')) {
+        $property = $record.PSObject.Properties[$name]
+        if ($null -eq $property -or $property.Value -isnot [string]) { return $null }
+    }
+    return $record
+}
+
 function Assert-HermesGuidedRecoveryReceipt {
     param(
         [Parameter(Mandatory = $true)]$Preflight,
@@ -275,8 +289,11 @@ function Assert-HermesGuidedRecoveryReceipt {
         throw 'O4 recovery receipt gate failed: receipt size is invalid.'
     }
     $beforeHash = (Get-FileHash -LiteralPath $receiptFullPath -Algorithm SHA256 -ErrorAction Stop).Hash
-    try { $receipt = Get-Content -LiteralPath $receiptFullPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
+    try { $receipt = Read-HermesGuidedReceipt $receiptFullPath }
     catch { throw 'O4 recovery receipt gate failed: receipt JSON is invalid.' }
+    if ($null -eq $receipt) {
+        throw 'O4 recovery receipt gate failed: receipt identity is incomplete.'
+    }
     $afterFile = Get-Item -LiteralPath $receiptFullPath -Force -ErrorAction Stop
     $afterHash = (Get-FileHash -LiteralPath $receiptFullPath -Algorithm SHA256 -ErrorAction Stop).Hash
     if ($beforeHash -cne $afterHash -or $receiptFile.LastWriteTimeUtc -ne $afterFile.LastWriteTimeUtc) {
@@ -297,6 +314,14 @@ function Assert-HermesGuidedRecoveryReceipt {
     }
 
     $requiredTrue = @('source_verified', 'source_unchanged', 'restored', 'prepared', 'validated')
+    foreach ($field in $requiredTrue + @(
+        'readiness', 'schema_relationship', 'protection_state', 'protection_mode',
+        'source_alembic_revisions', 'resulting_alembic_revisions'
+    )) {
+        if ($null -eq $receipt.PSObject.Properties[$field]) {
+            throw 'O4 recovery receipt gate failed: receipt proof is incomplete.'
+        }
+    }
     foreach ($field in $requiredTrue) {
         if ($receipt.$field -isnot [bool] -or -not $receipt.$field) {
             throw 'O4 recovery receipt gate failed: source/restore/prepare/validate proof is incomplete.'
@@ -385,9 +410,10 @@ function Assert-HermesGuidedRecoveryReceipt {
     foreach ($candidate in @(Get-ChildItem -LiteralPath $receiptDirectory -Filter '*.json' -File -ErrorAction Stop)) {
         if ($candidate.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
         if ($candidate.Length -le 0 -or $candidate.Length -gt 262144) { continue }
-        try { $candidateReceipt = Get-Content -LiteralPath $candidate.FullName -Raw | ConvertFrom-Json -ErrorAction Stop }
+        try { $candidateReceipt = Read-HermesGuidedReceipt $candidate.FullName }
         catch { continue }
         if (
+            $null -ne $candidateReceipt -and
             [string]$candidateReceipt.status -ceq 'rehearsed' -and
             [string]$candidateReceipt.selected_recovery_sha -ceq [string]$Preflight.TargetCommit -and
             [string]$candidateReceipt.artifact_sha256 -ceq $ArtifactSha256.ToLowerInvariant()

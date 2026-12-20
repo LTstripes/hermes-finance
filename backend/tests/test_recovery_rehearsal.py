@@ -1478,15 +1478,7 @@ def test_windows_managed_recovery_source_staging_contract() -> None:
     assert "hardlinked source fails closed" in completed.stdout
 
 
-@pytest.mark.skipif(
-    sys.platform != "win32", reason="production owner-private staging is Windows-only"
-)
-def test_production_rehearsal_stages_zero_link_source_before_unchanged_verifier(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    artifact = _managed_artifact(tmp_path)
-    original_bytes = artifact.read_bytes()
-    owner_root = tmp_path / "local-app-data" / "HermesFinance" / "Owner"
+def _protect_stage_root(tmp_path: Path, owner_root: Path) -> None:
     owner_root.mkdir(parents=True)
     powershell = shutil.which("powershell.exe")
     assert powershell is not None
@@ -1524,6 +1516,18 @@ def test_production_rehearsal_stages_zero_link_source_before_unchanged_verifier(
         timeout=30,
     )
     assert protect_root.returncode == 0, "synthetic Owner-root ACL fixture setup failed"
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="production owner-private staging is Windows-only"
+)
+def test_production_rehearsal_stages_zero_link_source_before_unchanged_verifier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    artifact = _managed_artifact(tmp_path)
+    original_bytes = artifact.read_bytes()
+    owner_root = tmp_path / "local-app-data" / "HermesFinance" / "Owner"
+    _protect_stage_root(tmp_path, owner_root)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
     monkeypatch.setattr(recovery_rehearsal, "_source_link_count", lambda _fd: 0)
     verifier = recovery_rehearsal._verify_source
@@ -1882,7 +1886,7 @@ def _run_git_at(path: Path, *arguments: str) -> str:
 
 
 def _synthetic_bootstrap_checkout(
-    tmp_path: Path, *, detached: bool = True
+    tmp_path: Path, *, detached: bool = True, simulate_zero_links: bool = False
 ) -> tuple[Path, Path, Path, str]:
     checkout = tmp_path / "synthetic recovery checkout"
     control = tmp_path / "synthetic control checkout"
@@ -1900,6 +1904,15 @@ def _synthetic_bootstrap_checkout(
         "recovery-source-stage.ps1",
     ):
         shutil.copy2(REPOSITORY_ROOT / "scripts" / name, scripts)
+    if simulate_zero_links:
+        # Only the original synced file reports zero. Check the NTFS copy normally.
+        with (scripts / "recovery-bootstrap-safety.ps1").open("a", encoding="utf-8") as script:
+            script.write(
+                "\nfunction Get-HermesRecoveryLinkCount { param([string]$Path)\n"
+                "    if ($Path -eq $env:HERMES_TEST_SYNCED_FILE) { return 0 }\n"
+                "    return [HermesRecoveryBootstrapNative]::GetLinkCount($Path)\n"
+                "}\n"
+            )
     for path in (
         backend / "pyproject.toml",
         backend / "uv.lock",
@@ -1966,6 +1979,7 @@ def _bootstrap_command(
     head: str,
     tmp_path: Path,
     *extra: str,
+    point: Path | None = None,
 ) -> list[str]:
     return [
         powershell,
@@ -1977,7 +1991,7 @@ def _bootstrap_command(
         "-RecoveryCheckout",
         str(checkout),
         "-RecoveryPoint",
-        str(tmp_path / "point.hermes-recovery"),
+        str(point or tmp_path / "point.hermes-recovery"),
         "-RecoverySha",
         head,
         "-ControlCheckout",
@@ -1996,6 +2010,74 @@ def _bootstrap_command(
         PROTECTION_MODE,
         *extra,
     ]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows recovery wrapper")
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh.exe"])
+def test_rehearsal_wrapper_pins_staged_file_and_checkout_independently(
+    tmp_path: Path, shell: str
+) -> None:
+    powershell = shutil.which(shell)
+    if powershell is None:
+        pytest.skip(f"{shell} unavailable")
+    checkout, control, config, head = _synthetic_bootstrap_checkout(
+        tmp_path, simulate_zero_links=True
+    )
+    point = _managed_artifact(tmp_path, producer_sha=head)
+    original = point.read_bytes()
+    digest = hashlib.sha256(original).hexdigest()
+    root = tmp_path / "stage"
+    _protect_stage_root(tmp_path, root)
+    stage = ("-RecoveryStageRoot", str(root))
+    expected = ("-RecoveryPointSha256", digest)
+    environment = os.environ.copy()
+    environment["PSModulePath"] = str(Path(powershell).resolve().parent / "Modules")
+    environment["HERMES_TEST_SYNCED_FILE"] = str(point)
+    # Run the real staging and Git checks, stopping at the first uv invocation.
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    (fake_bin / "uv.cmd").write_text(
+        "@echo off\n"
+        'if not "%~6"=="--recovery-point" exit /b 3\n'
+        'if not "%~8"=="--recovery-sha" exit /b 3\n'
+        'if not "%~9"=="%HERMES_TEST_HEAD%" exit /b 3\n'
+        'if not exist "%~7" exit /b 3\n'
+        'if defined HERMES_TEST_SYNCED_FILE if /i "%~7"=="%HERMES_TEST_SYNCED_FILE%" exit /b 3\n'
+        'echo {"status":"verified"}\n',
+        encoding="utf-8",
+    )
+    environment["PATH"] = str(fake_bin) + os.pathsep + environment["PATH"]
+    environment["HERMES_TEST_HEAD"] = head
+
+    def bootstrap(commit: str, *args: str) -> str:
+        completed = subprocess.run(
+            _bootstrap_command(
+                powershell, checkout, control, config, commit, tmp_path, *args, point=point
+            ),
+            capture_output=True,
+            text=True,
+            env=environment,
+            timeout=45,
+        )
+        assert not (tmp_path / "target").exists()
+        assert not list(root.iterdir())
+        assert point.read_bytes() == original
+        payload = json.loads(completed.stdout)
+        if completed.returncode == 0:
+            assert payload["status"] == "verified"
+            return "verified"
+        assert completed.returncode == 2
+        return payload["failure_substage"]
+
+    assert bootstrap(head, *stage, *expected) == "verified"
+    assert bootstrap(head) == "source-stage"
+    assert bootstrap(head, *stage) == "source-stage"
+    assert bootstrap(head, *stage, "-RecoveryPointSha256", head) == "source-stage"
+    assert bootstrap(head, *stage, "-RecoveryPointSha256", "0" * 64) == "source-stage"
+    assert bootstrap("0" * 40, *stage, *expected) == "bootstrap-wrapper"
+    del environment["HERMES_TEST_SYNCED_FILE"]
+    assert bootstrap(head, *expected) == "source-stage"
+    assert bootstrap(head) == "verified"
 
 
 _BOOTSTRAP_LISTENER_CHILD = """

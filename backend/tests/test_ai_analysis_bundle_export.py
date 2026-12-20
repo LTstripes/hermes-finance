@@ -1747,6 +1747,7 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
                         "nominal_current": {"amount": "950", "currency": "RUB"},
                         "issuer_name": "Synthetic Issuer",
                         "borrower_name": "Synthetic Borrower",
+                        "exchange": "SYNTH",
                         "source": "T-Invest",
                         "source_as_of": "2026-05-01",
                         "field_sources": {"borrower_name": "GetAssetBy"},
@@ -1764,28 +1765,32 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
                 ),
                 groups_json=json.dumps(
                     {
-                        name: {
-                            "status": status,
+                        **{
+                            name: {
+                                "status": "current",
+                                "last_attempt_at": stamped.isoformat(),
+                                "last_success_at": stamped.isoformat(),
+                                "last_complete_success_at": stamped.isoformat(),
+                                "last_changed_at": stamped.isoformat(),
+                                "preserved_omitted_fields": [],
+                            }
+                            for name in ("identity", "bond_terms", "asset_details")
+                        },
+                        "events": {
+                            "status": "partial",
                             "last_attempt_at": stamped.isoformat(),
-                            "last_success_at": stamped.isoformat(),
-                            "last_complete_success_at": (
-                                stamped.isoformat() if status == "current" else None
-                            ),
-                            "last_changed_at": stamped.isoformat(),
                             "preserved_omitted_fields": [],
-                        }
-                        for name, status in (
-                            ("identity", "current"),
-                            ("bond_terms", "current"),
-                            ("asset_details", "current"),
-                            ("events", "partial"),
-                        )
+                        },
                     }
                 ),
                 field_freshness_json=json.dumps(
                     {
                         "maturity_date": stamped.isoformat(),
                         "nominal_current": stamped.isoformat(),
+                        "exchange": stamped.isoformat(),
+                        "field_sources": stamped.isoformat(),
+                        "source_conflicts": stamped.isoformat(),
+                        "asset_uid": stamped.isoformat(),
                     }
                 ),
                 coverage_json=json.dumps(
@@ -1871,6 +1876,10 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
             "/api/export/ai-financial-review/json",
             params={"generated_at": GENERATED_AT},
         )
+        with_purchases = client.get(
+            "/api/export/ai-financial-review/json",
+            params={"generated_at": GENERATED_AT, "include_purchases": True},
+        )
 
     assert response.status_code == 200, response.text
     payload = json.loads(response.content.decode("utf-8"))
@@ -1894,8 +1903,26 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
 
     sections = payload["sections"]
     reference = sections["instrument_reference_data"]
+    assert with_purchases.status_code == 200, with_purchases.text
+    assert with_purchases.json()["sections"]["instrument_reference_data"] == reference
     reference_record = reference["data"]["instruments"][0]
     assert reference["status"] == "partial"
+    assert reference_record["groups"]["events"] == {
+        "status": "partial",
+        "last_attempt_at": stamped.isoformat(),
+        "last_success_at": None,
+        "last_complete_success_at": None,
+        "last_changed_at": None,
+        "preserved_omitted_fields": [],
+    }
+    for clock in ("last_success_at", "last_complete_success_at", "last_changed_at"):
+        assert reference_record["groups"]["identity"][clock] == stamped.isoformat()
+    assert reference_record["field_freshness"] == {
+        "maturity_date": stamped.isoformat(),
+        "nominal_current": stamped.isoformat(),
+    }
+    assert reference_record["reference_data"]["exchange"] == "SYNTH"
+    assert reference_record["reference_data"]["field_sources"] == {"borrower_name": "GetAssetBy"}
     assert reference_record["financial_period_end"] == "2026-04-30"
     assert reference_record["reference_as_of"]["source_as_of"] == "2026-05-01"
     assert reference_record["reference_data"]["nominal_current"] == {
@@ -2050,6 +2077,109 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
     assert "account:" not in serialized
     assert "position:" not in serialized
     assert not any(isinstance(value, float) for value in _walk(payload))
+
+
+@pytest.mark.parametrize(
+    ("old", "current", "nullable"),
+    [
+        pytest.param(
+            {
+                "amount": _money("0"),
+                "nominal": {"amount": "1000", "currency": "USD"},
+                "money_flow_total": {"amount": "2345", "currency": "EUR"},
+            },
+            {
+                "amount": _money("15"),
+                "nominal": _money("1000"),
+                "money_flow_total": {"amount": "3000", "currency": "EUR"},
+            },
+            {},
+            id="amount-and-currency-deltas",
+        ),
+        pytest.param(
+            {"amount": {"amount": "10", "currency": "USD"}},
+            {"amount": _money("15")},
+            {},
+            id="both-changed",
+        ),
+        pytest.param({}, {"amount": _money("0")}, {}, id="first-amount"),
+        pytest.param(
+            {},
+            {"coupon_interest_rate": "12.5", "rate": "12.5"},
+            {"rate": None},
+            id="first-rate",
+        ),
+    ],
+)
+def test_ai_financial_review_exports_previous_event_values(
+    app_context: tuple[TestClient, Database],
+    monkeypatch: pytest.MonkeyPatch,
+    old: dict,
+    current: dict,
+    nullable: dict,
+) -> None:
+    from hermes_finance.services import instrument_reference
+
+    client, database = app_context
+    _seed_history(client)
+    before = {"kind": "CPN", "provider_event_id": "PRIVATE-OLD", **old}
+    after = {"kind": "CPN", "provider_event_id": "PRIVATE-NEW", "status": "EXECUTED", **current}
+    saved = {
+        "status": "current",
+        "reason_codes": [],
+        "data": {"catalog": {"name": "Synthetic Bond", "type": "bond"}, "source": "T-Invest"},
+        "groups": {},
+        "coverage": {},
+        "field_freshness": {},
+        "events": [
+            {
+                "kind": "CPN",
+                "data": after,
+                "previous_changed_content": instrument_reference._changed_before(before, after),
+                "last_seen_at": GENERATED_AT,
+                "last_confirmed_at": GENERATED_AT,
+            }
+        ],
+    }
+    original = deepcopy(saved)
+    monkeypatch.setattr(instrument_reference, "read_instrument_reference", lambda *_: saved)
+    with _forbid_sql_writes(database.engine):
+        response = client.get(
+            "/api/export/ai-financial-review/json", params={"generated_at": GENERATED_AT}
+        )
+    assert response.status_code == 200, response.text
+    section = response.json()["sections"]["instrument_reference_data"]
+    event = section["data"]["instruments"][0]["events"][0]
+    assert event["data"] == {"kind": "CPN", "status": "EXECUTED", **current}
+    assert event["previous_changed_content"] == {"status": None, **old, **nullable}
+    assert saved == original
+    comparison_schema = FINANCIAL_REVIEW_SCHEMA_PATH.with_name(
+        "ai_financial_review.v3_7.schema.json"
+    )
+    definitions = json.loads(comparison_schema.read_text(encoding="utf-8"))["$defs"]
+    Draft202012Validator(
+        {"$defs": definitions, "$ref": "#/$defs/instrument_reference_section"},
+        format_checker=FormatChecker(),
+    ).validate(section)
+
+
+def test_previous_event_content_leaves_invalid_values_for_schema_validation() -> None:
+    from hermes_finance.services.ai_financial_review import _previous_event_content
+
+    current = {"amount": _money("1"), "nominal": _money("200"), "money_flow_total": _money("123")}
+    definitions = _financial_review_validator().schema["$defs"]
+    validator = Draft202012Validator(
+        {"$defs": definitions, "$ref": "#/$defs/instrument_reference_event_previous"}
+    )
+    for invalid in (
+        {"amount": {}},
+        {"nominal": {"currency": None}},
+        {"money_flow_total": {"amount": "5", "extra": "bad"}},
+        {"unknown": None},
+        {"coupon_interest_rate": None},
+    ):
+        previous = _previous_event_content(invalid, current, set())
+        assert not validator.is_valid(previous)
 
 
 def test_ai_financial_review_uses_one_snapshot_when_price_changes_mid_read(

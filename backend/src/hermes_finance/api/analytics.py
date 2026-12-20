@@ -20,6 +20,7 @@ from hermes_finance.domain.values import FINANCIAL_ROUNDING, RubleAmount
 from hermes_finance.services.capital_composition import (
     CapitalCompositionPoint,
     capital_composition_history,
+    capital_spending_context,
     closed_report_comparison,
 )
 from hermes_finance.services.passive_income_history import (
@@ -256,6 +257,17 @@ class CapitalGrowthSourcesOut(BaseModel):
     investment_and_passive_income_known_subtotal: MoneyValue
 
 
+class CapitalSpendingContextOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    month: str
+    coverage_kind: Literal["statement_only", "manual_only", "statement_and_manual"]
+    partial: bool
+    status: Literal["available", "needs_review", "pending"]
+    expense_delta: MoneyValue | None
+    adjusted_unexplained: MoneyValue | None
+
+
 class ClosedReportComparisonOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -283,6 +295,9 @@ class ClosedReportComparisonOut(BaseModel):
     explanation: CapitalChangeExplanationOut | None
     capital_change: MonthlyCapitalChangeOut | None
     growth_sources: CapitalGrowthSourcesOut | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    spending_context: CapitalSpendingContextOut | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -519,8 +534,21 @@ def get_closed_report_comparison(
         )
 
     flow = comparison.capital_change.flow_breakdown if comparison.capital_change else None
+    spending = capital_spending_context(session, comparison) if flow is not None else None
     return ClosedReportComparisonOut(
         capital_change=capital_change_to_out(comparison.capital_change),
+        spending_context=(
+            CapitalSpendingContextOut(
+                month=spending.month,
+                coverage_kind=spending.coverage_kind,
+                partial=spending.partial,
+                status=spending.status,
+                expense_delta=_optional_money(spending.expense_delta),
+                adjusted_unexplained=_optional_money(spending.adjusted_unexplained),
+            )
+            if spending is not None
+            else None
+        ),
         growth_sources=(
             CapitalGrowthSourcesOut(
                 personal_savings=_money(flow.personal_savings),

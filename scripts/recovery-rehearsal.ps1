@@ -16,7 +16,8 @@ param(
     [switch]$OwnedBootstrap,
     [ValidateRange(1, 3600)]
     [int]$BootstrapTimeoutSeconds = 1800,
-    [switch]$TestForceBootstrapCleanupFailure
+    [switch]$TestForceBootstrapCleanupFailure,
+    [string]$RecoveryPointSha256
 )
 
 Set-StrictMode -Version 2.0
@@ -419,9 +420,12 @@ if (-not $OwnedBootstrap) {
         if (-not [string]::IsNullOrWhiteSpace($RecoveryStageRoot)) {
             $sourceStage = New-HermesRecoverySourceStage `
                 -SourcePath $RecoveryPoint `
-                -ExpectedSha $RecoverySha `
+                -ExpectedSha $RecoveryPointSha256 `
                 -StageRoot $RecoveryStageRoot
             $RecoveryPoint = [string]$sourceStage.RecoveryPoint
+        }
+        elseif ($PSBoundParameters.ContainsKey('RecoveryPointSha256')) {
+            throw 'Recovery point SHA256 requires a staging root.'
         }
     }
     catch {

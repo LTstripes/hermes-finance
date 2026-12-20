@@ -478,6 +478,99 @@ describe("UI v2 Data files", () => {
     expect(calls.some(({ method }) => method !== "GET")).toBe(false);
   });
 
+  it("downloads all spending independently of the selected month and both financial review options", async () => {
+    const user = userEvent.setup();
+    const anchor = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+    vi.stubGlobal("URL", {
+      ...NativeURL,
+      createObjectURL: vi.fn(() => "blob:spending"),
+      revokeObjectURL: vi.fn(),
+    });
+    const selection = {
+      csv: "TEST",
+      revision: "first",
+      account_id: 1,
+      start: "2030-01-31",
+      end: "2031-01-31",
+    };
+    storeSeries(selection.csv);
+    selectComparison({ label: "Synthetic", selection });
+    try {
+      const { fetchMock, mount } = setup({ path: "/v2/data/files?month=12" });
+      mount();
+      const review = within(await screen.findByRole("region", { name: "Финансовый обзор" }));
+      const spending = within(screen.getByRole("region", { name: "Расходы за все годы" }));
+      await user.click(review.getByLabelText("Включить историю покупок"));
+      expect(review.getByLabelText(/Включить сравнение с индексом/)).toBeChecked();
+      expect(spending.queryByRole("checkbox")).not.toBeInTheDocument();
+      const filename = "synthetic-spending.json";
+      let resolveDownload!: (response: Response) => void;
+      fetchMock.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveDownload = resolve;
+          }),
+      );
+      await user.click(spending.getByRole("button", { name: "Скачать расходы (JSON)" }));
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        "/api/export/ai-spending-review/json",
+        expect.objectContaining({ method: "GET", body: undefined }),
+      );
+      expect(spending.getByRole("button", { name: "Готовим расходы…" })).toBeDisabled();
+      expect(review.getByRole("button")).toBeDisabled();
+      await user.click(
+        screen.getByRole("button", { name: `Действия с копией ${backups[0].name}` }),
+      );
+      expect(screen.getByRole("menuitem", { name: /Восстановить резервную копию/ })).toBeDisabled();
+      resolveDownload(downloadResponse(filename));
+      expect(await spending.findByRole("status")).toHaveTextContent(filename);
+      expect(anchor).toHaveBeenCalledTimes(1);
+      expect(anchor.mock.instances[0]).toHaveAttribute("download", filename);
+      expect(review.getByRole("button")).toBeEnabled();
+      expect(review.getByLabelText("Включить историю покупок")).toBeChecked();
+      expect(review.getByLabelText(/Включить сравнение с индексом/)).toBeChecked();
+    } finally {
+      selectComparison(null);
+      storeSeries("");
+    }
+  });
+
+  it("distinguishes missing spending from a failed request even without reporting months", async () => {
+    const user = userEvent.setup();
+    const { fetchMock, mount } = setup({ months: [] });
+    mount();
+    await screen.findByTestId("files-no-months");
+    const spending = within(screen.getByRole("region", { name: "Расходы за все годы" }));
+    const button = spending.getByRole("button", { name: "Скачать расходы (JSON)" });
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        { error: { code: "not_found", message: "no_spending_history", details: [] } },
+        404,
+      ),
+    );
+    await user.click(button);
+    expect(await spending.findByRole("status")).toHaveTextContent(
+      /Загрузи файл в разделе «Расходы»/,
+    );
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ error: { code: "not_found", message: "Not Found", details: [] } }, 404),
+    );
+    await user.click(button);
+    expect(await spending.findByRole("alert")).toHaveTextContent(/Не удалось скачать расходы/);
+    expect(spending.queryByRole("status")).not.toBeInTheDocument();
+    expect(button).toBeEnabled();
+    await openRestore(user, backups[0].name);
+    expect(button).toBeDisabled();
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Восстановить" }),
+    );
+    await screen.findByTestId("pre-restore-evidence");
+    expect(spending.queryByRole("alert")).not.toBeInTheDocument();
+    expect(button).toBeEnabled();
+  });
+
   it("keeps no-month state fail-closed while full-history export and backup creation remain separate", async () => {
     const { mount } = setup({ months: [], listedBackups: [] });
     mount();

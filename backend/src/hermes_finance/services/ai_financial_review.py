@@ -21,6 +21,7 @@ import re
 from collections.abc import Mapping
 from datetime import date, datetime
 from decimal import Decimal
+from functools import cache
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, FormatChecker, ValidationError
@@ -418,12 +419,21 @@ def _section(*, status: str, reasons: object, data: object) -> dict[str, object]
     return {"status": status, "reason_codes": normalized_reasons, "data": data}
 
 
+@cache
+def _reference_freshness_fields(version: str) -> frozenset[str]:
+    # The provider timestamps more fields than the report exposes freshness for.
+    return frozenset(
+        _schema(version)["$defs"]["instrument_reference_field_freshness"]["properties"]
+    )
+
+
 def _instrument_reference_section(
     session: Session,
     *,
     instrument_ids: set[int],
     instrument_ref_by_id: Mapping[int, str],
     financial_period_end: object,
+    schema_version: str = SCHEMA_VERSION,
 ) -> dict[str, object]:
     from hermes_finance.services.instrument_reference import read_instrument_reference
 
@@ -459,7 +469,24 @@ def _instrument_reference_section(
             "conversion_target_provider_id",
         }
         safe_facts = None
+        groups = {}
+        field_freshness = {}
         if has_saved_facts and isinstance(data, dict):
+            for name, raw_group in _mapping(saved.get("groups"), label="reference groups").items():
+                # The writer records these clocks only after the corresponding event.
+                group = _mapping(raw_group, label="reference group")
+                group.setdefault("last_success_at", None)
+                group.setdefault("last_complete_success_at", None)
+                group.setdefault("last_changed_at", None)
+                omitted = _list(group.get("preserved_omitted_fields"), label="omitted fields")
+                # Leave malformed items for the schema to reject.
+                group["preserved_omitted_fields"] = [
+                    key for key in omitted if not isinstance(key, str) or key not in private_keys
+                ]
+                groups[name] = group
+            freshness = _mapping(saved.get("field_freshness"), label="reference freshness")
+            allowed = _reference_freshness_fields(schema_version) - private_keys
+            field_freshness = {key: value for key, value in freshness.items() if key in allowed}
             safe_facts = {key: value for key, value in data.items() if key not in private_keys}
             field_sources = safe_facts.get("field_sources")
             if isinstance(field_sources, dict):
@@ -512,13 +539,9 @@ def _instrument_reference_section(
                     ]
                     if isinstance(preserved_omitted_fields, list)
                     else [],
-                    "previous_changed_content": {
-                        key: value
-                        for key, value in event.get("previous_changed_content", {}).items()
-                        if key not in private_keys
-                    }
-                    if isinstance(event.get("previous_changed_content"), dict)
-                    else {},
+                    "previous_changed_content": _previous_event_content(
+                        event.get("previous_changed_content", {}), event_data, private_keys
+                    ),
                     "last_seen_at": event.get("last_seen_at"),
                     "last_confirmed_at": event.get("last_confirmed_at"),
                     "observed_in_latest_attempt": bool(
@@ -537,8 +560,8 @@ def _instrument_reference_section(
                     "last_saved_at": saved.get("last_success_at"),
                 },
                 "coverage": saved.get("coverage") if has_saved_facts else {},
-                "groups": saved.get("groups") if has_saved_facts else {},
-                "field_freshness": (saved.get("field_freshness") if has_saved_facts else {}),
+                "groups": groups,
+                "field_freshness": field_freshness,
                 "reference_data": safe_facts,
                 "events": safe_events,
                 "yield_to_maturity": {
@@ -559,6 +582,45 @@ def _instrument_reference_section(
         reasons=sorted(section_reasons),
         data={"instruments": records},
     )
+
+
+_EVENT_MONEY_FIELDS = {"amount", "nominal", "money_flow_total"}
+_NON_NULLABLE_PREVIOUS_FIELDS = _EVENT_MONEY_FIELDS | {
+    "event_note",
+    "event_note_truncated",
+    "coupon_interest_rate",
+    "event_total_volume",
+    "coupon_period_days",
+    "operation_value",
+    "operation_value_basis",
+}
+
+
+def _previous_event_content(
+    previous: object, current: Mapping[str, object], private_keys: set[str]
+) -> dict[str, object]:
+    if not isinstance(previous, dict):
+        return {}
+    result = {}
+    for key, value in previous.items():
+        if key in private_keys:
+            continue
+        # _changed_before marks first observations with None. Where null is not
+        # representable, there is no previous fact to export.
+        present = current.get(key)
+        if value is None and present is not None and key in _NON_NULLABLE_PREVIOUS_FIELDS:
+            continue
+        # Money deltas store only changed components. Use the unchanged one
+        # from this field of this event, leaving malformed data for validation.
+        if (
+            key in _EVENT_MONEY_FIELDS
+            and isinstance(present, dict)
+            and isinstance(value, dict)
+            and value.keys() in ({"amount"}, {"currency"})
+        ):
+            value = present | value
+        result[key] = value
+    return result
 
 
 def _coverage_from_section(section: Mapping[str, object]) -> dict[str, object]:
@@ -2236,6 +2298,7 @@ def assemble_ai_financial_review(
     )
     sections["instrument_reference_data"] = _instrument_reference_section(
         session,
+        schema_version=COMPARISON_VERSION if benchmark_selection is not None else SCHEMA_VERSION,
         instrument_ids=referenced_instrument_ids,
         instrument_ref_by_id=instrument_ref_by_id,
         financial_period_end=package_metadata.get("as_of_date"),

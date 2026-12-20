@@ -22,6 +22,7 @@ import { spendingMonthForm } from "../uiV2Copy";
 import {
   currentMonth,
   importPath,
+  invalidateDiaryComparison,
   monthPath,
   MonthSelect,
   Section,
@@ -197,6 +198,7 @@ function SavedReview({ month }: { month: string }) {
       setFailed(true);
       await exceptions.refetch();
     } finally {
+      invalidateDiaryComparison(cache);
       setBusy(false);
     }
   }
@@ -443,6 +445,9 @@ function Upload(props: UploadProps) {
       );
       end();
       return;
+    } finally {
+      // A lost response may still mean that the server committed the import.
+      invalidateDiaryComparison(cache);
     }
     try {
       const { month: applied, ...counts } = result;

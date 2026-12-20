@@ -1041,6 +1041,33 @@ market and physical gold changes. It preserves the flow's income perimeter,
 which can include payouts outside the capital roster. The component gaps and
 estimate flags still apply. Valuation difference and unexplained remain separate.
 
+The full `GET /api/analytics/closed-report-comparison` also projects optional
+top-level `spending_context` (#1227 T5). It requires a flow bridge and a saved
+[diary upload](#c2-spending-diary) for the current CLOSED month. The light
+request, dashboard, monthly summary and exports omit it. The same read snapshot
+supplies both the bridge and the effective diary month, including corrections
+saved after Close. No monthly fact, bridge component or growth source changes.
+
+For `status=available` the two signed RUB amounts use integer kopecks:
+
+```
+expense_delta = diary.total_kopecks - cash_recorded_expenses
+adjusted_unexplained = flow_breakdown.unexplained + expense_delta
+```
+
+The diary net includes refunds and unlinked monthly expenses. Confirmed
+links replace the linked report amount with the included operations.
+`cash_recorded_expenses` includes every expense type deducted from cash.
+An uploaded empty manual file can give zero delta. A negative delta remains
+negative. This scenario makes no claim about the cause of the original residual.
+
+An unknown total or unresolved item (including possible duplicates) gives
+`needs_review`. Otherwise any included pending operation gives `pending`, even
+when pending amounts offset. Both statuses withhold both amounts as NULL.
+Every status carries `month` (YYYY-MM), `coverage_kind` (`statement_only`,
+`manual_only` or `statement_and_manual`) and the diary's `partial` flag for
+incomplete or unproven statement periods. Only these aggregates are exposed.
+
 Each investment, valuation-difference and gold component carries nullable `amount`,
 `known_subtotal`, per-account (gold: per-account/instrument) `items` and `reason_codes`. `amount` is
 NULL if any item is unavailable; a genuinely empty set is zero. The identity uses
@@ -15166,6 +15193,32 @@ The AI Analysis Bundle exporter must:
 5. validate the generated instance against the declared schema before offering it for download;
 6. retain integration tests proving no persistence writes and no technical-secret fields;
 7. retain the accepted UI/download behavior, filename, and explicit owner action.
+
+<a id="c10-ai-spending-review"></a>
+### Spending review for AI
+
+`GET /api/export/ai-spending-review/json` downloads `hermes-ai-spending-review.json`
+as a local attachment with `Cache-Control: no-store`. The file is independent
+of the financial review, the optional benchmark and the FIFO purchase setting.
+It uses the [diary reader](#c2-spending-diary) in one read snapshot. No provider
+refresh or external upload takes place.
+
+`hermes.finance.ai_spending_review` version `1.0.0` uses RUB decimal strings.
+`months` covers all years in ascending order, including months with only
+report expense entries. `gaps` lists missing intervals between recorded months.
+An empty history returns 404 with `no_spending_history`.
+
+- `coverage_kind` and `statement_full` describe uploaded sources and their
+  period coverage. `has_month_entries` describes the separate report entries.
+  None guarantees that all personal spending was captured.
+- `open_questions` flags unresolved work. `total` stays null without a diary
+  upload or when the diary cannot determine the total. `known_subtotal`,
+  `by_type` and `by_category` describe the known portion. Signed `refunds`
+  already reduce these amounts. Confirmed links count once. Adding the
+  financial review’s budget to these amounts would double-count expenses.
+- The file includes category labels, which can contain user-entered text.
+  It omits individual transactions, counterparties, notes, account details,
+  source files and internal identifiers.
 
 <a id="c10-ai_financial_review-1"></a>
 ### Financial review composition and consumer constraints

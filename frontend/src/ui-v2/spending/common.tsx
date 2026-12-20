@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { useId, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import {
@@ -11,12 +12,19 @@ import type { MoneyValue } from "../../api/types";
 import { Button, Select } from "../../components/ui";
 import { triggerDownload } from "../../lib/download";
 import { formatMonthKey, formatPercent } from "../../lib/format";
+import { queryKeys } from "../../queryClient";
 import { moneyText } from "../valueFormat";
 import { wholeMoneyText } from "../wholeMoney";
 import sheet from "../ReportSheet.module.css";
 import styles from "./Spending.module.css";
 
 export const spendingPath = "/v2/spending";
+
+// Only the full comparison contains the diary. Rules can affect earlier months too.
+export function invalidateDiaryComparison(cache: QueryClient) {
+  // The lazy Capital section can render cached data before it starts a new read.
+  void cache.resetQueries({ queryKey: queryKeys.closedReportComparison, exact: true });
+}
 export const typeLabels = {
   mandatory: "Обязательные",
   comfortable: "Комфорт",

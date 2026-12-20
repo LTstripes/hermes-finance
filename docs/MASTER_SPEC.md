@@ -624,6 +624,12 @@ Capital shows a monthly change explanation for adjacent month-end snapshots:
 При отрицательном остатке к шагу «Необъяснённый остаток» привязана одна нейтральная строка: «Сюда попадают мелкие
 расходы, которые не вносятся отдельно, и всё неподтверждённое»; не объявлять остаток
 доказанными расходами. Подпись «Необъяснённый остаток» сохраняется.
+Если за последний закрытый месяц загружен дневник, рядом показываются разница
+расходов с отчётом и условный остаток с учётом дневника. Указаны доступные
+источники, неполнота выписки и переход к расходам этого месяца. Если есть
+спорные или ещё проводимые операции, вместо условной суммы показана причина.
+После правок дневника сравнение может уточняться. Суммы графика, отчёт и
+статус закрытого месяца остаются прежними.
 Проценты, купоны и дивиденды входят в поток один раз. Откладывание и погашение
 кредитки с депозита внутри капитала — переводы; покупки по карте владелец вносит
 как расходы. Существующая связанная пара показывается одной позицией периметра,
@@ -1228,7 +1234,14 @@ initially and omits supported-status badges while retaining material limitations
 
 Scenario Lab freezes its base and supports only the accepted single-shock families and explicit applicability evidence. Currency tags alone do not authorize FX translation; issuer exposure cannot be guessed from names. Account WHAT-IF uses finite named assumptions under C7. Instrument WHAT-IF is the supported fixed-holding stock scenario; editing prose does not enable bonds or changing-quantity total return.
 
-The recommended AI JSON is one full-history financial review in format `3.6.0`,
+The files page offers two independent AI downloads. The financial review keeps
+the short budget of its reporting period. The separate [spending review](ARCHITECTURE_AND_CONTRACTS.md#c10-ai-spending-review)
+summarizes the entire spending history by month, type and category, including
+refunds, coverage and unresolved items. It works without a closed investment
+report. Check custom category names before sharing. Neither download sends
+data to an AI service.
+
+The recommended portfolio JSON is a full-history financial review in format `3.6.0`,
 served by `GET /api/export/ai-financial-review/json`. The default keeps every
 account and instrument with the same finance totals, dates, units and coverage,
 without the FIFO purchase rows. Select «Включить историю покупок» for the same

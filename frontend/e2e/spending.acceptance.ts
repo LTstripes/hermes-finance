@@ -562,3 +562,68 @@ test("history: resolve a possible duplicate from a retained manual file after sa
     total: { amount: "1280.00" },
   });
 });
+
+test("diary spending explains the residual without changing the closed report", async ({
+  page,
+}) => {
+  async function create(path: string, data: object) {
+    const response = await page.request.post(`/api/${path}`, { data });
+    expect(response.status(), await response.text()).toBe(201);
+    return response.json();
+  }
+  const account = await create("accounts", { name: "Тестовые наличные", account_type: "cash" });
+  for (const m of [1, 2]) {
+    const report = await create("months", {
+      year: 2022,
+      month: m,
+      snapshot_date: m === 1 ? "2022-01-31" : "2022-02-28",
+    });
+    await create("cash-balances", {
+      reporting_month_id: report.id,
+      account_id: account.id,
+      name: "Кошелёк",
+      amount: { amount: m === 1 ? "1000.00" : "500.00", currency: "RUB" },
+    });
+    expect((await page.request.post(`/api/months/${report.id}/close`)).status()).toBe(200);
+  }
+  await page.goto("/v2/spending/import?month=2022-02");
+  const capital = page.getByRole("link", { name: "Капитал", exact: true });
+  const residual = page.getByTestId("capital-unexplained");
+  const diary = page.getByRole("link", { name: "Открыть расходы за месяц" });
+  async function checkReport() {
+    await page.locator("#capital-allocation-title").scrollIntoViewIfNeeded();
+    await expect(residual).toContainText("−500 ₽");
+  }
+  await capital.click();
+  await checkReport();
+  await expect(diary).toHaveCount(0);
+  await page.goBack();
+  await page.getByLabel("Ручной файл (.md)", { exact: true }).setInputFiles({
+    name: "expenses.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from(`---
+finance_expenses: 1
+month: 2022-02
+---
+
+| Дата | Сумма | Категория | Описание | Оплата |
+| --- | --- | --- | --- | --- |
+| 10.02 | 125,50 | Продукты | Рынок | нал |
+`),
+  });
+  await page.getByRole("button", { name: "Проверить", exact: true }).click();
+  await page.getByRole("button", { name: "Применить", exact: true }).click();
+  await expect(page).toHaveURL(/\/v2\/spending\?month=2022-02$/);
+  await capital.click();
+  await checkReport();
+  await expect(residual).toHaveAccessibleDescription(/С дневником остаток составил бы −374,50\s₽/);
+  await diary.press("Enter");
+  await expect(page).toHaveURL(/\/v2\/spending\?month=2022-02$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/v2\/capital$/);
+  await page.setViewportSize({ width: 1024, height: 682 });
+  await page.reload();
+  await checkReport();
+  await expect(diary).toBeVisible();
+  await expect(residual).toHaveAccessibleDescription(/С дневником остаток составил бы −374,50\s₽/);
+});

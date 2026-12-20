@@ -1599,7 +1599,7 @@ def refresh_instrument_reference(
             event.last_seen_at = event_now
             event.last_confirmed_at = event_now
     if event_changed and "events" in groups:
-        groups["events"]["last_changed_at"] = update_text
+        events_group["last_changed_at"] = update_text
         current.last_changed_at = event_now
     if unresolved_event_identity:
         reason_codes = _load(current.reason_codes_json, [])

@@ -254,6 +254,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -1079,6 +1080,71 @@ it("explains the month through income minus expenses and flags unrecorded card s
     /Долг по кредитке вырос на 300 ₽, а расходов за месяц внесено 50 ₽/,
   );
 });
+
+it.each([
+  ["available", "2031-07", "30.00", "0.00", "0 ₽", "Только выписка"],
+  ["available", "2031-07", "-5.05", "-35.05", "−35,05 ₽", "Только ручные записи"],
+  ["available", "2031-07", "45.01", "15.01", "+15,01 ₽", "Выписка и ручные записи"],
+  ["needs_review", "2031-07", null, null, "разбери спорные расходы", "Только выписка"],
+  ["pending", "2031-07", null, null, "операции в обработке", "Только выписка"],
+  ["available", "2031-06", "45.01", "15.01", "", ""],
+  ["available", "2031-07", "1.00", "-29.00", "−29 ₽", "Только выписка", "future"],
+] as const)(
+  "keeps the original residual for %s diary %s with expense change %s",
+  async (status, month, delta, adjusted, label, source, future?: "future") => {
+    vi.setSystemTime(new Date(future ? "2031-06-15" : "2031-07-15"));
+    const { state, mount } = setup();
+    const rub = (amount: string) => ({ amount, currency: "RUB" });
+    const empty = { amount: rub("0.00"), known_subtotal: rub("0.00"), items: [], reason_codes: [] };
+    state.comparison.capital_change = {
+      reporting_month_id: uiV2CapitalMonthId,
+      previous_reporting_month_id: uiV2CapitalPreviousMonthId,
+      period_start: "2031-07-01",
+      period_end: "2031-07-31",
+      component_basis: "known_subtotals",
+      breakdown: null,
+      reason_codes: [],
+      flow_breakdown: {
+        basis: "monthly_flow_v1",
+        start: rub("1000.00"),
+        monthly_flow: rub("0.00"),
+        investment_market_change: empty,
+        physical_gold_revaluation: empty,
+        unexplained: rub("-30.00"),
+        end: rub("970.00"),
+      },
+    };
+    state.comparison.spending_context = {
+      month,
+      coverage_kind:
+        delta === "-5.05"
+          ? "manual_only"
+          : delta === "45.01"
+            ? "statement_and_manual"
+            : "statement_only",
+      partial: delta === "45.01",
+      status,
+      expense_delta: delta === null ? null : rub(delta),
+      adjusted_unexplained: adjusted === null ? null : rub(adjusted),
+    };
+    mount();
+    const step = await screen.findByTestId("capital-unexplained");
+    expect(step).toHaveTextContent("−30 ₽");
+    const link = screen.queryByRole("link", { name: "Открыть расходы за месяц" });
+    if (month !== "2031-07") {
+      expect(link).toBeNull();
+      expect(screen.queryByText(/С дневником остаток/)).toBeNull();
+      return;
+    }
+    if (future) expect(link).toBeNull();
+    else expect(link).toHaveAttribute("href", "/v2/spending?month=2031-07");
+    const note = document.getElementById(step.getAttribute("aria-describedby") ?? "");
+    expect(note).toHaveTextContent(source);
+    expect(note).toHaveTextContent(label);
+    if (status !== "available") expect(note).not.toHaveTextContent("₽");
+    if (delta === "45.01") expect(note).toHaveTextContent("Полный месяц по выписке не подтверждён");
+  },
+);
 
 it("does not render a capital explanation for another month", async () => {
   const { state, mount } = setup();
