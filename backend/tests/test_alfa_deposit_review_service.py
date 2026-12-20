@@ -22,7 +22,9 @@ SAVINGS = (
 )
 
 
-def movement(line, amount, merchant="", *, day=2, category="Пополнения", comment=""):
+def movement(
+    line, amount, merchant="", *, day=2, category="Пополнения", comment="", account="1" * 20
+):
     return AlfaRow(
         line,
         START,
@@ -31,7 +33,7 @@ def movement(line, amount, merchant="", *, day=2, category="Пополнения
         "Пополнение" if amount > 0 else "Списание",
         "RUR",
         "Выполнен",
-        dict(accountNumber="1" * 20, category=category, merchant=merchant, comment=comment),
+        dict(accountNumber=account, category=category, merchant=merchant, comment=comment),
     )
 
 
@@ -50,15 +52,23 @@ def review(*rows, **options):
     )
 
 
-def test_short_year_matches_payout_and_cannot_fund_its_own_contract():
+@pytest.mark.parametrize("reference", ["TEST01", "tEsT01"])
+def test_short_year_matches_payout_and_cannot_fund_its_own_contract(reference):
     opening = movement(2, 1000, OPENING.replace("01042030", "010430"), day=1)
-    payout = movement(3, 27, PAYOUT, day=1)
+    payout = movement(3, 27, PAYOUT.replace("TEST01", reference), day=1)
     assert classify_deposit_row(opening).kind == "deposit_opening"
     assert review(opening, payout).rate_basis_points == 1025
     with pytest.raises(ValueError, match="прежнему"):
         reconcile_rollover(
             opening=opening, interest_payment=payout, interest_reinvested_kopecks=27, confirmed=True
         )
+
+
+def test_matching_contract_number_does_not_override_a_different_contract_date():
+    opening = movement(2, 1000, OPENING, day=1)
+    payout = movement(3, 27, PAYOUT.replace("TEST01", "test01").replace("01.04", "01.03"))
+    result = review(opening, payout, confirmed_opening=True)
+    assert result.rate_basis_points is result.calculated_kopecks is None
 
 
 def test_opening_requires_confirmation_and_interest_is_counted_once():
@@ -194,13 +204,17 @@ def test_missing_and_unsupported_data_never_imply_zero():
 
 
 PRINCIPAL = "Возврат тела вклада"
+NEW_ACCOUNT = " 2" + "1" * 19 + " "
 
 
 def rollover(**changes):
     return reconcile_rollover(
         **{
             "opening": movement(
-                4, 100_000, OPENING.replace("TEST01", "TEST02").replace("01042030", "02042030")
+                4,
+                100_000,
+                OPENING.replace("TEST01", "TEST02").replace("01042030", "02042030"),
+                account=NEW_ACCOUNT,
             ),
             "principal_return": movement(2, 90_000, PRINCIPAL),
             "principal_reinvested_kopecks": 80_000,
@@ -211,6 +225,12 @@ def rollover(**changes):
             **changes,
         }
     )
+
+
+@pytest.mark.parametrize("account", [NEW_ACCOUNT, NEW_ACCOUNT.strip(), "\t" + NEW_ACCOUNT.strip()])
+def test_principal_cannot_fund_an_opening_on_the_same_account(account):
+    with pytest.raises(ValueError, match="вручную"):
+        rollover(principal_return=movement(2, 90_000, PRINCIPAL, account=account))
 
 
 def test_posting_lag_is_visible_and_cannot_backdate_funding():
@@ -226,7 +246,7 @@ def test_posting_lag_is_visible_and_cannot_backdate_funding():
             interest_payment=None,
             interest_reinvested_kopecks=None,
         )
-    lag = movement(4, 100000, OPENING.replace("TEST01", "TEST02"))
+    lag = movement(4, 100000, OPENING.replace("TEST01", "TEST02"), account=NEW_ACCOUNT)
     assert review(lag, confirmed_opening=True).calculated_kopecks == 100000
     with pytest.raises(ValueError, match="период"):
         rollover(opening=lag)

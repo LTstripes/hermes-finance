@@ -102,7 +102,7 @@ def _contract(row: AlfaRow) -> tuple[str, date]:
     """Compare proven references locally, never expose them in review data."""
     merchant = " ".join(row.fields["merchant"].split())
     match = _OPENING.fullmatch(merchant) or _INTEREST.fullmatch(merchant)
-    return match[1], _contract_day(match[2])
+    return match[1].casefold(), _contract_day(match[2])
 
 
 def _balance(booked, openings, previous, confirmed_opening, contracts, messages):
@@ -297,14 +297,22 @@ def reconcile_rollover(
         r.transaction_date > started for r in rows[1:]
     ):
         raise ValueError("Проверьте период договора и даты поступлений до открытия вклада.")
-    if principal_return is not None and not _principal_candidate(principal_return):
-        raise ValueError("Нужно отдельное зачисление с явным назначением возврата тела вклада.")
+    if principal_return is not None:
+        if not _principal_candidate(principal_return):
+            raise ValueError("Нужно отдельное зачисление с явным назначением возврата тела вклада.")
+        if (
+            principal_return.fields["accountNumber"].strip()
+            == opening.fields["accountNumber"].strip()
+        ):
+            raise ValueError(
+                "Возврат и открытие проведены по одному счёту. Проверьте перенос вручную."
+            )
     if interest_payment is not None:
         interest = classify_deposit_row(interest_payment)
         if (
             not interest
             or interest.kind != "deposit_interest"
-            or _contract(interest_payment)[0].casefold() == contract_id.casefold()
+            or _contract(interest_payment)[0] == contract_id
         ):
             raise ValueError("Нужна отдельная выплата процентов по прежнему вкладу.")
     parts = (
