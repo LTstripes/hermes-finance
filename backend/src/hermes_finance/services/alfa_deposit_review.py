@@ -276,10 +276,8 @@ def reconcile_rollover(
     movement = classify_deposit_row(opening)
     if not movement or movement.kind != "deposit_opening":
         raise ValueError("Не подтверждено открытие нового вклада.")
-    if principal_return is not None:
-        principal = classify_deposit_row(principal_return)
-        if principal and principal.kind != "own_transfer":
-            raise ValueError("Открытие и проценты нельзя зачесть как возврат тела.")
+    if principal_return is not None and not _principal_candidate(principal_return):
+        raise ValueError("Нужно отдельное зачисление с явным назначением возврата тела вклада.")
     if interest_payment is not None:
         interest = classify_deposit_row(interest_payment)
         if (
@@ -316,4 +314,15 @@ def reconcile_rollover(
         interest_reinvested_kopecks=interest_reinvested_kopecks,
         other_savings_kopecks=other_savings_kopecks,
         new_money_kopecks=new_money_kopecks,
+    )
+
+
+def _principal_candidate(row: AlfaRow) -> bool:
+    """Restrict owner confirmation to explicit bank purposes, never free-form comments."""
+    merchant = " ".join(row.fields["merchant"].split()).casefold()
+    comment = " ".join(row.fields["comment"].split()).casefold()
+    return (
+        row.fields["category"].strip().casefold() == "пополнения"
+        and merchant in {"возврат тела вклада", "возврат тела депозита", "погашение депозита"}
+        and comment in {"", merchant}
     )
