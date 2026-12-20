@@ -1,10 +1,12 @@
 """Synthetic one-account, exact-date comparison and its read-only export."""
 
+import json
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from test_ai_analysis_bundle_export import _forbid_sql_writes
 from test_r08_02_portfolio_xirr import _history
 from test_source_monthly_returns_service import save_month
@@ -12,8 +14,18 @@ from test_statement_import_mybroker import ACCOUNT, ISIN
 
 from hermes_finance.domain.xirr import XirrCashFlow
 from hermes_finance.main import create_app
-from hermes_finance.persistence import Account, BrokerIdentityMapping
+from hermes_finance.persistence import (
+    Account,
+    BrokerIdentityMapping,
+    Instrument,
+    InstrumentMarketMapping,
+    InstrumentReferenceData,
+)
 from hermes_finance.services import benchmark
+from hermes_finance.services.ai_financial_review import (
+    AiFinancialReviewValidationError,
+    validate_ai_financial_review,
+)
 from hermes_finance.services.instruments import create_instrument
 from hermes_finance.statement_import.mybroker import PROVIDER
 
@@ -171,11 +183,13 @@ def test_statement_window_does_not_need_inception_or_intermediate_valuations(
         db.engine.dispose()
 
 
-def seed_closed(tmp_path, monkeypatch):
+def seed_closed(tmp_path, monkeypatch, *, isin=None):
     from test_r08_02_portfolio_xirr import create_instrument
 
     def stock(session, **kwargs):
-        return create_instrument(session, name="Synthetic stock", instrument_type="stock")
+        return create_instrument(
+            session, name="Synthetic stock", instrument_type="stock", isin=isin
+        )
 
     monkeypatch.setattr("test_r08_02_portfolio_xirr.create_instrument", stock)
     session, db, _, _, account_id = _history(tmp_path, closing_date=END)
@@ -225,6 +239,139 @@ def test_closed_account_api_and_ai_share_values_and_guard_against_stale_selectio
             assert item == refusal["comparison"] and item["reason_codes"] == ["basis_mismatch"]
     finally:
         db.engine.dispose()
+
+
+@pytest.fixture
+def closed_with_reference(tmp_path, monkeypatch):
+    db, key = seed_closed(tmp_path, monkeypatch, isin=ISIN)
+    checked = datetime(2031, 2, 1, 12, tzinfo=UTC)
+    now = checked.isoformat()
+    earlier = "2031-01-30T12:00:00+00:00"
+    uid = "00000000-0000-4000-8000-000000000113"
+    try:
+        with db.session_factory() as session:
+            instrument_id = session.scalars(select(Instrument.id)).one()
+            session.add(
+                InstrumentMarketMapping(
+                    instrument_id=instrument_id,
+                    provider="t_invest",
+                    provider_instrument_id=uid,
+                    excluded=False,
+                )
+            )
+            session.add(
+                InstrumentReferenceData(
+                    instrument_id=instrument_id,
+                    provider="t_invest",
+                    provider_uid=uid,
+                    generation=1,
+                    status="partial",
+                    last_checked_at=checked,
+                    last_success_at=checked,
+                    data_json=json.dumps(
+                        {
+                            "catalog": {"name": "Synthetic stock", "type": "stock"},
+                            "source": "T-Invest",
+                            "isin": ISIN,
+                            "provider_instrument_type": "stock",
+                            "ticker": "SYNTH",
+                            "exchange": "TEST",
+                            "figi": "SYNTH-PRIVATE",
+                            "asset_uid": uid,
+                            "field_sources": {"ticker": "GetInstrumentBy", "figi": "GetAssetBy"},
+                            "source_conflicts": [
+                                {
+                                    "field": field,
+                                    "chosen_source": "GetInstrumentBy",
+                                    "candidates": [],
+                                }
+                                for field in ("figi", "ticker")
+                            ],
+                        }
+                    ),
+                    groups_json=json.dumps(
+                        {
+                            "identity": {
+                                "status": "current",
+                                "last_attempt_at": now,
+                                "last_success_at": now,
+                                "last_complete_success_at": now,
+                                "last_changed_at": earlier,
+                                "preserved_omitted_fields": ["exchange", "figi", "ticker"],
+                            },
+                            "events": {
+                                "status": "partial",
+                                "last_attempt_at": now,
+                                "last_success_at": earlier,
+                                "preserved_omitted_fields": ["provider_event_id"],
+                            },
+                        }
+                    ),
+                    field_freshness_json=json.dumps(
+                        dict.fromkeys(
+                            ("ticker", "figi", "asset_uid", "exchange", "field_sources"), earlier
+                        )
+                    ),
+                    coverage_json=json.dumps({"events": {"status": "partial", "types": {}}}),
+                    reason_codes_json=json.dumps(["event_range_partial"]),
+                )
+            )
+            session.commit()
+        yield db, key, now, earlier, uid
+    finally:
+        db.engine.dispose()
+
+
+@pytest.mark.parametrize("version", ["3.7.0", "3.6.0"])
+def test_export_keeps_partial_reference_clocks_and_hides_private_fields(
+    closed_with_reference, version
+):
+    db, key, now, earlier, uid = closed_with_reference
+    with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
+        if version == "3.7.0":
+            body = dict(account_id=key, start=str(START), end=str(END), csv=CSV)
+            revision = client.post(API, json=body).json()["revision"]
+            response = client.post(EXPORT, json=body | {"revision": revision})
+        else:
+            response = client.get(EXPORT)
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["schema_version"] == version
+    section = report["sections"]["instrument_reference_data"]
+    (record,) = section["data"]["instruments"]
+    assert section["status"] == record["status"] == "partial"
+    assert section["reason_codes"] == record["reason_codes"] == ["event_range_partial"]
+    assert record["groups"]["events"] == {
+        "status": "partial",
+        "last_attempt_at": now,
+        "last_success_at": earlier,
+        "last_complete_success_at": None,
+        "last_changed_at": None,
+        "preserved_omitted_fields": [],
+    }
+    identity = record["groups"]["identity"]
+    assert identity["last_complete_success_at"] == now
+    assert identity["last_changed_at"] == earlier
+    assert identity["preserved_omitted_fields"] == ["exchange", "ticker"]
+    assert record["field_freshness"] == {"ticker": earlier}
+    facts = record["reference_data"]
+    assert facts["exchange"] == "TEST"
+    assert facts["field_sources"] == {"ticker": "GetInstrumentBy"}
+    assert [entry["field"] for entry in facts["source_conflicts"]] == ["ticker"]
+    for private in ("figi", "asset_uid", "provider_event_id", "SYNTH-PRIVATE", uid):
+        assert private not in response.text
+
+    for path, field in (
+        (("groups", "events"), "last_success_at"),
+        (("field_freshness",), "ticker"),
+    ):
+        malformed = response.json()
+        target = malformed["sections"]["instrument_reference_data"]["data"]["instruments"][0]
+        for name in path:
+            target = target[name]
+        target[field] = "2031-02-01"
+        with pytest.raises(AiFinancialReviewValidationError):
+            validate_ai_financial_review(malformed)
 
 
 def test_recurring_units_round_once_and_allow_exact_full_withdrawal():

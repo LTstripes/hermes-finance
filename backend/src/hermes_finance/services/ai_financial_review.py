@@ -478,9 +478,14 @@ def _instrument_reference_section(
                 group.setdefault("last_success_at", None)
                 group.setdefault("last_complete_success_at", None)
                 group.setdefault("last_changed_at", None)
+                omitted = _list(group.get("preserved_omitted_fields"), label="omitted fields")
+                # Leave malformed items for the schema to reject.
+                group["preserved_omitted_fields"] = [
+                    key for key in omitted if not isinstance(key, str) or key not in private_keys
+                ]
                 groups[name] = group
             freshness = _mapping(saved.get("field_freshness"), label="reference freshness")
-            allowed = _reference_freshness_fields(schema_version)
+            allowed = _reference_freshness_fields(schema_version) - private_keys
             field_freshness = {key: value for key, value in freshness.items() if key in allowed}
             safe_facts = {key: value for key, value in data.items() if key not in private_keys}
             field_sources = safe_facts.get("field_sources")
