@@ -208,6 +208,8 @@ def trade_report(day, *, pending=False, **fields):
         (["pending", "settled"], "2030-04-15", "unresolved_cutoff_trade"),
         (["pending"], "2030-03-31", "unresolved_cutoff_trade"),
         (["unidentified", "settled"], "2030-03-31", "unresolved_cutoff_trade"),
+        (["pending", "early_cash"], "2030-03-31", "unresolved_cutoff_trade"),
+        (["pending", "early_delivery"], "2030-03-31", "unresolved_cutoff_trade"),
         (["pending", "late_cash"], "2030-03-31", "unresolved_cutoff_trade"),
         (["pending", "late_delivery"], "2030-03-31", "unresolved_cutoff_trade"),
         (["pending", "missing_delivery"], "2030-03-31", "unresolved_cutoff_trade"),
@@ -231,6 +233,8 @@ def test_benchmark_uses_consistent_settlement_evidence(
         "changed": dict(day=30, qty="3"),
         "other_pair": dict(day=30, trade_no="10000000001\r\n2000000002"),
         "other_delivery": dict(day=20, save_depo_settlement_date="18.04.2030"),
+        "early_cash": dict(day=30, save_settlement_date="31.03.2030"),
+        "early_delivery": dict(day=30, save_depo_settlement_date="31.03.2030"),
         "late_cash": dict(day=30, save_settlement_date="01.05.2030"),
         "late_delivery": dict(day=30, save_depo_settlement_date="01.05.2030"),
         "missing_delivery": dict(day=30, save_depo_settlement_date=""),
@@ -262,6 +266,35 @@ def test_benchmark_uses_consistent_settlement_evidence(
                     "contribution",
                     "closing",
                 ]
+    finally:
+        db.engine.dispose()
+
+
+@pytest.mark.parametrize("kind", ["pending", "late_delivery", "resolved", "settled"])
+def test_pre_window_settlement_crossing(tmp_path, source_returns_database_factory, kind):
+    db = source_returns_database_factory(tmp_path)
+    try:
+        key = seed_native(db, with_month=False)
+        rows = [trade_report(18, pending=True)] if kind in {"pending", "resolved"} else []
+        if kind != "pending":
+            fields = {"save_depo_settlement_date": "01.05.2030"} if kind == "late_delivery" else {}
+            rows.append(trade_report(29, **fields))
+        for i, (xml, filename) in enumerate(rows):
+            with db.session_factory() as session:
+                source_intake.save_intake(
+                    session, document=xml, filename=filename, request_id=str(i)
+                )
+        body = dict(account_id=key, start="2030-04-30", end="2030-05-31")
+        with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
+            response = client.post(API + "/preview", json=body)
+            assert response.status_code == 200, response.text
+            # April files ending before April 30 cannot supply either endpoint.
+            expected = (
+                "opening_valuation"
+                if kind in {"resolved", "settled"}
+                else "unresolved_cutoff_trade"
+            )
+            assert response.json()["reason_codes"][0] == expected
     finally:
         db.engine.dispose()
 

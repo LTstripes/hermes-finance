@@ -6310,6 +6310,10 @@ without an index. For native documents, verify the account scope and period
 before reconciling overlapping trade states by identity. Compatible settlement
 evidence supersedes an earlier pending state. Conflicts, genuine cutoff
 crossings, unresolved trades and unsupported REPO remain blockers.
+Earlier statements also participate when their trades cross the opening date.
+They cannot supply out-of-window valuations or cash flows. A cash or delivery
+date before execution cannot establish settlement. Equivalent ruble codes are
+normalized on temporary copies of the observed terms.
 
 Read-only `POST /api/returns/benchmark` accepts an explicit included brokerage/IIS
 `account_id`, ISO `start < end` and one UTF-8 `csv` string. Browser import accepts

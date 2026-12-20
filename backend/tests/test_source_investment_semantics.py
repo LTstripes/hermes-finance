@@ -95,7 +95,7 @@ SEMANTIC_MODULES = (
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
     "source_investment_semantics_v33",
-    "e6e3134197c11817aed028897afa67e8e923a039d9d75f91ae490bdfdfc01b3c",
+    "670b86e212b3fd9422b61e2652443057279cf45770bbb407d7188836f4c1bf00",
 )
 
 

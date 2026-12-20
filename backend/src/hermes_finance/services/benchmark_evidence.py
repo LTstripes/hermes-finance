@@ -113,7 +113,22 @@ def _native(session, native, start, end):
         if v["covered_to"] >= str(start)
         and date.fromisoformat(v["covered_from"]) - timedelta(days=1) <= end
     ]
-    documents = [v["document"] for v in views]
+    first, last = str(start), str(end)
+    # An earlier statement can still carry a transaction across the opening
+    # cutoff. Include its overlapping settlement evidence, never its balances
+    # or cash flows. Unrelated history before those trades stays out of scope.
+    earlier = [v for _, v, _ in selected if v["covered_to"] < first]
+    earliest = min(
+        (
+            trade["core"]["trade_time"][:10]
+            for v in earlier + views
+            for trade in v["document"].get("trades", [])
+            if _crosses_cutoff(trade, first, last)
+        ),
+        default=first,
+    )
+    settlement_views = views + [v for v in earlier if v["covered_to"] >= earliest]
+    documents = [v["document"] for v in settlement_views]
     if any(_native_scope(doc) != scope for doc in documents):
         return None, ("overall_account_mapping_unproven",)
     if any("period_inferred_from_content" in doc.get("warnings", []) for doc in documents):
@@ -131,8 +146,7 @@ def _native(session, native, start, end):
                 rows.append(row | {"core": core | {"currency": currency}})
             prepared.append(doc | {"source_accounts": scope, "trades": rows})
         trades, conflicts = _reduce(prepared)
-    first, last = str(start), str(end)
-    for view in views:
+    for view in settlement_views:
         for observed in view["document"].get("trades", []):
             in_window = first < observed["core"]["trade_time"][:10] <= last
             if not in_window and not _crosses_cutoff(observed, first, last):
@@ -142,7 +156,10 @@ def _native(session, native, start, end):
             trade = trades.get(observed.get("identity"), observed)
             if conflicts and set(trade.get("blockers", ())).intersection(conflicts):
                 return None, ("overlapping_trade_conflict",)
-            if _crosses_cutoff(trade, first, last):
+            if _crosses_cutoff(trade, first, last) or any(
+                trade[field] is not None and trade[field] < trade["core"]["trade_time"][:10]
+                for field in ("settlement_date", "depo_settlement_date")
+            ):
                 return None, ("unresolved_cutoff_trade",)
             if not in_window:
                 continue
@@ -152,6 +169,7 @@ def _native(session, native, start, end):
                 not _rub(p) for p in view["proposals"] if p["isin"] == trade["core"]["isin"]
             ):
                 return None, ("currency_unsupported",)
+    for view in views:
         if any(
             c["classification"] == "internal_transfer"
             or is_broker_transfer(c["operation"], c["narrative"])
