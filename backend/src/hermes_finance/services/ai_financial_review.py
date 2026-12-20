@@ -512,13 +512,9 @@ def _instrument_reference_section(
                     ]
                     if isinstance(preserved_omitted_fields, list)
                     else [],
-                    "previous_changed_content": {
-                        key: value
-                        for key, value in event.get("previous_changed_content", {}).items()
-                        if key not in private_keys
-                    }
-                    if isinstance(event.get("previous_changed_content"), dict)
-                    else {},
+                    "previous_changed_content": _previous_event_content(
+                        event.get("previous_changed_content", {}), event_data, private_keys
+                    ),
                     "last_seen_at": event.get("last_seen_at"),
                     "last_confirmed_at": event.get("last_confirmed_at"),
                     "observed_in_latest_attempt": bool(
@@ -559,6 +555,45 @@ def _instrument_reference_section(
         reasons=sorted(section_reasons),
         data={"instruments": records},
     )
+
+
+_EVENT_MONEY_FIELDS = {"amount", "nominal", "money_flow_total"}
+_NON_NULLABLE_PREVIOUS_FIELDS = _EVENT_MONEY_FIELDS | {
+    "event_note",
+    "event_note_truncated",
+    "coupon_interest_rate",
+    "event_total_volume",
+    "coupon_period_days",
+    "operation_value",
+    "operation_value_basis",
+}
+
+
+def _previous_event_content(
+    previous: object, current: Mapping[str, object], private_keys: set[str]
+) -> dict[str, object]:
+    if not isinstance(previous, dict):
+        return {}
+    result = {}
+    for key, value in previous.items():
+        if key in private_keys:
+            continue
+        # _changed_before marks first observations with None. Where null is not
+        # representable, there is no previous fact to export.
+        present = current.get(key)
+        if value is None and present is not None and key in _NON_NULLABLE_PREVIOUS_FIELDS:
+            continue
+        # Money deltas store only changed components. Use the unchanged one
+        # from this field of this event, leaving malformed data for validation.
+        if (
+            key in _EVENT_MONEY_FIELDS
+            and isinstance(present, dict)
+            and isinstance(value, dict)
+            and value.keys() in ({"amount"}, {"currency"})
+        ):
+            value = present | value
+        result[key] = value
+    return result
 
 
 def _coverage_from_section(section: Mapping[str, object]) -> dict[str, object]:
