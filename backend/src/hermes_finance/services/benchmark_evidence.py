@@ -49,7 +49,17 @@ def _rub(proposal):
     return assessment["effective_currency"] == "RUB" and not assessment["provisional"]
 
 
-def _native_endpoint(views, day, reviewed):
+def _record_source(evidence, view, event_date):
+    """Preview only. Never expose a native account, file path or trade identifier."""
+    if evidence is not None:
+        evidence.update(
+            statement_from=view["covered_from"],
+            statement_to=view["covered_to"],
+            event_date=str(event_date),
+        )
+
+
+def _native_endpoint(views, day, reviewed, evidence=None):
     """Compare only the observed side, including cash and every nonempty holding."""
     values = set()
     for view in views:
@@ -73,9 +83,11 @@ def _native_endpoint(views, day, reviewed):
             or len(cash) != 1
             or cash[0]["currency"] != "RUB"
         ):
+            _record_source(evidence, view, day)
             return None, "overall_valuation_unavailable"
         total = _minor(cash[0].get("ending_amount" if closing else "beginning_amount"))
         if total is None or total < 0:
+            _record_source(evidence, view, day)
             return None, "overall_valuation_unavailable"
         positions = []
         for row in doc["positions"]:
@@ -83,17 +95,21 @@ def _native_endpoint(views, day, reviewed):
             amount = _minor(row.get("ending_value" if closing else "beginning_value"))
             quantity = row.get("actual_quantity" if closing else "beginning_actual_quantity")
             if amount is None or quantity is None:
+                _record_source(evidence, view, day)
                 return None, "overall_valuation_unavailable"
             if amount == 0 and Decimal(quantity) == 0:
                 continue
             proposals = [p for p in view["proposals"] if p["isin"] == isin]
             kinds = {p["instrument_type"] for p in proposals}
             if len(kinds) != 1:
+                _record_source(evidence, view, day)
                 return None, "security_basis_unknown"
             if not all(map(_rub, proposals)):
+                _record_source(evidence, view, day)
                 return None, "currency_unsupported"
             observed = endpoint(views, isin, day, kinds.pop(), reviewed_basis=reviewed)
             if observed.economic_value_kopecks != amount:
+                _record_source(evidence, view, day)
                 return None, next(iter(observed.reason_codes), "security_basis_unknown")
             positions.append((isin, observed.quantity, amount))
             total += amount
@@ -123,7 +139,7 @@ def _settlement_views(views, earlier, first, last):
     ]
 
 
-def _native(session, native, start, end):
+def _native(session, native, start, end, evidence=None):
     selected, scope = _source_read_inputs(session, native)
     if scope != {native} or any(err or not view for _, view, err in selected):
         return None, ("overall_account_mapping_unproven",)
@@ -165,37 +181,42 @@ def _native(session, native, start, end):
             # A conflicting projection cannot hide an earlier crossing. Rows
             # without the two-part identity must still pass the checks as-is.
             trade = trades.get(observed.get("identity"), observed)
+            trade_day = observed["core"]["trade_time"][:10]
             if conflicts and set(trade.get("blockers", ())).intersection(conflicts):
+                _record_source(evidence, view, trade_day)
                 return None, ("overlapping_trade_conflict",)
             if _crosses_cutoff(trade, first, last) or any(
                 trade[field] is not None and trade[field] < trade["core"]["trade_time"][:10]
                 for field in ("settlement_date", "depo_settlement_date")
             ):
+                _record_source(evidence, view, trade_day)
                 return None, ("unresolved_cutoff_trade",)
             if not in_window:
                 continue
             if trade["repo_observed"]:
+                _record_source(evidence, view, trade_day)
                 return None, ("repo_semantics_unsupported",)
             if normalize_currency(trade["core"]["currency"]) != "RUB" or any(
                 not _rub(p) for p in view["proposals"] if p["isin"] == trade["core"]["isin"]
             ):
+                _record_source(evidence, view, trade_day)
                 return None, ("currency_unsupported",)
     for view in views:
-        if any(
-            c["classification"] == "internal_transfer"
-            or is_broker_transfer(c["operation"], c["narrative"])
-            for c in view["money_classifications"]
-            if first < str(c["date"]) <= last
-        ):
-            return None, ("overall_internal_transfer_unproven",)
+        for entry in view["money_classifications"]:
+            if first < str(entry["date"]) <= last and (
+                entry["classification"] == "internal_transfer"
+                or is_broker_transfer(entry["operation"], entry["narrative"])
+            ):
+                _record_source(evidence, view, entry["date"])
+                return None, ("overall_internal_transfer_unproven",)
     file = session.info.get(FILE_PATH_KEY)
     reviewed = resolve_reviewed_basis(
         selected, scope, load_reviewed_basis(session, file) if file else None
     )
-    opening, error = _native_endpoint(views, start, reviewed)
+    opening, error = _native_endpoint(views, start, reviewed, evidence)
     if error:
         return None, ("opening_valuation", error)
-    closing, error = _native_endpoint(views, end, reviewed)
+    closing, error = _native_endpoint(views, end, reviewed, evidence)
     if error:
         return None, ("closing_valuation", error)
     _, _, adjustment, schedule, reasons, estimates = _read_native_history(
@@ -215,7 +236,7 @@ def _native(session, native, start, end):
     ), ()
 
 
-def account_series(session, account_id, start, end):
+def account_series(session, account_id, start, end, *, evidence=None):
     account = session.get(Account, account_id)
     if (
         account is None
@@ -245,7 +266,7 @@ def account_series(session, account_id, start, end):
             if account_link(session, native, canonical)["financial_account_id"] != account_id:
                 return None, None, ("overall_account_mapping_unproven",)
             try:
-                return "native_eod", *_native(session, native, start, end)
+                return "native_eod", *_native(session, native, start, end, evidence)
             except (ValueError, KeyError, TypeError, ArithmeticError, OSError):
                 return "native_eod", None, ("overall_external_flows_incomplete",)
     # Accepted account valuations must exclude other classes and unresolved clean bond prices.

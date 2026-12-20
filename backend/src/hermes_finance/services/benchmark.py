@@ -202,9 +202,11 @@ def compare(out, levels, flows, *, promo_adjustment=0):
 
 
 @coherent_read_operation
-def preview_account(session, request: AccountPeriod):
+def preview_account(session, request: AccountPeriod, *, evidence=None):
     """Check only the account evidence. Comparison always reads it again."""
-    _, _, reasons = account_series(session, request.account_id, request.start, request.end)
+    _, _, reasons = account_series(
+        session, request.account_id, request.start, request.end, evidence=evidence
+    )
     return reasons
 
 

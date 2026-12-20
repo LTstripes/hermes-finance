@@ -443,18 +443,28 @@ def instrument_card(
     return read(reader, session, isin=isin)
 
 
+class BenchmarkSource(DTO):
+    statement_from: date
+    statement_to: date
+    event_date: date
+
+
 class BenchmarkPreview(DTO):
     reason_codes: tuple[str, ...]
+    source: BenchmarkSource | None = None
 
 
-@router.post("/benchmark/preview")
+@router.post("/benchmark/preview", response_model_exclude_none=True)
 def preview_account(
     request: benchmark.AccountPeriod,
     response: Response,
     session: Session = Depends(session_for_request),
 ) -> BenchmarkPreview:
     no_store(response)
-    return BenchmarkPreview(reason_codes=benchmark.preview_account(session, request))
+    evidence = {}
+    reasons = benchmark.preview_account(session, request, evidence=evidence)
+    source = BenchmarkSource.model_validate(evidence) if evidence and reasons else None
+    return BenchmarkPreview(reason_codes=reasons, source=source)
 
 
 class BenchmarkResult(DTO):

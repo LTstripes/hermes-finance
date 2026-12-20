@@ -166,6 +166,18 @@
   color: var(--pos);
 }
 
+.growthDetails {
+  margin-top: 8px;
+  font-size: var(--t-sm);
+  overflow-wrap: anywhere;
+}
+
+.growthDetails summary {
+  color: var(--accent);
+  font-weight: var(--w-semibold);
+  cursor: pointer;
+}
+
 .growth p {
   margin-top: 6px;
 }

@@ -118,9 +118,20 @@ it("discards a late account check and refreshes after a write", async () => {
 
 it("lets the user retry a failed check before choosing a file", async () => {
   const fetch = await setup(async () => Response.json({}, { status: 500 }), false);
-  fetch.mockResolvedValueOnce(Response.json({ reason_codes: ["unresolved_cutoff_trade"] }));
+  fetch.mockResolvedValueOnce(
+    Response.json({
+      reason_codes: ["unresolved_cutoff_trade"],
+      source: {
+        statement_from: "2030-01-01",
+        statement_to: "2030-01-31",
+        event_date: "2030-01-30",
+      },
+    }),
+  );
   fireEvent.click(await screen.findByText("Повторить проверку"));
-  expect(await screen.findByText(/На границе периода/)).toBeInTheDocument();
+  expect(await screen.findByText(/На границе периода/)).toHaveTextContent(
+    "Дата 30.01.2030 · выписка 01.01.2030–31.01.2030.",
+  );
   expect(fetch).toHaveBeenCalledTimes(3);
 });
 

@@ -4,8 +4,10 @@ import { Link } from "react-router";
 import { useDiaryBasis } from "./DiaryBasis";
 import { monthPath, validMonth } from "./spending/common";
 
+import { listAccounts } from "../api/accounts";
 import { getClosedReportComparison } from "../api/analytics";
-import type { ClosedReportComparison } from "../api/types";
+import type { CapitalChangeComponent, ClosedReportComparison } from "../api/types";
+import { monthReturnsPath } from "./returns/monthLink";
 import { HelpTip } from "../components/ui";
 import { lastDayOfMonth } from "../lib/period";
 import { capitalUnavailable } from "../lib/portfolioCoverage";
@@ -46,6 +48,47 @@ export function useHomeGrowthSources(comparison: ClosedReportComparison | undefi
     queryFn: ({ signal }) => getClosedReportComparison(signal),
   });
   return comparable ? { query, adjacent, painted } : null;
+}
+
+function InvestmentDetails({
+  rows,
+  month,
+}: {
+  rows: { label: string; item: CapitalChangeComponent["items"][number] }[];
+  month: { year: number; month: number };
+}) {
+  const [open, setOpen] = useState(false);
+  const accounts = useQuery({
+    queryKey: queryKeys.accounts,
+    queryFn: ({ signal }) => listAccounts(signal),
+    enabled: open,
+  });
+  return (
+    <details className={styles.growthDetails} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>Расчёт по счетам</summary>
+      {open && (
+        <>
+          {rows.map(({ label, item }) => {
+            const name = accounts.data?.find((a) => a.id === item.account_id)?.name;
+            return (
+              <p key={`${label}-${item.account_id}-${item.instrument_id}`}>
+                <strong>
+                  {name || (accounts.isLoading ? "Загружаем счёт…" : "Название недоступно")}
+                </strong>
+                {" · "}
+                {label}
+                {" · "}
+                {item.amount ? delta(item.amount) : item.unavailable_hint || "Нет данных"}
+              </p>
+            );
+          })}
+          <Link to={monthReturnsPath(month)} className={styles.link}>
+            Доходность за этот месяц →
+          </Link>
+        </>
+      )}
+    </details>
+  );
 }
 
 export function HomeGrowthSources({
@@ -129,6 +172,11 @@ export function HomeGrowthSources({
     moneyTone(investments) === "neutral" &&
     ![...market.items, ...gold.items].some((item) => item.amount !== null);
   const estimate = market.reason_codes.includes("capital_investment_source_estimate");
+  const rows = [
+    ...market.items.map((item) => ({ label: "рынок", item })),
+    ...basis.items.map((item) => ({ label: "разница оценки", item })),
+    ...gold.items.map((item) => ({ label: "золото", item })),
+  ];
 
   return (
     <div className={styles.growth}>
@@ -187,6 +235,9 @@ export function HomeGrowthSources({
           {missing.length ? ` Нет переоценки ${missing.join(" и ")}.` : ""}
         </p>
       ) : null}
+      {rows.length > 0 && full.current && (partial || estimate || !basis.amount) && (
+        <InvestmentDetails rows={rows} month={full.current} />
+      )}
     </div>
   );
 }

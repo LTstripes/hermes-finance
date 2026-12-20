@@ -33,7 +33,10 @@ export type Comparison = {
   }[];
 };
 export function previewAccount(body: AccountPeriod, signal: AbortSignal) {
-  return apiRequest<{ reason_codes: string[] }>("/api/returns/benchmark/preview", {
+  return apiRequest<{
+    reason_codes: string[];
+    source?: { statement_from: string; statement_to: string; event_date: string };
+  }>("/api/returns/benchmark/preview", {
     method: "POST",
     body,
     signal,

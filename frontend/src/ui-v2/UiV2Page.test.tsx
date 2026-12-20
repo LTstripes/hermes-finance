@@ -551,6 +551,33 @@ it.each(["0.00", "1234.00"])(
   },
 );
 
+it("explains incomplete valuation by account and opens the corresponding returns period", async () => {
+  const { mount, change, rub } = growthSetup();
+  const flow = change.flow_breakdown;
+  if (!flow) throw new Error("Missing flow");
+  flow.investment_market_change = {
+    amount: null,
+    known_subtotal: rub("0.00"),
+    items: [
+      {
+        account_id: uiV2Accounts[0].id,
+        instrument_id: null,
+        amount: null,
+        reason_codes: [],
+        unavailable_hint: "Сверь остатки в выписке.",
+      },
+    ],
+    reason_codes: [],
+  };
+  mount();
+  fireEvent.click(await screen.findByText("Расчёт по счетам"));
+  const hint = await screen.findByText(/Сверь остатки в выписке/);
+  await waitFor(() => expect(hint).toHaveTextContent(uiV2Accounts[0].name));
+  expect(
+    screen.getByRole("link", { name: /Доходность за этот месяц/ }).getAttribute("href"),
+  ).toContain("2031-07-31");
+});
+
 it.each(["-11.11", "0.00"])(
   "marks partial valuation even for a known subtotal of %s",
   async (value) => {

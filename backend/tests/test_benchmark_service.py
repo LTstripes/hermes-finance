@@ -256,7 +256,15 @@ def test_benchmark_uses_consistent_settlement_evidence(
             assert response.status_code == 200, response.text
             result = response.json()["comparison"]
             assert result["reason_codes"] == ([reason] if reason else [])
-            assert preview.json() == {"reason_codes": result["reason_codes"]}
+            assert preview.json()["reason_codes"] == result["reason_codes"]
+            if reason:
+                source = preview.json()["source"]
+                assert set(source) == {"statement_from", "statement_to", "event_date"}
+                assert source["statement_from"] == "2030-04-01"
+                assert source["statement_to"] in {"2030-04-15", "2030-04-20", "2030-04-30"}
+                assert source["event_date"] == "2030-04-15"
+            else:
+                assert "source" not in preview.json()
             if reason:
                 assert result["actual_kopecks"] is result["conditional_kopecks"] is None
             else:

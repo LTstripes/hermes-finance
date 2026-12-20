@@ -6306,7 +6306,10 @@ Portfolio scope semantics and reason codes are unchanged.
 
 Read-only `POST /api/returns/benchmark/preview` accepts `account_id`, `start`
 and `end` only. It runs the same account checks and returns `reason_codes`
-without an index. For native documents, verify the account scope and period
+without an index. When a blocker can be traced to an observation, optional
+`source` exposes only `statement_from`, `statement_to` and `event_date` as ISO
+dates. No file names, account numbers or trade identifiers are returned.
+For native documents, verify the account scope and period
 before reconciling overlapping trade states by identity. Compatible settlement
 evidence supersedes an earlier pending state. Conflicts, genuine cutoff
 crossings, unresolved trades and unsupported REPO remain blockers.

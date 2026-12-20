@@ -39,7 +39,7 @@ function accountProblem(codes: string[], start: string, end: string) {
   if (codes.includes("account_unavailable"))
     return "Выбери брокерский счёт или ИИС, включённый в доходность.";
   if (codes.includes("unresolved_cutoff_trade"))
-    return "На границе периода не подтверждены расчёты по сделке или поставка бумаг.";
+    return "На границе периода не подтверждены расчёты по сделке или поставка бумаг. Проверь даты расчётов и конец периода.";
   if (codes.includes("overlapping_trade_conflict"))
     return "Выписки расходятся в данных об одной сделке. Проверь отчёты за пересекающиеся даты.";
   if (codes.includes("repo_semantics_unsupported"))
@@ -55,7 +55,7 @@ function accountProblem(codes: string[], start: string, end: string) {
   if (codes.includes("overall_internal_transfer_unproven"))
     return "Нужно подтвердить перевод между счетами.";
   if (codes.includes("bond_valuation_basis_unknown"))
-    return "Для облигаций не подтверждена стоимость с НКД.";
+    return "Для облигаций не подтверждена стоимость с НКД. Проверь, включён ли накопленный купонный доход в оценку.";
   if (codes.includes("excluded_fee_basis"))
     return "Часть расходов исключена из результата счёта. Сравнение недоступно.";
   if (codes.includes("security_basis_unknown"))
@@ -352,8 +352,18 @@ export function Benchmark({ initialId }: { initialId?: number | null }) {
                   ) : preview.isPending ? (
                     "Проверяем оценки и движения по счёту…"
                   ) : (
-                    (accountProblem(preview.data.reason_codes, start, end) ??
-                    "Данных по счёту достаточно. В CSV нужны уровни индекса на даты оценок, пополнений и выводов.")
+                    <>
+                      {accountProblem(preview.data.reason_codes, start, end) ??
+                        "Данных по счёту достаточно. В CSV нужны уровни индекса на даты оценок, пополнений и выводов."}
+                      {preview.data.source && (
+                        <>
+                          {" "}
+                          Дата {dateLabel(preview.data.source.event_date)} · выписка{" "}
+                          {dateLabel(preview.data.source.statement_from)}–
+                          {dateLabel(preview.data.source.statement_to)}.
+                        </>
+                      )}
+                    </>
                   )}
                 </p>
               )}
