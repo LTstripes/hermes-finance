@@ -1120,6 +1120,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
   -RecoveryPoint $recoveryPoint `
   -RecoverySha $recoverySha `
   -RecoveryStageRoot $recoveryStageRoot `
+  -RecoveryPointSha256 $recoveryPointSha256 `
   -ControlCheckout $controlCheckout `
   -RuntimeConfig $runtimeConfig `
   -TargetProfile $targetProfile `
@@ -1128,6 +1129,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass `
   -ProtectionState protected `
   -ProtectionMode external_encrypted_destination_v1
 ```
+
+`-RecoverySha` selects the 40-character Git commit of the recovery checkout. For staging, supply both `-RecoveryStageRoot` and `-RecoveryPointSha256`. The latter is the previously verified 64-character SHA-256 of the **entire managed file**. The filename prefix, embedded snapshot digest and producer commit cannot substitute for it. For an ordinary local file with a single link, omit both staging parameters to verify it directly.
 
 `-RecoveryStageRoot` must name the already provisioned Owner-private NTFS staging directory from the accepted owner inventory. The wrapper creates a fresh child there, preserves the managed recovery filename and embedded manifest/protection pair, and verifies the full source hash before and after copying plus the staged hash. A source reported with `st_nlink=0` is staged this way before unchanged O4 verification; hardlinked or reparse sources fail closed. The temporary child is removed after the rehearsal.
 

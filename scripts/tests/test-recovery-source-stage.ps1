@@ -164,21 +164,22 @@ try {
     $linked = Join-Path $root 'linked-source.hermes-recovery'
     try {
         New-Item -ItemType SymbolicLink -Path $linked -Target $source -ErrorAction Stop | Out-Null
-        try {
-            New-HermesRecoverySourceStage -SourcePath $linked -ExpectedSha $expected -StageRoot $stageRoot | Out-Null
-            throw 'Reparse source unexpectedly passed.'
-        }
-        catch {
-            Assert-StageTest `
-                -Condition ($_.Exception.Message -in @('Recovery source is linked.', 'Recovery source path contains a linked component.')) `
-                -Name 'reparse source fails closed'
-        }
     }
-    catch [System.UnauthorizedAccessException] {
-        Write-Output 'SKIP symbolic-link test (host does not allow synthetic symlink creation)'
+    catch [System.UnauthorizedAccessException], [System.Management.Automation.ItemNotFoundException] {
+        # Without symlink privileges, exercise the same reparse guard on a parent.
+        $folder = New-Item -ItemType Directory -Path (Join-Path $root 'original')
+        Copy-Item -LiteralPath $source -Destination $folder.FullName
+        $alias = New-Item -ItemType Junction -Path (Join-Path $root 'alias') -Target $folder.FullName
+        $linked = Join-Path $alias.FullName ([IO.Path]::GetFileName($source))
     }
-    catch [System.Management.Automation.ItemNotFoundException] {
-        Write-Output 'SKIP symbolic-link test (host does not allow synthetic symlink creation)'
+    try {
+        New-HermesRecoverySourceStage -SourcePath $linked -ExpectedSha $expected -StageRoot $stageRoot | Out-Null
+        throw 'Reparse source unexpectedly passed.'
+    }
+    catch {
+        Assert-StageTest `
+            -Condition ($_.Exception.Message -in @('Recovery source is linked.', 'Recovery source path contains a linked component.')) `
+            -Name 'reparse source fails closed'
     }
     Write-Output "Recovery source staging synthetic checks: $passed passed."
 }
