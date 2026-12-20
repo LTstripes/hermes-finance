@@ -57,9 +57,11 @@ def month_bounds(month: str) -> tuple[date, date]:
 
 
 def statement_period(filename: str) -> tuple[date, date] | None:
-    match = re.search(
-        r"Statement (\d{2}\.\d{2}\.\d{4})\s*-\s*(\d{2}\.\d{2}\.\d{4})", filename, re.I
-    )
+    dates = r"(\d{2}\.\d{2}\.\d{4})\s*-\s*(\d{2}\.\d{2}\.\d{4})"
+    if filename.lower().startswith("statement1"):
+        match = re.fullmatch(rf"Statement1 {dates}(?: \([0-9]+\))?\.csv", filename, re.I)
+    else:
+        match = re.search(rf"Statement {dates}", filename, re.I)
     if match:
         try:
             start, end = map(parse_date, match.groups())
