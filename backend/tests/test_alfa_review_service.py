@@ -5,7 +5,7 @@ import sqlite3
 from datetime import date
 
 import pytest
-from test_spending_diary import bank_row, csv_file
+from test_spending_diary import bank_row, csv_file, operation, upload
 from test_spending_diary import db as db
 
 from hermes_finance.alfa_review import main, review_file
@@ -13,6 +13,7 @@ from hermes_finance.services.accounts import create_account
 from hermes_finance.services.deposits import create_deposit_snapshot
 from hermes_finance.services.expenses import create_expense_entry, create_saving_allocation
 from hermes_finance.services.reporting_months import create_reporting_month
+from hermes_finance.services.spending_diary import create_link
 
 NUMBER = "1" * 20
 OPEN = "Открытие депозита №SYNTH01 от 051030 Клиент №PRIVATE на 100 дней"
@@ -82,6 +83,7 @@ def test_cli_preview_is_local_read_only_and_redacted(tmp_path, db, capsys):
     assert result["diary"]["coverage"] == {"from": "2030-10-01", "to": "2030-10-31", "full": True}
     assert result["diary"]["added"] == 3
     assert result["diary"]["recurring"][0]["status"] == "review"
+    assert result["diary"]["recurring"][0]["operations"][0]["line"] == 4
     assert {q["line"] for q in result["diary"]["questions"]} == {2, 3}
     (deposit,) = result["deposits"]
     assert deposit["account_id"] == account_id
@@ -99,6 +101,105 @@ def test_cli_preview_is_local_read_only_and_redacted(tmp_path, db, capsys):
         json.loads(capsys.readouterr().out)["deposits"][0]["review"]["calculated_kopecks"] is None
     )
     assert (path.read_bytes(), statement.read_bytes()) == original
+
+
+@pytest.mark.parametrize(
+    "entry,amount,recurring,category,paid,count",
+    [
+        ("Интернет", "350", True, "Интернет", "350", 1),
+        ("ЖКУ", "500", True, "ЖКУ", "320", 1),
+        ("Ремонт", "1200", False, "Продукты", "1200", 1),
+        ("ЖКУ", "500", True, "ЖКУ", "320", 2),
+    ],
+)
+def test_cli_possible_month_double_count(
+    tmp_path, db, capsys, entry, amount, recurring, category, paid, count
+):
+    with db.session_factory() as s:
+        month = create_reporting_month(s, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+        expense_id = create_expense_entry(
+            s,
+            reporting_month_id=month.id,
+            category=entry,
+            amount=amount,
+            expense_type="mandatory",
+            is_recurring=recurring,
+            notes="PRIVATE",
+        ).id
+    file = tmp_path / FILE
+    payment = bank_row(accountNumber=NUMBER, category=category, amount=paid, merchant="PRIVATE")
+    file.write_bytes(csv_file(*([payment] * count)))
+    original = (db.database_path.read_bytes(), file.read_bytes())
+    assert main(["--database", str(db.database_path), "--statement", str(file)]) == 0
+    out = capsys.readouterr()
+    assert not out.err
+    diary = json.loads(out.out)["diary"]
+    assert all(value not in str(diary) for value in ("PRIVATE", NUMBER, entry, category))
+    assert diary["total_after"]["amount"] == f"{int(amount) + int(paid) * count}.00"
+    (question,) = diary["questions"]
+    assert question["group"] == "entry_link"
+    assert question["reason"] == "possible_month_double_count"
+    assert question["expense_entry_id"] == expense_id
+    expected = list(range(2, 2 + count))
+    assert sorted(question["candidate_lines"]) == expected
+    assert question["line"] == (2 if count == 1 else None)
+    if recurring:
+        (suggestion,) = diary["recurring"]
+        assert suggestion["status"] == ("review" if count == 1 else "ambiguous")
+        assert sorted(op["line"] for op in suggestion["operations"]) == expected
+    else:
+        assert diary["recurring"] == []
+    assert (db.database_path.read_bytes(), file.read_bytes()) == original
+
+
+def test_file_lines_skip_retained_rows_and_preserve_invalid_links(tmp_path, db):
+    payment = bank_row(accountNumber=NUMBER, category="Интернет", merchant="PRIVATE")
+    with db.session_factory() as session:
+        month = create_reporting_month(
+            session, year=2030, month=10, snapshot_date=date(2030, 10, 31)
+        )
+        entry = create_expense_entry(
+            session,
+            reporting_month_id=month.id,
+            category="Интернет",
+            amount="500",
+            expense_type="mandatory",
+            is_recurring=True,
+        )
+        upload(session, csv_file(payment))
+        stored_id = operation(session)["id"]
+        link_id = create_link(session, entry.id, [stored_id])
+        session.commit()
+    file = tmp_path / FILE
+    file.write_bytes(csv_file(payment | {"accountNumber": "2" * 20}))
+    retained = review_file(db.database_path, file)["diary"]
+    (linked,) = retained["recurring"]
+    assert linked["status"] == "linked"
+    assert linked["operations"][0]["operation_id"] == stored_id
+    assert linked["operations"][0]["line"] is None
+    file.write_bytes(csv_file(payment))
+    repeated = review_file(db.database_path, file)["diary"]
+    assert repeated["recurring"][0]["operations"][0]["line"] == 2
+    file.write_bytes(csv_file(payment | {"merchant": "OTHER"}))
+    replaced = review_file(db.database_path, file)["diary"]
+    assert replaced["recurring"][0]["status"] == "invalid"
+    assert (
+        dict(group="entry_link", reason="invalid_link", line=None, link_id=link_id)
+        in replaced["questions"]
+    )
+
+
+def test_new_account_without_snapshot_uses_opening_without_bind(tmp_path, db):
+    with db.session_factory() as session:
+        account_id = create_account(session, name="SYNTH", account_type="deposit").id
+    file = tmp_path / FILE
+    file.write_bytes(csv_file(credit(OPEN, "100")))
+    with pytest.raises(ValueError, match="selection"):
+        review_file(db.database_path, file, full_month=True, bindings=[(2, account_id)])
+    result = review_file(db.database_path, file, full_month=True, openings=[2])
+    (deposit,) = result["deposits"]
+    assert deposit["account_id"] is None and deposit["needs_review"]
+    assert deposit["review"]["calculated_kopecks"] == 10000
 
 
 def test_new_term_split_requires_confirmation_and_distinct_sources(tmp_path, db, capsys):

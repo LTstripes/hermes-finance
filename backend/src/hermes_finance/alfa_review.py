@@ -187,6 +187,27 @@ def _rollover(rows, start, openings, parts):
     )
 
 
+def _diary_question(item, lines, operation_lines):
+    # An unlinked report entry is a set of candidates, not a single bank operation.
+    question = dict(
+        group=item["group"],
+        reason=item.get("reason_code"),
+        line=lines.get((item.get("fingerprint"), item.get("ordinal"))),
+    )
+    if item["group"] == "entry_link":
+        if "expense_entry_id" in item:
+            candidates = [operation_lines.get(row["id"]) for row in item["candidates"]]
+            question.update(
+                reason=item.get("reason_code") or "possible_month_double_count",
+                expense_entry_id=item["expense_entry_id"],
+                candidate_lines=candidates,
+                line=candidates[0] if len(candidates) == 1 else None,
+            )
+        elif "link_id" in item:
+            question["link_id"] = item["link_id"]
+    return question
+
+
 def review(
     session,
     statement,
@@ -220,22 +241,23 @@ def review(
     lines = {
         (r["fingerprint"], r["ordinal"]): r["line"] for r in alfa_operations(content, month)["rows"]
     }
+    # A retained row from a different file has no line in this CSV.
+    operation_lines = {
+        row["id"]: lines.get((row["fingerprint"], row["ordinal"]))
+        for row in p["operations"]
+        if row["source"] == "alfa_csv" and row["id"] is not None
+    }
     recurring = review_recurring_expenses(session, month, p)
     for link in recurring:
         # Store lifetime ends here. The real API needs its own fresh preview.
         link.pop("preview_id")
-    questions = [
-        dict(
-            group=x["group"],
-            reason=x["reason_code"],
-            line=lines.get((x.get("fingerprint"), x.get("ordinal"))),
-        )
-        for x in p["exceptions"]
-    ]
+        for operation in link["operations"]:
+            operation["line"] = operation_lines.get(operation["operation_id"])
+    questions = [_diary_question(x, lines, operation_lines) for x in p["exceptions"]]
     # The diary uses operation dates. Check the actual included rows even if
     # a broker debit has no matching credit or was posted outside this month.
     counted_lines = {
-        lines.get((row["fingerprint"], row["ordinal"]))
+        operation_lines.get(row["id"])
         for row in p["operations"]
         if row["source"] == "alfa_csv" and row["included"]
     }
@@ -326,7 +348,13 @@ def main(argv=None):
     parser.add_argument("--statement", type=Path, required=True)
     parser.add_argument("--full-month", action="store_true", help="Owner confirmed complete month")
     parser.add_argument(
-        "--bind", type=int, nargs=2, action="append", default=[], metavar=("LINE", "ACCOUNT_ID")
+        "--bind",
+        type=int,
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("LINE", "ACCOUNT_ID"),
+        help="Compare with a previous or current month-end snapshot. Omit for a new account without one.",
     )
     parser.add_argument("--new-opening", type=int, action="append", default=[], metavar="LINE")
     parser.add_argument(
