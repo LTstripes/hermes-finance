@@ -16,7 +16,7 @@ from hermes_finance.persistence import (
     ReportingMonth,
 )
 from hermes_finance.services.broker_statement_provisional import _minor
-from hermes_finance.services.mybroker_import import _crosses_cutoff
+from hermes_finance.services.mybroker_import import _crosses_cutoff, _reduce
 from hermes_finance.services.performance_availability import _performance_currency
 from hermes_finance.services.portfolio_annual_evidence import _read_native_history
 from hermes_finance.services.portfolio_xirr import PortfolioXirrResult, scope_cash_flows
@@ -30,6 +30,7 @@ from hermes_finance.services.source_bond_valuation import (
 from hermes_finance.services.source_instrument_events import endpoint
 from hermes_finance.services.source_money_classifications import is_broker_transfer
 from hermes_finance.services.source_monthly_returns import (
+    _native_scope,
     _source_read_inputs,
     source_read_snapshot,
 )
@@ -111,16 +112,33 @@ def _native(session, native, start, end):
         if v["covered_to"] >= str(start)
         and date.fromisoformat(v["covered_from"]) - timedelta(days=1) <= end
     ]
+    documents = [v["document"] for v in views]
+    if any(_native_scope(doc) != scope for doc in documents):
+        return None, ("overall_account_mapping_unproven",)
+    if any("period_inferred_from_content" in doc.get("warnings", []) for doc in documents):
+        return None, ("source_period_inferred",)
+    # Intake documents have no S1 account envelope. Supply the verified row scope
+    # on copies, leaving both the source views and the B9 cash reader untouched.
+    trades, conflicts = {}, []
+    if any(t.get("identity") for doc in documents for t in doc.get("trades", [])):
+        trades, conflicts = _reduce([doc | {"source_accounts": scope} for doc in documents])
+    first, last = str(start), str(end)
     for view in views:
-        if "period_inferred_from_content" in view["document"].get("warnings", []):
-            return None, ("source_period_inferred",)
-        for trade in view["document"].get("trades", []):
-            if _crosses_cutoff(trade, str(start), str(end)):
+        for observed in view["document"].get("trades", []):
+            in_window = first < observed["core"]["trade_time"][:10] <= last
+            if not in_window and not _crosses_cutoff(observed, first, last):
+                continue
+            # A conflicting projection cannot hide an earlier crossing. Rows
+            # without the two-part identity must still pass the checks as-is.
+            trade = trades.get(observed.get("identity"), observed)
+            if conflicts and set(trade.get("blockers", ())).intersection(conflicts):
+                return None, ("overlapping_trade_conflict",)
+            if _crosses_cutoff(trade, first, last):
                 return None, ("unresolved_cutoff_trade",)
-            if not str(start) < trade["core"]["trade_time"][:10] <= str(end):
+            if not in_window:
                 continue
             if trade["repo_observed"]:
-                return None, ("unresolved_cutoff_trade",)
+                return None, ("repo_semantics_unsupported",)
             if trade["core"]["currency"] not in {"RUB", "RUR"} or any(
                 not _rub(p) for p in view["proposals"] if p["isin"] == trade["core"]["isin"]
             ):
@@ -129,7 +147,7 @@ def _native(session, native, start, end):
             c["classification"] == "internal_transfer"
             or is_broker_transfer(c["operation"], c["narrative"])
             for c in view["money_classifications"]
-            if str(start) < str(c["date"]) <= str(end)
+            if first < str(c["date"]) <= last
         ):
             return None, ("overall_internal_transfer_unproven",)
     file = session.info.get(FILE_PATH_KEY)

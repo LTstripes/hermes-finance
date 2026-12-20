@@ -443,6 +443,20 @@ def instrument_card(
     return read(reader, session, isin=isin)
 
 
+class BenchmarkPreview(DTO):
+    reason_codes: tuple[str, ...]
+
+
+@router.post("/benchmark/preview")
+def preview_account(
+    request: benchmark.AccountPeriod,
+    response: Response,
+    session: Session = Depends(session_for_request),
+) -> BenchmarkPreview:
+    no_store(response)
+    return BenchmarkPreview(reason_codes=benchmark.preview_account(session, request))
+
+
 class BenchmarkResult(DTO):
     comparison: benchmark.Comparison
     revision: str

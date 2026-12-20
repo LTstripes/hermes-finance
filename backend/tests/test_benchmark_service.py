@@ -3,6 +3,7 @@
 import json
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from xml.etree import ElementTree as ET
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +11,7 @@ from sqlalchemy import select
 from test_ai_analysis_bundle_export import _forbid_sql_writes
 from test_r08_02_portfolio_xirr import _history
 from test_source_monthly_returns_service import save_month
+from test_statement_import_broker_statement_provisional import provisional_xml
 from test_statement_import_mybroker import ACCOUNT, ISIN
 
 from hermes_finance.domain.xirr import XirrCashFlow
@@ -21,7 +23,7 @@ from hermes_finance.persistence import (
     InstrumentMarketMapping,
     InstrumentReferenceData,
 )
-from hermes_finance.services import benchmark
+from hermes_finance.services import benchmark, source_intake
 from hermes_finance.services.ai_financial_review import (
     AiFinancialReviewValidationError,
     validate_ai_financial_review,
@@ -33,6 +35,11 @@ START = date(2030, 1, 31)
 MID = date(2030, 6, 1)
 END = date(2031, 1, 31)
 CSV = "SYNTH;Fixture;v1;RUB;total_return;net;after_costs\ndate;level\n2030-01-31;100\n2030-06-01;100\n2031-01-31;110"
+APRIL_CSV = (
+    CSV.replace("2030-01-31", "2030-03-31")
+    .replace("2030-06-01", "2030-04-15")
+    .replace("2031-01-31", "2030-04-30")
+)
 API = "/api/returns/benchmark"
 EXPORT = "/api/export/ai-financial-review/json"
 
@@ -115,13 +122,14 @@ def test_basis_difference_has_no_comparative_claim(change):
     assert r.actual_minus_conditional_kopecks is r.actual_xirr is r.conditional_xirr is None
 
 
-def seed_native(db, *, currency_proven=True):
+def seed_native(db, *, currency_proven=True, with_month=True):
     if currency_proven:
         with db.session_factory() as session:
             create_instrument(
                 session, name="Synthetic security", instrument_type="stock", isin=ISIN
             )
-    save_month(db)
+    if with_month:
+        save_month(db)
     with db.session_factory() as session:
         account = Account(name="Synthetic broker", account_type="brokerage")
         session.add(account)
@@ -148,14 +156,7 @@ def test_statement_window_does_not_need_inception_or_intermediate_valuations(
     db = source_returns_database_factory(tmp_path)
     try:
         key = seed_native(db, currency_proven=currency_proven)
-        body = dict(
-            account_id=key,
-            start="2030-03-31",
-            end="2030-04-30",
-            csv=CSV.replace("2030-01-31", "2030-03-31")
-            .replace("2030-06-01", "2030-04-15")
-            .replace("2031-01-31", "2030-04-30"),
-        )
+        body = dict(account_id=key, start="2030-03-31", end="2030-04-30", csv=APRIL_CSV)
         with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
             response = client.post(API, json=body)
             assert response.status_code == 200, response.text
@@ -183,6 +184,84 @@ def test_statement_window_does_not_need_inception_or_intermediate_valuations(
         db.engine.dispose()
 
 
+def trade_report(day, *, pending=False, **fields):
+    root = ET.fromstring(provisional_xml(pending=pending))
+    trade = root.find(".//{MyBroker}Details[@trade_no]")
+    if pending:
+        row = root.find(".//{MyBroker}Details2[@trade_no1]")
+        row.set("trade_no1", trade.get("trade_no"))
+        row.set("qty2", trade.get("qty"))
+        row.set("summ_trade2", trade.get("summ_trade"))
+        root.find(".//{MyBroker}Tablix2/{MyBroker}Details_Collection").remove(trade)
+        trade = row
+    trade.attrib.update(fields)
+    return ET.tostring(root, encoding="utf-8"), f"Брокерский 1234567 (01.04.30-{day}.04.30).xml"
+
+
+@pytest.mark.parametrize(
+    ("reports", "start", "reason"),
+    [
+        (["pending", "settled"], "2030-03-31", None),
+        (["settled", "pending"], "2030-03-31", None),
+        (["pending", "settled"], "2030-04-15", "unresolved_cutoff_trade"),
+        (["pending"], "2030-03-31", "unresolved_cutoff_trade"),
+        (["unidentified", "settled"], "2030-03-31", "unresolved_cutoff_trade"),
+        (["pending", "late_cash"], "2030-03-31", "unresolved_cutoff_trade"),
+        (["pending", "late_delivery"], "2030-03-31", "unresolved_cutoff_trade"),
+        (["pending", "missing_delivery"], "2030-03-31", "unresolved_cutoff_trade"),
+        (["pending", "changed"], "2030-03-31", "overlapping_trade_conflict"),
+        (["pending", "other_pair"], "2030-03-31", "overlapping_trade_conflict"),
+        (["other_delivery", "settled"], "2030-03-31", "overlapping_trade_conflict"),
+        (["still_pending", "settled"], "2030-03-31", "overlapping_trade_conflict"),
+        (["pending", "repo"], "2030-03-31", "repo_semantics_unsupported"),
+    ],
+)
+def test_benchmark_uses_consistent_settlement_evidence(
+    tmp_path, source_returns_database_factory, reports, start, reason
+):
+    cases = {
+        "pending": dict(day=15, pending=True),
+        "still_pending": dict(day=30, pending=True),
+        "unidentified": dict(day=15, pending=True, trade_no1="10000000001"),
+        "settled": dict(day=30),
+        "changed": dict(day=30, qty="3"),
+        "other_pair": dict(day=30, trade_no="10000000001\r\n2000000002"),
+        "other_delivery": dict(day=20, save_depo_settlement_date="18.04.2030"),
+        "late_cash": dict(day=30, save_settlement_date="01.05.2030"),
+        "late_delivery": dict(day=30, save_depo_settlement_date="01.05.2030"),
+        "missing_delivery": dict(day=30, save_depo_settlement_date=""),
+        "repo": dict(day=30, repo_no="123"),
+    }
+    db = source_returns_database_factory(tmp_path)
+    try:
+        key = seed_native(db, with_month=False)
+        for name in reports:
+            xml, filename = trade_report(**cases[name])
+            with db.session_factory() as session:
+                source_intake.save_intake(session, document=xml, filename=filename, request_id=name)
+        body = dict(account_id=key, start=start, end="2030-04-30")
+        with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
+            preview = client.post(API + "/preview", json=body)
+            assert preview.status_code == 200, preview.text
+            assert preview.headers["cache-control"] == "no-store"
+            response = client.post(API, json=body | {"csv": APRIL_CSV})
+            assert response.status_code == 200, response.text
+            result = response.json()["comparison"]
+            assert result["reason_codes"] == ([reason] if reason else [])
+            assert preview.json() == {"reason_codes": result["reason_codes"]}
+            if reason:
+                assert result["actual_kopecks"] is result["conditional_kopecks"] is None
+            else:
+                assert result["actual_minus_conditional_kopecks"] == "-88900"
+                assert [o["role"] for o in result["observations"]] == [
+                    "opening",
+                    "contribution",
+                    "closing",
+                ]
+    finally:
+        db.engine.dispose()
+
+
 def seed_closed(tmp_path, monkeypatch, *, isin=None):
     from test_r08_02_portfolio_xirr import create_instrument
 
@@ -204,6 +283,12 @@ def test_closed_account_api_and_ai_share_values_and_guard_against_stale_selectio
     try:
         body = dict(account_id=key, start=str(START), end=str(END), csv=CSV)
         with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
+            period = {k: v for k, v in body.items() if k != "csv"}
+            assert client.post(API + "/preview", json=period).json() == {"reason_codes": []}
+            assert client.post(API + "/preview", json=body).status_code == 422
+            assert (
+                client.post(API + "/preview", json=period | {"end": str(START)}).status_code == 422
+            )
             response = client.post(API, json=body)
             assert response.status_code == 200, response.text
             r = response.json()["comparison"]
