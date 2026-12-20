@@ -101,6 +101,7 @@ def test_duplicate_and_self_pairs_are_not_bound(database):
 def test_balanced_review_never_dismisses_broker_signals_or_round_trips(database):
     for first, last in (
         (movement(type="Списание", merchant="На брокерский счёт"), movement(SOURCE_B)),
+        (movement(type="Списание"), movement(SOURCE_B, merchant="Вывод с ИИС")),
         (movement(type="Списание"), movement(SOURCE_A)),
     ):
         result = review(database, 5, first, movement(type="Списание"), movement(SOURCE_B), last)

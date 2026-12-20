@@ -34,6 +34,7 @@ from hermes_finance.services.source_monthly_returns import (
     _source_read_inputs,
     source_read_snapshot,
 )
+from hermes_finance.statement_import.money import normalize_currency
 from hermes_finance.statement_import.mybroker import PROVIDER
 
 
@@ -121,7 +122,15 @@ def _native(session, native, start, end):
     # on copies, leaving both the source views and the B9 cash reader untouched.
     trades, conflicts = {}, []
     if any(t.get("identity") for doc in documents for t in doc.get("trades", [])):
-        trades, conflicts = _reduce([doc | {"source_accounts": scope} for doc in documents])
+        prepared = []
+        for doc in documents:
+            rows = []
+            for row in doc.get("trades", []):
+                core = row["core"]
+                currency = normalize_currency(core["currency"]) or core["currency"]
+                rows.append(row | {"core": core | {"currency": currency}})
+            prepared.append(doc | {"source_accounts": scope, "trades": rows})
+        trades, conflicts = _reduce(prepared)
     first, last = str(start), str(end)
     for view in views:
         for observed in view["document"].get("trades", []):
@@ -139,7 +148,7 @@ def _native(session, native, start, end):
                 continue
             if trade["repo_observed"]:
                 return None, ("repo_semantics_unsupported",)
-            if trade["core"]["currency"] not in {"RUB", "RUR"} or any(
+            if normalize_currency(trade["core"]["currency"]) != "RUB" or any(
                 not _rub(p) for p in view["proposals"] if p["isin"] == trade["core"]["isin"]
             ):
                 return None, ("currency_unsupported",)

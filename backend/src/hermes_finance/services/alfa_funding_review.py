@@ -111,10 +111,14 @@ def _returns(session, month, groups):
     return sorted(gaps)
 
 
+def _broker_hint(row: AlfaRow) -> bool:
+    text = " ".join(row.fields[k] for k in ("category", "merchant", "comment"))
+    return bool(re.search(r"\b(?:брокер\w*|иис)\b", text, re.I))
+
+
 def broker_debit(row: AlfaRow) -> bool:
     """A review signal only, including when the posting falls in the next month."""
-    text = " ".join(row.fields[k] for k in ("category", "merchant", "comment"))
-    return row.direction == "Списание" and bool(re.search(r"\b(?:брокер\w*|иис)\b", text, re.I))
+    return row.direction == "Списание" and _broker_hint(row)
 
 
 def _bank(session, rows, month, groups):
@@ -176,7 +180,7 @@ def _balanced_internal(bucket) -> bool:
     if bucket["broker_credits"] or bucket["h2_credits"] or bucket["returns_credits"]:
         return False
     if any(
-        broker_debit(row) or row.fields["category"].strip().casefold() != "между своими счетами"
+        _broker_hint(row) or row.fields["category"].strip().casefold() != "между своими счетами"
         for row in outgoing + incoming
     ):
         return False

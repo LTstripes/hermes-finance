@@ -202,6 +202,8 @@ def trade_report(day, *, pending=False, **fields):
     ("reports", "start", "reason"),
     [
         (["pending", "settled"], "2030-03-31", None),
+        (["pending_rur", "settled"], "2030-03-31", None),
+        (["pending_usd", "settled"], "2030-03-31", "overlapping_trade_conflict"),
         (["settled", "pending"], "2030-03-31", None),
         (["pending", "settled"], "2030-04-15", "unresolved_cutoff_trade"),
         (["pending"], "2030-03-31", "unresolved_cutoff_trade"),
@@ -221,6 +223,8 @@ def test_benchmark_uses_consistent_settlement_evidence(
 ):
     cases = {
         "pending": dict(day=15, pending=True),
+        "pending_rur": dict(day=15, pending=True, curr_calc2="RUR"),
+        "pending_usd": dict(day=15, pending=True, curr_calc2="USD"),
         "still_pending": dict(day=30, pending=True),
         "unidentified": dict(day=15, pending=True, trade_no1="10000000001"),
         "settled": dict(day=30),
