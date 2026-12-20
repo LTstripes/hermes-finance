@@ -23,7 +23,14 @@ from hermes_finance.persistence import (
 from hermes_finance.services import spending_diary as diary
 from hermes_finance.services.expenses import create_expense_entry, total_expenses
 from hermes_finance.services.reporting_months import create_reporting_month
-from hermes_finance.spending_files import alfa_operations, manual_operations, merchant_key
+from hermes_finance.services.spending_previews import PreviewStore
+from hermes_finance.spending_files import (
+    alfa_operations,
+    inspect_history_statement,
+    manual_operations,
+    merchant_key,
+    statement_period,
+)
 
 MONTH = "2030-10"
 
@@ -115,11 +122,13 @@ def test_history_inspection_is_private_independent_and_stateless(db):
         expected = {"month": MONTH, "row_count": 2, "problem": None}
         assert inspect("private.CSV", statement) == expected
         assert inspect("Statement 01.10.2030 - 31.10.2030.csv", statement) == expected
+        assert inspect("Statement1 01.10.2030 - 31.10.2030 (1).CSV", statement) == expected
         assert inspect("Statement 15.09.2030 - 15.11.2030.csv", statement) == expected
         rejected = {"month": None, "row_count": 2, "problem": "period_mismatch"}
         assert inspect("Statement 02.10.2030 - 31.10.2030.csv", statement) == rejected
         assert inspect("Statement 01.10.2030 - 30.10.2030.csv", statement) == rejected
         assert inspect("Statement 01.11.2030 - 30.11.2030.csv", statement) == rejected
+        assert inspect("Statement1 02.10.2030 - 31.10.2030 (1).CSV", statement) == rejected
         assert inspect("next.csv", csv_file(bank_row(operationDate="01.11.2030"))) == {
             "month": "2030-11",
             "row_count": 1,
@@ -927,6 +936,8 @@ def named_upload(
     "month,filename,day,full,first,last",
     [
         ("2026-10", "Statement 01.10.2026 - 31.10.2026.CSV", "03.10.2026", True, 1, 31),
+        ("2030-04", "Statement1 01.04.2030 - 30.04.2030 (1).CSV", "03.04.2030", True, 1, 30),
+        ("2030-04", "Statement1 01.04.2030 - 15.04.2030.csv", "03.04.2030", False, 1, 15),
         ("2026-10", "Statement 16.10.2026 - 16.11.2026.CSV", "20.10.2026", False, 16, 31),
         ("2026-11", "Statement 16.10.2026 - 16.11.2026.CSV", "03.11.2026", False, 1, 16),
         ("2026-10", "unknown.CSV", "03.10.2026", False, 3, 3),
@@ -947,6 +958,60 @@ def test_statement_period_coverage_is_persisted_and_clipped(
     stored = session.scalar(select(SpendingUpload))
     assert (stored.period_from is not None) == (filename != "unknown.CSV")
     assert stored.date_from == stored.date_to == date.fromisoformat(month + f"-{int(day[:2]):02d}")
+
+
+def test_statement1_rejects_unrecognized_period_names():
+    for filename in (
+        "Statement1 (1).CSV",
+        "Statement11 01.04.2030 - 30.04.2030.CSV",
+        "Statement1 01.04.2030 - 30.04.2030 extra.CSV",
+        "Statement1 01.04.2030 - 30.04.2030 Statement 01.05.2030 - 31.05.2030.CSV",
+        "Statement1 01.04.2030 - 31.04.2030 (1).CSV",
+        "Statement1 30.04.2030 - 01.04.2030 (1).CSV",
+    ):
+        assert statement_period(filename) is None
+
+
+def test_statement1_new_accounts_preserve_decision_and_removal_confirmation(session):
+    month = "2030-04"
+    filename = "Statement1 01.04.2030 - 30.04.2030 (1).CSV"
+    first = bank_row(operationDate="03.04.2030", transactionDate="", category="Перевод")
+    saved = named_upload(
+        session, csv_file(first), month=month, filename="Statement 01.04.2030 - 30.04.2030.CSV"
+    )
+    operation_id = saved["operations"][0]["id"]
+    diary.decide_operation(session, operation_id, action="not_spending")
+    store = PreviewStore()
+
+    def preview(*rows):
+        files = [dict(source="alfa_csv", filename=filename, content=csv_file(*rows))]
+        return store.create(session, month, files)
+
+    def apply(result):
+        return store.apply(
+            session, result["preview_id"], confirm_removal=False, skip_unreadable_manual=False
+        )["month"]
+
+    second = {**first, "accountNumber": "SYNTHETIC-B", "category": "Покупки"}
+    third = {**second, "accountNumber": "SYNTHETIC-C"}
+    content = csv_file(first, second, third)
+    for name in (filename, "Statement1 01.04.2030 - 15.04.2030 (1).CSV"):
+        inspection = inspect_history_statement(name, content)
+        assert (inspection.month, inspection.row_count, inspection.problem) == (month, 3, None)
+    expanded = preview(first, second, third)
+    assert expanded["added"] == 2 and expanded["removed"] == 0
+    for result in (expanded, apply(expanded)):
+        assert result["coverage"] == {
+            "from": date(2030, 4, 1),
+            "to": date(2030, 4, 30),
+            "full": True,
+        }
+        original = next(row for row in result["operations"] if row["id"] == operation_id)
+        assert original["effective_action"] == "not_spending" and not original["included"]
+    changed = preview(first, {**second, "amount": "501"}, third)
+    assert changed["blocking"]["needs_removal_confirmation"]
+    with pytest.raises(ValueError, match="Подтвердите исчезновение"):
+        apply(changed)
 
 
 def test_full_requires_every_account_and_manual_does_not_change_it(session):
