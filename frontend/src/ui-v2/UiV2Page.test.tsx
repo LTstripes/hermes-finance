@@ -360,6 +360,54 @@ function growthSetup() {
 const investmentLabel = "Инвестиции и пассивный доход";
 const fullRead = "GET /api/analytics/closed-report-comparison";
 
+it("switches the explanation with server figures without changing closed capital or passive income", async () => {
+  const { state, mount, rub } = growthSetup();
+  state.comparison.spending_context = {
+    month: "2031-07",
+    coverage_kind: "statement_only",
+    status: "available",
+    partial: true,
+    expense_delta: rub("321.05"),
+    adjusted_personal_savings: rub("49678.95"),
+    adjusted_monthly_flow: rub("49678.95"),
+    adjusted_unexplained: rub("321.05"),
+  };
+  mount();
+  const toggle = await screen.findByRole("button", { name: "С дневником" });
+  const before = screen.getByTestId("v2-capital").textContent;
+  const passive = (await screen.findByTestId("v2-passive-actual")).textContent;
+  fireEvent.click(toggle);
+  expect(screen.getByText("Накопления").nextElementSibling).toHaveTextContent("+49 678,95 ₽");
+  expect(screen.getByText("Не объяснено").nextElementSibling).toHaveTextContent("+321,05 ₽");
+  expect(screen.getByText(/Неполный период/)).toBeInTheDocument();
+  expect(screen.getByTestId("v2-capital").textContent).toBe(before);
+  expect(screen.getByTestId("v2-passive-actual").textContent).toBe(passive);
+  fireEvent.click(screen.getByRole("button", { name: "По отчёту" }));
+  expect(screen.queryByText("Не объяснено")).toBeNull();
+  expect(screen.getByText("Накопления").nextElementSibling).toHaveTextContent("+50 000 ₽");
+});
+
+it.each(["pending", "needs_review", "other_month"] as const)(
+  "does not enable a %s diary on Home",
+  async (status) => {
+    const { state, mount, rub } = growthSetup();
+    state.comparison.spending_context = {
+      month: status === "other_month" ? "2031-06" : "2031-07",
+      coverage_kind: "statement_only",
+      status: status === "other_month" ? "available" : status,
+      partial: false,
+      expense_delta: rub("20"),
+      adjusted_personal_savings: rub("49980"),
+      adjusted_monthly_flow: rub("49980"),
+      adjusted_unexplained: rub("20"),
+    };
+    mount();
+    expect(await screen.findByText(investmentLabel)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "С дневником" })).toBeNull();
+    if (status === "pending") expect(screen.getByText(/платежи в обработке/)).toBeVisible();
+  },
+);
+
 it("keeps the capital hero independent and shares a signed monthly explanation on return", async () => {
   const { state, mount, reads } = growthSetup();
   let finish = () => {};

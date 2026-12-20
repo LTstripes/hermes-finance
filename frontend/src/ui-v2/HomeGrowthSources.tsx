@@ -1,5 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { Link } from "react-router";
+import { useDiaryBasis } from "./DiaryBasis";
+import { monthPath, validMonth } from "./spending/common";
 
 import { getClosedReportComparison } from "../api/analytics";
 import type { ClosedReportComparison } from "../api/types";
@@ -53,6 +56,10 @@ export function HomeGrowthSources({
   growth: NonNullable<ReturnType<typeof useHomeGrowthSources>>;
 }) {
   const { query, adjacent, painted } = growth;
+  const context = query.data?.spending_context;
+  const diary =
+    context && context.month === comparison.current?.snapshot_date.slice(0, 7) ? context : null;
+  const { controls, adjusted } = useDiaryBasis(diary);
   if (!adjacent)
     return <p className={styles.note}>Для разбивки нужны снимки на конец двух соседних месяцев.</p>;
   if (!painted || query.isFetching)
@@ -105,6 +112,8 @@ export function HomeGrowthSources({
   const knownBasis =
     basis.amount ??
     (basis.items.some((item) => item.amount !== null) ? basis.known_subtotal : null);
+  const savings = adjusted?.adjusted_personal_savings ?? sources.personal_savings;
+  const residual = adjusted?.adjusted_unexplained ?? flow.unexplained;
   const investments = sources.investment_and_passive_income_known_subtotal;
   const missing = [
     market.amount === null &&
@@ -123,7 +132,8 @@ export function HomeGrowthSources({
 
   return (
     <div className={styles.growth}>
-      <dl>
+      {controls}
+      <dl aria-live="polite">
         <dt>
           Накопления{" "}
           <HelpTip label="Как разделены накопления и инвестиции">
@@ -133,7 +143,7 @@ export function HomeGrowthSources({
             переоценку золота.
           </HelpTip>
         </dt>
-        <dd data-tone={moneyTone(sources.personal_savings)}>{delta(sources.personal_savings)}</dd>
+        <dd data-tone={moneyTone(savings)}>{delta(savings)}</dd>
         <dt>Инвестиции и пассивный доход</dt>
         <dd data-tone={moneyTone(investments)}>{unknown ? "—" : delta(investments)}</dd>
         {basis.amount === null || moneyTone(basis.amount) !== "neutral" ? (
@@ -145,13 +155,27 @@ export function HomeGrowthSources({
             <dd>{delta(knownBasis, "—")}</dd>
           </>
         ) : null}
-        {moneyTone(flow.unexplained) !== "neutral" ? (
+        {moneyTone(residual) !== "neutral" || adjusted ? (
           <>
             <dt>Не объяснено</dt>
-            <dd>{delta(flow.unexplained)}</dd>
+            <dd>{delta(residual)}</dd>
           </>
         ) : null}
       </dl>
+      {diary && (adjusted || diary.status !== "available") ? (
+        <p className={styles.note}>
+          {adjusted
+            ? `Разница расходов ${delta(adjusted.expense_delta)}. ${diary.partial ? "Неполный период. " : ""}Капитал прежний.`
+            : diary.status === "pending"
+              ? "В дневнике есть платежи в обработке."
+              : "В дневнике есть спорные расходы."}{" "}
+          {validMonth(diary.month) && (
+            <Link className={styles.link} to={monthPath(diary.month)}>
+              К расходам
+            </Link>
+          )}
+        </p>
+      ) : null}
       {partial || estimate ? (
         <p className={styles.note}>
           {unknown

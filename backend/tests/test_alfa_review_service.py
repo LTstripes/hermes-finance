@@ -88,6 +88,10 @@ def test_cli_preview_is_local_read_only_and_redacted(tmp_path, db, capsys):
     (deposit,) = result["deposits"]
     assert deposit["account_id"] == account_id
     assert deposit["type_conflict"] and deposit["needs_review"]
+    assert deposit["binding"] == "temporary"
+    assert deposit["statement_types"] == ["deposit"]
+    assert deposit["current_snapshot_type"] == "savings"
+    assert deposit["previous_snapshot"] is deposit["review"]["previous_kopecks"] is None
     assert deposit["review"]["calculated_kopecks"] == 77823
     assert deposit["review"]["rate_basis_points"] == 950
     assert deposit["review"]["difference_kopecks"] == 123
@@ -187,6 +191,34 @@ def test_file_lines_skip_retained_rows_and_preserve_invalid_links(tmp_path, db):
         dict(group="entry_link", reason="invalid_link", line=None, link_id=link_id)
         in replaced["questions"]
     )
+
+
+def test_old_balance_is_visible_but_never_reused_for_new_contract(tmp_path, db):
+    with db.session_factory() as session:
+        month = create_reporting_month(session, year=2030, month=9, snapshot_date=date(2030, 9, 30))
+        account = create_account(session, name="SYNTH", account_type="deposit")
+        create_deposit_snapshot(
+            session,
+            reporting_month_id=month.id,
+            account_id=account.id,
+            name=account.name,
+            deposit_type="deposit",
+            balance="100",
+            annual_rate="10",
+            actual_interest_received="0",
+        )
+        target = account.id
+    file = tmp_path / FILE
+    file.write_bytes(csv_file(credit(OPEN, "120")))
+    result = review_file(
+        db.database_path, file, full_month=True, bindings=[(2, target)], openings=[2]
+    )
+    (deposit,) = result["deposits"]
+    assert deposit["previous_snapshot"] == dict(
+        date="2030-09-30", closed=False, deposit_type="deposit", balance_kopecks=10000
+    )
+    assert deposit["review"]["previous_kopecks"] is None
+    assert deposit["review"]["calculated_kopecks"] == 12000
 
 
 def test_new_account_without_snapshot_uses_opening_without_bind(tmp_path, db):

@@ -1,7 +1,7 @@
 import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { useQuery } from "@tanstack/react-query";
 import { getMonthSecuritiesResult } from "../api/monthCloseWorkflow";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
 
 import type {
@@ -306,10 +306,18 @@ export function MonthKpis({
   const display = whole ? moneyWholeText : moneyText;
   const coverage = kpis.portfolio_source_coverage;
   const capitalUnknown = capitalUnavailable(coverage);
+  const partial =
+    workflow.month.status === "draft" &&
+    (coverage?.status === "partial" || kpis.liquid_capital_delta_coverage?.status === "partial");
   const capital =
     capitalUnknown || capitalUnavailable(kpis.liquid_capital_delta_coverage)
       ? deltaNote(null, "")
-      : deltaNote(kpis.liquid_capital_delta, "за месяц", whole);
+      : partial
+        ? {
+            note:
+              coverage?.status === "partial" ? "известная часть капитала" : "нет полного сравнения",
+          }
+        : deltaNote(kpis.liquid_capital_delta, "за месяц", whole);
   const passive = deltaNote(kpis.passive_income_delta, "к прошлому месяцу", whole);
   const budget = workflow.checklist?.steps.find((step) => step.id === "budget");
   const noExpenseRows = workflow.checklist?.expenses.mandatory_items.length === 0;
@@ -526,12 +534,9 @@ export function MonthOverview({
           step.id !== "close" &&
           (step.state === "empty" || step.state === "attention"),
       );
-  const remaining = [
-    ...unfinished.filter((step) => step.state === "attention"),
-    ...unfinished.filter((step) => step.state === "empty"),
-  ];
-  const visibleRemaining = remaining.slice(0, 3);
-  const remainingMore = Math.max(0, remaining.length - visibleRemaining.length);
+  const [filteredMonth, setFilteredMonth] = useState<number | null>(null);
+  const onlyUnfinished = unfinished.length > 0 && filteredMonth === workflow.month.id;
+  const visibleSteps = onlyUnfinished ? unfinished.map((step) => step.id) : STEP_ORDER;
   const allDone =
     checklist != null &&
     checklist.completed_count === checklist.total_count &&
@@ -546,23 +551,27 @@ export function MonthOverview({
   return (
     <div className={styles.overview} data-testid="v2-close-workspace">
       <MonthKpis workflow={workflow} />
-      <div
-        className={styles.columns}
-        data-side={hasExpenses || remaining.length ? "true" : undefined}
-      >
+      <div className={styles.columns} data-side={hasExpenses ? "true" : undefined}>
         <nav aria-label="Разделы месяца" className={styles.checklist}>
           {!closed ? (
             <div className={styles.checklistHead}>
               <p className={styles.eyebrow}>Закрытие месяца</p>
-              {checklist ? (
-                <span className={styles.counter}>
-                  Готово {checklist.completed_count} из {checklist.total_count}
-                </span>
-              ) : null}
+              {unfinished.length > 0 && (
+                <button
+                  type="button"
+                  className={styles.filter}
+                  aria-pressed={onlyUnfinished}
+                  onClick={() => setFilteredMonth(onlyUnfinished ? null : workflow.month.id)}
+                >
+                  Только незавершённые · {unfinished.length}
+                </button>
+              )}
               <h2 id="month-checklist-title">{title}</h2>
             </div>
           ) : null}
-          {GROUPS.map((group) => (
+          {GROUPS.filter(
+            (group) => !onlyUnfinished || unfinished.some((step) => step.group === group.id),
+          ).map((group) => (
             <section aria-label={group.title} className={styles.group} key={group.id}>
               {closed ? (
                 <h2 className={styles.eyebrow}>{group.title}</h2>
@@ -570,80 +579,62 @@ export function MonthOverview({
                 <h3 className={styles.eyebrow}>{group.title}</h3>
               )}
               <ul>
-                {STEP_ORDER.filter((id) =>
-                  steps.size ? steps.get(id)?.group === group.id : DEFAULT_GROUP[id] === group.id,
-                ).map((id) => {
-                  const step = steps.get(id);
-                  return (
-                    <li key={id}>
-                      <Link
-                        className={styles.row}
-                        data-state={presentationState(step?.state, closed) ?? "unknown"}
-                        to={pathFor(id)}
-                      >
-                        <StateMark state={step?.state} closed={closed} />
-                        <span className={styles.rowText}>
-                          <span className={styles.rowTitle}>
-                            {id === "close" && closed ? "Итоги" : MONTH_STEP_COPY[id].label}
+                {visibleSteps
+                  .filter((id) =>
+                    steps.size ? steps.get(id)?.group === group.id : DEFAULT_GROUP[id] === group.id,
+                  )
+                  .map((id) => {
+                    const step = steps.get(id);
+                    return (
+                      <li key={id}>
+                        <Link
+                          className={styles.row}
+                          data-state={presentationState(step?.state, closed) ?? "unknown"}
+                          to={pathFor(id)}
+                        >
+                          <StateMark state={step?.state} closed={closed} />
+                          <span className={styles.rowText}>
+                            <span className={styles.rowTitle}>
+                              {id === "close" && closed ? "Итоги" : MONTH_STEP_COPY[id].label}
+                            </span>
+                            <span className={styles.rowHint}>{hintText(step, id, closed)}</span>
                           </span>
-                          <span className={styles.rowHint}>{hintText(step, id, closed)}</span>
-                        </span>
-                        {step ? (
-                          <span
-                            className={styles.rowFigure}
-                            data-unconfirmed={!closed && step.has_templates ? "true" : undefined}
-                            title={
-                              step.figure?.kind === "money"
-                                ? moneyText(step.figure.amount)
-                                : undefined
-                            }
-                          >
-                            {step.figure?.kind === "money"
-                              ? moneyWholeText(step.figure.amount, "—")
-                              : figureText(step)}
+                          {step ? (
+                            <span
+                              className={styles.rowFigure}
+                              data-unconfirmed={!closed && step.has_templates ? "true" : undefined}
+                              title={
+                                step.figure?.kind === "money"
+                                  ? moneyText(step.figure.amount)
+                                  : undefined
+                              }
+                            >
+                              {step.figure?.kind === "money"
+                                ? moneyWholeText(step.figure.amount, "—")
+                                : figureText(step)}
+                            </span>
+                          ) : null}
+                          {!closed && step ? (
+                            <span className={styles.visuallyHidden}>
+                              , {stateText(step.state, closed)}
+                            </span>
+                          ) : null}
+                          <span aria-hidden="true" className={styles.chevron}>
+                            ›
                           </span>
-                        ) : null}
-                        {!closed && step ? (
-                          <span className={styles.visuallyHidden}>
-                            , {stateText(step.state, closed)}
-                          </span>
-                        ) : null}
-                        <span aria-hidden="true" className={styles.chevron}>
-                          ›
-                        </span>
-                      </Link>
-                      {id === "income" ? <MonthSalaryTax monthId={workflow.month.id} /> : null}
-                    </li>
-                  );
-                })}
+                        </Link>
+                        {id === "income" ? <MonthSalaryTax monthId={workflow.month.id} /> : null}
+                      </li>
+                    );
+                  })}
               </ul>
             </section>
           ))}
           <CloseBanner pathFor={pathFor} workflow={workflow} />
         </nav>
-        {checklist && (hasExpenses || visibleRemaining.length) ? (
+        {checklist && hasExpenses ? (
           <aside className={styles.side}>
-            {visibleRemaining.length ? (
-              <nav aria-label="Что осталось" className={styles.remaining}>
-                <h2>Что осталось</h2>
-                <ul>
-                  {visibleRemaining.map((step) => (
-                    <li key={step.id}>
-                      <Link to={pathFor(step.id)}>
-                        <strong>{MONTH_STEP_COPY[step.id].label}</strong>
-                        <span>{hintText(step, step.id, false)}</span>
-                      </Link>
-                    </li>
-                  ))}
-                  {remainingMore > 0 ? (
-                    <li>
-                      <Link to={pathFor("")}>и ещё {remainingMore}</Link>
-                    </li>
-                  ) : null}
-                </ul>
-              </nav>
-            ) : null}
-            {hasExpenses ? <ExpenseBars checklist={checklist} /> : null}
+            <ExpenseBars checklist={checklist} />
           </aside>
         ) : null}
       </div>

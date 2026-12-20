@@ -374,6 +374,15 @@ atomically; changed state returns `409 preview_changed`. Exact no-op Apply may
 return unchanged even with the prior token. Preview/GET use coherent read snapshots
 and never create categories/uploads/rules/links.
 
+The month exposes `statement_account_count` for distinct Alfa accounts in
+the upload, `included_sources` for contributors (`alfa_csv`, `manual_md`,
+`expense_entries`, including zero net) and `processing_count` alongside
+`processing_total`. Comparison months include the account count, sources
+and `same_accounts` for an exact match to the current statement account set.
+`comparison.same_accounts` separately compares totals using up to three earlier
+full known months with that set. It is null when unavailable or identical to
+the default selection. Category averages retain the default months.
+
 `GET /api/spending/months/{YYYY-MM}` is the one spending reader: included diary
 operations + all `expense_entries`, minus only confirmed linked expense entries.
 It returns integer-kopek total/known subtotal, category/type/source contributions,
@@ -705,6 +714,15 @@ The optional local `hermes_finance.alfa_review` command reads a single committed
 For deposit review use posted movements, whole kopecks and rates in basis points. Flag type conflicts and retain unknowns. A verified new term can start from zero only with one opening and no earlier or simultaneous postings. A split of one opening uses distinct confirmed credits for returned principal and paid interest, plus separately confirmed existing savings and new money. It explains the opening without changing balances. Unallocated amounts remain unexplained. Match transfers by date and amount only to present candidates. Preserve multiplicity and keep effective Money, earlier owner flows and Returns evidence separate. Never sum these views or infer new money from the budget allocations.
 
 The local review flags investment candidates already counted in the diary without overriding the spending decision. For an opening with a delayed posting, flag the date mismatch. A contract from an earlier month cannot establish a zero starting balance. Rollover requires an explicit principal description for any principal credit and no funding dated later than the new contract.
+
+The local review exposes `diary.processing` (included count and signed amount),
+coverage and contributing sources. Deposit groups include the saved or temporary
+binding (null when absent), statement types, current snapshot type and previous
+snapshot date, type, closure and balance. Only `review.previous_kopecks` is the
+calculation basis. A new contract never inherits the old principal.
+`balanced_internal_candidate` groups repeated opposite amounts on one day on
+disjoint accounts without a broker hint. Multiplicity and ambiguity remain.
+This is a display hint only.
 
 Income's 14/30-day planning windows additionally expose an undated deposit
 estimate over the exact `[from_date, to_date)` interval: snapshot balance × annual
@@ -1054,11 +1072,14 @@ request, dashboard, monthly summary and exports omit it. The same read snapshot
 supplies both the bridge and the effective diary month, including corrections
 saved after Close. No monthly fact, bridge component or growth source changes.
 
-For `status=available` the two signed RUB amounts use integer kopecks:
+For `status=available` signed RUB amounts use integer kopecks. A missing base
+component leaves the corresponding adjusted term unknown.
 
 ```
 expense_delta = diary.total_kopecks - cash_recorded_expenses
 adjusted_unexplained = flow_breakdown.unexplained + expense_delta
+adjusted_monthly_flow = flow_breakdown.monthly_flow - expense_delta
+adjusted_personal_savings = growth_sources.personal_savings - expense_delta
 ```
 
 The diary net includes refunds and unlinked monthly expenses. Confirmed
@@ -1069,7 +1090,8 @@ negative. This scenario makes no claim about the cause of the original residual.
 
 An unknown total or unresolved item (including possible duplicates) gives
 `needs_review`. Otherwise any included pending operation gives `pending`, even
-when pending amounts offset. Both statuses withhold both amounts as NULL.
+when pending amounts offset. Both statuses withhold all four amounts as NULL.
+`includes_report_entries` flags contributing monthly expense entries.
 Every status carries `month` (YYYY-MM), `coverage_kind` (`statement_only`,
 `manual_only` or `statement_and_manual`) and the diary's `partial` flag for
 incomplete or unproven statement periods. Only these aggregates are exposed.
@@ -6281,6 +6303,13 @@ Portfolio scope semantics and reason codes are unchanged.
 
 <a id="c7-single-account-comparison"></a>
 #### Single-account total-return comparison (#1131)
+
+Read-only `POST /api/returns/benchmark/preview` accepts `account_id`, `start`
+and `end` only. It runs the same account checks and returns `reason_codes`
+without an index. For native documents, verify the account scope and period
+before reconciling overlapping trade states by identity. Compatible settlement
+evidence supersedes an earlier pending state. Conflicts, genuine cutoff
+crossings, unresolved trades and unsupported REPO remain blockers.
 
 Read-only `POST /api/returns/benchmark` accepts an explicit included brokerage/IIS
 `account_id`, ISO `start < end` and one UTF-8 `csv` string. Browser import accepts
@@ -15209,7 +15238,16 @@ of the financial review, the optional benchmark and the FIFO purchase setting.
 It uses the [diary reader](#c2-spending-diary) in one read snapshot. No provider
 refresh or external upload takes place.
 
-`hermes.finance.ai_spending_review` version `1.0.0` uses RUB decimal strings.
+Read-only `GET /api/export/ai-spending-review/period` returns `first`, `last`
+and the distinct count `months` across uploads and report expenses. An empty
+history has null endpoints and zero months.
+
+`hermes.finance.ai_spending_review` version `1.1.0` uses RUB decimal strings.
+`statement_from` and `statement_to` give common statement bounds.
+`statement_account_count` and the file-local `statement_account_set` (null
+without a statement) allow coverage comparison without account identifiers.
+`by_source` gives signed totals by contributor. `processing` gives the included
+row count and signed amount even when opposite amounts cancel.
 `months` covers all years in ascending order, including months with only
 report expense entries. `gaps` lists missing intervals between recorded months.
 An empty history returns 404 with `no_spending_history`.

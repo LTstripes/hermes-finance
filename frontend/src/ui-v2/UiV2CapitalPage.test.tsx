@@ -1126,6 +1126,8 @@ it.each([
       status,
       expense_delta: delta === null ? null : rub(delta),
       adjusted_unexplained: adjusted === null ? null : rub(adjusted),
+      adjusted_personal_savings: delta === "30.00" ? rub("-30") : null,
+      adjusted_monthly_flow: delta === "30.00" ? rub("-30") : null,
     };
     mount();
     const step = await screen.findByTestId("capital-unexplained");
@@ -1143,6 +1145,13 @@ it.each([
     expect(note).toHaveTextContent(label);
     if (status !== "available") expect(note).not.toHaveTextContent("₽");
     if (delta === "45.01") expect(note).toHaveTextContent("Полный месяц по выписке не подтверждён");
+    if (delta === "30.00") {
+      fireEvent.click(screen.getByRole("button", { name: "С дневником" }));
+      expect(screen.getByTestId("capital-unexplained")).toHaveTextContent("0 ₽");
+      expect(note).toHaveTextContent("Итог капитала прежний");
+      fireEvent.click(screen.getByRole("button", { name: "По отчёту" }));
+      expect(screen.getByTestId("capital-unexplained")).toHaveTextContent("−30 ₽");
+    } else expect(screen.queryByRole("button", { name: "С дневником" })).toBeNull();
   },
 );
 

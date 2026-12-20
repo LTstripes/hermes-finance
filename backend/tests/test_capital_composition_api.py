@@ -1027,10 +1027,13 @@ def test_capital_spending_reconciles_only_confirmed_links_without_changing_repor
         "spending_context": {
             "month": MONTH,
             "coverage_kind": "statement_only",
+            "includes_report_entries": True,
             "partial": True,
             "status": "needs_review",
             "expense_delta": None,
             "adjusted_unexplained": None,
+            "adjusted_monthly_flow": None,
+            "adjusted_personal_savings": None,
         },
     }
     with client.app.state.database.session_factory() as session:
@@ -1044,10 +1047,13 @@ def test_capital_spending_reconciles_only_confirmed_links_without_changing_repor
         "spending_context": {
             "month": MONTH,
             "coverage_kind": "statement_and_manual",
+            "includes_report_entries": True,
             "partial": True,
             "status": "available",
             "expense_delta": _rub("249.99"),
             "adjusted_unexplained": _rub("0.00"),
+            "adjusted_monthly_flow": _rub("-400.00"),
+            "adjusted_personal_savings": _rub("-400.00"),
         },
     }
     light = client.get("/api/analytics/closed-report-comparison?include_capital_change=false")
@@ -1070,6 +1076,7 @@ def test_capital_spending_pending_then_replaced_with_signed_difference(client, c
     pending = _comparison(client)["spending_context"]
     assert pending["status"] == "pending"
     assert pending["expense_delta"] is pending["adjusted_unexplained"] is None
+    assert pending["adjusted_monthly_flow"] is pending["adjusted_personal_savings"] is None
     with client.app.state.database.session_factory() as session:
         upload(session, csv_file(bank_row(amount="97")))
         session.commit()
@@ -1078,6 +1085,8 @@ def test_capital_spending_pending_then_replaced_with_signed_difference(client, c
         "status": "available",
         "expense_delta": _rub("-3.01"),
         "adjusted_unexplained": _rub("-253.00"),
+        "adjusted_monthly_flow": _rub("-147.00"),
+        "adjusted_personal_savings": _rub("-147.00"),
     }
     with client.app.state.database.session_factory() as session:
         diary.set_rule(session, scope="merchant", key="МАГАЗИН", action="not_spending")
@@ -1115,10 +1124,13 @@ def test_capital_spending_pins_same_snapshot_and_distinguishes_uploaded_empty(
         "spending_context": {
             "month": MONTH,
             "coverage_kind": "manual_only",
+            "includes_report_entries": True,
             "partial": False,
             "status": "available",
             "expense_delta": _rub("0.00"),
             "adjusted_unexplained": _rub("-249.99"),
+            "adjusted_monthly_flow": _rub("-150.01"),
+            "adjusted_personal_savings": _rub("-150.01"),
         },
     }
 

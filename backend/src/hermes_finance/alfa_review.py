@@ -113,7 +113,24 @@ def _deposits(session, rows, current, start, full, bindings, openings):
             first_line=group[0].line,
             account_id=account,
             signals=signals,
+            statement_types=sorted(kinds),
             snapshot_types=sorted(stored),
+            binding="saved"
+            if account and account in known.values()
+            else "temporary"
+            if account
+            else None,
+            previous_snapshot=(
+                dict(
+                    date=previous.snapshot_date.isoformat(),
+                    deposit_type=prev.deposit_type,
+                    balance_kopecks=prev.balance_kopecks,
+                    closed=previous.status == "closed",
+                )
+                if prev
+                else None
+            ),
+            current_snapshot_type=curr.deposit_type if curr else None,
             type_conflict=bool(stored and kinds and kinds != stored),
         )
         if len(kinds) > 1 or len(prior) > 1 or len(saved) > 1 or not kinds and len(stored) != 1:

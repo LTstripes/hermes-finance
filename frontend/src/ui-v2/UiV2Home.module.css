@@ -135,6 +135,10 @@
   font-size: var(--t-xs);
 }
 
+.growth fieldset {
+  margin-bottom: 8px;
+}
+
 .growth dl {
   display: grid;
   grid-template-columns: minmax(8em, 1fr) minmax(0, max-content);

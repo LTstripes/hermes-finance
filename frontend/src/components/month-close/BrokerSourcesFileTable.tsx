@@ -65,7 +65,9 @@ export function BrokerSourcesFileTable({
     <>
       {hasFileList ? (
         <section aria-label="Файлы месяца">
-          <h3>Загруженные файлы{error ? "" : ` · ${rows.length}`}</h3>
+          <h3>
+            Загруженные файлы{pending || error || refreshUnconfirmed ? "" : ` · ${rows.length}`}
+          </h3>
           <div className={styles.tableScroll}>
             <Table
               className={

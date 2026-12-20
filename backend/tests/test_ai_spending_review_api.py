@@ -23,6 +23,9 @@ def test_no_history_even_with_empty_report(db):
         session.commit()
     with TestClient(create_app(db)) as client:
         response = client.get(URL)
+        period = client.get("/api/export/ai-spending-review/period")
+    assert period.json() == {"first": None, "last": None, "months": 0}
+    assert period.headers["cache-control"] == "no-store"
     assert response.status_code == 404
     assert response.json() == {
         "error": {"code": "not_found", "message": "no_spending_history", "details": []}
@@ -42,6 +45,9 @@ def test_sparse_history_in_one_read_snapshot_preserves_unknown_zero_and_full_sta
         )
         upload(session, md_file(month="1900-12"), source="manual_md", month="1900-12")
         session.commit()
+    with TestClient(create_app(db)) as client:
+        period = client.get("/api/export/ai-spending-review/period")
+    assert period.json() == {"first": "1900-12", "last": MONTH, "months": 3}
     queries = []
 
     def record(conn, cursor, statement, *_):
