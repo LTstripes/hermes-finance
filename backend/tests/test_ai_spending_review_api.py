@@ -4,6 +4,7 @@ from datetime import date
 
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
+from test_ai_analysis_bundle_export import _forbid_sql_writes
 from test_spending_diary import MONTH, bank_row, csv_file, md_file, named_upload, upload
 from test_spending_diary import db as db
 
@@ -140,6 +141,80 @@ def test_effective_categories_refunds_and_private_data_boundaries(db):
         {"name": "Книги", "amount": "-22.37", "refunds": "-22.37"},
         {"name": "Хобби", "amount": "520.10", "refunds": "0.00"},
     ]
+
+
+def _check_duplicate_review(db, *, total, questions):
+    with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
+        download = client.get(URL)
+        month = client.get(f"/api/spending/months/{MONTH}")
+    assert download.status_code == 200, download.text
+    assert month.status_code == 200, month.text
+    (review,) = download.json()["months"]
+    saved = month.json()
+    assert review["month"] == saved["month"] == MONTH
+    assert review["open_questions"] == saved["open_exceptions"]["count"] == questions
+    assert review["total"] == saved["total"]["amount"] == total
+    assert review["known_subtotal"] == saved["known_subtotal"]["amount"] == total
+    assert review["by_type"] == {key: value["amount"] for key, value in saved["by_type"].items()}
+    assert review["by_category"] == [{"name": "Продукты", "amount": total, "refunds": "0.00"}]
+    return review, saved
+
+
+def test_report_candidate_counts_both_amounts_until_linked(db):
+    with db.session_factory() as session:
+        month = create_reporting_month(
+            session, year=2030, month=10, snapshot_date=date(2030, 10, 31)
+        )
+        expense_id = create_expense_entry(
+            session,
+            reporting_month_id=month.id,
+            category="Продукты",
+            expense_type="mandatory",
+            amount="500.01",
+        ).id
+        (bank,) = named_upload(session, csv_file(bank_row(amount="500.01")))["operations"]
+        session.commit()
+
+    pending, saved = _check_duplicate_review(db, total="1000.02", questions=1)
+    assert pending["has_month_entries"] and pending["coverage_kind"] == "statement_only"
+    (candidate,) = saved["month_link_candidates"]
+    assert candidate["expense_entry_id"] == expense_id
+    assert candidate["operation_ids"] == [bank["id"]]
+    assert pending["by_type"] == {"mandatory": "500.01", "comfortable": "0.00", "other": "500.01"}
+
+    with db.session_factory() as session:
+        diary.create_link(session, expense_id, [bank["id"]])
+        session.commit()
+    linked, saved = _check_duplicate_review(db, total="500.01", questions=0)
+    assert saved["month_link_candidates"] == []
+    assert linked["has_month_entries"]
+    assert linked["by_type"] == {"mandatory": "0.00", "comfortable": "0.00", "other": "500.01"}
+
+
+def test_manual_duplicate_counts_only_statement_before_and_after_confirmation(db):
+    with db.session_factory() as session:
+        (bank,) = named_upload(session, csv_file(bank_row()))["operations"]
+        upload(session, md_file(("03.10", "500", "Книги", "ручная", "альфа")), source="manual_md")
+        session.commit()
+
+    pending, saved = _check_duplicate_review(db, total="500.00", questions=1)
+    assert pending["coverage_kind"] == "statement_and_manual"
+    (manual,) = saved["exceptions"]
+    assert manual["source"] == "manual_md" and not manual["included"]
+    assert manual["effective_reason"] == "possible_duplicate"
+    assert manual["duplicate_candidates"] == [bank["id"]]
+    assert saved["sources"] == {"alfa_csv": 50_000}
+
+    with db.session_factory() as session:
+        diary.decide_operation(
+            session, manual["id"], action="duplicate", duplicate_of_id=bank["id"]
+        )
+        session.commit()
+    confirmed, saved = _check_duplicate_review(db, total="500.00", questions=0)
+    assert saved["sources"] == {"alfa_csv": 50_000}
+    decision = next(row for row in saved["operations"] if row["id"] == manual["id"])
+    assert decision["effective_action"] == "duplicate" and not decision["included"]
+    assert confirmed == {**pending, "open_questions": 0}
 
 
 def test_linked_report_expense_counted_once_and_invalid_link_keeps_known_part(db):
