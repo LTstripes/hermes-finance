@@ -254,6 +254,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -1087,9 +1088,11 @@ it.each([
   ["needs_review", "2031-07", null, null, "разбери спорные расходы", "Только выписка"],
   ["pending", "2031-07", null, null, "операции в обработке", "Только выписка"],
   ["available", "2031-06", "45.01", "15.01", "", ""],
+  ["available", "2031-07", "1.00", "-29.00", "−29 ₽", "Только выписка", "future"],
 ] as const)(
   "keeps the original residual for %s diary %s with expense change %s",
-  async (status, month, delta, adjusted, label, source) => {
+  async (status, month, delta, adjusted, label, source, future?: "future") => {
+    vi.setSystemTime(new Date(future ? "2031-06-15" : "2031-07-15"));
     const { state, mount } = setup();
     const rub = (amount: string) => ({ amount, currency: "RUB" });
     const empty = { amount: rub("0.00"), known_subtotal: rub("0.00"), items: [], reason_codes: [] };
@@ -1133,7 +1136,8 @@ it.each([
       expect(screen.queryByText(/С дневником остаток/)).toBeNull();
       return;
     }
-    expect(link).toHaveAttribute("href", "/v2/spending?month=2031-07");
+    if (future) expect(link).toBeNull();
+    else expect(link).toHaveAttribute("href", "/v2/spending?month=2031-07");
     const note = document.getElementById(step.getAttribute("aria-describedby") ?? "");
     expect(note).toHaveTextContent(source);
     expect(note).toHaveTextContent(label);

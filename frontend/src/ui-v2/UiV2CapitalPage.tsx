@@ -52,7 +52,7 @@ import {
   UNASSIGNED_CASH_KEY,
 } from "./capitalHoldings";
 import { selectNewestDraftAfterLatestClosed, sortReportingMonths } from "./monthSelection";
-import { monthPath } from "./spending/common";
+import { monthPath, validMonth } from "./spending/common";
 import sheet from "./ReportSheet.module.css";
 import capitalStyles from "./UiV2Capital.module.css";
 import { UiV2Shell } from "./UiV2Shell";
@@ -453,7 +453,7 @@ function DiaryExplanation({
       )}
       {sources[diary.coverage_kind]}
       {diary.partial ? ". Полный месяц по выписке не подтверждён" : ""}.{" "}
-      <Link to={monthPath(diary.month)}>Открыть расходы за месяц</Link>
+      {validMonth(diary.month) && <Link to={monthPath(diary.month)}>Открыть расходы за месяц</Link>}
     </p>
   );
 }
