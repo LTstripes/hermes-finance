@@ -13,7 +13,7 @@ from hermes_finance.services.accounts import create_account
 from hermes_finance.services.deposits import create_deposit_snapshot
 from hermes_finance.services.expenses import create_expense_entry, create_saving_allocation
 from hermes_finance.services.reporting_months import create_reporting_month
-from hermes_finance.services.spending_diary import create_link
+from hermes_finance.services.spending_diary import create_link, decide_operation
 
 NUMBER = "1" * 20
 OPEN = "Открытие депозита №SYNTH01 от 051030 Клиент №PRIVATE на 100 дней"
@@ -30,6 +30,33 @@ def credit(merchant, amount, **fields):
         category="Пополнения",
     )
     return bank_row(**(defaults | fields))
+
+
+def test_diary_processing_counts_only_included_rows_even_when_amounts_offset(tmp_path, db):
+    statement = tmp_path / FILE
+    fields = dict(accountNumber=NUMBER, amount="123.45", status="В обработке")
+    content = csv_file(
+        bank_row(**fields),
+        bank_row(type="Пополнение", **fields),
+        bank_row(category="Между своими счетами", **fields),
+    )
+    statement.write_bytes(content)
+    result = review_file(db.database_path, statement)
+    assert result["outside_posting_month_lines"] == []
+    diary = result["diary"]
+    assert diary["processing"] == {"count": 1, "amount": {"amount": "123.45", "currency": "RUB"}}
+    assert diary["coverage_kind"] == "statement_only"
+    assert diary["statement_account_count"] == 1
+    assert diary["included_sources"] == ["alfa_csv"]
+    with db.session_factory() as session:
+        upload(session, content)
+        refund = operation(session, "refund_candidate")
+        decide_operation(session, refund["id"], action="refund", category="Продукты")
+        session.commit()
+    diary = review_file(db.database_path, statement)["diary"]
+    assert diary["processing"] == {"count": 2, "amount": {"amount": "0.00", "currency": "RUB"}}
+    assert diary["total_after"]["amount"] == "0.00"
+    assert diary["included_sources"] == ["alfa_csv"]
 
 
 def test_cli_preview_is_local_read_only_and_redacted(tmp_path, db, capsys):

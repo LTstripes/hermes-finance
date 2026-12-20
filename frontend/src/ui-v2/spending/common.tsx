@@ -11,7 +11,7 @@ import {
 import type { MoneyValue } from "../../api/types";
 import { Button, Select } from "../../components/ui";
 import { triggerDownload } from "../../lib/download";
-import { formatMonthKey, formatPercent } from "../../lib/format";
+import { formatMonthKey, formatPercent, pluralRu } from "../../lib/format";
 import { queryKeys } from "../../queryClient";
 import { moneyText } from "../valueFormat";
 import { wholeMoneyText } from "../wholeMoney";
@@ -73,14 +73,54 @@ export function rangeText(coverage: Pick<Coverage, "from" | "to">) {
     : "";
 }
 export function coverageLabel(data: SpendingHistoryItem) {
-  if (!data.loaded) return "Нет данных";
-  if (data.partial)
-    return rangeText(data.coverage) ? `Частично: ${rangeText(data.coverage)}` : "Частично";
-  if (data.has_manual) return data.has_statement ? "Выписка + ручной файл" : "Только ручной файл";
-  return "Только выписка";
+  const included = data.included_sources;
+  if (!data.loaded)
+    return included.includes("expense_entries") ? "Только записи отчёта" : "Нет данных";
+  const parts = [
+    included.includes("alfa_csv") && "Альфа",
+    included.includes("manual_md") && "ручной файл",
+    included.includes("expense_entries") && "записи отчёта",
+  ]
+    .filter(Boolean)
+    .join(" + ");
+  const label = parts ? parts[0].toUpperCase() + parts.slice(1) : "Нет учтённых операций";
+  if (!data.partial) return label;
+  return [label, "частично", rangeText(data.coverage)].filter(Boolean).join(" · ");
+}
+export function comparisonPeriod(months: { month: string }[]) {
+  const start = months[0].month;
+  const end = months[months.length - 1].month;
+  const contiguous = shiftMonth(start, months.length - 1) === end;
+  const names = months.map(({ month }, index) => {
+    const name = formatMonthKey(month).toLowerCase();
+    return index < months.length - 1 && month.slice(0, 4) === end.slice(0, 4)
+      ? name.split(/\s/)[0]
+      : name;
+  });
+  const period = contiguous && names.length > 1 ? `${names[0]}–${names.at(-1)}` : names.join(", ");
+  return `${months.length} ${pluralRu(months.length, ["месяц", "месяца", "месяцев"])} · ${period}`;
 }
 export function isNonzero(value?: MoneyValue | null) {
   return value != null && /[1-9]/.test(value.amount);
+}
+export function ChartAmount({
+  label,
+  color,
+  value,
+}: {
+  label: string;
+  color?: string;
+  value?: MoneyValue | null;
+}) {
+  return (
+    <div className={styles.chartAmount}>
+      <span>
+        {color && <i aria-hidden="true" className={styles.swatch} style={{ background: color }} />}
+        {label}
+      </span>
+      <strong className="num">{moneyText(value, "—")}</strong>
+    </div>
+  );
 }
 export function Money({ value, empty = "—" }: { value?: MoneyValue | null; empty?: string }) {
   return (
@@ -94,7 +134,7 @@ export function Money({ value, empty = "—" }: { value?: MoneyValue | null; emp
 }
 export function signedPercent(value: string | null, category = false) {
   if (value == null) return "—";
-  if (category && /^-?0(?:\.|$)/.test(value)) return "= к среднему";
+  if (/^-?0(?:\.0+)?$/.test(value)) return category ? "= к среднему" : formatPercent(value);
   return `${value.startsWith("-") ? "▼" : "▲"} ${formatPercent(category ? value.replace(/^-/, "") : value, { signed: !category })}`;
 }
 export function MonthSelect({

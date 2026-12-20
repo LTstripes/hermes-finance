@@ -57,16 +57,14 @@ export function spendingComparisonNote(
   months: { month: string; has_manual: boolean }[],
 ) {
   if (!hasManual)
-    return months.some((item) => item.has_manual)
-      ? "Сравнение неточное: в этом месяце нет ручного файла, наличные и Сбер не учтены."
-      : null;
+    return months.some((item) => item.has_manual) ? "В этом месяце нет ручного файла." : null;
   const missing = months
     .filter((item) => !item.has_manual)
     .map((item) => spendingMonthForm(item.month, "prepositional"));
   if (!missing.length) return null;
   const list =
     missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(", ")} и ${missing.at(-1)}`;
-  return `Сравнение неточное: в ${list} нет ручного файла, траты там могли быть выше.`;
+  return `В ${list} нет ручного файла.`;
 }
 
 const EVENT_LABELS: Record<string, string> = {

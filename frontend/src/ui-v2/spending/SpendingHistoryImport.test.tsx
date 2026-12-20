@@ -24,6 +24,7 @@ const saved = {
   loaded: true,
   has_statement: true,
   has_manual: false,
+  included_sources: ["alfa_csv"],
   open_exceptions: { count: 2 },
 };
 const receipt = { month: saved, added: 2, changed: 0, removed: 1 };
@@ -170,7 +171,7 @@ it("retries inspection and uses only the receipt after a lost Apply response", a
   expect(client.getQueryData(basic)).toEqual({});
   fireEvent.click(verify);
   await screen.findByText("Сохранено 1 из 1");
-  expect(screen.getByText("Только выписка")).toBeVisible();
+  expect(screen.getByText("Альфа")).toBeVisible();
   expect(requests.filter((path) => path.endsWith("/apply"))).toEqual([`POST preview/${jan}/apply`]);
   expect(requests).toContain(`GET preview/${jan}/result`);
   await userEvent.click(screen.getByRole("link", { name: "Разобрать (2)" }));

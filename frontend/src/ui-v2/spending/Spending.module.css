@@ -47,6 +47,13 @@
 .coverageWarning {
   color: var(--fc-ink);
 }
+.sameAccounts summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+.sameAccounts[open] {
+  flex-basis: 100%;
+}
 .refundItem + .refundItem {
   margin-inline-start: 12px;
 }
@@ -150,10 +157,21 @@
   align-items: center;
   gap: 6px;
 }
+.chartAmount {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
 .swatch {
   width: 10px;
   height: 10px;
   border-radius: 2px;
+}
+.chartAmount .swatch {
+  display: inline-block;
+  margin-right: 6px;
+  border-radius: 50%;
 }
 .hatch {
   background: repeating-linear-gradient(135deg, var(--faint) 0 1px, transparent 1px 4px);
@@ -179,30 +197,17 @@
   outline: 2px solid var(--accent);
   z-index: 1;
 }
-.monthButtons button > span {
+.monthButtons button[aria-describedby] {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+.monthTip {
   position: absolute;
-  top: 8px;
-  left: 0;
+  top: var(--tip-y, 50%);
+  transform: translateY(calc(0% - var(--tip-y, 50%)));
+  width: max-content;
+  max-width: 46%;
   z-index: 2;
-  display: none;
-  padding: 8px;
-  border: 1px solid var(--line-2);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  color: var(--ink);
-  text-align: left;
-  white-space: pre-line;
   pointer-events: none;
-}
-.monthButtons button:hover > span,
-.monthButtons button:focus-visible > span {
-  display: block;
-}
-.chartTip {
-  padding: 8px 12px;
-  background: var(--surface);
-  border: 1px solid var(--line-2);
-  border-radius: var(--r-sm);
 }
 .warning {
   padding: 12px;
