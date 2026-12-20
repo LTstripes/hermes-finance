@@ -107,6 +107,15 @@ def _contract(row: AlfaRow) -> tuple[str, date]:
 
 def _balance(booked, openings, previous, confirmed_opening, contracts, messages):
     base = previous
+    for row in openings:
+        started = _contract(row)[1]
+        if started != row.transaction_date:
+            messages.append("Дата договора отличается от даты проводки открытия. Проверьте период.")
+        if confirmed_opening is True and started.replace(day=1) != row.transaction_date.replace(
+            day=1
+        ):
+            messages.append("Договор другого месяца не подтверждает нулевой начальный остаток.")
+            return None
     if confirmed_opening is True:
         if (
             base in (None, 0)
@@ -283,6 +292,11 @@ def reconcile_rollover(
     movement = classify_deposit_row(opening)
     if not movement or movement.kind != "deposit_opening":
         raise ValueError("Не подтверждено открытие нового вклада.")
+    contract_id, started = _contract(opening)
+    if started.replace(day=1) != opening.transaction_date.replace(day=1) or any(
+        r.transaction_date > started for r in rows[1:]
+    ):
+        raise ValueError("Проверьте период договора и даты поступлений до открытия вклада.")
     if principal_return is not None and not _principal_candidate(principal_return):
         raise ValueError("Нужно отдельное зачисление с явным назначением возврата тела вклада.")
     if interest_payment is not None:
@@ -290,7 +304,7 @@ def reconcile_rollover(
         if (
             not interest
             or interest.kind != "deposit_interest"
-            or _contract(interest_payment) == _contract(opening)
+            or _contract(interest_payment)[0].casefold() == contract_id.casefold()
         ):
             raise ValueError("Нужна отдельная выплата процентов по прежнему вкладу.")
     parts = (

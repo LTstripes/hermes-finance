@@ -704,6 +704,8 @@ The optional local `hermes_finance.alfa_review` command reads a single committed
 
 For deposit review use posted movements, whole kopecks and rates in basis points. Flag type conflicts and retain unknowns. A verified new term can start from zero only with one opening and no earlier or simultaneous postings. A split of one opening uses distinct confirmed credits for returned principal and paid interest, plus separately confirmed existing savings and new money. It explains the opening without changing balances. Unallocated amounts remain unexplained. Match transfers by date and amount only to present candidates. Preserve multiplicity and keep effective Money, earlier owner flows and Returns evidence separate. Never sum these views or infer new money from the budget allocations.
 
+The local review flags investment candidates already counted in the diary without overriding the spending decision. For an opening with a delayed posting, flag the date mismatch. A contract from an earlier month cannot establish a zero starting balance. Rollover requires an explicit principal description for any principal credit and no funding dated later than the new contract.
+
 Income's 14/30-day planning windows additionally expose an undated deposit
 estimate over the exact `[from_date, to_date)` interval: snapshot balance × annual
 basis-point rate × actual days / days in the respective calendar year (365/366).

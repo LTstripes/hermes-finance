@@ -27,7 +27,7 @@ from hermes_finance.services.alfa_deposit_review import (
     reconcile_rollover,
 )
 from hermes_finance.services.alfa_expense_review import review_recurring_expenses
-from hermes_finance.services.alfa_funding_review import review_alfa_funding
+from hermes_finance.services.alfa_funding_review import broker_debit, review_alfa_funding
 from hermes_finance.services.alfa_savings import _ACCOUNT_NUMBER
 from hermes_finance.services.spending_previews import PreviewStore
 from hermes_finance.source_proof_file import file_incarnation
@@ -232,6 +232,21 @@ def review(
         )
         for x in p["exceptions"]
     ]
+    # The diary uses operation dates. Check the actual included rows even if
+    # a broker debit has no matching credit or was posted outside this month.
+    counted_lines = {
+        lines.get((row["fingerprint"], row["ordinal"]))
+        for row in p["operations"]
+        if row["source"] == "alfa_csv" and row["included"]
+    }
+    for row in rows:
+        if row.line not in counted_lines:
+            continue
+        movement = classify_deposit_row(row)
+        if broker_debit(row) or movement and movement.kind != "own_transfer":
+            questions.append(
+                dict(group="funding_review", reason="funding_in_spending", line=row.line)
+            )
     existing = []
     if current:
         existing = [

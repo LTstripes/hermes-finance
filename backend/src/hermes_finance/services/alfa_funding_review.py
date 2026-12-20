@@ -111,6 +111,12 @@ def _returns(session, month, groups):
     return sorted(gaps)
 
 
+def broker_debit(row: AlfaRow) -> bool:
+    """A review signal only, including when the posting falls in the next month."""
+    text = " ".join(row.fields[k] for k in ("category", "merchant", "comment"))
+    return row.direction == "Списание" and bool(re.search(r"\b(?:брокер\w*|иис)\b", text, re.I))
+
+
 def _bank(session, rows, month, groups):
     links = {r.source_key: r.account_id for r in session.scalars(select(AlfaSavingsLink))}
     savings, exceptions = {}, []
@@ -120,9 +126,8 @@ def _bank(session, rows, month, groups):
         description = (fields["merchant"] + " " + fields["comment"]).casefold()
         own = category == "между своими счетами"
         debit = row.direction == "Списание"
-        broker = debit and re.search(r"\b(?:брокер\w*|иис)\b", category + " " + description)
         if (
-            not (own or broker)
+            not (own or broker_debit(row))
             or (row.transaction_date or row.operation_date).replace(day=1) != month
         ):
             continue

@@ -106,7 +106,7 @@ def test_new_term_split_requires_confirmation_and_distinct_sources(tmp_path, db,
     statement.write_bytes(
         csv_file(
             credit(OPEN, "100"),
-            credit("PRIVATE", "83", accountNumber="2" * 20),
+            credit("Возврат тела вклада", "83", accountNumber="2" * 20),
             credit(PAID.replace("SYNTH01", "SYNTH02"), "5", accountNumber="3" * 20),
             credit(PAID, "6", transactionDate="20.10.2030"),
         )
@@ -140,6 +140,28 @@ def test_new_term_split_requires_confirmation_and_distinct_sources(tmp_path, db,
     assert main(args + parts[:4] + ["3"] + parts[5:]) == 1
     assert main(args + parts[:4] + ["5"] + parts[5:]) == 1
     assert main(args + parts[:2] + ["9"] + parts[3:]) == 1
+
+
+def test_counted_broker_debit_is_flagged_without_changing_diary(tmp_path, db):
+    statement = tmp_path / FILE
+    debit = bank_row(
+        accountNumber=NUMBER, category="Инвестиции", merchant="Пополнение ИИС", amount="900"
+    )
+    statement.write_bytes(
+        csv_file(
+            debit,
+            debit,
+            debit | {"transactionDate": "01.11.2030"},
+            bank_row(accountNumber=NUMBER, amount="50", merchant="Продукты"),
+        )
+    )
+    result = review_file(db.database_path, statement)
+    assert result["funding"]["groups"][0]["debit_lines"] == [2, 3]
+    assert result["outside_posting_month_lines"] == [4]
+    assert result["diary"]["total_after"]["amount"] == "2750.00"
+    assert result["diary"]["questions"] == [
+        dict(group="funding_review", reason="funding_in_spending", line=i) for i in (2, 3, 4)
+    ]
 
 
 def test_missing_identity_and_partial_coverage_hold_back_balances(tmp_path, db):

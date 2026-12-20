@@ -199,7 +199,9 @@ PRINCIPAL = "Возврат тела вклада"
 def rollover(**changes):
     return reconcile_rollover(
         **{
-            "opening": movement(4, 100_000, OPENING.replace("TEST01", "TEST02")),
+            "opening": movement(
+                4, 100_000, OPENING.replace("TEST01", "TEST02").replace("01042030", "02042030")
+            ),
             "principal_return": movement(2, 90_000, PRINCIPAL),
             "principal_reinvested_kopecks": 80_000,
             "interest_payment": movement(3, 2_000, PAYOUT),
@@ -209,6 +211,31 @@ def rollover(**changes):
             **changes,
         }
     )
+
+
+def test_posting_lag_is_visible_and_cannot_backdate_funding():
+    previous = movement(4, 100000, OPENING.replace("01042030", "310330"), day=1)
+    result = review(previous, confirmed_opening=True)
+    assert result.calculated_kopecks is None
+    assert any("период" in m for m in result.messages)
+    with pytest.raises(ValueError, match="период"):
+        rollover(
+            opening=previous,
+            principal_return=None,
+            principal_reinvested_kopecks=None,
+            interest_payment=None,
+            interest_reinvested_kopecks=None,
+        )
+    lag = movement(4, 100000, OPENING.replace("TEST01", "TEST02"))
+    assert review(lag, confirmed_opening=True).calculated_kopecks == 100000
+    with pytest.raises(ValueError, match="период"):
+        rollover(opening=lag)
+    result = rollover(
+        opening=lag,
+        principal_return=movement(2, 90000, PRINCIPAL, day=1),
+        interest_payment=movement(3, 2000, PAYOUT, day=1),
+    )
+    assert result.principal_reinvested_kopecks == 80000
 
 
 def test_only_confirmed_reinvested_parts_explain_opening_without_counting_interest_twice():
