@@ -430,10 +430,10 @@ def _reference_freshness_fields(version: str) -> frozenset[str]:
 def _instrument_reference_section(
     session: Session,
     *,
-    schema_version: str,
     instrument_ids: set[int],
     instrument_ref_by_id: Mapping[int, str],
     financial_period_end: object,
+    schema_version: str = SCHEMA_VERSION,
 ) -> dict[str, object]:
     from hermes_finance.services.instrument_reference import read_instrument_reference
 
