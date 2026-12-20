@@ -83,6 +83,25 @@
   background: var(--neg-soft);
   color: var(--neg);
 }
+.reviews {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 20px 32px;
+  margin-top: 18px;
+}
+.reviews h3 {
+  margin: 0;
+  font-size: var(--t-md);
+  font-weight: var(--w-semibold);
+}
+.reviews section {
+  display: flex;
+  flex-direction: column;
+}
+.reviews .muted {
+  margin-top: 12px;
+  font-size: var(--t-sm);
+}
 .reviewOptions {
   display: grid;
   gap: 8px;
@@ -104,6 +123,10 @@
   align-items: center;
   gap: 9px;
   margin-top: 14px;
+}
+.reviews .buttonRow {
+  margin-top: auto;
+  padding-top: 14px;
 }
 .primaryButton,
 .secondaryButton {

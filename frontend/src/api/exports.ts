@@ -44,3 +44,7 @@ export function downloadAiFinancialReviewJson(
     signal,
   });
 }
+
+export function downloadAiSpendingReviewJson(signal?: AbortSignal): Promise<ApiDownload> {
+  return apiDownload("/api/export/ai-spending-review/json", { method: "GET", signal });
+}
