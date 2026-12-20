@@ -1,5 +1,6 @@
 """Service tests for explicit instrument market-data mapping (R04-03)."""
 
+import json
 from datetime import date, datetime
 from pathlib import Path
 
@@ -395,6 +396,55 @@ def test_reference_card_is_saved_idempotently_and_never_writes_cashflows(tmp_pat
         saved = read_instrument_reference(session, instrument.id)
         assert len(client.calls) == calls_before_read
         assert len(saved["events"]) == 3
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_event_group_timestamp_tracks_only_saved_event_changes(
+    tmp_path: Path, legacy: bool
+) -> None:
+    session, database = session_for(tmp_path)
+    client = SyntheticReferenceClient()
+    try:
+        instrument = _reference_bond(session)
+        confirm_reference_mapping(
+            session, instrument_id=instrument.id, uid=client.uid, client=client
+        )
+
+        def refresh() -> dict[str, object]:
+            return refresh_instrument_reference(
+                session, instrument_id=instrument.id, client=client, today=date(2024, 1, 1)
+            )
+
+        first = refresh()["groups"]["events"]
+        if legacy:
+            saved = session.get(InstrumentReferenceData, instrument.id)
+            groups = json.loads(saved.groups_json)
+            groups["events"].pop("last_changed_at", None)
+            saved.groups_json = json.dumps(groups)
+            session.commit()
+            expected = None
+        else:
+            expected = first["last_attempt_at"]
+            assert first.get("last_changed_at") == expected
+
+        repeated = refresh()["groups"]["events"]
+        assert repeated.get("last_changed_at") == expected
+        client.fail_event_types.add("BOND_EVENT_TYPE_MTY")
+        partial = refresh()["groups"]["events"]
+        assert partial["status"] == "partial"
+        assert partial.get("last_changed_at") == expected
+
+        client.change_coupon_date = True
+        changed = refresh()
+        coupon = next(item for item in changed["events"] if item["kind"] == "CPN")
+        assert coupon["data"]["event_date"] == "2024-03-10"
+        events = changed["groups"]["events"]
+        assert events["status"] == "partial"
+        assert events["last_changed_at"] == events["last_attempt_at"]
+        assert events["last_changed_at"] != expected
     finally:
         session.close()
         database.engine.dispose()
