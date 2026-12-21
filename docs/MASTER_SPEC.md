@@ -1662,3 +1662,33 @@ User-facing основной поток не должен содержать с�
 - Preserve the main/secondary visual hierarchy.
 
 Desktop acceptance for these rules: readable at 1366/1024, a clean 760 fallback, keyboard/focus/menu behavior preserved, formatter and key presentation paths keep their regression tests, 760 remains single-column, and no financial calculation changes.
+
+### Security card and monthly investment evidence (#1443, #1444, #1446)
+
+The instrument card opens with the individual accounts. Each keeps its own
+dates, transaction history and applicable rates. «Итого по всем счетам»
+expands the same ISIN across accounts without changing the selected period,
+account or operation filter. The expansion shows the valuation date, period,
+net coupons, net dividends, net payments and cash result including payments.
+A single unavailable component must leave independent values visible. Show
+the confirmed part of an incomplete amount, identify the omitted accounts and
+explain gaps. Never combine percentages across accounts in this expansion.
+
+«Сверить исполнения и остаток за месяц» compares the opening balance plus
+delivered buys less delivered sales plus signed non-trading changes with the
+closing balance. Show execution, cash settlement and delivery separately.
+Distinguish an observed snapshot from a valuation usable for calculating
+return. A sale to zero requires evidence. A missing snapshot does not close a
+holding. The history dates and last accounted purchase help locate an
+omission even when two missing trades offset each other in units.
+
+Both financial review depths explain the same operations and balances. A
+repeated document cannot create a second execution. Distinct executions can
+have identical prices, timestamps and amounts. Separate pending and fulfilled
+orders, reported value, unit quote, remaining cost, average cost and
+unrealized result. Missing evidence leaves the affected figure unknown.
+A net credit enters payments only once. The clean result follows #1089 and
+the booked income check follows #1430. Neither the ISIN summary nor its
+payments add a new amount to capital or income. Keep catalogue entries with
+ambiguous identity separate and surface them for review. These checks are
+read-only and require no new data entry, import action or reopening of a month.

@@ -16272,3 +16272,58 @@ does not request position percentages, FIFO decomposition or purchase details.
 Unequal periods suppress ranking; partial and unknown results do not become
 complete results. Existing GET response contracts remain unchanged. Frontend
 write invalidation covers the summary and cancels inactive neighbour prefetches.
+
+### Executions, position evidence and monetary ISIN totals (#1443, #1444, #1446)
+
+The instrument-card GET and both current financial review projections call
+the same read in `services/investment_reconciliation.py`. The selected month
+is the latest closed month or, if none is closed, the latest available one.
+The available clean history keeps its own opening (exclusive) and closing
+(inclusive) dates. Both depths build the same purchase evidence before
+projecting the optional history. Earlier financial schemas keep their field
+sets. No operation in the review writes to a ledger or changes import or
+month-close eligibility.
+
+- A current accepted execution is identified by its economic source identity.
+  The latest revision supplies evidence. Matching uses the exact native
+  account, issue, time, units, price, amount and both settlement dates.
+  A missing or inconsistent accepted execution in scope makes the clean
+  trade set incomplete before calculating P&L and allocating FIFO. Observed
+  purchases and independent credits survive. Equality of final units alone
+  cannot prove completeness. A pending plan cannot prove settlement.
+- `trades_in_period.items` follows execution date. Earlier trades with a leg
+  this month are in `settlements_from_prior_period`. The monthly quantity
+  bridge uses delivery through the snapshot, plus signed in-kind movements
+  and proven redemptions. Cash timing separately gates return eligibility.
+  The return trace identifies the limiting operation and the purchase when
+  proved. `execution_ref` is file-local, while `purchase_ref` is scoped to
+  one source account and ISIN. Compact files keep the reference even when
+  the purchase array is omitted. The trace gives remaining units on each
+  proved purchase at the end of the clean period. Decimal execution amounts
+  use the stated currency, price uses its explicit unit, and each component identifies
+  whether it was observed and whether inclusion is known. Keep explicit zero,
+  unknown and inapplicable distinct.
+- `portfolio_account_ref` joins a confirmed source account to the portfolio.
+  `instrument_ref` requires an exact ISIN and compatible binding history.
+  Snapshot-only accounts join through `investment_coverage.snapshot_account_links`.
+  Ambiguous catalogue pairs are prompts only. Case folding, look-alike
+  characters, ticker and name never determine a financial join. The two
+  position coverage subtotals overlap. Their intersection and the number of
+  unvalued positions are explicit. Do not sum the subtotals.
+- `isin_summary` repeats the same account observations in RUB integer
+  kopecks. Each metric lists included and excluded accounts and reasons.
+  `value` requires complete comparable coverage. `known_kopecks` includes
+  only the available part of that metric. Common-date snapshot value is
+  independent of the historical return period. Net coupon and dividend
+  credits require an exact match to a booked cash flow under #1430.
+  Competing claims and superseded revisions cannot add a second payment.
+  Comparable full clean P&L includes received payments once. Internal
+  movements affect units and cannot create trading profit.
+- `position_basis` explains quote date, unit, source and cost evidence.
+  A reported total never implies a unit quote. A native remaining FIFO cost
+  requires proven matching units on the valuation date. Remaining lot shares
+  and average cost round in kopecks with Decimal HALF_UP. Bond quotes use
+  #1437 for dated nominal, clean price and accrued interest. Quote changes
+  require compatible month-end prices, units, source, currency and basis.
+  Report quantity, nominal and accrued-interest changes separately. Withhold
+  price change across a nominal change or unavailable clean basis.
