@@ -24,6 +24,7 @@ export type Crossing = {
   candidates?: BankLeg[];
   bank_id?: number | null;
   decision_id?: number | null;
+  can_revoke?: boolean;
   material?: string;
   documents?: number[];
   currency?: string;

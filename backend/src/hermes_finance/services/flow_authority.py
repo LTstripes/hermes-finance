@@ -69,6 +69,23 @@ def roster(session, day):
     return snapshot_read_result(session, "funding_roster", day, lambda: _roster(session, day))
 
 
+def _sber_broker_credit(row):
+    # Incoming Sber transfers start in the diary's exception queue. Only an
+    # explicit broker withdrawal and a resolved "not spending" decision qualify.
+    return (
+        row.source == "sber_pdf"
+        and row.amount_kopecks < 0
+        and row.kind == "exception"
+        and row.reason in {"transfer_decision", "refund_candidate"}
+        and row.decision == "not_spending"
+        and re.fullmatch(
+            r"(?:вывод(?: денежных средств| средств| денег)?|перевод) (?:с|из) (?:брокерского счета|иис)\.?",
+            row.description.casefold().strip().replace("ё", "е"),
+        )
+        is not None
+    )
+
+
 def bank_candidates(session, start, end):
     """Book date is authoritative. Display neighbouring operation dates as context."""
     links = {r.source_key: r.account_id for r in session.scalars(select(AlfaSavingsLink))}
@@ -86,7 +103,14 @@ def bank_candidates(session, start, end):
     for row, upload in rows:
         text = (row.category + " " + row.description).lower().replace("ё", "е")
         broker = bool(re.search(r"\b(?:брокер\w*|иис)\b", text))
-        excluded = bool(
+        iis = bool(re.search(r"\bиис\b", text))
+        ordinary = bool(re.search(r"\bброкерск\w*\s+счет\w*\b", text))
+        conflict = (
+            (iis and ordinary)
+            or (row.amount_kopecks < 0 and "пополнени" in row.description.casefold())
+            or (row.amount_kopecks > 0 and "вывод" in row.description.casefold())
+        )
+        excluded = conflict or bool(
             re.search(r"бонус|комисс|кешбэк|купон|дивиденд|погашени|процент|возврат", text)
         )
         valid = (
@@ -96,8 +120,8 @@ def bank_candidates(session, start, end):
             and row.decision in (None, "not_spending")
             and row.duplicate_of_id is None
             and not excluded
-            and row.kind == "transfer"
-            and (not row.needs_review or row.decision == "not_spending")
+            and (row.kind == "transfer" or _sber_broker_credit(row))
+            and not row.needs_review
             and upload.source == row.source
         )
         # Positive amounts in the diary are bank debits.
@@ -115,6 +139,7 @@ def bank_candidates(session, start, end):
                 bank=row.source,
                 purpose=row.description or row.category,
                 broker=broker,
+                target_type="iis" if iis else "brokerage" if ordinary else None,
                 eligible=bool(broker and valid),
                 reason=(
                     "different_purpose"
@@ -190,6 +215,7 @@ def _history(session, start, end, account_ids):
     retired = retired_import_ids(session)
     heads = _head_rows(session)
     occupied = {h.bank_id: h.flow_id for h in heads.values() if h.bank_id is not None}
+    account_types = dict(session.execute(select(Account.id, Account.account_type)).all())
     proofs = broker_money.latest_proofs(session)
     banks = bank_candidates(
         session,
@@ -234,6 +260,8 @@ def _history(session, start, end, account_ids):
             ):
                 continue
             reason = bank["reason"]
+            if bank["target_type"] and bank["target_type"] != account_types.get(flow.account_id):
+                reason = "account_type_mismatch"
             if bank["linked_account"] in portfolio["included"]:
                 reason = "tracked_bank_account"
             if occupied.get(bank["bank_id"]) not in (None, flow.id):
@@ -277,6 +305,7 @@ def _history(session, start, end, account_ids):
                 candidates=candidates,
                 material=material,
                 decision_id=head.id if head else None,
+                can_revoke=bool(head and head.role == "outside"),
                 bank_id=head.bank_id if head else None,
             )
         )

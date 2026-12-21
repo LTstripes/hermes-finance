@@ -14,7 +14,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("separates acceptance on the account from the portfolio, and rereads a previewed decision", async () => {
+it.each(["unresolved", "ineffective"])("reviews %s funding", async (initial) => {
+  const release = initial === "ineffective";
   const saved = vi.fn();
   const incoming = {
     flow_id: "source",
@@ -24,7 +25,10 @@ it("separates acceptance on the account from the portfolio, and rereads a previe
     account_id: 1,
     source: "statement",
     material: "binding",
-    scope: "unresolved",
+    scope: initial,
+    can_revoke: release,
+    decision_id: release ? 9 : null,
+    bank_id: release ? 6 : null,
     candidates: [
       {
         bank_id: 5,
@@ -104,7 +108,9 @@ it("separates acceptance on the account from the portfolio, and rereads a previe
         return Response.json({ confirmation_digest: "preview", blockers: [] });
       if (url.endsWith("/apply")) {
         saved(JSON.parse(String(init.body)));
-        incoming.scope = "outside";
+        incoming.scope = release ? "ineffective" : "outside";
+        incoming.bank_id = release ? null : 6;
+        incoming.can_revoke = !release;
         return Response.json({ saved: true });
       }
       return Response.json(data);
@@ -123,7 +129,11 @@ it("separates acceptance on the account from the portfolio, and rereads a previe
   fireEvent.click(await screen.findByText("2030-11"));
   expect(screen.getByText(/другое назначение/)).toBeInTheDocument();
   expect(screen.queryByRole("option", { name: /Оплата/ })).toBeNull();
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: "6" } });
+  if (release) {
+    expect(screen.getByRole("option", { name: /Снять прежнюю связь/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Извне портфеля/ })).toBeNull();
+  }
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: release ? "revoke" : "6" } });
   fireEvent.click(screen.getByRole("button", { name: "Предпросмотр" }));
   const confirm = await screen.findByRole("button", { name: "Подтвердить и сохранить" });
   expect(saved).not.toHaveBeenCalled();
@@ -132,7 +142,21 @@ it("separates acceptance on the account from the portfolio, and rereads a previe
   expect(saved.mock.calls[0][0]).toMatchObject({
     confirmation_digest: "preview",
     attested: true,
-    change: { links: [{ bank_id: 6, role: "outside", flow_id: "source", material: "binding" }] },
+    change: {
+      links: [
+        {
+          bank_id: release ? null : 6,
+          role: release ? "unresolved" : "outside",
+          flow_id: "source",
+          material: "binding",
+        },
+      ],
+    },
   });
-  expect(await screen.findByText(/внешний поток портфеля/)).toBeInTheDocument();
+  if (release) {
+    await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
+    expect(screen.getByText(/подтверждение утратило силу/)).toBeInTheDocument();
+  } else {
+    expect(await screen.findByText(/внешний поток портфеля/)).toBeInTheDocument();
+  }
 });

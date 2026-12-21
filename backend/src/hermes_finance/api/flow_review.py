@@ -217,8 +217,10 @@ def _crossings(session, change):
         event = events.get(item.flow_id)
         if (
             not event
-            or event["reasons"]
-            or event["scope"] not in {"unresolved", "outside", "stale"}
+            or (
+                item.role != "unresolved"
+                and (event["reasons"] or event["scope"] not in {"unresolved", "outside", "stale"})
+            )
             or event["material"] != item.material
             or event["decision_id"] != item.decision_id
             or item.flow_id in seen
@@ -240,7 +242,7 @@ def _crossings(session, change):
             and event["bank_id"] == item.bank_id
         ):
             raise ValueError("already_confirmed")
-        if item.role == "unresolved" and event["scope"] not in {"outside", "stale"}:
+        if item.role == "unresolved" and not event["can_revoke"]:
             raise ValueError("nothing_to_revoke")
         decisions.append(
             ReviewedFunding(

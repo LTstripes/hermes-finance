@@ -721,3 +721,155 @@ def test_historical_xirr_counts_internal_credit_on_receiving_account(database, m
         actual = result(session, target)
         assert actual.is_available, actual.reason_codes
         assert actual.annualized_rate == 0
+
+
+def test_broker_bank_pair_respects_target_account_and_explicitly_reviewed_sber_credit(database):
+    from hermes_finance.sber_statement import _kind
+
+    with database.session_factory() as session:
+        prepared = prepare(session, amounts=("100.00", "-100.00"))
+        month_id = _snapshots(session, prepared[0])
+        accept_inputs(session, prepared, endpoints=False, coverage=False)
+        _bank(session)
+        session.scalar(
+            select(SpendingOperation).where(SpendingOperation.description == "Пополнение ИИС")
+        ).status = "Выполнен"
+        from datetime import UTC, datetime
+
+        upload = SpendingUpload(
+            source="sber_pdf",
+            month="2030-01",
+            account="Synthetic",
+            filename="synthetic.pdf",
+            sha256="e" * 64,
+            date_from=A,
+            date_to=B,
+            uploaded_at=datetime.now(UTC),
+        )
+        session.add(upload)
+        session.flush()
+        for n, (description, decision) in enumerate(
+            [
+                ("Вывод денежных средств с брокерского счёта", "not_spending"),
+                ("Вывод с ИИС", "not_spending"),
+                ("Вывод с брокерского счёта", None),
+                ("Брокерский перевод", "not_spending"),
+                ("Возврат с брокерского счёта", "not_spending"),
+            ]
+        ):
+            kind, reason = _kind(True, "Переводы", description)
+            assert kind == "exception"
+            session.add(
+                SpendingOperation(
+                    source="sber_pdf",
+                    month="2030-01",
+                    upload_id=upload.id,
+                    operation_date=DAY,
+                    transaction_date=DAY,
+                    category="Переводы",
+                    description=description,
+                    kind=kind,
+                    reason=reason,
+                    decision=decision,
+                    account=upload.account,
+                    card="",
+                    payment="сбер",
+                    merchant_key="x",
+                    fingerprint=str(n) * 64,
+                    ordinal=1,
+                    amount_kopecks=-10000,
+                    currency="RUR",
+                    direction="Пополнение",
+                    status="Выполнен",
+                    raw_json="{}",
+                )
+            )
+        session.commit()
+    with TestClient(create_app(database=database)) as client:
+        events = _read(client)["months"][0]["accounts"][0]["events"]
+        incoming = next(r for r in events if r["direction"] == "contribution")
+        outgoing = next(r for r in events if r["direction"] == "withdrawal")
+        assert [b["purpose"] for b in incoming["candidates"] if b["eligible"]] == [
+            "Пополнение брокерского счёта"
+        ]
+        assert (
+            next(b for b in incoming["candidates"] if "ИИС" in b["purpose"])["reason"]
+            == "account_type_mismatch"
+        )
+        (bank,) = [b for b in outgoing["candidates"] if b["eligible"]]
+        assert bank["purpose"] == "Вывод денежных средств с брокерского счёта"
+        _write(
+            client,
+            dict(
+                kind="crossings",
+                month_id=month_id,
+                links=[
+                    dict(
+                        flow_id=outgoing["flow_id"],
+                        role="outside",
+                        bank_id=bank["bank_id"],
+                        material=outgoing["material"],
+                    ),
+                ],
+            ),
+        )
+
+
+def test_release_bank_link_after_withdrawal_of_the_first_receipt_does_not_revive_it(database):
+    from test_statement_import_historical_owner_flows import accept
+
+    from hermes_finance.domain.historical_owner_flows import OwnerFlowIntent
+
+    with database.session_factory() as session:
+        prepared = prepare(session, amounts=("100.00", "100.00"), different_days=True)
+        month_id = _snapshots(session, prepared[0])
+        entries = accept_inputs(session, prepared, endpoints=False, coverage=False)
+        _bank(session)
+    with TestClient(create_app(database=database)) as client:
+
+        def payments():
+            return _read(client)["months"][0]["accounts"][0]["events"]
+
+        first, second = payments()
+        bank_id = next(b["bank_id"] for b in first["candidates"] if b["eligible"])
+
+        def change(payment, *, release=False):
+            return dict(
+                kind="crossings",
+                month_id=month_id,
+                links=[
+                    dict(
+                        flow_id=payment["flow_id"],
+                        material=payment["material"],
+                        decision_id=payment["decision_id"],
+                        role="unresolved" if release else "outside",
+                        bank_id=None if release else bank_id,
+                    ),
+                ],
+            )
+
+        _write(client, change(first))
+        assert client.post(URL + "/preview", json=change(second)).status_code == 409
+        with database.session_factory() as session:
+            accept(
+                session,
+                OwnerFlowIntent(
+                    operation="revoke",
+                    flow_id=first["flow_id"],
+                    expected_revision=entries[0]["revision"],
+                    reason_code="evidence_disputed",
+                ),
+                "retire-payment",
+            )
+        first, second = payments()
+        assert first["scope"] == "ineffective" and first["can_revoke"]
+        assert client.post(URL + "/preview", json=change(first)).status_code == 409
+        assert client.post(URL + "/preview", json=change(second)).status_code == 409
+        payload = _write(client, change(first, release=True))
+        assert client.post(URL + "/apply", json=payload).status_code == 409
+        first, second = payments()
+        assert first["scope"] == "ineffective" and not first["can_revoke"]
+        assert first["bank_id"] is None
+        assert client.post(URL + "/preview", json=change(first, release=True)).status_code == 409
+        _write(client, change(second))
+        assert [p["scope"] for p in payments()] == ["ineffective", "outside"]

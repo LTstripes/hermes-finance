@@ -39,6 +39,7 @@ const text: Record<string, string> = {
   ineffective: "подтверждение утратило силу",
   membership: "нужно уточнить состав",
   different_purpose: "другое назначение",
+  account_type_mismatch: "указан другой тип счёта",
   unconfirmed_bank_row: "нет подтверждённого списания или зачисления",
   tracked_bank_account: "счёт входит в портфель",
   already_linked: "эта строка уже связана",
@@ -69,7 +70,9 @@ function Evidence({
   set: (choice: string) => void;
   closed: boolean;
 }) {
-  const canEdit = !closed && row.flow_id && ["outside", "unresolved", "stale"].includes(row.scope);
+  const canAssign = ["unresolved", "stale"].includes(row.scope);
+  const canRevoke = row.can_revoke ?? ["outside", "stale"].includes(row.scope);
+  const canEdit = !closed && row.flow_id && (canAssign || canRevoke);
   return (
     <div className={styles.compositionBlock}>
       <strong>
@@ -88,7 +91,8 @@ function Evidence({
       {row.candidates?.map((b) => (
         <p key={b.bank_id}>
           {bankText(b)}
-          {row.bank_id === b.bank_id && row.scope === "outside" ? " · подтверждено" : ""}
+          {row.bank_id === b.bank_id &&
+            (row.scope === "outside" ? " · подтверждено" : " · прежняя связь")}
         </p>
       ))}
       {row.flow_id && !row.candidates?.length && row.scope === "unresolved" && (
@@ -99,7 +103,7 @@ function Evidence({
           Роль движения за {formatDate(row.day)}
           <select value={choice} onChange={(e) => set(e.target.value)}>
             <option value="">Оставить как есть</option>
-            {row.scope !== "outside" && (
+            {canAssign && (
               <>
                 {row.candidates
                   ?.filter((b) => b.eligible)
@@ -111,7 +115,13 @@ function Evidence({
                 <option value="direct">Внешний поток по документу без связи с банком</option>
               </>
             )}
-            {row.scope !== "unresolved" && <option value="revoke">Снять подтверждение роли</option>}
+            {canRevoke && (
+              <option value="revoke">
+                {row.bank_id
+                  ? "Снять прежнюю связь с банком и подтверждение роли"
+                  : "Снять подтверждение роли"}
+              </option>
+            )}
           </select>
         </label>
       )}
@@ -286,8 +296,11 @@ function Monthly({
           change={{ kind: "crossings", month_id: month.month_id, links }}
           onSuccess={() => choose({})}
         >
-          Проверь выбранные пары. Отметка о внешнем потоке подтверждает, что вторая сторона вне
-          выбранного портфеля. Полнота месяца подтверждается отдельно.
+          {links.some((link) => link.role === "unresolved") &&
+            "Снятие связи освобождает банковскую строку. Исходная операция не изменится. "}
+          {links.some((link) => link.role === "outside") &&
+            "Проверь выбранные пары. Отметка о внешнем потоке подтверждает, что вторая сторона вне выбранного портфеля. "}
+          Полнота месяца подтверждается отдельно.
         </ReviewDecision>
       )}
     </details>
