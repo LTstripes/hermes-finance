@@ -95,3 +95,64 @@ it("keeps reserve separate and previews a dated rule without opting in other acc
     await screen.findByText(/Правило реинвестирования · история и изменение/),
   ).toBeInTheDocument();
 });
+
+it("shows a changed bank confirmation and keeps the owner's saved split available for review", async () => {
+  const totals = {
+    received_kopecks: "1500",
+    by_rule_kopecks: "0",
+    purchase_within_rule_kopecks: "0",
+    purchase_outside_rule_kopecks: "0",
+    confirmed_operations_kopecks: "1000",
+    capitalized_kopecks: "1000",
+    to_card_kopecks: "500",
+    spent_kopecks: "0",
+    available_kopecks: "0",
+    unknown_kopecks: "0",
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      Response.json(
+        url.includes("/savings/")
+          ? { as_of: null, records: [] }
+          : {
+              month_id: 10,
+              period: "2030-11",
+              balanced: true,
+              accounts: [],
+              rules: [],
+              totals,
+              payments: [
+                {
+                  ...totals,
+                  kind: "interest",
+                  account_name: "Банк",
+                  payment_basis: "bank_schedule",
+                  allocation_basis: "stale",
+                  income_key: "abc",
+                  allocation_id: 1,
+                  purchases: [],
+                  allocation: {
+                    ...totals,
+                    purchased_kopecks: "0",
+                    purchase_key: null,
+                    follow_rule: false,
+                  },
+                },
+              ],
+            },
+      ),
+    ),
+  );
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <MemoryRouter>
+        <IncomeRoutesPanel monthId={10} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByText(/Распределение выплат и правило/));
+  fireEvent.click(await screen.findByText(/проверь распределение/));
+  expect(screen.getByRole("alert").textContent).toContain("Подтверждение банка изменилось");
+  expect(screen.getByLabelText(/Переведено на свой счёт/)).toHaveValue("5.00");
+});

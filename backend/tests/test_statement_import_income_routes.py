@@ -3,6 +3,7 @@
 import json
 from datetime import date
 
+import pytest
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from sqlalchemy import select
@@ -166,7 +167,8 @@ def test_purchase_is_a_subset_and_reuses_a_real_settled_debit_only_once(database
     assert _income(client, mid)["totals"]["confirmed_purchase_kopecks"] == "10000"
 
 
-def test_bank_capitalization_separates_owner_transfer_from_interest(database):
+@pytest.mark.parametrize("explicit", [False, True])
+def test_bank_capitalization_separates_owner_transfer_from_interest(database, explicit):
     with database.session_factory() as session:
         bank = create_account(session, name="Synthetic", account_type="savings").id
         key = "a" * 64
@@ -196,14 +198,38 @@ def test_bank_capitalization_separates_owner_transfer_from_interest(database):
             actual_interest_received="15.00",
             _confirmed_schedule=json.dumps(schedule),
         )
-        previous.status = current.status = "closed"
+        previous.status = "closed"
         session.commit()
     with TestClient(create_app(database=database)) as client:
         _write(client, dict(kind="rule", effective_from=str(START), account_ids=[1]))
+        original = _income(client, mid)["payments"][0]
+        assert original["payment_basis"] == "deposit_interest"
+        if explicit:
+            _write(
+                client, _allocate(original, mid, to_card_kopecks="500", capitalized_kopecks="1000")
+            )
+        with database.session_factory() as session:
+            session.get(ReportingMonth, mid).status = "closed"
+            session.commit()
         data = _income(client, mid)
-        assert data["totals"]["capitalized_kopecks"] == data["totals"]["received_kopecks"] == "1500"
-        assert data["totals"]["confirmed_operations_kopecks"] == "1500"
+        payment = data["payments"][0]
+        assert payment["income_key"] == original["income_key"]
+        assert payment["payment_basis"] == "bank_schedule"
+        assert data["totals"]["received_kopecks"] == "1500"
         assert data["totals"]["by_rule_kopecks"] == "0"
+        if explicit:
+            assert payment["allocation_basis"] == "stale"
+            assert payment["to_card_kopecks"] == payment["allocation"]["to_card_kopecks"] == "500"
+            assert (
+                payment["capitalized_kopecks"] == payment["confirmed_operations_kopecks"] == "1000"
+            )
+            _write(
+                client, _allocate(payment, mid, to_card_kopecks="500", capitalized_kopecks="1000")
+            )
+            assert _income(client, mid)["payments"][0]["allocation_basis"] == "owner"
+        else:
+            assert data["totals"]["capitalized_kopecks"] == "1500"
+            assert data["totals"]["confirmed_operations_kopecks"] == "1500"
 
 
 def test_accepted_net_only_coupon_keeps_receipt_without_guessing_tax(database):
@@ -324,3 +350,96 @@ def test_expected_and_provider_coupon_accept_only_a_current_net_receipt(database
         mapping.source_as_of = date(2030, 1, 19)
         session.commit()
         assert "not_computable_external_flows_incomplete" in check().reason_codes
+
+
+def test_rename_preserves_rule_and_split_reclassification_requires_new_consent(database):
+    from hermes_finance.services.accounts import update_account
+
+    with database.session_factory() as session:
+        month = create_reporting_month(session, year=2030, month=1, snapshot_date=END)
+        mid = month.id
+        broker = create_account(session, name="Original", account_type="brokerage").id
+        _flow(session, mid, account=broker)
+        month.status = "closed"
+        session.commit()
+    with TestClient(create_app(database=database)) as client:
+        _write(client, dict(kind="rule", account_ids=[broker], effective_from=str(START)))
+        payment = _income(client, mid)["payments"][0]
+        _write(client, _allocate(payment, mid, to_card_kopecks="2000"))
+        with database.session_factory() as session:
+            update_account(session, broker, name="New label")
+        data = _income(client, mid)
+        assert not data["rules"][0]["changed"]
+        assert data["totals"]["by_rule_kopecks"] == "6700"
+        assert data["totals"]["to_card_kopecks"] == "2000"
+        revised = data["payments"][0]
+        assert revised["income_key"] == payment["income_key"]
+        assert revised["allocation_basis"] == "owner"
+        with database.session_factory() as session:
+            update_account(session, broker, account_type="iis")
+        data = _income(client, mid)
+        assert data["rules"][0]["changed"]
+        assert data["totals"]["by_rule_kopecks"] == "0"
+        assert data["totals"]["unknown_kopecks"] == "8700"
+        assert data["payments"][0]["allocation_basis"] == "stale"
+        with database.session_factory() as session:
+            update_account(session, broker, account_type="brokerage")
+        assert _income(client, mid)["rules"][0]["changed"]
+        _write(client, dict(kind="rule", account_ids=[broker], effective_from="2030-01-01"))
+        assert not _income(client, mid)["rules"][-1]["changed"]
+
+
+def test_changed_net_does_not_reuse_saved_allocation_or_silently_fall_back_to_rule(database):
+    with database.session_factory() as session:
+        mid = create_reporting_month(session, year=2030, month=1, snapshot_date=END).id
+        row = _flow(session, mid).id
+    with TestClient(create_app(database=database)) as client:
+        _write(client, dict(kind="rule", account_ids=[1], effective_from=str(START)))
+        original = _income(client, mid)["payments"][0]
+        _write(client, _allocate(original, mid, to_card_kopecks="2500"))
+        with database.session_factory() as session:
+            payout = session.get(InvestmentCashFlow, row)
+            payout.net_amount_kopecks = 1700
+            payout.gross_amount_kopecks = 3000
+            session.commit()
+        updated = _income(client, mid)["payments"][0]
+        assert updated["allocation_basis"] == "stale" and updated["allocation"] is None
+        assert updated["by_rule_kopecks"] == updated["to_card_kopecks"] == "0"
+        assert updated["unknown_kopecks"] == "1700"
+        _write(client, _allocate(updated, mid, to_card_kopecks="1300"))
+        assert _income(client, mid)["totals"]["by_rule_kopecks"] == "400"
+
+
+def test_0087_additive_bindings_guard_saved_decisions_on_downgrade(tmp_path):
+    import sqlite3
+
+    from _migration_helpers import revision_rows, run_alembic
+
+    path = tmp_path / "synthetic-flow-review.db"
+    old, new = "0086_sber_spending", "0087_flow_review"
+    assert run_alembic(path, "upgrade", old).returncode == 0
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO accounts(name,account_type) VALUES('Synthetic','iis')")
+        before = db.execute("SELECT * FROM accounts").fetchall()
+    assert run_alembic(path, "upgrade", new).returncode == 0
+    assert run_alembic(path, "downgrade", old).returncode == 0
+    assert run_alembic(path, "upgrade", new).returncode == 0
+    with sqlite3.connect(path) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        assert db.execute("SELECT * FROM accounts").fetchall() == before
+        assert db.execute("SELECT * FROM rule_account_bindings").fetchall() == []
+        assert {r[2] for r in db.execute("PRAGMA foreign_key_list(income_allocations)")} == {
+            "deposit_snapshots",
+            "investment_cash_flows",
+            "income_entries",
+        }
+        db.execute("INSERT INTO rule_account_bindings(account_id, token) VALUES(1,'synthetic')")
+        db.execute(
+            "INSERT INTO reinvestment_rules(effective_from,accounts_json) VALUES('2030-01-01','{}')"
+        )
+        db.execute("DELETE FROM accounts WHERE id=1")
+        assert db.execute("SELECT * FROM rule_account_bindings").fetchall() == []
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    result = run_alembic(path, "downgrade", old)
+    assert result.returncode != 0 and "forward recovery" in result.stderr
+    assert revision_rows(path) == [new]

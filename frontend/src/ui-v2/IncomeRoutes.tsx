@@ -26,7 +26,7 @@ const labels: Record<string, string> = {
   unresolved: "Проверь источник поступления",
   rule: "Действует правило",
   owner: "Распределение владельца",
-  stale: "Покупка требует новой сверки",
+  stale: "Нужна новая сверка распределения",
   unknown: "Назначение неизвестно",
 };
 
@@ -313,13 +313,29 @@ function Contents({ monthId }: { monthId: number }) {
       <Rule key={JSON.stringify(data.rules)} data={data} />
       {data.payments.map((p) => (
         <details
-          key={JSON.stringify([p.income_key, p.allocation_id, p.rule_from, p.purchases])}
+          key={JSON.stringify([
+            p.income_key,
+            p.allocation_id,
+            p.rule_from,
+            p.purchases,
+            p.payment_basis,
+            p.allocation_basis,
+            p.received_kopecks,
+          ])}
           className={styles.compositionBlock}
         >
           <summary>
             {p.day ? formatDate(p.day) : data.period} · {labels[p.kind]} ·{" "}
             {p.instrument_name ?? p.account_name ?? "Выплата"} · {minorText(p.received_kopecks)}
+            {p.allocation_basis === "stale" && " · проверь распределение"}
           </summary>
+          {p.allocation_basis === "stale" && (
+            <p role="alert">
+              {p.allocation
+                ? "Подтверждение банка изменилось. Указанные тобой суммы сохранены. Сверь их с выпиской и подтверди распределение."
+                : "Изменились данные выплаты или покупки. Прежнее распределение временно не учитывается. Проверь основание и укажи суммы заново."}
+            </p>
+          )}
           <p>
             {p.account_name} · {labels[p.payment_basis]} · {labels[p.allocation_basis]}
           </p>

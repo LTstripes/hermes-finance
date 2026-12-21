@@ -3,6 +3,7 @@
 import json
 from collections import defaultdict
 from datetime import timedelta
+from uuid import uuid4
 
 from sqlalchemy import select
 
@@ -19,7 +20,7 @@ from hermes_finance.persistence import (
     InvestmentCashFlow,
     ReportingMonth,
 )
-from hermes_finance.persistence_flows import IncomeAllocation, ReinvestmentRule
+from hermes_finance.persistence_flows import IncomeAllocation, ReinvestmentRule, RuleAccountBinding
 from hermes_finance.services import broker_money, executed_trades, instrument_trades
 from hermes_finance.services.passive_income import passive_income_for_month
 from hermes_finance.services.selected_asset_evidence import deposit_values
@@ -45,14 +46,23 @@ PARTS = (
 SOURCE_FAILURES = (MyBrokerError, ValueError, TypeError, KeyError, LookupError, ArithmeticError)
 
 
-def _identity(account):
-    return digest([account.id, account.account_type, account.external_code or account.name])
+def _identity(account, token):
+    return digest([account.id, account.account_type, token])
+
+
+def _bindings(session):
+    return {b.account_id: b.token for b in session.scalars(select(RuleAccountBinding))}
 
 
 def _rules(session, catalog):
+    tokens = _bindings(session)
     for r in session.scalars(select(ReinvestmentRule).order_by(ReinvestmentRule.effective_from)):
         saved = json.loads(r.accounts_json)
-        ids = [i for i in catalog if saved.get(str(i)) == _identity(catalog[i])]
+        ids = [
+            i
+            for i in catalog
+            if i in tokens and saved.get(str(i)) == _identity(catalog[i], tokens[i])
+        ]
         yield dict(
             effective_from=str(r.effective_from), account_ids=ids, changed=len(ids) != len(saved)
         )
@@ -117,24 +127,31 @@ def _capitalized(session, row, month):
 
 
 def _item(row, account, asset, kind, day, net, basis, proof):
-    # Scope consent to the exact receipt and its current source rather than a
-    # mutable row id. No private text, names or stable source keys in exports.
-    identity = digest(
-        [
-            row.__tablename__,
-            row.id,
-            row.reporting_month_id,
-            _identity(account) if account else None,
-            [asset.id, asset.isin] if asset else None,
-            kind,
-            str(day),
-            net,
-            basis,
-            proof,
-        ]
-    )
+    # Keep the payment identity separate from its changeable corroboration.
+    # A schedule can become effective at close without changing the receipt.
+    identity = digest([row.__tablename__, row.id, row.reporting_month_id])
+    link = {
+        InvestmentCashFlow: "cash_flow_id",
+        DepositSnapshot: "deposit_id",
+        IncomeEntry: "income_id",
+    }[type(row)]
+    material = {
+        link: row.id,
+        "fact_signature": digest(
+            [
+                identity,
+                [account.id, account.account_type] if account else None,
+                [asset.id, asset.isin] if asset else None,
+                kind,
+                str(day),
+                net,
+            ]
+        ),
+        "source_signature": digest([basis, proof]),
+    }
     return dict(
         income_key=identity,
+        material=material,
         kind=kind,
         day=str(day) if day else None,
         net=net,
@@ -237,7 +254,7 @@ def _payments(session, month, accounts, assets, proofs):
                 row.received_at,
                 row.net_amount_kopecks,
                 "income_entry",
-                row.name,
+                None,
             )
 
 
@@ -328,7 +345,7 @@ def _distribution(item, eligible, override, valid):
     return basis, {k + "_kopecks": str(v) for k, v in result.items()}
 
 
-def read(session, month):
+def read(session, month, *, include_material=False):
     accounts = {a.id: a for a in session.scalars(select(Account).order_by(Account.id))}
     brokers = {i: a for i, a in accounts.items() if a.account_type in ACCOUNTS}
     assets = {a.id: a for a in session.scalars(select(Instrument))}
@@ -370,6 +387,22 @@ def read(session, month):
             and item["net"] > 0
         )
         override = saved.get(key)
+        prior = latest.get(key)
+        material = item["material"]
+        fact_matches = not prior or all(
+            getattr(prior, field) == value
+            for field, value in material.items()
+            if field != "source_signature"
+        )
+        proof_changed = prior and prior.source_signature != material["source_signature"]
+        # A bank can confirm capitalization when a period closes. Preserve
+        # explicit destinations for the same interest and surface the change.
+        bank_transition = (
+            item["payment_basis"] in {"deposit_interest", "bank_schedule"}
+            and prior
+            and prior.source_signature
+            in {digest([basis, None]) for basis in ("deposit_interest", "bank_schedule")}
+        )
         options = []
         linked = override and override["purchase_key"]
         if item["kind"] in SECURITY_PAYOUTS and item["payment_basis"] != "unresolved":
@@ -382,12 +415,23 @@ def read(session, month):
                     available += int(override["purchased_kopecks"])
                 if available > 0:
                     options.append({**purchase, "remaining_kopecks": str(available)})
-        valid = not linked or any(
-            o["purchase_key"] == linked
-            and int(o["remaining_kopecks"]) >= int(override["purchased_kopecks"])
-            for o in options
+        valid = (
+            fact_matches
+            and (not proof_changed or bank_transition)
+            and (
+                not linked
+                or any(
+                    o["purchase_key"] == linked
+                    and int(o["remaining_kopecks"]) >= int(override["purchased_kopecks"])
+                    for o in options
+                )
+            )
         )
         basis, amounts = _distribution(item, eligible, override, valid)
+        if proof_changed:
+            basis = "stale"
+        if not include_material:
+            item.pop("material")
         item.pop("net")
         item.update(
             amounts,
@@ -443,13 +487,18 @@ def rule_plan(session, change):
     )
     if latest and latest.effective_from >= change.effective_from:
         raise ValueError("rule_order")
-    scope = {str(i): _identity(catalog[i]) for i in ids}
+    tokens = _bindings(session)
+    preview_scope = {str(i): _identity(catalog[i], tokens.get(i)) for i in ids}
+    bindings = [RuleAccountBinding(account_id=i, token=uuid4().hex) for i in ids if i not in tokens]
+    tokens.update({b.account_id: b.token for b in bindings})
+    scope = {str(i): _identity(catalog[i], tokens[i]) for i in ids}
     if (not latest and not ids) or (latest and json.loads(latest.accounts_json) == scope):
         raise ValueError("already_confirmed")
-    return dict(blockers=[], scope=scope, prior=latest.id if latest else None), [
+    return dict(blockers=[], scope=preview_scope, prior=latest.id if latest else None), [
+        *bindings,
         ReinvestmentRule(
             effective_from=change.effective_from, accounts_json=json.dumps(scope, sort_keys=True)
-        )
+        ),
     ]
 
 
@@ -457,7 +506,7 @@ def allocation_plan(session, change):
     month = session.get(ReportingMonth, change.month_id)
     if not month:
         raise ValueError("payment_changed")
-    data = read(session, month)
+    data = read(session, month, include_material=True)
     item = next((p for p in data["payments"] if p["income_key"] == change.income_key), None)
     if (
         not item
@@ -467,7 +516,7 @@ def allocation_plan(session, change):
     ):
         raise ValueError("payment_changed")
     parts = change.model_dump(exclude={"kind", "month_id", "income_key", "allocation_id"})
-    if parts == item["allocation"]:
+    if parts == item["allocation"] and item["allocation_basis"] != "stale":
         raise ValueError("already_confirmed")
     if (
         int(change.capitalized_kopecks)
@@ -489,6 +538,8 @@ def allocation_plan(session, change):
         raise ValueError("allocation_overflow")
     return dict(blockers=[], binding=digest(item)), [
         IncomeAllocation(
-            income_key=change.income_key, allocations_json=json.dumps(parts, sort_keys=True)
+            income_key=change.income_key,
+            allocations_json=json.dumps(parts, sort_keys=True),
+            **item["material"],
         )
     ]
