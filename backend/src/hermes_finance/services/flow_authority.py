@@ -86,6 +86,14 @@ def _sber_broker_credit(row):
     )
 
 
+BANK_WINDOW_DAYS = 5
+
+
+def bank_window(start, end):
+    margin = timedelta(days=BANK_WINDOW_DAYS)
+    return max(start, date.min + margin) - margin, min(end, date.max - margin) + margin
+
+
 def bank_candidates(session, start, end):
     """Book date is authoritative. Display neighbouring operation dates as context."""
     links = {r.source_key: r.account_id for r in session.scalars(select(AlfaSavingsLink))}
@@ -217,11 +225,7 @@ def _history(session, start, end, account_ids):
     occupied = {h.bank_id: h.flow_id for h in heads.values() if h.bank_id is not None}
     account_types = dict(session.execute(select(Account.id, Account.account_type)).all())
     proofs = broker_money.latest_proofs(session)
-    banks = bank_candidates(
-        session,
-        max(start, date.min + timedelta(days=5)) - timedelta(days=5),
-        min(end, date.max - timedelta(days=5)) + timedelta(days=5),
-    )
+    banks = bank_candidates(session, *bank_window(start, end))
     results = []
     for flow in flows:
         day = flow.event_date
@@ -256,7 +260,7 @@ def _history(session, start, end, account_ids):
             if (
                 bank["amount_kopecks"] != str(flow.boundary_amount_kopecks)
                 or bank["direction"] != flow.direction
-                or abs((day - date.fromisoformat(bank["day"])).days) > 5
+                or abs((day - date.fromisoformat(bank["day"])).days) > BANK_WINDOW_DAYS
             ):
                 continue
             reason = bank["reason"]

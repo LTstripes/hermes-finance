@@ -160,6 +160,9 @@ def test_review_from_account_to_portfolio_and_independent_observations(database)
         assert event["scope"] == "unresolved" and len(event["candidates"]) == 3
         eligible = [b for b in event["candidates"] if b["eligible"]]
         assert len(eligible) == 1
+        assert eligible[0]["bank_id"] in {
+            b["bank_id"] for b in initial["months"][0]["unmatched_bank"]
+        }
         link = dict(
             flow_id=event["flow_id"],
             role="outside",
@@ -172,7 +175,11 @@ def test_review_from_account_to_portfolio_and_independent_observations(database)
             assert client.post(URL + "/preview", json=rejected).status_code == 409
         payload = _write(client, change)
         assert client.post(URL + "/apply", json=payload).status_code == 409
-        assert _read(client)["months"][0]["accounts"][0]["events"][0]["scope"] == "outside"
+        confirmed_month = _read(client)["months"][0]
+        assert confirmed_month["accounts"][0]["events"][0]["scope"] == "outside"
+        assert eligible[0]["bank_id"] not in {
+            b["bank_id"] for b in confirmed_month["unmatched_bank"]
+        }
         _write(
             client,
             dict(
@@ -938,3 +945,65 @@ def test_unexplained_cash_delta_blocks_source_v5_preview_apply_replay_and_histor
         reread = coverage.read_source_cash_coverage(session, saved["coverage_id"])
         assert "balance_mismatch" in reread["blockers"] and reread["coverage_state"] == "unknown"
         assert not historical.result(session, account_id).is_available
+
+
+def test_only_confirmed_pairs_hide_bank_rows_even_when_broker_day_is_outside_view(
+    database, monkeypatch
+):
+    from datetime import date
+
+    import test_historical_source_xirr as historical
+
+    cash_xml = historical.cash_xml
+    monkeypatch.setattr(historical, "cash_xml", lambda **kw: cash_xml(cash_day=str(B), **kw))
+    later = date(2030, 2, 1)
+    with database.session_factory() as session:
+        prepared = prepare(session, amounts=("100.00",))
+        month_id = _snapshots(session, prepared[0])
+        create_reporting_month(session, year=2030, month=2, snapshot_date=date(2030, 2, 28))
+        accept_inputs(session, prepared, endpoints=False, coverage=False)
+        _bank(session)
+        upload = session.scalar(select(SpendingUpload))
+        upload.month, upload.date_from, upload.date_to = "2030-02", later, later
+        for row in session.scalars(select(SpendingOperation)):
+            row.month = upload.month
+            row.operation_date = row.transaction_date = later
+            if row.kind == "transfer":
+                row.description = "Пополнение брокерского счёта"
+                row.status = "Выполнен"
+        session.commit()
+    with TestClient(create_app(database=database)) as client:
+
+        def unmatched():
+            return [
+                b["bank_id"]
+                for b in client.get(
+                    URL, params={"start": "2030-02-01", "end": "2030-02-28"}
+                ).json()["months"][0]["unmatched_bank"]
+            ]
+
+        event = _read(client)["months"][0]["accounts"][0]["events"][0]
+        ids = [b["bank_id"] for b in event["candidates"] if b["eligible"]]
+        assert len(ids) == 2 and unmatched() == ids
+        _write(
+            client,
+            dict(
+                kind="crossings",
+                month_id=month_id,
+                links=[
+                    dict(
+                        flow_id=event["flow_id"],
+                        role="outside",
+                        bank_id=ids[0],
+                        material=event["material"],
+                    ),
+                ],
+            ),
+        )
+        assert unmatched() == [ids[1]]
+        both = client.get(URL, params={"start": str(A), "end": "2030-02-28"}).json()["months"]
+        assert [b["bank_id"] for b in both[-1]["unmatched_bank"]] == [ids[1]]
+        with database.session_factory() as session:
+            session.get(SpendingOperation, ids[0]).status = "В обработке"
+            session.commit()
+        assert unmatched() == ids
