@@ -15954,7 +15954,9 @@ The metadata also records the integrated `#336` financial-context contract by
 name, without pretending that it is a separate calculation schema.
 
 Allowed owner context is limited to persisted monthly comments and explicitly
-stored notes on exported owner facts. The report excludes tokens, credentials,
+stored notes on exported owner facts. For positions and deposits, exact legacy Excel
+import messages alone are omitted from the report and the note index. This leaves
+stored notes and financial values unchanged. The report excludes tokens, credentials,
 cookies, database/backup/export paths, local host/router details, database IDs,
 raw account/external codes, provider IDs, raw protocol payloads, uploaded
 documents, stack traces, SQL and open-ended diagnostic evidence.

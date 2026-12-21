@@ -2329,6 +2329,55 @@ def test_allocation_money_null_is_limited_to_unavailable_support(
     assert not _financial_review_validator().is_valid(review)
 
 
+@pytest.mark.parametrize("detailed", [False, True])
+def test_review_omits_legacy_snapshot_messages_without_losing_owner_context(
+    app_context: tuple[TestClient, Database], detailed: bool
+) -> None:
+    client, database = app_context
+    month_id = _seed_history(client)["latest_closed"]
+    deposit_message = "Imported from legacy Excel."
+    position_message = (
+        "Imported physical gold snapshot from legacy Excel."
+        if detailed
+        else "Imported from legacy Excel; verify price and cost basis."
+    )
+    with database.session_factory() as session:
+        deposit = session.scalar(
+            select(DepositSnapshot).where(DepositSnapshot.reporting_month_id == month_id)
+        )
+        position = session.scalar(
+            select(PositionSnapshot).where(PositionSnapshot.reporting_month_id == month_id)
+        )
+        assert deposit and position
+        deposit.notes = deposit_message
+        position.notes = position_message
+        session.commit()
+
+    def export():
+        with _forbid_sql_writes(database.engine):
+            response = client.get(
+                "/api/export/ai-financial-review/json", params={"detailed_reference": detailed}
+            )
+        assert response.status_code == 200
+        return response.json()["sections"]
+
+    sections = export()
+    portfolio = sections["current_portfolio"]["data"]
+    assert portfolio["deposits"][0]["notes"] is None
+    assert portfolio["positions"][0]["notes"] is None
+    assert position_message not in json.dumps(sections["user_context"])
+    with database.session_factory() as session:
+        deposit = session.scalar(
+            select(DepositSnapshot).where(DepositSnapshot.reporting_month_id == month_id)
+        )
+        assert deposit and deposit.notes == deposit_message
+        deposit.notes = f"Owner note about import: {deposit_message}"
+        session.commit()
+    reread = export()["current_portfolio"]["data"]["deposits"][0]
+    assert reread["notes"] == f"Owner note about import: {deposit_message}"
+    assert reread["balance"] == portfolio["deposits"][0]["balance"]
+
+
 def test_ai_financial_review_preserves_authoritative_context_and_zero_unknown_states(
     app_context: tuple[TestClient, Database],
 ) -> None:
