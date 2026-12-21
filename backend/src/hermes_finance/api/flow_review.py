@@ -17,7 +17,12 @@ from hermes_finance.domain.source_cash_coverage import SourceCashClaims, SourceC
 from hermes_finance.persistence import ReportingMonth
 from hermes_finance.persistence_flows import FundingObservation, ReviewedFunding
 from hermes_finance.services import flow_authority as authority
-from hermes_finance.services import flow_review, historical_membership, source_cash_coverage
+from hermes_finance.services import (
+    flow_review,
+    historical_membership,
+    income_routes,
+    source_cash_coverage,
+)
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
 router = APIRouter(prefix="/api/performance/flows", tags=["performance"])
@@ -33,6 +38,29 @@ class Link(Model):
     bank_id: int | None = Field(default=None, gt=0)
     material: str = Field(min_length=64, max_length=64)
     decision_id: int | None = Field(default=None, gt=0)
+
+
+Kopecks = Annotated[str, Field(pattern="^(0|[1-9][0-9]{0,18})$")]
+
+
+class Rule(Model):
+    kind: Literal["rule"]
+    effective_from: date
+    account_ids: list[Annotated[int, Field(gt=0, strict=True)]]
+
+
+class Allocation(Model):
+    kind: Literal["allocation"]
+    month_id: int = Field(gt=0)
+    income_key: str = Field(pattern="^[a-f0-9]{64}$")
+    allocation_id: int | None = Field(default=None, gt=0)
+    follow_rule: StrictBool
+    purchase_key: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
+    purchased_kopecks: Kopecks
+    capitalized_kopecks: Kopecks
+    to_card_kopecks: Kopecks
+    spent_kopecks: Kopecks
+    available_kopecks: Kopecks
 
 
 class Roster(Model):
@@ -73,7 +101,8 @@ class Observation(Model):
 
 
 Change = Annotated[
-    Roster | ConfirmLinks | ConfirmCoverage | Observation, Field(discriminator="kind")
+    Allocation | Rule | Roster | ConfirmLinks | ConfirmCoverage | Observation,
+    Field(discriminator="kind"),
 ]
 
 
@@ -81,6 +110,15 @@ class Apply(Model):
     change: Change
     confirmation_digest: str = Field(min_length=64, max_length=64)
     attested: StrictBool
+
+
+@router.get("/income-routes")
+def get_income_routes(month_id: int = Query(gt=0), session: Session = Depends(session_for_request)):
+    with coherent_read_snapshot(session):
+        month = session.get(ReportingMonth, month_id)
+        if not month:
+            raise HTTPException(404, "month_missing")
+        return income_routes.read(session, month)
 
 
 @router.get("")
@@ -325,6 +363,8 @@ def _observation(session, change):
 def _plan(request, session, change):
     fn = {
         "roster": _roster,
+        "rule": income_routes.rule_plan,
+        "allocation": income_routes.allocation_plan,
         "crossings": _crossings,
         "cash": _coverage,
         "observation": _observation,
