@@ -213,14 +213,15 @@ test("ISIN totals preserve selected scope and show a monthly execution gap", asy
   };
   card.accounts[0].reconciliation = {
     period_start: "2030-05-01",
-    snapshot_date: "2030-05-31",
+    period_end: "2030-05-31",
+    snapshot_date: "2030-06-05",
     opening_quantity: "1",
     purchases_quantity: "1",
     sales_quantity: "1",
     non_trade_change: "0",
     expected_quantity: "1",
     closing_quantity: "1",
-    closing_basis: "snapshot",
+    closing_basis: "statement",
     quantity_matches: true,
     recorded_value_kopecks: "9321",
     return_value_kopecks: null,
@@ -228,7 +229,7 @@ test("ISIN totals preserve selected scope and show a monthly execution gap", asy
     last_purchase_date: "2030-05-04",
     history_start: "2030-04-30",
     history_end: "2030-05-31",
-    reason_codes: ["incomplete_source_coverage"],
+    reason_codes: ["incomplete_source_coverage", "snapshot_after_period"],
     executions: [
       {
         execution_ref: "execution-1",
@@ -266,6 +267,8 @@ test("ISIN totals preserve selected scope and show a monthly execution gap", asy
   expect(screen.getByTestId("location")).toHaveTextContent(url);
   expect(screen.getByText("Выбранный счёт · 30.04.2030 – 31.05.2030")).toBeVisible();
   fireEvent.click(screen.getByText("Сверить исполнения и остаток за месяц"));
+  expect(screen.getByText(/01.05.2030 – 31.05.2030 · Выписки/)).toBeVisible();
+  expect(screen.getByText(/Стоимость по снимку на 05.06.2030/)).toBeVisible();
   const table = screen.getByRole("table", { name: "Учёт исполнений в доходности" });
   expect(table).toHaveTextContent("12.05.2030");
   expect(table).toHaveTextContent("№1");

@@ -16373,8 +16373,12 @@ month-close eligibility.
   cannot prove completeness. A pending plan cannot prove settlement.
 - `trades_in_period.items` follows execution date. Earlier trades with a leg
   this month are in `settlements_from_prior_period`. The monthly quantity
-  bridge uses delivery through the snapshot, plus signed in-kind movements
-  and proven redemptions. Cash timing separately gates return eligibility.
+  bridge takes a prior snapshot only from the previous calendar month at
+  its own month end. Deliveries, signed in-kind movements and proven
+  redemptions stop at the earlier of the current month end and the snapshot.
+  A late valuation remains visible separately. Only an independent statement
+  at month end can supply that closing quantity if the snapshot is late.
+  Cash timing separately gates return eligibility.
   The return trace identifies the limiting operation and the purchase when
   proved. `execution_ref` is file-local, while `purchase_ref` is scoped to
   one source account and ISIN. Compact files keep the reference even when
@@ -16386,6 +16390,9 @@ month-close eligibility.
 - `portfolio_account_ref` joins a confirmed source account to the portfolio.
   `instrument_ref` requires an exact ISIN and compatible binding history.
   Snapshot-only accounts join through `investment_coverage.snapshot_account_links`.
+  The RUB and instrument-type checks also apply to snapshots, including the
+  saved historical type. An incompatible position stays outside RUB subtotals
+  and cannot re-enter under an extra account reference.
   Ambiguous catalogue pairs are prompts only. Case folding, look-alike
   characters, ticker and name never determine a financial join. The two
   position coverage subtotals overlap. Their intersection and the number of
