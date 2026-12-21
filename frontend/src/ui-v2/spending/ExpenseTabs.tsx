@@ -9,6 +9,7 @@ export function ExpenseTabs({ month: selectedMonth }: { month?: string } = {}) {
   const query = month && validMonth(month) ? `?month=${month}` : "";
   const sections = [
     ["Обзор", spendingPath],
+    ["Разбор расходов", `${spendingPath}/analysis`],
     ["Подушка", `${spendingPath}/reserve`],
     ["Категории и правила", `${spendingPath}/rules`],
   ] as const;

@@ -16272,3 +16272,23 @@ does not request position percentages, FIFO decomposition or purchase details.
 Unequal periods suppress ranking; partial and unknown results do not become
 complete results. Existing GET response contracts remain unchanged. Frontend
 write invalidation covers the summary and cancels inactive neighbour prefetches.
+
+### Diary analysis and source comparability
+
+`GET /api/spending/analysis/{month}?previous=YYYY-MM` reads a single snapshot
+of the authoritative signed ledger. The default reference is the preceding
+calendar month. Both review files carry `analysis` per month, with decimal RUB
+strings. The financial file also includes `analysis.financial`. Missing source
+rows yield `missing`. A stored zero with uncertain provenance or an undated
+zero net against positive salary after withholding is `ambiguous_zero`.
+Keep the raw amount for reconciliation. A known subset is `partial`.
+Original integer amounts in expense reconciliation remain unchanged.
+Tax estimates use the read-only salary snapshot and its opening balance.
+Payment dates and recognized statement credits are separate dimensions.
+
+`pair_scope.comparable_months` concerns a single month across files.
+`analysis.comparison` concerns two months within one history. Require full
+statement periods, resolved decisions, no pending payments, identical accounts
+and matching manual sources. Account references are local to the read.
+`current_bank` and `previous_bank` include only complete common accounts,
+excluding manual additions. An unknown coverage period has null gaps.

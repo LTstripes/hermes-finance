@@ -26,6 +26,7 @@ from hermes_finance.services import diary_close
 from hermes_finance.services import spending_diary as diary
 from hermes_finance.services import spending_insights as insights
 from hermes_finance.services import spending_payment_rules as payments
+from hermes_finance.services.diary_analysis import DiaryHistory
 from hermes_finance.services.spending_previews import PreviewStore
 from hermes_finance.spending_files import (
     MAX_HISTORY_STATEMENT_BYTES,
@@ -40,6 +41,24 @@ SessionDep = Annotated[Session, Depends(session_for_request)]
 
 class StrictRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+@router.get("/analysis/{month}")
+def diary_analysis(session: SessionDep, month: str, previous: str | None = None):
+    def build():
+        from hermes_finance.spending_files import month_bounds
+
+        month_bounds(month)
+        if previous is not None:
+            month_bounds(previous)
+        history = DiaryHistory(session)
+        return dict(
+            month=month,
+            months=sorted(set(history.months) | history.month_ids.keys()),
+            **history.analysis(month, previous, financial=True),
+        )
+
+    return _call(session, build)
 
 
 class BasisChoice(StrictRequest):

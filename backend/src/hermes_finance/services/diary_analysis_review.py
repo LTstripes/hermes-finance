@@ -1,0 +1,100 @@
+"""Versioned export extensions. Called inside the respective assembler's read snapshot."""
+
+from sqlalchemy.orm import Session
+
+from hermes_finance.services.diary_analysis import DiaryHistory
+from hermes_finance.services.spending_diary import HistoryWindow
+
+GUIDE = (
+    "Суммы в analysis указаны в рублях. Сверка двух файлов за один месяц возможна только "
+    "для подтверждённой пары по pair_scope.comparable_months. Сравнение разных месяцев "
+    "описано отдельно в comparison. Оно относится только к загруженным источникам. "
+    "current_bank и previous_bank охватывают общие счета с полными выписками, без ручных строк. "
+    "Состав остальных счетов неизвестен. Границы действия счёта не выводятся из первой загрузки. "
+    "Новые счета сами по себе не доказывают пропуск. Величины с состоянием missing, "
+    "ambiguous_zero или partial не используйте как полную основу нормы накоплений."
+)
+
+
+def enrich_spending_review(
+    session: Session, report: dict, *, window: HistoryWindow | None = None
+) -> None:
+    history = DiaryHistory(session, window)
+    for row in report["months"]:
+        row["analysis"] = history.analysis(row["month"])
+    report["notes"].append(GUIDE)
+
+
+def _period(row):
+    return f"{row['year']:04d}-{row['month']:02d}"
+
+
+def _qualify(metric, fact, reason):
+    if fact["state"] in ("recorded", "zero"):
+        return
+    metric["reason_codes"] = sorted(set(metric["reason_codes"]) | {reason})
+    if fact["state"] in ("missing", "ambiguous_zero"):
+        metric.update(value=None, availability="unavailable", precision="unknown")
+    elif metric["availability"] == "available":
+        metric["precision"] = "approximate"
+
+
+def _cash(metric, facts):
+    for key in ("active", "report"):
+        _qualify(metric, facts[key], f"{key}_coverage_incomplete")
+
+
+def enrich_diary_financial(session: Session, report: dict) -> None:
+    history = DiaryHistory(session)
+    reconciliation = report["expense_reconciliation"]
+    reconciliation["guide"] += (
+        " "
+        + GUIDE
+        + (
+            " У отчёта исходные целые суммы в копейках сохранены для сверки. "
+            "Их заполненность определяет analysis.financial. gross и withheld относятся к начислению, "
+            "net к учтённому получению, dated к указанной дате оплаты, bank_salary к распознанным "
+            "зачислениям зарплаты, аванса и отпускных. Это разные срезы, не слагаемые. "
+            "Расчёт по годовой налоговой базе не подтверждает получение денег."
+        )
+    )
+    evidence = {}
+    for row in reconciliation["months"]:
+        key = row["month"]
+        row["analysis"] = history.analysis(key, financial=True, checked=row)
+        evidence[key] = row["analysis"]["financial"]
+    sections = report["sections"]
+    for point in sections["historical_dynamics"]["data"]["history"]:
+        if facts := evidence.get(_period(point["period"])):
+            _qualify(point["active_income_net"], facts["active"], "active_coverage_incomplete")
+            _qualify(point["mandatory_expenses"], facts["report"], "report_coverage_incomplete")
+            _qualify(point["saving_allocations"], facts["savings"], "saving_coverage_incomplete")
+            _cash(point["cash_flow_after_allocations"], facts)
+    capital = sections["current_capital"]["data"]
+    if facts := evidence.get(_period(capital["reporting_period"])):
+        _cash(capital["cash_flow_after_allocations"], facts)
+    selected = sections["iis_and_tax"]["data"]["salary_tax_context"]["selected_month"]
+    if facts := evidence.get(_period(selected["reporting_period"])):
+        for key, fact in (
+            ("gross", "gross"),
+            ("calculated_tax", "gross"),
+            ("calculated_net", "gross"),
+            ("actual_net", "net"),
+        ):
+            _qualify(selected[key], facts[fact], "salary_coverage_incomplete")
+        if facts["net"]["state"] not in ("recorded", "zero") or facts["gross"]["state"] not in (
+            "recorded",
+            "zero",
+        ):
+            selected["consistency"] = "unavailable"
+            for metric in (
+                selected,
+                selected["actual_net"],
+                selected["gross"],
+                selected["calculated_net"],
+                selected["calculated_tax"],
+            ):
+                metric["reason_codes"] = sorted(
+                    (set(metric["reason_codes"]) - {"salary_net_mismatch"})
+                    | {"salary_coverage_incomplete"}
+                )
