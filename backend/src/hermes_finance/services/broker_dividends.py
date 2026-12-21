@@ -13,8 +13,9 @@ from hermes_finance.statement_import.investment_money import (
 from hermes_finance.statement_import.mybroker import digest
 
 
-def identity(session, registration, instrument_id):
+def identity(session, registration, instrument_id, *, legacy=None):
     from hermes_finance.services.broker_money import material
+    from hermes_finance.services.broker_proof_scopes import equivalent, installed
 
     instrument = session.get(Instrument, instrument_id) if instrument_id else None
     if (
@@ -57,12 +58,22 @@ def identity(session, registration, instrument_id):
     crosswalk = session.scalar(
         select(SecurityRegIsinMapping).where(SecurityRegIsinMapping.reg_number == registration)
     )
+    automatic = legacy is None
+    if automatic:
+        legacy = not installed(session)
+    value = digest(
+        [
+            material(instrument, legacy=legacy),
+            material(crosswalk, legacy=legacy),
+            [material(r) for r in mappings],
+        ]
+    )
     return {
         "registration": registration,
         "instrument_id": instrument_id,
-        "identity_digest": digest(
-            [material(instrument), material(crosswalk), [material(r) for r in mappings]]
-        ),
+        "identity_digest": equivalent(session, "dividend", value)
+        if automatic and not legacy
+        else value,
     }
 
 

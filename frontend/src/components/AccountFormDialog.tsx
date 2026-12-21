@@ -84,7 +84,7 @@ export function AccountFormDialog({ open, account, busy, error, onCancel, onSubm
         include_in_returns: includeInReturns,
       };
       if (externalCode.trim()) payload.external_code = externalCode.trim();
-      if (notes.trim()) payload.notes = notes.trim();
+      if (notes.trim() !== (account.notes ?? "")) payload.notes = notes.trim();
       await onSubmit(payload);
       return;
     }

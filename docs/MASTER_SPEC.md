@@ -1233,6 +1233,14 @@ Manual persisted facts remain explicit Owner inputs. MyBroker supports the bound
 
 Alfa PDF supports bounded historical realised payout events. It is not a generic portfolio/price/future-payout importer. Alfa Pro connectivity, current snapshot preview/apply, and reconciliation are retired by [#1036](https://github.com/LTstripes/hermes-finance/issues/1036). Previously accepted broker records remain readable through generic source handling; old snapshot/reconciliation URLs redirect to Data settings. T-Invest is the accepted market quote/future payout provider. MOEX identity/reference proof is bounded and explicit; official bond FACEUNIT proof is not a universal FX engine. C9 owns field-by-field authority, exact units, dates, revision and omission behavior.
 
+Заметки к счёту и бумаге, название счёта и справочные поля можно менять в том
+числе после закрытия месяца. Подтверждения операций и разделов сохраняются.
+Перед изменением значимой привязки редактор показывает затронутые счета, даты
+и виды операций. Правку можно отменить. Если прежнее подтверждение уже снято,
+владелец видит причину, проверяет разделы исходной выписки и выбирает повторное
+подтверждение той же операции через предпросмотр. Для финансовой правки закрытого
+отчёта его нужно явно открыть. Повторного зачисления денег при сверке нет.
+
 After preparing an Alfa depository income-payment PDF, the owner sees confirmed payouts and attention counts. Only exceptions are expanded. Future payouts and expectations outside confirmed coverage are listed separately. Following a successful import the same PDF is compared again without applying changes. A suggested match, including an identical amount on the expected date, remains visible until its full settlement is independently evidenced (C3).
 
 

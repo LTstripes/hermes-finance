@@ -42,6 +42,7 @@ TRANSITION = (
     "0081_broker_money_occurrence_reupload_index",
     "0082_annual_tax_facts",
     "0083_month_diary_expenses",
+    "0084_broker_proof_scopes",
     "0085_position_price_reason",
 )
 

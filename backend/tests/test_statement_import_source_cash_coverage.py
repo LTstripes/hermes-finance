@@ -372,7 +372,7 @@ def test_v3_transaction_failure_rolls_back_dependency_and_both_retirements(datab
 
         event.listen(SourceCashCoverageRevision, "before_insert", fail)
         try:
-            session.get(Account, raw.account_id).name += " changed"
+            session.get(Account, raw.account_id).external_code = "changed"
             with pytest.raises(RuntimeError, match="synthetic-retirement-failure"):
                 session.commit()
             session.rollback()
@@ -493,7 +493,7 @@ def test_section_aware_dependency_aba_retirement_closed_replay_and_reviewed_reaf
             session.commit()
             section_coverage_assert(session, renew(raw, accepted), "complete")
         row, field, replacement = {
-            "account": (session.get(Account, raw.account_id), "name", "synthetic ABA"),
+            "account": (session.get(Account, raw.account_id), "external_code", "synthetic ABA"),
             "cash": (session.scalar(select(CashBalance)), "amount_kopecks", 40001),
             "snapshot": (month, "snapshot_date", date(2030, 1, 30)),
             "source": (
@@ -2490,10 +2490,10 @@ def test_coupon_v3_account_aba_stales_preview_and_never_revives_retired_coverage
         plan = preview_source_cash_coverage(session, intent)
         accepted = certify(session, intent)["readback"]
         account = session.get(Account, raw.account_id)
-        name = account.name
-        account.name += " B"
+        code = account.external_code
+        account.external_code = " B"
         session.commit()
-        account.name = name
+        account.external_code = code
         session.commit()
         retired = section_coverage_assert(session, renew(raw, accepted), "unknown")
         assert retired["acceptance_state"] == "retired" and retired["revision"] == 2
@@ -2679,7 +2679,7 @@ def test_coupon_v3_dependency_retirement_late_failure_rolls_back_all_tables(data
 
         event.listen(type(session), "after_flush_postexec", fail)
         try:
-            session.get(Account, raw.account_id).name += " failed B"
+            session.get(Account, raw.account_id).external_code = "failed B"
             with pytest.raises(RuntimeError, match="after-retirement failure"):
                 session.commit()
             session.rollback()

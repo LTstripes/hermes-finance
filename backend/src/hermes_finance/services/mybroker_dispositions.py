@@ -494,6 +494,9 @@ def _after_create(_metadata, connection, **_kwargs):
     from hermes_finance.services.mybroker_corrections import install_sql_guards as correction_guards
 
     correction_guards(connection)
+    from hermes_finance.broker_scope_schema import install
+
+    install(connection)
 
 
 def install_hooks():

@@ -73,7 +73,11 @@ CONTRACT_V3 = "broker_money_v3"
 MONEY_CONTRACTS = {CONTRACT, CONTRACT_V2, CONTRACT_V3}
 
 
-def material(row):
+def material(row, *, legacy=False):
+    from hermes_finance.services.broker_proof_scopes import FIELDS, projected
+
+    if not legacy and row is not None and row.__tablename__ in FIELDS:
+        return projected(row.__tablename__, material(row, legacy=True))
     return (
         {
             c.name: str(getattr(row, c.name)) if getattr(row, c.name) is not None else None
@@ -888,6 +892,8 @@ def _plan(session, intent, originals):
             for occurrence in occurrences
         ):
             reasons.add("broker_source_payout_occurrence_declined")
+        if decision.operation == "reaffirm" and target_plan["target_id"] is None:
+            reasons.add("existing_target_required")
         target_identity = (decision.role, target_plan["target_id"])
         if target_plan["target_id"] is not None:
             if target_identity in selected_targets:

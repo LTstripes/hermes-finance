@@ -624,6 +624,21 @@ class MyBrokerCorrectionChange(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
 
 
+class BrokerProofMark(Base):
+    """Scoped SQL change sequence and one-time historical digest equivalences."""
+
+    __tablename__ = "broker_proof_marks"
+    __table_args__ = (
+        Index("ix_broker_proof_subject", "subject", "id"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    subject: Mapped[str] = mapped_column(String(128), nullable=False)
+    current_digest: Mapped[str | None] = mapped_column(String(64))
+    legacy_digest: Mapped[str | None] = mapped_column(String(64))
+
+
 class HistoricalOwnerFlow(Base):
     """Immutable account-boundary core. Its tuple is not an economic identity."""
 

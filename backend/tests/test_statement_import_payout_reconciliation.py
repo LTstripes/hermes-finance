@@ -131,6 +131,20 @@ def accept(client, intent, request, provider_key=None):
     return get.json(), payload
 
 
+def test_instrument_comment_preserves_money_and_settlement(database, settlement):
+    from hermes_finance.persistence import InvestmentCashFlow
+
+    client, intent = settlement
+    accepted, _ = accept(client, intent, "paid-comment")
+    with database.session_factory() as session:
+        ident = session.get(InvestmentCashFlow, intent["investment_cash_flow_id"]).instrument_id
+    for note in ("payment annotation", "payment annotation", ""):
+        assert client.patch(f"/api/instruments/{ident}", json={"notes": note}).status_code == 200
+        read = client.get("/api/broker-months/paid-comment").json()
+        assert read["relations"] == accepted["relations"]
+        assert read["relations"][0]["state"] == "paid"
+
+
 def test_api_separate_retirement_reaffirmation_chain_and_read_only_replay(database, settlement):
     client, intent = settlement
     r1, payload = accept(client, intent, "R1")
@@ -289,6 +303,13 @@ def test_dividend_v2_native_only_exact_net_tax_unknown_and_distinguishable_event
             for e in proof["dividend_evidence"]
         )
         assert "Дивиденды за" not in session.get(BrokerMonthApply, "dividends-v2").projection_json
+    assert (
+        client.patch(f"/api/instruments/{stock}", json={"notes": "Dividend annotation"}).status_code
+        == 200
+    )
+    assert all(
+        t["effective"] for t in client.get("/api/broker-months/dividends-v2").json()["targets"]
+    )
     assert (
         client.get("/api/broker-months/dividends-v2").json()["contract_version"]
         == "broker_money_v2"

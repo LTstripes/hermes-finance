@@ -354,7 +354,7 @@ def test_v3_section_aba_closed_retirement_replay_and_explicit_reaffirm(database,
                 == "accepted"
             )
         row, field, replacement = {
-            "account": (session.get(Account, intent.account_id), "name", "synthetic ABA"),
+            "account": (session.get(Account, intent.account_id), "external_code", "synthetic ABA"),
             "cash": (session.scalar(select(CashBalance)), "amount_kopecks", 40001),
             "source": (
                 session.get(MyBrokerImport, section["import_id"]),
@@ -470,7 +470,7 @@ def test_v3_withdrawal_broken_support_stales_on_new_section_and_stale_apply_atom
         attested = attest(session, intent)
         stale = preview_historical_owner_flow(session, attested)
         account = session.get(Account, intent.account_id)
-        account.name += " changed"
+        account.external_code = " changed"
         session.commit()
         before = _all_month_tables(database)
         with pytest.raises(MyBrokerError, match="preview_stale"):
@@ -489,7 +489,7 @@ def test_v3_withdrawal_broken_support_stales_on_new_section_and_stale_apply_atom
     with database.session_factory() as session:
         accepted = accept(session, attest(session, intent))["readback"]
         account = session.get(Account, intent.account_id)
-        account.name += " broken"
+        account.external_code = " broken"
         session.commit()
         retired = read_historical_owner_flow(session, accepted["flow_id"])
         revoke = OwnerFlowIntent(

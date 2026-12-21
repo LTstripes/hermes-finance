@@ -452,8 +452,12 @@ def _statement_proof_blockers(session, receipt, proof):
             or bonus_refs[0]["row_fingerprint"] != review.row_fingerprint
         ):
             return ["broker_bonus_occurrence_changed"]
+    from hermes_finance.services.broker_proof_scopes import projected
+
     for old in statement.get("instruments", []):
-        if money.material(session.get(Instrument, int(old["id"]), populate_existing=True)) != old:
+        if money.material(
+            session.get(Instrument, int(old["id"]), populate_existing=True)
+        ) != projected("instruments", old):
             return ["statement_money_instrument_changed"]
     non_bond_targets = [
         t

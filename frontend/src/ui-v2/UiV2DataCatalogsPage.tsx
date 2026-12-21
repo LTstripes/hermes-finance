@@ -10,7 +10,7 @@ import {
   listAccounts,
   updateAccount,
 } from "../api/accounts";
-import { formatApiError } from "../api/client";
+import { apiRequest, formatApiError } from "../api/client";
 import {
   deleteInstrumentMapping,
   deleteInstrumentMappingExclusion,
@@ -68,6 +68,48 @@ const ACCOUNT_STATUS_LABELS: Record<string, string> = {
   closed: "Закрыт",
   hidden: "Скрыт",
 };
+
+async function confirmBrokerImpact(
+  kind: "accounts" | "instruments",
+  row: Account | Instrument,
+  patch: AccountUpdatePayload | InstrumentUpdatePayload,
+) {
+  const keys =
+    kind === "accounts"
+      ? ["account_type", "external_code", "status"]
+      : ["name", "instrument_type", "isin", "currency", "is_active"];
+  const changed = Object.fromEntries(
+    Object.entries(patch).filter(
+      ([key, value]) => keys.includes(key) && value != null && value !== Reflect.get(row, key),
+    ),
+  );
+  if (!Object.keys(changed).length) return true;
+  const impacts = await apiRequest<{ account: string; date: string; role: string }[]>(
+    `/api/${kind}/${row.id}/broker-impact-preview`,
+    { method: "POST", body: changed },
+  );
+  if (!impacts.length) return true;
+  const labels: Record<string, string> = {
+    sections: "разделы выписки",
+    account_funding: "пополнение",
+    coupon: "купон",
+    dividend: "дивиденд",
+    trade: "сделка",
+    account_fee: "комиссия",
+    broker_bonus: "бонус",
+  };
+  const items = impacts.map(
+    ({ account, date, role }) => `${account} · ${date} · ${labels[role] ?? "операция"}`,
+  );
+  return window.confirm(
+    [
+      "После изменения привязки потребуется заново сверить операции с оригиналом.",
+      ...items,
+      "Денежные факты сохранятся. До сверки могут измениться суммы подтверждённых пополнений и доступность доходности. Для закрытого месяца может потребоваться повторное открытие.",
+      "Сохранить изменение?",
+    ].join("\n"),
+  );
+}
 
 function accountStatusTone(status: string): string {
   if (status === "active") return "ok";
@@ -362,8 +404,10 @@ export default function UiV2DataCatalogsPage() {
     setFormBusy(true);
     setFormError(null);
     try {
-      if (editingAccount) await updateAccount(editingAccount.id, payload);
-      else await createAccount(payload as AccountCreatePayload);
+      if (editingAccount) {
+        if (!(await confirmBrokerImpact("accounts", editingAccount, payload))) return;
+        await updateAccount(editingAccount.id, payload);
+      } else await createAccount(payload as AccountCreatePayload);
       setAccountDialogOpen(false);
       setEditingAccount(null);
       await loadAccounts();
@@ -380,8 +424,10 @@ export default function UiV2DataCatalogsPage() {
     setFormBusy(true);
     setFormError(null);
     try {
-      if (editingInstrument) await updateInstrument(editingInstrument.id, payload);
-      else await createInstrument(payload as InstrumentCreatePayload);
+      if (editingInstrument) {
+        if (!(await confirmBrokerImpact("instruments", editingInstrument, payload))) return;
+        await updateInstrument(editingInstrument.id, payload);
+      } else await createInstrument(payload as InstrumentCreatePayload);
       setInstrumentDialogOpen(false);
       setEditingInstrument(null);
       await loadInstruments();
@@ -396,6 +442,7 @@ export default function UiV2DataCatalogsPage() {
     setActionBusy(true);
     setActionError(null);
     try {
+      if (!(await confirmBrokerImpact("accounts", account, { status }))) return;
       await updateAccount(account.id, { status });
       await loadAccounts();
     } catch (error) {
@@ -409,6 +456,7 @@ export default function UiV2DataCatalogsPage() {
     setActionBusy(true);
     setActionError(null);
     try {
+      if (!(await confirmBrokerImpact("instruments", instrument, { is_active: isActive }))) return;
       await updateInstrument(instrument.id, { is_active: isActive });
       await loadInstruments();
     } catch (error) {

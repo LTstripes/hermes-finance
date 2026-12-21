@@ -363,10 +363,11 @@ def test_durable_proof_existing_catalogue_aba_uses_v1_tail_without_duplicate_clo
     before = tokens()
     with db.engine.begin() as connection:
         connection.execute(
-            text("UPDATE accounts SET name='Synthetic changed' WHERE id=:id"), {"id": account_id}
+            text("UPDATE accounts SET external_code='Synthetic changed' WHERE id=:id"),
+            {"id": account_id},
         )
         connection.execute(
-            text("UPDATE accounts SET name='Synthetic ABA' WHERE id=:id"), {"id": account_id}
+            text("UPDATE accounts SET external_code=NULL WHERE id=:id"), {"id": account_id}
         )
     after = tokens()
     assert after[0] > before[0] and after[1:] == before[1:]

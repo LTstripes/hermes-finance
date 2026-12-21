@@ -227,6 +227,19 @@ def get_instrument_endpoint(
     return _response_from_instrument(get_instrument(session, instrument_id))
 
 
+@router.post("/{instrument_id}/broker-impact-preview")
+def preview_broker_impact(
+    instrument_id: int, payload: InstrumentUpdate, session: Session = Depends(session_for_request)
+) -> list[dict[str, str]]:
+    from hermes_finance.database import coherent_read_snapshot
+    from hermes_finance.services.broker_proof_scopes import catalogue_impact
+
+    with coherent_read_snapshot(session):
+        return catalogue_impact(
+            session, get_instrument(session, instrument_id), payload.model_dump(exclude_none=True)
+        )
+
+
 @router.patch("/{instrument_id}", response_model=InstrumentResponse)
 def update_instrument_endpoint(
     instrument_id: int,

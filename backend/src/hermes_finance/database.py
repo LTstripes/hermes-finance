@@ -318,13 +318,13 @@ def create_database(database_path: Path) -> Database:
     from hermes_finance.source_return_proof_schema import install_hooks as proof_hooks
 
     intake_hooks()
+    proof_hooks()
     skip_hooks()
     install_hooks()
     owner_hooks()
     cash_hooks()
     portfolio_hooks()
     money_hooks()
-    proof_hooks()
     actual_payout_hooks()
     payout_link_hooks()
     resolved_path = database_path.expanduser().resolve()

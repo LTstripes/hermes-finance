@@ -617,6 +617,16 @@ def preview(session, intent):
         return _plan(session, intent)
 
 
+def _same_dependencies(current, frozen):
+    from hermes_finance.services.broker_proof_scopes import projected
+
+    return current == {
+        **frozen,
+        "account": projected("accounts", frozen["account"]),
+        "instrument": projected("instruments", frozen["instrument"]),
+    }
+
+
 def relation_state(session, link):
     if link.retired_request_id:
         return "retired"
@@ -631,7 +641,7 @@ def relation_state(session, link):
         return "stale"
     return (
         "paid"
-        if dependency == proof["dependency"] and not dependency["money_blockers"]
+        if _same_dependencies(dependency, proof["dependency"]) and not dependency["money_blockers"]
         else "stale"
     )
 
@@ -691,7 +701,9 @@ def _distinct_current(session, actual, kind, forecast):
             PayoutIntent.model_validate(proof["intent"]),
             exclude_request=receipt.request_id,
         )
-        return dependency == proof["dependency"] and not dependency["money_blockers"]
+        return (
+            _same_dependencies(dependency, proof["dependency"]) and not dependency["money_blockers"]
+        )
     except (MyBrokerError, KeyError, ValueError):
         return False
 

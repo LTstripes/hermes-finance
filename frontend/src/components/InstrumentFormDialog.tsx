@@ -119,7 +119,7 @@ export function InstrumentFormDialog({
       if (normalizedNominal) {
         payload.nominal_value = { amount: normalizedNominal, currency: normalizedCurrency };
       }
-      if (notes.trim()) payload.notes = notes.trim();
+      if (notes.trim() !== (instrument.notes ?? "")) payload.notes = notes.trim();
       await onSubmit(payload);
       return;
     }

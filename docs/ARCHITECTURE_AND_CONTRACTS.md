@@ -2608,6 +2608,37 @@ Missing registration bridges can be created with an explicit create-only registr
 write; an existing different ISIN is never silently reassigned. Source cash is not
 incremented by these payouts, and missing gross/tax components remain NULL.
 
+### Catalogue changes and historical broker proof (#1427)
+
+| Proof | Material dependencies |
+| --- | --- |
+| Section disposition | Original bytes and parser, period, source projection, same-account overlapping imports, accepted aliases and their mapping history, mapped accounts and securities, scoped financial dependency receipts. |
+| Money and H2-A1 funding | Exact source row, amount, direction, date, currency, account, occurrence ownership, original H2 version, claims and account-boundary support. Section-aware H2-A1 additionally binds current section heads. |
+| Coupon, dividend and trade | Source occurrence and target facts, security identity, amount, posting date, currency, relevant trade or payment revisions, competing facts, PDF support and registration bridge where applicable. |
+| Payout reconciliation | The existing Money fact and its supporting source, actual/forecast pair, candidate set, mappings, period and reconciliation history. A lost settlement confirmation does not create or remove a cash fact. |
+| H2-A2 and portfolio evidence | Frozen interval, membership, supporting sources, applicable H2, coupon and trade evidence, conflicts and separate review. Confirming a payment again cannot restore coverage. |
+
+Account identity uses ID, type, active status and external code. Security identity
+uses ID, ISIN, type, currency, activity and the security name used to resolve
+issuer and source candidates. Registration identity uses ID, number and ISIN.
+Account display names, notes, registry comments and save timestamps, current
+inclusion flags, ticker, legacy quote code, nominal and manual-price preferences
+cannot retire these confirmations. Current analytics still use their own inputs.
+
+Migration 0084 keeps original signed receipts intact. It pairs historical and
+projected digests calculated on the same current data, never on an assumed valid
+receipt. Section marks advance on material SQL changes in the affected source
+scope, including a change followed by a reversal. Unrelated imports, edits and
+ordinary rereads do not advance them. Rebuilding a historical H2-A2 envelope
+retains its signed security representation only when the material fields match.
+A retired assertion requires fresh original-bound review of the same target.
+Reaffirmation without an existing target cannot create a new cash event.
+
+The optional read-only POST routes under `/api/accounts/{account_id}/broker-impact-preview`
+and `/api/instruments/{instrument_id}/broker-impact-preview` take the matching
+PATCH body and list affected account names, dates and roles. They do not grant
+write authority. Existing PATCH, original Preview, Apply, GET and Reopen rules apply.
+
 The Money Preview requires original bytes for the complete accepted overlapping
 source union. Original observations guide specific instrument/payment/boundary
 review; they do not mint payment identity from date, amount or narrative. The server
