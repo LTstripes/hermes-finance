@@ -105,3 +105,26 @@ def finish_review(report, *, detailed):
         "Доходность к погашению или оферте берите из bond_review, фактический результат из clean_returns. "
         "На пробелы указывают missing и reason_codes. Дополнительные области одного предупреждения указаны в additional_scopes.",
     }
+
+
+def validate_freshness_refs(report):
+    """Check cross-references after structural verification of the public download."""
+    from hermes_finance.services.ai_review_payloads import PayloadReferenceError
+
+    notes = report["reading_notes"]
+    profiles = notes["freshness_profiles"]
+    section = report["sections"]["instrument_reference_data"]["data"] or {}
+    for record in section.get("instruments", []):
+        for row in (record, *record["events"]):
+            if "freshness_ref" not in row:
+                continue
+            idx = row["freshness_ref"]
+            if notes["detail"] != "compact" or type(idx) is not int or not 0 <= idx < len(profiles):
+                raise PayloadReferenceError("invalid freshness reference")
+            fields = profiles[idx]["fields"]
+            if (
+                not fields
+                or len(fields) != len(set(fields))
+                or set(fields).intersection(row["field_freshness"])
+            ):
+                raise PayloadReferenceError("ambiguous freshness reference")

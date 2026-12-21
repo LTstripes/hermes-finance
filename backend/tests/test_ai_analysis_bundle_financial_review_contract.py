@@ -519,3 +519,74 @@ def test_historical_v1_4_report_remains_losslessly_expandable(report):
     normalized = payloads.normalize_source_payloads(report)
     validate_ai_financial_review(normalized)
     assert payloads.expand_source_payloads(normalized) == report
+
+
+def test_reference_compaction_preserves_outlier_clocks_gaps_and_portfolio_scope():
+    from hermes_finance.services.ai_compact_review import finish_review, validate_freshness_refs
+
+    common = "2024-01-01T00:00:00Z"
+    late = "2024-03-02T00:00:00Z"
+    clocks = {**dict.fromkeys(("amount", "type", "start", "end", "currency"), common), "date": late}
+    gap = [{"from": "2024-03-01", "to": "2024-03-10"}]
+    detail = {
+        "successful_windows": [{"from": "2000-03-01", "to": "2000-03-10"}],
+        "failed_windows": gap,
+        "response_completeness": "partial",
+    }
+    row = {
+        "instrument_ref": "inst-1",
+        "field_freshness": clocks,
+        "events": [
+            {"field_freshness": clocks, "observed_in_latest_attempt": False, "last_seen_at": late}
+            for _ in range(20)
+        ],
+        "coverage": {"events": {"status": "partial", "types": {"coupons": detail}}},
+    }
+    report = {
+        "warnings": [
+            {"scope": key, "code": "data_gap", "message": "gap", "severity": "warning"}
+            for key in ("a", "b")
+        ],
+        "sections": {
+            "current_portfolio": {
+                "data": {"positions": [{"instrument_ref": "inst-1", "quantity": "2"}]}
+            },
+            "clean_returns": {"weighted_holding_days": "1.123450000", "amount": "0.01000"},
+            "instrument_reference_data": {
+                "data": {"instruments": [row, dict(row, instrument_ref="inst-2")]}
+            },
+        },
+    }
+    full = deepcopy(report)
+    finish_review(full, detailed=True)
+    finish_review(report, detailed=False)
+    validate_freshness_refs(full)
+    validate_freshness_refs(report)
+    notes = report["reading_notes"]
+    assert notes["portfolio"] == {"held": ["inst-1"], "not_in_snapshot": ["inst-2"]}
+    assert len(notes["freshness_profiles"]) == 1
+    assert len(report["warnings"]) == 1 and report["warnings"][0]["additional_scopes"] == ["b"]
+    assert report["sections"]["clean_returns"] == {
+        "weighted_holding_days": "1.1235",
+        "amount": "0.01000",
+    }
+    assert row["coverage"]["events"]["types"]["coupons"] == dict(
+        successful_count=1, failed_windows=gap, response_completeness="partial"
+    )
+    assert len(row["events"]) == 20
+    event = row["events"][0]
+    profile = notes["freshness_profiles"][event["freshness_ref"]]
+    assert {
+        **dict.fromkeys(profile["fields"], profile["checked_at"]),
+        **event["field_freshness"],
+    } == clocks
+    assert not event["observed_in_latest_attempt"] and event["last_seen_at"] == late
+    assert "2000-03-01" in canonical_json(full) and "2000-03-01" not in canonical_json(report)
+    assert len(canonical_json(report).encode()) < len(canonical_json(full).encode())
+    event["freshness_ref"] = 1
+    with pytest.raises(payloads.PayloadReferenceError):
+        validate_freshness_refs(report)
+    event["freshness_ref"] = 0
+    event["field_freshness"] = {"type": late}
+    with pytest.raises(payloads.PayloadReferenceError):
+        validate_freshness_refs(report)

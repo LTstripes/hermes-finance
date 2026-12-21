@@ -210,6 +210,10 @@ def validate_ai_financial_review(report: dict[str, object]) -> None:
         Draft202012Validator(_schema(version), format_checker=FormatChecker()).validate(report)
         if version in ai_review_payloads.VERSIONS:
             ai_review_payloads.validate_source_payload_refs(report)
+        elif version in (SCHEMA_VERSION, COMPARISON_VERSION):
+            from hermes_finance.services.ai_compact_review import validate_freshness_refs
+
+            validate_freshness_refs(report)
     except (ValidationError, ai_review_payloads.PayloadReferenceError) as error:
         raise AiFinancialReviewValidationError(
             "generated AI financial review failed schema validation"
@@ -1341,7 +1345,14 @@ def _portfolio_data(
                 "notes": _text(row.notes) if row is not None else None,
             }
         )
-    cash_balances.sort(key=lambda item: (str(item["account_ref"]), str(item["name"])))
+    # Keep unassigned cash first even when opaque real account refs start with digits.
+    cash_balances.sort(
+        key=lambda item: (
+            item["account_ref"] in real_account_refs,
+            str(item["account_ref"]),
+            str(item["name"]),
+        )
+    )
 
     valuation = _mapping(
         bundle_portfolio.get("valuation_freshness"),
