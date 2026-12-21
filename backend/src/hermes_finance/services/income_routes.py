@@ -371,6 +371,8 @@ def read(session, month, *, include_material=False):
         )
     }
     saved = {key: json.loads(r.allocations_json) for key, r in latest.items()}
+    # A disputed link holds its share until the owner explicitly releases
+    # it. Otherwise a later restoration could silently double-assign it.
     used = defaultdict(int)
     for override in saved.values():
         used[override["purchase_key"]] += int(override["purchased_kopecks"])
@@ -438,6 +440,7 @@ def read(session, month, *, include_material=False):
             rule_from=rule["effective_from"] if eligible else None,
             allocation_id=latest[key].id if override else None,
             allocation_basis=basis,
+            stale_purchase_kopecks=override["purchased_kopecks"] if linked and not valid else None,
             allocation=override if valid else None,
             purchases=options,
         )
@@ -508,12 +511,27 @@ def allocation_plan(session, change):
         raise ValueError("payment_changed")
     data = read(session, month, include_material=True)
     item = next((p for p in data["payments"] if p["income_key"] == change.income_key), None)
-    if (
-        not item
-        or item["allocation_id"] != change.allocation_id
-        or item["payment_basis"] == "unresolved"
-        or not data["balanced"]
-    ):
+    if not item or item["allocation_id"] != change.allocation_id or not data["balanced"]:
+        raise ValueError("payment_changed")
+    if change.kind == "release_purchase":
+        if not item["stale_purchase_kopecks"]:
+            raise ValueError("payment_changed")
+        previous = session.get(IncomeAllocation, change.allocation_id)
+        parts = json.loads(previous.allocations_json)
+        parts.update(purchase_key=None, purchased_kopecks="0")
+        # Copy the original signatures, never attest the disputed payment.
+        return dict(blockers=[], binding=digest(item)), [
+            IncomeAllocation(
+                income_key=previous.income_key,
+                cash_flow_id=previous.cash_flow_id,
+                deposit_id=previous.deposit_id,
+                income_id=previous.income_id,
+                fact_signature=previous.fact_signature,
+                source_signature=previous.source_signature,
+                allocations_json=json.dumps(parts, sort_keys=True),
+            )
+        ]
+    if item["payment_basis"] == "unresolved":
         raise ValueError("payment_changed")
     parts = change.model_dump(exclude={"kind", "month_id", "income_key", "allocation_id"})
     if parts == item["allocation"] and item["allocation_basis"] != "stale":

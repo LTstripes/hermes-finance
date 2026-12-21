@@ -33,6 +33,7 @@ export type Payment = Distribution & {
   rule_from: string | null;
   allocation_basis: string;
   allocation_id: number | null;
+  stale_purchase_kopecks?: string | null;
   allocation: Allocation | null;
   purchases: {
     purchase_key: string;

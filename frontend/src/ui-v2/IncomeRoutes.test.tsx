@@ -156,3 +156,75 @@ it("shows a changed bank confirmation and keeps the owner's saved split availabl
   expect(screen.getByRole("alert").textContent).toContain("Подтверждение банка изменилось");
   expect(screen.getByLabelText(/Переведено на свой счёт/)).toHaveValue("5.00");
 });
+
+it("lets the owner release a disputed purchase without editing an unsupported payout", async () => {
+  const save = vi.fn();
+  const totals = {
+    received_kopecks: "8700",
+    by_rule_kopecks: "0",
+    purchase_within_rule_kopecks: "0",
+    purchase_outside_rule_kopecks: "0",
+    confirmed_operations_kopecks: "0",
+    capitalized_kopecks: "0",
+    to_card_kopecks: "0",
+    spent_kopecks: "0",
+    available_kopecks: "0",
+    unknown_kopecks: "8700",
+  };
+  const payment = {
+    ...totals,
+    kind: "dividend",
+    account_name: "Брокерский",
+    payment_basis: "unresolved",
+    allocation_basis: "stale",
+    income_key: "abc",
+    allocation_id: 1,
+    purchases: [],
+    allocation: null,
+    stale_purchase_kopecks: "5555" as string | null,
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit) => {
+      if (url.includes("/savings/")) return Response.json({ as_of: null, records: [] });
+      if (url.endsWith("/preview"))
+        return Response.json({ confirmation_digest: "review", blockers: [] });
+      if (url.endsWith("/apply")) {
+        save(JSON.parse(String(init.body)));
+        payment.stale_purchase_kopecks = null;
+        payment.allocation_id = 2;
+        return Response.json({ saved: true });
+      }
+      return Response.json({
+        month_id: 10,
+        period: "2030-11",
+        balanced: true,
+        accounts: [],
+        rules: [],
+        totals,
+        payments: [payment],
+      });
+    }),
+  );
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <MemoryRouter>
+        <IncomeRoutesPanel monthId={10} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByText(/Распределение выплат и правило/));
+  fireEvent.click(await screen.findByText(/проверь распределение/));
+  expect(screen.queryByLabelText(/Переведено на свой счёт/)).toBeNull();
+  fireEvent.click(screen.getByText(/Снять прежнюю связь с покупкой/));
+  fireEvent.click(screen.getByRole("button", { name: "Предпросмотр" }));
+  const confirm = await screen.findByRole("button", { name: "Подтвердить и сохранить" });
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(confirm);
+  await waitFor(() => expect(screen.queryByText(/Снять прежнюю связь с покупкой/)).toBeNull());
+  expect(save).toHaveBeenCalledExactlyOnceWith({
+    confirmation_digest: "review",
+    attested: true,
+    change: { kind: "release_purchase", month_id: 10, income_key: "abc", allocation_id: 1 },
+  });
+});

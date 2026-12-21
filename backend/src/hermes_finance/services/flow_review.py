@@ -232,8 +232,14 @@ def month_rows(session, months, accounts):
     if not months or not accounts:
         return []
     start, end = months[0].period_start, months[-1].period_end
-    account_ids = {a["account_id"] for a in accounts}
-    events = flow_authority.history(session, start, end, account_ids)
+    # Only an effective pair consumes a bank row. Its broker side can fall
+    # just outside the visible interval, or belong to a different account.
+    events = flow_authority.history(session, *flow_authority.bank_window(start, end))
+    linked = {
+        event["bank_id"]
+        for event in events
+        if event["scope"] == "outside" and event["bank_id"] is not None
+    }
     owned = {
         (o.import_id, o.ordinal) for o in session.scalars(select(HistoricalOwnerFlowOccurrence))
     }
@@ -339,7 +345,6 @@ def month_rows(session, months, accounts):
             for r in a["events"]
         )
         missing = sum(r["cash"] == "unknown" or r["in_kind"] == "unknown" for r in relevant)
-        linked = {c["bank_id"] for a in rows for r in a["events"] for c in r.get("candidates", [])}
         result.append(
             dict(
                 month_id=month.id,
