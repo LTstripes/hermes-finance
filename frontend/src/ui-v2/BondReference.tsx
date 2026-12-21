@@ -5,6 +5,7 @@ import styles from "./OwnerReference.module.css";
 
 const url = "/api/owner-reference/bonds";
 const fields: Record<string, string> = {
+  reference_conflict: "Расхождение с поставщиком",
   issuer: "Эмитент",
   group: "Группа",
   series: "Выпуск",
@@ -67,7 +68,13 @@ type Card = {
   checked_on: string | null;
   next_rating_check: string | null;
   missing: string[];
-  positions: { yields: Yield[] }[];
+  positions: {
+    holding: number;
+    yields: Yield[];
+    basis: { dirty_unit_kopecks: number | null; price_date: string | null };
+    confirmed_quote: { dirty_unit_kopecks: number | null } | null;
+  }[];
+  provider: Record<string, unknown>;
   current: Record<string, unknown>;
   history: {
     revision: number;
@@ -89,6 +96,8 @@ type Preview = {
   }[];
 };
 function label(key: string) {
+  if (key.startsWith("schedule.") || key.startsWith("offer_schedule."))
+    return fields[key.split(".")[0]];
   return (
     fields[key] ??
     (key.startsWith("rating.") ? "Рейтинг" : key.startsWith("quote.") ? "Котировка" : "Условия")
@@ -109,8 +118,22 @@ function display(key: string, v: unknown): string {
         r.value,
         r.unit === "percent" ? "%" : "₽",
         r.basis === "dirty" ? "с НКД" : "без НКД",
+        r.accrued_unit_kopecks == null
+          ? "НКД не указан"
+          : `НКД ${Number(r.accrued_unit_kopecks) / 100} ₽`,
       ].join(" ");
-    return Array.isArray(r.payments) ? r.payments.length + " выплат" : "—";
+    if (Array.isArray(r.payments))
+      return [
+        r.settlement_date,
+        r.complete ? "полный" : "частичный",
+        r.redemption_kopecks ? `выкуп ${Number(r.redemption_kopecks) / 100} ₽` : "",
+        ...r.payments.map(
+          (p) => `${p.date} купон ${p.coupon_kopecks / 100} ₽, тело ${p.principal_kopecks / 100} ₽`,
+        ),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    return "—";
   }
   return key === "nominal_kopecks" ? Number(v) / 100 + " ₽" : (values[String(v)] ?? String(v));
 }
@@ -126,14 +149,29 @@ function facts(card: Card) {
           {label(k)} · {display(k, v)}
         </div>
       ))}
-      {card.positions[0]?.yields.map((r) => (
-        <p key={r.type}>
-          {r.type === "offer" ? "К оферте" : "К погашению"} ·{" "}
-          {r.percent !== null
-            ? r.percent + " % годовых до налогов и комиссий"
-            : (reasons[r.reason_codes[0]] ?? "нужна сверка")}
-        </p>
+      {Object.entries(card.provider ?? {}).map(([k, v]) => (
+        <div key={k}>
+          По данным поставщика · {label(k)} · {display(k, v)}
+        </div>
       ))}
+      {card.positions.map((position, index) => {
+        const unit =
+          position.confirmed_quote?.dirty_unit_kopecks ?? position.basis.dirty_unit_kopecks;
+        return (
+          <div key={position.holding}>
+            {card.positions.length > 1 && <strong>Позиция {index + 1}</strong>}
+            {unit != null && <p>Полная цена за штуку · {unit / 100} ₽</p>}
+            {position.yields.map((r) => (
+              <p key={r.type}>
+                {r.type === "offer" ? "К оферте" : "К погашению"} ·{" "}
+                {r.percent !== null
+                  ? r.percent + " % годовых до налогов и комиссий"
+                  : (reasons[r.reason_codes[0]] ?? "нужна сверка")}
+              </p>
+            ))}
+          </div>
+        );
+      })}
       {card.missing.length > 0 && <p>Уточнить · {card.missing.map(label).join(", ")}</p>}
       {card.history.length > 0 && (
         <details>

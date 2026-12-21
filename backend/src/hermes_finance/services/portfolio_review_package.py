@@ -411,8 +411,12 @@ def _export_ref_maps(
     accounts = sorted(accounts, key=lambda item: (item.name, item.account_type, item.id))
     instruments = sorted(instruments, key=lambda item: (item.name, item.instrument_type, item.id))
     used: set[str] = set()
-    account_refs = {row.id: _bundle_slug("acct", row.name, used) for row in accounts}
-    instrument_refs = {row.id: _bundle_slug("inst", row.name, used) for row in instruments}
+    account_refs = {
+        row.id: _bundle_slug("acct", f"{n:04d}", used) for n, row in enumerate(accounts, 1)
+    }
+    instrument_refs = {
+        row.id: _bundle_slug("inst", f"{n:04d}", used) for n, row in enumerate(instruments, 1)
+    }
     return account_refs, instrument_refs
 
 

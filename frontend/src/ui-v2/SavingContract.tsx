@@ -131,13 +131,21 @@ export function SavingContract({
   if (!data || !row) return null;
   if (row.state === "multiple") return <small>Нужно уточнить связь договоров</small>;
   const t = row.terms;
+  const savedAction = t?.effective_on === data.as_of ? t.change : "confirm";
+  const replacing = savedAction === "replace";
   const a =
-    activity === "replace" || row.state === "check_rollover" || row.state === "redeemed" ? null : t;
+    (activity === "replace" && !replacing) ||
+    row.state === "check_rollover" ||
+    row.state === "redeemed"
+      ? null
+      : t;
   const same = a?.effective_on === data.as_of;
   function reset(v: string) {
     setActivity(v);
     setKind(
-      v === "replace" || row?.state === "check_rollover" ? "unknown" : (t?.term_kind ?? "unknown"),
+      (v === "replace" && !replacing) || row?.state === "check_rollover"
+        ? "unknown"
+        : (t?.term_kind ?? "unknown"),
     );
     setGoal(t?.purpose ?? "unknown");
     setError("");
@@ -149,7 +157,7 @@ export function SavingContract({
         className={styles.link}
         type="button"
         onClick={() => {
-          reset("confirm");
+          reset(savedAction);
           setEditing(true);
           dialog.current?.showModal();
         }}
@@ -288,10 +296,18 @@ export function SavingContract({
                   )}
                 {activity === "replace" && (
                   <>
-                    {field("returned", "Возвращено тело, ₽", null)}
-                    {field("interest", "Проценты, ₽", null)}
-                    {field("reused", "Из прежних сбережений, ₽", null)}
-                    {field("added", "Новые деньги, ₽", null)}
+                    {field(
+                      "returned",
+                      "Возвращено тело, ₽",
+                      replacing ? t?.returned_kopecks : null,
+                    )}
+                    {field("interest", "Проценты, ₽", replacing ? t?.interest_kopecks : null)}
+                    {field(
+                      "reused",
+                      "Из прежних сбережений, ₽",
+                      replacing ? t?.reused_kopecks : null,
+                    )}
+                    {field("added", "Новые деньги, ₽", replacing ? t?.added_kopecks : null)}
                   </>
                 )}
               </div>

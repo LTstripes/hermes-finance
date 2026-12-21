@@ -2,11 +2,46 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
+from sqlalchemy import func, select
+
+from hermes_finance.database import snapshot_read_result
 from hermes_finance.domain.xirr import XirrCashFlow, calculate_xirr
-from hermes_finance.persistence import Instrument
+from hermes_finance.persistence import BondFact, Instrument
+
+
+def _nominals(session, day):
+    def read():
+        stmt = (
+            select(BondFact)
+            .where(
+                BondFact.field.in_(("currency", "nominal_kopecks", "amortization")),
+                func.coalesce(BondFact.published_on, BondFact.checked_on) <= day,
+            )
+            .order_by(BondFact.id)
+        )
+        known = {}
+        for row in session.scalars(stmt):
+            known.setdefault(row.isin, {})[row.field] = row
+        result = {}
+        for isin, fields in known.items():
+            nominal = fields.get("nominal_kopecks")
+            if (
+                not nominal
+                or "currency" not in fields
+                or json.loads(fields["currency"].value_json) != "RUB"
+            ):
+                continue
+            if (
+                "amortization" in fields and json.loads(fields["amortization"].value_json) is False
+            ) or (nominal.published_on or nominal.checked_on) == day:
+                result[isin] = json.loads(nominal.value_json)
+        return result
+
+    return snapshot_read_result(session, "bond_nominals", day, read)
 
 
 def rounded(n):
@@ -42,6 +77,10 @@ def bond_price_basis(session, position, month, *, instrument=None):
     if p.reporting_month_id != month.id or p.price_date != month.snapshot_date or p.quantity <= 0:
         reasons.append("price_date_or_quantity_unverified")
         return result
+    if inst.isin:
+        result["nominal_kopecks"] = _nominals(session, month.snapshot_date).get(
+            inst.isin.strip().upper()
+        )
     qty = Decimal(p.quantity)
     total = p.market_value_kopecks
     unit = p.market_price_per_unit_kopecks
@@ -62,11 +101,17 @@ def bond_price_basis(session, position, month, *, instrument=None):
                 accrued_unit_kopecks=rounded(nkd / qty),
             )
         return result
+    if native and p.bond_nkd_basis == "excluded" and nkd is not None:
+        result.update(basis="clean", full_value_kopecks=total + nkd)
+        if unit is None:
+            reasons.append("clean_unit_missing")
+            return result
     if unit is None or nkd is None:
         reasons.append("clean_price_or_accrual_missing")
         return result
     # Legacy editor records accrued interest for the entire position once.
     if rounded(unit * qty) + (0 if native else nkd) != total:
+        result["full_value_kopecks"] = None
         reasons.append("position_value_conflict")
         return result
     result.update(
@@ -130,8 +175,22 @@ def redemption_yield(facts, basis, day, *, offer=False):
         reasons.append("coupon_path_unknown")
     if not offer and (facts.get("perpetual") is not False or facts.get("offer_status") != "none"):
         reasons.append("redemption_terms_unconfirmed")
+    if facts.get("offer_status") == "none" and any(
+        facts.get(k) for k in ("offer_date", "offer_window_start", "offer_window_end")
+    ):
+        reasons.append("offer_conflict")
     if offer and facts.get("offer_status") not in ("put", "call"):
         reasons.append("offer_not_confirmed")
+    if offer and facts.get("offer_status") == "put":
+        start, finish = facts.get("offer_window_start"), facts.get("offer_window_end")
+        if (
+            not start
+            or not finish
+            or start > finish
+            or finish < str(day)
+            or finish > (facts.get("offer_date") or "")
+        ):
+            reasons.append("offer_window_unverified")
     end = facts.get("offer_date" if offer else "maturity_date")
     if not end or end <= day.isoformat():
         reasons.append("redemption_date_missing")
@@ -143,6 +202,18 @@ def redemption_yield(facts, basis, day, *, offer=False):
         or any(item["date"] <= day.isoformat() for item in schedule["payments"])
         or not facts.get("nominal_kopecks")
         or sum(i["principal_kopecks"] for i in schedule["payments"]) != facts["nominal_kopecks"]
+        or (
+            facts.get("coupon_type") == "zero"
+            and any(p["coupon_kopecks"] for p in schedule["payments"])
+        )
+        or (
+            facts.get("coupon_type") == "fixed"
+            and not any(p["coupon_kopecks"] for p in schedule["payments"])
+        )
+        or (
+            facts.get("amortization") is not True
+            and any(p["principal_kopecks"] for p in schedule["payments"][:-1])
+        )
         or (offer and not schedule.get("redemption_kopecks"))
         or (not offer and schedule.get("redemption_kopecks") is not None)
     ):

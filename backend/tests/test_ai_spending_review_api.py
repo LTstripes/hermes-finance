@@ -146,7 +146,7 @@ def test_sparse_history_in_one_read_snapshot_preserves_unknown_zero_and_full_sta
     assert response.headers["content-disposition"] == (
         'attachment; filename="hermes-ai-spending-review.json"'
     )
-    assert 0 < len(queries) <= 10
+    assert 0 < len(queries) <= 16
     assert all(in_transaction for _, in_transaction in queries)
     report = response.json()
     assert set(report) == {
@@ -165,7 +165,7 @@ def test_sparse_history_in_one_read_snapshot_preserves_unknown_zero_and_full_sta
     assert datetime.fromisoformat(report["generated_at"]).tzinfo
     assert report["export_pair_id"] is report["pair_scope"] is None
     assert report["schema_name"] == "hermes.finance.ai_spending_review"
-    assert report["schema_version"] == "1.2.0"
+    assert report["schema_version"] == "1.3.0"
     assert report["currency"] == "RUB"
     assert report["gaps"] == [{"from": "1901-01", "to": "2030-08"}]
     empty, entries, bank = report["months"]
@@ -179,6 +179,7 @@ def test_sparse_history_in_one_read_snapshot_preserves_unknown_zero_and_full_sta
     assert entries["statement_account_set"] is None and entries["statement_account_count"] == 0
     assert entries["by_source"] == {"expense_entries": "90071992547409.93"}
     assert entries["known_subtotal"] == entries["by_type"]["mandatory"] == "90071992547409.93"
+    assert bank.pop("analysis")["life"]["detail"] == "threshold"
     assert bank == {
         "month": MONTH,
         "coverage_kind": "statement_only",
@@ -377,6 +378,8 @@ def test_manual_duplicate_counts_only_statement_before_and_after_confirmation(db
     assert saved["sources"] == {"alfa_csv": 50_000}
     decision = next(row for row in saved["operations"] if row["id"] == manual["id"])
     assert decision["effective_action"] == "duplicate" and not decision["included"]
+    before, after = pending.pop("analysis"), confirmed.pop("analysis")
+    assert before["diary"] != after["diary"]
     assert confirmed == {**pending, "open_questions": 0}
 
 
@@ -432,8 +435,8 @@ def _read_zip(response):
         financial, spending = [json.loads(bundle.read(name)) for name in bundle.namelist()]
     schemas = Path(__file__).resolve().parents[2] / "docs" / "schemas"
     for data, schema in (
-        (financial, "ai_financial_review.v3_8"),
-        (spending, "ai_spending_review.v1_2"),
+        (financial, "ai_financial_review.v3_10"),
+        (spending, "ai_spending_review.v1_3"),
     ):
         spec = json.loads((schemas / (schema + ".schema.json")).read_text(encoding="utf-8"))
         Draft202012Validator(spec, format_checker=FormatChecker()).validate(data)

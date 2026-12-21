@@ -415,7 +415,10 @@ def _portfolio(session, sections, review, accounts, instruments, summarized):
         )
         reasons.update(row["reason_codes"])
     section.update(status="partial" if reasons else "included", reason_codes=sorted(reasons))
-    sections_coverage = {"status": section["status"], "reason_codes": section["reason_codes"]}
+    sections_coverage = {
+        "status": "partial" if reasons else "complete",
+        "reason_codes": section["reason_codes"],
+    }
     return sections_coverage
 
 

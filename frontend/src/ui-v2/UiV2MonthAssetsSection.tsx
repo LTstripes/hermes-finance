@@ -520,6 +520,7 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
       throw new Error("Список вкладов изменился во время чтения. Обнови данные ещё раз.");
     }
     const rows = requireMonthRows(result.data, monthId, "вкладов");
+    void termsQuery.refetch();
     const editsConfirmed = [...pendingDepositEdits.current].every(([id, intent]) =>
       matchesDepositIntent(
         rows.find((row) => row.id === id),
@@ -1195,7 +1196,13 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
               label=""
               title="Депозиты"
             >
-              <SavingTotals data={termsQuery.data} />
+              <SavingTotals
+                data={
+                  termsQuery.isSuccess && !termsQuery.isFetching && !depositTotalsUnconfirmed
+                    ? termsQuery.data
+                    : undefined
+                }
+              />
               {!readOnly && !closed && !depositsForeign && (
                 <AlfaDepositImport
                   monthId={monthId}
@@ -1265,7 +1272,8 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
                               else rowRefs.current.delete(row.id);
                             }}
                             onKeyDown={(event) => {
-                              if (busy) return;
+                              if (busy || !event.currentTarget.contains(event.target as Node))
+                                return;
                               if (event.key === "Escape" && editing) {
                                 event.preventDefault();
                                 cancelDeposit(row);
@@ -1283,7 +1291,13 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
                               {row.name}
                               <SavingContract
                                 key={row.id}
-                                data={termsQuery.data}
+                                data={
+                                  termsQuery.isSuccess &&
+                                  !termsQuery.isFetching &&
+                                  !depositTotalsUnconfirmed
+                                    ? termsQuery.data
+                                    : undefined
+                                }
                                 deposit={row.id}
                                 name={row.name}
                               />

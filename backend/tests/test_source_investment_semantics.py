@@ -11,6 +11,22 @@ from hermes_finance.services import source_investment_proofs as proofs
 # any parser, classification, payout-linking, Decimal/money/XIRR or evidence logic.
 # Whole files deliberately require review even for nonsemantic edits within them.
 SEMANTIC_MODULES = (
+    "services/bond_valuation.py",
+    "services/bond_facts.py",
+    "services/investment_reconciliation.py",
+    "services/investment_executions.py",
+    "services/investment_review.py",
+    "services/flow_authority.py",
+    "services/flow_partition.py",
+    "services/flow_values.py",
+    "services/flow_review.py",
+    "services/source_cash_coverage.py",
+    "services/source_cash_coverage_lifecycle.py",
+    "services/performance_availability.py",
+    "services/valuation_capture.py",
+    "services/valuation_points.py",
+    "services/historical_owner_flows.py",
+    "services/historical_owner_flow_lifecycle.py",
     "api/read_cache.py",
     "services/returns_home.py",
     "services/returns_overall.py",
@@ -100,9 +116,10 @@ SEMANTIC_MODULES = (
 # V5 carries dated redemption quantity and scopes structure-only confirmations;
 # compatibility with older proofs
 # requires independent review and unchanged account-proof dependencies.
+# V35 adds scoped membership and review of statement executions and valuations.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v34",
-    "02d0dc97b10ea88558c7ebc7d4781a3fe57831828e691a8cef286602aa32001e",
+    "source_investment_semantics_v35",
+    "ffa4b55cd16182aa1aecc8b7d964c8d24f27cd08b265da52b21e408230554d39",
 )
 
 

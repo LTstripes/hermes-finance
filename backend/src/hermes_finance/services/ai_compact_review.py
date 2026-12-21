@@ -36,14 +36,7 @@ def _coverage(item):
     return result
 
 
-def _deidentify(report, accounts, instruments):
-    names = {}
-    for prefix, refs in (("acct", accounts), ("inst", instruments)):
-        names.update(
-            {ref: f"{prefix}-{index}" for index, ref in enumerate(dict.fromkeys(refs.values()), 1)}
-        )
-    prefixes = sorted(names, key=len, reverse=True)
-
+def _deidentify(report):
     def visit(node, k=""):
         if isinstance(node, dict):
             for key, value in node.items():
@@ -51,12 +44,6 @@ def _deidentify(report, accounts, instruments):
         elif isinstance(node, list):
             return [visit(v, k) for v in node]
         elif isinstance(node, str):
-            if node in names:
-                return names[node]
-            if k == "event_ref":
-                for ref in prefixes:
-                    if node.startswith(ref + "-"):
-                        return names[ref] + node[len(ref) :]
             if k in {"account_name", "name", "short_name"} and re.search(r"(?:\d[ -]?){7,}", node):
                 return re.sub(r"(?:\d[ -]?){7,}", "…", node)
         return node
@@ -80,8 +67,8 @@ def _round_derived(node):
             _round_derived(value)
 
 
-def finish_review(report, accounts, instruments, *, detailed):
-    _deidentify(report, accounts, instruments)
+def finish_review(report, *, detailed):
+    _deidentify(report)
     profiles = []
     portfolio = report["sections"]["current_portfolio"]["data"] or {}
     active = {

@@ -2653,6 +2653,6 @@ def assemble_ai_financial_review(
     )
     report["savings"] = savings_report(session, current_month, account_ref_by_id)
     report = with_short_names(session, report)
-    finish_review(report, account_ref_by_id, instrument_ref_by_id, detailed=detailed_reference)
+    finish_review(report, detailed=detailed_reference)
     validate_ai_financial_review(report)
     return report

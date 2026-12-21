@@ -7,6 +7,7 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
@@ -20,7 +21,12 @@ from hermes_finance.persistence import (
     InstrumentReferenceData,
     PositionSnapshot,
 )
-from hermes_finance.services.bond_valuation import bond_price_basis, dated_quote, redemption_yield
+from hermes_finance.services.bond_valuation import (
+    bond_price_basis,
+    dated_quote,
+    redemption_yield,
+    rounded,
+)
 
 Text = Annotated[str, Field(min_length=1, max_length=160)]
 Kop = Annotated[int, Field(strict=True, ge=0, lt=10**14)]
@@ -179,6 +185,8 @@ def observations(bond):
         if key == "group":
             source = bond.group_source
             published = bond.group_published_on
+        if key in ("schedule", "offer_schedule"):
+            key += "." + value["settlement_date"]
         if key == "quote":
             source = value.pop("source")
             published = bond.quote.price_date
@@ -244,6 +252,10 @@ def review_batch(session, batch, today, *, confirm=None):
             if pub and pub > batch.checked_on:
                 raise ValueError("Публикация позже даты проверки")
             old = current.get(field)
+            if old and field.startswith("rating.") and old.published_on == pub:
+                # Optional omissions within the same publication are not revisions.
+                previous = json.loads(old.value_json)
+                value = previous | {k: v for k, v in value.items() if v is not None}
             data = _serial(value)
             if old and (
                 old.checked_on > batch.checked_on
@@ -373,6 +385,27 @@ def _saved_values(provider, mapping, isin):
     }
 
 
+def provider_values(observed):
+    result = {
+        k: observed[k] for k in ("maturity_date", "perpetual", "amortization") if k in observed
+    }
+    if observed.get("currency"):
+        result["currency"] = str(observed["currency"]).upper()
+    if observed.get("coupon_quantity_per_year") is not None:
+        result["coupons_per_year"] = observed["coupon_quantity_per_year"]
+    if observed.get("floating_coupon") is True:
+        result["coupon_type"] = "floating"
+    nominal = observed.get("nominal_current")
+    if isinstance(nominal, dict) and str(nominal.get("currency")).upper() == "RUB":
+        try:
+            amount = Decimal(str(nominal.get("amount"))) * 100
+            if amount.is_finite() and 0 < amount < 10**14 and amount == int(amount):
+                result["nominal_kopecks"] = int(amount)
+        except (InvalidOperation, ValueError):
+            pass
+    return result
+
+
 def _facts(rows, private):
     result = {"values": {}, "origins": {}}
     sources = []
@@ -440,14 +473,30 @@ def bond_report(session, month, *, today, accounts=None, instruments=None, only_
         inst = pairs[0][1]
         rows = timelines.get(isin, [])
         latest = {r.field: r for r in rows}
-        as_of = {r.field: r for r in rows if (r.published_on or r.checked_on) <= day}
+        # Keep the original publication date on a recheck of unchanged evidence.
+        dated = ("quote.", "schedule.", "offer_schedule.")
+        as_of = {
+            r.field: r
+            for r in rows
+            if (r.published_on or r.checked_on) <= day
+            and (not r.field.startswith(dated) or r.field.endswith("." + str(day)))
+        }
+        latest = {
+            k: r for k, r in latest.items() if not k.startswith(dated) or k.endswith("." + str(day))
+        }
         current = _facts(latest, private)
         values = current["values"]
         past = _facts(as_of, private)
-        historical = past["values"]
+        historical = dict(past["values"])
+        for name in ("schedule", "offer_schedule"):
+            historical[name] = historical.get(name + "." + str(day))
         provider = saved.get(inst.id)
         observed = _saved_values(provider, mappings.get(inst.id), isin)
-        missing = missing_fields(values)
+        reference = provider_values(observed)
+        conflicts = sorted(k for k in reference.keys() & values.keys() if reference[k] != values[k])
+        missing = missing_fields(reference | values)
+        if conflicts:
+            missing.append("reference_conflict")
         if not isin:
             missing.append("isin")
         if any(
@@ -473,14 +522,21 @@ def bond_report(session, month, *, today, accounts=None, instruments=None, only_
         positions = []
         for p, i in pairs:
             basis = bond_price_basis(session, p, month, instrument=i)
+            price_facts = historical | {"nominal_kopecks": basis.get("nominal_kopecks")}
             quote = dated_quote(
-                historical.get("quote." + str(day)), day, historical.get("nominal_kopecks")
+                historical.get("quote." + str(day)), day, price_facts["nominal_kopecks"]
             )
             for_yield = quote or basis
-            if (
-                quote
-                and basis["dirty_unit_kopecks"] is not None
-                and quote["dirty_unit_kopecks"] != basis["dirty_unit_kopecks"]
+            if quote and (
+                (
+                    basis["dirty_unit_kopecks"] is not None
+                    and quote["dirty_unit_kopecks"] != basis["dirty_unit_kopecks"]
+                )
+                or (
+                    basis["full_value_kopecks"] is not None
+                    and rounded(quote["dirty_unit_kopecks"] * p.quantity)
+                    != basis["full_value_kopecks"]
+                )
             ):
                 for_yield = {"price_date": str(day), "currency": "RUB"}
                 basis["reason_codes"].append("quote_conflict")
@@ -488,10 +544,12 @@ def bond_report(session, month, *, today, accounts=None, instruments=None, only_
                 "basis": basis,
                 "confirmed_quote": quote,
                 "yields": [
-                    redemption_yield(historical, for_yield, day, offer=option)
+                    redemption_yield(price_facts, for_yield, day, offer=option)
                     for option in (False, True)
                 ],
             }
+            if private:
+                position["holding"] = p.id
             if not private:
                 position.update(
                     account_ref=accounts.get(p.account_id), instrument_ref=instruments.get(i.id)
@@ -513,7 +571,7 @@ def bond_report(session, month, *, today, accounts=None, instruments=None, only_
         if private:
             record.update(
                 name=inst.name,
-                provider=observed,
+                provider={k: v for k, v in reference.items() if k not in values or k in conflicts},
                 current=values,
                 history=[
                     {
