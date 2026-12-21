@@ -5325,3 +5325,263 @@ def test_dividend_purchase_basis_uses_saved_source_fifo_after_partial_sale(db):
         rows = _purchases(session, ACCOUNT, ISIN, date(2030, 4, 30))
         assert _remaining_cost(rows, Decimal("10")) == 400000
         assert _remaining_cost(rows, Decimal("9")) is None
+
+
+def _booked_payout_fixture(db, *, fault=None):
+    from hermes_finance.persistence import (
+        Account,
+        BrokerIdentityMapping,
+        Instrument,
+        InvestmentCashFlow,
+    )
+    from hermes_finance.services.applied_statement_events import (
+        append_applied_statement_revision,
+        create_applied_statement_event,
+    )
+    from hermes_finance.services.reporting_months import create_reporting_month
+    from hermes_finance.statement_import.dto import ALFA_DEPOSITORY_INCOME_PROVIDER
+
+    isin = "RU000A0JP5V6"
+    dividend = "Дивиденды за 2029 г. по акциям Банк Синтетический (ПАО) (10401000B). (Удержан налог 13 руб.)."
+    natives = (ACCOUNT, "7654321-001")
+    for number, native in enumerate(natives):
+
+        def mutate(root, native=native):
+            for row in root.iter():
+                for key in ("acc_code", "acc_code2"):
+                    if key in row.attrib:
+                        row.set(key, native)
+            root.find(".//m:Details[@ISIN1]", NS).set("ISIN1", isin)
+
+        extra = [("Перевод", dividend, "87.01")]
+        if not number:
+            extra.append(("Купон", f"Купон {BOND}", "25.29"))
+        for copy in ("first", "overlap"):
+            save(
+                db,
+                marker=f"{copy}-{number}",
+                trades=(),
+                bond=("2", "2", "2000", "2100"),
+                extra=extra,
+                mutate=mutate,
+            )
+
+    with db.session_factory() as session:
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        stock = _security_instrument(session, isin=isin)
+        bond = Instrument(name="Synthetic bond", instrument_type="bond", isin=BOND)
+        session.add(bond)
+        for index, native in enumerate(natives):
+            account = Account(
+                name=f"Synthetic account {index}", account_type="iis" if index else "brokerage"
+            )
+            session.add(account)
+            session.flush()
+            session.add(
+                BrokerIdentityMapping(
+                    provider="alfa_mybroker",
+                    subject_kind="account",
+                    provider_identity=native,
+                    hermes_account_id=account.id,
+                    status="effective",
+                    confirmed_at=datetime.now(UTC),
+                )
+            )
+            shared = dict(
+                reporting_month_id=month.id,
+                account_id=account.id,
+                event_date=date(2030, 4, 15),
+                commission_amount_kopecks=0,
+            )
+            flow = InvestmentCashFlow(
+                **shared,
+                instrument_id=stock.id,
+                flow_type="dividend",
+                gross_amount_kopecks=10001,
+                tax_amount_kopecks=1300,
+                net_amount_kopecks=8701,
+                source=ALFA_DEPOSITORY_INCOME_PROVIDER,
+            )
+            session.add(flow)
+            session.flush()
+            current = dict(
+                account_id=account.id,
+                instrument_id=stock.id,
+                event_kind="dividend",
+                isin=isin,
+                record_date=date(2030, 4, 1),
+                natural_identity=f"synthetic-{index}",
+                event_date=flow.event_date,
+                quantity=Decimal(11),
+                per_unit=Decimal("9.091818"),
+                gross_currency="RUB",
+                tax_available=True,
+                tax_amount_kopecks=1300,
+                tax_rate=None,
+                net_currency="RUB",
+            )
+            event = create_applied_statement_event(
+                session,
+                provider=ALFA_DEPOSITORY_INCOME_PROVIDER,
+                investment_cash_flow_id=flow.id,
+                link_mode="statement_created",
+                **current,
+                document_sha256="a" * 64,
+                material_fingerprint="b" * 64,
+                gross_amount_kopecks=10000 if not index else 10001,
+                net_amount_kopecks=8700 if not index else 8701,
+            )
+            if not index:
+                revision = append_applied_statement_revision(
+                    session,
+                    event.id,
+                    revision_kind="revise",
+                    **current,
+                    document_sha256="c" * 64,
+                    material_fingerprint="d" * 64,
+                    gross_amount_kopecks=10001,
+                    net_amount_kopecks=8701,
+                )
+                if fault == "revision":
+                    revision.net_amount_kopecks = 8700
+                elif fault == "currency":
+                    flow.currency = "USD"
+                elif fault == "date":
+                    revision.event_date = date(2030, 4, 16)
+                elif fault == "isin":
+                    revision.isin = ISIN
+                elif fault == "duplicate":
+                    session.add(
+                        InvestmentCashFlow(
+                            **shared,
+                            instrument_id=stock.id,
+                            flow_type="dividend",
+                            gross_amount_kopecks=8701,
+                            tax_amount_kopecks=0,
+                            net_amount_kopecks=8701,
+                            source="manual",
+                        )
+                    )
+                session.add(
+                    InvestmentCashFlow(
+                        **shared,
+                        instrument_id=bond.id,
+                        flow_type="coupon",
+                        gross_amount_kopecks=2529,
+                        tax_amount_kopecks=0,
+                        net_amount_kopecks=2529,
+                        source="manual",
+                    )
+                )
+                session.add(
+                    InvestmentCashFlow(
+                        **shared,
+                        instrument_id=None,
+                        flow_type="coupon",
+                        gross_amount_kopecks=51,
+                        tax_amount_kopecks=0,
+                        net_amount_kopecks=51,
+                        source="manual",
+                    )
+                )
+        if fault == "account":
+            revision.account_id = account.id
+        month.status = "closed"
+        session.commit()
+    return isin
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "revision", "currency", "date", "isin", "account", "duplicate"]
+)
+def test_booked_payout_reconciliation_across_closed_revisions_and_overlapping_xml(db, fault):
+    from hermes_finance.domain import RubleAmount
+    from hermes_finance.services.ai_financial_review import assemble_ai_financial_review
+    from hermes_finance.services.returns_overall import read_clean_instrument_card
+
+    isin = _booked_payout_fixture(db, fault=fault)
+    before = snapshot(db)
+    with db.session_factory() as session:
+        card = read_clean_instrument_card(session, isin)
+        rows = [row for a in card["accounts"] for row in a["payout_reconciliation"]]
+        assert sum(int(row["instrument_kopecks"]) for row in rows) == (8701 if fault else 17402), (
+            rows
+        )
+        for detailed in (False, True):
+            report = assemble_ai_financial_review(session, include_purchases=detailed)
+            data = report["sections"]["clean_returns"]["data"]
+            groups = {
+                row["kind"]: row
+                for row in data["payout_reconciliation"]
+                if row["month"] == "2030-04"
+            }
+            div, coupon = groups["dividend"], groups["coupon"]
+            assert div["total_kopecks"] == ("26103" if fault == "duplicate" else "17402")
+            assert div["allocated_kopecks"] == ("8701" if fault else "17402")
+            assert bool(div["reason_codes"]) == bool(fault)
+            amounts = report["sections"]["passive_income"]["data"]["current_month_breakdown"]
+            for group, bucket in [(div, "dividends"), (coupon, "bond_coupons")]:
+                assert RubleAmount.from_api(amounts[bucket]["value"]["amount"]).kopecks == int(
+                    group["total_kopecks"]
+                )
+            assert coupon["total_kopecks"] == "2580"
+            assert coupon["allocated_kopecks"] == "2529"
+            assert coupon["unallocated_kopecks"] == "51"
+            assert coupon["reason_codes"] == ["instrument_missing"]
+            payments = [
+                p for a in data["accounts"] for i in a["instruments"] for p in i["actual_payments"]
+            ]
+            dividends = [p for p in payments if p["kind"] == "dividend"]
+            assert all("payout_link_unresolved_no_match" in p["reason_codes"] for p in dividends)
+            assert len(dividends) == 2 and len({r["account_ref"] for r in dividends}) == 2
+            assert all(p["amount_kopecks"] == "8701" for p in dividends)
+            assert all(
+                p["link_basis"] == "active_statement"
+                for p in dividends
+                if p["cash_status"] == "booked"
+            )
+            for kind, group in groups.items():
+                booked = sum(
+                    int(p["amount_kopecks"])
+                    for p in payments
+                    if p["kind"] == kind and p["cash_status"] == "booked"
+                )
+                assert booked == int(group["allocated_kopecks"])
+                assert booked + int(group["unallocated_kopecks"]) == int(group["total_kopecks"])
+                for field in ("total_kopecks", "allocated_kopecks", "unallocated_kopecks"):
+                    assert sum(int(row[field]) for row in rows if row["kind"] == kind) == int(
+                        group[field]
+                    )
+    with TestClient(create_app(db)) as client:
+        response = client.get("/api/returns/instrument-card", params={"isin": isin})
+        assert response.status_code == 200, response.text
+        assert (
+            response.json()["accounts"][0]["payout_reconciliation"]
+            == card["accounts"][0]["payout_reconciliation"]
+        )
+    assert snapshot(db) == before
+
+
+def test_no_payment_total_before_configured_history(db):
+    from hermes_finance.services.ai_financial_review import assemble_ai_financial_review
+    from hermes_finance.services.settings import update_settings
+
+    _booked_payout_fixture(db)
+    with db.session_factory() as session:
+        update_settings(session, passive_income_history_start_month="2030-05")
+        data = assemble_ai_financial_review(session)["sections"]["clean_returns"]["data"]
+        assert data["payout_reconciliation"] == []
+        assert all(
+            p["cash_status"] == "observed_only"
+            for a in data["accounts"]
+            for item in a["instruments"]
+            for p in item["actual_payments"]
+        )
+
+
+def test_registration_does_not_override_an_explicit_other_isin(db):
+    narrative = "Дивиденды за 2029 г. по акциям Банк Синтетический (ПАО) (10401000B). (Удержан налог 13 руб.)."
+    save(db, bond=None, trades=(), extra=((f"Перевод {ISIN}", narrative, "87"),))
+    result = read(db)
+    assert all(e.isin is None for e in result.unresolved_events)
+    assert "RU000A0JP5V6" not in by_isin(result)

@@ -187,6 +187,11 @@ export function ReturnsInstrumentCard({
     (row) => operationFilter === "all" || row.side === operationFilter,
   );
   const quantityStatus = data ? cardQuantityStatus(data) : null;
+  const reconciliation =
+    data?.accounts.flatMap((account) =>
+      (account.payout_reconciliation ?? []).map((row) => ({ ...row, account })),
+    ) ?? [];
+  const hasUnallocated = reconciliation.some((row) => row.reason_codes.length > 0);
   const payouts =
     data?.accounts
       .flatMap((account) =>
@@ -922,6 +927,55 @@ export function ReturnsInstrumentCard({
               )}
             </details>
           )}
+          {reconciliation.length > 0 && (
+            <details className={`${styles.section} ${styles.details}`}>
+              <summary>
+                Сверка выплат по месяцам{hasUnallocated && " · есть нераспределённые"}
+              </summary>
+              <p>
+                Итог счёта после налога включает распределённые выплаты по всем бумагам и остаток.
+                Выплаты по этой бумаге уже входят в общую сумму.
+              </p>
+              {hasUnallocated && (
+                <p className={styles.caveat}>
+                  К каким бумагам относятся нераспределённые выплаты? По выписке их нельзя
+                  определить однозначно. Деньги уже учтены в итогах счёта.
+                </p>
+              )}
+              <div className={styles.scroll}>
+                <table className={styles.table} aria-label="Сверка выплат по месяцам">
+                  <thead>
+                    <tr>
+                      <th scope="col">Месяц</th>
+                      <th scope="col">Выплата</th>
+                      {data.accounts.length > 1 && <th scope="col">Счёт</th>}
+                      <th scope="col">Эта бумага</th>
+                      <th scope="col">По бумагам</th>
+                      <th scope="col">Не распределено</th>
+                      <th scope="col">Итог счёта</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {reconciliation.map((row) => (
+                      <tr key={`${row.account.scope}/${row.month}/${row.kind}`}>
+                        <th scope="row">
+                          {row.month.slice(5)}.{row.month.slice(0, 4)}
+                        </th>
+                        <td>{row.kind === "coupon" ? "Купоны" : "Дивиденды"}</td>
+                        {data.accounts.length > 1 && (
+                          <td>{accountName(row.account.scope, row.account.label)}</td>
+                        )}
+                        <td>{money(row.instrument_kopecks)}</td>
+                        <td>{money(row.allocated_kopecks)}</td>
+                        <td>{money(row.unallocated_kopecks)}</td>
+                        <td>{money(row.total_kopecks)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          )}
           {payouts.length > 0 && (
             <details className={`${styles.section} ${styles.details}`}>
               <summary>
@@ -938,7 +992,7 @@ export function ReturnsInstrumentCard({
                       <th scope="col">Дата</th>
                       <th scope="col">Выплата</th>
                       {data.accounts.length > 1 && <th scope="col">Счёт</th>}
-                      <th scope="col">Получено</th>
+                      <th scope="col">По выписке</th>
                     </tr>
                   </thead>
                   <tbody>

@@ -7635,6 +7635,12 @@
               }
             }
           }
+        },
+        "payout_reconciliation": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReviewPayoutReconciliation"
+          }
         }
       },
       "required": [
@@ -8021,6 +8027,20 @@
           "items": {
             "type": "string"
           }
+        },
+        "cash_status": {
+          "enum": [
+            "booked",
+            "observed_only",
+            "principal"
+          ]
+        },
+        "link_basis": {
+          "enum": [
+            "active_statement",
+            "booked_flow",
+            null
+          ]
         }
       }
     },
@@ -11284,6 +11304,48 @@
           "$ref": "#/$defs/section_base"
         }
       ]
+    },
+    "ReviewPayoutReconciliation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "month",
+        "kind",
+        "total_kopecks",
+        "allocated_kopecks",
+        "unallocated_kopecks",
+        "reason_codes"
+      ],
+      "properties": {
+        "month": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+        },
+        "kind": {
+          "enum": [
+            "dividend",
+            "coupon"
+          ]
+        },
+        "total_kopecks": {
+          "type": "string",
+          "pattern": "^-?[0-9]+$"
+        },
+        "allocated_kopecks": {
+          "type": "string",
+          "pattern": "^-?[0-9]+$"
+        },
+        "unallocated_kopecks": {
+          "type": "string",
+          "pattern": "^-?[0-9]+$"
+        },
+        "reason_codes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     }
   }
 }

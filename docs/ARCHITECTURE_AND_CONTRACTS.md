@@ -15514,6 +15514,36 @@ its source-specific meaning. R08-03 supplies the evidence for each scope.
 
 [Synthetic section example](schemas/ai_financial_review.v3_3.twrr.synthetic.json).
 
+#### Booked dividends and coupons in the card and both AI detail levels
+
+For each reporting month with available passive income, each of dividend and
+coupon has its own integer-kopeck reconciliation in
+`sections.clean_returns.data.payout_reconciliation[]`. Only
+`InvestmentCashFlow.net_amount_kopecks` contributes to `total_kopecks`, once per
+flow. The same after-tax amounts feed passive-income history. Only
+`actual_payments[].cash_status=booked` explains `allocated_kopecks`.
+`allocated_kopecks + unallocated_kopecks = total_kopecks`. An unresolved amount
+carries reasons. Months before the configured history start supply no totals.
+The card shows the same check for each linked account with booked activity
+and exposes the selected ISIN's share in `instrument_kopecks`.
+
+The match requires a unique source-to-financial account link, compatible
+instrument and ISIN, kind, posting date, RUB and exact net. For an active
+depository event only its last appended revision qualifies, with agreement on
+identity, record date, material, document, linked amounts and available tax
+evidence. Its link basis is `active_statement`, otherwise an independently
+identified flow uses `booked_flow`. The clean reader's dated credits include
+the checked registration exception. Conflicting identifiers, issuer alone,
+ambiguous multiplicity or missing evidence cannot qualify. Overlapping
+observations share the source reader's occurrence identity. Month-end units
+never substitute for record-date quantity.
+
+`observed_only` describes source evidence, `principal` describes redemption.
+Neither adds income. Source coverage and return estimates retain their own
+status. This read creates no mappings, receipts or ledger rows, has no Close
+or import gate and also works for CLOSED months. The following historical
+presentation describes the earlier source-only projection.
+
 #### Clean-return export presentation 3.2.0
 
 `ai_review_clean_returns` is an export-only adapter. The underlying clean-return,

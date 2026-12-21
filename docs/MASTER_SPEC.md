@@ -775,6 +775,13 @@ its instrument or payout explanations again, sum rates or average different
 account periods. A changed account must select its own supported interval rather
 than retain another account's inception dates. Private runtime/browser display names are
 labels only and never alter source identity, mappings or financial records.
+В карточке бумаги «Сверка выплат по месяцам» показывает по каждому привязанному
+счёту отдельно купоны и дивиденды после налога. Виден итог журнала, сколько
+распределено по всем бумагам, какая часть относится к выбранной бумаге и сколько
+осталось без однозначного подтверждения. Один вопрос поясняет остаток. Список
+зачислений из выписок объясняет расчёт доходности. Пробел в выписке не отменяет
+полученные деньги. Закрытый месяц можно проверить без повторного импорта.
+
 Each account result retains its explicitly linked ИИС/Брокерский type and native
 account id as identity metadata, its own period and last valuation date. Missing or ambiguous links
 say that the account connection is unconfirmed; equal amounts never choose a

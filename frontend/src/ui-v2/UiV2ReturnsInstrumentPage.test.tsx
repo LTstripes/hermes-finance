@@ -606,6 +606,44 @@ test("selected scope shows producer-owned price, payouts and result with redempt
   expect(screen.getByText("В отчёте AI: source-account-2")).toBeVisible();
 });
 
+test("monthly booked income keeps an explicit remainder even without source payment detail", async () => {
+  const card = instrumentCardFixture();
+  const account = card.accounts[0];
+  account.payout_reconciliation = [
+    {
+      month: "2030-05",
+      kind: "dividend",
+      total_kopecks: "17911",
+      allocated_kopecks: "15701",
+      instrument_kopecks: "8701",
+      unallocated_kopecks: "2210",
+      reason_codes: ["statement_revision_conflict"],
+    },
+    {
+      month: "2030-05",
+      kind: "coupon",
+      total_kopecks: "2205",
+      allocated_kopecks: "0",
+      instrument_kopecks: "0",
+      unallocated_kopecks: "2205",
+      reason_codes: ["instrument_missing"],
+    },
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  setup("/v2/returns/instrument/RU000A000002");
+  fireEvent.click(await screen.findByText(/^Сверка выплат по месяцам ·/));
+  const table = within(screen.getByRole("table", { name: "Сверка выплат по месяцам" }));
+  expect(
+    table.getByRole("row", { name: /05.2030.*Дивиденды.*87,01.*157,01.*22,10.*179,11/ }),
+  ).toBeVisible();
+  expect(table.getByRole("row", { name: /05.2030.*Купоны.*22,05.*22,05/ })).toBeVisible();
+  expect(screen.getAllByText(/Деньги уже учтены/)).toHaveLength(1);
+  expect(screen.queryByText(/statement_revision_conflict/)).toBeNull();
+});
+
 test("a credited registration dividend is shown once even when the raw event is uncounted", async () => {
   const card = instrumentCardFixture();
   const detail = card.accounts[0].detail;

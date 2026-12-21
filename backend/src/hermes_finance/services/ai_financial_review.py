@@ -2274,6 +2274,11 @@ def assemble_ai_financial_review(
             clean_overall,
             account_names={row.id: row.name for row in account_rows},
             instrument_names={row.id: row.name for row in instrument_rows},
+            history_month_ids={
+                period: month_id
+                for period, month_id in history_month_ids.items()
+                if bundle_points[period]["kpis"]["passive_income_actual"]["value"] is not None
+            },
             include_purchases=include_purchases,
         )
     position_snapshots = list_position_snapshots(session)

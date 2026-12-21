@@ -119,6 +119,15 @@ export type InstrumentCard = {
     detail: Detail | null;
     clean?: CleanInstrument | null;
     ai_account_ref?: string | null;
+    payout_reconciliation?: {
+      month: string;
+      kind: "coupon" | "dividend";
+      total_kopecks: string;
+      allocated_kopecks: string;
+      instrument_kopecks: string;
+      unallocated_kopecks: string;
+      reason_codes: string[];
+    }[];
     purchases?:
       | {
           id: string;
