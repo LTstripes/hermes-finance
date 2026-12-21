@@ -287,7 +287,9 @@ def month_rows(session, months, accounts):
             )
             attested = _account_is_covered(ranges, start_date=first, end_date=last)
             complete = (
-                full and doc != "balance_mismatch" or (attested and not full and not historical)
+                full
+                and doc not in {"missing", "balance_mismatch"}
+                or (attested and not full and not historical)
             ) and all(not r["reasons"] for r in ledger)
             in_kind_complete = in_kind_boundary_coverage._account_is_covered(
                 in_kind[identity], start_date=first, end_date=last

@@ -219,3 +219,108 @@ def test_accepted_net_only_coupon_keeps_receipt_without_guessing_tax(database):
     assert payment["payment_basis"] == "broker_money"
     assert payment["by_rule_kopecks"] == payment["received_kopecks"] == "12000"
     assert payment["confirmed_purchase_kopecks"] == "0"
+
+
+def test_expected_and_provider_coupon_accept_only_a_current_net_receipt(database):
+    from datetime import UTC, datetime
+    from decimal import Decimal
+
+    from test_instrument_cash_income_service import setup
+
+    from hermes_finance.domain import PerformanceScope
+    from hermes_finance.persistence import (
+        AppliedProviderPayout,
+        BrokerIdentityMapping,
+        ExpectedCashFlow,
+        PositionSnapshot,
+    )
+    from hermes_finance.services.performance_availability import _external_flow_coverage
+    from hermes_finance.services.positions import create_position_snapshot
+
+    _, intent, asset, _, _ = setup(database)
+    with database.session_factory() as session:
+
+        def check():
+            return _external_flow_coverage(
+                session,
+                scope=PerformanceScope.ACCOUNT,
+                account_id=intent.account_id,
+                performance_currency="RUB",
+                start_date=START,
+                end_date=END,
+                rows_by_account={},
+            )
+
+        coupon = session.scalar(
+            select(InvestmentCashFlow).where(InvestmentCashFlow.flow_type == "coupon")
+        )
+        position = session.scalar(
+            select(PositionSnapshot).where(PositionSnapshot.instrument_id == asset)
+        )
+        if not position:
+            position = create_position_snapshot(
+                session,
+                reporting_month_id=intent.reporting_month_id,
+                account_id=intent.account_id,
+                instrument_id=asset,
+                quantity=1,
+                average_cost_per_unit="1000.00",
+                market_price_per_unit="1000.00",
+                price_date=END,
+            )
+        shared = dict(
+            reporting_month_id=intent.reporting_month_id,
+            account_id=intent.account_id,
+            instrument_id=asset,
+            currency="RUB",
+        )
+        session.add(
+            ExpectedCashFlow(
+                **shared,
+                flow_type="coupon",
+                expected_date=coupon.event_date,
+                gross_amount_kopecks=15000,
+                expected_tax_amount_kopecks=3000,
+                expected_net_amount_kopecks=12000,
+                source="synthetic",
+                source_as_of_date=START,
+                forecast_version="r08",
+                is_confirmed=True,
+                is_approximate=False,
+            )
+        )
+        session.add(
+            AppliedProviderPayout(
+                **shared,
+                source_position_snapshot_id=position.id,
+                provider="synthetic",
+                provider_instrument_uid="bond",
+                event_kind="coupon",
+                identity_key="payout",
+                payment_date=coupon.event_date,
+                quantity=Decimal("1"),
+                per_unit_amount="150.00",
+                total_amount_kopecks=15000,
+                amount_basis="provider_announced",
+                is_approximate=True,
+                provider_status="expected",
+                first_applied_at=datetime(2030, 2, 1, tzinfo=UTC),
+            )
+        )
+        session.commit()
+        coverage = check()
+        assert coverage.status == "complete", coverage.reason_codes
+        assert coverage.flows == ()
+        assert coupon.net_amount_kopecks == 12000
+        assert (
+            coupon.gross_amount_kopecks
+            is coupon.tax_amount_kopecks
+            is coupon.commission_amount_kopecks
+            is None
+        )
+        mapping = session.scalar(
+            select(BrokerIdentityMapping).where(BrokerIdentityMapping.subject_kind == "account")
+        )
+        mapping.source_as_of = date(2030, 1, 19)
+        session.commit()
+        assert "not_computable_external_flows_incomplete" in check().reason_codes

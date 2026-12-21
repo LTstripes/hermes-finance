@@ -499,3 +499,217 @@ def test_accepted_bonus_and_fee_have_named_roles_and_no_owner_flow(database):
     assert {"broker_bonus", "account_fee"} <= purposes
     assert not account["events"]
     assert account["contributions_kopecks"] is None
+
+
+def test_legacy_attestation_cannot_hide_statement_crossing_even_from_stale_client(database):
+    import pytest
+
+    from hermes_finance.services.cash_boundary_coverage import attest_cash_boundary_history
+    from hermes_finance.services.historical_owner_flows import read_historical_owner_flow
+
+    with database.session_factory() as session:
+        prepared = prepare(session, amounts=("100.00",))
+        _snapshots(session, prepared[0])
+    cash = "/api/cash-boundary-coverages"
+    params = dict(account_id=prepared[0], start_date=str(A), end_date=str(B))
+    body = dict(
+        account_id=prepared[0], covered_from=str(A), covered_to=str(B), coverage_state="complete"
+    )
+    with TestClient(create_app(database=database)) as client:
+        before = client.get("/api/performance/preparation", params=params).json()
+        with database.session_factory() as session:
+            event = accept_inputs(session, prepared, endpoints=False, coverage=False)[0]
+        # Legacy clients do not send the optimistic form token.
+        response = client.post(cash, json=body)
+        assert response.status_code == 422, response.text
+        assert (
+            client.post(
+                cash, json=body, headers={"X-Performance-Evidence": before["evidence_token"]}
+            ).status_code
+            == 409
+        )
+        assert client.get(cash).json() == []
+        # Non-overlapping attestations remain allowed. A later date edit is guarded too.
+        row = client.post(cash, json={**body, "covered_from": str(B)}).json()
+        assert (
+            client.patch(f"{cash}/{row['id']}", json={"covered_from": str(DAY)}).status_code == 422
+        )
+        assert (
+            client.patch(
+                f"{cash}/{row['id']}", json={"coverage_state": "unknown", "covered_from": str(A)}
+            ).status_code
+            == 200
+        )
+        assert (
+            client.patch(f"{cash}/{row['id']}", json={"coverage_state": "complete"}).status_code
+            == 422
+        )
+        with database.session_factory() as session:
+            with pytest.raises(ValueError, match="statement"):
+                attest_cash_boundary_history(
+                    session, account_id=prepared[0], covered_from=A, covered_to=B
+                )
+            session.rollback()
+            assert (
+                read_historical_owner_flow(session, event["flow_id"])["effective_state"]
+                == "accepted"
+            )
+
+
+def test_old_legacy_overlap_is_never_an_affirmative_zero_for_returns(database):
+    from hermes_finance.persistence import CashBoundaryCoverage
+    from hermes_finance.services.historical_owner_flows import read_historical_owner_flow
+    from hermes_finance.services.performance_availability import (
+        performance_availability_for_interval,
+    )
+
+    with database.session_factory() as session:
+        prepared = prepare(session, amounts=("100.00",))
+        _snapshots(session, prepared[0])
+        event = accept_inputs(session, prepared, endpoints=False, coverage=False)[0]
+        # State written by an older app, including its historical dependency retirement.
+        session.add(
+            CashBoundaryCoverage(
+                account_id=prepared[0],
+                covered_from=A,
+                covered_to=B,
+                coverage_state="complete",
+                provenance_kind="owner_attestation",
+            )
+        )
+        session.commit()
+        assert (
+            read_historical_owner_flow(session, event["flow_id"])["effective_state"] != "accepted"
+        )
+        for month in session.scalars(select(ReportingMonth)):
+            month.status = "closed"
+        session.commit()
+        for account_id in (None, prepared[0]):
+            actual = review(session, A, B, account_id)
+            assert actual["twrr_percentage_points"] is None, actual["twrr_percentage_points"]
+            assert actual["xirr_fraction"] is None
+            assert actual["longest"] is None
+            evidence = performance_availability_for_interval(
+                session,
+                start_date=A,
+                end_date=B,
+                account_id=account_id,
+                scope="account" if account_id else "portfolio",
+            )
+            assert evidence.cash_boundary_coverage.missing_or_incomplete_account_ids == (
+                prepared[0],
+            )
+            assert "not_computable_external_flows_incomplete" in actual["twrr_reasons"]
+        # An unreconciled crossing on the opening date does not belong to the next EOD slice.
+        later = performance_availability_for_interval(
+            session, start_date=DAY, end_date=B, scope="portfolio"
+        )
+        assert not later.cash_boundary_coverage.missing_or_incomplete_account_ids
+
+
+def test_retired_quiet_source_cannot_certify_a_zero_or_preserve_prior_attestation(database):
+    from test_statement_import_mybroker import FILENAME, fixture
+    from test_statement_import_source_cash_coverage import quiet_intent
+
+    from hermes_finance.persistence import CashBoundaryCoverage, MyBrokerImport
+    from hermes_finance.services.broker_sources import retire_source_file
+    from hermes_finance.services.source_cash_coverage import read_source_cash_coverage
+    from hermes_finance.services.source_intake import save_intake
+
+    with database.session_factory() as session:
+        intent = quiet_intent(session)
+        month = create_reporting_month(session, year=2030, month=1, snapshot_date=B)
+        month_id = month.id
+        intake = save_intake(
+            session, document=fixture(quiet=True), filename=FILENAME, request_id="original-quiet"
+        )
+    with TestClient(create_app(database=database)) as client:
+        change = dict(
+            kind="cash",
+            account_id=intent.account_id,
+            opening_date="2029-12-31",
+            closing_date=str(B),
+            all_report_channels_disclosed=True,
+            full_interval_no_omitted_crossing=True,
+            every_owner_crossing_enumerated=True,
+            source_and_legacy_conflicts_resolved=True,
+            zero_owner_cash_crossings=True,
+        )
+        _write(client, change)
+        with database.session_factory() as session:
+            identity = session.scalar(select(CashBoundaryCoverage.id))
+            assert read_source_cash_coverage(session, identity)["effective_state"] == "accepted"
+            retire_source_file(session, month_id=month_id, intake_id=intake["intake_id"])
+            assert session.scalar(select(MyBrokerImport.id)) is not None
+            coverage = read_source_cash_coverage(session, identity)
+            assert coverage["coverage_state"] == "unknown", coverage["blockers"]
+            assert coverage["history"][-1]["acceptance_state"] == "retired"
+        account = _read(client)["months"][0]["accounts"][0]
+        assert account["document"] == "missing"
+        assert account["cash"] == "unknown" and account["contributions_kopecks"] is None
+        retry = client.post(URL + "/preview", json=change)
+        assert "source_range_gap" in retry.json()["blockers"], retry.text
+
+
+def test_historical_xirr_counts_internal_credit_on_receiving_account(database, monkeypatch):
+    from test_historical_source_xirr import result
+    from test_statement_import_source_cash_coverage import certify, claims
+
+    from hermes_finance.domain.source_cash_coverage import SourceCashIntent
+    from hermes_finance.services import flow_partition
+    from hermes_finance.services.accounts import create_account
+    from hermes_finance.services.external_flows import (
+        create_external_flow,
+        create_external_transfer_link,
+    )
+    from hermes_finance.statement_import.mybroker import digest
+
+    with database.session_factory() as session:
+        prepared = prepare(session, amounts=("100.00",))
+        target, imports, _ = prepared
+        bank = create_account(session, name="Bank", account_type="cash")
+        month = create_reporting_month(session, year=2030, month=1, snapshot_date=B)
+        link = create_external_transfer_link(session, transfer_key="bank-transfer")
+        for identity, direction in ((bank.id, "withdrawal"), (target, "contribution")):
+            leg = create_external_flow(
+                session,
+                reporting_month_id=month.id,
+                account_id=identity,
+                event_date=DAY,
+                boundary_amount="100.00",
+                direction=direction,
+                kind=f"external_{direction}",
+                scope_membership="stable_in_scope",
+                transfer_link_id=link.id,
+                source="synthetic-bank-statement",
+            )
+        credit_id = leg.id
+        from hermes_finance.persistence import MyBrokerImport
+
+        row = json.loads(session.get(MyBrokerImport, imports[1]).normalized_json)["money"][0]
+
+        # Isolate the projection of an already reconciled bank transfer. The
+        # broker import suite verifies the matching receipt itself.
+        def accepted(session, *, account_id):
+            assert account_id == target
+            return [
+                dict(
+                    credit_id=credit_id,
+                    occurrence=dict(
+                        import_id=imports[1], ordinal=row["ordinal"], row_fingerprint=digest(row)
+                    ),
+                )
+            ]
+
+        monkeypatch.setattr(flow_partition, "effective_internal_funding", accepted)
+        accept_inputs(session, (target, imports, ()), coverage=False)
+        raw = SourceCashIntent(account_id=target, opening_date=A, closing_date=B)
+        applied = certify(session, claims(session, raw))
+        assert applied["readback"]["evidence"]["dependencies"]["effective_internal_ids"] == [
+            credit_id
+        ]
+        month.status = "closed"
+        session.commit()
+        actual = result(session, target)
+        assert actual.is_available, actual.reason_codes
+        assert actual.annualized_rate == 0

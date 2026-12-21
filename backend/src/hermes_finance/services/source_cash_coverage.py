@@ -132,8 +132,17 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
     ]
     owners = _rows(session, HistoricalOwnerFlowOccurrence)
     needed_sources = {o.import_id for o in owners if o.flow_id in {f.id for f in flows}}
-    needed_sources.update(s["import_id"] for s in retained.get("sources", []))
-    source_rows = _rows(session, MyBrokerImport)
+    # Older immutable contracts replay their original discovery rules. v5
+    # covers active documents only, including for aliases and linked trades.
+    retired = set()
+    if contract == REVIEWED_CONTRACT:
+        from hermes_finance.services.broker_sources import retired_import_ids
+
+        retired = retired_import_ids(session)
+    needed_sources.update(
+        s["import_id"] for s in retained.get("sources", []) if s["import_id"] not in retired
+    )
+    source_rows = [s for s in _rows(session, MyBrokerImport) if s.id not in retired]
     if needed_sources - {s.id for s in source_rows}:
         blockers.add("retained_source_missing")
     # Accepted original aliases survive mapping withdrawal/remap. Discover the
