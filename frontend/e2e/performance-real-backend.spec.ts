@@ -46,14 +46,22 @@ test("Checkpoint A: preparation/readback → XIRR → observed PRE/POST → TWRR
     200,
   );
   for (const month of [opening, closing]) {
-    await write("/positions", {
+    const value = money(month.id === opening.id ? "1000.00" : "1200.00");
+    const position = await write("/positions", {
       reporting_month_id: month.id,
       account_id: account.id,
       instrument_id: instrument.id,
       quantity: "1",
       average_cost_per_unit: money("1000.00"),
-      market_price_per_unit: money(month.id === opening.id ? "1000.00" : "1200.00"),
+      market_price_per_unit: value,
+      // Both synthetic observations explicitly confirm zero accrued interest.
+      accrued_interest: money("0.00"),
       price_date: month.snapshot_date,
+    });
+    expect(position).toMatchObject({
+      price_date: month.snapshot_date,
+      accrued_interest: money("0.00"),
+      market_value: value,
     });
     await write("/cash-balances", {
       reporting_month_id: month.id,
