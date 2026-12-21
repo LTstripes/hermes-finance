@@ -41,7 +41,8 @@ _PAYOUT_RECONCILIATION_REVISION = "source_investment_semantics_v30"
 _MONEY_SECURITY_REVISION = "source_investment_semantics_v31"
 _SOURCE_EXCLUSION_REVISION = "source_investment_semantics_v32"
 _TINVEST_REGISTRATION_REVISION = "source_investment_semantics_v33"
-SEMANTICS_REVISION = _TINVEST_REGISTRATION_REVISION
+_SCOPED_PAYOUTS_REVISION = "source_investment_semantics_v34"
+SEMANTICS_REVISION = _SCOPED_PAYOUTS_REVISION
 _V29_COMPAT_CODE = _ACCOUNT_ADJUSTMENTS_REVISION
 _V30_COMPAT_CODE = _PAYOUT_RECONCILIATION_REVISION
 _V28_COMPAT_CODE = "source_investment_semantics_v28"
@@ -435,6 +436,7 @@ def _snapshot(
             _MONEY_SECURITY_REVISION,
             _SOURCE_EXCLUSION_REVISION,
             _TINVEST_REGISTRATION_REVISION,
+            _SCOPED_PAYOUTS_REVISION,
         }
     ):
         # V9 retains additional uncounted native Money observations and marks
@@ -509,7 +511,9 @@ def _snapshot(
         # V33 adds a T-Invest registration bridge to editable payout classifications;
         # exact unchanged v32 proof dependencies remain read-compatible.
         # V26 and V25 both support signed IDs; all older guards still apply.
-        compatible_codes = (_SOURCE_EXCLUSION_REVISION,) + (
+        # V34 scopes catalogue invalidation and reads the instrument detail
+        # against booked net flows. All account operands still have to match.
+        compatible_codes = (_TINVEST_REGISTRATION_REVISION, _SOURCE_EXCLUSION_REVISION) + (
             (
                 _PENDING_CAPTIONS_CODE,
                 _SIGNED_ID_COMPAT_CODE,
@@ -648,6 +652,7 @@ def prepare(session, documents, payloads, filenames, report, intervals, comparis
                 _PAYOUT_RECONCILIATION_REVISION,
                 _SOURCE_EXCLUSION_REVISION,
                 _TINVEST_REGISTRATION_REVISION,
+                _SCOPED_PAYOUTS_REVISION,
             }:
                 from hermes_finance.services.source_return_evidence import (
                     statement_account_adjustments,

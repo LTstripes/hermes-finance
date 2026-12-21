@@ -384,8 +384,18 @@ def payout_attribution(
                 )
             ):
                 return None, "clean_dividend_unattributed", ("unattributed_income",)
-            # An absent new bridge does not retire an already-known legacy
-            # dividend attribution. An explicit conflicting bridge still wins.
+            # A parsed dividend without a binding may be corroborated by the
+            # depository's own exact ISIN. A free-text label alone cannot do so.
+            if legacy_isin and current_status == "unresolved_no_match":
+                registration = resolver._related(security.reg_number)
+                if (
+                    security.reg_number not in resolver.registration_conflicts
+                    and not registration & resolver.conflicts
+                    and not resolver._candidates(registration)
+                    and not resolver.registration_targets.get(security.reg_number)
+                ):
+                    return legacy_isin, "analytical_dividend_issuer", ()
+            # Preserve the earlier projection if there is no corroboration.
     if analytical_payouts is not None and saved["classification"] == "coupon":
         # A legacy text fallback may use exact issue identifiers, never an
         # issuer name. A coupon or accrued-interest row cannot belong to stock.

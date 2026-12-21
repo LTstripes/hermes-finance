@@ -15679,7 +15679,12 @@ depository event only its last appended revision qualifies, with agreement on
 identity, record date, material, document, linked amounts and available tax
 evidence. Its link basis is `active_statement`, otherwise an independently
 identified flow uses `booked_flow`. The clean reader's dated credits include
-the checked registration exception. Conflicting identifiers, issuer alone,
+the checked registration exception. For a parsed issuer-based candidate,
+only the active depository revision can supply the exact ISIN. The observed
+credit and booked receipt must agree on the issue and each must also be unique
+by account, date, kind and net even without the ISIN. A manual booking or
+free-text attribution cannot corroborate an issuer-based candidate.
+Conflicting identifiers, issuer alone,
 ambiguous multiplicity or missing evidence cannot qualify. Overlapping
 observations share the source reader's occurrence identity. Month-end units
 never substitute for record-date quantity.

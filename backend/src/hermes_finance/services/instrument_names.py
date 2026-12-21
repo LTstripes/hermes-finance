@@ -121,7 +121,7 @@ def source_label_candidates(session, views):
                 continue
             if resolver is None:
                 resolver = MoneyInstrumentResolver(session)
-            isin = _registration_scope(saved, security, resolver)
+            isin = _registration_scope({"operation": "", **saved}, security, resolver)
             if isin:
                 result[isin]["names"].add(security.issuer_name)
     return result

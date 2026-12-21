@@ -31,6 +31,19 @@ _EXACT_ISSUE = {
 }
 
 
+# These observations require independent depository evidence. The issuer
+# cannot bind a flow, even if it currently has just one security in the account.
+_NEEDS_STATEMENT = {
+    "analytical_coupon_issuer": "COUPON",
+    "analytical_dividend_issuer": "DIVIDEND",
+}
+
+
+def _cash_signature(key):
+    account, _, kind, day, net = key
+    return account, kind, day, net
+
+
 def _cash_rows(session, month_ids=None, account_id=None):
     """Keep the ICF as the sole economic row even if revision evidence is missing."""
     flow, event, revision = InvestmentCashFlow, AppliedStatementEvent, AppliedStatementEventRevision
@@ -113,6 +126,7 @@ class PayoutReconciliation:
 
     def __init__(self, session, *, history_month_ids=None, account_id=None):
         self._observed = defaultdict(list)
+        self._credits = Counter()
         self._periods = tuple(history_month_ids or ())
         self._cash = _cash_rows(
             session,
@@ -128,7 +142,6 @@ class PayoutReconciliation:
             or not link.get("financial_account_id")
             or event.native_source_account != link.get("source_account_id")
             or event.isin != isin
-            or event.attribution_basis not in _EXACT_ISSUE
             or event.event_date != leg.date
             or event.net_payout_kopecks != leg.account_cash_kopecks
         ):
@@ -140,6 +153,16 @@ class PayoutReconciliation:
             leg.date,
             leg.account_cash_kopecks,
         )
+        self._credits[_cash_signature(key)] += 1
+        if event.attribution_basis not in _EXACT_ISSUE and not (
+            _NEEDS_STATEMENT.get(event.attribution_basis) == event.kind
+            and event.current
+            and event.counted
+            and event.effective_isin == isin
+            and not event.reason_codes
+            and not event.collision_isins
+        ):
+            return
         self._observed[key].append((event, payment))
 
     def totals(self, *, card_isin=None):
@@ -158,6 +181,7 @@ class PayoutReconciliation:
             for flow, _, instrument, _, _ in self._cash
         ]
         multiplicity = Counter(keys)
+        postings = Counter(_cash_signature(key) for key in keys)
         for key, row in zip(keys, self._cash, strict=True):
             flow, month, instrument, event, revision = row
             group = months[(f"{month.year:04}-{month.month:02}", flow.flow_type)]
@@ -171,6 +195,12 @@ class PayoutReconciliation:
                     reason = "ambiguous_observation"
                 else:
                     observation, payment = candidates[0]
+                    if observation.attribution_basis in _NEEDS_STATEMENT:
+                        signature = _cash_signature(key)
+                        if event is None or revision is None:
+                            reason = "statement_revision_missing"
+                        elif postings[signature] != 1 or self._credits[signature] != 1:
+                            reason = "ambiguous_observation"
                     if (
                         revision
                         and revision.tax_available

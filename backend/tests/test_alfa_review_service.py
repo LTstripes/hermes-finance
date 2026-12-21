@@ -302,7 +302,7 @@ def test_new_term_split_requires_confirmation_and_distinct_sources(tmp_path, db,
     assert main(args + parts[:2] + ["9"] + parts[3:]) == 1
 
 
-def test_counted_broker_debit_is_flagged_without_changing_diary(tmp_path, db):
+def test_identified_broker_debits_remain_in_funding_only(tmp_path, db):
     statement = tmp_path / FILE
     debit = bank_row(
         accountNumber=NUMBER, category="Инвестиции", merchant="Пополнение ИИС", amount="900"
@@ -318,10 +318,8 @@ def test_counted_broker_debit_is_flagged_without_changing_diary(tmp_path, db):
     result = review_file(db.database_path, statement)
     assert result["funding"]["groups"][0]["debit_lines"] == [2, 3]
     assert result["outside_posting_month_lines"] == [4]
-    assert result["diary"]["total_after"]["amount"] == "2750.00"
-    assert result["diary"]["questions"] == [
-        dict(group="funding_review", reason="funding_in_spending", line=i) for i in (2, 3, 4)
-    ]
+    assert result["diary"]["total_after"]["amount"] == "50.00"
+    assert result["diary"]["questions"] == []
 
 
 def test_missing_identity_and_partial_coverage_hold_back_balances(tmp_path, db):

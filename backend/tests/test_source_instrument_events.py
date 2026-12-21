@@ -5598,3 +5598,73 @@ def test_registration_does_not_override_an_explicit_other_isin(db):
     result = read(db)
     assert all(e.isin is None for e in result.unresolved_events)
     assert "RU000A0JP5V6" not in by_isin(result)
+
+
+def test_issuer_candidate_needs_independent_statement_and_single_compatible_posting(db):
+    from hermes_finance.domain.instrument_return import CashLeg, InstrumentEvent
+    from hermes_finance.services.payout_reconciliation import PayoutReconciliation
+
+    isin = _booked_payout_fixture(db)
+    with db.session_factory() as session:
+        check = PayoutReconciliation(session)
+        flow, _, _, booking, revision = next(
+            row for row in check._cash if row[0].flow_type == "dividend"
+        )
+        assert booking and revision
+        link = dict(
+            status="linked", source_account_id=ACCOUNT, financial_account_id=flow.account_id
+        )
+
+        def observe(check, kind, issue, net, basis, **changes):
+            leg = CashLeg(kind, flow.event_date, net, -net, ("synthetic",), "synthetic")
+            evidence = InstrumentEvent(
+                event_key="synthetic",
+                native_source_account=ACCOUNT,
+                isin=issue,
+                kind=kind.upper(),
+                event_date=leg.date,
+                source_references=("synthetic",),
+                attribution_basis=basis,
+                effective_isin=issue,
+                cash_legs=(leg,),
+                net_payout_kopecks=net,
+                provider="alfa_mybroker",
+            )
+            payment = {}
+            check.observe(link, issue, replace(evidence, **changes), leg, payment)
+            return payment
+
+        def dividend(check, **changes):
+            return observe(
+                check,
+                "dividend",
+                isin,
+                flow.net_amount_kopecks,
+                "analytical_dividend_issuer",
+                **changes,
+            )
+
+        payment = dividend(check)
+        manual = observe(check, "coupon", BOND, 2529, "analytical_coupon_issuer")
+        check.totals()
+        assert payment == dict(cash_status="booked", link_basis="active_statement")
+        assert manual["cash_status"] == "observed_only"
+        for fault in ("free_text", "tax", "other_isin", "stale", "counted", "collision"):
+            different = PayoutReconciliation(session)
+            if fault == "free_text":
+                payment = observe(
+                    different, "dividend", isin, flow.net_amount_kopecks, "legacy_text"
+                )
+            else:
+                options = {
+                    "tax": dict(withheld_tax_kopecks=revision.tax_amount_kopecks + 1),
+                    "stale": dict(current=False),
+                    "counted": dict(counted=False),
+                    "collision": dict(collision_isins=(ISIN,)),
+                    "other_isin": {},
+                }
+                payment = dividend(different, **options[fault])
+                if fault == "other_isin":
+                    observe(different, "dividend", ISIN, flow.net_amount_kopecks, "persisted_link")
+            different.totals()
+            assert payment["cash_status"] == "observed_only", fault
