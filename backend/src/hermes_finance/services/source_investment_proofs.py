@@ -56,6 +56,19 @@ _GIFT_COMPAT_CODES = (
 )
 
 
+def uses_statement_account_adjustments(*, preview: bool) -> bool:
+    """The legacy v31 preview included adjustments before its saver did."""
+    if SEMANTICS_REVISION == _MONEY_SECURITY_REVISION:
+        return preview
+    return SEMANTICS_REVISION in {
+        _ACCOUNT_ADJUSTMENTS_REVISION,
+        _PAYOUT_RECONCILIATION_REVISION,
+        _SOURCE_EXCLUSION_REVISION,
+        _TINVEST_REGISTRATION_REVISION,
+        _SCOPED_PAYOUTS_REVISION,
+    }
+
+
 def _json(value):
     return json.dumps(value, sort_keys=True, default=lambda x: x.isoformat())
 
@@ -647,13 +660,7 @@ def prepare(session, documents, payloads, filenames, report, intervals, comparis
                 },
                 "dependency": dependency,
             }
-            if SEMANTICS_REVISION in {
-                _ACCOUNT_ADJUSTMENTS_REVISION,
-                _PAYOUT_RECONCILIATION_REVISION,
-                _SOURCE_EXCLUSION_REVISION,
-                _TINVEST_REGISTRATION_REVISION,
-                _SCOPED_PAYOUTS_REVISION,
-            }:
+            if uses_statement_account_adjustments(preview=False):
                 from hermes_finance.services.source_return_evidence import (
                     statement_account_adjustments,
                 )

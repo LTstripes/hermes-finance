@@ -1408,13 +1408,8 @@ def preview_source_reports(session, entries, originals, income_report, *, histor
     payloads = {hashlib.sha256(raw).hexdigest(): raw for _, raw in originals}
     money = {d["document_sha256"]: _money(d, payloads[d["document_sha256"]]) for d in documents}
     from hermes_finance.services.source_investment_proofs import (
-        _ACCOUNT_ADJUSTMENTS_REVISION,
-        _MONEY_SECURITY_REVISION,
-        _PAYOUT_RECONCILIATION_REVISION,
-        _SOURCE_EXCLUSION_REVISION,
-        _TINVEST_REGISTRATION_REVISION,
-        SEMANTICS_REVISION,
         prepare,
+        uses_statement_account_adjustments,
     )
     from hermes_finance.services.source_return_evidence import (
         apply_cash_gifts,
@@ -1433,13 +1428,7 @@ def preview_source_reports(session, entries, originals, income_report, *, histor
             money[d["document_sha256"]] = apply_cash_gifts(
                 session, matches[0], money[d["document_sha256"]]
             )
-            if SEMANTICS_REVISION in {
-                _ACCOUNT_ADJUSTMENTS_REVISION,
-                _PAYOUT_RECONCILIATION_REVISION,
-                _MONEY_SECURITY_REVISION,
-                _SOURCE_EXCLUSION_REVISION,
-                _TINVEST_REGISTRATION_REVISION,
-            }:
+            if uses_statement_account_adjustments(preview=True):
                 adjustments[d["document_sha256"]] = statement_account_adjustments(
                     session, matches[0]
                 )
