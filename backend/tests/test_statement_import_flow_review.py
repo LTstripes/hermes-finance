@@ -351,6 +351,14 @@ def test_manual_bond_without_accrual_does_not_become_exact_zero(tmp_path):
             select(PositionSnapshot).where(PositionSnapshot.reporting_month_id == last)
         )
         assert position_value(session, bond, month) == (110000, None)
+        bond.price_carry_reason = "verified_date"
+        assert position_value(session, bond, month) == (110000, None)
+        bond.price_date = START
+        assert position_value(session, bond, month) == (None, "stale_manual")
+        bond.price_date = END
+        bond.price_carry_reason = "frozen"
+        assert position_value(session, bond, month) == (None, "stale_manual")
+        bond.price_carry_reason = "verified_date"
         bond.accrued_interest_kopecks = None
         session.commit()
         _close_interval(session, first, last)
