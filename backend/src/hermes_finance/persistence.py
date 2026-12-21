@@ -3324,3 +3324,7 @@ class OwnerManualGoldHistoryApply(Base):
         ForeignKey("owner_manual_gold_history_revisions.id"), nullable=False
     )
     accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+# Register optional decision tables with this same Base.
+from hermes_finance import persistence_flows as _flows  # noqa: E402, F401
