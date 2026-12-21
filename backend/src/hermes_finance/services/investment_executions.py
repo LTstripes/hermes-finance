@@ -15,6 +15,7 @@ from hermes_finance.domain.clean_instrument_return import (
     trade_amount_with_nkd,
 )
 from hermes_finance.persistence import ExecutedTrade, ExecutedTradeRevision
+from hermes_finance.services.broker_statement_provisional import _minor
 
 
 def accepted_executions(session, source_account):
@@ -66,7 +67,14 @@ def match_event(event, core, evidence):
     if (
         event.isin != core["isin"]
         or event.native_source_account != core["source_account"]
+        or core["currency"] != "RUB"
         or event.quantity_delta != Decimal(core["quantity"])
+        or event.unit_price != Decimal(core["price"])
+        or event.trade_time != core["trade_time"]
+        or (
+            evidence.get("accrued_interest") is not None
+            and event.accrued_interest_kopecks != _minor(evidence["accrued_interest"])
+        )
         or str(event.execution_date) != core["trade_time"][:10]
         or str(event.cash_settlement_date) != evidence["settlement_date"]
         or str(event.depository_settlement_date) != evidence["depo_settlement_date"]
@@ -85,7 +93,7 @@ def match_event(event, core, evidence):
 
 def guard_execution_coverage(analysis, isin, accepted):
     """Require both actual legs on the selected interval, never planned dates."""
-    if not accepted:
+    if not accepted or analysis is None:
         return analysis
     events = trade_events(analysis, isin)
     start, end = analysis.opening_date.isoformat(), analysis.closing_date.isoformat()

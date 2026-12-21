@@ -51,6 +51,7 @@ class ExecutionTrace(_Review):
     quantity: Quantity
     return_status: Literal["included", "pending", "outside_period", "unavailable"]
     purchase_ref: str | None
+    remaining_quantity: Quantity | None
     reason_codes: list[str]
 
 

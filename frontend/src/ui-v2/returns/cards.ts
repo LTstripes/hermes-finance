@@ -127,6 +127,7 @@ export type HoldingReconciliation = {
     quantity: string;
     return_status: "included" | "pending" | "outside_period" | "unavailable";
     purchase_ref: string | null;
+    remaining_quantity: string | null;
     reason_codes: string[];
   }[];
 };

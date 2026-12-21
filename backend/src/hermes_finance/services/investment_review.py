@@ -5,6 +5,7 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 from fastapi.encoders import jsonable_encoder
 
+from hermes_finance.services.ai_review_clean_returns import _unknown
 from hermes_finance.services.ai_review_monthly import (
     _money,
     execution_item,
@@ -90,12 +91,18 @@ def _execution(trade, trace, event, holding, accounts, instruments, catalogue):
     core, evidence = trade["core"], trade["evidence"]
     current = item["state"] != "unavailable"
     instrument = catalogue[trade["instrument_id"]]
-    kind = instrument.instrument_type if instrument.isin == core["isin"] else None
+    kind = (
+        instrument.instrument_type
+        if instrument.isin == core["isin"]
+        and "instrument_mapping_unconfirmed" not in trace["reason_codes"]
+        else None
+    )
     plans = evidence.get("planned_dates") or {} if current else {}
     bond_price = (
         current
         and kind == "bond"
         and event is not None
+        and "accepted_execution_conflict" not in trace["reason_codes"]
         and event.price_unit == "PERCENT_OF_FACE"
         and event.unit_price == Decimal(core["price"])
     )
@@ -311,7 +318,7 @@ def _comparison(row, opening, closing, previous, month, first, last, kind):
         )
 
 
-def _identity_pairs(catalogue, instruments):
+def _identity_pairs(catalogue, instruments, mapping_pairs):
     """Possible look-alikes are review prompts only; never feed them to a join."""
     alphabet = str.maketrans("авекмнорстух", "abekmhopctyx")
     seen, pairs = {}, {}
@@ -332,6 +339,9 @@ def _identity_pairs(catalogue, instruments):
                     },
                 )
             seen[key].append(row)
+    for left, right in sorted(mapping_pairs):
+        key = tuple(sorted((instruments[left], instruments[right])))
+        pairs[key] = {"left_ref": key[0], "right_ref": key[1], "reason": "mapping_history"}
     return list(pairs.values())
 
 
@@ -384,7 +394,7 @@ def _portfolio(session, sections, review, accounts, instruments, summarized):
         ],
         "active_instruments": sorted(active),
         "historical_instruments": sorted(set(instruments.values()) - active),
-        "review_pairs": _identity_pairs(review.catalogue, instruments),
+        "review_pairs": _identity_pairs(review.catalogue, instruments, review.mapping_pairs),
         "positions_without_account_result_kopecks": str(sum(no_result))
         if no_result or not missing
         else None,
@@ -443,7 +453,7 @@ def enrich_investment_review(
             link = links.get(source["scope"], {})
             account["portfolio_account_ref"] = (
                 accounts.get(link.get("financial_account_id"))
-                if link.get("status") == "linked"
+                if link.get("status") == "linked" and source["scope"] not in conflicts
                 else None
             )
             for item in account["instruments"]:
@@ -455,6 +465,9 @@ def enrich_investment_review(
         for summary in clean["isin_summary"]:
             code = summary["isin"]
             summary.update(jsonable_encoder(review.summaries[code]), instrument_ref=refs.get(code))
+            if len(summary["account_refs"]) > len(summary["accounts"]):
+                summary["invested"] = _unknown("account_return_missing")
+                summary["sales"] = _unknown("account_return_missing")
         clean["reading_guide"]["counting"] += (
             " ISIN totals repeat account rows. total_result.value is full clean P&L only."
             " known_kopecks is its available part, never an extra amount."
@@ -464,6 +477,7 @@ def enrich_investment_review(
             " Execution price and components are decimal source units in the execution currency"
             " except percent_of_face. Delivery determines inventory, not cash settlement."
             " purchase_ref is local to the account and issue and remains a trace in compact mode."
+            " remaining_quantity is the buy lot at history_end, not an extra position."
             " The two investment_coverage subtotals overlap and exclude unvalued positions."
         )
         trades = sections["trades_in_period"]["data"]

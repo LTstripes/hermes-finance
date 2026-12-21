@@ -1837,9 +1837,11 @@ def test_v32_preserves_saved_v3_validation(database, monkeypatch, version):
             row.pop(field)
     # Recreate the saved format: current-only display metadata is not a v3/v3.1 field.
     portfolio = report["sections"]["current_portfolio"]["data"]
+    portfolio.pop("investment_coverage", None)
     for row in portfolio["instruments"]:
         row.pop("short_name")
     for row in portfolio["positions"]:
+        row.pop("position_basis", None)
         row.pop("short_name", None)
     # The historical schemas reject fields introduced by the current generator.
     assert "instrument_reference_data" not in report["sections"]

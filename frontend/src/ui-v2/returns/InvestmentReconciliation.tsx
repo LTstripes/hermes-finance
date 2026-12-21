@@ -11,6 +11,8 @@ const reason = (codes: string[]) => {
   if (codes.includes("booked_income_incomplete")) return "выплаты сверены не полностью";
   if (codes.includes("accepted_execution_missing_from_source")) return "нет в выписке для расчёта";
   if (codes.includes("accepted_execution_conflict")) return "данные исполнения расходятся";
+  if (codes.includes("source_execution_not_accepted"))
+    return "в выписке есть неподтверждённые исполнения";
   if (codes.includes("execution_not_current")) return "изменилось подтверждение исполнения";
   if (codes.includes("settlement_date_unknown"))
     return "нет подтверждённых дат расчётов и поставки";
@@ -90,7 +92,8 @@ function executionLabel(row: HoldingReconciliation["executions"][number], date: 
   if (row.return_status === "outside_period") return "Расчёты за пределами периода";
   if (row.return_status === "unavailable") return `Не учтено — ${reason(row.reason_codes)}`;
   if (row.delivery_date && row.delivery_date > date) return "Поставка после снимка";
-  if (row.side === "buy" && !row.purchase_ref) return "Учтено в сумме, остаток лота неизвестен";
+  if (row.side === "buy" && row.remaining_quantity === null)
+    return "Учтено в сумме, остаток лота неизвестен";
   return "Учтено";
 }
 
@@ -129,7 +132,9 @@ export function ExecutionCheck({ account }: { account: InstrumentCard["accounts"
         <p className={styles.caveat}>
           {data.quantity_matches === false
             ? "Остаток по принятым операциям расходится с оценкой на конец периода."
-            : "Для сверки количества не хватает данных."}
+            : data.reason_codes.includes("source_execution_not_accepted")
+              ? "В выписке есть сделки без подтверждённого исполнения. Проверить весь остаток пока нельзя."
+              : "Для сверки количества не хватает данных."}
         </p>
       )}
       {data.reason_codes.some((code) =>
@@ -154,6 +159,9 @@ export function ExecutionCheck({ account }: { account: InstrumentCard["accounts"
                 <th scope="col">Количество</th>
                 <th scope="col">Расчёты</th>
                 <th scope="col">Поставка</th>
+                <th scope="col">
+                  Остаток покупки{data.history_end && ` на ${dateLabel(data.history_end)}`}
+                </th>
                 <th scope="col">В доходности</th>
               </tr>
             </thead>
@@ -167,6 +175,9 @@ export function ExecutionCheck({ account }: { account: InstrumentCard["accounts"
                   <td>{formatQuantity(row.quantity)}</td>
                   <td>{row.settlement_date ? dateLabel(row.settlement_date) : "—"}</td>
                   <td>{row.delivery_date ? dateLabel(row.delivery_date) : "—"}</td>
+                  <td>
+                    {row.remaining_quantity === null ? "—" : formatQuantity(row.remaining_quantity)}
+                  </td>
                   <td>{executionLabel(row, data.snapshot_date)}</td>
                 </tr>
               ))}
