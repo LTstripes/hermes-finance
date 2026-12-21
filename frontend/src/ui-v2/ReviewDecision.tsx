@@ -79,6 +79,16 @@ export function ReviewDecision({
     window.addEventListener("beforeunload", guard);
     return () => window.removeEventListener("beforeunload", guard);
   }, [plan]);
+  async function refresh(strict = false) {
+    const income =
+      change && "kind" in change && (change.kind === "allocation" || change.kind === "rule");
+    if (income)
+      return client.invalidateQueries({ queryKey: ["income-routes"] }, { throwOnError: strict });
+    await Promise.all([
+      client.invalidateQueries({ queryKey: ["flow-review"] }, { throwOnError: strict }),
+      client.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "flow-review" }),
+    ]);
+  }
   async function run() {
     if (locked.current || !change || disabled) return;
     locked.current = true;
@@ -97,7 +107,7 @@ export function ReviewDecision({
           body: { change, attested: true, confirmation_digest: plan.confirmation_digest },
         });
         setPreview(null);
-        await client.invalidateQueries({}, { throwOnError: true });
+        await refresh(true);
         if (!saved.saved) throw new Error("readback");
         setNotice("Сохранено и проверено.");
         onSuccess?.();
@@ -110,7 +120,7 @@ export function ReviewDecision({
             ? "Данные изменились. Обнови сверку и проверь изменения заново."
             : "Не удалось проверить сохранение. Перечитай данные перед повтором.",
         );
-        await client.invalidateQueries();
+        await refresh();
       } else {
         setNotice(
           error instanceof ApiClientError
@@ -134,7 +144,7 @@ export function ReviewDecision({
               {l.role === "unresolved"
                 ? "снять подтверждение"
                 : l.bank
-                  ? `связать с банковской операцией за ${formatDate(l.bank.day)}`
+                  ? `связать с банковской операцией за ${formatDate(l.bank.day)} · ${l.bank.purpose}`
                   : "внешний поток по документу"}
             </p>
           ))}

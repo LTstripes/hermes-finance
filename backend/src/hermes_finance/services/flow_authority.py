@@ -188,7 +188,11 @@ def _history(session, start, end, account_ids):
     heads = _head_rows(session)
     occupied = {h.bank_id: h.flow_id for h in heads.values() if h.bank_id is not None}
     proofs = broker_money.latest_proofs(session)
-    banks = bank_candidates(session, start - timedelta(days=5), end + timedelta(days=5))
+    banks = bank_candidates(
+        session,
+        max(start, date.min + timedelta(days=5)) - timedelta(days=5),
+        min(end, date.max - timedelta(days=5)) + timedelta(days=5),
+    )
     results = []
     for flow in flows:
         day = flow.event_date
