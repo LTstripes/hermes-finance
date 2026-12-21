@@ -583,6 +583,9 @@ export default function UiV2ReportPage() {
         </p>
         <ReportValues point={position.point} />
         <MonthSalaryTax key={month.id} monthId={month.id} report />
+        <Link to={`/v2/close?month=${month.id}&panel=close#diary-close`}>
+          Сверить с дневником и проверить изменение капитала →
+        </Link>
         <div className={styles.homeGrid}>
           <CompositionBlock assetClasses={assetClasses} point={position.point} />
           <HistoryBlock

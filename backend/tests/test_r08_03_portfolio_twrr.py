@@ -975,6 +975,15 @@ def test_account_twrr_metadata_only_flow_edit_preserves_boundaries(tmp_path: Pat
 
         assert result.value == Decimal("21")
         assert result.is_available
+        from hermes_finance.services.accounts import update_account
+
+        update_account(session, account_id, notes="Owner annotation after Close")
+        assert (
+            twrr_for_interval(
+                session, start_date=START, end_date=END, scope="account", account_id=account_id
+            )
+            == result
+        )
     finally:
         session.close()
         database.engine.dispose()

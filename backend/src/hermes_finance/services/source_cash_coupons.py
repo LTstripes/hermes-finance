@@ -18,6 +18,7 @@ from hermes_finance.persistence import (
 )
 from hermes_finance.services import broker_money as money
 from hermes_finance.services.broker_money_ownership import key, owners
+from hermes_finance.services.broker_proof_scopes import retained_instrument
 from hermes_finance.services.historical_owner_flows import _rows
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
@@ -90,7 +91,9 @@ def authority(session, account_id, a, b, scoped_money, *, retained=None):
                     blockers.add("coupon_occurrence_set_conflict")
                 facts = current["facts"]
                 instrument = session.get(Instrument, int(facts["instrument_id"])) if facts else None
-                item["instrument"] = money.material(instrument)
+                item["instrument"] = retained_instrument(
+                    money.material(instrument), retained, target_id
+                )
                 month = session.get(ReportingMonth, receipt.reporting_month_id)
                 item["month_geometry"] = (
                     {

@@ -24,6 +24,7 @@ from hermes_finance.persistence import (
     ExpenseEntry,
     IncomeEntry,
     InvestmentCashFlow,
+    MonthDiaryExpense,
     MonthlyComment,
     PositionSnapshot,
     ReportingMonth,
@@ -31,6 +32,7 @@ from hermes_finance.persistence import (
 )
 from hermes_finance.services.close_readiness import CloseReadiness, CloseReadinessItem
 from hermes_finance.services.debts import total_debts
+from hermes_finance.services.expenses import actuals_by_key, expense_row_count
 from hermes_finance.services.month_working_status import saved_section_facts
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
 from hermes_finance.services.payout_calendar import merged_payout_calendar
@@ -194,17 +196,10 @@ def _plus(*amounts: RubleAmount) -> RubleAmount:
 
 
 def _mandatory_expense_items(session: Session, month_id: int) -> tuple[ChecklistExpenseItem, ...]:
-    rows = session.execute(
-        select(ExpenseEntry.category, func.sum(ExpenseEntry.amount_kopecks))
-        .where(
-            ExpenseEntry.reporting_month_id == month_id,
-            ExpenseEntry.expense_type == ExpenseType.MANDATORY.value,
-        )
-        .group_by(ExpenseEntry.category)
-    ).all()
     items = [
         ChecklistExpenseItem(category=category, amount=RubleAmount(int(total or 0)))
-        for category, total in rows
+        for (category, kind), total in actuals_by_key(session, month_id).items()
+        if kind == ExpenseType.MANDATORY.value
     ]
     items.sort(key=lambda item: (-item.amount.kopecks, item.category))
     return tuple(items)
@@ -274,12 +269,7 @@ def _figures(
         ),
         "budget": (
             ChecklistFigure(kind="money", amount=cash.mandatory_expenses),
-            _count(
-                session,
-                ExpenseEntry,
-                month_id,
-                ExpenseEntry.expense_type == ExpenseType.MANDATORY.value,
-            ),
+            expense_row_count(session, month_id, ExpenseType.MANDATORY.value),
         ),
         "note": (
             ChecklistFigure(kind="count", count=_count(session, MonthlyComment, month_id)),
@@ -303,6 +293,11 @@ def build_month_checklist(
         if step_id is not None:
             attention[step_id] = attention.get(step_id, 0) + 1
     figures = _figures(session, month, summary)
+    budget_models = (
+        (SavingAllocation,)
+        if session.get(MonthDiaryExpense, month.id) is not None
+        else (ExpenseEntry, SavingAllocation)
+    )
     remarks = month_remarks(readiness)
     remark_counts: dict[str, int] = {}
     for item in remarks:
@@ -336,7 +331,7 @@ def build_month_checklist(
                     for model in (
                         (IncomeEntry,)
                         if step_id == "income"
-                        else (ExpenseEntry, SavingAllocation)
+                        else budget_models
                         if step_id == "budget"
                         else ()
                     )

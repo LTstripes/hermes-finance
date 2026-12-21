@@ -269,10 +269,10 @@ def test_paid_nkd_v4_changed_proof_stales_routes_no_aba_revival(database, closed
             session.commit()
         if change == "account_aba":
             account = session.get(Account, intent.account_id)
-            name = account.name
-            account.name += " changed"
+            code = account.external_code
+            account.external_code = " changed"
             session.commit()
-            account.name = name
+            account.external_code = code
         elif change == "source_aba":
             from hermes_finance.persistence import MyBrokerImport
 
@@ -793,7 +793,7 @@ def test_permanent_owned_occurrence_cannot_become_optional(database, change):
             )
         elif change == "ineffective":
             # The real lifecycle retires current proofs when account facts change.
-            session.get(Account, 1).name = "Synthetic changed dependency"
+            session.get(Account, 1).external_code = "Synthetic changed dependency"
         else:
             other = HistoricalOwnerFlow(
                 id="synthetic-other-target",

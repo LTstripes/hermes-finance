@@ -122,6 +122,28 @@ beforeEach(() => {
   vi.mocked(deletePlannedBudget).mockReset().mockResolvedValue(undefined);
 });
 
+it("renders approved diary categories instead of the original manual amount and preserves savings", async () => {
+  vi.mocked(listExpenses).mockResolvedValue([expenseFoodMandatory]);
+  vi.mocked(plannedVsActual).mockResolvedValue([
+    {
+      category: "Аптека",
+      expense_type: "mandatory",
+      planned: null,
+      actual: { amount: "799.35", currency: "RUB" },
+    },
+  ]);
+  renderLeaf(contextWith({ month: { ...draftMonth, expense_basis: "diary" } }));
+  const section = await screen.findByRole("region", { name: "Расходы месяца" });
+  expect(within(section).getByText("Аптека")).toBeInTheDocument();
+  expect(within(section).getByText(/799,35.*₽/, { selector: "td" })).toBeInTheDocument();
+  expect(within(section).queryByText("Еда")).toBeNull();
+  expect(within(section).queryByRole("button", { name: "Добавить расход" })).toBeNull();
+  expect(screen.getByRole("link", { name: /зафиксированы расходы/ })).toHaveAttribute(
+    "href",
+    "/v2/close?month=7&panel=close#diary-close",
+  );
+});
+
 it("focuses an expense edit, cancels it with Escape and saves unchanged exact money with Enter", async () => {
   const user = userEvent.setup();
   vi.mocked(listExpenses).mockResolvedValue([expenseFoodMandatory]);

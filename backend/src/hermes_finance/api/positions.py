@@ -12,11 +12,14 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from hermes_finance.api.read_cache import cached_read_endpoint
 from hermes_finance.api.settings import MoneyValue, session_for_request
+from hermes_finance.database import coherent_read_snapshot
 from hermes_finance.domain import InstrumentType, PriceSource, RubleAmount
+from hermes_finance.persistence import ReportingMonth
 from hermes_finance.services.instrument_names import instrument_names
 from hermes_finance.services.month_position_returns import month_position_returns
 from hermes_finance.services.positions import (
@@ -32,6 +35,9 @@ from hermes_finance.services.source_monthly_returns import source_read_snapshot
 router = APIRouter(prefix="/api/positions", tags=["positions"])
 
 
+PriceCarryReason = Literal["frozen", "last_known", "verified_date"]
+
+
 class PositionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -44,6 +50,7 @@ class PositionCreate(BaseModel):
     accrued_interest: MoneyValue | None = None
     price_source: str = Field(default="manual", min_length=1, max_length=16)
     price_date: date
+    price_carry_reason: PriceCarryReason | None = None
     notes: str | None = Field(default=None, max_length=2000)
 
 
@@ -56,6 +63,7 @@ class PositionUpdate(BaseModel):
     accrued_interest: MoneyValue | None = None
     price_source: str | None = Field(default=None, min_length=1, max_length=16)
     price_date: date | None = None
+    price_carry_reason: PriceCarryReason | None = None
     notes: str | None = Field(default=None, max_length=2000)
     historical_instrument_type: InstrumentType | None = None
 
@@ -88,6 +96,10 @@ class PositionResponse(BaseModel):
     accrued_interest: MoneyValue | None
     price_source: str
     price_date: date
+    price_carry_reason: PriceCarryReason | None
+    previous_price_same_date: MoneyValue | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     notes: str | None
     updated_at: datetime
 
@@ -135,6 +147,7 @@ def _response_from_snapshot(snapshot: object, *, names=None) -> PositionResponse
         accrued_interest=_money_from_kopecks(snapshot.accrued_interest_kopecks),
         price_source=snapshot.price_source,
         price_date=snapshot.price_date,
+        price_carry_reason=snapshot.price_carry_reason,
         notes=snapshot.notes,
         updated_at=snapshot.updated_at,
         native_contract_version=snapshot.native_contract_version,
@@ -156,17 +169,46 @@ def list_positions_endpoint(
     account_id: int | None = Query(default=None),
     session: Session = Depends(session_for_request),
 ) -> list[PositionResponse]:
-    from hermes_finance.services.instrument_names import instrument_names
-
-    snapshots = list_position_snapshots(session)
-    names = instrument_names(session)
-    return [
-        _response_from_snapshot(s).model_copy(
-            update={"short_name": names.name(instrument_id=s.instrument_id)}
+    with coherent_read_snapshot(session):
+        current = session.get(ReportingMonth, month_id)
+        if current is None:
+            return []
+        previous_id = session.scalar(
+            select(ReportingMonth.id)
+            .where(
+                ReportingMonth.status == "closed", ReportingMonth.period_end < current.period_start
+            )
+            .order_by(ReportingMonth.period_end.desc())
+            .limit(1)
         )
-        for s in snapshots
-        if s.reporting_month_id == month_id and (account_id is None or s.account_id == account_id)
-    ]
+        snapshots = list_position_snapshots(session)
+        names = instrument_names(session)
+        previous = {
+            (s.account_id, s.instrument_id): s
+            for s in snapshots
+            if s.reporting_month_id == previous_id
+        }
+        result = []
+        for row in snapshots:
+            if row.reporting_month_id != month_id or (
+                account_id is not None and row.account_id != account_id
+            ):
+                continue
+            item = _response_from_snapshot(row, names=names)
+            old = previous.get((row.account_id, row.instrument_id))
+            if (
+                old is not None
+                and old.price_date == row.price_date
+                and old.price_source == row.price_source
+                and old.market_price_per_unit_kopecks is not None
+                and row.market_price_per_unit_kopecks is not None
+                and old.market_price_per_unit_kopecks != row.market_price_per_unit_kopecks
+            ):
+                item.previous_price_same_date = _money_from_kopecks(
+                    old.market_price_per_unit_kopecks
+                )
+            result.append(item)
+        return result
 
 
 @router.get("/all-time-results", response_model=dict[int, PositionAllTimeResult])
@@ -234,6 +276,7 @@ def create_position_endpoint(
         price_date=payload.price_date,
         price_source=payload.price_source,
         notes=payload.notes,
+        price_carry_reason=payload.price_carry_reason,
     )
     return _response_from_snapshot(snapshot, names=instrument_names(session))
 
@@ -269,6 +312,9 @@ def update_position_endpoint(
         price_date=payload.price_date,
         price_source=payload.price_source,
         notes=payload.notes,
+        price_carry_reason=payload.price_carry_reason
+        if "price_carry_reason" in payload.model_fields_set
+        else "keep",
         expected_updated_at=expected_updated_at,
         historical_instrument_type=payload.historical_instrument_type
         if "historical_instrument_type" in payload.model_fields_set

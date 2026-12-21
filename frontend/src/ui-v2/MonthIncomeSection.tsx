@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { formatApiError } from "../api/client";
 import { listIncomes, updateIncome } from "../api/incomes";
+import { listSberCredits } from "../api/sberIncome";
 import { getMonthSummary } from "../api/summary";
 import type { IncomeEntry, SalaryTaxSummary } from "../api/types";
 import { formatRateBps } from "../components/SalaryTaxRateSummary";
@@ -12,6 +13,7 @@ import { findIncome, upsertSalaryLine, upsertSimpleIncomeLine } from "../lib/inc
 import { isBlankMoney, moneyAmount, normalizeMoneyInput, toKopecks } from "../lib/money";
 import { MonthMoneyInput } from "./MonthMoneyInput";
 import { MonthSaveBar } from "./MonthSaveBar";
+import { SberIncomePanel, type SberNetChange } from "./SberIncomePanel";
 import styles from "./UiV2MonthEditor.module.css";
 import type { MonthEditorContext } from "./UiV2MonthEditorPage";
 
@@ -218,9 +220,10 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
     setNotice(null);
   }
 
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    if (readOnly || saving || retryBlocked || (!dirty && !needsConfirmation)) return;
+  async function save(event: FormEvent | null, bank?: SberNetChange) {
+    event?.preventDefault();
+    if (readOnly || saving || retryBlocked || month.status !== "draft") return;
+    if (bank ? dirty : !dirty && !needsConfirmation) return;
     const token = ++operation.current;
     setSaving(true);
     setError(null);
@@ -245,8 +248,28 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
       const loaded = incomes ?? [];
       const expected = expectedFormAfterSave(form, loaded, calcTax);
 
+      if (bank) {
+        // An imported file or a manual amount may have changed while the panel was open.
+        const [credits, current] = await Promise.all([
+          listSberCredits(monthId),
+          listIncomes(monthId),
+        ]);
+        if (operation.current !== token) return;
+        if (
+          JSON.stringify(credits) !== JSON.stringify(bank.credits) ||
+          JSON.stringify(current) !== JSON.stringify(loaded)
+        ) {
+          queryClient.setQueryData(["sber-income", monthId], credits);
+          queryClient.setQueryData(["month-income", monthId], current);
+          throw new Error("Выписка или доходы изменились. Проверь суммы заново.");
+        }
+      }
       writesStarted = true;
-      if (!dirty && needsConfirmation) {
+      if (bank) {
+        // The normal form writes calculated tax and all simple lines. A bank
+        // credit supplies only net, and cannot confirm unrelated templates.
+        await updateIncome(bank.entry.id, { net_amount: { amount: bank.net, currency: "RUB" } });
+      } else if (!dirty && needsConfirmation) {
         for (const row of loaded.filter((row) => row.actual_fact_origin === "clone_template_v1")) {
           await updateIncome(row.id, {
             gross_amount: row.gross_amount,
@@ -287,7 +310,21 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
       if (freshMonth.status !== "draft") {
         throw new Error("Месяц закрыт во время сохранения. Данные не подтверждены.");
       }
+      if (bank) {
+        const fresh = freshIncomes.find((row) => row.id === bank.entry.id);
+        if (
+          !fresh ||
+          fresh.reporting_month_id !== monthId ||
+          fresh.income_type !== bank.entry.income_type ||
+          !sameMoney(fresh.net_amount.amount, bank.net) ||
+          !sameMoney(fresh.gross_amount.amount, bank.entry.gross_amount.amount) ||
+          !sameMoney(fresh.tax_amount.amount, bank.entry.tax_amount.amount)
+        ) {
+          throw new Error("Не удалось подтвердить сумму на руки после сохранения.");
+        }
+      }
       if (
+        !bank &&
         !dirty &&
         needsConfirmation &&
         loaded.some((row) => {
@@ -379,6 +416,16 @@ export function MonthIncomeSection({ context }: { context: MonthEditorContext })
           </Button>
         </div>
       ) : null}
+      {incomes && !loading && !loadFailed && (
+        <SberIncomePanel
+          key={month.id}
+          monthId={month.id}
+          incomes={incomes}
+          readOnly={readOnly || month.status !== "draft"}
+          disabled={dirty || saving || retryBlocked || incomesQuery.isFetching}
+          onApply={(change) => void save(null, change)}
+        />
+      )}
       {!loading && !loadFailed ? (
         readOnly ? (
           <>

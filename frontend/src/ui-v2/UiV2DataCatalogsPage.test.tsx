@@ -210,6 +210,39 @@ describe("UiV2DataCatalogsPage", () => {
     expect(screen.queryByText("Изменяет данные")).toBeNull();
   });
 
+  it("clears a comment without review and lets the owner cancel an affected account edit", async () => {
+    const user = userEvent.setup();
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    listAccountsMock.mockResolvedValue([{ ...account, notes: "Подушка" }]);
+    renderPage();
+    const row = await screen.findByRole("row", { name: /Синтетический брокерский счёт/ });
+    await user.click(within(row).getByRole("button", { name: "Изменить" }));
+    await user.clear(screen.getByLabelText("Заметка"));
+    await user.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() =>
+      expect(updateAccountMock).toHaveBeenCalledWith(
+        account.id,
+        expect.objectContaining({ notes: "" }),
+      ),
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    brokerFetchMock.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify([{ account: account.name, date: "2030-01-17", role: "account_funding" }]),
+        ),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: `Действия для счёта ${account.name}` }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Скрыть" }));
+    await waitFor(() =>
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining("2030-01-17 · пополнение")),
+    );
+    expect(updateAccountMock).toHaveBeenCalledTimes(1);
+  });
+
   it("requires explicit account mutations and confirmation for deletion", async () => {
     const user = userEvent.setup();
     renderPage();

@@ -273,7 +273,7 @@ def transfer_duplicate_decisions(session, month):
             source["effective_reason"] is not None
             or not target
             or not target["included"]
-            or target["source"] != "alfa_csv"
+            or target["source"] not in diary.BANK_SOURCES
             or (link.rule_id, target_id) in attached
             or pair_counts[link.rule_id, target_id] != 1
             or (
@@ -285,7 +285,7 @@ def transfer_duplicate_decisions(session, month):
         if _raw_evidence(source) != link.evidence:
             continue
         link.operation_id = target_id
-        link.source = "alfa"
+        link.source = insights._source(target)
         link.title = target["description"]
         link.evidence = _raw_evidence(target)
         attached.add((link.rule_id, target_id))

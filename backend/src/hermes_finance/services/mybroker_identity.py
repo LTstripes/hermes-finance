@@ -38,9 +38,13 @@ def _revision(session: Session) -> str:
     )
 
 
-def _build_revision(session: Session) -> str:
+def _build_revision(session: Session, *, legacy=None) -> str:
+    from hermes_finance.services.broker_proof_scopes import FIELDS, equivalent, installed
+
+    automatic = legacy is None
+    if automatic:
+        legacy = not installed(session)
     # Include the existing monotonic change journal: A -> B -> A is stale too.
-    # Full mapped catalogue fields are dependencies, including inactive identity.
     state = {}
     for model in (
         Account,
@@ -54,11 +58,14 @@ def _build_revision(session: Session) -> str:
         MyBrokerCorrectionChange,
     ):
         columns = list(model.__table__.columns)
+        if not legacy and model.__tablename__ in FIELDS:
+            columns = [model.__table__.c[name] for name in FIELDS[model.__tablename__]]
         state[model.__tablename__] = [
             [str(value) if value is not None else None for value in row]
             for row in session.execute(select(*columns).order_by(*model.__table__.primary_key))
         ]
-    return digest(state)
+    value = digest(state)
+    return equivalent(session, "catalogue", value) if automatic and not legacy else value
 
 
 @dataclass(frozen=True, slots=True)

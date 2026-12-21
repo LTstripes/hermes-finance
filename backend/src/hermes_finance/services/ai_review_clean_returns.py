@@ -6,8 +6,9 @@ from decimal import Decimal
 from fastapi.encoders import jsonable_encoder
 
 from hermes_finance.services import returns_view
-from hermes_finance.services.clean_instrument_return import clean_export_data
+from hermes_finance.services.clean_instrument_return import clean_export_data, credited_payout_legs
 from hermes_finance.services.clean_purchase_returns import purchase_cost_nkd_basis
+from hermes_finance.services.payout_reconciliation import PayoutReconciliation
 from hermes_finance.services.returns_overall import (
     _account_result_notes,
     _accounts_have_full_result,
@@ -89,34 +90,36 @@ def _annual_returns(annual, sources, account_refs):
     }
 
 
-def _payments(detail, *, isin, account_ref, account_name):
+def _payments(detail, *, isin, account_ref, account_name, check=None, link=None):
     if not detail:
         return []
     analysis = detail["analysis"]
     rows = []
-    for event in analysis.events:
-        if (
-            event.isin != isin
-            or event.kind not in {"COUPON", "DIVIDEND", "REDEMPTION"}
-            or not event.current
-            or not event.counted
-        ):
-            continue
-        for leg in event.cash_legs:
-            if not analysis.opening_date < leg.date <= analysis.closing_date:
-                continue
-            rows.append(
-                {
-                    "date": leg.date,
-                    "amount_kopecks": str(leg.account_cash_kopecks),
-                    "kind": event.kind.lower(),
-                    "account_ref": account_ref,
-                    "account_name": account_name,
-                    "source": event.provider,
-                    "reason_codes": list(event.reason_codes),
-                    "assumptions": list(event.assumptions),
-                }
-            )
+    credits = [(event, leg) for event, _, leg in credited_payout_legs(analysis, isin)]
+    credits.extend(
+        (event, leg)
+        for event in analysis.events
+        if event.isin == isin and event.kind == "REDEMPTION" and event.current and event.counted
+        for leg in event.cash_legs
+        if analysis.opening_date < leg.date <= analysis.closing_date
+    )
+    for event, leg in credits:
+        payment = {
+            "date": leg.date,
+            "amount_kopecks": str(leg.account_cash_kopecks),
+            "kind": event.kind.lower(),
+            "account_ref": account_ref,
+            "account_name": account_name,
+            "source": event.provider,
+            "reason_codes": list(event.reason_codes),
+            "assumptions": list(event.assumptions),
+        }
+        if check is not None:
+            if event.kind == "REDEMPTION":
+                payment.update(cash_status="principal", link_basis=None)
+            else:
+                check.observe(link, isin, event, leg, payment)
+        rows.append(payment)
     # Do not deduplicate by date/amount: equal credited operations can be distinct.
     return sorted(rows, key=lambda row: (row["date"], row["kind"], row["amount_kopecks"]))
 
@@ -200,7 +203,14 @@ def _isin_totals(rows, *, conflicts, legacy_detail):
 
 
 def review_clean_returns(
-    session, overview, overall, *, account_names, instrument_names, include_purchases=True
+    session,
+    overview,
+    overall,
+    *,
+    account_names,
+    instrument_names,
+    include_purchases=True,
+    history_month_ids=None,
 ):
     """Project names, dated receipts and existing guarded exact-ISIN summaries.
 
@@ -295,6 +305,11 @@ def review_clean_returns(
             )
         return legacy_batches[key].get(isin)
 
+    check = (
+        PayoutReconciliation(session, history_month_ids=history_month_ids)
+        if history_month_ids is not None
+        else None
+    )
     entries = {}
     for raw, account in zip(overview["accounts"], data["accounts"], strict=True):
         account_details = _account_details(session, raw)
@@ -333,6 +348,8 @@ def review_clean_returns(
                 isin=isin,
                 account_ref=account["account_ref"],
                 account_name=account["account_name"],
+                check=check,
+                link=None if conflicted else link,
             )
             item["payment_coverage"] = {
                 "status": "partial" if detail else "unknown",
@@ -360,6 +377,14 @@ def review_clean_returns(
                 }
             entries.setdefault(isin, []).append((account, item, original, raw["scope"]))
 
+    if check is not None:
+        data["payout_reconciliation"] = check.totals()
+        data["reading_guide"]["counting"] += (
+            " For each month with known passive income and kind, only actual_payments with cash_status=booked "
+            "explain allocated_kopecks. Add unallocated_kopecks once to reach the booked net total. "
+            "Observed-only legs describe source coverage, not additional income. "
+            "Link basis does not attest complete return history."
+        )
     summaries = []
     for isin, rows in sorted(entries.items()):
         summary = _isin_totals(rows, conflicts=conflicts, legacy_detail=legacy_detail)

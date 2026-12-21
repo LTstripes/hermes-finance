@@ -4,6 +4,7 @@ import {
   type FormEvent,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -68,6 +69,7 @@ import {
   ACCOUNT_TYPE_LABELS,
   INSTRUMENT_TYPE_LABELS,
   labelOf,
+  PRICE_CARRY_LABELS as reasons,
   PRICE_SOURCE_LABELS,
 } from "../lib/labels";
 import {
@@ -99,7 +101,68 @@ type PositionDraft = {
   accrued_interest: string;
   price_source: string;
   price_date: string;
+  dateEdited?: boolean;
+  price_carry_reason?: PositionSnapshot["price_carry_reason"];
+  reasonEdited?: boolean;
 };
+
+function changePrice(
+  row: PositionSnapshot,
+  form: PositionDraft,
+  value: string,
+  snapshot: string,
+): PositionDraft {
+  const normalized = normalizeMoneyInput(value);
+  const changed =
+    normalized !== null && toKopecks(normalized) !== valueKopecks(row.market_price_per_unit);
+  const manual = form.price_source === "manual" || form.price_source === "t_invest";
+  return {
+    ...form,
+    market_price: value,
+    price_date: form.dateEdited ? form.price_date : changed && manual ? snapshot : row.price_date,
+    price_carry_reason: form.reasonEdited
+      ? form.price_carry_reason
+      : changed || form.dateEdited || form.price_source !== row.price_source
+        ? null
+        : row.price_carry_reason,
+  };
+}
+
+function PriceReason({
+  form,
+  update,
+  disabled,
+}: {
+  form: PositionDraft;
+  update: (v: PositionDraft) => void;
+  disabled: boolean;
+}) {
+  const id = useId();
+  return (
+    <label htmlFor={id}>
+      Основание оценки
+      <Select
+        id={id}
+        disabled={disabled}
+        value={form.price_carry_reason ?? ""}
+        onChange={(e) =>
+          update({
+            ...form,
+            reasonEdited: true,
+            price_carry_reason: (e.target.value || null) as PositionSnapshot["price_carry_reason"],
+          })
+        }
+      >
+        <option value="">Без отметки</option>
+        {Object.entries(reasons).map(([key, label]) => (
+          <option key={key} value={key}>
+            {label}
+          </option>
+        ))}
+      </Select>
+    </label>
+  );
+}
 
 function emptyDraft(priceDate: string): PositionDraft {
   return {
@@ -189,8 +252,9 @@ function editDraftFromPosition(row: PositionSnapshot): PositionDraft {
     average_cost: moneyAmount(row.average_cost_per_unit),
     market_price: moneyAmount(row.market_price_per_unit),
     accrued_interest: moneyAmount(row.accrued_interest),
-    price_source: row.price_source === "t_invest" ? "manual" : row.price_source,
+    price_source: row.price_source,
     price_date: row.price_date,
+    price_carry_reason: row.price_carry_reason,
   };
 }
 
@@ -204,6 +268,7 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
   readOnlyNow.current = readOnly;
   const pending = useRef(false);
   const quoteBusy = useRef(false);
+  const quickDateId = useId();
   const sequence = useRef(0);
   const request = useRef<AbortController | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -211,7 +276,14 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
   const [positions, setPositions] = useState<PositionSnapshot[]>([]);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
-    if (loading || location.hash !== "#month-quotes") return;
+    if (loading) return;
+    if (/^#position-\d+$/.test(location.hash)) {
+      const row = document.getElementById(location.hash.slice(1));
+      row?.scrollIntoView?.({ block: "center" });
+      row?.focus({ preventScroll: true });
+      return;
+    }
+    if (location.hash !== "#month-quotes") return;
     const quotes = document.getElementById("month-quotes");
     quotes?.scrollIntoView?.({ block: "start" });
     quotes?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
@@ -569,6 +641,7 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
         market_price_per_unit: rub(draft.market_price),
         price_source: draft.price_source || "manual",
         price_date: draft.price_date || defaultPriceDate,
+        price_carry_reason: draft.price_carry_reason,
         ...(draft.accrued_interest.trim() === ""
           ? {}
           : { accrued_interest: rub(draft.accrued_interest) }),
@@ -612,7 +685,7 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
       }
       const nextPrice = rub(editDraft.market_price);
       const quoteChanged =
-        nextPrice.amount !== moneyAmount(current.market_price_per_unit) ||
+        toKopecks(nextPrice.amount) !== valueKopecks(current.market_price_per_unit) ||
         editDraft.price_date !== current.price_date;
       const nextSource =
         current.price_source === "t_invest" && quoteChanged && editDraft.price_source === "t_invest"
@@ -625,13 +698,16 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
           average_cost_per_unit: rub(editDraft.average_cost),
           accrued_interest:
             editDraft.accrued_interest.trim() === "" ? null : rub(editDraft.accrued_interest),
+          ...(editDraft.reasonEdited ? { price_carry_reason: editDraft.price_carry_reason } : {}),
           ...(quoteChanged
             ? {
                 market_price_per_unit: nextPrice,
                 price_date: editDraft.price_date,
-                price_source: nextSource === "t_invest" ? "manual" : nextSource,
+                price_source: nextSource,
               }
-            : {}),
+            : nextSource !== current.price_source
+              ? { price_source: nextSource }
+              : {}),
         },
         current.updated_at,
       );
@@ -1190,7 +1266,14 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                                       id={`pos-edit-${row.id}-price`}
                                       value={editDraft.market_price}
                                       onChange={(e) =>
-                                        setEditDraft({ ...editDraft, market_price: e.target.value })
+                                        setEditDraft(
+                                          changePrice(
+                                            row,
+                                            editDraft,
+                                            e.target.value,
+                                            defaultPriceDate,
+                                          ),
+                                        )
                                       }
                                     />
                                   </Field>
@@ -1218,10 +1301,39 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                                       type="date"
                                       value={editDraft.price_date}
                                       onChange={(e) =>
-                                        setEditDraft({ ...editDraft, price_date: e.target.value })
+                                        setEditDraft({
+                                          ...editDraft,
+                                          dateEdited: true,
+                                          price_date: e.target.value,
+                                          price_carry_reason: editDraft.reasonEdited
+                                            ? editDraft.price_carry_reason
+                                            : null,
+                                        })
                                       }
                                     />
                                   </Field>
+                                  <PriceReason
+                                    form={editDraft}
+                                    update={setEditDraft}
+                                    disabled={busy || readOnly}
+                                  />
+                                  {editDraft.price_date !== defaultPriceDate &&
+                                    !editDraft.price_carry_reason && (
+                                      <p role="status">
+                                        Дата оценки отличается от снимка{" "}
+                                        {formatDate(defaultPriceDate)}. Проверь дату и источник.
+                                      </p>
+                                    )}
+                                  {editDraft.price_date === row.price_date &&
+                                    editDraft.price_source === row.price_source &&
+                                    normalizeMoneyInput(editDraft.market_price) &&
+                                    toKopecks(editDraft.market_price) !==
+                                      valueKopecks(row.market_price_per_unit) && (
+                                      <p role="status">
+                                        Изменена цена за ту же дату. Ранее{" "}
+                                        {formatMoney(moneyAmount(row.market_price_per_unit))}.
+                                      </p>
+                                    )}
                                   <Field
                                     htmlFor={`pos-edit-${row.id}-source`}
                                     label="Источник оценки"
@@ -1232,9 +1344,27 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                                       id={`pos-edit-${row.id}-source`}
                                       value={editDraft.price_source}
                                       onChange={(e) =>
-                                        setEditDraft({ ...editDraft, price_source: e.target.value })
+                                        setEditDraft(
+                                          changePrice(
+                                            row,
+                                            { ...editDraft, price_source: e.target.value },
+                                            editDraft.market_price,
+                                            defaultPriceDate,
+                                          ),
+                                        )
                                       }
                                     >
+                                      {row.price_source === "t_invest" && (
+                                        <option value="t_invest">
+                                          Т-Инвестиции
+                                          {editDraft.price_date !== row.price_date ||
+                                          (normalizeMoneyInput(editDraft.market_price) &&
+                                            toKopecks(editDraft.market_price) !==
+                                              valueKopecks(row.market_price_per_unit))
+                                            ? " → вручную"
+                                            : ""}
+                                        </option>
+                                      )}
                                       <option value="manual">Вручную</option>
                                       <option value="moex">Мосбиржа</option>
                                       <option value="alfa_pdf">Выписка Альфа-Банка</option>
@@ -1280,7 +1410,7 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                         );
                       }
                       return (
-                        <tr key={row.id}>
+                        <tr key={row.id} id={`position-${row.id}`} tabIndex={-1}>
                           <Td
                             className={styles.instrument}
                             title={[instrument?.name, instrument?.ticker, instrument?.isin]
@@ -1312,10 +1442,26 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                               {showCurrency || !instrument?.currency
                                 ? ` · ${instrument?.currency ?? "валюта неизвестна"}`
                                 : ""}
-                              {row.price_date !== defaultPriceDate
+                              {!row.price_carry_reason &&
+                              !row.previous_price_same_date &&
+                              row.price_date !== defaultPriceDate
                                 ? ` · цена от ${formatDate(row.price_date)}`
                                 : ""}
                             </div>
+                            {(row.price_carry_reason || row.previous_price_same_date) && (
+                              <div className={styles.priceNotice}>
+                                Цена от {formatDate(row.price_date)}
+                                {row.price_carry_reason && ` · ${reasons[row.price_carry_reason]}`}
+                                {row.previous_price_same_date && (
+                                  <>
+                                    {" "}
+                                    · в прошлом отчёте за ту же дату{" "}
+                                    {formatMoney(row.previous_price_same_date.amount)}, сейчас{" "}
+                                    {formatMoney(row.market_price_per_unit?.amount)}
+                                  </>
+                                )}
+                              </div>
+                            )}
                           </Td>
                           <Td numeric data-label="Количество">
                             {formatQuantity(row.quantity)}
@@ -1349,10 +1495,14 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                                   onChange={(value) => {
                                     setPriceOnly(true);
                                     setEditingId(row.id);
-                                    setEditDraft({
-                                      ...(editing ? editDraft : editDraftFromPosition(row)),
-                                      market_price: value,
-                                    });
+                                    setEditDraft(
+                                      changePrice(
+                                        row,
+                                        editing ? editDraft : editDraftFromPosition(row),
+                                        value,
+                                        defaultPriceDate,
+                                      ),
+                                    );
                                   }}
                                   onKeyDown={(event) => {
                                     if (event.key === "Enter" && editing) {
@@ -1523,7 +1673,30 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
             <MonthSaveBar changed={priceOnly && editingId !== null ? 1 : 0}>
               {priceOnly && editingId !== null ? (
                 <>
-                  <Button disabled={busy} onClick={() => void handleSaveEdit()} variant="primary">
+                  {editDraft && (
+                    <label htmlFor={quickDateId}>
+                      Дата оценки{" "}
+                      <Input
+                        id={quickDateId}
+                        type="date"
+                        disabled={busy}
+                        value={editDraft.price_date}
+                        onChange={(e) =>
+                          setEditDraft({
+                            ...editDraft,
+                            price_date: e.target.value,
+                            dateEdited: true,
+                            price_carry_reason: null,
+                          })
+                        }
+                      />
+                    </label>
+                  )}
+                  <Button
+                    disabled={busy || !editDraft?.price_date}
+                    onClick={() => void handleSaveEdit()}
+                    variant="primary"
+                  >
                     Сохранить цены
                   </Button>
                   <Button
@@ -1696,6 +1869,14 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                   </Field>
                   <details className={styles.more}>
                     <summary>Ещё параметры</summary>{" "}
+                    <PriceReason
+                      form={draft}
+                      update={(v) => {
+                        setDraft(v);
+                        setDraftTouched(true);
+                      }}
+                      disabled={busy}
+                    />
                     <Field htmlFor="pos-nkd" label="НКД (облигации, необязательно)">
                       <MonthMoneyInput
                         disabled={busy}

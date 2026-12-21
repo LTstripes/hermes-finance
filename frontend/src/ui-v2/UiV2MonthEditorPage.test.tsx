@@ -11,6 +11,7 @@ import type { MonthlyComment, ReportingMonth } from "../api/types";
 import { createQueryClient } from "../queryClient";
 import UiV2MonthEditorPage from "./UiV2MonthEditorPage";
 
+vi.mock("../api/sberIncome", () => ({ listSberCredits: vi.fn(async () => null) }));
 vi.mock("../api/incomes", () => ({ listIncomes: vi.fn(async () => []) }));
 vi.mock("../api/summary", () => ({
   getMonthSummary: vi.fn(async () => ({

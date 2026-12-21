@@ -36,6 +36,10 @@ from hermes_finance.statement_import.mybroker import MyBrokerError, canonical, d
 
 
 def _material_change(session, row):
+    from hermes_finance.services.broker_proof_scopes import material_change
+
+    if not material_change(session, row):
+        return False
     if row in session.new or row in session.deleted:
         return True
     fields = (

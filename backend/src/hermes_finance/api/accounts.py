@@ -168,6 +168,19 @@ def get_account_endpoint(
     return AccountResponse.model_validate(get_account(session, account_id))
 
 
+@router.post("/{account_id}/broker-impact-preview")
+def preview_broker_impact(
+    account_id: int, payload: AccountUpdate, session: Session = Depends(session_for_request)
+) -> list[dict[str, str]]:
+    from hermes_finance.database import coherent_read_snapshot
+    from hermes_finance.services.broker_proof_scopes import catalogue_impact
+
+    with coherent_read_snapshot(session):
+        return catalogue_impact(
+            session, get_account(session, account_id), payload.model_dump(exclude_none=True)
+        )
+
+
 @router.patch("/{account_id}", response_model=AccountResponse)
 def update_account_endpoint(
     account_id: int,

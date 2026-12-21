@@ -209,6 +209,37 @@ def list_applied_statement_events(session: Session) -> list[AppliedStatementEven
     return list(session.scalars(select(AppliedStatementEvent).order_by(AppliedStatementEvent.id)))
 
 
+def matches_accepted_amounts(
+    event: AppliedStatementEvent, flow: InvestmentCashFlow, accepted: AppliedStatementEventRevision
+) -> bool:
+    """Compare one linked net receipt with its latest revision, without a second query."""
+    expected_tax = accepted.tax_amount_kopecks if accepted.tax_available else 0
+    if (
+        flow.account_id != event.account_id
+        or flow.instrument_id != event.instrument_id
+        or flow.flow_type != event.event_kind
+        or flow.event_date != accepted.event_date
+        or (
+            flow.amount_basis != "broker_statement_net_v1"
+            and (
+                flow.gross_amount_kopecks != accepted.gross_amount_kopecks
+                or flow.tax_amount_kopecks != expected_tax
+                or flow.commission_amount_kopecks != 0
+            )
+        )
+        or (
+            flow.amount_basis == "broker_statement_net_v1"
+            and event.link_mode != StatementLinkMode.LINKED_EXISTING.value
+        )
+        or flow.net_amount_kopecks != accepted.net_amount_kopecks
+        or flow.currency != accepted.net_currency
+    ):
+        return False
+    if StatementLinkMode(event.link_mode) is StatementLinkMode.STATEMENT_CREATED:
+        return flow.source == ALFA_DEPOSITORY_INCOME_PROVIDER
+    return True
+
+
 def list_applied_statement_event_revisions(
     session: Session, event_id: int
 ) -> list[AppliedStatementEventRevision]:

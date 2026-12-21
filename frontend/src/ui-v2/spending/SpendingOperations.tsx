@@ -77,6 +77,16 @@ export function OperationTable({
                       <HelpTip label="Связь с записью месяца">
                         Связана с записью месяца „{item.linked_entry.category}“ (
                         <Money value={item.linked_entry.amount} />)
+                        {item.linked_entry.payments && item.linked_entry.difference && (
+                          <>
+                            . Платежей по связи {item.linked_entry.parts} на{" "}
+                            <Money value={item.linked_entry.payments} />. Разница с записью{" "}
+                            <Money value={item.linked_entry.difference} />.{" "}
+                            {item.linked_entry.automatic
+                              ? "По сохранённому правилу."
+                              : "Связь подтверждена вручную."}
+                          </>
+                        )}
                       </HelpTip>
                     )}
                   </div>

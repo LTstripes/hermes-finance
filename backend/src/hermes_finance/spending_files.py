@@ -110,30 +110,43 @@ def inspect_history_statement(filename: str, content: bytes) -> HistoryInspectio
 
 def classify_alfa(row: AlfaRow) -> tuple[str, str | None]:
     f = row.fields
-    category = normalize(f["category"])
-    description = normalize(f["merchant"] or f["comment"])
-    if row.currency != "RUR":
+    return classify_alfa_fields(
+        f["category"], f["merchant"] or f["comment"], row.direction, row.currency, row.status
+    )
+
+
+def classify_alfa_fields(bank_category, merchant, direction, currency, status):
+    category = normalize(bank_category)
+    description = normalize(merchant)
+    if currency != "RUR":
         return "exception", "foreign_currency"
-    if row.status not in {"", "Выполнен", "В обработке"}:
+    if status not in {"", "Выполнен", "В обработке"}:
         return "exception", "unknown_status"
-    if category == "МЕЖДУ СВОИМИ СЧЕТАМИ":
+    if category == "МЕЖДУ СВОИМИ СЧЕТАМИ" or description.startswith(
+        (
+            "ПОПОЛНЕНИЕ БРОКЕРСКОГО СЧЕТА",
+            "ПОПОЛНЕНИЕ БРОКЕРСКОГО СЧЁТА",
+            "ПОПОЛНЕНИЕ ИИС",
+            "ПОГАШЕНИЕ КРЕДИТНОЙ КАРТЫ",
+        )
+    ):
         return "transfer", None
     if category == "КРЕДИТЫ" and "ПОГАШЕНИЕ ОД" in description:
         return "repayment", None
     if category == "НАКОПЛЕНИЯ":
-        return ("interest" if row.direction == "Пополнение" else "transfer"), None
+        return ("interest" if direction == "Пополнение" else "transfer"), None
     if any(word in category + " " + description for word in ("ПЕРЕВОД", "СБП", "С КАРТЫ НА КАРТУ")):
         return "exception", "transfer_decision"
     if any(word in category + " " + description for word in ("НАЛИЧН", "БАНКОМАТ", "ATM")):
         return "exception", "cash_withdrawal_decision"
     if any(
         word in category + " " + description
-        for word in ("КРЕДИТ", "ПРОЦЕНТ", "КОМИСС", "ОБСЛУЖИВАН")
+        for word in ("КРЕДИТ", "ПРОЦЕНТ", "КОМИСС", "ОБСЛУЖИВАН", "ИПОТЕК", "ИНВЕСТИЦ")
     ):
         return "exception", "unknown_technical"
-    if row.direction == "Пополнение":
+    if direction == "Пополнение":
         return "exception", "refund_candidate"
-    return "purchase", "uncategorized" if not f["category"].strip() else None
+    return "purchase", "uncategorized" if not bank_category.strip() else None
 
 
 def _ordinals(rows: list[dict]) -> list[dict]:

@@ -8,6 +8,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from _sber_pdf import sber_pdf
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
 
@@ -87,7 +88,11 @@ def upload(session, content, *, source="alfa_csv", month=MONTH, **kwargs):
     args = dict(
         source=source,
         month=month,
-        filename="synthetic.csv" if source == "alfa_csv" else "synthetic.md",
+        filename={
+            "alfa_csv": "synthetic.csv",
+            "manual_md": "synthetic.md",
+            "sber_pdf": "synthetic.pdf",
+        }[source],
         content=content,
     )
     preview = diary.preview_upload(
@@ -99,6 +104,171 @@ def upload(session, content, *, source="alfa_csv", month=MONTH, **kwargs):
 def operation(session, reason=None):
     rows = diary.read_month(session, MONTH)["operations"]
     return next(r for r in rows if r["effective_reason"] == reason)
+
+
+def test_close_approved_diary_receipt_only_once_with_templates_refunds_and_reopen(session, db):
+    from hermes_finance.services import diary_close
+    from hermes_finance.services.expenses import create_saving_allocation, update_expense_entry
+    from hermes_finance.services.planned_budget import plan_vs_actual
+    from hermes_finance.services.reporting_months import (
+        close_reporting_month,
+        reopen_reporting_month,
+    )
+
+    month = create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+
+    def manual(name, amount):
+        return create_expense_entry(
+            session,
+            reporting_month_id=month.id,
+            category=name,
+            amount=amount,
+            expense_type="mandatory",
+        )
+
+    first = manual("ЖКХ 1", "110")
+    second = manual("ЖКХ 2", "230")
+    phone = manual("Связь", "49.50")
+    rent = manual("Аренда", "300")
+    old = manual("Из предыдущего месяца", "750")
+    old.actual_fact_origin = "clone_template_v1"
+    session.commit()
+    create_saving_allocation(
+        session, reporting_month_id=month.id, destination="Резерв", amount="20"
+    )
+    content = csv_file(
+        bank_row(amount="109.61"),
+        bank_row(amount="230.22"),
+        bank_row(amount="49.50"),
+        bank_row(amount="80"),
+        bank_row(amount="80"),
+        bank_row(amount="80", accountNumber="SYNTHETIC-B"),
+        bank_row(merchant="Пополнение ИИС"),
+        bank_row(merchant="Погашение кредитной карты"),
+        bank_row(category="Между своими счетами"),
+        bank_row(amount="90", operationDate="31.10.2030", transactionDate="02.11.2030"),
+    )
+    data = upload(session, content)["month"]
+    assert {x["expense_entry_id"] for x in data["month_link_candidates"]} == {
+        first.id,
+        second.id,
+        phone.id,
+    }
+    for expense, amount in ((first, 10961), (second, 23022), (phone, 4950)):
+        diary.create_link(
+            session,
+            expense.id,
+            [next(op["id"] for op in data["operations"] if op["amount_kopecks"] == amount)],
+        )
+    upload(session, md_file(("", "-10", "Продукты", "Возврат", "нал")), source="manual_md")
+    session.commit()
+    path = f"/api/spending/close/{month.id}"
+    with TestClient(create_app(db)) as client:
+        preview = client.get(path).json()
+        assert preview["basis"] == "manual" and preview["partial"]
+        assert preview["diary_kopecks"] == 100933
+        assert preview["linked_report_kopecks"] == 38950
+        assert preview["linked_payments_kopecks"] == 38933
+        assert preview["rounding_delta_kopecks"] == -17
+        assert preview["unlinked_bank_kopecks"] == 33000
+        assert preview["unlinked_manual_kopecks"] == 29000
+        assert preview["template_kopecks"] == 75000
+        assert preview["diary_balance_kopecks"] == -102933
+        choice = dict(token=preview["token"], basis="diary")
+        ack = client.post(path, json=choice)
+        assert ack.status_code == 200, ack.text
+        saved = client.get(path).json()
+        assert client.get(f"/api/months/{month.id}").json()["expense_basis"] == "diary"
+        workflow = client.get(f"/api/months/{month.id}/close-workflow?include_checklist=true")
+        assert workflow.status_code == 200, workflow.text
+        assert saved["basis"] == "diary" and not saved["changed"]
+        assert saved["report_kopecks"] == 100933 and saved["expense_delta_kopecks"] == 0
+        assert client.post(path, json=choice).status_code == 409
+        with pytest.raises(ValueError, match="ручной"):
+            update_expense_entry(session, rent.id, amount="100")
+        session.rollback()
+        assert total_expenses(session, month.id).kopecks == 100933
+        assert total_expenses(session, month.id, expense_type="mandatory").kopecks == 30000
+        assert len(plan_vs_actual(session, month.id)) == 2
+        assert upload(session, content)["changed"] is False
+        session.commit()
+        close_reporting_month(session, month.id)
+        assert client.post(path, json=choice).status_code == 422
+        assert not client.get(path).json()["changed"]
+        upload(session, csv_file(bank_row(amount="4.50", operationDate="25.10.2030")))
+        session.commit()
+        after = client.get(path).json()
+        assert after["changed"] and after["expense_delta_kopecks"] == 450
+        assert after["report_kopecks"] == 100933
+        assert diary_close.expense_comparisons(session, [month])[
+            MONTH
+        ] == diary_close.expense_comparison(session, month)
+        reopen_reporting_month(session, month.id)
+        restore = client.get(path).json()
+        assert (
+            client.post(path, json=dict(token=restore["token"], basis="manual")).status_code == 200
+        )
+        assert client.get(path).json()["report_kopecks"] == 143950
+        assert "expense_basis" not in client.get(f"/api/months/{month.id}").json()
+        assert len(session.scalars(select(ExpenseEntry)).all()) == 5
+
+
+def test_diary_empty_not_missing_and_preview_stale(session, db):
+    month = create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+    path = f"/api/spending/close/{month.id}"
+    with TestClient(create_app(db)) as client:
+        blank = client.get(path).json()
+        assert blank["status"] == "missing" and blank["diary_kopecks"] is None
+        assert client.post(path, json=dict(token=blank["token"], basis="diary")).status_code == 422
+        upload(session, md_file(), source="manual_md")
+        session.commit()
+        empty = client.get(path).json()
+        assert empty["status"] == "available" and empty["diary_kopecks"] == 0
+        upload(session, csv_file(bank_row(merchant="Ипотека"), bank_row(status="В обработке")))
+        session.commit()
+        assert client.post(path, json=dict(token=empty["token"], basis="diary")).status_code == 409
+        review = client.get(path).json()
+        assert (
+            review["status"] == "needs_review"
+            and review["pending_count"] == 1
+            and review["excluded_count"] == 1
+        )
+        assert client.post(path, json=dict(token=review["token"], basis="diary")).status_code == 422
+
+
+@pytest.mark.parametrize("accepted,report_residual", [(False, -10000), (True, 10000)])
+def test_historical_capital_bridge_diary_delta_only_once(session, db, accepted, report_residual):
+    from hermes_finance.services.cash import create_cash_balance
+    from hermes_finance.services.reporting_months import close_reporting_month
+
+    for number, day, amount in [(9, 30, "1000"), (10, 31, "900")]:
+        month = create_reporting_month(
+            session, year=2030, month=number, snapshot_date=date(2030, number, day)
+        )
+        create_cash_balance(session, reporting_month_id=month.id, name="Остаток", amount=amount)
+        if number == 9:
+            close_reporting_month(session, month.id)
+    upload(session, csv_file(bank_row(amount="200")))
+    session.commit()
+    path = f"/api/spending/close/{month.id}"
+    with TestClient(create_app(db)) as client:
+        if accepted:
+            token = client.get(path).json()["token"]
+            assert client.post(path, json=dict(token=token, basis="diary")).status_code == 200
+        close_reporting_month(session, month.id)
+        later = create_reporting_month(
+            session, year=2030, month=11, snapshot_date=date(2030, 11, 30)
+        )
+        close_reporting_month(session, later.id)
+        bridge = client.get(path).json()["capital"]
+        assert bridge["report_residual_kopecks"] == report_residual
+        assert bridge["diary_residual_kopecks"] == 10000
+        assert sum(bridge["classes"].values()) == bridge["change_kopecks"] == -10000
+        assert bridge["accounts"][0]["delta_kopecks"] == -10000
+        assert bridge["steps"][-1]["report_residual_kopecks"] == report_residual
+        upload(session, csv_file(bank_row(amount="100")), confirm_disappearance=True)
+        session.commit()
+        assert client.get(path).json()["capital"]["diary_residual_kopecks"] == 0
 
 
 def test_history_inspection_is_private_independent_and_stateless(db):
@@ -2297,3 +2467,434 @@ def test_screen_preview_applies_only_valid_input(db, invalid):
         assert saved["total"]["amount"] == expected
         assert saved["has_manual"] == (invalid == "csv_row")
         assert saved["has_statement"] == (invalid != "csv_row")
+
+
+def test_sber_original_controls_and_redaction():
+
+    from hermes_finance.sber_statement import FileProblem, sber_operations
+
+    report = sber_operations(sber_pdf(), "2030-10")
+    assert report["control"] == dict(
+        opening_kopecks=10000, closing_kopecks=102460, credits_kopecks=100000, debits_kopecks=7540
+    )
+    assert [r["amount_kopecks"] for r in report["rows"]] == [540, 7000, -100000]
+    assert [r["kind"] for r in report["rows"]] == ["purchase", "exception", "income"]
+    assert report["rows"][0]["transaction_date"] == date(2030, 10, 15)
+    assert "vacation" in report["rows"][-1]["raw_json"]
+    assert "00000 000" not in str(report) and "001123" not in str(report)
+    for change in (
+        ("1 030,00", "1 030,01"),
+        ("Пополнение 1 000,00", "Пополнение 800,00"),
+        ("Страница 2 из 2", "Страница 2 из 3"),
+        ("14.10.2030", "14.09.2030"),
+        ("Операция по карте", "НЕТ"),
+        ("Российский рубль", "USD"),
+    ):
+        with pytest.raises(FileProblem):
+            sber_operations(sber_pdf(replace=change), "2030-10")
+    with pytest.raises(FileProblem):
+        sber_operations(sber_pdf(), "2030-11")
+    with pytest.raises(FileProblem):
+        sber_operations(b"%PDF-broken", "2030-10")
+
+
+def test_sber_pdf_with_manual_combined_decisions_round_trip(db):
+    with TestClient(create_app(db)) as client:
+        response = client.post(
+            "/api/spending/preview",
+            data={"month": MONTH},
+            files={
+                "statement": ("monthly.PDF", sber_pdf(), "application/pdf"),
+                "manual": (
+                    "spending.md",
+                    md_file(
+                        ("14.10", "5,40", "Покупка", "ручная", "сбер"),
+                        ("14.10", "5,40", "Покупка", "наличные", "нал"),
+                    ),
+                ),
+            },
+        )
+        assert response.status_code == 200, response.text
+        p = response.json()
+        assert p["applicable"] and "00000 000" not in response.text and "sber-" not in response.text
+        statement = p["sets"][0]
+        assert statement["label"] == "Сбер ··0000"
+        assert statement["income_by_kind"]["vacation"]["amount"] == "1000.00"
+        assert {k: v["amount"] for k, v in statement["control"].items()} == dict(
+            opening="100.00", credits="1000.00", debits="75.40", closing="1024.60"
+        )
+        assert p["statement_coverage"] == [
+            dict(
+                source="sber_pdf",
+                label="Сбер ··0000",
+                full=True,
+                periods=[{"from": "2030-10-01", "to": "2030-10-31"}],
+                **{"from": "2030-10-01", "to": "2030-10-31"},
+            )
+        ]
+        assert p["total_after"]["amount"] == "10.80"
+        assert sorted(e["group"] for e in p["exceptions"]) == ["possible_duplicate", "transfer"]
+        choices = []
+        for e in p["exceptions"]:
+            choice = dict(fingerprint=e["fingerprint"], ordinal=e["ordinal"], action="not_spending")
+            if e["group"] == "possible_duplicate":
+                assert len(e["candidates"]) == 1 and e["candidates"][0]["source"] == "sber_pdf"
+                choice.update(action="duplicate", duplicate_of_id=e["candidates"][0]["id"])
+            choices.append(choice)
+        url = "/api/spending/preview/" + p["preview_id"]
+        checked = client.post(url + "/decisions", json={"choices": choices})
+        assert checked.status_code == 200 and not checked.json()["exceptions"], checked.text
+        saved = client.post(url + "/apply", json={})
+        assert saved.status_code == 200, saved.text
+        month = saved.json()["month"]
+        assert (
+            month["total"] == p["total_after"]
+            and month["statement_coverage"] == p["statement_coverage"]
+        )
+        assert month["by_source"]["sber_pdf"]["amount"] == "5.40"
+        assert (
+            month["by_source"]["sber"]["amount"] == "0.00"
+            and month["by_source"]["cash"]["amount"] == "5.40"
+        )
+        assert month["open_exceptions"]["count"] == 0
+        assert client.get("/api/spending/months/" + MONTH).json()["total"] == p["total_after"]
+
+
+def test_sber_replay_partial_full_other_bank_and_month_preserve_resolutions(session):
+    upload(
+        session,
+        csv_file(bank_row(amount="5.40", operationDate="14.10.2030", transactionDate="15.10.2030")),
+    )
+    partial = sber_pdf(replace=("31.10.2030", "16.10.2030"))
+    first = upload(session, partial, source="sber_pdf")["month"]
+    assert first["partial"] and first["total_kopecks"] == 1080
+    transfer = operation(session, "transfer_decision")
+    diary.decide_operation(session, transfer["id"], action="not_spending")
+    upload(session, md_file(("14.10", "5.40", "Покупка", "ручная", "сбер")), source="manual_md")
+    possible = operation(session, "possible_duplicate")
+    assert len(possible["duplicate_candidates"]) == 1
+    target = possible["duplicate_candidates"][0]
+    assert session.get(SpendingOperation, target).source == "sber_pdf"
+    diary.decide_operation(session, possible["id"], action="duplicate", duplicate_of_id=target)
+    full = upload(session, sber_pdf(), source="sber_pdf")["month"]
+    assert full["partial"] and full["statement_account_count"] == 2
+    assert {r["source"]: r["full"] for r in full["statement_coverage"]} == {
+        "alfa_csv": False,
+        "sber_pdf": True,
+    }
+    assert not full["exceptions"] and full["total_kopecks"] == 1080
+    assert not upload(session, sber_pdf(), source="sber_pdf")["changed"]
+    assert (
+        upload(
+            session,
+            sber_pdf(replace=(".10.2030", ".11.2030"), changes=(("31.10.2030", "30.10.2030"),)),
+            source="sber_pdf",
+            month="2030-11",
+        )["month"]["total_kopecks"]
+        == 540
+    )
+    reread = diary.read_month(session, MONTH)
+    assert reread["total_kopecks"] == 1080 and not reread["exceptions"]
+    assert len(reread["operations"]) == 5
+
+
+def test_sber_interbank_transfer_is_candidate_only_and_no_guess_by_amount(session):
+    upload(
+        session,
+        csv_file(
+            *[
+                bank_row(
+                    amount="70",
+                    operationDate="12.10.2030",
+                    transactionDate="12.10.2030",
+                    type="Пополнение",
+                    category=category,
+                    cardNumber="",
+                )
+                for category in ("Перевод", "Продукты")
+            ]
+        ),
+    )
+    result = diary.preview_upload(
+        session, source="sber_pdf", month=MONTH, filename="file.pdf", content=sber_pdf()
+    )
+    item = next(i for i in result["exceptions"] if i.get("source") == "sber_pdf")
+    assert item["reason_code"] == "transfer_decision" and item["remember_key"] is None
+    assert [r["source"] for r in item["transfer_candidates"]] == ["alfa_csv"]
+    assert result["total_after"]["amount"] == "5.40"
+
+
+def test_sber_loan_payment_requires_explicit_link_and_excludes_no_other_entry(session):
+    month = create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+    entry = create_expense_entry(
+        session,
+        reporting_month_id=month.id,
+        category="Ипотека",
+        amount="70",
+        expense_type="mandatory",
+        is_recurring=True,
+    )
+    pdf = sber_pdf(
+        changes=(
+            ("Перевод с карты", "Прочие операции"),
+            ("Перевод для Теста", "BRANCH KARTA-CREDIT"),
+        )
+    )
+    store = PreviewStore()
+    p = store.create(session, MONTH, [dict(source="sber_pdf", filename="card.pdf", content=pdf)])
+    (loan,) = p["exceptions"]
+    assert loan["kind_hint"] == "loan_payment" and loan["suggested_entry"]["category"] == "Ипотека"
+    choice = dict(
+        fingerprint=loan["fingerprint"],
+        ordinal=loan["ordinal"],
+        action="expense",
+        category="Ипотека",
+    )
+    updated = store.decide(session, p["preview_id"], [choice], [], None)
+    (link,) = updated["exceptions"]
+    assert link["group"] == "entry_link" and updated["total_after"]["amount"] == "145.40"
+    checked = store.decide(
+        session,
+        p["preview_id"],
+        [choice],
+        [
+            dict(
+                expense_entry_id=entry.id,
+                action="link",
+                operation_ids=[link["candidates"][0]["id"]],
+            )
+        ],
+        None,
+    )
+    assert checked["total_after"]["amount"] == "75.40" and not checked["exceptions"]
+    result = store.apply(
+        session, p["preview_id"], confirm_removal=False, skip_unreadable_manual=False
+    )
+    assert result["month"]["total_kopecks"] == 7540 and entry.amount_kopecks == 7000
+
+
+@pytest.mark.parametrize(
+    ("title", "kind"),
+    [
+        ("Заработная плата", "salary"),
+        ("Аванс по заработной плате", "advance"),
+        ("Отпускные", "vacation"),
+        ("Годовая премия", "annual_bonus"),
+        ("Премия", "bonus"),
+        ("Командировочные", "travel_reimbursement"),
+    ],
+)
+def test_sber_credit_kind_is_for_reconciliation_only(session, title, kind):
+    from hermes_finance.services.spending_insights import income_by_kind
+
+    result = upload(session, sber_pdf(replace=("Отпускные", title)), source="sber_pdf")["month"]
+    assert result["total_kopecks"] == 540
+    assert income_by_kind(diary._month_rows(session, MONTH)) == {
+        kind: {"amount": "1000.00", "currency": "RUB"}
+    }
+    incoming = next(row for row in result["operations"] if row["kind"] == "income")
+    with pytest.raises(ValueError, match="поступление"):
+        diary.decide_operation(session, incoming["id"], action="refund", category="Покупка")
+
+
+def test_sber_malformed_bank_does_not_discard_sber_or_block_manual(db):
+    with db.session_factory() as session:
+        upload(session, sber_pdf(), source="sber_pdf")
+        session.commit()
+    with TestClient(create_app(db)) as client:
+        p = client.post(
+            "/api/spending/preview",
+            data={"month": MONTH},
+            files={
+                "statement": ("broken.pdf", sber_pdf(replace=("Операция по карте", "НЕТ"))),
+                "manual": ("file.md", md_file(("14.10", "1", "Покупка", "тест", "нал"))),
+            },
+        ).json()
+        assert p["applicable"] and p["file_errors"] == [
+            dict(file="statement", month=MONTH, code="sber_format", page=1, operation=1)
+        ]
+        result = client.post("/api/spending/preview/" + p["preview_id"] + "/apply", json={}).json()[
+            "month"
+        ]
+        assert result["total_kopecks"] == 640 and result["statement_account_count"] == 1
+        files = [
+            ("statement", ("sber.pdf", sber_pdf())),
+            ("statement", ("file.csv", csv_file(bank_row()))),
+        ]
+        assert (
+            client.post("/api/spending/preview", data={"month": MONTH}, files=files).status_code
+            == 422
+        )
+
+
+def test_sber_rule_scope_and_confirmed_replacement_leave_other_accounts(session):
+    from hermes_finance.services import spending_insights
+
+    upload(session, csv_file(bank_row(merchant="Магазин", amount="15")))
+    first = upload(session, sber_pdf(), source="sber_pdf")["month"]
+    purchase = next(
+        r for r in first["operations"] if r["source"] == "sber_pdf" and r["kind"] == "purchase"
+    )
+    diary.decide_operation(session, purchase["id"], action="expense", category="Дом", remember=True)
+    other = sber_pdf(replace=("00000 000 0 0000 0000000", "00000 000 0 0000 0000001"))
+    month = upload(session, other, source="sber_pdf")["month"]
+    assert month["statement_account_count"] == 3
+    assert [r["category"] for r in month["operations"] if r["source"] == "alfa_csv"] == ["Продукты"]
+    purchases = spending_insights.operations(session, month, source="sber_pdf")
+    assert purchases["total_count"] == 2 and purchases["filtered_total"]["amount"] == "10.80"
+    assert {
+        r["category"] for r in month["operations"] if r["source"] == "sber_pdf" and r["included"]
+    } == {"Дом"}
+    replacement = sber_pdf(replace=("Магазин", "Другой магазин"))
+    preview = diary.preview_upload(
+        session, source="sber_pdf", month=MONTH, filename="new.pdf", content=replacement
+    )
+    assert len(preview["disappearing"]) == 1 and preview["blocking"]["needs_removal_confirmation"]
+    with pytest.raises(ValueError, match="Подтвердите"):
+        upload(session, replacement, source="sber_pdf")
+    assert diary.read_month(session, MONTH)["total_kopecks"] == 2580
+    saved = upload(session, replacement, source="sber_pdf", confirm_disappearance=True)["month"]
+    assert saved["total_kopecks"] is None and saved["reviews"]
+    assert len(saved["operations"]) == 7
+    assert len([r for r in saved["operations"] if r["category"] == "Дом"]) == 1
+
+
+def test_new_manual_close_does_not_promote_an_unconfirmed_template(session):
+    from hermes_finance.services.ai_spending_review import assemble_ai_spending_review
+    from hermes_finance.services.diary_close import preview
+    from hermes_finance.services.reporting_months import (
+        close_reporting_month,
+        reopen_reporting_month,
+    )
+
+    month = create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+    copied = create_expense_entry(
+        session,
+        reporting_month_id=month.id,
+        category="Шаблон",
+        expense_type="mandatory",
+        amount="750",
+    )
+    copied.actual_fact_origin = "clone_template_v1"
+    create_expense_entry(
+        session, reporting_month_id=month.id, category="Разовое", expense_type="other", amount="7"
+    )
+    named_upload(session, csv_file(bank_row(amount="80")))
+    session.commit()
+    for change in (None, close_reporting_month, reopen_reporting_month):
+        if change:
+            change(session, month.id)
+        data = preview(session, month.id)
+        assert data["template_kopecks"] == 75000
+        assert data["diary_kopecks"] == 8700 and data["report_kopecks"] == 75700
+        assert assemble_ai_spending_review(session)["months"][0]["total"] == "87.00"
+
+
+def test_legacy_alfa_technical_payments_before_reimport(session):
+    from hermes_finance.persistence import SpendingOperation
+    from hermes_finance.services.diary_close import preview
+
+    month = create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+    content = csv_file(
+        *(
+            bank_row(merchant=merchant, amount=amount)
+            for merchant, amount in [
+                ("Пополнение ИИС", "800"),
+                ("Пополнение брокерского счета", "600"),
+                ("Ипотека", "950"),
+            ]
+        )
+    )
+    named_upload(session, content)
+    for row in session.scalars(select(SpendingOperation)):
+        row.kind = "purchase"
+        row.reason = None
+    session.commit()
+    for change in (False, True):
+        if change:
+            named_upload(session, content)
+        state = preview(session, month.id)
+        assert (
+            state["status"] == "needs_review"
+            and state["known_subtotal_kopecks"] == 0
+            and state["exception_count"] == 1
+        )
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("Страница 2 из 2", "Страница 2 из 20"), ("15:55", "99:99"), ("15.10.2030", "01.01.2000")],
+)
+def test_sber_bad_sequence_date_and_clock_fail_early(old, new):
+    from hermes_finance.sber_statement import sber_operations
+    from hermes_finance.spending_files import FileProblem
+
+    with pytest.raises(FileProblem):
+        sber_operations(sber_pdf(replace=(old, new)), MONTH)
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("Погашение кредитной карты", "transfer"),
+        ("Ипотека", "exception"),
+        ("Пополнение ИИС", "transfer"),
+    ],
+)
+def test_sber_debt_labels_are_not_generic_purchases(label, expected):
+    from hermes_finance.sber_statement import sber_operations
+
+    state = sber_operations(
+        sber_pdf(changes=[("Покупка", label), ("15.10.2030", "02.11.2030")]), MONTH
+    )
+    assert state["rows"][0]["kind"] == expected
+
+
+def test_sber_period_expansion_is_a_change_even_when_the_other_bank_is_partial(session):
+    from hermes_finance.services import diary_close
+
+    month = create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+    upload(session, csv_file(bank_row(amount="11")))
+    pdf = sber_pdf(
+        changes=[("Перевод с карты", "Покупка"), ("Перевод для Теста", "Второй магазин")]
+    )
+    part = sber_pdf(
+        changes=[
+            ("31.10.2030", "16.10.2030"),
+            ("Перевод с карты", "Покупка"),
+            ("Перевод для Теста", "Второй магазин"),
+        ]
+    )
+    upload(session, part, source="sber_pdf")
+    session.commit()
+    before = diary_close.preview(session, month.id)
+    diary_close.approve(session, month.id, "diary", before["token"])
+    session.commit()
+    upload(session, part, source="sber_pdf")
+    assert not diary_close.preview(session, month.id)["changed"]
+    upload(session, pdf, source="sber_pdf")
+    after = diary_close.preview(session, month.id)
+    assert after["changed"] and after["partial"] and after["expense_delta_kopecks"] == 0
+
+
+def test_rounded_split_offers_all_candidates_and_keeps_unrelated_payment(session):
+    from hermes_finance.services import diary_close
+
+    month = create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+    entry = create_expense_entry(
+        session,
+        reporting_month_id=month.id,
+        category="Продукты",
+        amount="100",
+        expense_type="mandatory",
+    )
+    named_upload(
+        session, csv_file(*(bank_row(amount=amount) for amount in ("40.10", "59.80", "8")))
+    )
+    data = diary.read_month_base(session, MONTH)
+    assert data["unresolved"] and len(data["month_link_candidates"][0]["operation_ids"]) == 3
+    parts = [row["id"] for row in data["operations"] if row["amount_kopecks"] in {4010, 5980}]
+    diary.create_link(session, entry.id, parts)
+    check = diary_close.preview(session, month.id)
+    assert check["status"] == "available" and check["diary_kopecks"] == 10790
+    assert check["linked_payments_kopecks"] == 9990 and check["rounding_delta_kopecks"] == -10

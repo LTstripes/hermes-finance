@@ -36,6 +36,7 @@ from hermes_finance.services.source_trade_identity import (
     repo_return_identities,
     trade_observation_conflict,
 )
+from hermes_finance.statement_import.investment_money import parse_investment_money_security
 from hermes_finance.statement_import.money import normalize_currency
 from hermes_finance.statement_import.mybroker import PROVIDER, MyBrokerError, digest
 
@@ -111,10 +112,16 @@ def _registration_scope(saved, security, resolver):
     isin = _REGISTRATION_SCOPE.get(security.reg_number)
     if isin is None or resolver.reg_isins.get(security.reg_number) not in (None, isin):
         return None
-    related = resolver._related(security.reg_number) | resolver._related(isin)
-    if related & resolver.conflicts:
+    from hermes_finance.services.source_return_evidence import _explicit_payout_conflict
+
+    if _explicit_payout_conflict(saved, security, isin):
         return None
-    for target in resolver._candidates(related):
+    related = resolver._related(security.reg_number) | resolver._related(isin)
+    if related & resolver.conflicts or security.reg_number in resolver.registration_conflicts:
+        return None
+    for target in resolver._candidates(related) | resolver.registration_targets.get(
+        security.reg_number, set()
+    ):
         instrument = resolver.instruments[target]
         if instrument.isin != isin or instrument.instrument_type != "stock":
             return None
@@ -298,14 +305,17 @@ def payout_attribution(
     ):
         reference = source_reference(view["id"], raw)
         if isin := analytical_payouts.get(reference):
-            return (
-                isin,
-                "analytical_coupon_mapping"
-                if saved["classification"] == "coupon"
-                else "analytical_dividend_mapping",
-                (),
-            )
+            if saved["classification"] == "coupon":
+                security = parse_investment_money_security(saved["narrative"])
+                # The clean reader may estimate by issuer alone. That does not
+                # establish an exact issue for reconciling a booked receipt.
+                if security is None or resolver.resolve(security)[1] != "linked":
+                    return isin, "analytical_coupon_issuer", ()
+                return isin, "analytical_coupon_mapping", ()
+            return isin, "analytical_dividend_mapping", ()
     if status == "linked":
+        from hermes_finance.services.source_return_evidence import _explicit_payout_conflict
+
         security = parse_money_security(saved["narrative"])
         if (
             security is None
@@ -324,6 +334,7 @@ def payout_attribution(
             or target != saved.get("instrument_id")
             or instrument is None
             or not instrument.isin
+            or _explicit_payout_conflict(saved, security, instrument.isin)
             or instrument.instrument_type != expected_kind
         ):
             return None, "persisted_link", ("payout_link_stale",)
@@ -342,8 +353,6 @@ def payout_attribution(
             return scope, "registration_scope", ("payout_link_missing",)
         return None, "persisted_link", ("payout_link_missing",)
     if analytical_payouts is not None and saved["classification"] == "dividend":
-        from hermes_finance.statement_import.investment_money import parse_investment_money_security
-
         if _is_nkd(saved["operation"] + " " + saved["narrative"]):
             return None, "clean_dividend_unattributed", ("payout_classification_conflict",)
         security = parse_investment_money_security(saved["narrative"])
@@ -370,16 +379,24 @@ def payout_attribution(
                 )
             ):
                 return None, "clean_dividend_unattributed", ("unattributed_income",)
-            # An absent new bridge does not retire an already-known legacy
-            # dividend attribution. An explicit conflicting bridge still wins.
+            # A parsed dividend without a binding may be corroborated by the
+            # depository's own exact ISIN. A free-text label alone cannot do so.
+            if legacy_isin and current_status == "unresolved_no_match":
+                registration = resolver._related(security.reg_number)
+                if (
+                    security.reg_number not in resolver.registration_conflicts
+                    and not registration & resolver.conflicts
+                    and not resolver._candidates(registration)
+                    and not resolver.registration_targets.get(security.reg_number)
+                ):
+                    return legacy_isin, "analytical_dividend_issuer", ()
+            # Preserve the earlier projection if there is no corroboration.
     if analytical_payouts is not None and saved["classification"] == "coupon":
         # A legacy text fallback may use exact issue identifiers, never an
         # issuer name. A coupon or accrued-interest row cannot belong to stock.
         text = saved["operation"] + " " + saved["narrative"]
         if _is_nkd(text):
             return None, "clean_coupon_unattributed", ("payout_classification_conflict",)
-        from hermes_finance.statement_import.investment_money import parse_investment_money_security
-
         if parse_investment_money_security(saved["narrative"]) is not None:
             # A complete issue narrative rejected by analytical validation must
             # not be revived by a different identifier in the operation text.
@@ -391,10 +408,31 @@ def payout_attribution(
         isin = _attribute(text, exact)
         kinds = set(identities.get(isin, {}).get("types", ()))
         catalogue = {i.instrument_type for i in resolver.instruments.values() if i.isin == isin}
-        if isin and kinds | catalogue == {"bond"}:
+        from hermes_finance.statement_import.investment_money import _REG
+
+        explicit = set(re.findall(r"(?<!\w)[A-Z]{2}[A-Z0-9]{9}[0-9](?!\w)", text.upper()))
+        regs = set(re.findall(rf"(?<!\w){_REG}(?!\w)", text.upper()))
+        known = {k.upper() for k in identities.get(isin, {}).get("identifiers", ())}
+        if (
+            isin
+            and kinds | catalogue == {"bond"}
+            and explicit <= {isin}
+            and len(regs) <= 1
+            and regs <= known
+            and all(resolver.reg_isins.get(reg, isin) == isin for reg in regs)
+        ):
             return isin, "clean_exact_coupon_identity", ()
         return None, "clean_coupon_unattributed", ("unattributed_income",)
     isin = attribute(saved["operation"] + " " + saved["narrative"])
+    if analytical_payouts is not None and isin:
+        # Exact, unique literal ISIN, independent of a fallback issuer name.
+        from hermes_finance.statement_import.investment_money import _REG
+
+        text = (saved["operation"] + " " + saved["narrative"]).upper()
+        if set(re.findall(r"(?<!\w)[A-Z]{2}[A-Z0-9]{9}[0-9](?!\w)", text)) == {
+            isin
+        } and not re.search(rf"(?<!\w){_REG}(?!\w)", text):
+            return isin, "clean_exact_dividend_identity", ()
     return isin, "legacy_text", () if isin else ("unattributed_income",)
 
 
@@ -553,6 +591,7 @@ def read_events(
                             "accepted_money",
                             "current_source_proof",
                             "analytical_coupon_mapping",
+                            "analytical_coupon_issuer",
                             "analytical_dividend_mapping",
                         }:
                             metadata["types"].add(
@@ -1072,7 +1111,7 @@ def read_events(
             else ()
         )
         tax = None
-        if kind == "DIVIDEND" and parse_money_security(saved["narrative"]) is not None:
+        if kind == "DIVIDEND" and parse_investment_money_security(saved["narrative"]) is not None:
             withholding = re.search(
                 r"Удержан налог ([0-9]+(?:[.,][0-9]{1,2})?) руб", saved["narrative"], re.IGNORECASE
             )

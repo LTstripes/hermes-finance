@@ -85,6 +85,22 @@ async function installDataApi(page: Page, lockedTax = false) {
       json = makeUiV2Freshness(uiV2Months[0]);
     } else if (url.pathname === "/api/market-data/providers/capabilities") {
       json = makeUiV2ProviderCapabilities();
+    } else if (
+      request.method() === "GET" &&
+      url.pathname === "/api/positions" &&
+      url.search === "?month_id=12"
+    ) {
+      json = [];
+    } else if (request.method() === "GET" && url.pathname === "/api/spending/close/12") {
+      json = {
+        reporting_month_id: 12,
+        month: "2031-08",
+        lifecycle: uiV2Months[1].status,
+        report_kopecks: 0,
+        basis: "manual",
+        status: "missing",
+        exception_count: 0,
+      };
     } else if (url.pathname === "/api/months/12/close-workflow") {
       json = makeUiV2Workflow();
     } else if (

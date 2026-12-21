@@ -1463,6 +1463,8 @@ test("exceptions-first known account needs only original plus explicit черн�
   expect(changedFinancialTables).toEqual(
     [
       "broker_month_applies",
+      // Replacing the source invalidates the prior section proof.
+      "broker_proof_marks",
       "executed_trade_applies",
       "executed_trade_occurrences",
       "executed_trade_revisions",

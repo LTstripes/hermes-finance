@@ -38,7 +38,6 @@ from hermes_finance.persistence import (
     Debt,
     DepositSnapshot,
     ExpectedCashFlow,
-    ExpenseEntry,
     IncomeEntry,
     InstrumentMarketMapping,
     InvestmentCashFlow,
@@ -61,6 +60,7 @@ from hermes_finance.services.close_readiness import (
 )
 from hermes_finance.services.dashboard import DashboardResult, build_dashboard
 from hermes_finance.services.debts import total_debts
+from hermes_finance.services.expenses import expense_row_count
 from hermes_finance.services.freshness_provenance import (
     PROVIDER_PRICE_SOURCES,
     FreshnessFamily,
@@ -947,7 +947,7 @@ def _manual_review_cards(
                 },
                 "mandatory_expenses": summary.cash_balance.breakdown.mandatory_expenses,
                 "income_row_count": _count_rows(session, IncomeEntry, month_id),
-                "expense_row_count": _count_rows(session, ExpenseEntry, month_id),
+                "expense_row_count": expense_row_count(session, month_id),
                 "saving_allocation_count": _count_rows(session, SavingAllocation, month_id),
             },
         },

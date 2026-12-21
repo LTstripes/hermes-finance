@@ -243,7 +243,7 @@ def explain_capital_flow(
         investment_valuation_difference=investment_valuation_difference,
         unexplained=unexplained,
         unexplained_hint=(
-            "Сюда попадают мелкие расходы, которые не вносятся отдельно, и всё неподтверждённое"
+            "Причина разницы не установлена. Сверь остатки на счетах, даты переводов и оценку активов."
             if unexplained.kopecks < 0
             else None
         ),

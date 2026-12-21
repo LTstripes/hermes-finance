@@ -3,7 +3,6 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { ApiClientError } from "../../api/client";
 import {
-  spendingApi,
   type EntryLink,
   type FileKind,
   type PreviewDecision,
@@ -11,6 +10,7 @@ import {
   type SpendingException,
   type SpendingMonth,
   type SpendingPreview,
+  spendingApi,
 } from "../../api/spending";
 import { Button, ConfirmDialog } from "../../components/ui";
 import { formatMonthKey, pluralRu } from "../../lib/format";
@@ -23,23 +23,23 @@ import {
   currentMonth,
   importPath,
   invalidateDiaryComparison,
-  monthPath,
   MonthSelect,
+  monthPath,
   Section,
   shiftMonth,
   TemplateButton,
   validMonth,
 } from "./common";
-import { needsDecision, type ResolvedException, SpendingExceptions } from "./SpendingExceptions";
-import { SpendingHistoryImport, type HistoryStep } from "./SpendingHistoryImport";
+import { previewHeading } from "./previewCopy";
+import styles from "./Spending.module.css";
+import { type ResolvedException, SpendingExceptions } from "./SpendingExceptions";
+import { type HistoryStep, SpendingHistoryImport } from "./SpendingHistoryImport";
 import {
   FormatErrors,
   PreviewDetails,
   TotalChange,
   UnreadableRows,
 } from "./SpendingPreviewDetails";
-import { previewHeading } from "./previewCopy";
-import styles from "./Spending.module.css";
 
 type Files = Partial<Record<FileKind, File>>;
 type Request = "preview" | "decide" | "apply" | "verify";
@@ -108,12 +108,18 @@ function UploadFiles({
         )}
         {(
           [
-            ["statement", ".csv", "Выписка Альфа-Банка (CSV)"],
+            ["statement", ".csv,.pdf", "Выписка Альфа-Банка (CSV) или Сбера (PDF)"],
             ["manual", ".md", "Ручной файл (.md)"],
           ] as const
         ).map(([kind, accept, title]) => (
           <div className={styles.fileField} key={kind}>
             <strong>{title}</strong>
+            {kind === "statement" && (
+              <p className={sheet.muted}>
+                Загружай выписки по одной. Примени первую, затем выбери следующую. Для Сбера нужен
+                исходный PDF по рублёвому платёжному счёту за выбранный месяц или его часть.
+              </p>
+            )}
             <div className={styles.actions}>
               <label className="btn btn--secondary">
                 Выбрать файл
@@ -489,7 +495,7 @@ function Upload(props: UploadProps) {
       );
       return row?.category ? { ...item, category: row.category } : item;
     }) ?? [];
-  const deferred = exceptions.filter(needsDecision).length;
+  const deferred = exceptions.length;
   function skip() {
     if (!request.current) history?.finish(failure === "readback" ? "uncertain" : "skipped");
   }

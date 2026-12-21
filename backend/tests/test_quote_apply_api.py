@@ -600,9 +600,11 @@ def test_mixed_last_history_selected_set_is_atomic(
             self.flush()
             raise RuntimeError("synthetic commit failure")
 
-        monkeypatch.setattr(Session, "commit", broken_commit)
-        with pytest.raises(RuntimeError, match="synthetic commit failure"):
-            client.post(f"/api/months/{month['id']}/quote-apply", json=body)
+        # The independent GET opens and completes its own read transaction.
+        with monkeypatch.context() as write:
+            write.setattr(Session, "commit", broken_commit)
+            with pytest.raises(RuntimeError, match="synthetic commit failure"):
+                client.post(f"/api/months/{month['id']}/quote-apply", json=body)
     else:
         response = client.post(f"/api/months/{month['id']}/quote-apply", json=body)
         assert response.status_code == (200 if failure is None else 409)

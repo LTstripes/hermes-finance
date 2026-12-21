@@ -144,7 +144,7 @@ class SpendingOperation(Base):
             "source", "month", "fingerprint", "ordinal", name="uq_spending_occurrence"
         ),
         CheckConstraint("ordinal > 0 AND amount_kopecks != 0"),
-        CheckConstraint("source IN ('alfa_csv','manual_md')"),
+        CheckConstraint("source IN ('alfa_csv','manual_md','sber_pdf')"),
         CheckConstraint(
             "decision IS NULL OR decision IN ('expense','refund','not_spending','duplicate','separate')"
         ),
@@ -180,7 +180,7 @@ class SpendingOperation(Base):
 class SpendingUpload(Base):
     __tablename__ = "spending_uploads"
     __table_args__ = (
-        CheckConstraint("source IN ('alfa_csv','manual_md')"),
+        CheckConstraint("source IN ('alfa_csv','manual_md','sber_pdf')"),
         CheckConstraint("date_to >= date_from"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -622,6 +622,21 @@ class MyBrokerCorrectionChange(Base):
     __tablename__ = "mybroker_correction_changes"
     __table_args__ = {"sqlite_autoincrement": True}
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+
+class BrokerProofMark(Base):
+    """Scoped SQL change sequence and one-time historical digest equivalences."""
+
+    __tablename__ = "broker_proof_marks"
+    __table_args__ = (
+        Index("ix_broker_proof_subject", "subject", "id"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    subject: Mapped[str] = mapped_column(String(128), nullable=False)
+    current_digest: Mapped[str | None] = mapped_column(String(64))
+    legacy_digest: Mapped[str | None] = mapped_column(String(64))
 
 
 class HistoricalOwnerFlow(Base):
@@ -1893,6 +1908,7 @@ class PositionSnapshot(Base):
         String(16), nullable=False, default="unknown", server_default=text("'unknown'")
     )
     price_date: Mapped[date] = mapped_column(Date, nullable=False)
+    price_carry_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
     price_source: Mapped[str] = mapped_column(
         String(32), nullable=False, default="manual", server_default=text("'manual'")
     )
@@ -3010,6 +3026,27 @@ class AppliedStatementEventRevision(Base):
     net_amount_kopecks: Mapped[int] = mapped_column(BigInteger, nullable=False)
     net_currency: Mapped[str] = mapped_column(String(3), nullable=False)
     applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class LegacyDiaryEntry(Base):
+    """Rows previously counted by the diary of an already closed manual month."""
+
+    __tablename__ = "legacy_diary_entries"
+
+    expense_entry_id: Mapped[int] = mapped_column(
+        ForeignKey("expense_entries.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class MonthDiaryExpense(Base):
+    """Frozen approved contributions, independent of mutable diary operations."""
+
+    __tablename__ = "month_diary_expenses"
+
+    reporting_month_id: Mapped[int] = mapped_column(
+        ForeignKey("reporting_months.id", ondelete="CASCADE"), primary_key=True
+    )
+    receipt_json: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class ExpenseEntry(Base):

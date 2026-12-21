@@ -2,10 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigationType, useSearchParams } from "react-router";
 import {
-  spendingApi,
   type ExpenseType,
   type SpendingComparison,
   type SpendingMonth,
+  spendingApi,
 } from "../../api/spending";
 import { Button, HelpTip, Select, Table, Td } from "../../components/ui";
 import { formatMonthKey, formatPercent, pluralRu } from "../../lib/format";
@@ -20,11 +20,9 @@ import {
 } from "../UiV2StateBlocks";
 import { spendingComparisonNote, spendingMonthForm } from "../uiV2Copy";
 import { moneyText } from "../valueFormat";
-import { coordinate, DailyChart, HistoryChart } from "./SpendingCharts";
 import { CategoryTrendChart } from "./CategoryTrendChart";
-import { ExpenseTabs } from "./ExpenseTabs";
-import { operationForms, Operations } from "./SpendingOperations";
 import {
+  BankCoverage,
   comparisonPeriod,
   coverageLabel,
   currentMonth,
@@ -46,7 +44,10 @@ import {
   UploadLink,
   validMonth,
 } from "./common";
+import { ExpenseTabs } from "./ExpenseTabs";
 import styles from "./Spending.module.css";
+import { coordinate, DailyChart, HistoryChart } from "./SpendingCharts";
+import { Operations, operationForms } from "./SpendingOperations";
 
 function comparisonNote(data: SpendingMonth, sample: SpendingComparison) {
   const accounts = sample.months.some((m) => !m.same_accounts);
@@ -58,7 +59,7 @@ function comparisonNote(data: SpendingMonth, sample: SpendingComparison) {
     accounts &&
       (data.has_statement
         ? "Состав счетов в выписках различается."
-        : "В этом месяце нет выписки Альфы."),
+        : "В этом месяце нет банковской выписки."),
     differentEntries && "Записи отчёта входят не во все итоги.",
     spendingComparisonNote(data.has_manual, sample.months),
   ]
@@ -160,10 +161,11 @@ function MonthFigures({ data }: { data: SpendingMonth }) {
             {data.has_manual
               ? "Ручной файл учитывает расходы, внесённые тобой. "
               : "Ручной файл не загружен. "}
-            {!data.has_statement && "Выписка Альфы не загружена. "}
+            {!data.has_statement && "Банковская выписка не загружена. "}
             Записи отчёта входят в итог отдельно, пока не связаны с покупками.
           </HelpTip>
         </span>
+        <BankCoverage accounts={data.statement_coverage} />
         {sources
           .filter((source) => isNonzero(data.by_source[source]))
           .map((source, index) => {
@@ -550,7 +552,8 @@ export default function SpendingPage() {
             ) : (
               <>
                 <UiV2Notice title={`${monthName}: файлы расходов не загружены`}>
-                  Загрузи выписку Альфа-Банка в CSV и ручной файл Markdown, если вели его.
+                  Загрузи выписки Альфа-Банка (CSV) и Сбера (PDF) по одной. Добавь ручной файл
+                  Markdown, если вёл его.
                 </UiV2Notice>
                 <div className={styles.actions}>
                   <TemplateButton month={month} />

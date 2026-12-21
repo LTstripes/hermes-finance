@@ -291,9 +291,11 @@ def test_source_label_reuses_exact_registration_identity_without_financial_attri
     resolver = SimpleNamespace(
         reg_isins={},
         conflicts=set(),
+        registration_targets={},
+        registration_conflicts=set(),
         instruments={},
         _related=lambda value: set(),
-        _candidates=lambda related: [],
+        _candidates=lambda related: set(),
     )
     monkeypatch.setattr(money_instrument_links, "MoneyInstrumentResolver", lambda session: resolver)
     monkeypatch.setattr(

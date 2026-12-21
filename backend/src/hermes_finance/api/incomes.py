@@ -18,6 +18,7 @@ from hermes_finance.services.incomes import (
     replace_salary_entry,
     update_income_entry,
 )
+from hermes_finance.services.sber_income import CreditKind, sber_credits
 
 router = APIRouter(prefix="/api/incomes", tags=["incomes"])
 
@@ -123,6 +124,25 @@ def list_incomes(
         entry for entry in list_income_entries(session) if entry.reporting_month_id == month_id
     ]
     return [_response(entry) for entry in entries]
+
+
+class SberCreditResponse(BaseModel):
+    kind: CreditKind
+    day: date
+    net_amount: MoneyValue
+
+
+@router.get("/sber/{month_id}")
+def list_sber_credits(
+    month_id: int, session: Session = Depends(session_for_request)
+) -> list[SberCreditResponse] | None:
+    credits = sber_credits(session, month_id)
+    if credits is None:
+        return None
+    return [
+        SberCreditResponse(kind=row.kind, day=row.day, net_amount=_money(row.kopecks))
+        for row in credits
+    ]
 
 
 @router.post("", response_model=IncomeResponse, status_code=status.HTTP_201_CREATED)

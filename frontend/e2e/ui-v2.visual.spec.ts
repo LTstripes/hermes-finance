@@ -691,6 +691,16 @@ async function installCloseApi(page: Page) {
       json = state.workflow;
     } else if (url.pathname === "/api/months/12") {
       json = state.workflow.month;
+    } else if (url.pathname === "/api/spending/close/12") {
+      json = {
+        reporting_month_id: 12,
+        month: "2031-08",
+        lifecycle: state.workflow.month.status,
+        report_kopecks: 0,
+        basis: "manual",
+        status: "missing",
+        exception_count: 0,
+      };
     } else if (url.pathname === "/api/months/12/close-readiness") {
       json = { ...state.workflow.month, can_close: state.workflow.readiness.can_close, items: [] };
     } else if (url.pathname === "/api/positions" && url.search === "?month_id=12") {

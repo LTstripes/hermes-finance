@@ -288,11 +288,11 @@ The spending month projects category amounts separately for each expense type us
 
 Persisted entities:
 
-- `spending_uploads`: source (`alfa_csv`/`manual_md`), month, local account,
+- `spending_uploads`: source (`alfa_csv`/`sber_pdf`/`manual_md`), month, local account,
   basename, SHA256, actual operation-date replacement range and upload timestamp.
   Multi-account files create one upload scope per account. Prior upload metadata
   is retained; operations represent the current diary. `period_from/period_to`
-  retain the filename period separately from the operation replacement range;
+  retain the CSV filename period or the PDF statement period separately from the replacement range.
   `account_name` retains the source label. Upgrade backfills available metadata
   and corrects obsolete cardless/savings-debit classification, preserving decisions.
 - `spending_operations`: both dates, signed integer kopecks (positive spending,
@@ -318,6 +318,31 @@ Persisted entities:
   rows additionally require a fresh per-row decision.
 
 Migration `0071_spending_payment_rules` stores private owner annotations and optional repeat schedules on a counted diary purchase or saved expense entry. One rule per fact. Reads resolve category membership and purchase identity against the effective contributions. An explicit personal classification wins for planning. NULL amount, period or due date denotes unknown. A repeat is a forecast only. Its monthly equivalent uses integer kopecks and ROUND_HALF_UP; the purchase stays wholly in its cash month. Disabling renewal preserves the note, original expense and historical schedule marker for excluding its purchase from category averaging. A detached rule can be archived when no replacement exists; archived notes remain readable and explicitly reattachable, but leave the budget. Restore, deletion, changed duplicate multiplicity, or loss of inclusion may invalidate a binding. Detached rules retain their note and parameters; a same-month reattachment requires explicit owner choice, target receipt and matching version. In the same migration, `spending_payment_occurrences` records explicit decisions on subsequent purchases: paid under an existing schedule, or a separate purchase relative to that schedule. Each purchase can pay at most one schedule. These links create no new financial facts or schedules. Reimport keeps the same evidence; missing, reclassified out of spending, ambiguous or changed evidence requires review. Both the purchase and schedule cards can undo a decision. Consumers exclude confirmed payments alongside the schedule's anchor from category averages. A confirmed separate purchase remains eligible for the average. No merchant, amount or date coincidence establishes a payment. An explicit same-purchase decision may transfer one manual note to its confirmed bank operation when the bank row has no competing note. Competing notes stay available for owner review. Imported data never overwrites a personal note. Writes validate the current purchase and receipt under a single SQLite write reservation.
+
+Migration `0086_sber_spending` adds the `sber_pdf` source to uploads and operations.
+The SQLite rebuild preserves IDs, the AUTOINCREMENT high-water mark, foreign keys,
+checks, the month index and the unique occurrence key. Saved Sber data prevents
+downgrade to the earlier constraints.
+
+The Sber adapter accepts original unencrypted ruble payment-account PDFs with a text
+layer and a period within the selected month. It validates page sequence, row pairs,
+operation dates, each running balance, credits, debits and opening/closing balances.
+Failures return `sber_format`, `sber_balance` or `sber_period` with page and operation
+positions when available. No partial bank replacement is allowed. A successful import
+replaces only this source, local account key and exact statement period. The account
+key contains a digest and last four digits. The occurrence fingerprint uses the bank,
+account key, operation day and time, authorization code, signed amount and normalized
+description. Retain both operation and processing dates. The PDF is transient.
+
+Sber income carries `raw_json.income_kind` and is excluded from spending, questions
+and merchant rules. The preview's `sets[].control` carries opening, credits, debits
+and closing as MoneyValue. `income_by_kind` includes only observed salary, advance,
+vacation, annual_bonus, bonus and travel_reimbursement. These totals never write report
+facts. Sber merchant keys use a separate prefix. Ambiguous Sber transfers and loan
+payments require per-row decisions. Opposite signed same-currency transfer candidates
+from another bank within three days are suggestions only. A unique available loan or
+mortgage entry of equal amount supplies a category suggestion. Counting the debit and
+linking the entry require separate explicit decisions.
 
 `alfa_csv_v1` is a shared, pure adapter for #1228: UTF-8 BOM, comma, LF/CRLF,
 exactly `operationDate, transactionDate, accountName, accountNumber, cardName,
@@ -360,9 +385,9 @@ Obsidian properties are ignored. Table structure is validated; errors remain
 visible. A new manual category is counted as `other` and retains an open
 `new_category` decision until confirmed or reassigned. Explicit
 `skip_error_lines` is allowed for manual errors only. New manual rows with
-`альфа`/empty payment remain excluded while a same-signed-amount bank candidate
-exists (±3 days if dated); only currently included statement operations are
-candidates, never technical/excluded rows. `нал`/`сбер` are never matched.
+`альфа` or `сбер` payment check only the corresponding bank. An empty payment checks
+both banks. `нал` is never matched. A same-signed-amount included statement operation
+(±3 days if dated) keeps a possible manual duplicate excluded pending confirmation.
 
 Replacement preserves decisions and operation IDs only for one-to-one matching
 fingerprints; unchanged content is idempotent, including renamed files/repeated
@@ -374,8 +399,8 @@ atomically; changed state returns `409 preview_changed`. Exact no-op Apply may
 return unchanged even with the prior token. Preview/GET use coherent read snapshots
 and never create categories/uploads/rules/links.
 
-The month exposes `statement_account_count` for distinct Alfa accounts in
-the upload, `included_sources` for contributors (`alfa_csv`, `manual_md`,
+The month exposes `statement_account_count` for distinct bank/account pairs in
+the upload, `included_sources` for contributors (`alfa_csv`, `sber_pdf`, `manual_md`,
 `expense_entries`, including zero net) and `processing_count` alongside
 `processing_total`. Comparison months include the account count, sources
 and `same_accounts` for an exact match to the current statement account set.
@@ -384,7 +409,15 @@ full known months with that set. It is null when unavailable or identical to
 the default selection. Category averages retain the default months.
 
 `GET /api/spending/months/{YYYY-MM}` is the one spending reader: included diary
-operations + all `expense_entries`, minus only confirmed linked expense entries.
+operations + actual `expense_entries`, minus confirmed linked expense entries.
+New `clone_template_v1` rows stay outside diary contributions until confirmed.
+Manual Close and Reopen do not change their status. Migration 0083 records the
+IDs of carried expenses already counted in previously closed reports in
+`legacy_diary_entries` so their amounts and payment links stay visible. It
+leaves existing entries and NULL provenance intact. Exact amounts, whole-rouble estimates
+less than one rouble from the payment and recurring category matches are
+suggestions only. Linked operations expose the payment sum, part count, signed
+difference from the report entry and whether a remembered rule was used.
 It returns integer-kopek total/known subtotal, category/type/source contributions,
 dated daily totals and source breakdowns, undated sum, negative returns, pending
 sum, operation exceptions, lost-decision reviews, link candidates and both linked
@@ -394,6 +427,28 @@ An unloaded month without facts has `total_kopecks=null`; unresolved lost decisi
 or invalid active links also make the total unknown. Ordinary unresolved rows are
 excluded and visible, while possible month duplicates retain the monthly fact.
 Operation date spans alone never establish full coverage; source periods follow the T1b rule below.
+
+**Choosing the monthly expense basis (#1433).** `GET /api/spending/close/{month_id}`
+reads a coherent preview with signed integer kopecks, original manual amount,
+chosen report amount and sources, current diary and linked contributions,
+exceptions, coverage, cash-flow income, saving allocations and balances.
+Unique manual plus unmatched bank plus confirmed payments equals the known
+diary subtotal. Refunds already have a negative sign. A missing upload has
+no diary total. A loaded empty month may have zero. Partial statement periods
+are eligible, unresolved questions or processing payments remain provisional.
+
+`POST /api/spending/close/{month_id}` requires the matching preview token
+and `basis=diary|manual` under the DRAFT writer reservation. A stale choice
+returns 409. The response is followed by an independent GET. Migration
+`0083_month_diary_expenses` adds one optional `diary_close_v1` receipt per
+report with signed contributions by category/type, source identities, links,
+operation decisions and coverage. Existing reports have no receipt or backfill.
+Imports never update receipts. With a receipt, the month detail exposes
+`expense_basis=diary`, cash flow, budget actuals, checklist and coverage use
+its amounts. Original entries remain separate. A manual selection removes
+the receipt and restores editing of those entries. Saving allocations, plans
+and Close remain separate commands. Cloning never copies the receipt.
+Reopen preserves the selection until an explicit DRAFT change.
 
 API v1 (all under `/api/spending`, local only):
 
@@ -449,7 +504,12 @@ currency: RUB}`; legacy integer `*_kopecks` fields remain):
   that account's completeness and uses its row range; manual uploads do not affect
   completeness. From/to give the common account span; gaps still make full=false.
   This is source-period coverage, not proof that every purchase was recorded.
-- Month: `processing_total`, `by_source:{alfa,cash,sber,manual_other,month_entries}`,
+- Preview, month and history expose `statement_coverage[]` with source, masked label,
+  from/to dates, full flag and merged confirmed periods per account. Labels are local.
+  The Sber header supplies its period. An empty periods list indicates unproven dates.
+- `by_source.sber_pdf` identifies Sber statement purchases when that bank is present.
+  `by_source.sber` remains the manual payment method.
+- Month: `processing_total`, `by_source:{alfa,cash,sber,sber_pdf?,manual_other,month_entries}`,
   `cash:{withdrawn:null,recorded}`. Separate manual payments marked Alfa belong to
   alfa; missing payment belongs to manual_other. Withdrawal recognition remains unproven.
 - `categories` retains legacy negative rows with null shares. The screen reads
@@ -487,7 +547,9 @@ currency: RUB}`; legacy integer `*_kopecks` fields remain):
   prefixes; actions are operation choices, review acknowledge, entry link/separate,
   link unlink. Cross-month targets are rejected. Foreign/unknown-status rows can
   be explicitly not-spending. Ordinary unresolved decisions do not block Apply.
-- New preview paths: `POST /preview` multipart month, optional statement/manual;
+- `POST /preview` accepts a multipart month, one optional statement (Alfa CSV or
+  Sber PDF selected by extension) and an optional manual Markdown. Send successive
+  statements in separate previews after applying each one.
   `GET /preview/{preview_id}`, `POST /preview/{preview_id}/decisions`,
   `POST /preview/{preview_id}/apply`. Private bytes/decisions are process-local
   only (16 previews, 16 MiB per preview, 30 minute TTL); expiry/restart requires a
@@ -502,14 +564,14 @@ currency: RUB}`; legacy integer `*_kopecks` fields remain):
   added/changed/removed and month. Concurrent DB changes yield stale=true on GET
   and 409 preview_changed on decisions/Apply, including exact-content no-ops.
 - Preview returns total_before/total_after per month and set,
-  `sets[{label,kind,added,changed,removed,total_before,total_after,removed_items,changed_items}]`,
+  `sets[{source,label,kind,added,changed,removed,total_before,total_after,removed_items,changed_items,control?,income_by_kind?}]`,
   coverage, `out_of_month:{count,from,to}`, technical/processing summaries,
   file_errors (codes and safe parameters such as line/month/file_month/date range,
-  no finished text), blocking, exceptions. CSV errors block replacement of that
+  no finished text), blocking, exceptions. CSV or PDF errors block replacement of that
   statement. Manual row errors block the manual file until explicitly skipped.
   The valid file can still be previewed and applied on its own. Removals from
   applicable sets require confirmation. Exception fields:
-  group,candidates,counted_now,remember_key,remember_default,kind_hint,
+  source,group,candidates,transfer_candidates,suggested_entry,counted_now,remember_key,remember_default,kind_hint,
   carried_over_failed,previous_decision. If old/new correspondence is unproven,
   previous_decision is null and previous_decisions retains all old receipts;
   no guessed association is made. Remember defaults true only for uncategorized
@@ -663,6 +725,7 @@ ISIN является предпочтительным внешним идент
 - `cost_basis`;
 - `unrealized_result`;
 - `price_date`;
+- `price_carry_reason` is optional per snapshot (frozen, last_known, verified_date). Omission on a manual update keeps the annotation for an unchanged quote, explicit null removes it. A new price, date or source drops an old reason. A DRAFT manual price change without a submitted date uses the snapshot date. Provider and statement timestamps remain authoritative. An annotation is not a new observation or a return input.
 - `price_source`: `manual`, `moex`, `alfa_pdf`;
 - `manual_adjustment`;
 - `notes`.
@@ -779,6 +842,20 @@ Monthly amounts are never added wholesale to a differently dated window.
 - `notes`.
 
 Для зарплаты и премии должны храниться gross и фактический net. Расчётный net показывается отдельно.
+
+`GET /api/incomes/sber/{month_id}` возвращает `null` без операций оригинала
+за месяц и список `{kind, day, net_amount}` при наличии оригинала. Пустой
+список означает отсутствие распознанных выплат. Источник — текущие
+`spending_operations` с `source=sber_pdf`, `kind=income` и выполненным рублёвым
+зачислением в выбранном месяце. Вид выплаты берётся из `income_kind`.
+Дубли, спорные строки, ручные записи и планы исключены. Знак входящей суммы
+меняется один раз при чтении, в ответе положительный RUB без реквизитов.
+
+В DRAFT перед явно выбранной заменой редактор перечитывает выписку и доходы.
+Для единственной сохранённой строки `salary` или `bonus` используется существующий
+`PATCH /api/incomes/{entry_id}` только с `net_amount`. После записи сверяются
+идентификатор, вид, месяц, net и неизменность gross и налога. Сверка не создаёт
+строк, не пересчитывает налог и не подтверждает шаблоны.
 
 
 <a id="c2-master_spec-295-912-investment_cash_flows"></a>
@@ -1140,9 +1217,15 @@ codes retain their endpoint-first precedence. These diagnostic fields neither
 classify money nor attest completeness and do not change amounts or eligibility.
 
 `flow_breakdown.unexplained_hint` is NULL for a zero or positive residual. For a
-negative residual it says «Сюда попадают мелкие расходы, которые не вносятся
-отдельно, и всё неподтверждённое». It is neutral context, not attribution of the
-residual to spending, and is displayed once below the bridge using `gapNote`.
+negative residual it directs attention to balances, transfers and valuations.
+The [monthly reconciliation](#c2-spending-diary) exposes the same bridge
+for each eligible historical CLOSED pair. The account and class breakdown
+shows movement of balances, including debts with reversed sign. Missing
+account endpoints remain NULL. These deltas are never added to causal flows.
+Each step deducts the known component from capital change. Only the first
+flow step differs by `-expense_delta` with the diary, so all subsequent
+residuals differ by `+expense_delta`. A matching accepted receipt gives
+zero adjustment. No residual is automatically booked as a financial fact.
 
 Physical gold is a saved gold position outside brokerage/IIS (snapshot historical
 type first, catalogue type for legacy untyped rows), matched by account and
@@ -2573,6 +2656,37 @@ final-net, source/currentness, reserved Apply and GET guards remain authoritativ
 Missing registration bridges can be created with an explicit create-only registry
 write; an existing different ISIN is never silently reassigned. Source cash is not
 incremented by these payouts, and missing gross/tax components remain NULL.
+
+### Catalogue changes and historical broker proof (#1427)
+
+| Proof | Material dependencies |
+| --- | --- |
+| Section disposition | Original bytes and parser, period, source projection, same-account overlapping imports, accepted aliases and their mapping history, mapped accounts and securities, scoped financial dependency receipts. |
+| Money and H2-A1 funding | Exact source row, amount, direction, date, currency, account, occurrence ownership, original H2 version, claims and account-boundary support. Section-aware H2-A1 additionally binds current section heads. |
+| Coupon, dividend and trade | Source occurrence and target facts, security identity, amount, posting date, currency, relevant trade or payment revisions, competing facts, PDF support and registration bridge where applicable. |
+| Payout reconciliation | The existing Money fact and its supporting source, actual/forecast pair, candidate set, mappings, period and reconciliation history. A lost settlement confirmation does not create or remove a cash fact. |
+| H2-A2 and portfolio evidence | Frozen interval, membership, supporting sources, applicable H2, coupon and trade evidence, conflicts and separate review. Confirming a payment again cannot restore coverage. |
+
+Account identity uses ID, type, active status and external code. Security identity
+uses ID, ISIN, type, currency, activity and the security name used to resolve
+issuer and source candidates. Registration identity uses ID, number and ISIN.
+Account display names, notes, registry comments and save timestamps, current
+inclusion flags, ticker, legacy quote code, nominal and manual-price preferences
+cannot retire these confirmations. Current analytics still use their own inputs.
+
+Migration 0084 keeps original signed receipts intact. It pairs historical and
+projected digests calculated on the same current data, never on an assumed valid
+receipt. Section marks advance on material SQL changes in the affected source
+scope, including a change followed by a reversal. Unrelated imports, edits and
+ordinary rereads do not advance them. Rebuilding a historical H2-A2 envelope
+retains its signed security representation only when the material fields match.
+A retired assertion requires fresh original-bound review of the same target.
+Reaffirmation without an existing target cannot create a new cash event.
+
+The optional read-only POST routes under `/api/accounts/{account_id}/broker-impact-preview`
+and `/api/instruments/{instrument_id}/broker-impact-preview` take the matching
+PATCH body and list affected account names, dates and roles. They do not grant
+write authority. Existing PATCH, original Preview, Apply, GET and Reopen rules apply.
 
 The Money Preview requires original bytes for the complete accepted overlapping
 source union. Original observations guide specific instrument/payment/boundary
@@ -15249,7 +15363,12 @@ Read-only `GET /api/export/ai-spending-review/period` returns `first`, `last`
 and the distinct count `months` across uploads and report expenses. An empty
 history has null endpoints and zero months.
 
-`hermes.finance.ai_spending_review` version `1.1.0` uses RUB decimal strings.
+[Spending schema 1.2.0](schemas/ai_spending_review.v1_2.schema.json) uses RUB decimal
+strings and an offset-aware `generated_at`. Each `statement_coverage` item describes
+one uploaded bank account with its own date intervals and completeness. Sber PDF
+credits are grouped by kind in `statement_income`. Compare them with monthly
+income already saved, without adding them to it. An absent Sber statement yields
+null. A manual payment method does not imply bank coverage.
 `statement_from` and `statement_to` give common statement bounds.
 `statement_account_count` and the file-local `statement_account_set` (null
 without a statement) allow coverage comparison without account identifiers.
@@ -15268,16 +15387,42 @@ An empty history returns 404 with `no_spending_history`.
   already reduce these amounts. Confirmed links count once. Adding the
   financial review’s budget to these amounts would double-count expenses.
 - The file includes category labels, which can contain user-entered text.
-  It omits individual transactions, counterparties, notes, account details,
-  source files and internal identifiers.
+  The separate download omits individual transactions. Both modes omit
+  counterparties, notes, account details, source files and internal identifiers.
+
+### Paired financial and spending reviews
+
+`GET /api/export/ai-reviews/zip` accepts the same purchase option as the
+financial review. POST adds the same reviewed comparison selection and revision.
+One read transaction builds both JSON files. Only the complete archive is
+returned. No spending history returns 404 and a changed comparison returns 409.
+A single export has null `export_pair_id` and `pair_scope`. Earlier files may
+omit both. Neither case establishes a pair.
+
+Check the same opaque UUID v4, financial `metadata.generated_at` against spending
+`generated_at`, and identical `pair_scope` with each file's actual boundaries.
+A shared name, date or period is insufficient. Compare only `comparable_months`
+with a closed report, full uploaded statement periods, matching totals, no
+pending decisions or changed receipt. Missing banks remain a coverage limit.
+Within a paired month, sum `ledger.contributions` once to `known_subtotal`.
+`payment` is a manual payment method. The local `payment_refs` of
+`replaced_report_entries` explain the payment total already counted.
+
+Financial `expense_reconciliation` uses integer kopecks. Each month identifies
+the basis used by the report, known amounts by source and readiness. The
+latest capital change has one net delta, separate report and diary flows,
+and a residual after each step. Asset-class changes are another breakdown of
+the same delta. The budget and monthly JSON/Markdown report use the frozen
+category/type sums when a receipt was accepted. Recurrence of an aggregate
+is unknown. Raw expense entries retain their manual origin.
 
 <a id="c10-ai_financial_review-1"></a>
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.6.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.8.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.7.0`](schemas/ai_financial_review.v3_7.schema.json) with
+[`3.9.0`](schemas/ai_financial_review.v3_9.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -15294,7 +15439,7 @@ fractions in the AI JSON are rounded half-up to at most six decimal places
 (1 = 100%); the saved/read-model values, kopecks, and quantities are unchanged.
 This presentation precision is not applied to percentage-point TWRR or to prices.
 The UI sends no `format_version`. That retired query parameter returns `422`
-(including an explicit `3.6.0`), with guidance on the applicable version.
+(including an explicit `3.8.0`), with guidance on the applicable version.
 Omit the parameter. Validation occurs before assembly. The unsuffixed
 `GET /api/export/ai-financial-review` is removed. `forecast_version` and
 `generated_at` retain their existing validation; responses retain attachment
@@ -15303,7 +15448,8 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.6.0`](schemas/ai_financial_review.v3_6.schema.json).
+**Ordinary download schema** [`3.8.0`](schemas/ai_financial_review.v3_8.schema.json).
+Previous [3.6.0](schemas/ai_financial_review.v3_6.schema.json) and [3.7.0](schemas/ai_financial_review.v3_7.schema.json) schemas remain unchanged.
 The [synthetic 3.6.0 report](schemas/ai_financial_review.v3_6.synthetic.json) uses
 the compact mode.
 Historical [`3.5.0`](schemas/ai_financial_review.v3_5.schema.json), [`3.4.0`](schemas/ai_financial_review.v3_4.schema.json), [`3.3.0`](schemas/ai_financial_review.v3_3.schema.json), [`3.2.0`](schemas/ai_financial_review.v3_2.schema.json), [`3.1.0`](schemas/ai_financial_review.v3_1.schema.json),
@@ -15513,6 +15659,41 @@ when a rate is missing, and domain coverage is unavailable when all rates are mi
 its source-specific meaning. R08-03 supplies the evidence for each scope.
 
 [Synthetic section example](schemas/ai_financial_review.v3_3.twrr.synthetic.json).
+
+#### Booked dividends and coupons in the card and both AI detail levels
+
+For each reporting month with available passive income, each of dividend and
+coupon has its own integer-kopeck reconciliation in
+`sections.clean_returns.data.payout_reconciliation[]`. Only
+`InvestmentCashFlow.net_amount_kopecks` contributes to `total_kopecks`, once per
+flow. The same after-tax amounts feed passive-income history. Only
+`actual_payments[].cash_status=booked` explains `allocated_kopecks`.
+`allocated_kopecks + unallocated_kopecks = total_kopecks`. An unresolved amount
+carries reasons. Months before the configured history start supply no totals.
+The card shows the same check for each linked account with booked activity
+and exposes the selected ISIN's share in `instrument_kopecks`.
+
+The match requires a unique source-to-financial account link, compatible
+instrument and ISIN, kind, posting date, RUB and exact net. For an active
+depository event only its last appended revision qualifies, with agreement on
+identity, record date, material, document, linked amounts and available tax
+evidence. Its link basis is `active_statement`, otherwise an independently
+identified flow uses `booked_flow`. The clean reader's dated credits include
+the checked registration exception. For a parsed issuer-based candidate,
+only the active depository revision can supply the exact ISIN. The observed
+credit and booked receipt must agree on the issue and each must also be unique
+by account, date, kind and net even without the ISIN. A manual booking or
+free-text attribution cannot corroborate an issuer-based candidate.
+Conflicting identifiers, issuer alone,
+ambiguous multiplicity or missing evidence cannot qualify. Overlapping
+observations share the source reader's occurrence identity. Month-end units
+never substitute for record-date quantity.
+
+`observed_only` describes source evidence, `principal` describes redemption.
+Neither adds income. Source coverage and return estimates retain their own
+status. This read creates no mappings, receipts or ledger rows, has no Close
+or import gate and also works for CLOSED months. The following historical
+presentation describes the earlier source-only projection.
 
 #### Clean-return export presentation 3.2.0
 

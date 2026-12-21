@@ -302,10 +302,16 @@ def test_new_term_split_requires_confirmation_and_distinct_sources(tmp_path, db,
     assert main(args + parts[:2] + ["9"] + parts[3:]) == 1
 
 
-def test_counted_broker_debit_is_flagged_without_changing_diary(tmp_path, db):
+@pytest.mark.parametrize(
+    "merchant, total, flagged", [("Пополнение ИИС", "50.00", False), ("Брокер", "2750.00", True)]
+)
+def test_broker_debits_need_explicit_funding_evidence(tmp_path, db, merchant, total, flagged):
     statement = tmp_path / FILE
     debit = bank_row(
-        accountNumber=NUMBER, category="Инвестиции", merchant="Пополнение ИИС", amount="900"
+        accountNumber=NUMBER,
+        category="Прочее" if flagged else "Инвестиции",
+        merchant=merchant,
+        amount="900",
     )
     statement.write_bytes(
         csv_file(
@@ -318,9 +324,10 @@ def test_counted_broker_debit_is_flagged_without_changing_diary(tmp_path, db):
     result = review_file(db.database_path, statement)
     assert result["funding"]["groups"][0]["debit_lines"] == [2, 3]
     assert result["outside_posting_month_lines"] == [4]
-    assert result["diary"]["total_after"]["amount"] == "2750.00"
+    assert result["diary"]["total_after"]["amount"] == total
     assert result["diary"]["questions"] == [
-        dict(group="funding_review", reason="funding_in_spending", line=i) for i in (2, 3, 4)
+        dict(group="funding_review", reason="funding_in_spending", line=i)
+        for i in ((2, 3, 4) if flagged else ())
     ]
 
 

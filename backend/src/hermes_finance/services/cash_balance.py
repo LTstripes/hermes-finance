@@ -43,8 +43,7 @@ from hermes_finance.domain.incomes import IncomeType
 from hermes_finance.domain.values import RubleAmount
 from hermes_finance.persistence import IncomeEntry
 from hermes_finance.services.expenses import (
-    total_expenses,
-    total_mandatory_expenses,
+    actuals_by_key,
     total_saving_allocations,
 )
 from hermes_finance.services.passive_income import passive_income_for_month
@@ -108,8 +107,11 @@ def cash_balance_for_month(session: Session, reporting_month_id: int) -> CashBal
     )
     passive_income = RubleAmount(passive_income_actual.kopecks - passive_income_excluded.kopecks)
 
-    mandatory_expenses = total_mandatory_expenses(session, reporting_month_id)
-    all_expenses = total_expenses(session, reporting_month_id)
+    expenses = actuals_by_key(session, reporting_month_id)
+    mandatory_expenses = RubleAmount(
+        sum(v for (_, kind), v in expenses.items() if kind == "mandatory")
+    )
+    all_expenses = RubleAmount(sum(expenses.values()))
     other_expenses = RubleAmount(all_expenses.kopecks - mandatory_expenses.kopecks)
     saving_allocations = total_saving_allocations(session, reporting_month_id)
 

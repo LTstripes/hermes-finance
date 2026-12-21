@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -156,6 +156,78 @@ function setup(
 afterEach(() => vi.unstubAllGlobals());
 
 describe("native month positions leaf", () => {
+  it("keeps the previous price visible after reload and focuses the linked position", async () => {
+    setup(
+      {},
+      [
+        {
+          ...position,
+          price_date: "2030-12-31",
+          previous_price_same_date: { amount: "899.01", currency: "RUB" },
+        },
+      ],
+      { url: "/v2/close?month=7&panel=positions#position-31" },
+    );
+    const notice = await screen.findByText(/в прошлом отчёте за ту же дату/);
+    expect(notice).toHaveTextContent(/899,01/);
+    await waitFor(() => expect(notice.closest("tr")).toHaveFocus());
+  });
+
+  it.each([true, false])(
+    "proposes the snapshot for a new manual price and preserves date overrides in both editors (quick %s)",
+    async (quick) => {
+      const old = { ...position, price_date: "2030-12-31", price_carry_reason: "frozen" };
+      let rows = [old];
+      const { fetchMock } = setup(
+        {
+          "GET /api/positions?month_id=7": () => json(rows),
+          "PATCH /api/positions/31": () => {
+            rows = [{ ...old, updated_at: "2031-02-04T00:00:00Z" }];
+            return json(rows[0]);
+          },
+        },
+        rows,
+      );
+      const user = userEvent.setup();
+      await screen.findByText("Synthetic Fund");
+      expect(within(screen.getByRole("table")).getByText(/Позиция заморожена/)).toBeInTheDocument();
+      if (!quick) {
+        await user.click(
+          screen.getByRole("button", { name: "Действия для позиции Synthetic Fund" }),
+        );
+        await user.click(screen.getByRole("menuitem", { name: "Изменить" }));
+      }
+      const price = quick
+        ? screen.getByLabelText("Цена позиции Synthetic Fund")
+        : within(document.querySelector(".position-inline-edit") as HTMLElement).getByLabelText(
+            "Рыночная цена",
+          );
+      fireEvent.change(price, { target: { value: "1200" } });
+      const date = screen.getByLabelText("Дата оценки");
+      expect(date).toHaveValue(month.snapshot_date);
+      fireEvent.change(price, { target: { value: "1100" } });
+      expect(date).toHaveValue(old.price_date);
+      fireEvent.change(date, { target: { value: "2031-01-28" } });
+      fireEvent.change(price, { target: { value: "1400" } });
+      expect(date).toHaveValue("2031-01-28");
+      await user.click(
+        screen.getByRole("button", { name: quick ? "Сохранить цены" : "Сохранить" }),
+      );
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.some(
+            ([url, init]) => String(url) === "/api/positions/31" && init?.method === "PATCH",
+          ),
+        ).toBe(true),
+      );
+      const patch = fetchMock.mock.calls.find(([url]) => String(url) === "/api/positions/31");
+      expect(JSON.parse(String(patch?.[1]?.body))).toMatchObject({
+        price_date: "2031-01-28",
+        market_price_per_unit: { amount: "1400.00" },
+      });
+    },
+  );
+
   it("shows the backend dated all-time result with instrument navigation, preserving unknown rows", async () => {
     setup(
       {
@@ -593,6 +665,54 @@ describe("native month positions leaf", () => {
         ([url, init]) => String(url) === "/api/positions/31" && init?.method === "DELETE",
       ),
     ).toBe(true);
+  });
+
+  it.each([
+    ["manual", "moex"],
+    ["t_invest", "manual"],
+    ["t_invest", null],
+  ])(
+    "sends only explicitly changed sources without rewriting a quote (%s to %s)",
+    async (source, selected) => {
+      const user = userEvent.setup();
+      const old = { ...position, price_source: source as string };
+      const { fetchMock } = setup({ "PATCH /api/positions/31": () => json(old) }, [old]);
+      await screen.findByText("Synthetic Fund");
+      await user.click(screen.getByRole("button", { name: "Действия для позиции Synthetic Fund" }));
+      await user.click(screen.getByRole("menuitem", { name: "Изменить" }));
+      const form = within(document.querySelector(".position-inline-edit") as HTMLElement);
+      const select = form.getByLabelText("Источник оценки");
+      expect(select).toHaveValue(source);
+      if (selected) await user.selectOptions(select, selected);
+      else fireEvent.change(form.getByLabelText("Количество"), { target: { value: "1.25" } });
+      await user.click(form.getByRole("button", { name: "Сохранить" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Сохранить" })).toBeNull());
+      const patch = fetchMock.mock.calls.find(([url]) => String(url) === "/api/positions/31");
+      const data = JSON.parse(String(patch?.[1]?.body));
+      expect(data.price_source).toBe(selected ?? undefined);
+      expect(data).not.toHaveProperty("price_date");
+      expect(data).not.toHaveProperty("market_price_per_unit");
+    },
+  );
+
+  it("uses the selected source to date an edited quote, keeping explicit dates", async () => {
+    const user = userEvent.setup();
+    setup({}, [{ ...position, price_date: "2030-12-31", price_source: "moex" }]);
+    await screen.findByText("Synthetic Fund");
+    await user.click(screen.getByRole("button", { name: "Действия для позиции Synthetic Fund" }));
+    await user.click(screen.getByRole("menuitem", { name: "Изменить" }));
+    const form = within(document.querySelector(".position-inline-edit") as HTMLElement);
+    const select = form.getByLabelText("Источник оценки");
+    const date = form.getByLabelText("Дата оценки");
+    fireEvent.change(form.getByLabelText("Рыночная цена"), { target: { value: "1200" } });
+    expect(date).toHaveValue("2030-12-31");
+    await user.selectOptions(select, "manual");
+    expect(date).toHaveValue(month.snapshot_date);
+    await user.selectOptions(select, "moex");
+    expect(date).toHaveValue("2030-12-31");
+    fireEvent.change(date, { target: { value: "2031-01-24" } });
+    await user.selectOptions(select, "manual");
+    expect(date).toHaveValue("2031-01-24");
   });
 
   it("freezes every inline edit field until a delayed PATCH and readback complete", async () => {

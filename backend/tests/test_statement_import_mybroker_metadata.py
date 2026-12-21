@@ -164,7 +164,7 @@ def test_section_aba_explicit_reacceptance_no_history_fallback(database, change)
         row, field, replacement = {
             "account": (
                 session.get(Account, intent["account_id"]),
-                "name",
+                "external_code",
                 "Edited synthetic account",
             ),
             "snapshot": (
@@ -225,10 +225,10 @@ def test_section_aba_explicit_reacceptance_no_history_fallback(database, change)
     assert _all_month_tables(database) == frozen
     with database.session_factory() as session:
         account = session.get(Account, intent["account_id"])
-        name = account.name
-        account.name = "Second ABA"
+        code = account.external_code
+        account.external_code = "Second ABA"
         session.commit()
-        account.name = name
+        account.external_code = code
         session.commit()
     assert not client.get("/api/broker-months/section-base").json()["bookkeeping_ready"]
     assert all(
@@ -558,7 +558,7 @@ def test_section_acceptance_stale_reserved_dependencies_and_late_failure_zero_wr
     first = section_preview(client, intent, raw).json()
     with database.session_factory() as session:
         row = session.get(Account, intent["account_id"])
-        row.name += " changed"
+        row.external_code = "changed"
         session.commit()
     before = _all_month_tables(database)
     assert section_apply(client, intent, raw, first).status_code == 409
@@ -987,3 +987,303 @@ def test_metadata_preview_preserves_advisory_period_warnings(database, filename,
     assert [s["status"] for s in preview["metadata_evidence"]["sections"]] == [
         "READY_SAFE_STRUCTURE"
     ] * 2
+
+
+def _map_0082_positions(patch):
+    """Use the historical ORM column order, including its defaults, on a real 0082 database."""
+    from sqlalchemy import Column, ForeignKey, Table
+    from sqlalchemy.orm import registry
+
+    from hermes_finance.persistence import PositionSnapshot
+    from hermes_finance.services import (
+        broker_money_lifecycle,
+        broker_months,
+        broker_sources,
+        mybroker_import,
+        source_native,
+    )
+
+    mapper = registry()
+    columns = PositionSnapshot.__table__.columns
+    # Frozen order from 0082's mapper, not SQLite's physical column order.
+    names = (
+        "id reporting_month_id archived_from_period account_id instrument_id quantity "
+        "historical_instrument_type average_cost_per_unit_kopecks market_price_per_unit_kopecks "
+        "accrued_interest_kopecks market_value_kopecks cost_basis_kopecks unrealized_result_kopecks "
+        "source_import_id source_row_key native_contract_version bond_nkd_basis price_date "
+        "price_source manual_adjustment notes updated_at"
+    ).split()
+
+    @mapper.mapped
+    class LegacyPosition:
+        __tablename__ = "position_snapshots"
+        __table__ = Table(
+            __tablename__,
+            mapper.metadata,
+            *(
+                Column(
+                    column.name,
+                    column.type,
+                    *(ForeignKey(fk.column) for fk in column.foreign_keys),
+                    primary_key=column.primary_key,
+                    default=column.default.arg if column.default is not None else None,
+                )
+                for column in (columns[name] for name in names)
+            ),
+        )
+
+    for module in (
+        broker_months,
+        broker_sources,
+        broker_money_lifecycle,
+        mybroker_import,
+        source_native,
+    ):
+        patch.setattr(module, "PositionSnapshot", LegacyPosition)
+    return LegacyPosition
+
+
+@pytest.mark.parametrize("retired_before_upgrade", [False, True])
+def test_closed_funding_survives_legacy_upgrade_next_account_and_catalogue_notes(
+    tmp_path, retired_before_upgrade, monkeypatch
+):
+    from _migration_helpers import run_alembic
+    from test_statement_import_historical_owner_flows import attest, section_cash_setup
+    from test_statement_import_mybroker import seed_broker_catalogue
+    from test_statement_import_mybroker_endpoints import (
+        _broker_month_apply,
+        _broker_month_preview,
+        _money_apply,
+    )
+
+    from hermes_finance.database import create_database
+    from hermes_finance.domain.broker_money import MoneyIntent
+    from hermes_finance.persistence import (
+        BrokerMonthApply,
+        HistoricalOwnerFlow,
+        MyBrokerCorrectionChange,
+        ReportingMonth,
+    )
+    from hermes_finance.services import broker_months
+    from hermes_finance.services.accounts import create_account
+    from hermes_finance.services.broker_identity_mappings import confirm_mapping
+
+    path = tmp_path / "synthetic-notes.db"
+    assert run_alembic(path, "upgrade", "0082_annual_tax_facts").returncode == 0
+    db = create_database(path)
+    with monkeypatch.context() as patch:
+        position_0082 = _map_0082_positions(patch)
+        seed_broker_catalogue(db)
+        client, section, document, owner = section_cash_setup(db)
+        _section_accept(client, section, document, "first-sections")
+        month_id = section["reporting_month_id"]
+        with db.session_factory() as session:
+            reviewed = attest(session, owner)
+            money = MoneyIntent(
+                contract_version="broker_money_v1",
+                base_request_id=section["base_request_id"],
+                account_id=1,
+                reporting_month_id=month_id,
+                money_decisions=[
+                    {
+                        "role": "account_funding",
+                        "seed": owner.seed.model_dump(),
+                        "owner_flow_intent": reviewed.model_dump(mode="json"),
+                    }
+                ],
+            )
+            saved = _money_apply(session, money, [(FILENAME, document)], "funded")
+            original = saved["targets"][0]["target_id"]
+            if retired_before_upgrade:
+                from hermes_finance.persistence import Account
+
+                session.get(Account, 1).notes = "Legacy comment"
+                session.commit()
+            receipts = list(
+                session.execute(
+                    select(BrokerMonthApply.request_id, BrokerMonthApply.projection_json)
+                )
+            )
+            quantity = session.scalars(select(position_0082.quantity)).one()
+            assert quantity > 0
+    db.engine.dispose()
+    upgrade = run_alembic(path, "upgrade", "head")
+    assert upgrade.returncode == 0, upgrade.stderr
+    with db.session_factory() as session:
+        assert receipts == list(
+            session.execute(select(BrokerMonthApply.request_id, BrokerMonthApply.projection_json))
+        )
+        from hermes_finance.persistence import PositionSnapshot
+
+        base = session.get(BrokerMonthApply, section["base_request_id"])
+        accepted_digest = json.loads(base.projection_json)["projection_digest"]
+        position = session.scalars(select(PositionSnapshot)).one()
+        assert position.quantity == quantity and position.price_carry_reason is None
+        assert broker_months._projection(session, base) == accepted_digest
+        position.market_value_kopecks += 1
+        session.flush()
+        assert broker_months._projection(session, base) != accepted_digest
+        session.rollback()
+        if retired_before_upgrade:
+            from test_statement_import_mybroker_endpoints import _money_decide
+
+            from hermes_finance.services.broker_money import preview_money
+
+            current = client.get("/api/broker-months/funded").json()["targets"][0]
+            assert not current["effective"] and current["target_id"] == original
+            renewed = {
+                **section,
+                "sections": [
+                    {**item, "expected_predecessor": "first-sections"}
+                    for item in section["sections"]
+                ],
+            }
+            _section_accept(client, renewed, document, "checked-again")
+            assert not client.get("/api/broker-months/funded").json()["targets"][0]["effective"]
+            originals = [(FILENAME, document)]
+            reviewed = _money_decide(
+                session,
+                money.model_copy(update={"money_decisions": []}),
+                originals,
+                None,
+                operation="reaffirm",
+            )
+            plan = preview_money(session, reviewed, originals)
+            assert plan["expected_effects"]["new_account_flow_facts"] == 0
+            assert plan["decisions"][0]["target_id"] == original
+            restored = _money_apply(session, reviewed, originals, "funded-again")
+            assert (
+                restored["targets"][0]["target_id"] == original
+                and restored["targets"][0]["effective"]
+            )
+        bank = create_account(session, name="Synthetic bank", account_type="savings").id
+        other = create_account(session, name="Synthetic broker", account_type="brokerage").id
+        for alias in ("7654321", "7654321-000"):
+            confirm_mapping(
+                session,
+                provider="alfa_mybroker",
+                subject_kind="account",
+                provider_identity=alias,
+                hermes_target_id=other,
+            )
+    scope = {"reporting_month_id": month_id, "account_id": other}
+    from test_statement_import_source_cash_coverage import section_quiet_xml
+
+    xml = section_quiet_xml().replace(b"1234567", b"7654321")
+    filename = FILENAME.replace("1234567", "7654321")
+    plan = _broker_month_preview(client, scope, xml, filename=filename)
+    applied = _broker_month_apply(client, scope, plan, xml, filename=filename, request_id="second")
+    assert applied.status_code == 200, applied.text
+    second = {
+        **section,
+        **scope,
+        "base_request_id": "second",
+        "import_id": applied.json()["import_id"],
+    }
+    proof = section_preview(client, second, xml, filename=filename).json()
+    assert (
+        section_apply(
+            client, second, xml, proof, filename=filename, request_id="second-sections"
+        ).status_code
+        == 200
+    )
+    month = f"/api/months/{month_id}"
+    close = client.post(month + "/close")
+    assert close.status_code == 200, close.text
+
+    def readback():
+        topups = client.post("/api/export/ai-analysis-bundle").json()["statement_top_ups"]
+        assert topups["months"][0]["accepted_event_count"] == 1
+        current = client.get("/api/broker-months/funded").json()["targets"][0]
+        assert current["effective"] and current["target_id"] == original
+        # The export account_ref is a name-derived label, not financial evidence.
+        topups["months"][0].pop("account_ref")
+        return topups, client.get(month + "/close-readiness").json()["can_close"]
+
+    baseline = readback()
+    preview_url = "/api/accounts/1/broker-impact-preview"
+    assert client.post(preview_url, json={"notes": "safe"}).json() == []
+    assert {
+        item["role"] for item in client.post(preview_url, json={"status": "hidden"}).json()
+    } == {"sections", "account_funding"}
+    with db.session_factory() as session:
+        history = list(session.scalars(select(MyBrokerCorrectionChange.id)))
+    for key, patch in (
+        (f"accounts/{bank}", {"notes": "reserve"}),
+        ("accounts/1", {"name": "Account label", "notes": "new"}),
+        ("instruments/1", {"notes": "new", "ticker": "SYN"}),
+        ("instruments/1", {"notes": ""}),
+        ("accounts/1", {"notes": "new"}),
+    ):
+        assert client.patch("/api/" + key, json=patch).status_code == 200
+    for key in ("checked-again" if retired_before_upgrade else "first-sections", "second-sections"):
+        assert all(
+            item["disposition_status"] == "effective"
+            for item in client.get("/api/broker-months/" + key).json()["sections"]
+        )
+    assert readback() == baseline
+    with db.session_factory() as session:
+        assert session.get(ReportingMonth, month_id).status == "closed"
+        assert list(session.scalars(select(HistoricalOwnerFlow.id))) == [original]
+        assert history == list(session.scalars(select(MyBrokerCorrectionChange.id)))
+    assert (
+        client.patch(
+            f"/api/accounts/{other}", json={"external_code": "SyntheticChange"}
+        ).status_code
+        == 200
+    )
+    assert all(
+        item["disposition_status"] == "blocked"
+        for item in client.get("/api/broker-months/second-sections").json()["sections"]
+    )
+    assert client.get("/api/broker-months/funded").json()["targets"][0]["effective"]
+    db.engine.dispose()
+
+
+def test_instrument_impact_includes_other_trades_in_same_statement_proof(database):
+    from test_broker_statement_evidence import (
+        _add_synthetic_stock_and_pending,
+        _map_synthetic_stock,
+        typed_bond_intake_xml,
+    )
+
+    from hermes_finance.persistence import BrokerMonthApply, Instrument
+    from hermes_finance.services import broker_money
+    from hermes_finance.services.broker_statement_money import plan_statement_money
+
+    with database.session_factory() as session:
+        session.get(Instrument, 1).instrument_type = "bond"
+        _map_synthetic_stock(session)
+    raw = metadata_xml(_add_synthetic_stock_and_pending(typed_bond_intake_xml()))
+    client, section, raw = section_setup(database, raw=raw)
+    section["sections"].append({"section": "source_bookkeeping"})
+    _section_accept(client, section, raw)
+    with database.session_factory() as session:
+        base = session.get(BrokerMonthApply, section["base_request_id"])
+        intent, plan = plan_statement_money(session, base, (FILENAME, raw), payouts=[])
+        broker_money.stage_money(
+            session,
+            intent,
+            plan,
+            base,
+            request_id="joint-trades",
+            fingerprint="a" * 64,
+            confirmation_digest=plan["confirmation_digest"],
+        )
+        session.commit()
+    receipt = "/api/broker-months/joint-trades"
+    before = client.get(receipt).json()
+    assert len(before["targets"]) == 2 and all(t["effective"] for t in before["targets"])
+    assert len(before["accepted"]["statement_evidence"]["instruments"]) == 2
+    instrument = "/api/instruments/1"
+    preview = instrument + "/broker-impact-preview"
+    assert client.post(preview, json={"notes": "annotation"}).json() == []
+    patch = {"name": "Changed synthetic bond"}
+    impact = client.post(preview, json=patch)
+    assert impact.status_code == 200, impact.text
+    assert client.get(receipt).json() == before
+    assert client.patch(instrument, json=patch).status_code == 200
+    after = client.get(receipt).json()
+    assert all("statement_money_instrument_changed" in t["exceptions"] for t in after["targets"])
+    assert sorted(item["role"] for item in impact.json()) == ["sections", "trade", "trade"]
+    assert client.post(preview, json={"name": "Another name"}).json() == []

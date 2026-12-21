@@ -383,7 +383,18 @@ class CardSummary(DTO):
     reason_codes: list[str]
 
 
+class CardPayoutMonth(DTO):
+    month: str
+    kind: Literal["coupon", "dividend"]
+    total_kopecks: str
+    allocated_kopecks: str
+    instrument_kopecks: str
+    unallocated_kopecks: str
+    reason_codes: list[str]
+
+
 class CardAccount(DTO):
+    payout_reconciliation: list[CardPayoutMonth] | None = None
     account_link: AccountLink | None = None
     valuation_date: date | None
     scope: str

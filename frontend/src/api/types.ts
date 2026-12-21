@@ -63,6 +63,7 @@ export type ReportingMonthStatus = "draft" | "closed";
 export type ReportingMonthSource = "manual" | "excel_migration" | "alfa_pdf" | string;
 
 export type ReportingMonth = {
+  expense_basis?: "diary";
   id: number;
   year: number;
   month: number;
@@ -1159,6 +1160,8 @@ export type PositionSnapshot = {
   accrued_interest: MoneyValue | null;
   price_source: string;
   price_date: string;
+  price_carry_reason?: "frozen" | "last_known" | "verified_date" | null;
+  previous_price_same_date?: MoneyValue | null;
   notes: string | null;
   updated_at: string;
   native_contract_version?: number | null;
@@ -1177,6 +1180,7 @@ export type PositionCreate = {
   accrued_interest?: MoneyValue | null;
   price_source?: string;
   price_date: string;
+  price_carry_reason?: PositionSnapshot["price_carry_reason"];
   notes?: string | null;
 };
 
@@ -1188,6 +1192,7 @@ export type PositionUpdate = {
   accrued_interest?: MoneyValue | null;
   price_source?: string;
   price_date?: string;
+  price_carry_reason?: PositionSnapshot["price_carry_reason"];
   notes?: string | null;
 };
 

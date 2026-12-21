@@ -240,7 +240,9 @@ def _authority_token(session, base):
         if journal.kind(r) == journal.DEPENDENCY
         and journal.payload(r)["base_request_id"] == base.request_id
     )
-    return digest([mybroker_identity._revision(session), dependencies])
+    from hermes_finance.services.broker_proof_scopes import section_revision
+
+    return digest([section_revision(session, base), dependencies])
 
 
 def _heads(session, source_id, account_id, month_id):

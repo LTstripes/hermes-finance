@@ -575,6 +575,12 @@ def fixture(
 def database(tmp_path):
     db = create_database(tmp_path / "synthetic-mybroker.db")
     Base.metadata.create_all(db.engine)
+    seed_broker_catalogue(db)
+    yield db
+    db.engine.dispose()
+
+
+def seed_broker_catalogue(db):
     with db.session_factory() as session:
         account = create_account(session, name="Synthetic account", account_type="brokerage")
         instrument = create_instrument(
@@ -596,8 +602,6 @@ def database(tmp_path):
             hermes_target_id=instrument.id,
             observed_isin=ISIN,
         )
-    yield db
-    db.engine.dispose()
 
 
 def preview(session, document, filename=FILENAME):

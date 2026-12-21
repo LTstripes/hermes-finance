@@ -52,7 +52,12 @@ from hermes_finance.services.cash import list_cash_balances
 from hermes_finance.services.comments import list_monthly_comments
 from hermes_finance.services.debts import list_debts
 from hermes_finance.services.deposits import list_deposit_snapshots
-from hermes_finance.services.expenses import list_expense_entries, list_saving_allocations
+from hermes_finance.services.expenses import (
+    actuals_by_key,
+    diary_receipt,
+    list_expense_entries,
+    list_saving_allocations,
+)
 from hermes_finance.services.goals import list_goals
 from hermes_finance.services.instruments import list_instruments
 from hermes_finance.services.linked_pairs import (
@@ -86,8 +91,8 @@ from hermes_finance.services.risk_allocation import DEFAULT_TOP_N
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-COMPARISON_VERSION = "3.7.0"
-SCHEMA_VERSION = "3.6.0"
+COMPARISON_VERSION = "3.9.0"
+SCHEMA_VERSION = "3.8.0"
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -159,10 +164,14 @@ class AiFinancialReviewValidationError(RuntimeError):
 
 def _schema_path(version: str = SCHEMA_VERSION) -> Path:
     filename = (
-        "ai_financial_review.v3_7.schema.json"
+        "ai_financial_review.v3_9.schema.json"
         if version == COMPARISON_VERSION
-        else "ai_financial_review.v3_6.schema.json"
+        else "ai_financial_review.v3_8.schema.json"
         if version == SCHEMA_VERSION
+        else "ai_financial_review.v3_7.schema.json"
+        if version == "3.7.0"
+        else "ai_financial_review.v3_6.schema.json"
+        if version == "3.6.0"
         else "ai_financial_review.v3_5.schema.json"
         if version == "3.5.0"
         else "ai_financial_review.v3_4.schema.json"
@@ -1114,6 +1123,7 @@ def _portfolio_data(
     account_ref_by_id: Mapping[int, str],
     instrument_ref_by_id: Mapping[int, str],
     current_month_id: int,
+    months: list[ReportingMonth],
 ) -> tuple[dict[str, object], list[tuple[str, str]]]:
     """Lift the envelope portfolio and enrich it with persisted row facts.
 
@@ -1125,9 +1135,21 @@ def _portfolio_data(
 
     data = _mapping(package_positions.get("data"), label="package positions data")
 
+    current_month = next(m for m in months if m.id == current_month_id)
+    previous = max(
+        (m for m in months if m.status == "closed" and m.period_start < current_month.period_start),
+        key=lambda m: m.period_start,
+        default=None,
+    )
+    snapshots = list_position_snapshots(session)
+    prior = {
+        (p.account_id, p.instrument_id): p
+        for p in snapshots
+        if previous and p.reporting_month_id == previous.id
+    }
     position_rows = {
         (row.account_id, row.instrument_id): row
-        for row in list_position_snapshots(session)
+        for row in snapshots
         if row.reporting_month_id == current_month_id
     }
     deposit_groups: dict[tuple[object, str], list[object]] = {}
@@ -1204,6 +1226,7 @@ def _portfolio_data(
                 break
         average_cost: dict[str, object]
         price_source = "manual"
+        old = prior.get((row.account_id, row.instrument_id)) if row is not None else None
         notes: str | None = None
         if row is not None:
             average_cost = (
@@ -1257,6 +1280,19 @@ def _portfolio_data(
                 "accrued_interest": item.get("accrued_interest"),
                 "price_date": item.get("price_date"),
                 "price_source": price_source,
+                "price_carry_reason": row.price_carry_reason if row is not None else None,
+                "price_date_matches_snapshot": row.price_date == current_month.snapshot_date
+                if row is not None and current_month.snapshot_date
+                else None,
+                "changed_price_same_date": (
+                    old.market_price_per_unit_kopecks != row.market_price_per_unit_kopecks
+                    and old.price_source == row.price_source
+                    and old.price_date == row.price_date
+                )
+                if old is not None
+                and old.market_price_per_unit_kopecks is not None
+                and row.market_price_per_unit_kopecks is not None
+                else None,
                 "valuation_provenance": item.get("valuation_provenance"),
                 "notes": notes,
             }
@@ -1788,29 +1824,43 @@ def _budget_data(
     saving_allocations.sort(key=lambda item: str(item["ref"]))
 
     actual_expenses = []
-    for row in sorted(
-        (
-            item
-            for item in list_expense_entries(session)
-            if item.reporting_month_id == current_month_id
-        ),
-        key=lambda item: (item.category, item.expense_type, item.id),
-    ):
-        ref = _bundle_slug("expense", f"{row.category}-{row.expense_type}", used)
-        notes = _text(row.notes)
-        if notes is not None:
-            note_pairs["expense"].append((ref, notes))
-        actual_expenses.append(
-            {
-                "ref": ref,
-                "period": {"year": reporting_period[0], "month": reporting_period[1]},
-                "category": row.category,
-                "amount": _money(int(row.amount_kopecks)),
-                "expense_type": row.expense_type,
-                "is_recurring": bool(row.is_recurring),
-                "notes": notes,
-            }
-        )
+    if diary_receipt(session, current_month_id) is not None:
+        for (category, kind), amount in sorted(actuals_by_key(session, current_month_id).items()):
+            actual_expenses.append(
+                {
+                    "ref": _bundle_slug("expense", f"{category}-{kind}", used),
+                    "period": {"year": reporting_period[0], "month": reporting_period[1]},
+                    "category": category,
+                    "amount": _money(amount),
+                    "expense_type": kind,
+                    "is_recurring": None,
+                    "notes": None,
+                }
+            )
+    else:
+        for row in sorted(
+            (
+                item
+                for item in list_expense_entries(session)
+                if item.reporting_month_id == current_month_id
+            ),
+            key=lambda item: (item.category, item.expense_type, item.id),
+        ):
+            ref = _bundle_slug("expense", f"{row.category}-{row.expense_type}", used)
+            notes = _text(row.notes)
+            if notes is not None:
+                note_pairs["expense"].append((ref, notes))
+            actual_expenses.append(
+                {
+                    "ref": ref,
+                    "period": {"year": reporting_period[0], "month": reporting_period[1]},
+                    "category": row.category,
+                    "amount": _money(int(row.amount_kopecks)),
+                    "expense_type": row.expense_type,
+                    "is_recurring": bool(row.is_recurring),
+                    "notes": notes,
+                }
+            )
     actual_expenses.sort(key=lambda item: str(item["ref"]))
 
     plan_lines = []
@@ -2104,6 +2154,7 @@ def assemble_ai_financial_review(
         account_ref_by_id=account_ref_by_id,
         instrument_ref_by_id=instrument_ref_by_id,
         current_month_id=current_month_id,
+        months=months,
     )
     passive_data = _passive_data(package_passive, bundle_points, reporting_period)
     future_data = _future_cash_flows_data(package_future)
@@ -2274,6 +2325,11 @@ def assemble_ai_financial_review(
             clean_overall,
             account_names={row.id: row.name for row in account_rows},
             instrument_names={row.id: row.name for row in instrument_rows},
+            history_month_ids={
+                period: month_id
+                for period, month_id in history_month_ids.items()
+                if bundle_points[period]["kpis"]["passive_income_actual"]["value"] is not None
+            },
             include_purchases=include_purchases,
         )
     position_snapshots = list_position_snapshots(session)
@@ -2487,6 +2543,13 @@ def assemble_ai_financial_review(
         "warnings": warnings,
     }
     # Both assemblers use the same sorted account refs and selected period.
+    from hermes_finance.services.ai_expense_reconciliation import expense_reconciliation
+
+    report["export_pair_id"] = None
+    report["pair_scope"] = None
+    report["expense_reconciliation"] = expense_reconciliation(
+        session, [m for m in months if m.id in report_month_ids]
+    )
     report["statement_top_ups"] = bundle["statement_top_ups"]
     report["sections"]["clean_returns"] = _section(
         status="partial", reasons=("source_only_not_financial_close",), data=clean_data

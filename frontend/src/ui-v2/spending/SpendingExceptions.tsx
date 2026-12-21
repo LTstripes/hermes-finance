@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { type ReactNode, useId, useState } from "react";
 import type {
   PreviewRow,
   Resolution,
@@ -40,17 +40,14 @@ const labels: Record<Resolution["action"], string> = {
 type Action = Resolution["action"];
 export type ResolvedException = { item: SpendingException; decision: Resolution };
 
-export function needsDecision(item: SpendingException) {
-  return item.group !== "foreign_currency" && item.group !== "uncategorized";
-}
 function actionsFor(item: SpendingException, saved: boolean): Action[] {
   if (item.saved_only && !saved) return [];
-  if (item.group === "foreign_currency") return [];
+  if (item.group === "foreign_currency") return ["not_spending"];
   if (item.review_id) return saved ? ["acknowledge"] : [];
   if (item.link_id) return saved ? ["unlink"] : [];
   switch (item.group) {
     case "transfer":
-      return ["not_spending", "expense"];
+      return ["not_spending", item.amount?.amount.startsWith("-") ? "refund" : "expense"];
     case "possible_duplicate":
       return ["duplicate", "separate"];
     case "refund":
@@ -59,10 +56,13 @@ function actionsFor(item: SpendingException, saved: boolean): Action[] {
       return item.candidates.length ? ["link", "separate"] : ["separate"];
     case "uncategorized":
     case "new_category":
-      return ["expense"];
+      return [item.amount?.amount.startsWith("-") ? "refund" : "expense"];
     default:
       return item.kind_hint === "cash_withdrawal" ? ["not_spending"] : ["expense", "not_spending"];
   }
+}
+function bankLabel(source: PreviewRow["source"]) {
+  return source === "sber_pdf" ? "Сбер · " : source === "alfa_csv" ? "Альфа · " : "";
 }
 export function PreviewRowText({ row }: { row: PreviewRow }) {
   const amount = Number.isSafeInteger(row.amount_kopecks)
@@ -74,6 +74,7 @@ export function PreviewRowText({ row }: { row: PreviewRow }) {
     : null;
   return (
     <>
+      {bankLabel(row.source)}
       {shortDate(row.operation_date)} · {row.description}
       {row.category ? ` · ${row.category}` : ""} ·{" "}
       <Money
@@ -162,7 +163,7 @@ function consequence(item: SpendingException) {
     case "new_category":
       return item.counted_now ? "Пока входит в итог" : "Пока не входит в траты";
     case "foreign_currency":
-      return "Не входит в траты: суммы в другой валюте не складываются с рублями. Если это трата, запишите её в ручной файл в рублях.";
+      return "Запиши трату в рублях вручную и исключи валютную строку из расчёта. Решение касается только этой операции.";
     default:
       return item.counted_now ? "Пока входит в итог" : "Пока не входит в траты";
   }
@@ -188,7 +189,7 @@ function ExceptionRow({
   const [editing, setEditing] = useState(!resolved);
   const [action, setAction] = useState<Action | null>(null);
   const [category, setCategory] = useState("");
-  const [candidate, setCandidate] = useState<number | undefined>();
+  const [candidates, setCandidates] = useState<number[]>([]);
   const [remember, setRemember] = useState(item.remember_default);
   const id = useId();
   const actions = actionsFor(item, saved);
@@ -196,8 +197,12 @@ function ExceptionRow({
   const newCategory = item.group === "new_category";
   const needsCategory = action === "expense" || action === "refund";
   const needsCandidate = action === "duplicate" || action === "link";
-  const selectedCandidate =
-    candidate ?? (item.candidates.length === 1 ? item.candidates[0].id : undefined);
+  const multiple = item.group === "entry_link" && item.candidates.length > 1;
+  const selectedIds =
+    item.candidates.length === 1
+      ? [item.candidates[0].id]
+      : candidates.filter((id) => item.candidates.some((row) => row.id === id));
+  const selectedCandidate = selectedIds[0];
   const remembersKey = item.remember_key && (action === "not_spending" || needsCategory);
   const canRemember =
     remembersKey && (directCategory || Boolean(category && category !== item.bank_category));
@@ -205,7 +210,8 @@ function ExceptionRow({
     item.previous_decision ??
     (item.previous_decisions?.length === 1 ? item.previous_decisions[0] : undefined);
   const previousAction = previous?.action ?? previous?.decision;
-  const decisionCategory = directCategory ? "expense" : action;
+  const categoryAction = item.amount?.amount.startsWith("-") ? "refund" : "expense";
+  const decisionCategory = directCategory ? categoryAction : action;
   if (!editing && resolved)
     return (
       <div className={styles.exception}>
@@ -241,13 +247,15 @@ function ExceptionRow({
       ...(chosen === "expense" || chosen === "refund" ? { category } : {}),
       ...(chosen === "duplicate" ? { duplicate_of_id: selectedCandidate } : {}),
       ...(chosen === "link" && selectedCandidate !== undefined
-        ? { operation_ids: [selectedCandidate] }
+        ? { operation_ids: selectedIds }
         : {}),
       remember:
         chosen === "link"
-          ? item.recurring
+          ? item.recurring && selectedIds.length === 1
           : chosen === "not_spending"
-            ? item.group !== "refund" && Boolean(item.remember_key)
+            ? item.group !== "refund" &&
+              item.group !== "foreign_currency" &&
+              Boolean(item.remember_key)
             : (chosen === "expense" || chosen === "refund") && Boolean(canRemember && remember),
     });
     setEditing(false);
@@ -268,6 +276,7 @@ function ExceptionRow({
         ) : (
           <>
             {item.group === "possible_duplicate" && "Ручной файл: "}
+            {bankLabel(item.source)}
             {shortDate(item.date)} · {item.group === "refund" && "Пополнение · "}
             {item.description ?? previous?.description} · <Money value={item.amount} />
             {item.bank_category && <small className={sheet.muted}> · {item.bank_category}</small>}
@@ -292,6 +301,7 @@ function ExceptionRow({
       )}
       {item.candidates.length > 0 && (
         <fieldset className={styles.candidates} aria-label="Операции из выписки">
+          {multiple && <legend>Выбери все части одного платежа</legend>}
           {item.candidates.map((row) => (
             <div key={row.id}>
               {item.candidates.length === 1 ? (
@@ -301,11 +311,19 @@ function ExceptionRow({
               ) : (
                 <label className={styles.radio}>
                   <input
-                    type="radio"
+                    type={multiple ? "checkbox" : "radio"}
                     name={`${id}-candidate`}
-                    checked={candidate === row.id}
+                    checked={selectedIds.includes(row.id)}
                     disabled={disabled || (!saved && item.saved_only)}
-                    onChange={() => setCandidate(row.id)}
+                    onChange={(event) =>
+                      setCandidates(
+                        !multiple
+                          ? [row.id]
+                          : event.target.checked
+                            ? [...selectedIds, row.id]
+                            : selectedIds.filter((i) => i !== row.id),
+                      )
+                    }
                   />
                   Выписка: <PreviewRowText row={row} />
                 </label>
@@ -315,6 +333,24 @@ function ExceptionRow({
         </fieldset>
       )}
       <p className={sheet.muted}>{consequence(item)}</p>
+      {item.transfer_candidates?.map((row) => (
+        <p key={row.id} className={sheet.muted}>
+          Возможный перевод между своими счетами · <PreviewRowText row={row} />. Проверь обе
+          операции. Если перевод свой, исключи обе из трат.
+        </p>
+      ))}
+      {item.kind_hint === "loan_payment" && (
+        <p className={sheet.muted}>
+          Возможно, это платёж по кредиту. Погашение кредитной карты исключи из расходов.{" "}
+          {item.suggested_entry && (
+            <>
+              В отчёте есть «{item.suggested_entry.category}» на{" "}
+              <Money value={item.suggested_entry.amount} />. Если это один платёж, выбери расход и
+              затем подтверди связь с записью месяца.
+            </>
+          )}
+        </p>
+      )}
       {item.kind_hint === "cash_withdrawal" && (
         <p className={sheet.muted}>
           Похоже на снятие наличных. Снятие — не трата: наличные траты берутся из ручного файла.
@@ -326,7 +362,7 @@ function ExceptionRow({
       {item.group === "unknown_debit" && item.remember_key && (
         <p className={sheet.muted}>Запомнится для „{item.remember_key}“</p>
       )}
-      {item.recurring && selectedCandidate !== undefined && (
+      {item.recurring && selectedIds.length === 1 && (
         <p className={sheet.muted}>
           Связь запомнится: в следующих месяцах запись „{item.category}“ будет связываться с
           операциями „{item.candidates.find((row) => row.id === selectedCandidate)?.description}“
@@ -353,10 +389,17 @@ function ExceptionRow({
                     disabled={disabled}
                     onChange={() => {
                       setAction(value);
-                      setCategory(value === "refund" ? (item.bank_category ?? "") : "");
+                      setCategory(
+                        value === "refund"
+                          ? (item.bank_category ?? "")
+                          : value === "expense"
+                            ? (item.suggested_entry?.category ?? "")
+                            : "",
+                      );
                       if (
                         value !== "expense" &&
                         value !== "refund" &&
+                        !(multiple && value === "link") &&
                         (!(value === "link" || value === "duplicate") ||
                           selectedCandidate !== undefined)
                       ) {
@@ -364,7 +407,11 @@ function ExceptionRow({
                       }
                     }}
                   />
-                  {newCategory ? "Отнести к…" : labels[value]}
+                  {item.group === "foreign_currency"
+                    ? "Исключить из расчёта"
+                    : newCategory
+                      ? "Отнести к…"
+                      : labels[value]}
                 </label>
               ))}
               {newCategory && item.category && (
@@ -372,10 +419,10 @@ function ExceptionRow({
                   <input
                     type="radio"
                     name={id}
-                    checked={action === "expense" && category === item.category}
+                    checked={action === categoryAction && category === item.category}
                     disabled={disabled}
                     onChange={() => {
-                      setAction("expense");
+                      setAction(categoryAction);
                       setCategory(item.category ?? "");
                     }}
                   />
@@ -444,8 +491,8 @@ export function SpendingExceptions({
   onResolve: (item: SpendingException, decision: Resolution) => void;
   extra?: ReactNode;
 }) {
-  const outstanding = items.filter(needsDecision).length;
-  const resolvedCount = resolved.filter(({ item }) => needsDecision(item)).length;
+  const outstanding = items.length;
+  const resolvedCount = resolved.length;
   if (!items.length && !resolved.length && !extra) return null;
   return (
     <div className={styles.exceptions}>

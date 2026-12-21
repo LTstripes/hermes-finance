@@ -71,6 +71,7 @@ _CI_LANE_OVERRIDES = {
     "test_goals.py": "ci_core",
     "test_iis.py": "ci_core",
     "test_incomes.py": "ci_core",
+    "test_sber_income.py": "ci_core",
     "test_instruments.py": "ci_core",
     "test_portfolio_review_package.py": "ci_core",
     "test_portfolio_review_package_assistant_eval.py": "ci_core",

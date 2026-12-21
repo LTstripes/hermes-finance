@@ -970,7 +970,7 @@ def test_monthly_capital_bridge_api_keeps_unexplained_separate(client, end, resi
     assert flow["investment_market_change"]["amount"] == _rub("0.00")
     assert flow["investment_valuation_difference"]["amount"] == _rub("0.00")
     assert flow["unexplained_hint"] == (
-        "Сюда попадают мелкие расходы, которые не вносятся отдельно, и всё неподтверждённое"
+        "Причина разницы не установлена. Сверь остатки на счетах, даты переводов и оценку активов."
         if Decimal(residual) < 0
         else None
     )

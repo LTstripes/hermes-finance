@@ -29,6 +29,13 @@ SEMANTIC_MODULES = (
     "domain/xirr_roots.py",
     "services/broker_internal_funding.py",
     "services/broker_money.py",
+    "services/broker_dividends.py",
+    "services/broker_proof_scopes.py",
+    "services/broker_money_lifecycle.py",
+    "services/payout_reconciliation.py",
+    "services/applied_statement_events.py",
+    "services/mybroker_identity.py",
+    "broker_scope_schema.py",
     "services/broker_money_ownership.py",
     "services/broker_statement_money.py",
     "services/broker_trade_money.py",
@@ -94,8 +101,8 @@ SEMANTIC_MODULES = (
 # compatibility with older proofs
 # requires independent review and unchanged account-proof dependencies.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v33",
-    "0a44f76f279f08ab1661cc76895cd3a49ffec963a0611128768662aefc7ec933",
+    "source_investment_semantics_v34",
+    "02d0dc97b10ea88558c7ebc7d4781a3fe57831828e691a8cef286602aa32001e",
 )
 
 

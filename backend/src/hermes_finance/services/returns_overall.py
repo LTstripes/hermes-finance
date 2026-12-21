@@ -1221,6 +1221,7 @@ def read_instrument_card(session, isin, *, overview=None):
 def read_clean_instrument_card(session, isin):
     """Keep original operations while using the overview's clean account periods."""
     from hermes_finance.services.clean_instrument_return import read_clean_overview
+    from hermes_finance.services.payout_reconciliation import card_reconciliation
     from hermes_finance.services.position_results import aggregate_positions
 
     with source_read_snapshot(session):
@@ -1315,6 +1316,8 @@ def read_clean_instrument_card(session, isin):
                     if account["scope"] in identity_conflicts
                     else [],
                 )
+
+            account["payout_reconciliation"] = card_reconciliation(session, account, isin)
 
         whole = _accounts_have_full_result(card["accounts"], identity_conflicts)
         notes = _account_result_notes(card["accounts"])

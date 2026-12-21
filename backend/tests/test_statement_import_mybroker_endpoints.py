@@ -1458,7 +1458,7 @@ def test_money_v3_funding_real_route_reuse_replay_stale_proof_no_double_cash(dat
             )
             assert replay["duplicate"] and replay["targets"][0]["effective"]
         assert _all_month_tables(database) == before
-        session.get(Account, owner.account_id).name += " changed"
+        session.get(Account, owner.account_id).external_code = "changed"
         session.commit()
         assert read_historical_owner_flow(session, flow_id)["effective_state"] == "retired"
         readback = read_money(session, "money-v3")

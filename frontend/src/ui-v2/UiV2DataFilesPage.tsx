@@ -10,6 +10,7 @@ import {
   downloadAiAnalysisBundleJson,
   downloadAiAnalysisBundleMarkdown,
   downloadAiFinancialReviewJson,
+  downloadAiReviewsZip,
   downloadAiSpendingReviewJson,
   downloadJsonReport,
   downloadMarkdownReport,
@@ -43,6 +44,7 @@ type ExportMonthResolution = DataMonthResolution | { kind: "no-closed" };
 type MonthExportFormat = "markdown" | "json";
 type DownloadKind =
   | "ai-review"
+  | "ai-pair"
   | "ai-spending"
   | "month-markdown"
   | "month-json"
@@ -369,7 +371,7 @@ export default function UiV2DataFilesPage() {
     } catch (error) {
       if (controller.signal.aborted) return;
       if (
-        kind === "ai-spending" &&
+        (kind === "ai-spending" || kind === "ai-pair") &&
         error instanceof ApiClientError &&
         error.status === 404 &&
         error.code === "not_found" &&
@@ -402,16 +404,26 @@ export default function UiV2DataFilesPage() {
     return download(`month-${format}`, (signal) => request(selectedMonth.id, signal));
   }
 
-  async function requestAiReview(signal: AbortSignal) {
+  async function requestAiReview(signal: AbortSignal, paired = false) {
+    const requestReport = paired ? downloadAiReviewsZip : downloadAiFinancialReviewJson;
     if (comparison) setComparisonWarning("");
     const requested = includeComparison ? comparison : null;
     let file: ApiDownload | undefined;
     let stale = false;
     if (requested && requested === selectedComparison()) {
       try {
-        file = await downloadAiFinancialReviewJson(includeAiPurchases, signal, requested.selection);
+        file = await requestReport(includeAiPurchases, signal, requested.selection);
       } catch (error) {
-        if (signal.aborted) throw error;
+        if (
+          signal.aborted ||
+          (paired &&
+            !(
+              error instanceof ApiClientError &&
+              error.status === 409 &&
+              error.message === "benchmark_changed"
+            ))
+        )
+          throw error;
         stale =
           error instanceof ApiClientError &&
           error.status === 409 &&
@@ -425,7 +437,7 @@ export default function UiV2DataFilesPage() {
       file = undefined;
     }
     if (!file) {
-      file = await downloadAiFinancialReviewJson(includeAiPurchases, signal);
+      file = await requestReport(includeAiPurchases, signal);
       if (requested) {
         setComparisonWarning(
           selectedComparison()
@@ -709,6 +721,22 @@ export default function UiV2DataFilesPage() {
                 Оба файла содержат финансовые данные. Приложение создаёт их локально и никуда не
                 отправляет.
               </div>
+              <div className={styles.buttonRow}>
+                <Button
+                  variant="primary"
+                  disabled={downloadsDisabled}
+                  onClick={() =>
+                    void download("ai-pair", (signal) => requestAiReview(signal, true))
+                  }
+                >
+                  {downloadKind === "ai-pair" ? "Готовим оба отчёта…" : "Выгрузить оба (ZIP)"}
+                </Button>
+                <span>
+                  Два JSON с общим номером и временем. В архиве есть суммы отдельных расходов и
+                  связи с отчётом без описаний операций. Настройки обзора применяются к паре.
+                </span>
+              </div>
+              {downloadNotice("ai-pair")}
               <div className={styles.reviews}>
                 <section aria-labelledby="financial-review-title">
                   <div>
@@ -749,7 +777,7 @@ export default function UiV2DataFilesPage() {
                   </div>
                   <div className={styles.buttonRow}>
                     <Button
-                      variant="primary"
+                      variant="secondary"
                       disabled={downloadsDisabled}
                       onClick={() => void download("ai-review", requestAiReview)}
                     >

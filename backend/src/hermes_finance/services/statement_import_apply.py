@@ -32,6 +32,7 @@ from hermes_finance.services.applied_statement_events import (
     get_applied_statement_event_by_identity,
     list_applied_statement_event_revisions,
     load_prior_event_views,
+    matches_accepted_amounts,
 )
 from hermes_finance.services.investment_cash_flows import (
     stage_create_investment_cash_flow,
@@ -427,36 +428,12 @@ def _linked_flow_matches_accepted(
     if not revisions:
         return False
     accepted = revisions[-1]
-    expected_tax = accepted.tax_amount_kopecks if accepted.tax_available else 0
     expected_month = get_reporting_month_by_period(
         session, year=accepted.event_date.year, month=accepted.event_date.month
     )
     if expected_month is None or flow.reporting_month_id != expected_month.id:
         return False
-    if (
-        flow.account_id != event.account_id
-        or flow.instrument_id != event.instrument_id
-        or flow.flow_type != event.event_kind
-        or flow.event_date != accepted.event_date
-        or (
-            flow.amount_basis != "broker_statement_net_v1"
-            and (
-                flow.gross_amount_kopecks != accepted.gross_amount_kopecks
-                or flow.tax_amount_kopecks != expected_tax
-                or flow.commission_amount_kopecks != 0
-            )
-        )
-        or (
-            flow.amount_basis == "broker_statement_net_v1"
-            and event.link_mode != StatementLinkMode.LINKED_EXISTING.value
-        )
-        or flow.net_amount_kopecks != accepted.net_amount_kopecks
-        or flow.currency != accepted.net_currency
-    ):
-        return False
-    if StatementLinkMode(event.link_mode) is StatementLinkMode.STATEMENT_CREATED:
-        return flow.source == ALFA_DEPOSITORY_INCOME_PROVIDER
-    return True
+    return matches_accepted_amounts(event, flow, accepted)
 
 
 def _revision_plan_is_current(session: Session, plan: _ApplyPlan) -> bool:

@@ -23,8 +23,13 @@ function amount(item: SpendingHistoryItem, id: number, source?: SpendingSource) 
   const observed = item.by_category.find((category) => category.id === id);
   const value = source ? observed?.by_source[source] : observed?.amount;
   const missingSource =
-    source === "alfa"
-      ? !item.has_statement
+    source === "alfa" || source === "sber_pdf"
+      ? !(
+          item.statement_coverage?.some(
+            (account) => account.source === (source === "alfa" ? "alfa_csv" : "sber_pdf"),
+          ) ??
+          (source === "alfa" && item.has_statement)
+        )
       : source && source !== "month_entries" && !item.has_manual;
   return value ?? (item.partial || missingSource ? null : zero);
 }

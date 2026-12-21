@@ -234,6 +234,18 @@ it("persistent panel shows earlier coupon and funding after a later batch and re
   expect(stored).toHaveTextContent("2 000");
   expect(stored).toHaveTextContent("50 000");
 });
+it("explains retired funding and sends the owner to original-bound review", () => {
+  const saved = readback("retired");
+  saved.targets[1] = {
+    ...saved.targets[1],
+    effective: false,
+    exceptions: ["h2_authority_unavailable"],
+  };
+  render(<MoneyStored saved={saved} />);
+  expect(screen.getByText(/Подтверждение пополнения утратило силу/)).toBeInTheDocument();
+  expect(screen.getByText(/Повторно подтвердить/)).toBeInTheDocument();
+});
+
 it("legacy PDF technical tax zero remains unknown when provenance says unavailable", () => {
   const saved = readback("synthetic");
   saved.targets[0].facts = { net_amount_kopecks: "100000", tax_amount_kopecks: "0" };

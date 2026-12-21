@@ -442,6 +442,10 @@ def test_exact_portfolio_all_historical_accounts_and_api(database):
             [XirrCashFlow(A, -150000), XirrCashFlow(DAY, -10000), XirrCashFlow(B, 175000)]
         )
         assert actual.is_available and actual.annualized_rate == expected.annualized_rate
+        from hermes_finance.services.accounts import update_account
+
+        update_account(session, first[0], notes="Owner annotation")
+        assert result(session) == actual
     # Current inclusion flag on the second account is false, yet history includes it.
     with TestClient(create_app(database=database)) as client:
         response = client.get(

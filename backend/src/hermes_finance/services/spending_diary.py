@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from hermes_finance.persistence import (
     ExpenseEntry,
+    LegacyDiaryEntry,
     ReportingMonth,
     SpendingCategory,
     SpendingExpenseLink,
@@ -24,17 +25,33 @@ from hermes_finance.persistence import (
     SpendingRule,
     SpendingUpload,
 )
+from hermes_finance.sber_statement import sber_operations
 from hermes_finance.spending_files import (
     UNCATEGORIZED,
     VERSION,
     FileProblem,
     alfa_operations,
+    classify_alfa_fields,
     digest,
     manual_operations,
     month_bounds,
     normalize,
     statement_period,
 )
+
+BANK_SOURCES = frozenset({"alfa_csv", "sber_pdf"})
+MANUAL_BANKS = {"": BANK_SOURCES, "альфа": {"alfa_csv"}, "сбер": {"sber_pdf"}}
+
+
+def _can_remember(row: dict) -> bool:
+    return (
+        row["source"] in BANK_SOURCES
+        and row["kind"] != "income"
+        and not (
+            row["source"] == "sber_pdf" and row["reason"] in {"loan_payment", "transfer_decision"}
+        )
+    )
+
 
 # Models are deliberately separate from reporting-month children and guards.
 TABLES = (
@@ -153,7 +170,7 @@ def _preview_rules(session: Session, rows: list[dict], choices: list[dict]) -> d
         row = next((row for row in rows if _identity(row) == _identity(choice)), None)
         if (
             row is None
-            or row["source"] != "alfa_csv"
+            or not _can_remember(row)
             or choice["action"] not in {"expense", "refund", "not_spending"}
         ):
             raise ValueError("Это решение не может стать правилом продавца")
@@ -179,7 +196,7 @@ def _effective(
     rules.update(rule_overrides or {})
     bank_candidates = (
         _effective(
-            session, [r for r in rows if r["source"] == "alfa_csv"], rule_overrides, window=window
+            session, [r for r in rows if r["source"] in BANK_SOURCES], rule_overrides, window=window
         )
         if any(r["source"] == "manual_md" for r in rows)
         else []
@@ -187,7 +204,19 @@ def _effective(
     result = []
     for original in rows:
         row = original.copy()
-        row["bank_category"] = original["category"] if original["source"] == "alfa_csv" else None
+        # Older uploads may predate debt or investment detection. Reuse the
+        # current classifier before applying the original owner's decisions.
+        if row["source"] == "alfa_csv" and row["kind"] == "purchase":
+            kind, reason = classify_alfa_fields(
+                row["category"],
+                row["description"],
+                row["direction"],
+                row["currency"],
+                row["status"],
+            )
+            if kind != "purchase" and not row.get("decision"):
+                row["kind"], row["reason"] = kind, reason
+        row["bank_category"] = original["category"] if original["source"] in BANK_SOURCES else None
         category = by_name.get(normalize(row["category"]))
         action, category_id = row.get("decision"), row.get("decision_category_id")
         rule = rules.get(("merchant", row["merchant_key"]))
@@ -196,7 +225,7 @@ def _effective(
         if (
             not action
             and rule
-            and row["source"] == "alfa_csv"
+            and _can_remember(row)
             and (
                 rule.action == "not_spending"
                 or rule.action == "expense"
@@ -230,11 +259,12 @@ def _effective(
         elif action in {"not_spending", "duplicate"}:
             row["included"] = False
             row["effective_reason"] = None
-        if row["source"] == "manual_md" and row["payment"] in {"", "альфа"}:
+        if row["source"] == "manual_md" and row["payment"] in MANUAL_BANKS:
             candidates = [
                 r.get("id")
                 for r in bank_candidates
                 if r["included"]
+                and r["source"] in MANUAL_BANKS[row["payment"]]
                 and r["amount_kopecks"] == row["amount_kopecks"]
                 and (
                     not row["operation_date"]
@@ -264,6 +294,8 @@ def _effective(
         if row["reason"] == "cash_withdrawal_decision" and action in {"expense", "refund"}:
             row["included"] = False
             row["effective_reason"] = "cash_withdrawal_decision"
+        if row["kind"] == "income":
+            row.update(included=False, effective_reason=None)
         result.append(row)
     return result
 
@@ -312,9 +344,13 @@ def _public(row: dict) -> dict:
         and result["effective_reason"] == "decision_not_transferred"
     ):
         result["kind_hint"] = "refund_candidate"
-    result["remember_key"] = row.get("merchant_key") if row.get("source") == "alfa_csv" else None
-    result["remember_default"] = (
-        row.get("effective_reason") == "uncategorized" and row.get("source") == "alfa_csv"
+    if row.get("reason") in {"loan_payment", "transfer_decision"} and (
+        row["source"] == "sber_pdf" or row.get("effective_reason") != "decision_not_transferred"
+    ):
+        result["kind_hint"] = row["reason"]
+    result["remember_key"] = row.get("merchant_key") if _can_remember(row) else None
+    result["remember_default"] = row.get("effective_reason") == "uncategorized" and _can_remember(
+        row
     )
     return result
 
@@ -348,6 +384,17 @@ def _decision_receipt(session: Session, row: dict) -> dict:
     return receipt
 
 
+def diary_entry_filter():
+    """Keep historical manual totals, including approved carryovers, intact.
+
+    An unconfirmed DRAFT template is not a purchase. Closing from the diary
+    must not turn that template into a new contribution either.
+    """
+    return ExpenseEntry.actual_fact_origin.is_distinct_from(
+        "clone_template_v1"
+    ) | ExpenseEntry.id.in_(select(LegacyDiaryEntry.expense_entry_id))
+
+
 def _expense_rows(session: Session, month: str) -> list[ExpenseEntry]:
     year, number = map(int, month.split("-"))
     return list(
@@ -355,6 +402,7 @@ def _expense_rows(session: Session, month: str) -> list[ExpenseEntry]:
             select(ExpenseEntry)
             .join(ReportingMonth, ExpenseEntry.reporting_month_id == ReportingMonth.id)
             .where(ReportingMonth.year == year, ReportingMonth.month == number)
+            .where(diary_entry_filter())
             .order_by(ExpenseEntry.id)
         )
     )
@@ -425,7 +473,12 @@ class HistoryWindow:
         self.categories = _categories(session)
         self.category_index = CategoryIndex(self.categories.values())
         self.rules = {(r.scope, r.key): r for r in _objects(session, SpendingRule)}
-        self.expenses = {e.id: e for e in _objects(session, ExpenseEntry)}
+        entries = session.execute(
+            select(ExpenseEntry, diary_entry_filter())
+            .join(ReportingMonth, ExpenseEntry.reporting_month_id == ReportingMonth.id)
+            .order_by(ExpenseEntry.id)
+        ).all()
+        self.expenses = {e.id: e for e, _ in entries}
         self.month_keys = {m.id: (m.year, m.month) for m in months}
         self.links = _objects(session, SpendingExpenseLink)
         self.members = _objects(session, SpendingLinkOperation)
@@ -433,7 +486,9 @@ class HistoryWindow:
         self.uploads = defaultdict(list)
         self.reviews = defaultdict(list)
         self.operations = defaultdict(list)
-        for expense in self.expenses.values():
+        for expense, contribute in entries:
+            if not contribute:
+                continue
             year, month = self.month_keys[expense.reporting_month_id]
             self.expenses_by_month[f"{year:04d}-{month:02d}"].append(expense)
         for upload in uploads:
@@ -537,6 +592,26 @@ def _link_views(session: Session, month: str, rows: list[dict], window=None) -> 
             )
         )
     return result
+
+
+def _possible_split(rows: list[dict], target: int) -> bool:
+    """Suggest a same-category group. Never select a subset on the owner's behalf."""
+    if len(rows) < 2 or target <= 0:
+        return False
+    amounts = sorted(row["amount_kopecks"] for row in rows)
+    tolerance = 99 if target % 100 == 0 else 0
+    if abs(sum(amounts) - target) <= tolerance:
+        return True
+    low, high = 0, len(amounts) - 1
+    while low < high:
+        delta = amounts[low] + amounts[high] - target
+        if abs(delta) <= tolerance:
+            return True
+        if delta < 0:
+            low += 1
+        else:
+            high -= 1
+    return False
 
 
 def _read(
@@ -667,17 +742,38 @@ def _read(
     ]
     exceptions = [_public(r) for r in effective if r["effective_reason"]]
     double_count = []
+    claimed = {i for item in links if item["confirmed"] for i in item["operation_ids"]}
     for expense, link in zip(expenses, links, strict=True):
         if link["confirmed"] or link["separate"]:
             continue
+        same_category = [
+            r
+            for r in effective
+            if r["included"]
+            and r["id"] not in claimed
+            and r["amount_kopecks"] > 0
+            and normalize(r["category"]) == normalize(expense.category)
+        ]
+        candidate_ids = (
+            {r["id"] for r in same_category}
+            if expense.is_recurring or _possible_split(same_category, expense.amount_kopecks)
+            else set()
+        )
         candidates = [
             r["id"]
             for r in effective
             if r["included"]
+            and r["id"] not in claimed
             and (
-                normalize(r["category"]) == normalize(expense.category)
-                if expense.is_recurring
-                else r["amount_kopecks"] == expense.amount_kopecks
+                r["id"] in candidate_ids
+                or r["amount_kopecks"] == expense.amount_kopecks
+                # Whole-rouble estimates can differ from bank charges. Only
+                # suggest a link, never infer one or collapse repeat purchases.
+                or (
+                    expense.amount_kopecks > 0
+                    and expense.amount_kopecks % 100 == 0
+                    and abs(r["amount_kopecks"] - expense.amount_kopecks) < 100
+                )
             )
         ]
         if candidates:
@@ -773,6 +869,8 @@ def _validate_choice(
         raise ValueError("Неизвестное решение")
     if action in {"expense", "refund"} and not category:
         raise ValueError("Выберите категорию")
+    if row["kind"] == "income":
+        raise ValueError("Распознанное поступление не является тратой")
     if row["kind"] in {"transfer", "repayment", "interest"} and action != "not_spending":
         raise ValueError("Подтверждённая техническая операция не является тратой")
     if (
@@ -787,9 +885,9 @@ def _validate_choice(
     if row["reason"] == "cash_withdrawal_decision" and action != "not_spending":
         raise ValueError("Снятие наличных не является тратой")
     if action in {"duplicate", "separate"} and (
-        row["source"] != "manual_md" or row["payment"] not in {"", "альфа"}
+        row["source"] != "manual_md" or row["payment"] not in MANUAL_BANKS
     ):
-        raise ValueError("Сопоставление разрешено только для оплаты альфа или пустой")
+        raise ValueError("Укажите Альфу, Сбер или оставьте способ оплаты пустым")
     if action == "duplicate" and duplicate_of_id is None:
         raise ValueError("Выберите операцию выписки")
 
@@ -805,16 +903,22 @@ def _plan(
     current_rows: list[dict] | None = None,
 ) -> dict:
     month_bounds(month)
-    if source not in {"alfa_csv", "manual_md"}:
-        raise ValueError("Поддерживаются alfa_csv и manual_md")
-    if not filename.lower().endswith(".csv" if source == "alfa_csv" else ".md"):
+    adapters = {
+        "alfa_csv": (".csv", alfa_operations),
+        "sber_pdf": (".pdf", sber_operations),
+        "manual_md": (".md", manual_operations),
+    }
+    if source not in adapters:
+        raise ValueError("Поддерживаются alfa_csv, sber_pdf и manual_md")
+    extension, adapter = adapters[source]
+    if not filename.lower().endswith(extension):
         raise FileProblem(
             "unsupported_extension",
-            "Выгрузите CSV Альфы" if source == "alfa_csv" else "Нужен файл .md",
-            allowed_extension=".csv" if source == "alfa_csv" else ".md",
+            f"Нужен файл {extension}",
+            allowed_extension=extension,
         )
-    parsed = (alfa_operations if source == "alfa_csv" else manual_operations)(content, month)
-    period = statement_period(filename) if source == "alfa_csv" else None
+    parsed = adapter(content, month)
+    period = statement_period(filename) if source == "alfa_csv" else parsed.get("period")
     incoming = parsed["rows"]
     session.info.setdefault("spending_redactions", set()).update(
         value for row in incoming for value in (row["account"], row["card"]) if value
@@ -839,6 +943,8 @@ def _plan(
     scopes = {}
     if source == "manual_md":
         scopes[""] = month_bounds(month)
+    elif source == "sber_pdf":
+        scopes[parsed["account"]] = period
     else:
         for account in sorted({r["account"] for r in incoming}):
             dates = [r["operation_date"] for r in incoming if r["account"] == account]
@@ -859,7 +965,9 @@ def _plan(
     by_name = {key: c.id for c in categories.values() for key in {c.name_key, normalize(c.name)}}
     if source == "manual_md":
         projected_bank_categories = {
-            normalize(row["category"]) for row in current if row["source"] == "alfa_csv"
+            normalize(row["category"])
+            for row in current
+            if row["source"] in BANK_SOURCES and row["kind"] != "income"
         }
         for row in incoming:
             old = old_by_id.get(_identity(row))
@@ -883,7 +991,7 @@ def _plan(
     ) and sorted(digest([r[k] for k in ROW_FIELDS]) for r in replaced) == sorted(
         digest([r[k] for k in ROW_FIELDS]) for r in incoming
     )
-    if source == "alfa_csv":
+    if source in BANK_SOURCES:
         for account in scopes:
             previous = session.scalar(
                 select(SpendingUpload)
@@ -950,7 +1058,8 @@ def _plan(
                 lost.append(old)
     if lost:
         for r in added:
-            r["needs_review"] = True
+            if r["kind"] != "income":
+                r["needs_review"] = True
     choice_map = {}
     for choice in choices:
         key = choice["fingerprint"], choice["ordinal"]
@@ -988,8 +1097,8 @@ def _plan(
         ):
             raise ValueError("Выбранная операция не является кандидатом в дубль")
     errors = parsed["errors"]
-    if source == "alfa_csv" and skip_error_lines:
-        raise ValueError("CSV с ошибками нельзя применять как замену")
+    if source in BANK_SOURCES and skip_error_lines:
+        raise ValueError("Выписку с ошибками нельзя применять как замену")
     if set(skip_error_lines) - {e["line"] for e in errors}:
         raise ValueError("Указана отсутствующая ошибка строки")
     applicable = (
@@ -1052,7 +1161,11 @@ def _plan(
         ),
         advice="Выгружайте выписку не раньше 5-го числа следующего месяца",
         category_proposals=sorted(
-            {r["category"] for r in incoming if normalize(r["category"]) not in by_name}
+            {
+                r["category"]
+                for r in incoming
+                if r["kind"] != "income" and normalize(r["category"]) not in by_name
+            }
         ),
     )
     enrich_preview(
@@ -1138,7 +1251,7 @@ def _move_confirmed_duplicate_notes(session: Session, month: str) -> None:
             and source["effective_reason"] is None
             and target
             and target["included"]
-            and target["source"] == "alfa_csv"
+            and target["source"] in BANK_SOURCES
         ):
             by_target[target_id].append(rule)
     occupied = set(
@@ -1164,7 +1277,7 @@ def _move_confirmed_duplicate_notes(session: Session, month: str) -> None:
         ):
             rule = notes[0]
             rule.operation_id = target_id
-            rule.source = "alfa"
+            rule.source = "sber_pdf" if rows[target_id]["source"] == "sber_pdf" else "alfa"
             rule.title = rows[target_id]["description"]
             rule.version += 1
     session.flush()
@@ -1247,7 +1360,8 @@ def apply_upload(
         session.delete(session.get(SpendingOperation, old["id"]))
     session.flush()
     for r in plan["incoming"]:
-        _category(session, r["category"])
+        if r["kind"] != "income":
+            _category(session, r["category"])
         category = _category(session, r["choice_category"]) if r.get("choice_category") else None
         values = {key: r[key] for key in ROW_FIELDS}
         values.update(
@@ -1307,7 +1421,7 @@ def decide_operation(
     operation.duplicate_of_id = duplicate_of_id if action == "duplicate" else None
     operation.needs_review = False
     if remember:
-        if action not in {"expense", "refund", "not_spending"} or operation.source != "alfa_csv":
+        if action not in {"expense", "refund", "not_spending"} or not _can_remember(row):
             raise ValueError("Это решение не может стать правилом продавца")
         set_rule(
             session, scope="merchant", key=operation.merchant_key, action=action, category=category

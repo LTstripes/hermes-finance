@@ -948,10 +948,10 @@ def test_section_aba_fresh_reacceptance_uses_only_current_head(database):
     first = section_result(client)
     with database.session_factory() as session:
         account = session.get(Account, 1)
-        name = account.name
-        account.name = "Synthetic ABA"
+        code = account.external_code
+        account.external_code = "Synthetic ABA"
         session.commit()
-        account.name = name
+        account.external_code = code
         session.commit()
     aba = section_result(client, expected=first["material_fingerprint"])
     assert all(s["state"] == "blocked" and s["pattern"] is None for s in aba["section_authority"])

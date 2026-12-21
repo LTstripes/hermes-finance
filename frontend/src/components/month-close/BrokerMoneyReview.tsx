@@ -153,7 +153,33 @@ export function MoneyStored({ saved }: { saved: MoneyReadback }) {
                     ? "Неизвестно"
                     : "Не применяется"}
               </Td>
-              <Td>{target.effective ? "Подтверждено" : "Требуется сверка"}</Td>
+              <Td>
+                {target.effective ? (
+                  "Подтверждено"
+                ) : (
+                  <>
+                    <strong>Требуется сверка</strong>
+                    <p>
+                      {target.exceptions.includes("money_source_changed") ||
+                      target.exceptions.includes("money_source_union_changed")
+                        ? "Изменились выписка или набор её подтверждений."
+                        : target.exceptions.includes("money_mapping_changed") ||
+                            target.exceptions.includes("dividend_identity_changed")
+                          ? "Изменилась привязка счёта или бумаги."
+                          : target.exceptions.includes("h2_authority_unavailable")
+                            ? "Подтверждение пополнения утратило силу. Проверь разделы выписки и источник перевода."
+                            : "Прежнее подтверждение утратило силу. Денежный факт сохранён."}
+                    </p>
+                    {["account_funding", "coupon", "dividend", "trade"].includes(target.role) && (
+                      <p>
+                        В открытом месяце выбери исходную выписку и строку операции. В меню
+                        «Действие» выбери «Повторно подтвердить» и сверь дату, сумму и прежнюю
+                        операцию в предпросмотре.
+                      </p>
+                    )}
+                  </>
+                )}
+              </Td>
             </tr>
           ))}
         </tbody>
@@ -1054,6 +1080,12 @@ export function BrokerMoneyReview({
                         .join(", ")}
                       .
                     </p>
+                    {proposed.decision.operation === "reaffirm" && proposed.target_id != null && (
+                      <p>
+                        Повторная сверка прежней операции. Проверь оригинал и убедись, что новых
+                        денежных операций в предпросмотре нет.
+                      </p>
+                    )}
                     {proposed.decision.role === "coupon" ? (
                       <p>
                         Подтверждаю фактический купон, точную связь этой строки с выбранной

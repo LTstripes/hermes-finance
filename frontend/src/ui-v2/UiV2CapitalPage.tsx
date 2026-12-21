@@ -342,6 +342,7 @@ function CapitalChange({ comparison }: { comparison: ClosedReportComparison | un
       <CapitalFlowChange
         key={month}
         eyebrow={formatMonth(comparison.current.year, comparison.current.month)}
+        monthId={comparison.current.reporting_month_id}
         flow={flow}
         hints={change.context_hints ?? []}
         spending={comparison.spending_context?.month === month ? comparison.spending_context : null}
@@ -457,11 +458,13 @@ function DiaryExplanation({
 }
 
 function CapitalFlowChange({
+  monthId,
   eyebrow,
   flow,
   hints,
   spending,
 }: {
+  monthId: number;
   eyebrow: string;
   flow: CapitalFlowBreakdown;
   hints: CapitalChangeHint[];
@@ -557,6 +560,9 @@ function CapitalFlowChange({
     >
       {controls}
       <CapitalBridgeChart steps={steps} />
+      <Link to={`/v2/close?month=${monthId}&panel=close#diary-close`}>
+        Сверить расходы, остаток и движение по счетам →
+      </Link>
       {!adjusted &&
         hints.map((hint) => (
           <p className={sheet.gapNote} data-testid="capital-card-hint" key={hint.reason_code}>

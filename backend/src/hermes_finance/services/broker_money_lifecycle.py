@@ -365,10 +365,13 @@ def _before_flush(session, _context, _instances):
         column["name"]
         for column in inspect(session.connection()).get_columns("broker_money_occurrence_owners")
     }
+    from hermes_finance.services.broker_proof_scopes import material_change
+
     changes = [
         r
         for r in (*session.new, *session.dirty, *session.deleted)
-        if r in session.new or r in session.deleted or session.is_modified(r)
+        if (r in session.new or r in session.deleted or session.is_modified(r))
+        and material_change(session, r)
     ]
     if not changes:
         return
@@ -550,11 +553,9 @@ def _before_flush(session, _context, _instances):
         # for source-owned scopes even before the first Money acceptance, so an
         # edit A -> B -> A cannot revive a previously reviewed confirmation.
         if not session.info.get("broker_money_stage"):
-            identity_changed = any(isinstance(r, (Account, Instrument)) for r in changes)
+            # Scoped SQL marks protect catalogue ABA. A global catalogue
+            # receipt here would retire H2 for unrelated accounts.
             for receipt in session.scalars(select(BrokerMonthApply)):
-                # Zero-write Preview can select a bond absent from end holdings;
-                # catalogue dependencies are therefore account-wide, as in the
-                # existing identity revision hash. Tokens do not block v1 Close.
                 if journal.kind(receipt) != journal.SOURCE:
                     continue
                 month = session.get(ReportingMonth, receipt.reporting_month_id)
@@ -567,16 +568,10 @@ def _before_flush(session, _context, _instances):
                     )
                     for r in changes
                 )
-                if (
-                    not identity_changed
-                    and not month_geometry_changed
-                    and not any(
-                        isinstance(
-                            r, (InvestmentCashFlow, CashBalance, PositionSnapshot, ExternalFlow)
-                        )
-                        and _financial_scope(r, receipt, month)
-                        for r in changes
-                    )
+                if not month_geometry_changed and not any(
+                    isinstance(r, (InvestmentCashFlow, CashBalance, PositionSnapshot, ExternalFlow))
+                    and _financial_scope(r, receipt, month)
+                    for r in changes
                 ):
                     continue
                 _append_receipt(
