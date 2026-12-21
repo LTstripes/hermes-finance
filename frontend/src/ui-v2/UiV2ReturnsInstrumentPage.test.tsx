@@ -191,6 +191,89 @@ test("uses the canonical server short name after the navigation hint", async () 
   expect(screen.getAllByText("RU000A000002", { exact: false }).length).toBeGreaterThan(0);
 });
 
+test("ISIN totals preserve selected scope and show a monthly execution gap", async () => {
+  const card = instrumentCardFixture();
+  card.accounts[0].ai_account_ref = "source-account-1";
+  card.accounts[1].ai_account_ref = "source-account-2";
+  const part = (value: string) => ({ value, known_kopecks: value, exclusions: [] });
+  card.isin_summary = {
+    account_refs: ["source-account-1", "source-account-2"],
+    period_start: "2030-04-30",
+    period_end: "2030-05-31",
+    valuation_date: "2030-05-31",
+    current_value: part("12401"),
+    coupons: part("0"),
+    dividends: part("301"),
+    payouts: part("301"),
+    total_result: {
+      value: null,
+      known_kopecks: "503",
+      exclusions: [{ account_ref: "source-account-2", reason_codes: ["clean_trades_incomplete"] }],
+    },
+  };
+  card.accounts[0].reconciliation = {
+    period_start: "2030-05-01",
+    snapshot_date: "2030-05-31",
+    opening_quantity: "1",
+    purchases_quantity: "1",
+    sales_quantity: "1",
+    non_trade_change: "0",
+    expected_quantity: "1",
+    closing_quantity: "1",
+    closing_basis: "snapshot",
+    quantity_matches: true,
+    recorded_value_kopecks: "9321",
+    return_value_kopecks: null,
+    return_value_date: "2030-05-31",
+    last_purchase_date: "2030-05-04",
+    history_start: "2030-04-30",
+    history_end: "2030-05-31",
+    reason_codes: ["incomplete_source_coverage"],
+    executions: [
+      {
+        execution_ref: "execution-1",
+        execution_date: "2030-05-12",
+        settlement_date: "2030-05-14",
+        delivery_date: "2030-05-14",
+        side: "buy",
+        quantity: "1",
+        return_status: "unavailable",
+        purchase_ref: null,
+        reason_codes: ["accepted_execution_missing_from_source"],
+      },
+    ],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  const url =
+    "/v2/returns/instrument/RU000A000002?detail_scope=source%3ASYNTH-A&detail_start=2030-04-30&detail_end=2030-05-31";
+  setup(url);
+  const toggle = await screen.findByText("Итого по всем счетам");
+  const all = toggle.closest("details");
+  expect(all).not.toHaveAttribute("open");
+  expect(screen.getByRole("link", { name: "Учебный счёт А" })).toBeVisible();
+  expect(screen.queryByRole("link", { name: "Учебный счёт Б" })).toBeNull();
+  fireEvent.click(toggle);
+  expect(all).toHaveTextContent("Учебный счёт А, Учебный счёт Б");
+  expect(all).toHaveTextContent("124,01");
+  expect(all).toHaveTextContent("5,03");
+  expect(all).toHaveTextContent("известная часть");
+  expect(all).toHaveTextContent("подтверждены не все сделки");
+  fireEvent.click(toggle);
+  expect(screen.getByTestId("location")).toHaveTextContent(url);
+  expect(screen.getByText("Выбранный счёт · 30.04.2030 – 31.05.2030")).toBeVisible();
+  fireEvent.click(screen.getByText("Сверить исполнения и остаток за месяц"));
+  const table = screen.getByRole("table", { name: "Учёт исполнений в доходности" });
+  expect(table).toHaveTextContent("12.05.2030");
+  expect(table).toHaveTextContent("№1");
+  expect(screen.getByText(/в истории выписок есть пропуски/)).toBeVisible();
+  expect(table).toHaveTextContent("нет в выписке для расчёта");
+  expect(table).not.toHaveTextContent("accepted_execution_missing_from_source");
+  expect(screen.getByText(/Последняя учтённая покупка 04.05.2030/)).toBeVisible();
+});
+
 test("selected scope and exact period show only that account's known return", async () => {
   vi.stubGlobal(
     "fetch",
