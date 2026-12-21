@@ -23,7 +23,26 @@ export type Evidence = {
   estimated_net: Fact;
   checks: string[];
 };
+export type Mortgage = {
+  status: "paid" | "manual" | "missing" | "review";
+  contract: Amount;
+  bank: Amount;
+  manual: Amount;
+  replaced_report: Amount;
+  payment: Amount;
+  principal: Amount;
+  interest: Amount;
+  early_principal: Amount;
+  estimate: Amount;
+  with_estimate: Amount;
+  balance: Amount;
+  balance_source: "confirmed" | "carried" | "legacy" | "multiple" | "missing";
+  balance_date: string | null;
+  snapshot_date: string | null;
+  balance_change: Amount;
+};
 export type Analysis = {
+  mortgage: Mortgage | null;
   month: string;
   months: string[];
   diary: Fact;

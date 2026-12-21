@@ -220,6 +220,72 @@ export function Coverage({ data, compare }: { data: Analysis; compare: (month: s
   );
 }
 
+const balanceLabels = {
+  confirmed: "Подтверждено на дату отчёта",
+  carried: "Перенесено из другого месяца",
+  legacy: "Давность подтверждения неизвестна",
+  multiple: "Несколько ипотек, нужна отдельная сверка",
+  missing: "Нет снимка за этот месяц",
+};
+
+export function MortgageSection({ data }: { data: NonNullable<Analysis["mortgage"]> }) {
+  return (
+    <Section title="Ипотека">
+      <div className={sheet.figures}>
+        {[
+          ["По договору", data.contract],
+          ["Списано банком", data.bank],
+          ["Учтено вручную", data.manual],
+          ["Остаток долга", data.balance],
+        ].map(([label, value]) => (
+          <div key={label} className={sheet.figure}>
+            <strong className={sheet.figureValue}>{amount(value)}</strong>
+            <span className={sheet.figureLabel}>{label}</span>
+          </div>
+        ))}
+      </div>
+      {data.replaced_report !== null && (
+        <p>Списания уже заменили в дневнике запись отчёта на {amount(data.replaced_report)}.</p>
+      )}
+      {data.status === "review" ? (
+        <p className={styles.coverageWarning}>
+          Проверь возможное совпадение платежей. Оценка не добавлена.
+        </p>
+      ) : data.estimate !== null ? (
+        <p>
+          Списания нет в дневнике. Если принять платёж по договору, к известным расходам добавится{" "}
+          {amount(data.estimate)}
+          {data.with_estimate !== null ? `, получится ${amount(data.with_estimate)}` : ""}. В отчёте
+          оценка не учитывается.
+        </p>
+      ) : data.status === "manual" ? (
+        <p>Учтён ручной платёж. Банковское списание не подтверждено.</p>
+      ) : null}
+      {data.payment !== null || data.early_principal !== null ? (
+        <div className={styles.sources}>
+          <span>Платёж за месяц · {amount(data.payment)}</span>
+          <span>Основной долг · {amount(data.principal)}</span>
+          <span>Проценты · {amount(data.interest)}</span>
+          {data.early_principal !== null && (
+            <span>Досрочное погашение · {amount(data.early_principal)}</span>
+          )}
+        </div>
+      ) : null}
+      <p className={sheet.muted}>
+        {balanceLabels[data.balance_source]}
+        {data.balance_date ? ` · ${shortDate(data.balance_date, true)}` : ""}
+        {data.snapshot_date && data.balance_date !== data.snapshot_date
+          ? `. Снимок жилья от ${shortDate(data.snapshot_date, true)}`
+          : ""}
+        {data.balance_change !== null
+          ? `. Изменение остатка за месяц · ${amount(data.balance_change)}`
+          : ""}
+        .
+      </p>
+    </Section>
+  );
+}
+
 export default function DiaryAnalysisPage() {
   const [params, update] = useSearchParams();
   const month = params.get("month") ?? currentMonth();
@@ -262,6 +328,7 @@ export default function DiaryAnalysisPage() {
               data={data}
               compare={(value) => update({ month, previous: value }, { preventScrollReset: true })}
             />
+            {data.mortgage && <MortgageSection data={data.mortgage} />}
             <Income data={data.financial} />
           </div>
         )}

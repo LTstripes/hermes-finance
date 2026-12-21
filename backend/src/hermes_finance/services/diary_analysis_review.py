@@ -64,6 +64,12 @@ def enrich_diary_financial(session: Session, report: dict) -> None:
         row["analysis"] = history.analysis(key, financial=True, checked=row)
         evidence[key] = row["analysis"]["financial"]
     sections = report["sections"]
+    # Old copied property notes can contain outdated balances. Only structured
+    # rows and dated evidence describe the mortgage in the current export.
+    for item in sections["debts_and_real_estate"]["data"]["real_estate"]:
+        item["notes"] = None
+    context = sections["user_context"]["data"]
+    context["entity_notes"] = [n for n in context["entity_notes"] if n["source_type"] != "property"]
     for point in sections["historical_dynamics"]["data"]["history"]:
         if facts := evidence.get(_period(point["period"])):
             _qualify(point["active_income_net"], facts["active"], "active_coverage_incomplete")

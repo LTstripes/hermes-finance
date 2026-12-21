@@ -52,6 +52,7 @@ it("explains account changes while preserving the common subtotal and month choi
     manual_file: true,
     additions: [{ method: "cash", amount: "448.74", count: 2 }],
     financial: evidence,
+    mortgage: null,
     comparison: {
       previous: "2026-02",
       limits: ["different_accounts"],

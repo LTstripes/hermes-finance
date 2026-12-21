@@ -16292,3 +16292,15 @@ statement periods, resolved decisions, no pending payments, identical accounts
 and matching manual sources. Account references are local to the read.
 `current_bank` and `previous_bank` include only complete common accounts,
 excluding manual additions. An unknown coverage period has null gaps.
+
+Migration `0088_diary_analysis` adds nullable evidence through separate tables
+without a historical backfill. `property_balance_sources` records the snapshot
+date of a new or changed balance and an explicit `confirm_balance` on a DRAFT
+property update. A clone carries the source date. A legacy balance retains
+its amount and an unknown observation date. A movement needs consecutive
+confirmed snapshots of the same single property and is never a breakdown
+of the payment. A confirmed link replaces the rounded expense by its paid
+amount once. The mortgage scenario uses the contract only if a regular
+payment is missing and no competing candidate needs review. It creates no
+bank row, liquid debt or principal adjustment. Property notes are local
+and excluded from the new financial review.

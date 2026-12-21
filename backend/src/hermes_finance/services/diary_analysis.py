@@ -105,6 +105,7 @@ class DiaryHistory:
         self.coverages = {}
         self.accounts = {}
         self.incomes = None
+        self.mortgages = None
         # Opaque account references are stable across months of one read only.
         for month in self.months:
             for upload in window.uploads[month]:
@@ -355,5 +356,10 @@ class DiaryHistory:
     def analysis(self, month, previous=None, *, financial=False, checked=None):
         data = {**self.coverage(month), "comparison": self.comparison(month, previous)}
         if financial:
+            from hermes_finance.services.diary_analysis_mortgage import Mortgages
+
+            if self.mortgages is None:
+                self.mortgages = Mortgages(self)
             data["financial"] = self.financial(month, checked)
+            data["mortgage"] = self.mortgages.read(month)
         return data
