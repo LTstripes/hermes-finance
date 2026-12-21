@@ -148,6 +148,9 @@ def test_enrichment_preserves_closed_rows_and_legacy_data(db):
             ]
             assert selected["actual_net"]["value"] is None
             assert selected["consistency"] == "unavailable"
+            assert not any(w["code"] == "salary_net_mismatch" for w in report["warnings"])
+            points = report["sections"]["historical_dynamics"]["data"]["history"]
+            assert all("salary_net_mismatch" not in point["warning_codes"] for point in points)
             assert report["expense_reconciliation"]["months"][-1]["analysis"]["financial"]["net"][
                 "state"
             ] in ("ambiguous_zero", "missing")

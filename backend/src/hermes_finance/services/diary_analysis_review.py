@@ -111,12 +111,25 @@ def enrich_diary_financial(session: Session, report: dict) -> None:
                 item["category"] = history.life.category(item["category"])
             if prefix:
                 item.update(ref=f"{prefix}-row-{index}", notes=None)
-    for point in sections["historical_dynamics"]["data"]["history"]:
+    points = sections["historical_dynamics"]["data"]["history"]
+    for point in points:
         if facts := evidence.get(_period(point["period"])):
+            # The old bundle inferred a mismatch even from the legacy net
+            # default. Only retain it for a comparison with recorded facts.
+            if (
+                "salary_net_mismatch" in point["warning_codes"]
+                and "net_difference" not in facts["checks"]
+            ):
+                point["warning_codes"] = sorted(
+                    (set(point["warning_codes"]) - {"salary_net_mismatch"})
+                    | {"salary_coverage_incomplete"}
+                )
             _qualify(point["active_income_net"], facts["active"], "active_coverage_incomplete")
             _qualify(point["mandatory_expenses"], facts["report"], "report_coverage_incomplete")
             _qualify(point["saving_allocations"], facts["savings"], "saving_coverage_incomplete")
             _cash(point["cash_flow_after_allocations"], facts)
+    if not any("salary_net_mismatch" in p["warning_codes"] for p in points):
+        report["warnings"] = [w for w in report["warnings"] if w["code"] != "salary_net_mismatch"]
     capital = sections["current_capital"]["data"]
     if facts := evidence.get(_period(capital["reporting_period"])):
         _cash(capital["cash_flow_after_allocations"], facts)
