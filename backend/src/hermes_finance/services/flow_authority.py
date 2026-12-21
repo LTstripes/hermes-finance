@@ -28,9 +28,6 @@ from hermes_finance.persistence import (
     AccountPerformanceScopeMembership as Membership,
 )
 from hermes_finance.persistence_flows import FundingObservation, ReviewedFunding
-from hermes_finance.services import broker_money
-from hermes_finance.services.historical_owner_flows import _read_historical_owner_flow
-from hermes_finance.services.historical_portfolio_flows import read_historical_portfolio_flow
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
 
@@ -176,6 +173,10 @@ def history(session, start, end, account_ids=None):
 
 
 def _history(session, start, end, account_ids):
+    from hermes_finance.services import broker_money
+    from hermes_finance.services.historical_owner_flows import _read_historical_owner_flow
+    from hermes_finance.services.historical_portfolio_flows import read_historical_portfolio_flow
+
     stmt = select(HistoricalOwnerFlow).where(HistoricalOwnerFlow.event_date.between(start, end))
     if account_ids is not None:
         stmt = stmt.where(HistoricalOwnerFlow.account_id.in_(account_ids))
