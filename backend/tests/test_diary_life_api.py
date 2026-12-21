@@ -111,6 +111,70 @@ def test_groups_effect_preview_undo_per_purchase_and_large_repeats(db):
         assert get(client)["life"]["one_off"] == "0.00"
 
 
+def test_account_numbers_are_local_only_in_categories_aliases_events_and_large_purchases(db):
+    numbers = [str(i) * 20 for i in range(1, 8)]
+    account, merchant, first, second, alias, custom, event = numbers
+    with db.session_factory() as s:
+        named_upload(
+            s,
+            csv_file(
+                *(
+                    bank_row(
+                        amount=str(amount),
+                        category=category,
+                        accountNumber=account,
+                        merchant=f"Магазин {merchant}",
+                    )
+                    for amount, category in (
+                        (26000, f"Досуг {first}"),
+                        (27000, f"Досуг {second}"),
+                        (28000, "Продукты"),
+                    )
+                )
+            ),
+        )
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        save(client, kind="alias", ref="e1", group_name=f"Дом {alias}")
+        save(client, ref="e1", event=f"Поездка {event}")
+        local = save(client, ref="e2", group_name=f"Дом {custom}", event=f"Поездка {event}")
+        assert [r["category"] for r in local["editor"]["rows"]] == [
+            f"Досуг {first}",
+            f"Досуг {second}",
+            "Продукты",
+        ]
+        assert [r["group"] for r in local["life"]["large"]] == [
+            "Продукты",
+            f"Дом {custom}",
+            f"Дом {alias}",
+        ]
+        assert local["life"]["event_totals"][0]["name"] == f"Поездка {event}"
+    with _forbid_sql_writes(db.engine), db.session_factory() as s:
+        for paired in (False, True):
+            report = review(s, paired)
+            encoded = json.dumps(report, ensure_ascii=False)
+            assert all(number not in encoded for number in numbers)
+            month = report["months"][0]
+            labels = {item["amount"]: item["name"] for item in month["by_category"]}
+            assert labels == {
+                "26000.00": "Категория 1",
+                "27000.00": "Категория 2",
+                "28000.00": "Продукты",
+            }
+            life = month["analysis"]["life"]
+            groups = {r["ref"]: r["group"] for r in life["large"]}
+            assert groups == {"e1": "Группа 1", "e2": "Группа 2", "e3": "Продукты"}
+            assert {r["name"] for r in life["groups"]} == set(groups.values())
+            assert life["event_totals"] == [
+                dict(name="Событие 1", amount="53000.00", count=2, refunds="0.00")
+            ]
+            if paired:
+                for row in month["ledger"]["contributions"]:
+                    assert row["category"] == labels[row["amount"]]
+                assert {r["ref"]: r["group"] for r in life["lines"]} == groups
+                assert [r["event"] for r in life["lines"]] == ["Событие 1", "Событие 1", None]
+
+
 def test_events_are_distinct_from_cadence_and_refunds_cross_months(db):
     with db.session_factory() as s:
         named_upload(
