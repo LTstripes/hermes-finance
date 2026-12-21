@@ -20,6 +20,7 @@ SEMANTIC_MODULES = (
     "services/flow_partition.py",
     "services/flow_values.py",
     "services/flow_review.py",
+    "services/income_routes.py",
     "services/source_cash_coverage.py",
     "services/source_cash_coverage_lifecycle.py",
     "services/performance_availability.py",
@@ -119,7 +120,7 @@ SEMANTIC_MODULES = (
 # V35 adds scoped membership and review of statement executions and valuations.
 SEMANTICS_PIN = (
     "source_investment_semantics_v35",
-    "ffa4b55cd16182aa1aecc8b7d964c8d24f27cd08b265da52b21e408230554d39",
+    "c223a229e5d082c6375712615b31dbfa29a7064b91a212e187b4ca8ee624a333",
 )
 
 

@@ -1642,6 +1642,276 @@
     "flow_review": {
       "type": "object",
       "properties": {
+        "income_routes": {
+          "type": "object",
+          "properties": {
+            "period": {
+              "type": "string"
+            },
+            "balanced": {
+              "type": "boolean"
+            },
+            "reserve_source": {
+              "enum": [
+                "savings"
+              ]
+            },
+            "totals": {
+              "type": "object",
+              "properties": {
+                "received_kopecks": {
+                  "type": "string",
+                  "pattern": "^-?[0-9]+$"
+                },
+                "by_rule_kopecks": {
+                  "type": "string",
+                  "pattern": "^-?[0-9]+$"
+                },
+                "purchase_within_rule_kopecks": {
+                  "type": "string",
+                  "pattern": "^-?[0-9]+$"
+                },
+                "purchase_outside_rule_kopecks": {
+                  "type": "string",
+                  "pattern": "^-?[0-9]+$"
+                },
+                "confirmed_purchase_kopecks": {
+                  "type": "string",
+                  "pattern": "^-?[0-9]+$"
+                },
+                "confirmed_operations_kopecks": {
+                  "type": "string",
+                  "pattern": "^-?[0-9]+$"
+                },
+                "capitalized_kopecks": {
+                  "type": "string",
+                  "pattern": "^-?[0-9]+$"
+                },
+                "to_card_kopecks": {
+                  "type": "string",
+                  "pattern": "^-?[0-9]+$"
+                },
+                "spent_kopecks": {
+                  "type": "string",
+                  "pattern": "^-?[0-9]+$"
+                },
+                "available_kopecks": {
+                  "type": "string",
+                  "pattern": "^-?[0-9]+$"
+                },
+                "unknown_kopecks": {
+                  "type": "string",
+                  "pattern": "^-?[0-9]+$"
+                }
+              },
+              "required": [
+                "received_kopecks",
+                "by_rule_kopecks",
+                "purchase_within_rule_kopecks",
+                "purchase_outside_rule_kopecks",
+                "confirmed_purchase_kopecks",
+                "confirmed_operations_kopecks",
+                "capitalized_kopecks",
+                "to_card_kopecks",
+                "spent_kopecks",
+                "available_kopecks",
+                "unknown_kopecks"
+              ],
+              "additionalProperties": false
+            },
+            "included_in_by_rule": {
+              "enum": [
+                "purchase_within_rule_kopecks"
+              ]
+            },
+            "confirmed_operations_basis": {
+              "enum": [
+                "settlement_or_bank_schedule"
+              ]
+            },
+            "rules": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "effective_from": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "account_refs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "changed": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "effective_from",
+                  "account_refs",
+                  "changed"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "payments": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "day": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "date"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "account_ref": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "instrument_ref": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "kind": {
+                    "enum": [
+                      "coupon",
+                      "dividend",
+                      "interest",
+                      "other"
+                    ]
+                  },
+                  "payment_basis": {
+                    "enum": [
+                      "broker_money",
+                      "statement",
+                      "manual",
+                      "bank_schedule",
+                      "deposit_interest",
+                      "income_entry",
+                      "unresolved"
+                    ]
+                  },
+                  "allocation_basis": {
+                    "enum": [
+                      "rule",
+                      "owner",
+                      "unknown",
+                      "bank_schedule",
+                      "stale"
+                    ]
+                  },
+                  "rule_from": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "format": "date"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "received_kopecks": {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+$"
+                  },
+                  "by_rule_kopecks": {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+$"
+                  },
+                  "purchase_within_rule_kopecks": {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+$"
+                  },
+                  "purchase_outside_rule_kopecks": {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+$"
+                  },
+                  "confirmed_purchase_kopecks": {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+$"
+                  },
+                  "confirmed_operations_kopecks": {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+$"
+                  },
+                  "capitalized_kopecks": {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+$"
+                  },
+                  "to_card_kopecks": {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+$"
+                  },
+                  "spent_kopecks": {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+$"
+                  },
+                  "available_kopecks": {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+$"
+                  },
+                  "unknown_kopecks": {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+$"
+                  }
+                },
+                "required": [
+                  "day",
+                  "account_ref",
+                  "instrument_ref",
+                  "kind",
+                  "payment_basis",
+                  "allocation_basis",
+                  "rule_from",
+                  "received_kopecks",
+                  "by_rule_kopecks",
+                  "purchase_within_rule_kopecks",
+                  "purchase_outside_rule_kopecks",
+                  "confirmed_purchase_kopecks",
+                  "confirmed_operations_kopecks",
+                  "capitalized_kopecks",
+                  "to_card_kopecks",
+                  "spent_kopecks",
+                  "available_kopecks",
+                  "unknown_kopecks"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "period",
+            "balanced",
+            "reserve_source",
+            "totals",
+            "included_in_by_rule",
+            "confirmed_operations_basis",
+            "rules",
+            "payments"
+          ],
+          "additionalProperties": false
+        },
         "months": {
           "type": "array",
           "items": {
@@ -2024,6 +2294,7 @@
         }
       },
       "required": [
+        "income_routes",
         "months",
         "performance",
         "longest"
@@ -15714,6 +15985,18 @@
           ],
           "title": "Purchase Ref"
         },
+        "remaining_quantity": {
+          "anyOf": [
+            {
+              "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Remaining Quantity"
+        },
         "reason_codes": {
           "items": {
             "type": "string"
@@ -15731,6 +16014,7 @@
         "quantity",
         "return_status",
         "purchase_ref",
+        "remaining_quantity",
         "reason_codes"
       ],
       "title": "ExecutionTrace",
