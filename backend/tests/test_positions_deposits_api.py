@@ -391,6 +391,77 @@ def test_position_create_includes_accrued_interest_in_market_value(
     assert created["accrued_interest"] == _rub("50.00")
 
 
+def test_previous_price_comes_only_from_same_position_date_and_source(client: TestClient) -> None:
+    first = _create_month(client)
+    account = _create_account(client)["id"]
+    instrument = _create_instrument(client)["id"]
+    key = dict(account_id=account, instrument_id=instrument)
+    _create_position(client, month_id=first, **key)
+    assert client.post(f"/api/months/{first}/close").status_code == 200
+    draft = _create_month(client, month=2)
+    _create_position(client, month_id=draft, market_price_per_unit="888.00", **key)
+    current = _create_month(client, month=3)
+    row = _create_position(client, month_id=current, **key)
+    _create_position(
+        client,
+        month_id=current,
+        account_id=_create_account(client, "Второй")["id"],
+        instrument_id=instrument,
+        market_price_per_unit="100.00",
+    )
+    url = f"/api/positions?month_id={current}"
+    assert all("previous_price_same_date" not in r for r in client.get(url).json())
+
+    def edit(before, **changes):
+        result = client.patch(
+            f"/api/positions/{before['id']}",
+            headers={"If-Match": before["updated_at"]},
+            json=changes,
+        )
+        assert result.status_code == 200
+        return result.json()
+
+    row = edit(
+        row,
+        market_price_per_unit=_rub("1250.01"),
+        price_date="2031-01-15",
+        price_carry_reason="verified_date",
+    )
+    changed, other = client.get(url).json()
+    assert changed["previous_price_same_date"] == _rub("1250.00")
+    assert changed["market_price_per_unit"] == _rub("1250.01")
+    assert "previous_price_same_date" not in other
+    row = edit(row, price_source="moex")
+    assert "previous_price_same_date" not in client.get(url).json()[0]
+    edit(row, price_source="manual", price_date="2031-03-15")
+    assert "previous_price_same_date" not in client.get(url).json()[0]
+
+
+def test_capital_bridge_explains_frozen_price_without_exporting_notes(client: TestClient) -> None:
+    account = _create_account(client)["id"]
+    instrument = _create_instrument(client, "Фонд")["id"]
+    for number, end in [(1, "2031-01-31"), (2, "2031-02-28")]:
+        month = client.post(
+            "/api/months", json=dict(year=2031, month=number, snapshot_date=end)
+        ).json()["id"]
+        _create_position(
+            client,
+            month_id=month,
+            account_id=account,
+            instrument_id=instrument,
+            price_carry_reason="frozen" if number == 2 else None,
+            notes="Личная заметка",
+        )
+        assert client.post(f"/api/months/{month}/close").status_code == 200
+    bridge = client.get(f"/api/spending/close/{month}").json()["capital"]
+    assert bridge["accounts"][0]["price_carries"] == [
+        dict(
+            instrument="Фонд", price_date="2031-01-15", snapshot_date="2031-02-28", reason="frozen"
+        )
+    ]
+    assert bridge["change_kopecks"] == 0
+
+
 def test_positions_list_by_month_and_account(client: TestClient) -> None:
     month_1 = _create_month(client, 2031, 1)
     month_2 = _create_month(client, 2031, 2)

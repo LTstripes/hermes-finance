@@ -64,6 +64,7 @@ function setup(path = "/v2/close") {
   const client = createQueryClient();
   const state = {
     months: structuredClone(uiV2Months),
+    positions: [] as unknown[],
     workflow: structuredClone(makeUiV2Workflow()),
     workflowReads: 0,
     monthResponse: null as null | (() => MonthCloseWorkflow["month"]),
@@ -80,6 +81,7 @@ function setup(path = "/v2/close") {
     const url = new URL(String(input), "http://localhost");
     const method = init?.method ?? "GET";
     if (url.pathname === "/api/months" && method === "GET") return jsonResponse(state.months);
+    if (url.pathname === "/api/positions" && method === "GET") return jsonResponse(state.positions);
     if (url.pathname === `/api/spending/close/${state.workflow.month.id}` && method === "GET") {
       const { id, year, month, status } = state.workflow.month;
       return jsonResponse({
@@ -187,6 +189,28 @@ afterEach(() => {
 });
 
 describe("native Monthly Close work mode", () => {
+  it("links changed prices and explains carried prices without blocking close", async () => {
+    const { mount, state } = setup("/v2/close?month=12&panel=close");
+    state.workflow = readyForClose();
+    const base = { reporting_month_id: 12, price_source: "manual", price_date: "2029-03-15" };
+    state.positions = [
+      {
+        ...base,
+        id: 31,
+        short_name: "Первый фонд",
+        previous_price_same_date: { amount: "89.01" },
+        market_price_per_unit: { amount: "99.33" },
+      },
+      { ...base, id: 32, short_name: "Второй фонд", price_carry_reason: "frozen" },
+    ];
+    mount();
+    const item = await screen.findByRole("link", { name: "Первый фонд" });
+    expect(item).toHaveAttribute("href", "/v2/close?month=12&panel=positions#position-31");
+    expect(item.closest("p")).toHaveTextContent(/89,01.*99,33/);
+    expect(screen.getByText(/Позиция заморожена/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Закрыть месяц" })).toBeEnabled();
+  });
+
   it("preserves the brokers panel when adding the automatically selected month", async () => {
     const { mount } = setup("/v2/close?panel=brokers");
     mount();

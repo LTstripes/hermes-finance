@@ -69,6 +69,7 @@ import {
   ACCOUNT_TYPE_LABELS,
   INSTRUMENT_TYPE_LABELS,
   labelOf,
+  PRICE_CARRY_LABELS as reasons,
   PRICE_SOURCE_LABELS,
 } from "../lib/labels";
 import {
@@ -104,12 +105,6 @@ type PositionDraft = {
   price_carry_reason?: PositionSnapshot["price_carry_reason"];
   reasonEdited?: boolean;
 };
-
-const reasons = {
-  frozen: "Позиция заморожена",
-  last_known: "Последняя известная цена",
-  verified_date: "Дата проверена",
-} as const;
 
 function changePrice(
   row: PositionSnapshot,
@@ -273,6 +268,7 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
   readOnlyNow.current = readOnly;
   const pending = useRef(false);
   const quoteBusy = useRef(false);
+  const quickDateId = useId();
   const sequence = useRef(0);
   const request = useRef<AbortController | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -280,7 +276,14 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
   const [positions, setPositions] = useState<PositionSnapshot[]>([]);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
-    if (loading || location.hash !== "#month-quotes") return;
+    if (loading) return;
+    if (/^#position-\d+$/.test(location.hash)) {
+      const row = document.getElementById(location.hash.slice(1));
+      row?.scrollIntoView?.({ block: "center" });
+      row?.focus({ preventScroll: true });
+      return;
+    }
+    if (location.hash !== "#month-quotes") return;
     const quotes = document.getElementById("month-quotes");
     quotes?.scrollIntoView?.({ block: "start" });
     quotes?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
@@ -1320,6 +1323,7 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                                       </p>
                                     )}
                                   {editDraft.price_date === row.price_date &&
+                                    editDraft.price_source === row.price_source &&
                                     normalizeMoneyInput(editDraft.market_price) &&
                                     toKopecks(editDraft.market_price) !==
                                       valueKopecks(row.market_price_per_unit) && (
@@ -1386,7 +1390,7 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                         );
                       }
                       return (
-                        <tr key={row.id}>
+                        <tr key={row.id} id={`position-${row.id}`} tabIndex={-1}>
                           <Td
                             className={styles.instrument}
                             title={[instrument?.name, instrument?.ticker, instrument?.isin]
@@ -1418,11 +1422,23 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                               {showCurrency || !instrument?.currency
                                 ? ` · ${instrument?.currency ?? "валюта неизвестна"}`
                                 : ""}
-                              {row.price_carry_reason && ` · ${reasons[row.price_carry_reason]}`}
-                              {row.price_date !== defaultPriceDate
-                                ? ` · цена от ${formatDate(row.price_date)}`
-                                : ""}
                             </div>
+                            {(row.price_carry_reason ||
+                              row.price_date !== defaultPriceDate ||
+                              row.previous_price_same_date) && (
+                              <div className={styles.priceNotice}>
+                                Цена от {formatDate(row.price_date)}
+                                {row.price_carry_reason && ` · ${reasons[row.price_carry_reason]}`}
+                                {row.previous_price_same_date && (
+                                  <>
+                                    {" "}
+                                    · в прошлом отчёте за ту же дату{" "}
+                                    {formatMoney(row.previous_price_same_date.amount)}, сейчас{" "}
+                                    {formatMoney(row.market_price_per_unit?.amount)}
+                                  </>
+                                )}
+                              </div>
+                            )}
                           </Td>
                           <Td numeric data-label="Количество">
                             {formatQuantity(row.quantity)}
@@ -1635,10 +1651,10 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
               {priceOnly && editingId !== null ? (
                 <>
                   {editDraft && (
-                    <label htmlFor={`price-inline-${editingId}`}>
+                    <label htmlFor={quickDateId}>
                       Дата оценки{" "}
                       <Input
-                        id={`price-inline-${editingId}`}
+                        id={quickDateId}
                         type="date"
                         disabled={busy}
                         value={editDraft.price_date}

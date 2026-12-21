@@ -15,6 +15,7 @@ from hermes_finance.persistence import (
     ReportingMonth,
 )
 from hermes_finance.services.diary_close import expense_comparison
+from hermes_finance.services.instrument_names import short_instrument_name
 from hermes_finance.services.liquid_capital import liquid_capital_for_months
 from hermes_finance.services.monthly_capital_change import monthly_capital_change
 
@@ -25,6 +26,7 @@ def _balances(session: Session, previous, current, flow):
     balances = defaultdict(lambda: defaultdict(int))
     classes = defaultdict(int)
     dates = defaultdict(set)
+    carries = defaultdict(list)
     labels = {}
 
     def record(key, month_id, group, value):
@@ -47,17 +49,31 @@ def _balances(session: Session, previous, current, flow):
     ):
         if accounts[row.account_id].include_in_capital:
             record(row.account_id, row.reporting_month_id, "deposits", row.balance_kopecks)
-    for row, kind in session.execute(
-        select(PositionSnapshot, Instrument.instrument_type)
+    for row, instrument in session.execute(
+        select(PositionSnapshot, Instrument)
         .join(Instrument, Instrument.id == PositionSnapshot.instrument_id)
         .where(PositionSnapshot.reporting_month_id.in_(ids))
+        .order_by(PositionSnapshot.price_date, PositionSnapshot.id)
     ):
         if accounts[row.account_id].include_in_capital:
+            kind = instrument.instrument_type
             group = "gold" if (row.historical_instrument_type or kind) == "gold" else "positions"
             if row.market_value_kopecks is not None:
                 record(row.account_id, row.reporting_month_id, group, row.market_value_kopecks)
             if row.price_date:
                 dates[row.account_id].add(row.price_date)
+            if row.price_carry_reason:
+                month = current if row.reporting_month_id == current.id else previous
+                carries[row.account_id].append(
+                    dict(
+                        instrument=short_instrument_name(
+                            instrument.name, isin=instrument.isin, ticker=instrument.ticker
+                        ),
+                        snapshot_date=month.snapshot_date,
+                        price_date=row.price_date,
+                        reason=row.price_carry_reason,
+                    )
+                )
     for row in session.scalars(
         select(Debt).where(
             Debt.reporting_month_id.in_(ids), Debt.include_in_liquid_capital.is_(True)
@@ -107,6 +123,7 @@ def _balances(session: Session, previous, current, flow):
                 end_kopecks=end,
                 delta_kopecks=delta,
                 price_dates=sorted(dates[key]),
+                price_carries=carries[key],
                 hint=hint,
                 market_kopecks=market_item.amount.kopecks
                 if market_item and market_item.amount is not None

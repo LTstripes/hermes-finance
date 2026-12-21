@@ -32,6 +32,7 @@ import { queryKeys } from "../queryClient";
 import { MonthDraftPayouts } from "./MonthDraftPayouts";
 import { DiaryClose } from "./DiaryClose";
 import { MonthNavigationGuard } from "./MonthNavigationGuard";
+import { PositionPriceNotice } from "./PositionPriceNotice";
 import {
   monthWorkspacePath,
   resolveMonthSelection,
@@ -561,6 +562,13 @@ export default function UiV2ClosePage() {
                     <CloseFindings items={blockers} closed={false} pathFor={panelPath} />
                   </section>
                 ) : null}
+                {!closed && workflow.month.snapshot_date && (
+                  <PositionPriceNotice
+                    monthId={workflow.month.id}
+                    snapshot={workflow.month.snapshot_date}
+                    path={panelPath("positions").split("#")[0]}
+                  />
+                )}
                 <DiaryClose
                   key={`${workflow.month.id}:${closed}`}
                   id={workflow.month.id}

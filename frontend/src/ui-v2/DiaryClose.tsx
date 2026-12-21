@@ -10,6 +10,7 @@ import {
 import { formatApiError } from "../api/client";
 import { Button, Table, Td, Th } from "../components/ui";
 import { formatDate, formatMoney } from "../lib/format";
+import { PRICE_CARRY_LABELS } from "../lib/labels";
 import { fromKopecks } from "../lib/money";
 import { queryKeys } from "../queryClient";
 import { importPath, monthPath, validMonth } from "./spending/common";
@@ -109,6 +110,16 @@ function CapitalCheck({ capital: c }: { capital: CapitalReconciliation }) {
                   {a.price_dates.length > 0 && (
                     <p>Даты цен {a.price_dates.map((d) => formatDate(d)).join(", ")}</p>
                   )}
+                  {a.price_carries?.length ? (
+                    <p>
+                      {a.price_carries
+                        .map(
+                          (carry) =>
+                            `${carry.instrument ?? "Позиция"} · ${PRICE_CARRY_LABELS[carry.reason]} · цена от ${formatDate(carry.price_date)} для снимка ${formatDate(carry.snapshot_date)}`,
+                        )
+                        .join(". ")}
+                    </p>
+                  ) : null}
                   {a.market_kopecks != null && (
                     <p>
                       Рынок {amount(a.market_kopecks)} · разница оценки{" "}

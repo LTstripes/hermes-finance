@@ -76,6 +76,12 @@ export const BENEFIT_STATUS_LABELS: Record<string, string> = {
   rejected: "Отклонено",
 };
 
+export const PRICE_CARRY_LABELS = {
+  frozen: "Позиция заморожена",
+  last_known: "Последняя известная цена",
+  verified_date: "Дата проверена",
+} as const;
+
 export const PRICE_SOURCE_LABELS: Record<string, string> = {
   broker_statement_native: "По отчёту брокера",
   manual: "Вручную",

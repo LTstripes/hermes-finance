@@ -1161,6 +1161,7 @@ export type PositionSnapshot = {
   price_source: string;
   price_date: string;
   price_carry_reason?: "frozen" | "last_known" | "verified_date" | null;
+  previous_price_same_date?: MoneyValue | null;
   notes: string | null;
   updated_at: string;
   native_contract_version?: number | null;

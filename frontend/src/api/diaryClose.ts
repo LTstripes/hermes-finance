@@ -1,5 +1,6 @@
 import { apiRequest } from "./client";
 import type { StatementCoverage } from "./spending";
+import type { PositionSnapshot } from "./types";
 
 export type ExpenseBasis = "manual" | "diary";
 export type CapitalReconciliation = {
@@ -29,6 +30,12 @@ export type CapitalReconciliation = {
     market_kopecks: number | null;
     valuation_kopecks: number | null;
     price_dates: string[];
+    price_carries?: {
+      instrument: string | null;
+      snapshot_date: string | null;
+      price_date: string;
+      reason: NonNullable<PositionSnapshot["price_carry_reason"]>;
+    }[];
     hint: string | null;
   }[];
 };

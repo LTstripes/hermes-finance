@@ -156,6 +156,23 @@ function setup(
 afterEach(() => vi.unstubAllGlobals());
 
 describe("native month positions leaf", () => {
+  it("keeps the previous price visible after reload and focuses the linked position", async () => {
+    setup(
+      {},
+      [
+        {
+          ...position,
+          price_date: "2030-12-31",
+          previous_price_same_date: { amount: "899.01", currency: "RUB" },
+        },
+      ],
+      { url: "/v2/close?month=7&panel=positions#position-31" },
+    );
+    const notice = await screen.findByText(/в прошлом отчёте за ту же дату/);
+    expect(notice).toHaveTextContent(/899,01/);
+    expect(notice.closest("tr")).toHaveFocus();
+  });
+
   it.each([true, false])(
     "proposes the snapshot for a new manual price and preserves date overrides in both editors (quick %s)",
     async (quick) => {
