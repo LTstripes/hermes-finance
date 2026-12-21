@@ -5668,3 +5668,75 @@ def test_issuer_candidate_needs_independent_statement_and_single_compatible_post
                     observe(different, "dividend", ISIN, flow.net_amount_kopecks, "persisted_link")
             different.totals()
             assert payment["cash_status"] == "observed_only", fault
+
+
+def test_quarter_dividend_carries_source_tax_for_depository_check(db):
+    narrative = 'Дивиденды за 1 кв 2030 г. по акциям ПАО "Synthetic stock" (1-01-99999-Z). (Удержан налог 13,21 руб.)'
+    save(db, bond=None, trades=(), extra=(("Перевод", narrative, "87.01"),))
+    with db.session_factory() as session:
+        history = read_instrument_returns(session, source_account=ACCOUNT, clean_projection=True)
+        rows = [x for x in by_isin(history)[ISIN].analysis.events if x.kind == "DIVIDEND"]
+        assert len(rows) == 1
+        assert rows[0].attribution_basis == "analytical_dividend_issuer"
+        assert rows[0].withheld_tax_kopecks == 1321
+
+
+def test_card_checks_other_issues_with_no_bookings_before_corroborating(db, monkeypatch):
+    from types import SimpleNamespace
+
+    from hermes_finance.domain.instrument_return import CashLeg, InstrumentEvent
+    from hermes_finance.services import source_instrument_returns
+    from hermes_finance.services.payout_reconciliation import _cash_rows, card_reconciliation
+
+    isin = _booked_payout_fixture(db)
+    with db.session_factory() as session:
+        # Only a dividend is booked in the second account.
+        flow = next(
+            x[0]
+            for x in _cash_rows(session)
+            if x[0].flow_type == "dividend" and x[4].revision_kind != "revise"
+        )
+        day, net = flow.event_date, flow.net_amount_kopecks
+        leg = CashLeg("dividend", day, net, -net, ("source",), "key")
+
+        def analysis(issue):
+            income = InstrumentEvent(
+                event_key="key",
+                native_source_account=ACCOUNT,
+                isin=issue,
+                kind="DIVIDEND",
+                event_date=day,
+                source_references=("source",),
+                attribution_basis="analytical_dividend_issuer",
+                effective_isin=issue,
+                cash_legs=(leg,),
+                net_payout_kopecks=net,
+                provider="alfa_mybroker",
+            )
+            return SimpleNamespace(
+                events=[income], opening_date=date(2030, 3, 31), closing_date=date(2030, 4, 30)
+            )
+
+        account = {
+            "account_link": {
+                "financial_account_id": flow.account_id,
+                "status": "linked",
+                "source_account_id": ACCOUNT,
+            },
+            "period": {"start": date(2030, 3, 31), "end": date(2030, 4, 30)},
+            "detail": {"analysis": analysis(isin)},
+            "clean": True,
+            "reason_codes": [],
+        }
+        for observed, expected in [([isin], net), ([isin, ISIN], 0), ([], 0)]:
+
+            def read_all(*args, observed=observed, **kw):
+                if not observed:
+                    raise LookupError("unavailable")
+                return SimpleNamespace(
+                    instruments=[SimpleNamespace(isin=i, analysis=analysis(i)) for i in observed]
+                )
+
+            monkeypatch.setattr(source_instrument_returns, "read_instrument_returns", read_all)
+            rec = card_reconciliation(session, account, isin)
+            assert sum(int(r["instrument_kopecks"]) for r in rec) == expected

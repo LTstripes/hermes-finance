@@ -36,6 +36,7 @@ from hermes_finance.services.source_trade_identity import (
     repo_return_identities,
     trade_observation_conflict,
 )
+from hermes_finance.statement_import.investment_money import parse_investment_money_security
 from hermes_finance.statement_import.money import normalize_currency
 from hermes_finance.statement_import.mybroker import PROVIDER, MyBrokerError, digest
 
@@ -305,10 +306,6 @@ def payout_attribution(
         reference = source_reference(view["id"], raw)
         if isin := analytical_payouts.get(reference):
             if saved["classification"] == "coupon":
-                from hermes_finance.statement_import.investment_money import (
-                    parse_investment_money_security,
-                )
-
                 security = parse_investment_money_security(saved["narrative"])
                 # The clean reader may estimate by issuer alone. That does not
                 # establish an exact issue for reconciling a booked receipt.
@@ -356,8 +353,6 @@ def payout_attribution(
             return scope, "registration_scope", ("payout_link_missing",)
         return None, "persisted_link", ("payout_link_missing",)
     if analytical_payouts is not None and saved["classification"] == "dividend":
-        from hermes_finance.statement_import.investment_money import parse_investment_money_security
-
         if _is_nkd(saved["operation"] + " " + saved["narrative"]):
             return None, "clean_dividend_unattributed", ("payout_classification_conflict",)
         security = parse_investment_money_security(saved["narrative"])
@@ -402,8 +397,6 @@ def payout_attribution(
         text = saved["operation"] + " " + saved["narrative"]
         if _is_nkd(text):
             return None, "clean_coupon_unattributed", ("payout_classification_conflict",)
-        from hermes_finance.statement_import.investment_money import parse_investment_money_security
-
         if parse_investment_money_security(saved["narrative"]) is not None:
             # A complete issue narrative rejected by analytical validation must
             # not be revived by a different identifier in the operation text.
@@ -1118,7 +1111,7 @@ def read_events(
             else ()
         )
         tax = None
-        if kind == "DIVIDEND" and parse_money_security(saved["narrative"]) is not None:
+        if kind == "DIVIDEND" and parse_investment_money_security(saved["narrative"]) is not None:
             withholding = re.search(
                 r"Удержан налог ([0-9]+(?:[.,][0-9]{1,2})?) руб", saved["narrative"], re.IGNORECASE
             )

@@ -245,13 +245,10 @@ def card_reconciliation(session, account, isin):
     check = PayoutReconciliation(session, account_id=link["financial_account_id"])
     if not check._cash:
         return []
-    detail = account["detail"]
-    analyses = {isin: detail["analysis"]} if detail and account.get("clean") else {}
-    if (
-        account.get("clean")
-        and account["period"]
-        and any(instrument and instrument.isin != isin for _, _, instrument, _, _ in check._cash)
-    ):
+    # A second observation may belong to an issue without any booked flows.
+    # Use the entire linked account just as the export does, even for one ISIN.
+    analyses = {}
+    if account.get("clean") and account["period"]:
         try:
             result = read_instrument_returns(
                 session,
@@ -266,9 +263,7 @@ def card_reconciliation(session, account, isin):
             pass
         else:
             analyses.update(
-                (item.isin, item.analysis)
-                for item in result.instruments
-                if item.isin != isin and item.analysis
+                (item.isin, item.analysis) for item in result.instruments if item.analysis
             )
     for issue, analysis in analyses.items():
         for event, _, leg in credited_payout_legs(analysis, issue):
