@@ -1,0 +1,146 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { FullAnalysis, DiaryLine } from "../../api/diaryAnalysis";
+import { DiaryLife } from "./DiaryLife";
+
+beforeEach(() => {
+  if (!HTMLDialogElement.prototype.showModal) {
+    HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+    HTMLDialogElement.prototype.close = function () {
+      this.open = false;
+    };
+  }
+});
+afterEach(() => vi.unstubAllGlobals());
+
+const row: DiaryLine = {
+  ref: "e1",
+  category: "Телефон",
+  original: "Телефон",
+  amount: "25000.01",
+  source: "alfa_csv",
+  date: "2026-01-19",
+  cadence: "unknown",
+  reason: "unclassified",
+  event: null,
+  pending: false,
+  mortgage: null,
+  group: "Без группы",
+  alias_group: null,
+  bucket: "unknown",
+  recurring_hint: true,
+  suggestions: ["Техника", "Связь"],
+  edit: { cadence: null, event: null, group_name: null, refund_of: null, mortgage: null },
+};
+function setup() {
+  const data = {
+    month: "2026-01",
+    limits: [],
+    comparison: { comparable: false },
+    life: {
+      known: row.amount,
+      ordinary: "0.00",
+      unknown: row.amount,
+      one_off: "0.00",
+      events: "0.00",
+      subscriptions: "0.00",
+      threshold: "25000.00",
+      large: [
+        {
+          ...row,
+          description: "Покупка",
+          refunds: [{ month: "2026-02", ref: "e2", amount: "-500.00" }],
+          net: "24500.01",
+        },
+      ],
+      groups: [],
+      event_totals: [],
+    },
+    editor: {
+      revision: "before",
+      rows: [row],
+      events: [],
+      groups: ["Техника", "Связь"],
+      purchases: [],
+    },
+  } as unknown as FullAnalysis;
+  const calls: { method: string; payload: Record<string, unknown> }[] = [];
+  const cache = new QueryClient();
+  let read = false;
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    calls.push({
+      method: init.method ?? "GET",
+      payload: init.body ? JSON.parse(String(init.body)) : null,
+    });
+    if (path.endsWith("preview"))
+      return Response.json({
+        target: "Техника",
+        refs: ["e1"],
+        months: 1,
+        count: 1,
+        amount: row.amount,
+        before: "0.00",
+        after: row.amount,
+      });
+    if (init.method === "PUT") return Response.json({ revision: "after" });
+    if (!read) {
+      read = true;
+      throw new Error("read failed");
+    }
+    return Response.json({ ...data, editor: { ...data.editor, revision: "after" } });
+  });
+  render(
+    <QueryClientProvider client={cache}>
+      <MemoryRouter initialEntries={["/v2/spending/analysis?month=2026-01"]}>
+        <DiaryLife data={data} previous={null} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return { calls, user: userEvent.setup(), cache };
+}
+
+it("previews a mapping with source and sum, then retries readback without writing twice", async () => {
+  const { calls, user, cache } = setup();
+  expect(screen.getByText(/24\s500,01/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Разобрать операцию 1" }));
+  const dialog = within(screen.getByRole("dialog", { name: "Настройки разбора" }));
+  await user.selectOptions(dialog.getByLabelText("Область изменения"), "alias");
+  await user.click(dialog.getByRole("button", { name: "Техника" }));
+  await user.click(dialog.getByRole("button", { name: "Показать изменения" }));
+  expect(await dialog.findByText(/Общая сумма не изменится/)).toHaveTextContent(/25\s000,01/);
+  expect(calls.map((c) => c.method)).toEqual(["POST"]);
+  await user.click(dialog.getByRole("button", { name: "Сохранить" }));
+  expect(await dialog.findByRole("alert")).toHaveTextContent(/приняты/);
+  await user.click(dialog.getByRole("button", { name: "Проверить сохранение" }));
+  expect(await screen.findByRole("status")).toHaveTextContent(/сохранены/);
+  expect(calls.map((c) => c.method)).toEqual(["POST", "PUT", "GET", "GET"]);
+  expect(calls[1].payload).toEqual({
+    revision: "before",
+    kind: "alias",
+    ref: "e1",
+    group_name: "Техника",
+  });
+  expect(
+    cache.getQueryData<FullAnalysis>(["spending", "analysis", "2026-01", null])?.editor.revision,
+  ).toBe("after");
+});
+
+it("keeps the subscription, event and individual group independent", async () => {
+  const { calls, user } = setup();
+  await user.click(screen.getByRole("button", { name: /Покупка · № 1/ }));
+  await user.selectOptions(screen.getByLabelText("Регулярность"), "subscription");
+  await user.type(within(screen.getByRole("dialog")).getByLabelText("Событие"), "Поездка");
+  await user.click(screen.getByRole("button", { name: "Связь" }));
+  await user.click(screen.getByRole("button", { name: "Сохранить" }));
+  expect(calls[0].payload).toMatchObject({
+    kind: "mark",
+    cadence: "subscription",
+    event: "Поездка",
+    group_name: "Связь",
+  });
+});

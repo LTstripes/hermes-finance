@@ -16299,3 +16299,56 @@ write invalidation covers the summary and cancels inactive neighbour prefetches.
   строкой или null, полноту по месяцу и счёту, состав и основания расчёта за окно.
   `twrr_percentage_points` выражено в процентных пунктах, `xirr_fraction` в долях.
   Самый длинный интервал в отчёте ограничен датой выбранного снимка.
+
+### Diary analysis and source comparability
+
+`GET /api/spending/analysis/{month}?previous=YYYY-MM` reads a single snapshot
+of the authoritative signed ledger. The default reference is the preceding
+calendar month. Both review files carry `analysis` per month, with decimal RUB
+strings. The financial file also includes `analysis.financial`. Missing source
+rows yield `missing`. A stored zero with uncertain provenance or an undated
+zero net against positive salary after withholding is `ambiguous_zero`.
+Keep the raw amount for reconciliation. A known subset is `partial`.
+Original integer amounts in expense reconciliation remain unchanged.
+Tax estimates use the read-only salary snapshot and its opening balance.
+Payment dates and recognized statement credits are separate dimensions.
+
+`pair_scope.comparable_months` concerns a single month across files.
+`analysis.comparison` concerns two months within one history. Require full
+statement periods, resolved decisions, no pending payments, identical accounts
+and matching manual sources. Account references are local to the read.
+`current_bank` and `previous_bank` include only complete common accounts,
+excluding manual additions. An unknown coverage period has null gaps.
+
+Migration `0088_diary_analysis` adds nullable evidence through separate tables
+without a historical backfill. `property_balance_sources` records the snapshot
+date of a new or changed balance and an explicit `confirm_balance` on a DRAFT
+property update. A clone carries the source date. A legacy balance retains
+its amount and an unknown observation date. A movement needs consecutive
+confirmed snapshots of the same single property and is never a breakdown
+of the payment. A confirmed link replaces the rounded expense by its paid
+amount once. The mortgage scenario uses the contract only if a regular
+payment is missing and no competing candidate needs review. It creates no
+bank row, liquid debt or principal adjustment. Property notes are local
+and excluded from the new financial review.
+
+`diary_analysis_marks` stores optional cadence, mortgage role, event, group
+and refund decisions. A purchase receipt includes its signed amount, identity
+and duplicate multiplicity. A refund references the original receipt. Recheck
+dates, inclusion, pending status and available refund balance before linking.
+The diary keeps both cash dates. `diary_analysis_groups` maps source plus
+original and effective category to an owner group. Individual choices take
+precedence. `diary_analysis_preferences` stores the large-purchase threshold
+in kopecks, default 2 500 000. `POST /api/spending/analysis/{month}/preview`
+reads a proposed grouping. `PUT /api/spending/analysis/{month}` requires
+the current revision under a SQLite writer reservation. Neither endpoint
+changes month facts, schedules, import choices or Close eligibility.
+
+The signed `life.known` subtotal partitions into `events`, `ordinary`
+(regular or subscription outside events), `one_off` and `unknown`.
+Large purchases, groups and subscriptions overlap these totals. Linked
+refunds reduce the disclosed net cost across months. In paired spending
+exports `life.lines[].ref` matches `ledger.contributions[].ref` within the
+month. Other files disclose individual large purchases only. Safe labels
+come from a closed vocabulary. Other categories, groups and event names
+use file-local aliases. Expense and plan notes stay local.

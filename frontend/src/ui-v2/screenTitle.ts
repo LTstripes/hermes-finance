@@ -23,6 +23,7 @@ const TITLES: Record<string, string> = {
   "/v2/spending/reserve": "Подушка безопасности",
   "/v2/spending/import": "Загрузка расходов",
   "/v2/spending/rules": "Категории и правила",
+  "/v2/spending/analysis": "Разбор расходов",
 };
 
 export function screenTitle(pathname: string) {

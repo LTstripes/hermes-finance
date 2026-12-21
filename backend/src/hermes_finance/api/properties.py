@@ -38,6 +38,7 @@ class PropertyUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     estimated_value: MoneyValue | None = None
     mortgage_balance: MoneyValue | None = None
+    confirm_balance: bool = False
     monthly_payment: MoneyValue | None = None
     mortgage_annual_rate: str | None = Field(default=None, min_length=1)
     notes: str | None = Field(default=None, max_length=2000)
@@ -136,6 +137,7 @@ def update_property(
         mortgage_balance=_amount(payload.mortgage_balance)
         if payload.mortgage_balance is not None
         else None,
+        confirm_balance=payload.confirm_balance,
         monthly_payment=_amount(payload.monthly_payment)
         if payload.monthly_payment is not None
         else None,

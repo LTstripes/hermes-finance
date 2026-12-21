@@ -1,0 +1,505 @@
+"""Independent analysis dimensions over counted rows. Never modifies the ledger."""
+
+from collections import Counter, defaultdict
+
+from hermes_finance.domain import RubleAmount
+from hermes_finance.persistence import SpendingPaymentOccurrence, SpendingPaymentRule
+from hermes_finance.persistence_diary_analysis import DiaryGroup, DiaryMark, DiaryPreferences
+from hermes_finance.services import spending_diary as diary
+from hermes_finance.services.diary_analysis import rub
+from hermes_finance.services.diary_analysis_mortgage import payment_kind
+from hermes_finance.services.spending_insights import _source
+from hermes_finance.services.spending_payment_rules import _occurrence_evidence, _target
+from hermes_finance.spending_files import digest, month_bounds, normalize
+
+DEFAULT_THRESHOLD = 25000 * 100
+GROUPS = (
+    "Продукты",
+    "Кафе и рестораны",
+    "Питание",
+    "Связь",
+    "Техника",
+    "Жильё",
+    "Ипотека",
+    "ЖКХ",
+    "Дом",
+    "Транспорт",
+    "Здоровье",
+    "Образование",
+    "Подписки",
+    "Путешествия",
+    "Спорт",
+    "Одежда",
+    "Книги",
+    "Хобби",
+    "Красота",
+    "Досуг",
+    "Подарки",
+    "Прочее",
+)
+SAFE = set(GROUPS) | {
+    "Рестораны",
+    "Кафе",
+    "Аптеки",
+    "Супермаркеты",
+    "Электроника",
+    "Одежда и обувь",
+    "Покупки",
+    "Развлечения",
+    "Товары для дома",
+    "Быт",
+    "Коммунальные услуги",
+    "Такси",
+    "Интернет",
+    "Мобильная связь",
+    "Медицина",
+    "Услуги",
+    "Авто",
+    "АЗС",
+    "Финансы",
+    "Платежи",
+    "Другие расходы",
+    "Другое",
+    "Без категории",
+    "Без группы",
+}
+SUGGESTIONS = {
+    "телефон": ["Связь", "Техника"],
+    "мобильная связь": ["Связь"],
+    "интернет": ["Связь"],
+    "телефония": ["Связь"],
+    "электроника": ["Техника"],
+    "кафе": ["Кафе и рестораны", "Питание"],
+    "рестораны": ["Кафе и рестораны", "Питание"],
+    "супермаркеты": ["Продукты"],
+    "аптеки": ["Здоровье"],
+    "такси": ["Транспорт"],
+}
+EMPTY = dict(cadence=None, mortgage=None, event=None, group_name=None, refund_of=None)
+
+
+def _group(item, alias_group):
+    return (
+        item["edit"]["group_name"]
+        or alias_group
+        or (item["category"] if item["category"] in GROUPS else "Без группы")
+    )
+
+
+def _receipt(month, item, op, frequencies):
+    # Distinct repeat purchases are distinguishable only while multiplicity remains stable.
+    identity = [month, item["source"], item["id"], item["amount_kopecks"], item["date"]]
+    if op:
+        identity.extend(
+            [op["fingerprint"], op["ordinal"], frequencies[op["source"], op["fingerprint"]]]
+        )
+    else:
+        identity.append(item["category"])
+    return digest(identity)
+
+
+def _sum(rows):
+    return sum(r["value"] for r in rows)
+
+
+def _ref(row):
+    return row["month"] + ":" + row["ref"]
+
+
+def _slice(row):
+    if row["event"]:
+        return "events"
+    if row["cadence"] in {"regular", "subscription"}:
+        return "ordinary"
+    return row["cadence"]
+
+
+def _breakdown(rows, known):
+    buckets = defaultdict(int)
+    for row in rows:
+        buckets[_slice(row)] += row["value"]
+    return {
+        name: rub(buckets[name]) if known else None
+        for name in ("ordinary", "events", "one_off", "unknown")
+    }
+
+
+def _dimensions(rows, field, mapper):
+    groups = defaultdict(list)
+    for row in rows:
+        if row[field]:
+            groups[row[field]].append(row)
+    return [
+        dict(
+            name=mapper(key),
+            amount=rub(_sum(items)),
+            count=len(items),
+            refunds=rub(sum(min(0, row["value"]) for row in items)),
+        )
+        for key, items in sorted(groups.items(), key=lambda pair: -_sum(pair[1]))
+    ]
+
+
+class LifeLedger:
+    """Build the same opaque references for the local screen and both review downloads."""
+
+    def __init__(self, history):
+        self.history = history
+        session = history.session
+        self.rows = defaultdict(list)
+        self.receipts = {}
+        self.refs = {}
+        self.refunds = defaultdict(list)
+        self.events = {}
+        self.group_labels = {}
+        self.categories = {}
+        self.peers = defaultdict(set)
+        self.marks = {m.receipt: m for m in diary._objects(session, DiaryMark)}
+        self.groups = {g.alias: g.group_name for g in diary._objects(session, DiaryGroup)}
+        pref = session.get(DiaryPreferences, 1)
+        self.threshold = pref.threshold_kopecks if pref else DEFAULT_THRESHOLD
+        rules = diary._objects(session, SpendingPaymentRule)
+        recurring = {r.id for r in rules if not r.archived and (r.repeat or r.was_recurring)}
+        self.anchors = {_target(r) for r in rules if r.id in recurring}
+        self.occurrences = {
+            _target(o): o.evidence
+            for o in diary._objects(session, SpendingPaymentOccurrence)
+            if o.decision == "payment" and o.rule_id in recurring
+        }
+        for key in history.months:
+            self._month(key)
+        for row in self.receipts.values():
+            if row["refund_receipt"]:
+                self._attach(row)
+
+    def category(self, name):
+        # The aliases of all live diary categories are allocated before frozen/plan-only labels.
+        if name in SAFE:
+            return name
+        return self.categories.setdefault(name, f"Категория {len(self.categories) + 1}")
+
+    def _month(self, key):
+        month = self.history.month(key)
+        ops = {o["id"]: o for o in self.history.window.operations[key]}
+        frequencies = Counter((op["source"], op["fingerprint"]) for op in ops.values())
+        expenses = self.history.window.expenses
+        linked = {
+            i: expenses[link["expense_entry_id"]]
+            for link in month["links"]
+            if link["confirmed"]
+            for i in link["operation_ids"]
+        }
+        for n, item in enumerate(month["contributions"], 1):
+            value = item["amount_kopecks"]
+            report = item["source"] == "expense_entries"
+            op = None if report else ops[item["id"]]
+            entry = expenses[item["id"]] if report else linked.get(item["id"])
+            receipt = _receipt(key, item, op, frequencies)
+            mark = self.marks.get(receipt)
+            edit = {name: getattr(mark, name, None) for name in EMPTY}
+            original = op["category"] if op else item["category"]
+            category = item["category_name"]
+            self.category(category)
+            alias = digest([item["source"], normalize(original), normalize(category)])
+            title = op["description"] if op else item["category"]
+            target = (_source(item), item["id"])
+            mortgage = payment_kind(item, op, entry, mark)
+            cadence = edit["cadence"]
+            reason = "owner"
+            if not cadence:
+                if mortgage:
+                    cadence = "one_off" if mortgage == "early" else "regular"
+                    reason = "mortgage"
+                elif entry and entry.is_recurring:
+                    cadence, reason = "regular", "report"
+                elif target in self.anchors or self.occurrences.get(target) == _occurrence_evidence(
+                    {**item, "title": title}
+                ):
+                    cadence, reason = "regular", "schedule"
+                else:
+                    cadence, reason = "unknown", "unclassified"
+            event = edit["event"]
+            if event:
+                self.events.setdefault(event, f"Событие {len(self.events) + 1}")
+            # Suggestions require comparable amounts AND purpose in distinct months.
+            peer = (item["source"], normalize(category), value, op["merchant_key"] if op else "")
+            if value > 0 and not item["pending"] and (not op or op["merchant_key"]):
+                self.peers[peer].add(key)
+            row = dict(
+                month=key,
+                ref=f"e{n}",
+                receipt=receipt,
+                alias=alias,
+                edit=edit,
+                source=item["source"],
+                operation_id=None if report else item["id"],
+                entry_id=item["id"] if report else None,
+                date=item["date"].isoformat() if item["date"] else None,
+                value=value,
+                category=category,
+                original=original,
+                alias_group=self.groups.get(alias),
+                event=event,
+                cadence=cadence,
+                reason=reason,
+                mortgage=mortgage,
+                peer=peer,
+                pending=item["pending"],
+                refund_receipt=edit["refund_of"],
+                linked_entry=entry if not report else None,
+            )
+            row["group"] = _group(row, row["alias_group"])
+            if row["group"] not in SAFE:
+                self.group_labels.setdefault(row["group"], f"Группа {len(self.group_labels) + 1}")
+            self.rows[key].append(row)
+            self.receipts[receipt] = row
+            self.refs[_ref(row)] = row
+
+    def _attach(self, row):
+        purchase = self.receipts.get(row["refund_receipt"])
+        if not purchase or purchase["pending"]:
+            row["reason"] = "lost_link"
+            row["edit"]["refund_of"] = None
+            return
+        self.refunds[purchase["receipt"]].append(row)
+        row.update(
+            group=purchase["group"],
+            event=purchase["event"],
+            cadence=purchase["cadence"],
+            reason="refund",
+        )
+        row["edit"]["refund_of"] = _ref(purchase)
+
+    def _large(self, row, group):
+        linked = self.refunds[row["receipt"]]
+        kind = {
+            "subscription": "Подписка",
+            "regular": "Регулярный расход",
+            "one_off": "Разовая покупка",
+            "unknown": "Покупка",
+        }[row["cadence"]]
+        return dict(
+            ref=row["ref"],
+            date=row["date"],
+            source=row["source"],
+            group=group,
+            description="Ипотечный платёж" if row["mortgage"] else kind,
+            amount=rub(row["value"]),
+            refunds=[dict(month=r["month"], ref=r["ref"], amount=rub(r["value"])) for r in linked],
+            net=rub(row["value"] + _sum(linked)),
+        )
+
+    def summary(self, key, comparison, *, local=False, ledger=False):
+        rows = self.rows[key]
+        known = self.history.coverage(key)["diary"]["amount"]
+        result = _breakdown(rows, known is not None)
+        previous = self.rows.get(comparison["previous"], [])
+        comparable = comparison["comparable"] and all(
+            _slice(row) != "unknown" for row in (*rows, *previous)
+        )
+        previous_total = _breakdown(previous, comparable)["ordinary"]
+
+        def group(name):
+            return name if local else self.group_labels.get(name, name)
+
+        def event(name):
+            return name if local else self.events[name]
+
+        result.update(
+            known=known,
+            ordinary_comparable=comparable,
+            previous_ordinary=previous_total,
+            basis="known_subtotal",
+            ordinary_basis="regular_excluding_events",
+            subscriptions=rub(_sum(r for r in rows if r["cadence"] == "subscription"))
+            if known is not None
+            else None,
+            groups=_dimensions(rows, "group", group),
+            event_totals=_dimensions(rows, "event", event),
+            threshold=rub(self.threshold),
+            detail="ledger" if ledger else "threshold",
+            large=[
+                self._large(r, group(r["group"]))
+                for r in sorted(rows, key=lambda r: -r["value"])
+                if r["value"] >= self.threshold
+            ],
+        )
+        if ledger:
+            result["lines"] = [
+                dict(
+                    ref=r["ref"],
+                    group=group(r["group"]),
+                    cadence=r["cadence"],
+                    reason=r["reason"],
+                    event=event(r["event"]) if r["event"] else None,
+                    refund_of=r["edit"]["refund_of"],
+                    bucket=_slice(r),
+                )
+                for r in rows
+            ]
+        return result
+
+    def revision(self, key):
+        return digest(
+            [
+                key,
+                self.history.session.info.get("source_intake_epoch"),
+                self.threshold,
+                [
+                    (
+                        r["receipt"],
+                        r["alias"],
+                        r["edit"],
+                        r["alias_group"],
+                        r["cadence"],
+                        r["pending"],
+                        r["mortgage"],
+                        r["reason"],
+                    )
+                    for r in self.receipts.values()
+                ],
+            ]
+        )
+
+    def editor(self, key):
+        rows = self.rows[key]
+        output = []
+        for row in rows:
+            item = {
+                k: row[k]
+                for k in (
+                    "ref",
+                    "source",
+                    "date",
+                    "original",
+                    "category",
+                    "alias_group",
+                    "group",
+                    "event",
+                    "cadence",
+                    "reason",
+                    "pending",
+                    "mortgage",
+                    "edit",
+                )
+            }
+            suggestions = [
+                g for g in SUGGESTIONS.get(row["category"].casefold(), []) if g != row["group"]
+            ]
+            output.append(
+                dict(
+                    **item,
+                    bucket=_slice(row),
+                    amount=rub(row["value"]),
+                    suggestions=suggestions,
+                    recurring_hint=row["cadence"] == "unknown" and len(self.peers[row["peer"]]) > 1,
+                )
+            )
+        return dict(
+            revision=self.revision(key),
+            rows=output,
+            events=sorted(self.events),
+            groups=list(GROUPS) + sorted(self.group_labels),
+            purchases=[
+                dict(
+                    ref=_ref(r),
+                    date=r["date"],
+                    group=r["group"],
+                    category=r["category"],
+                    amount=rub(r["value"]),
+                )
+                for r in reversed(list(self.receipts.values()))
+                if r["value"] > 0 and not r["pending"] and r["month"] <= key
+            ]
+            if any(r["value"] < 0 for r in rows)
+            else [],
+        )
+
+
+def _check_refund(life, row, pair):
+    purchase = life.refs.get(pair)
+    if not purchase or purchase["value"] <= 0 or purchase["pending"] or row["pending"]:
+        raise ValueError("Выбери проведённую покупку и проведённый возврат.")
+    if purchase["month"] > row["month"] or (
+        purchase["date"] and row["date"] and purchase["date"] > row["date"]
+    ):
+        raise ValueError("Покупка не может быть позже возврата.")
+    previous = [r for r in life.refunds[purchase["receipt"]] if r is not row]
+    if purchase["value"] + row["value"] + _sum(previous) < 0:
+        raise ValueError("Сумма возвратов превышает стоимость покупки.")
+    return purchase["receipt"]
+
+
+def _alias_preview(life, key, row, name):
+    # A linked refund follows its original purchase even across months and accounts.
+    moved = []
+    for item in life.receipts.values():
+        source = life.receipts.get(item["refund_receipt"], item)
+        if source["alias"] != row["alias"] or source["edit"]["group_name"]:
+            continue
+        if item["group"] != _group(source, name):
+            moved.append(item)
+    here = [item for item in moved if item["month"] == key]
+    target = _group(row, name)
+    prior = _sum(item for item in life.rows[key] if item["group"] == target)
+    return dict(
+        count=len(moved),
+        months=len({r["month"] for r in moved}),
+        refs=[r["ref"] for r in here],
+        amount=rub(_sum(here)),
+        target=target,
+        before=rub(prior),
+        after=rub(prior + _sum(here)),
+    )
+
+
+def edit_analysis(session, month, change, *, preview=False):
+    from hermes_finance.services.diary_analysis import DiaryHistory
+
+    month_bounds(month)
+    life = LifeLedger(DiaryHistory(session))
+    if change["revision"] != life.revision(month):
+        raise diary.PreviewChanged("Расходы или пометки изменились. Перечитай разбор.")
+    kind = change["kind"]
+    if kind == "threshold":
+        threshold = RubleAmount.from_api(change["amount"]).kopecks
+        if not 1 <= threshold <= 9223372036854775807:
+            raise ValueError("Задай положительный порог в рублях и копейках.")
+        session.merge(DiaryPreferences(id=1, threshold_kopecks=threshold))
+    else:
+        item = life.refs.get(month + ":" + change["ref"])
+        if not item:
+            raise ValueError("Операция больше не входит в расходы месяца.")
+        group = (change.get("group_name") or "").strip() or None
+        if kind == "alias":
+            if item["reason"] == "refund" or item["edit"]["group_name"]:
+                raise ValueError("Сначала убери индивидуальную группу или открой исходную покупку.")
+            if preview:
+                return _alias_preview(life, month, item, group)
+            if group:
+                session.merge(DiaryGroup(alias=item["alias"], group_name=group))
+            elif saved := session.get(DiaryGroup, item["alias"]):
+                session.delete(saved)
+        else:
+            data = {k: change.get(k) for k in EMPTY}
+            data["group_name"] = group
+            data["event"] = (data["event"] or "").strip() or None
+            if data["refund_of"]:
+                if item["value"] >= 0 or any(v for k, v in data.items() if k != "refund_of"):
+                    raise ValueError("Связанный возврат учитывается по разметке исходной покупки.")
+                data["refund_of"] = _check_refund(life, item, data["refund_of"])
+            if data["mortgage"] and item["value"] <= 0:
+                raise ValueError("Ипотечный платёж должен быть положительным.")
+            if any(data.values()):
+                session.merge(
+                    DiaryMark(
+                        receipt=item["receipt"],
+                        operation_id=item["operation_id"],
+                        entry_id=item["entry_id"],
+                        **data,
+                    )
+                )
+            elif saved := session.get(DiaryMark, item["receipt"]):
+                session.delete(saved)
+    session.flush()
+    return dict(revision=LifeLedger(DiaryHistory(session)).revision(month))

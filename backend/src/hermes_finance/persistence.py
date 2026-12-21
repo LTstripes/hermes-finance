@@ -37,6 +37,10 @@ class Base(DeclarativeBase):
     pass
 
 
+# Register optional diary annotations for the same metadata and Alembic target.
+from hermes_finance import persistence_diary_analysis as _diary_analysis  # noqa: E402,F401
+
+
 class SpendingReservePlan(Base):
     __tablename__ = "spending_reserve_plans"
     __table_args__ = (

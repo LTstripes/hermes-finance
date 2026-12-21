@@ -54,6 +54,7 @@ from hermes_finance.persistence import (
     ReportingMonth,
     SavingAllocation,
 )
+from hermes_finance.persistence_diary_analysis import PropertyBalanceSource
 from hermes_finance.services.reporting_months import (
     ReportingMonthNotFoundError,
     get_reporting_month_by_period,
@@ -203,15 +204,26 @@ def _copy_properties(session: Session, *, source_id: int, target_id: int) -> Non
         select(PropertySnapshot).where(PropertySnapshot.reporting_month_id == source_id)
     )
     for row in rows:
+        copy = PropertySnapshot(
+            reporting_month_id=target_id,
+            name=row.name,
+            estimated_value_kopecks=row.estimated_value_kopecks,
+            mortgage_balance_kopecks=row.mortgage_balance_kopecks,
+            monthly_payment_kopecks=row.monthly_payment_kopecks,
+            mortgage_annual_rate_basis_points=row.mortgage_annual_rate_basis_points,
+            notes=row.notes,
+        )
+        session.add(copy)
+        session.flush()
+        source = session.get(PropertyBalanceSource, row.id)
         session.add(
-            PropertySnapshot(
-                reporting_month_id=target_id,
-                name=row.name,
-                estimated_value_kopecks=row.estimated_value_kopecks,
-                mortgage_balance_kopecks=row.mortgage_balance_kopecks,
-                monthly_payment_kopecks=row.monthly_payment_kopecks,
-                mortgage_annual_rate_basis_points=row.mortgage_annual_rate_basis_points,
-                notes=row.notes,
+            PropertyBalanceSource(
+                property_id=copy.id,
+                origin="carried",
+                observed_on=source.observed_on
+                if source and source.balance_kopecks == row.mortgage_balance_kopecks
+                else None,
+                balance_kopecks=row.mortgage_balance_kopecks,
             )
         )
 

@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from hermes_finance.domain import FINANCIAL_ROUNDING, PercentageRate, RubleAmount
 from hermes_finance.persistence import PropertySnapshot
+from hermes_finance.persistence_diary_analysis import PropertyBalanceSource
 from hermes_finance.services._guard import (
     require_editable_child_month,
     require_editable_reporting_month,
@@ -105,6 +106,18 @@ def mortgage_coverage(
     return percentage, gap
 
 
+def _record_balance(session, snapshot, observed_on):
+    session.flush()
+    session.merge(
+        PropertyBalanceSource(
+            property_id=snapshot.id,
+            origin="confirmed",
+            observed_on=observed_on,
+            balance_kopecks=snapshot.mortgage_balance_kopecks,
+        )
+    )
+
+
 def create_property_snapshot(
     session: Session,
     *,
@@ -116,7 +129,7 @@ def create_property_snapshot(
     mortgage_annual_rate: PercentageRate | str | None = None,
     notes: str | None = None,
 ) -> PropertySnapshot:
-    require_editable_reporting_month(session, reporting_month_id)
+    month = require_editable_reporting_month(session, reporting_month_id)
     snapshot = PropertySnapshot(
         reporting_month_id=reporting_month_id,
         name=_normalize_text(name, field="name"),
@@ -129,6 +142,7 @@ def create_property_snapshot(
         notes=notes,
     )
     session.add(snapshot)
+    _record_balance(session, snapshot, month.snapshot_date)
     session.commit()
     session.refresh(snapshot)
     return snapshot
@@ -141,12 +155,14 @@ def update_property_snapshot(
     name: str | None = None,
     estimated_value: RubleAmount | str | None = None,
     mortgage_balance: RubleAmount | str | None = None,
+    confirm_balance: bool = False,
     monthly_payment: RubleAmount | str | None = None,
     mortgage_annual_rate: PercentageRate | str | None | object = _UNSET,
     notes: str | None = None,
 ) -> PropertySnapshot:
     snapshot = get_property_snapshot(session, snapshot_id)
-    require_editable_child_month(session, snapshot)
+    month = require_editable_child_month(session, snapshot)
+    previous = snapshot.mortgage_balance_kopecks
     if name is not None:
         snapshot.name = _normalize_text(name, field="name")
     if estimated_value is not None:
@@ -168,6 +184,10 @@ def update_property_snapshot(
         )
     if notes is not None:
         snapshot.notes = notes
+    if mortgage_balance is not None and (
+        confirm_balance or previous != snapshot.mortgage_balance_kopecks
+    ):
+        _record_balance(session, snapshot, month.snapshot_date)
     session.commit()
     session.refresh(snapshot)
     return snapshot

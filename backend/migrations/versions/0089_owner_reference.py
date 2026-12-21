@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0089_owner_reference"
-down_revision = "0086_sber_spending"
+down_revision = "0088_diary_analysis"
 branch_labels = None
 depends_on = None
 
