@@ -5,6 +5,8 @@ import styles from "./InstrumentCard.module.css";
 import { dateLabel } from "./model";
 
 const reason = (codes: string[]) => {
+  if (codes.includes("instrument_currency_or_type_conflict"))
+    return "валюта или тип бумаги расходятся с данными для расчёта";
   if (codes.includes("instrument_account_periods_differ")) return "периоды не совпадают";
   if (codes.includes("valuation_dates_differ")) return "нет оценки на общую дату";
   if (codes.includes("future_dated_price")) return "цена получена позже даты оценки";
@@ -87,11 +89,16 @@ export function IsinOverview({ card }: { card: InstrumentCard }) {
   );
 }
 
-function executionLabel(row: HoldingReconciliation["executions"][number], date: string) {
+function executionLabel(
+  row: HoldingReconciliation["executions"][number],
+  data: HoldingReconciliation,
+) {
   if (row.return_status === "pending") return "Ожидает расчётов";
   if (row.return_status === "outside_period") return "Расчёты за пределами периода";
   if (row.return_status === "unavailable") return `Не учтено — ${reason(row.reason_codes)}`;
-  if (row.delivery_date && row.delivery_date > date) return "Поставка после снимка";
+  if (row.delivery_date && row.delivery_date > data.snapshot_date) return "Поставка после снимка";
+  if (row.delivery_date && row.delivery_date > data.period_end)
+    return "Поставка в следующем периоде";
   if (row.side === "buy" && row.remaining_quantity === null)
     return "Учтено в сумме, остаток лота неизвестен";
   return "Учтено";
@@ -100,11 +107,13 @@ function executionLabel(row: HoldingReconciliation["executions"][number], date: 
 export function ExecutionCheck({ account }: { account: InstrumentCard["accounts"][number] }) {
   const data = account.reconciliation;
   if (!data) return null;
+  const lateSnapshot = data.snapshot_date > data.period_end;
   return (
     <section className={styles.accountCheck}>
       <h3>Сверка остатка · {account.account_link?.label ?? account.label}</h3>
       <p>
-        {dateLabel(data.period_start)} – {dateLabel(data.snapshot_date)}
+        {dateLabel(data.period_start)} –{" "}
+        {dateLabel(lateSnapshot ? data.period_end : data.snapshot_date)}
         {data.history_start &&
           data.history_end &&
           ` · Выписки с ${dateLabel(data.history_start)} по ${dateLabel(data.history_end)}`}
@@ -143,10 +152,12 @@ export function ExecutionCheck({ account }: { account: InstrumentCard["accounts"
           "snapshot_return_quantity_conflict",
           "in_kind_value_unverified",
           "return_endpoint_unavailable",
+          "instrument_currency_or_type_conflict",
         ].includes(code),
       ) && <p className={styles.caveat}>Ограничение расчёта — {reason(data.reason_codes)}.</p>}
       <p>
-        Стоимость по снимку — {money(data.recorded_value_kopecks)}. Для расчёта доходности
+        Стоимость по снимку{lateSnapshot && ` на ${dateLabel(data.snapshot_date)}`} —{" "}
+        {money(data.recorded_value_kopecks)}. Для расчёта доходности
         {data.return_value_date && ` на ${dateLabel(data.return_value_date)}`} —{" "}
         {money(data.return_value_kopecks)}.
       </p>
@@ -178,7 +189,7 @@ export function ExecutionCheck({ account }: { account: InstrumentCard["accounts"
                   <td>
                     {row.remaining_quantity === null ? "—" : formatQuantity(row.remaining_quantity)}
                   </td>
-                  <td>{executionLabel(row, data.snapshot_date)}</td>
+                  <td>{executionLabel(row, data)}</td>
                 </tr>
               ))}
             </tbody>

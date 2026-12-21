@@ -27,6 +27,17 @@ from hermes_finance.services.positions import list_position_snapshots
 from hermes_finance.services.reporting_months import list_reporting_months
 from hermes_finance.statement_import.mybroker import PROVIDER
 
+_TYPE_CONFLICT = "instrument_currency_or_type_conflict"
+
+
+def _quantity_cutoff(month):
+    """A late valuation never extends the calendar month's movement window."""
+    return min(month.period_end, month.snapshot_date)
+
+
+def _compatible(instrument, observed_type):
+    return instrument.currency == "RUB" and observed_type in (None, instrument.instrument_type)
+
 
 @dataclass
 class Holding:
@@ -40,6 +51,7 @@ class Holding:
     reasons: set = field(default_factory=set)
     executions: list = field(default_factory=list)
     snapshot: object | None = None
+    snapshot_conflict: bool = False
     reconciliation: dict | None = None
     month_analysis: object | None = None
     unmatched_income: set = field(default_factory=set)
@@ -79,6 +91,7 @@ class Review:
     trades: list
     summaries: dict
     mapping_pairs: set
+    rejected_snapshots: set
 
 
 def exact_instruments(session, catalogue):
@@ -142,7 +155,10 @@ def _holdings(session, overview, sources, exact, months, month, *, isin=None, co
         )
         monthly = details
         if month:
-            period = {"start": month.period_start - timedelta(days=1), "end": month.snapshot_date}
+            period = {
+                "start": month.period_start - timedelta(days=1),
+                "end": _quantity_cutoff(month),
+            }
             if raw["period"] != period and raw["period"]["end"] >= month.period_start:
                 monthly = _account_details(session, {**raw, "period": period}, native_period=False)
         # Consider all competing observations even on the single-instrument card.
@@ -163,11 +179,8 @@ def _holdings(session, overview, sources, exact, months, month, *, isin=None, co
                 continue
             instrument = exact.get(code)
             reasons = set()
-            if instrument and (
-                instrument.currency != "RUB"
-                or item.get("instrument_type") not in (instrument.instrument_type, None)
-            ):
-                reasons.add("instrument_currency_or_type_conflict")
+            if instrument and not _compatible(instrument, item.get("instrument_type")):
+                reasons.add(_TYPE_CONFLICT)
                 instrument = None
             if scope in conflicts or "source_account_mapping_ambiguous" in link.get(
                 "reason_codes", ()
@@ -261,7 +274,7 @@ def _non_trade_changes(session, month):
     changes = defaultdict(list)
     for row in session.scalars(
         select(InKindMovement).where(
-            InKindMovement.event_date.between(month.period_start, month.snapshot_date)
+            InKindMovement.event_date.between(month.period_start, _quantity_cutoff(month))
         )
     ):
         for target, direction in ((row.source_account_id, -1), (row.destination_account_id, 1)):
@@ -277,14 +290,19 @@ def _reconcile(row, month, prior, movements):
     source = row.month_analysis or row.analysis
     opening_date = month.period_start - timedelta(days=1)
     opening = prior.quantity if prior else None
-    snapshot = row.snapshot
+    cutoff = _quantity_cutoff(month)
+    snapshot = row.snapshot if month.snapshot_date == cutoff else None
     closing = snapshot.quantity if snapshot else None
     basis = "snapshot" if snapshot else "unknown"
     reasons = set(row.reasons)
+    if month.snapshot_date > cutoff:
+        reasons.add("snapshot_after_period")
+    if row.snapshot_conflict:
+        reasons.add(_TYPE_CONFLICT)
     if source:
         if opening is None and source.opening_date == opening_date:
             opening = source.opening.quantity
-        if source.closing_date == month.snapshot_date and source.closing.quantity is not None:
+        if source.closing_date == cutoff and source.closing.quantity is not None:
             if closing is None:
                 closing = source.closing.quantity
                 basis = "proved_closed" if closing == 0 else "statement"
@@ -303,13 +321,20 @@ def _reconcile(row, month, prior, movements):
         reasons.add("return_endpoint_unavailable")
     if row.account_id is None or row.instrument_id is None:
         reasons.add("account_or_instrument_unlinked")
-    start, end = month.period_start.isoformat(), month.snapshot_date.isoformat()
+    start, end = month.period_start.isoformat(), cutoff.isoformat()
     sales = buys = Decimal(0)
     unknown = False
     for trace in row.executions:
         delivery = trace["delivery_date"]
-        if trace["return_status"] == "pending" or delivery and delivery > end:
-            reasons.add("settlement_after_snapshot" if delivery else "awaiting_settlement")
+        if trace["return_status"] == "pending":
+            reasons.add("awaiting_settlement")
+            continue
+        if delivery and delivery > end:
+            reasons.add(
+                "settlement_after_period"
+                if month.snapshot_date > cutoff
+                else "settlement_after_snapshot"
+            )
             continue
         if not delivery:
             unknown = True
@@ -334,7 +359,7 @@ def _reconcile(row, month, prior, movements):
             and event.current
             and event.counted
             and event.depository_settlement_date
-            and month.period_start <= event.depository_settlement_date <= month.snapshot_date
+            and month.period_start <= event.depository_settlement_date <= cutoff
             for identity, event in row.trade_events.items()
         ):
             unknown = True
@@ -347,7 +372,7 @@ def _reconcile(row, month, prior, movements):
             and event.current
             and event.counted
             and event.depository_settlement_date
-            and month.period_start <= event.depository_settlement_date <= month.snapshot_date
+            and month.period_start <= event.depository_settlement_date <= cutoff
         )
     other = sum(changes, Decimal(0)) if None not in changes else None
     if other is None:
@@ -372,7 +397,7 @@ def _reconcile(row, month, prior, movements):
     return {
         "period_start": start,
         "period_end": month.period_end.isoformat(),
-        "snapshot_date": end,
+        "snapshot_date": month.snapshot_date.isoformat(),
         "opening_quantity": decimal_quantity(opening),
         "purchases_quantity": decimal_quantity(buys) if known_trades else None,
         "sales_quantity": decimal_quantity(sales) if known_trades else None,
@@ -381,7 +406,7 @@ def _reconcile(row, month, prior, movements):
         "closing_quantity": decimal_quantity(closing),
         "closing_basis": basis,
         "quantity_matches": matches,
-        "recorded_value_kopecks": str(snapshot.market_value_kopecks) if snapshot else None,
+        "recorded_value_kopecks": str(row.snapshot.market_value_kopecks) if row.snapshot else None,
         "return_value_kopecks": row.item.get("closing_value", {}).get("value"),
         "return_value_date": row.period[1],
         "last_purchase_date": max((lot["date"] for lot in lots), default=None),
@@ -401,7 +426,9 @@ def _part(rows, key, *, valuation_date, same_period):
         value = known = None
         if key == "current_value":
             snap = row.snapshot
-            if snap:
+            if row.snapshot_conflict:
+                reasons.add(_TYPE_CONFLICT)
+            elif snap:
                 if snap.price_date > valuation_date:
                     reasons.add("future_dated_price")
                 else:
@@ -514,7 +541,11 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
     if month is None and months:
         month = _select_current(months)[0]
     previous = next(
-        (m for m in months if month and m.snapshot_date == month.period_start - timedelta(days=1)),
+        (
+            m
+            for m in months
+            if month and m.period_end == m.snapshot_date == month.period_start - timedelta(days=1)
+        ),
         None,
     )
     catalogue = {i.id: i for i in list_instruments(session)}
@@ -541,21 +572,40 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
         }
 
     snapshots, prior = index(month), index(previous)
+    rejected_snapshots = set()
     trades = []
     if month:
+        # Avoid creating another account for a rejected source row. Retain
+        # independent compatible snapshots of the issue on other accounts.
+        rejected_sources = {
+            (row.account_id, row.isin) for row in holdings.values() if _TYPE_CONFLICT in row.reasons
+        }
         extra = {
             identity: f"snapshot-account-{i}"
             for i, identity in enumerate(sorted({a for a, _ in snapshots}), 1)
         }
         for key, snap in snapshots.items():
-            issue = catalogue[snap.instrument_id].isin
+            instrument = catalogue[snap.instrument_id]
+            issue = instrument.isin
+            if not _compatible(instrument, snap.historical_instrument_type):
+                rejected_snapshots.add(key)
             if not issue or issue not in exact or (isin and issue != isin):
                 continue
             if key not in linked:
+                if (
+                    (snap.account_id, issue) in rejected_sources
+                    or (None, issue) in rejected_sources
+                    or instrument.currency != "RUB"
+                ):
+                    rejected_snapshots.add(key)
+                    continue
                 ref = extra[snap.account_id]
                 holding = Holding(ref, *key, issue, {}, None)
                 holdings[ref, issue] = linked[key] = holding
-            linked[key].snapshot = snap
+            if key in rejected_snapshots:
+                linked[key].snapshot_conflict = True
+            else:
+                linked[key].snapshot = snap
         for i, trade in enumerate(
             monthly_executions(session, month.period_start, month.period_end), 1
         ):
@@ -570,7 +620,12 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
         with localcontext() as ctx:
             ctx.prec = 200
             for row in holdings.values():
-                row.reconciliation = _reconcile(row, month, prior.get(row.key), movements)
+                opening = prior.get(row.key)
+                if opening and not _compatible(
+                    catalogue[opening.instrument_id], opening.historical_instrument_type
+                ):
+                    opening = None
+                row.reconciliation = _reconcile(row, month, opening, movements)
     groups = defaultdict(list)
     for row in holdings.values():
         groups[row.isin].append(row)
@@ -592,4 +647,5 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
         trades,
         summaries,
         mapping_pairs,
+        rejected_snapshots,
     )

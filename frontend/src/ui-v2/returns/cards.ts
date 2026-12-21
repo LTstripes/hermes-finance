@@ -102,6 +102,7 @@ export type IsinSummary = {
 
 export type HoldingReconciliation = {
   period_start: string;
+  period_end: string;
   snapshot_date: string;
   opening_quantity: string | null;
   purchases_quantity: string | null;

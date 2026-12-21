@@ -359,7 +359,7 @@ def _portfolio(session, sections, review, accounts, instruments, summarized):
         key = by_ref[item["account_ref"], item["instrument_ref"]]
         snap = review.snapshots[key]
         instrument = review.catalogue[key[1]]
-        holding = review.linked.get(key)
+        holding = review.linked.get(key) if key not in review.rejected_snapshots else None
         quote = quotes[key] = _quote(session, snap, review.month, instrument)
         _project_position(item, holding, snap, instrument.instrument_type, quote, review.month)
         if not snap.quantity:
@@ -367,7 +367,7 @@ def _portfolio(session, sections, review, accounts, instruments, summarized):
         active.add(instruments[key[1]])
         if instrument.instrument_type not in ("stock", "bond", "fund"):
             continue
-        if item["market_value"]["value"] is None:
+        if key in review.rejected_snapshots or item["market_value"]["value"] is None:
             missing += 1
             continue
         result = holding.item.get("pnl", {}) if holding else {}
@@ -476,6 +476,8 @@ def enrich_investment_review(
             " Snapshot-only account refs join via investment_coverage.snapshot_account_links."
             " Execution price and components are decimal source units in the execution currency"
             " except percent_of_face. Delivery determines inventory, not cash settlement."
+            " Quantities stop at the earlier of period_end and snapshot_date. A later recorded"
+            " valuation is retained separately and cannot prove the closing balance."
             " purchase_ref is local to the account and issue and remains a trace in compact mode."
             " remaining_quantity is the buy lot at history_end, not an extra position."
             " The two investment_coverage subtotals overlap and exclude unvalued positions."
