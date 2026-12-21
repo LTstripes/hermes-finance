@@ -324,3 +324,132 @@ def test_native_statement_only_uses_current_confirmed_full_value(database):
         p.market_value_kopecks += 1
         session.commit()
         assert position_value(session, p, month) == (None, "statement_unconfirmed")
+
+
+def test_manual_bond_without_accrual_does_not_become_exact_zero(tmp_path):
+    from hermes_finance.persistence import PositionSnapshot
+    from hermes_finance.services.flow_values import position_value
+
+    session, db, first, last, _ = _environment(tmp_path, closing_value="1100.00")
+    try:
+        month = session.get(ReportingMonth, last)
+        bond = session.scalar(
+            select(PositionSnapshot).where(PositionSnapshot.reporting_month_id == last)
+        )
+        assert position_value(session, bond, month) == (110000, None)
+        bond.accrued_interest_kopecks = None
+        session.commit()
+        _close_interval(session, first, last)
+        assert position_value(session, bond, month) == (None, "bond_basis_unknown")
+        result = review(session, START, END)
+        assert result["xirr_fraction"] is None and result["twrr_percentage_points"] is None
+        assert [p["reason"] for p in result["positions"]] == ["bond_basis_unknown"]
+    finally:
+        session.close()
+        db.engine.dispose()
+
+
+def test_native_bond_verified_clean_total_plus_interest_needs_no_guessed_unit(
+    database, monkeypatch
+):
+    from test_statement_import_mybroker_endpoints import (
+        _broker_month_apply,
+        _broker_month_preview,
+        _broker_month_setup,
+        broker_month_xml,
+    )
+
+    from hermes_finance.domain import RubleAmount
+    from hermes_finance.persistence import PositionSnapshot
+    from hermes_finance.services import broker_months
+    from hermes_finance.services.flow_values import position_value
+
+    # Simulate explicit NKD and clean total before acceptance, preserving
+    # the immutable receipt and all its checks on subsequent reads.
+    stage = broker_months.stage_native_position
+
+    def explicit(session, **values):
+        if values["asset_kind"] == "bond":
+            values.update(bond_nkd_basis="excluded", accrued_interest=RubleAmount(125))
+        return stage(session, **values)
+
+    monkeypatch.setattr(broker_months, "stage_native_position", explicit)
+    intent = _broker_month_setup(database, bond=True)
+    with TestClient(create_app(database=database)) as client:
+        xml = broker_month_xml(bond=True)
+        plan = _broker_month_preview(client, intent, xml)
+        assert _broker_month_apply(client, intent, plan, xml).status_code == 200
+    with database.session_factory() as session:
+        month = session.get(ReportingMonth, intent["reporting_month_id"])
+        p = session.scalar(
+            select(PositionSnapshot).where(PositionSnapshot.historical_instrument_type == "bond")
+        )
+        assert p.market_price_per_unit_kopecks is None
+        assert position_value(session, p, month) == (100126, None)
+        assert p.market_price_per_unit_kopecks is None
+        p.accrued_interest_kopecks = 126
+        session.commit()
+        assert position_value(session, p, month) == (None, "statement_unconfirmed")
+
+
+def test_monthly_statement_topups_stay_effective_on_initial_finite_membership(database):
+    from test_statement_import_mybroker import FILENAME
+    from test_statement_import_mybroker_endpoints import _money_apply, _money_decide, _money_setup
+
+    from hermes_finance.services.statement_top_ups import statement_top_up_totals
+
+    client, xml, intent, bond, _ = _money_setup(database)
+    originals = [(FILENAME, xml)]
+    with database.session_factory() as session:
+        _money_apply(session, _money_decide(session, intent, originals, bond), originals)
+        total = statement_top_up_totals(session)[0].known_top_ups
+    data = _read(client)
+    row = data["months"][0]["accounts"][0]
+    assert row["statement_top_ups_kopecks"] == str(total.kopecks)
+    assert row["portfolio_contributions_kopecks"] is None
+    if data["accounts"][0]["gap"]:
+        _write(
+            client,
+            dict(
+                kind="roster",
+                start=str(A),
+                end=str(B),
+                account_ids=[intent.account_id],
+                excluded_ids=[
+                    a["account_id"]
+                    for a in data["accounts"]
+                    if a["account_id"] != intent.account_id
+                ],
+            ),
+        )
+    row = _read(client)["months"][0]["accounts"][0]
+    assert row["statement_top_ups_kopecks"] == str(total.kopecks)
+    assert len(row["events"]) == 1 and row["events"][0]["scope"] == "unresolved"
+
+
+def test_accepted_bonus_and_fee_have_named_roles_and_no_owner_flow(database):
+    from test_broker_statement_evidence import accept_bookkeeping, existing_statement
+    from test_statement_import_mybroker import FILENAME
+
+    client, scope, raw, source = existing_statement(database, gift=True)
+    accept_bookkeeping(client, scope, raw, source)
+    files = {"file": (FILENAME, raw, "application/xml")}
+    endpoint = "/api/broker-months/statement-evidence"
+    request = dict(base_request_id="synthetic-batch")
+    plan = client.post(
+        endpoint + "/preview", files=files, data={"intent": json.dumps(request)}
+    ).json()
+    receipt = dict(
+        **request, request_id="synthetic-excluded", confirmation_digest=plan["confirmation_digest"]
+    )
+    assert (
+        client.post(
+            endpoint + "/apply", files=files, data={"confirmation": json.dumps(receipt)}
+        ).status_code
+        == 200
+    )
+    account = _read(client)["months"][0]["accounts"][0]
+    purposes = {row["purpose"] for row in account["details"] if row["confirmed"]}
+    assert {"broker_bonus", "account_fee"} <= purposes
+    assert not account["events"]
+    assert account["contributions_kopecks"] is None

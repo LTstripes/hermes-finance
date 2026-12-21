@@ -82,6 +82,7 @@ def _environment(
             quantity=1,
             average_cost_per_unit="1000.00",
             market_price_per_unit="1100.00",
+            accrued_interest="0.00",
             price_date=month.snapshot_date,
         )
         create_deposit_snapshot(
@@ -301,6 +302,7 @@ def test_resolved_transfer_is_internal_for_portfolio_and_external_for_account(
                 quantity=1,
                 average_cost_per_unit="500.00",
                 market_price_per_unit="550.00",
+                accrued_interest="0.00",
                 price_date=snapshot_date,
             )
             create_deposit_snapshot(

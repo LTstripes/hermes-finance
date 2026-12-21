@@ -82,6 +82,7 @@ def _environment(tmp_path: Path) -> tuple[Session, object, int, int, int]:
             quantity=1,
             average_cost_per_unit="100.00",
             market_price_per_unit=price,
+            accrued_interest="0.00",
             price_date=month.snapshot_date,
         )
         create_deposit_snapshot(
@@ -1431,6 +1432,7 @@ def test_portfolio_internal_transfer_does_not_create_boundary_group_requirement(
                 quantity=1,
                 average_cost_per_unit="100.00",
                 market_price_per_unit="100.00",
+                accrued_interest="0.00",
                 price_date=snapshot_date,
             )
             create_deposit_snapshot(

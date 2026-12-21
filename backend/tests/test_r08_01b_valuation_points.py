@@ -56,6 +56,7 @@ def _environment(
         quantity=1,
         average_cost_per_unit="1000.00",
         market_price_per_unit="1100.00",
+        accrued_interest="0.00",
         price_date=month.snapshot_date,
     )
     create_deposit_snapshot(

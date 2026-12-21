@@ -2,6 +2,7 @@
 
 import json
 from decimal import Decimal, DecimalException
+from types import SimpleNamespace
 
 from sqlalchemy import select
 
@@ -20,7 +21,7 @@ from hermes_finance.services.source_native import NATIVE_SOURCE
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
 
-def _bond_value(session, position, month):
+def _bond_value(session, position, month, instrument):
     try:
         from hermes_finance.services.bond_valuation import bond_price_basis
     except ModuleNotFoundError as exc:
@@ -28,7 +29,23 @@ def _bond_value(session, position, month):
             raise
         return None
 
-    proof = bond_price_basis(session, position, month)
+    if month.snapshot_date is None:
+        return None
+    # A later catalogue reclassification must not rewrite the recorded
+    # instrument type of a manual historical position. In this case there is
+    # no verified current ISIN for a lookup of per-unit nominal values.
+    if (
+        instrument
+        and position.price_source != NATIVE_SOURCE
+        and position.historical_instrument_type == "bond"
+        and instrument.instrument_type != "bond"
+    ):
+        instrument = SimpleNamespace(
+            instrument_type=position.historical_instrument_type,
+            currency=instrument.currency,
+            isin=None,
+        )
+    proof = bond_price_basis(session, position, month, instrument=instrument)
     if (
         proof["basis"] not in {"clean", "dirty"}
         or proof["currency"] != "RUB"
@@ -161,15 +178,21 @@ def position_value(session, row, month):
         or (row.price_date and month.snapshot_date and row.price_date < month.snapshot_date)
     ):
         return None, "stale_manual"
-    if row.price_source != NATIVE_SOURCE:
-        return value, None
-    if not statement_confirmed(session, month, row.account_id):
+    native = row.price_source == NATIVE_SOURCE
+    if native and not statement_confirmed(session, month, row.account_id):
         return None, "statement_unconfirmed"
-    if row.historical_instrument_type == "stock" and row.bond_nkd_basis == "not_applicable":
-        return value, None
-    if row.historical_instrument_type == "bond":
-        amount = _bond_value(session, row, month)
+    instrument = session.get(Instrument, row.instrument_id)
+    if row.historical_instrument_type == "bond" or (
+        not row.historical_instrument_type and instrument and instrument.instrument_type == "bond"
+    ):
+        amount = _bond_value(session, row, month, instrument)
         if type(amount) is int and amount >= 0:
             return amount, None
         return None, "bond_basis_unknown"
+    if (
+        not native
+        or row.historical_instrument_type == "stock"
+        and row.bond_nkd_basis == "not_applicable"
+    ):
+        return value, None
     return None, "position_invalid"

@@ -130,6 +130,7 @@ def _history(
             quantity=1,
             average_cost_per_unit="0.00",
             market_price_per_unit=amount,
+            accrued_interest="0.00",
             price_date=START if month_id == opening_month.id else closing_date,
         )
         create_deposit_snapshot(
@@ -569,6 +570,7 @@ def _multi_account_history(
                 quantity=1,
                 average_cost_per_unit="0.00",
                 market_price_per_unit=amount,
+                accrued_interest="0.00",
                 price_date=price_date,
             )
             create_deposit_snapshot(
