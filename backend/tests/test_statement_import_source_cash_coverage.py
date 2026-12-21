@@ -196,7 +196,8 @@ def section_cash_prepared(database):
     from test_statement_import_historical_owner_flows import section_cash_setup
     from test_statement_import_mybroker_metadata import _section_accept
 
-    client, section, document, raw = section_cash_setup(database)
+    # Explicitly balance the sole +12.34 posting with the fixed 400 closing cash.
+    client, section, document, raw = section_cash_setup(database, opening_cash="387.66")
     with database.session_factory() as session:
         continuous_membership(session, raw.account_id)
     _section_accept(client, section, document, "proof-A")

@@ -873,3 +873,68 @@ def test_release_bank_link_after_withdrawal_of_the_first_receipt_does_not_revive
         assert client.post(URL + "/preview", json=change(first, release=True)).status_code == 409
         _write(client, change(second))
         assert [p["scope"] for p in payments()] == ["ineffective", "outside"]
+
+
+def test_unexplained_cash_delta_blocks_source_v5_preview_apply_replay_and_historical_xirr(
+    database, monkeypatch
+):
+    from xml.etree import ElementTree as ET
+
+    import test_historical_source_xirr as historical
+    from test_statement_import_source_cash_coverage import certify, claims
+
+    from hermes_finance.domain.source_cash_coverage import SourceCashIntent
+    from hermes_finance.services import flow_partition
+    from hermes_finance.services import source_cash_coverage as coverage
+
+    source = historical.source_document
+
+    def document(**kwargs):
+        root = ET.fromstring(source(**kwargs))
+        if kwargs["value"] == "1100.00":
+            cash = root.find(".//{MyBroker}Details[@active_name='RUB']")
+            cash.set("income_rest", "0")
+            cash.set("real_rest", "100")
+        return ET.tostring(root, encoding="utf-8")
+
+    monkeypatch.setattr(historical, "source_document", document)
+    with database.session_factory() as session:
+        original = prepare(session)
+        accept_inputs(session, original, coverage=False)
+        account_id = original[0]
+        intent = SourceCashIntent(account_id=account_id, opening_date=A, closing_date=B)
+        body = claims(session, intent, zero=True).model_dump(mode="json")
+        for old in (
+            coverage.LEGACY_CONTRACT,
+            coverage.SECTION_CONTRACT,
+            coverage.COUPON_CONTRACT,
+            coverage.PAID_NKD_CONTRACT,
+        ):
+            assert (
+                "balance_mismatch"
+                not in coverage.inventory(session, account_id, A, B, contract=old)["blockers"]
+            )
+    with TestClient(create_app(database=database)) as client:
+        base = "/api/cash-boundary-coverages"
+        plan = client.post(base + "/preview", json=body).json()
+        assert "balance_mismatch" in plan["blockers"] and not plan["can_apply"]
+        assert (
+            client.post(
+                base + "/apply",
+                json={
+                    **body,
+                    "confirmation_digest": plan["confirmation_digest"],
+                    "request_id": "conflicting-zero",
+                },
+            ).status_code
+            == 409
+        )
+    with database.session_factory() as session:
+        # Reproduce an earlier v5 assertion that skipped the balance check.
+        with monkeypatch.context() as prior:
+            prior.setattr(flow_partition, "statement_balance", lambda *args: None)
+            saved = certify(session, claims(session, intent, zero=True))["readback"]
+            assert saved["effective_state"] == "accepted"
+        reread = coverage.read_source_cash_coverage(session, saved["coverage_id"])
+        assert "balance_mismatch" in reread["blockers"] and reread["coverage_state"] == "unknown"
+        assert not historical.result(session, account_id).is_available

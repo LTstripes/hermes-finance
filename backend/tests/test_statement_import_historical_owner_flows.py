@@ -39,10 +39,12 @@ DAY = date(2030, 1, 17)
 V3 = "h2-a1-owner-rub-v3"
 
 
-def section_cash_xml(**kwargs):
+def section_cash_xml(*, opening_cash=None, **kwargs):
     from test_statement_import_source_cash_coverage import section_quiet_xml
 
     root = ET.fromstring(section_quiet_xml())
+    if opening_cash is not None:
+        root.find(".//{MyBroker}Details[@active_name='RUB']").set("income_rest", opening_cash)
     collection = root.find(".//{MyBroker}rn_Collection")
     for row in ET.fromstring(xml(**kwargs)).findall(".//{MyBroker}rn"):
         row.find("{MyBroker}oper_type").set("oper_type", "Перевод")
