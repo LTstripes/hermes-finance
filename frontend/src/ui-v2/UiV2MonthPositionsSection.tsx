@@ -119,7 +119,7 @@ function changePrice(
   return {
     ...form,
     market_price: value,
-    price_date: form.dateEdited || !manual ? form.price_date : changed ? snapshot : row.price_date,
+    price_date: form.dateEdited ? form.price_date : changed && manual ? snapshot : row.price_date,
     price_carry_reason: form.reasonEdited
       ? form.price_carry_reason
       : changed || form.dateEdited || form.price_source !== row.price_source
@@ -1344,15 +1344,14 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                                       id={`pos-edit-${row.id}-source`}
                                       value={editDraft.price_source}
                                       onChange={(e) =>
-                                        setEditDraft({
-                                          ...editDraft,
-                                          price_source: e.target.value,
-                                          price_carry_reason:
-                                            editDraft.reasonEdited ||
-                                            e.target.value === row.price_source
-                                              ? editDraft.price_carry_reason
-                                              : null,
-                                        })
+                                        setEditDraft(
+                                          changePrice(
+                                            row,
+                                            { ...editDraft, price_source: e.target.value },
+                                            editDraft.market_price,
+                                            defaultPriceDate,
+                                          ),
+                                        )
                                       }
                                     >
                                       {row.price_source === "t_invest" && (

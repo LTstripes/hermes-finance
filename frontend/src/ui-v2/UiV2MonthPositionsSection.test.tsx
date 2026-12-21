@@ -170,7 +170,7 @@ describe("native month positions leaf", () => {
     );
     const notice = await screen.findByText(/в прошлом отчёте за ту же дату/);
     expect(notice).toHaveTextContent(/899,01/);
-    expect(notice.closest("tr")).toHaveFocus();
+    await waitFor(() => expect(notice.closest("tr")).toHaveFocus());
   });
 
   it.each([true, false])(
@@ -694,6 +694,26 @@ describe("native month positions leaf", () => {
       expect(data).not.toHaveProperty("market_price_per_unit");
     },
   );
+
+  it("uses the selected source to date an edited quote, keeping explicit dates", async () => {
+    const user = userEvent.setup();
+    setup({}, [{ ...position, price_date: "2030-12-31", price_source: "moex" }]);
+    await screen.findByText("Synthetic Fund");
+    await user.click(screen.getByRole("button", { name: "Действия для позиции Synthetic Fund" }));
+    await user.click(screen.getByRole("menuitem", { name: "Изменить" }));
+    const form = within(document.querySelector(".position-inline-edit") as HTMLElement);
+    const select = form.getByLabelText("Источник оценки");
+    const date = form.getByLabelText("Дата оценки");
+    fireEvent.change(form.getByLabelText("Рыночная цена"), { target: { value: "1200" } });
+    expect(date).toHaveValue("2030-12-31");
+    await user.selectOptions(select, "manual");
+    expect(date).toHaveValue(month.snapshot_date);
+    await user.selectOptions(select, "moex");
+    expect(date).toHaveValue("2030-12-31");
+    fireEvent.change(date, { target: { value: "2031-01-24" } });
+    await user.selectOptions(select, "manual");
+    expect(date).toHaveValue("2031-01-24");
+  });
 
   it("freezes every inline edit field until a delayed PATCH and readback complete", async () => {
     const gate = deferred();
