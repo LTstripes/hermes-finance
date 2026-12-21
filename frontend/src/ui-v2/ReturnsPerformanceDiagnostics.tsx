@@ -27,6 +27,7 @@ import {
   periodPresets,
 } from "./capitalPerformanceContext";
 import { capabilityCopy, diagnosticCopy, hasWorkingAction } from "./capitalPerformanceCopy";
+import { FlowReview } from "./FlowReview";
 import { InstrumentCashIncome } from "./InstrumentCashIncome";
 import { sortReportingMonths } from "./monthSelection";
 import { ObservedValuationCapture } from "./ObservedValuationCapture";
@@ -487,6 +488,11 @@ export default function ReturnsPerformanceDiagnostics() {
     void setParams(next, { preventScrollReset: true });
   };
 
+  const selectWindow = (start: string, end: string) => {
+    setManualStart("");
+    setManualEnd("");
+    applyParams({ start, end });
+  };
   const presets = useMemo(() => {
     if (context === null || closedSnapshots.length === 0) return [];
     return periodPresets(context.end, closedSnapshots);
@@ -698,6 +704,20 @@ export default function ReturnsPerformanceDiagnostics() {
             >
               Применить даты
             </button>
+            {!classesView && closedSnapshots.length >= 2 && (
+              <button
+                type="button"
+                className={styles.inlineButton}
+                onClick={() =>
+                  selectWindow(
+                    closedSnapshots[closedSnapshots.length - 2],
+                    closedSnapshots[closedSnapshots.length - 1],
+                  )
+                }
+              >
+                Два последних закрытых снимка
+              </button>
+            )}
             {presets.map((preset) => (
               <button
                 className={styles.inlineButton}
@@ -718,6 +738,13 @@ export default function ReturnsPerformanceDiagnostics() {
           </p>
         ) : null}
       </section>
+      {context?.view === "accounts" && (
+        <FlowReview
+          key={[context.start, context.end, context.accountId].join(":")}
+          context={context}
+          onDates={selectWindow}
+        />
+      )}
       {content}
       {context ? (
         <InstrumentCashIncome

@@ -59,7 +59,8 @@ LEGACY_CONTRACT = "h2-a2-source-cash-rub-v1"
 SECTION_CONTRACT = "h2-a2-source-cash-rub-v2"
 COUPON_CONTRACT = "h2-a2-source-cash-rub-v3"
 PAID_NKD_CONTRACT = "h2-a2-source-cash-rub-v4"
-CONTRACT = PAID_NKD_CONTRACT
+REVIEWED_CONTRACT = "h2-a2-source-cash-rub-v5"
+CONTRACT = REVIEWED_CONTRACT
 # These accounting limitations do not contradict exact non-owner linkage.
 # Keep them in linked_trade evidence; every other (including future) blocker
 # still prevents excluding Money from Owner boundary crossings.
@@ -112,7 +113,9 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
     start = a + timedelta(days=1)
     blockers = set()
     account = session.get(Account, account_id)
-    if account is None or account.account_type != "brokerage":
+    if account is None or account.account_type not in (
+        {"brokerage", "iis"} if contract == REVIEWED_CONTRACT else {"brokerage"}
+    ):
         blockers.add("brokerage_account_required")
     registry = _rows(session, BrokerIdentityMapping)
     aliases = {
@@ -129,8 +132,17 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
     ]
     owners = _rows(session, HistoricalOwnerFlowOccurrence)
     needed_sources = {o.import_id for o in owners if o.flow_id in {f.id for f in flows}}
-    needed_sources.update(s["import_id"] for s in retained.get("sources", []))
-    source_rows = _rows(session, MyBrokerImport)
+    # Older immutable contracts replay their original discovery rules. v5
+    # covers active documents only, including for aliases and linked trades.
+    retired = set()
+    if contract == REVIEWED_CONTRACT:
+        from hermes_finance.services.broker_sources import retired_import_ids
+
+        retired = retired_import_ids(session)
+    needed_sources.update(
+        s["import_id"] for s in retained.get("sources", []) if s["import_id"] not in retired
+    )
+    source_rows = [s for s in _rows(session, MyBrokerImport) if s.id not in retired]
     if needed_sources - {s.id for s in source_rows}:
         blockers.add("retained_source_missing")
     # Accepted original aliases survive mapping withdrawal/remap. Discover the
@@ -241,6 +253,11 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
                 blockers.add("source_integrity_or_version")
             # Opaque sections cannot be scoped more finely than the full range.
             if intersects:
+                if contract == REVIEWED_CONTRACT:
+                    from hermes_finance.services.flow_partition import statement_balance
+
+                    if statement_balance(document, relevant_aliases) is False:
+                        blockers.add("balance_mismatch")
                 if contract == LEGACY_CONTRACT:
                     blockers.update(document["syntax_blockers"])
                 else:
@@ -249,7 +266,7 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
                     item["section_authority"] = coverage_disposition(
                         session, source, account_id, document["syntax_blockers"]
                     )
-                    if contract == PAID_NKD_CONTRACT:
+                    if contract in (PAID_NKD_CONTRACT, REVIEWED_CONTRACT):
                         # Canonical section discovery sees month IDs from Money,
                         # but excludes Money from its journal. An empty scope
                         # outside the original's month has no section authority.
@@ -291,7 +308,7 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
                     scoped_money.append((source.id, row))
                     if row["currency"] != "RUB":
                         blockers.add("source_currency_unsupported")
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, ArithmeticError):
             blockers.add("source_envelope_invalid")
     source_union, gaps = _union_and_gaps(ranges, start, b)
     if gaps:
@@ -353,7 +370,8 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
                 blockers.add("historical_flow_not_effective")
             elif view["evidence"]["contract_version"] not in (
                 SOURCE_CASH_FLOW_CONTRACTS
-                if contract in (SECTION_CONTRACT, COUPON_CONTRACT, PAID_NKD_CONTRACT)
+                if contract
+                in (SECTION_CONTRACT, COUPON_CONTRACT, PAID_NKD_CONTRACT, REVIEWED_CONTRACT)
                 else {COMPATIBLE_FLOW_CONTRACT}
             ):
                 blockers.add("reviewed_flow_compatibility_required")
@@ -386,7 +404,7 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
         trades = {}
         blockers.add("source_trade_envelope_invalid")
     coupon_authority, coupon_keys, coupon_ids = None, set(), set()
-    if contract in (COUPON_CONTRACT, PAID_NKD_CONTRACT):
+    if contract in (COUPON_CONTRACT, PAID_NKD_CONTRACT, REVIEWED_CONTRACT):
         from hermes_finance.services.source_cash_coupons import authority
 
         coupon_authority, coupon_keys, coupon_ids = authority(
@@ -399,7 +417,7 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
         )
         blockers.update(coupon_authority["blockers"])
     paid_nkd_authority, paid_nkd_keys = None, {}
-    if contract == PAID_NKD_CONTRACT:
+    if contract in (PAID_NKD_CONTRACT, REVIEWED_CONTRACT):
         from hermes_finance.services.source_cash_trade_money import authority
 
         paid_nkd_authority, paid_nkd_keys = authority(
@@ -411,6 +429,13 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
             retained=retained.get("paid_nkd_authority"),
         )
         blockers.update(paid_nkd_authority["blockers"])
+    extra = {}
+    if contract == REVIEWED_CONTRACT:
+        from hermes_finance.services.flow_partition import extra_authority
+
+        extra = extra_authority(session, account_id, scoped_money)
+    dividend_ids = {r["target"] for r in extra.values() if r["role"] == "dividend"}
+    internal_ids = {r["target"] for r in extra.values() if r["role"] == "internal_transfer"}
     dispositions = []
     corrections = correction_dependencies(session, (account_id,))
     corrected_identities, corrected_executions = set(), {}
@@ -456,6 +481,10 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
         elif not owned and (import_id, "money", row["ordinal"]) in paid_nkd_keys:
             occurrence["disposition"] = "accepted_non_owner_paid_nkd"
             occurrence["trade_target_id"] = paid_nkd_keys[import_id, "money", row["ordinal"]]
+        elif not owned and (import_id, "money", row["ordinal"]) in extra:
+            accepted = extra[import_id, "money", row["ordinal"]]
+            occurrence["disposition"] = "accepted_" + accepted["role"]
+            occurrence["authority"] = accepted
         elif not owned and row["kind"] in ("settlement", "commission"):
             identity = row.get("trade_identity")
             trade = trades.get(identity)
@@ -505,7 +534,9 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
         for f in _rows(session, InvestmentCashFlow)
         if f.account_id == account_id and a < f.event_date <= b
     ]
-    if legacy or any(f.id not in coupon_ids for f in legacy_cash):
+    if {f.id for f in legacy} != internal_ids or any(
+        f.id not in coupon_ids | dividend_ids for f in legacy_cash
+    ):
         blockers.add("legacy_cash_or_transfer_overlap")
     in_kind = [
         m
@@ -560,6 +591,8 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
         result["corrected_executions"] = corrected_executions
     if exclusions:
         result["instrument_dispositions"] = exclusions
+    if internal_ids:
+        result["effective_internal_ids"] = sorted(internal_ids)
     if paid_nkd_authority is not None:
         result["paid_nkd_authority"] = paid_nkd_authority
     if coupon_authority is not None:
@@ -573,7 +606,13 @@ def _support(evidence):
 
 
 def _evidence(session, intent, account_id, a, b, *, retained=None, contract=CONTRACT):
-    if contract not in (LEGACY_CONTRACT, SECTION_CONTRACT, COUPON_CONTRACT, PAID_NKD_CONTRACT):
+    if contract not in (
+        LEGACY_CONTRACT,
+        SECTION_CONTRACT,
+        COUPON_CONTRACT,
+        PAID_NKD_CONTRACT,
+        REVIEWED_CONTRACT,
+    ):
         raise MyBrokerError("source_coverage_contract_invalid")
     deps = inventory(session, account_id, a, b, retained=retained, contract=contract)
     identity = {
@@ -664,11 +703,17 @@ def _plan(session, intent):
                 if not getattr(claims, name):
                     blockers.add(name + "_unconfirmed")
             if (
-                not evidence["dependencies"]["effective_flow_ids"]
+                not (
+                    evidence["dependencies"]["effective_flow_ids"]
+                    or evidence["dependencies"].get("effective_internal_ids")
+                )
                 and not claims.zero_owner_cash_crossings
             ):
                 blockers.add("zero_owner_cash_crossings_unconfirmed")
-            if evidence["dependencies"]["effective_flow_ids"] and claims.zero_owner_cash_crossings:
+            if (
+                evidence["dependencies"]["effective_flow_ids"]
+                or evidence["dependencies"].get("effective_internal_ids")
+            ) and claims.zero_owner_cash_crossings:
                 blockers.add("zero_owner_cash_crossings_conflicts")
         identical = (
             current
@@ -729,7 +774,13 @@ def read_source_cash_coverage(session, coverage_id):
             )
             if (
                 evidence["contract_version"]
-                not in (LEGACY_CONTRACT, SECTION_CONTRACT, COUPON_CONTRACT, PAID_NKD_CONTRACT)
+                not in (
+                    LEGACY_CONTRACT,
+                    SECTION_CONTRACT,
+                    COUPON_CONTRACT,
+                    PAID_NKD_CONTRACT,
+                    REVIEWED_CONTRACT,
+                )
                 or frozen.claims is None
                 or digest(_support(evidence)) != current.material_signature
                 or _support(rebuilt) != _support(evidence)
@@ -746,7 +797,10 @@ def read_source_cash_coverage(session, coverage_id):
             if any(not getattr(frozen.claims, name) for name in CLAIMS):
                 blockers.append("owner_cash_coverage_claims_missing")
             if (
-                not rebuilt["dependencies"]["effective_flow_ids"]
+                not (
+                    rebuilt["dependencies"]["effective_flow_ids"]
+                    or rebuilt["dependencies"].get("effective_internal_ids")
+                )
                 and not frozen.claims.zero_owner_cash_crossings
             ):
                 blockers.append("zero_owner_cash_crossings_unconfirmed")

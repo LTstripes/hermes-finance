@@ -1221,6 +1221,7 @@ def read_instrument_card(session, isin, *, overview=None):
 def read_clean_instrument_card(session, isin):
     """Keep original operations while using the overview's clean account periods."""
     from hermes_finance.services.clean_instrument_return import read_clean_overview
+    from hermes_finance.services.investment_reconciliation import reconcile
     from hermes_finance.services.payout_reconciliation import card_reconciliation
     from hermes_finance.services.position_results import aggregate_positions
 
@@ -1248,6 +1249,10 @@ def read_clean_instrument_card(session, isin):
             for account in card["accounts"]
             if account.get("exclusion_reason") == "source_account_identity_mapping_conflict"
         }
+        review = reconcile(
+            session, clean, card["accounts"], isin=isin, conflicts=identity_conflicts
+        )
+        card["isin_summary"] = review.summaries.get(isin)
         positions = [pair[1] for pair in by_scope.values()]
         identities = [
             a["canonical_account_id"]
@@ -1268,6 +1273,8 @@ def read_clean_instrument_card(session, isin):
             item.pop("_position_inputs", None)
         for account in card["accounts"]:
             account["ai_account_ref"] = ai_refs.get(account["scope"])
+            holding = review.holdings.get((account["ai_account_ref"], isin))
+            account["reconciliation"] = holding.reconciliation if holding else None
             pair = by_scope.get(account["scope"])
             account["clean"] = pair[1] if pair else None
             if account["clean"] is not None:

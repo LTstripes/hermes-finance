@@ -351,6 +351,7 @@ def _capture_targets_for_evidence(
             performance_currency=evidence.performance_currency,
         )
         for boundary in evidence.external_flow_boundaries
+        if boundary.flow_ids[0] > 0  # H2 observations have their own authoritative writer.
     )
 
 

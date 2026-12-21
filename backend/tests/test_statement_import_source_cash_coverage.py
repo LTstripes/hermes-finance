@@ -196,7 +196,8 @@ def section_cash_prepared(database):
     from test_statement_import_historical_owner_flows import section_cash_setup
     from test_statement_import_mybroker_metadata import _section_accept
 
-    client, section, document, raw = section_cash_setup(database)
+    # Explicitly balance the sole +12.34 posting with the fixed 400 closing cash.
+    client, section, document, raw = section_cash_setup(database, opening_cash="387.66")
     with database.session_factory() as session:
         continuous_membership(session, raw.account_id)
     _section_accept(client, section, document, "proof-A")
@@ -415,6 +416,7 @@ def test_section_aware_quiet_real_reader_shared_assessor_and_ten_gets_no_writes(
         assert accepted["evidence"]["contract_version"] in {
             "h2-a2-source-cash-rub-v3",
             "h2-a2-source-cash-rub-v4",
+            "h2-a2-source-cash-rub-v5",
         }
         authority = accepted["evidence"]["dependencies"]["sources"][0]["section_authority"]
         assert codes <= set(authority["raw_blockers"])
@@ -2087,6 +2089,7 @@ def test_coupon_v3_real_money_five_targets_overlap_no_write_no_owner_cash(databa
         assert accepted["evidence"]["contract_version"] in {
             "h2-a2-source-cash-rub-v3",
             "h2-a2-source-cash-rub-v4",
+            "h2-a2-source-cash-rub-v5",
         }
         assert (
             len(deps["effective_coupon_icf_ids"]) == len(set(deps["effective_coupon_icf_ids"])) == 5

@@ -88,6 +88,7 @@ type DebtWrite = {
 };
 
 type PropertyDraft = {
+  confirm_balance?: boolean;
   name: string;
   estimated_value: string;
   mortgage_balance: string;
@@ -1329,7 +1330,10 @@ function PropertyBlock({
         monthly_payment: rub(payment),
         mortgage_annual_rate: normalizeRateInput(draft.mortgage_annual_rate),
       };
-      await updateProperty(propertyId, write);
+      await updateProperty(
+        propertyId,
+        draft.confirm_balance ? { ...write, confirm_balance: true } : write,
+      );
       const rows = await listProperties(monthId);
       assertPropertyWriteConfirmed(rows, monthId, propertyId, write);
       await confirmReadback(rows);
@@ -1560,6 +1564,17 @@ function PropertyBlock({
               />
             </Field>
           </div>
+          <label>
+            <input
+              type="checkbox"
+              checked={editDraft.confirm_balance ?? false}
+              disabled={busy || readOnly}
+              onChange={(event) =>
+                setEditDraft({ ...editDraft, confirm_balance: event.target.checked })
+              }
+            />
+            Подтверждаю остаток ипотеки на дату отчёта, даже если сумма не изменилась
+          </label>
           <p className={leafStyles.hint}>Пустая ставка — неизвестно. Платёж указан в ₽ за месяц.</p>
         </section>
       )}

@@ -187,7 +187,7 @@ def test_ai_report_keeps_canonical_sell_without_position(database, pending):
         assert row["settlement_date"] == (None if pending else "2030-01-17")
         assert row["execution_date"] == trade["core"]["trade_time"][:10]
         assert row["observed_trade_amount"] == {"amount": "1000.00", "currency": "RUB"}
-        assert set(row) == {
+        fields = {
             "execution_date",
             "settlement_date",
             "account_ref",
@@ -198,6 +198,13 @@ def test_ai_report_keeps_canonical_sell_without_position(database, pending):
             "state",
             "reason_codes",
         }
+        if report["schema_version"] not in {"3.8.0", "3.9.0"}:
+            from hermes_finance.services.investment_types import ExecutionDetail
+
+            fields.update(ExecutionDetail.model_fields)
+            assert row["execution_ref"] == "execution-1"
+            assert row["return_status"] == ("pending" if pending else "unavailable")
+        assert set(row) == fields
         portfolio = report["sections"]["current_portfolio"]["data"]
         assert row["instrument_ref"] in {item["ref"] for item in portfolio["instruments"]}
         assert row["account_ref"] in {item["ref"] for item in portfolio["accounts"]}

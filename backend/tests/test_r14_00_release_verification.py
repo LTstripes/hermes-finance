@@ -45,6 +45,9 @@ TRANSITION = (
     "0084_broker_proof_scopes",
     "0085_position_price_reason",
     "0086_sber_spending",
+    "0087_flow_review",
+    "0088_diary_analysis",
+    "0089_owner_reference",
 )
 
 
@@ -78,7 +81,7 @@ def test_recovery_graph_accepts_published_0058_to_selected_head():
     )
     assert proof.relationship == "forward_upgrade"
     assert proof.source_revisions == (PUBLISHED_HEAD,)
-    assert proof.selected_heads == ("0086_sber_spending",)
+    assert proof.selected_heads == ("0089_owner_reference",)
 
 
 @pytest.mark.parametrize("route", ["direct", "each_revision"])
@@ -222,7 +225,7 @@ def test_legacy_source_filename_migration_allows_one_display_backfill(tmp_path):
 
 def test_spending_sber_upgrade_preserves_occurrences_and_deleted_high_ids(tmp_path):
     path = tmp_path / "synthetic-spending.db"
-    old, current = TRANSITION[-2:]
+    old, current = "0085_position_price_reason", "0086_sber_spending"
     _upgrade(path, old)
     with sqlite3.connect(path) as c:
         c.execute(

@@ -233,6 +233,10 @@ def _period(year: int, month: int) -> dict[str, int]:
 
 
 def _slug(prefix: str, name: str, used: set[str]) -> str:
+    from hermes_finance.services.ai_compact_review import scrub_label
+
+    if prefix not in ("flow", "linked-pair", "inst", "acct"):
+        name = scrub_label(name)
     base = re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-") or "item"
     candidate = f"{prefix}-{base}"
     index = 2
@@ -678,8 +682,12 @@ def assemble_ai_analysis_bundle(
         list_instruments(session), key=lambda item: (item.name, item.instrument_type, item.id)
     )
     used_refs: set[str] = set()
-    account_refs = {row.id: _slug("acct", row.name, used_refs) for row in account_rows}
-    instrument_refs = {row.id: _slug("inst", row.name, used_refs) for row in instrument_rows}
+    account_refs = {
+        row.id: _slug("acct", f"{n:04d}", used_refs) for n, row in enumerate(account_rows, 1)
+    }
+    instrument_refs = {
+        row.id: _slug("inst", f"{n:04d}", used_refs) for n, row in enumerate(instrument_rows, 1)
+    }
 
     synthetic_cash_ref = _slug("acct", "cash-balances", used_refs)
 

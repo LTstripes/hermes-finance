@@ -37,6 +37,10 @@ class Base(DeclarativeBase):
     pass
 
 
+# Register optional diary annotations for the same metadata and Alembic target.
+from hermes_finance import persistence_diary_analysis as _diary_analysis  # noqa: E402,F401
+
+
 class SpendingReservePlan(Base):
     __tablename__ = "spending_reserve_plans"
     __table_args__ = (
@@ -1121,6 +1125,36 @@ class Account(Base):
         nullable=False, default=True, server_default=text("1")
     )
     notes: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+
+
+class SavingContract(Base):
+    """Independent, effective-dated owner instructions, never cloned with a snapshot."""
+
+    __tablename__ = "saving_contracts"
+    __table_args__ = (UniqueConstraint("account_id", "effective_on", "revision"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey("accounts.id", ondelete="RESTRICT"), nullable=False
+    )
+    effective_on: Mapped[date] = mapped_column(Date, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    terms_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class BondFact(Base):
+    """One confirmed field observation, with publication and check dates."""
+
+    __tablename__ = "bond_facts"
+    __table_args__ = (Index("ix_bond_facts_lookup", "isin", "field"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    isin: Mapped[str] = mapped_column(String(12), nullable=False)
+    field: Mapped[str] = mapped_column(String(128), nullable=False)
+    value_json: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(String(512), nullable=False)
+    published_on: Mapped[date | None] = mapped_column(Date)
+    checked_on: Mapped[date] = mapped_column(Date, nullable=False)
 
 
 class AccountPerformanceScopeMembership(Base):
@@ -3324,3 +3358,7 @@ class OwnerManualGoldHistoryApply(Base):
         ForeignKey("owner_manual_gold_history_revisions.id"), nullable=False
     )
     accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+# Register optional decision tables with this same Base.
+from hermes_finance import persistence_flows as _flows  # noqa: E402, F401

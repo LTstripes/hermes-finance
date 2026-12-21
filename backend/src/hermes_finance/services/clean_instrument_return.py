@@ -500,6 +500,10 @@ def _read_clean_account(
     include_position_results=False,
 ):
     """Return one exact source scope and period without saving an attestation."""
+    from hermes_finance.services.investment_executions import (
+        accepted_executions,
+        guard_execution_coverage,
+    )
     from hermes_finance.services.returns_view import _catalogue_names, _display_name
     from hermes_finance.services.source_instrument_returns import read_instrument_returns
 
@@ -526,8 +530,11 @@ def _read_clean_account(
             views = [view for _, view, _ in selected]
     instruments = []
     names = _catalogue_names(session, source.instruments)
+    accepted = accepted_executions(session, source.native_source_account or source_account)
     for row in source.instruments:
-        analysis = purchase_analysis = row.analysis
+        analysis = purchase_analysis = guard_execution_coverage(
+            row.analysis, row.isin, accepted.get(row.isin)
+        )
         if views is not None:
             from functools import partial
 

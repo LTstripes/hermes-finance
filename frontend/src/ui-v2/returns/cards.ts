@@ -82,7 +82,59 @@ export function cleanMetric(value: InstrumentMetric<string>, rate = false): Metr
   };
 }
 
+type SummaryPart = {
+  value: string | null;
+  known_kopecks: string | null;
+  exclusions: { account_ref: string; reason_codes: string[] }[];
+};
+
+export type IsinSummary = {
+  valuation_date: string | null;
+  period_start: string | null;
+  period_end: string | null;
+  account_refs: string[];
+  current_value: SummaryPart;
+  coupons: SummaryPart;
+  dividends: SummaryPart;
+  payouts: SummaryPart;
+  total_result: SummaryPart;
+};
+
+export type HoldingReconciliation = {
+  period_start: string;
+  period_end: string;
+  snapshot_date: string;
+  opening_quantity: string | null;
+  purchases_quantity: string | null;
+  sales_quantity: string | null;
+  non_trade_change: string | null;
+  expected_quantity: string | null;
+  closing_quantity: string | null;
+  closing_basis: "snapshot" | "statement" | "proved_closed" | "unknown";
+  quantity_matches: boolean | null;
+  recorded_value_kopecks: string | null;
+  return_value_kopecks: string | null;
+  return_value_date: string | null;
+  last_purchase_date: string | null;
+  history_start: string | null;
+  history_end: string | null;
+  reason_codes: string[];
+  executions: {
+    execution_ref: string;
+    execution_date: string;
+    settlement_date: string | null;
+    delivery_date: string | null;
+    side: "buy" | "sell";
+    quantity: string;
+    return_status: "included" | "pending" | "outside_period" | "unavailable";
+    purchase_ref: string | null;
+    remaining_quantity: string | null;
+    reason_codes: string[];
+  }[];
+};
+
 export type InstrumentCard = {
+  isin_summary?: IsinSummary | null;
   aggregate?: InstrumentAggregate;
   contract_version: "returns_instrument_card_v2";
   isin: string;
@@ -119,6 +171,7 @@ export type InstrumentCard = {
     detail: Detail | null;
     clean?: CleanInstrument | null;
     ai_account_ref?: string | null;
+    reconciliation?: HoldingReconciliation | null;
     payout_reconciliation?: {
       month: string;
       kind: "coupon" | "dividend";

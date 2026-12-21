@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from hermes_finance.domain import ExternalFlowClassification, PerformanceScope
 from hermes_finance.domain.historical_owner_flows import COMPATIBLE_FLOW_CONTRACT
-from hermes_finance.persistence import HistoricalEndpointRevision, HistoricalOwnerFlow
+from hermes_finance.persistence import ExternalFlow, HistoricalEndpointRevision, HistoricalOwnerFlow
 from hermes_finance.services.cash_boundary_coverage import cash_boundary_coverage_for_interval
 from hermes_finance.services.historical_endpoints import endpoint_key, read_historical_endpoint
 from hermes_finance.services.historical_owner_flows import read_historical_owner_flow
@@ -16,6 +16,7 @@ from hermes_finance.services.historical_portfolio_flows import read_historical_p
 from hermes_finance.services.in_kind_boundary_coverage import in_kind_boundary_coverage_for_interval
 from hermes_finance.services.performance_availability import (
     _excluded_source_reason_codes,
+    _external_flow_coverage,
     _performance_currency,
     _portfolio_transfer_safety,
     _scope_membership_coverage,
@@ -189,4 +190,37 @@ def historical_xirr_evidence(
         flows.append(
             (flow.event_date, ExternalFlowClassification(authority["classification"]), amount)
         )
+    # Effective H2-A2 coverage rejects every canonical cash entry except
+    # v5's reconciled bank transfers. These cross a single account's boundary,
+    # even if the pair is internal to the portfolio. Apply R08 checks to the
+    # canonical legs only, with the same opening EOD rule as the H2 ledger.
+    if (
+        not reasons
+        and session.scalar(
+            select(ExternalFlow.id)
+            .where(
+                ExternalFlow.account_id.in_(required_ids),
+                ExternalFlow.event_date > start_date,
+                ExternalFlow.event_date <= end_date,
+            )
+            .limit(1)
+        )
+        is not None
+    ):
+        canonical = _external_flow_coverage(
+            session,
+            scope=scope,
+            account_id=account_id,
+            performance_currency=currency,
+            start_date=start_date + timedelta(days=1),
+            end_date=end_date,
+            rows_by_account=rows_by_account,
+        )
+        reasons.update(canonical.reason_codes)
+        for leg in canonical.flows:
+            if leg.transfer_link_id is None or leg.account_id not in required_ids:
+                reasons.add("not_computable_external_flows_incomplete")
+                continue
+            flows.append((leg.event_date, leg.classification, leg.boundary_amount_kopecks))
+        flows.sort(key=lambda item: item[0])
     return HistoricalXirrEvidence(currency, *totals, tuple(flows), tuple(sorted(reasons)))

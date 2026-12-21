@@ -1,6 +1,6 @@
 """Coherent ledger inspection for Owner data preparation; no historical writer."""
 
-from datetime import date
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -27,6 +27,7 @@ from hermes_finance.api.performance_evidence_guard import evidence_signature
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.database import coherent_read_snapshot
 from hermes_finance.persistence import Account, CashBalance, ReportingMonth
+from hermes_finance.services import flow_authority
 from hermes_finance.services.cash_boundary_coverage import list_cash_boundary_coverages
 from hermes_finance.services.external_flows import list_external_flows, list_external_transfer_links
 from hermes_finance.services.in_kind_boundary_coverage import (
@@ -49,6 +50,7 @@ class PreparationResponse(BaseModel):
     start_date: date
     end_date: date
     evidence_token: str
+    has_statement_crossings: bool
     flows: list[ExternalFlowResponse]
     transfer_links: list[TransferLinkResponse]
     cash_coverages: list[CashBoundaryCoverageResponse]
@@ -94,6 +96,12 @@ def read_preparation(
                 _transfer_link_response(session, link)
                 for link in list_external_transfer_links(session)
             ],
+            has_statement_crossings=any(
+                not row["reasons"]
+                for row in flow_authority.history(
+                    session, start_date + timedelta(days=1), end_date, {account_id}
+                )
+            ),
             flows=[
                 _flow_response(session, f)
                 for f in list_external_flows(session, account_id=account_id)

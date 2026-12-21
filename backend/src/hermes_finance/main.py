@@ -42,6 +42,7 @@ from hermes_finance.api.expected_flows import router as expected_flows_router
 from hermes_finance.api.expenses import router as expenses_router
 from hermes_finance.api.exports import router as exports_router
 from hermes_finance.api.external_flows import router as external_flows_router
+from hermes_finance.api.flow_review import router as flow_review_router
 from hermes_finance.api.freshness_provenance import router as freshness_provenance_router
 from hermes_finance.api.goals import router as goals_router
 from hermes_finance.api.historical_endpoints import router as historical_endpoints_router
@@ -75,6 +76,7 @@ from hermes_finance.api.mybroker_import import router as mybroker_import_router
 from hermes_finance.api.mybroker_preflight import router as mybroker_preflight_router
 from hermes_finance.api.owner_manual_gold_history import GoldHistoryNoStoreMiddleware
 from hermes_finance.api.owner_manual_gold_history import router as owner_manual_gold_history_router
+from hermes_finance.api.owner_reference import router as owner_reference_router
 from hermes_finance.api.payouts import router as payouts_router
 from hermes_finance.api.performance_attribution import router as performance_attribution_router
 from hermes_finance.api.performance_availability import router as performance_availability_router
@@ -204,6 +206,7 @@ def create_app(
     application.include_router(performance_readiness_router)
     application.include_router(performance_preparation_router)
     application.include_router(historical_membership_router)
+    application.include_router(flow_review_router)
     application.include_router(performance_valuation_capture_router)
     application.include_router(performance_attribution_router)
     application.include_router(portfolio_xirr_router)
@@ -244,6 +247,7 @@ def create_app(
     application.include_router(instrument_eod_observations_router)
     application.include_router(instrument_mappings_router)
     application.include_router(instrument_reference_router)
+    application.include_router(owner_reference_router)
     application.include_router(iis_router)
     application.include_router(positions_router)
     application.include_router(deposits_router)

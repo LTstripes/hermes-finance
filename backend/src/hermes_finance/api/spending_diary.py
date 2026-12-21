@@ -26,6 +26,8 @@ from hermes_finance.services import diary_close
 from hermes_finance.services import spending_diary as diary
 from hermes_finance.services import spending_insights as insights
 from hermes_finance.services import spending_payment_rules as payments
+from hermes_finance.services.diary_analysis import DiaryHistory
+from hermes_finance.services.diary_analysis_life import edit_analysis
 from hermes_finance.services.spending_previews import PreviewStore
 from hermes_finance.spending_files import (
     MAX_HISTORY_STATEMENT_BYTES,
@@ -40,6 +42,59 @@ SessionDep = Annotated[Session, Depends(session_for_request)]
 
 class StrictRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+@router.get("/analysis/{month}")
+def diary_analysis(session: SessionDep, month: str, previous: str | None = None):
+    def build():
+        from hermes_finance.spending_files import month_bounds
+
+        month_bounds(month)
+        if previous is not None:
+            month_bounds(previous)
+        history = DiaryHistory(session)
+        return dict(
+            month=month,
+            months=sorted(set(history.months) | history.month_ids.keys()),
+            **history.analysis(month, previous, financial=True, local=True),
+        )
+
+    return _call(session, build)
+
+
+class AnalysisChange(StrictRequest):
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class AnalysisThreshold(AnalysisChange):
+    kind: Literal["threshold"]
+    amount: str = Field(pattern=r"^[0-9]{1,17}(\.[0-9]{1,2})?$")
+
+
+class AnalysisGroup(AnalysisChange):
+    kind: Literal["alias"]
+    ref: str = Field(pattern=r"^e[1-9][0-9]*$")
+    group_name: str | None = Field(default=None, max_length=64)
+
+
+class AnalysisMark(AnalysisGroup):
+    kind: Literal["mark"]
+    cadence: Literal["regular", "subscription", "one_off", "unknown"] | None = None
+    mortgage: Literal["payment", "principal", "interest", "early", "other"] | None = None
+    event: str | None = Field(default=None, max_length=80)
+    refund_of: str | None = Field(default=None, pattern=r"^[0-9]{4}-[0-9]{2}:e[1-9][0-9]*$")
+
+
+@router.post("/analysis/{month}/preview")
+def preview_analysis_group(session: SessionDep, month: str, body: AnalysisGroup):
+    return _call(session, lambda: edit_analysis(session, month, body.model_dump(), preview=True))
+
+
+@router.put("/analysis/{month}")
+def save_analysis(
+    session: SessionDep, month: str, body: AnalysisThreshold | AnalysisMark | AnalysisGroup
+):
+    return _call(session, lambda: edit_analysis(session, month, body.model_dump()), write=True)
 
 
 class BasisChoice(StrictRequest):

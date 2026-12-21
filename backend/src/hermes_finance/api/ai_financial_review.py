@@ -37,9 +37,18 @@ def download_ai_financial_review_json(
     forecast_version: str = Query(default=DEFAULT_FORECAST_VERSION, min_length=1, max_length=32),
     generated_at: datetime | None = Query(default=None),
     include_purchases: bool = Query(default=False),
+    detailed_reference: bool = Query(default=False),
     session: Session = Depends(session_for_request),
 ) -> Response:
-    return _download(request, forecast_version, generated_at, include_purchases, session, None)
+    return _download(
+        request,
+        forecast_version,
+        generated_at,
+        include_purchases,
+        session,
+        None,
+        detailed_reference,
+    )
 
 
 @router.post("/ai-financial-review/json")
@@ -49,18 +58,28 @@ def download_with_comparison(
     forecast_version: str = Query(default=DEFAULT_FORECAST_VERSION, min_length=1, max_length=32),
     generated_at: datetime | None = Query(default=None),
     include_purchases: bool = Query(default=False),
+    detailed_reference: bool = Query(default=False),
     session: Session = Depends(session_for_request),
 ) -> Response:
-    return _download(request, forecast_version, generated_at, include_purchases, session, selection)
+    return _download(
+        request,
+        forecast_version,
+        generated_at,
+        include_purchases,
+        session,
+        selection,
+        detailed_reference,
+    )
 
 
 @router.get("/ai-reviews/zip")
 def download_review_pair(
     request: Request,
     include_purchases: bool = Query(default=False),
+    detailed_reference: bool = Query(default=False),
     session: Session = Depends(session_for_request),
 ) -> Response:
-    return _pair_response(request, session, include_purchases, None)
+    return _pair_response(request, session, include_purchases, None, detailed_reference)
 
 
 @router.post("/ai-reviews/zip")
@@ -68,18 +87,20 @@ def download_comparison_pair(
     request: Request,
     selection: ExportInput,
     include_purchases: bool = Query(default=False),
+    detailed_reference: bool = Query(default=False),
     session: Session = Depends(session_for_request),
 ) -> Response:
-    return _pair_response(request, session, include_purchases, selection)
+    return _pair_response(request, session, include_purchases, selection, detailed_reference)
 
 
-def _pair_response(request, session, include_purchases, selection):
+def _pair_response(request, session, include_purchases, selection, detailed_reference):
     try:
         filename, content = assemble_review_pair(
             session,
             evaluated_on=moscow_today(request),
             include_purchases=include_purchases,
             benchmark_selection=selection,
+            detailed_reference=detailed_reference,
         )
     except StaleComparison:
         raise HTTPException(409, "benchmark_changed") from None
@@ -96,7 +117,15 @@ def _pair_response(request, session, include_purchases, selection):
     )
 
 
-def _download(request, forecast_version, generated_at, include_purchases, session, selection):
+def _download(
+    request,
+    forecast_version,
+    generated_at,
+    include_purchases,
+    session,
+    selection,
+    detailed_reference,
+):
     try:
         version = COMPARISON_VERSION if selection else SCHEMA_VERSION
         if "format_version" in request.query_params:
@@ -108,6 +137,7 @@ def _download(request, forecast_version, generated_at, include_purchases, sessio
             forecast_version=forecast_version,
             generated_at=generated_at,
             benchmark_selection=selection,
+            detailed_reference=detailed_reference,
             include_purchases=include_purchases,
             evaluated_on=moscow_today(request),
         )

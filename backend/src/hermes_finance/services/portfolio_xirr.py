@@ -185,7 +185,7 @@ def scope_cash_flows(
         account_id=account_id,
     )
     native = (
-        select(PositionSnapshot.id)
+        select(PositionSnapshot, ReportingMonth)
         .join(ReportingMonth, PositionSnapshot.reporting_month_id == ReportingMonth.id)
         .where(
             ReportingMonth.snapshot_date.in_((start_date, end_date)),
@@ -208,7 +208,11 @@ def scope_cash_flows(
             )
             .exists()
         )
-    if session.scalar(native.limit(1)) is not None:
+    from hermes_finance.services.flow_values import position_value
+
+    if any(
+        position_value(session, row, month)[0] is None for row, month in session.execute(native)
+    ):
         return _unavailable(
             scope=scope,
             account_id=account_id,

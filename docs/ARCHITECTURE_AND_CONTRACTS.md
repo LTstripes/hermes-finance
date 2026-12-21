@@ -15363,7 +15363,7 @@ Read-only `GET /api/export/ai-spending-review/period` returns `first`, `last`
 and the distinct count `months` across uploads and report expenses. An empty
 history has null endpoints and zero months.
 
-[Spending schema 1.2.0](schemas/ai_spending_review.v1_2.schema.json) uses RUB decimal
+[Spending schema 1.3.0](schemas/ai_spending_review.v1_3.schema.json) uses RUB decimal
 strings and an offset-aware `generated_at`. Each `statement_coverage` item describes
 one uploaded bank account with its own date intervals and completeness. Sber PDF
 credits are grouped by kind in `statement_income`. Compare them with monthly
@@ -15386,8 +15386,8 @@ An empty history returns 404 with `no_spending_history`.
   `by_type` and `by_category` describe the known portion. Signed `refunds`
   already reduce these amounts. Confirmed links count once. Adding the
   financial review’s budget to these amounts would double-count expenses.
-- The file includes category labels, which can contain user-entered text.
-  The separate download omits individual transactions. Both modes omit
+- Standard category labels are retained. Personal categories receive file-local aliases.
+  The separate download includes large purchases. Only the pair includes the full contribution ledger. Both modes omit
   counterparties, notes, account details, source files and internal identifiers.
 
 ### Paired financial and spending reviews
@@ -15420,9 +15420,9 @@ is unknown. Raw expense entries retain their manual origin.
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.8.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.10.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.9.0`](schemas/ai_financial_review.v3_9.schema.json) with
+[`3.11.0`](schemas/ai_financial_review.v3_11.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -15448,7 +15448,8 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.8.0`](schemas/ai_financial_review.v3_8.schema.json).
+**Ordinary download schema** [`3.10.0`](schemas/ai_financial_review.v3_10.schema.json).
+Saved [3.8.0](schemas/ai_financial_review.v3_8.schema.json), [3.9.0](schemas/ai_financial_review.v3_9.schema.json) and [spending 1.2.0](schemas/ai_spending_review.v1_2.schema.json) files retain their original contracts.
 Previous [3.6.0](schemas/ai_financial_review.v3_6.schema.json) and [3.7.0](schemas/ai_financial_review.v3_7.schema.json) schemas remain unchanged.
 The [synthetic 3.6.0 report](schemas/ai_financial_review.v3_6.synthetic.json) uses
 the compact mode.
@@ -16272,3 +16273,248 @@ does not request position percentages, FIFO decomposition or purchase details.
 Unequal periods suppress ranking; partial and unknown results do not become
 complete results. Existing GET response contracts remain unchanged. Frontend
 write invalidation covers the summary and cancels inactive neighbour prefetches.
+
+
+### Сверка выписок и границы выбранного портфеля (#1431, #1432)
+
+- GET `/api/performance/flows?start=...&end=...` поддерживает отдельный `account_id`.
+  POST `/preview` и `/apply` под тем же путём используют отпечаток актуального предложения,
+  эпоху формы и явное подтверждение. При изменении источника требуется повторное чтение.
+  Режим `roster` заполняет только пробелы датированных историй участия. Он требует явного
+  перечисления включённых и исключённых счетов и отклоняет конфликт или потерю подтверждений.
+  Для изменений финансовых данных затронутый месяц должен быть открыт.
+- Режим `crossings` хранит решение о роли принятого H2 и при наличии ссылку на проверенную
+  строку банка. Нового ExternalFlow нет. Поиск ограничен пятью днями от даты первичной
+  проводки в обе стороны. Учитываются сумма, направление, статус, назначение и занятость
+  банковской строки. Связь зависит от действующего документа, состава и решения владельца.
+- Режим `cash` использует H2-A2 v5 на интервале после начального снимка по конечный
+  включительно. v1–v4 сохраняют прежние правила чтения. Сверка раздельно учитывает
+  действующие выплаты, комиссии, бонусы и подтверждённые внутренние переводы.
+  В расчёте доходности отрицательный идентификатор обозначает принятую ревизию H2
+  только в проекции чтения. Для всех движений дня режим `observation` связывает пару
+  фактических оценок с ревизиями и составом. Разница оценок должна совпасть с чистым потоком.
+- Для позиции из выписки проверяются действующий источник на дату снимка, весь состав,
+  валюта, количество, денежный остаток и стоимость. Для облигации требуется установленная
+  база НКД и подтверждённая полная стоимость. Цена единицы из итога не выводится.
+- Поле `flow_review` в новой версии отчёта содержит обезличенные суммы в целых копейках
+  строкой или null, полноту по месяцу и счёту, состав и основания расчёта за окно.
+  `twrr_percentage_points` выражено в процентных пунктах, `xirr_fraction` в долях.
+  Самый длинный интервал в отчёте ограничен датой выбранного снимка.
+
+### Diary analysis and source comparability
+
+`GET /api/spending/analysis/{month}?previous=YYYY-MM` reads a single snapshot
+of the authoritative signed ledger. The default reference is the preceding
+calendar month. Both review files carry `analysis` per month, with decimal RUB
+strings. The financial file also includes `analysis.financial`. Missing source
+rows yield `missing`. A stored zero with uncertain provenance or an undated
+zero net against positive salary after withholding is `ambiguous_zero`.
+Keep the raw amount for reconciliation. A known subset is `partial`.
+Original integer amounts in expense reconciliation remain unchanged.
+Tax estimates use the read-only salary snapshot and its opening balance.
+Payment dates and recognized statement credits are separate dimensions.
+
+`pair_scope.comparable_months` concerns a single month across files.
+`analysis.comparison` concerns two months within one history. Require full
+statement periods, resolved decisions, no pending payments, identical accounts
+and matching manual sources. Account references are local to the read.
+`current_bank` and `previous_bank` include only complete common accounts,
+excluding manual additions. An unknown coverage period has null gaps.
+
+Migration `0088_diary_analysis` adds nullable evidence through separate tables
+without a historical backfill. `property_balance_sources` records the snapshot
+date of a new or changed balance and an explicit `confirm_balance` on a DRAFT
+property update. A clone carries the source date. A legacy balance retains
+its amount and an unknown observation date. A movement needs consecutive
+confirmed snapshots of the same single property and is never a breakdown
+of the payment. A confirmed link replaces the rounded expense by its paid
+amount once. The mortgage scenario uses the contract only if a regular
+payment is missing and no competing candidate needs review. It creates no
+bank row, liquid debt or principal adjustment. Property notes are local
+and excluded from the new financial review.
+
+`diary_analysis_marks` stores optional cadence, mortgage role, event, group
+and refund decisions. A purchase receipt includes its signed amount, identity
+and duplicate multiplicity. A refund references the original receipt. Recheck
+dates, inclusion, pending status and available refund balance before linking.
+The diary keeps both cash dates. `diary_analysis_groups` maps source plus
+original and effective category to an owner group. Individual choices take
+precedence. `diary_analysis_preferences` stores the large-purchase threshold
+in kopecks, default 2 500 000. `POST /api/spending/analysis/{month}/preview`
+reads a proposed grouping. `PUT /api/spending/analysis/{month}` requires
+the current revision under a SQLite writer reservation. Neither endpoint
+changes month facts, schedules, import choices or Close eligibility.
+
+The signed `life.known` subtotal partitions into `events`, `ordinary`
+(regular or subscription outside events), `one_off` and `unknown`.
+Large purchases, groups and subscriptions overlap these totals. Linked
+refunds reduce the disclosed net cost across months. In paired spending
+exports `life.lines[].ref` matches `ledger.contributions[].ref` within the
+month. Other files disclose individual large purchases only. Safe labels
+come from a closed vocabulary. Other categories, groups and event names
+use file-local aliases. Expense and plan notes stay local.
+
+### Executions, position evidence and monetary ISIN totals (#1443, #1444, #1446)
+
+The instrument-card GET and both current financial review projections call
+the same read in `services/investment_reconciliation.py`. The selected month
+is the latest closed month or, if none is closed, the latest available one.
+The available clean history keeps its own opening (exclusive) and closing
+(inclusive) dates. Both depths build the same purchase evidence before
+projecting the optional history. Earlier financial schemas keep their field
+sets. No operation in the review writes to a ledger or changes import or
+month-close eligibility.
+
+- A current accepted execution is identified by its economic source identity.
+  The latest revision supplies evidence. Matching uses the exact native
+  account, issue, time, units, price, amount and both settlement dates.
+  A missing or inconsistent accepted execution in scope makes the clean
+  trade set incomplete before calculating P&L and allocating FIFO. Observed
+  purchases and independent credits survive. Equality of final units alone
+  cannot prove completeness. A pending plan cannot prove settlement.
+- `trades_in_period.items` follows execution date. Earlier trades with a leg
+  this month are in `settlements_from_prior_period`. The monthly quantity
+  bridge takes a prior snapshot only from the previous calendar month at
+  its own month end. Deliveries, signed in-kind movements and proven
+  redemptions stop at the earlier of the current month end and the snapshot.
+  A late valuation remains visible separately. Only an independent statement
+  at month end can supply that closing quantity if the snapshot is late.
+  Cash timing separately gates return eligibility.
+  The return trace identifies the limiting operation and the purchase when
+  proved. `execution_ref` is file-local, while `purchase_ref` is scoped to
+  one source account and ISIN. Compact files keep the reference even when
+  the purchase array is omitted. The trace gives remaining units on each
+  proved purchase at the end of the clean period. Decimal execution amounts
+  use the stated currency, price uses its explicit unit, and each component identifies
+  whether it was observed and whether inclusion is known. Keep explicit zero,
+  unknown and inapplicable distinct.
+- `portfolio_account_ref` joins a confirmed source account to the portfolio.
+  `instrument_ref` requires an exact ISIN and compatible binding history.
+  Snapshot-only accounts join through `investment_coverage.snapshot_account_links`.
+  The RUB and instrument-type checks also apply to snapshots, including the
+  saved historical type. An incompatible position stays outside RUB subtotals
+  and cannot re-enter under an extra account reference.
+  Ambiguous catalogue pairs are prompts only. Case folding, look-alike
+  characters, ticker and name never determine a financial join. The two
+  position coverage subtotals overlap. Their intersection and the number of
+  unvalued positions are explicit. Do not sum the subtotals.
+- `isin_summary` repeats the same account observations in RUB integer
+  kopecks. Each metric lists included and excluded accounts and reasons.
+  `value` requires complete comparable coverage. `known_kopecks` includes
+  only the available part of that metric. Common-date snapshot value is
+  independent of the historical return period. Net coupon and dividend
+  credits require an exact match to a booked cash flow under #1430.
+  Competing claims and superseded revisions cannot add a second payment.
+  Comparable full clean P&L includes received payments once. Internal
+  movements affect units and cannot create trading profit.
+- `position_basis` explains quote date, unit, source and cost evidence.
+  A reported total never implies a unit quote. A native remaining FIFO cost
+  requires proven matching units on the valuation date. Remaining lot shares
+  and average cost round in kopecks with Decimal HALF_UP. Bond quotes use
+  #1437 for dated nominal, clean price and accrued interest. Quote changes
+  require compatible month-end prices, units, source, currency and basis.
+  Report quantity, nominal and accrued-interest changes separately. Withhold
+  price change across a nominal change or unavailable clean basis.
+
+
+### Назначение дохода (#1440)
+
+GET `/api/performance/flows/income-routes?month_id=...` и `flow_review.income_routes`
+сверяются с фактическим чистым пассивным доходом C02 за один месяц. Включение по правилу
+требует подтверждённого поступления и идентичности выбранного счёта. Непроверенный
+источник оставляет назначение неизвестным. Банковский график с подтверждёнными остатками
+и движениями позволяет показать капитализацию. Верифицированное списание за покупку
+применяется только по отдельному распределению владельца в пределах суммы списания.
+
+Режимы `rule` и `allocation` общего предпросмотра и подтверждения записывают отдельные
+настройки и версии распределения. Допустимо указать дату в закрытом периоде. Строки
+финансовых источников при этом остаются неизменными. Периоды правила добавляются по
+возрастанию даты, пустой список счетов останавливает правило. У распределения есть
+отпечаток исходного факта. Ревизия покупки проверяется при каждом чтении.
+
+Контроль суммы в целых копейках по каждой выплате и за месяц складывает `by_rule`,
+`purchase_outside_rule`, `capitalized`, `to_card`, `spent`, `available`, `unknown`.
+Поле `purchase_within_rule` входит в `by_rule`. Показатели `confirmed_purchase` и
+`confirmed_operations` уточняют уже распределённые суммы. В JSON имена сумм имеют
+суффикс `_kopecks`. Остаток на дату в `savings` не входит в распределение за месяц.
+
+### Условия сбережений и подтверждённые наблюдения (#1436–1438)
+
+Миграция 0089 продолжает 0088 и хранит дополнения отдельно от снимков.
+GET `/api/owner-reference/savings/{month_id}` возвращает состояние на дату
+снимка. PUT `/api/owner-reference/savings/accounts/{account_id}` требует
+`confirmed`, `terms.effective_on` и сверки `previous_id`. Последующее
+наблюдение не переписывает снимки и существующие подтверждения. Дата —
+календарный день. Для фиксированного срока достаточно даты окончания.
+Отсутствие условия и бессрочный договор различаются. В JSON передаются
+коды назначения, доступности и договора, без свободных пояснений из
+карточки условий. Переходы договора не создают проводок.
+
+Локальный пакет `manual_bond_reference` версии 1 проходит POST
+`/api/owner-reference/bonds/preview`. Подтверждение на `/bonds/apply`
+повторно сверяет тот же пакет и токен с текущей историей. Только
+единственное совпадение ISIN с облигацией допускает запись. Валюта,
+остаточный номинал, амортизация и условия оферты проверяются раздельно.
+Явная отмена оферты снимает прежние даты и графики для последующих
+оценок. Датированные наблюдения и их источники сохраняются.
+При известных датах публикации условия могут действовать на более ранний
+снимок. Остальные дополнения выделены в `subsequent_observations`.
+Проверка карточек локальная. Дата очередной квартальной проверки
+рейтингов не определяет свежесть котировки.
+
+В `quote` указываются `price_date`, `source`, единица `rub` или `percent`,
+`value` десятичной строкой и база `clean` или `dirty`. Для чистой цены нужен
+`accrued_unit_kopecks`. Для процентов нужен остаточный номинал на дату.
+В исходном отчёте бывает только итог позиции. Если документально известен
+порядок учёта НКД брокером, к котировке можно добавить `statement_basis`
+(`included` или `excluded`). При неизвестном порядке поле пропускают.
+Для оценки на границе проверяются действующая связь с выпиской, счёт,
+количество, дата, тип, валюта и равенство подтверждённой цены, умноженной
+на количество, сумме выписки на указанной базе. Одна котировка без
+подтверждения базы не заменяет эту сверку. НКД входит в полную стоимость
+ровно один раз. Подтверждённый итог не используется для подстановки цены
+за штуку. Доходность к погашению или оферте считается отдельно по полной
+цене и датированному графику в копейках на одну бумагу, по эффективной
+годовой ставке с фактическими днями и базой 365, до налогов и комиссий.
+Неполный график, неизвестные будущие купоны, конфликт сумм или условия
+оферты за датой погашения исключают зависимую метрику.
+
+### Чтение компактного отчёта (#1448)
+
+`detailed_reference=true` сохраняет все границы запросов и даты полей.
+Параметр независим от `include_purchases`. В обычном режиме
+`freshness_ref` — индекс с нуля в `reading_notes.freshness_profiles`.
+Примени `checked_at` к перечисленным полям и добавь оставшиеся
+`field_freshness`. Индекс и непересечение проверяются при чтении.
+В успешных окнах передаются количества. Неудачные интервалы сохраняются
+отдельно для основного запроса и уточнений купонов. При неизвестной дате
+выпуска сохранён прежний поиск за 30 лет, его старт не задаёт дату выпуска
+или владения. Все сохранённые события остаются в файле. `held` определяется
+снимком независимо от наличия карточек. Отсутствие бумаги в снимке
+не доказывает продажу. Одинаковые предупреждения сохраняют области
+в `additional_scopes`. Время владения для чтения округляется до четырёх
+знаков по HALF_UP. Денежные расчёты и исходные измерения не изменяются.
+
+
+### Повторная проверка оснований (#1431, #1432, #1440)
+
+Новая полнота H2-A2 v5 опирается только на действующие XML. Снятие подтверждающего
+документа отменяет прежний вывод о полноте, включая нулевые движения. Ранее сохранённые
+версии проверяются по своим контрактам. Полнота старого денежного журнала не замещает
+покрытие H2. При расчёте XIRR на исторических границах H1 сверенный банковский перевод
+классифицируется в выбранном составе на интервале после начального снимка до конечного
+включительно. R08 сопоставляет чистую выплату с календарём только при действующей связи
+с подтверждённым фактом. Неизвестные удержания остаются неизвестными.
+
+Связь правила со счётом сохраняется отдельно и теряет силу при удалении или смене типа
+счёта. Разовое распределение хранит ссылку на запись выплаты и отдельные отпечатки факта
+и подтверждения. При изменении основания статус распределения становится `stale`.
+При появлении или снятии банковского подтверждения для тех же процентов учитывается
+явное решение владельца до сверки. При изменении факта распределение не применяется.
+
+
+При наличии обоих рублёвых остатков явное расхождение с суммой проводок полного
+документа блокирует подтверждение и повторную проверку H2-A2 v5 на любом экране.
+Операция `release_purchase` через общий предпросмотр и подтверждение снимает
+недействующую привязку покупки. Новая версия сохраняет исходные отпечатки выплаты,
+поэтому снятие не подтверждает её изменившееся основание.

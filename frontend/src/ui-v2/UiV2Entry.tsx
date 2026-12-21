@@ -39,6 +39,7 @@ const SpendingReservePage = lazy(() => import("./spending/SpendingReservePage"))
 const SpendingPage = lazy(() => import("./spending/SpendingPage"));
 const SpendingImportPage = lazy(() => import("./spending/SpendingImportPage"));
 const SpendingRulesPage = lazy(() => import("./spending/SpendingRulesPage"));
+const DiaryAnalysisPage = lazy(() => import("./spending/DiaryAnalysisPage"));
 const UiV2GoalsPage = lazy(() => import("./UiV2GoalsPage"));
 const UiV2TaxIisPage = lazy(() => import("./UiV2TaxIisPage"));
 const UiV2ScenarioLabPage = lazy(() => import("./UiV2ScenarioLabPage"));
@@ -319,11 +320,16 @@ export function UiV2IncomeEntry() {
   );
 }
 
-export function SpendingEntry({ screen }: { screen: "month" | "import" | "rules" | "reserve" }) {
+export function SpendingEntry({
+  screen,
+}: {
+  screen: "month" | "import" | "rules" | "reserve" | "analysis";
+}) {
   const Page = {
     month: SpendingPage,
     import: SpendingImportPage,
     rules: SpendingRulesPage,
+    analysis: DiaryAnalysisPage,
     reserve: SpendingReservePage,
   }[screen];
   return (

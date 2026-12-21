@@ -16,6 +16,11 @@ from hermes_finance.domain.clean_instrument_return import (
 UNKNOWN_PURCHASE_NKD = "purchase_nkd_basis_unknown"
 
 
+def purchase_identity(event_key):
+    """Internal event-to-lot join. Exports use their own file-local references."""
+    return hashlib.sha256(event_key.encode("utf-8")).hexdigest()[:24]
+
+
 def purchase_cost_nkd_basis(lot, instrument_type):
     if instrument_type != "bond" or lot.get("cost_kopecks") is None:
         return None
@@ -157,7 +162,7 @@ def _observed_purchase_facts(analysis, isin, *, instrument_type):
             reasons.append(UNKNOWN_PURCHASE_NKD)
         rows.append(
             {
-                "id": hashlib.sha256(event.event_key.encode("utf-8")).hexdigest()[:24],
+                "id": purchase_identity(event.event_key),
                 "date": day,
                 "settlement_date": settlement,
                 "quantity": format(quantity, "f"),
@@ -558,7 +563,7 @@ def _fifo_purchase_price_contributions(
                 reasons.append(UNKNOWN_PURCHASE_NKD)
             results.append(
                 {
-                    "id": hashlib.sha256(lot["key"].encode("utf-8")).hexdigest()[:24],
+                    "id": purchase_identity(lot["key"]),
                     "date": lot["date"],
                     "settlement_date": lot["settlement"],
                     "quantity": format(lot["quantity"], "f"),

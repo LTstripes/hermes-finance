@@ -1,0 +1,837 @@
+"""Synthetic end-to-end checks for monthly executions, card and AI projections."""
+
+import json
+from copy import deepcopy
+from datetime import date
+from decimal import Decimal
+from xml.etree import ElementTree as ET
+
+import pytest
+from fastapi.testclient import TestClient
+from jsonschema import Draft202012Validator, FormatChecker
+from test_source_monthly_returns_service import snapshot
+from test_statement_import_broker_statement_provisional import FILENAME_APRIL, provisional_xml
+from test_statement_import_executed_trades import accept_source, promote
+from test_statement_import_mybroker import ACCOUNT, ISIN
+from test_statement_import_mybroker import database as database
+
+from hermes_finance.main import create_app
+from hermes_finance.services import ai_financial_review as financial
+from hermes_finance.services import investment_review as review
+from hermes_finance.services.accounts import list_accounts
+from hermes_finance.services.clean_instrument_return import read_clean_overview
+from hermes_finance.services.instruments import list_instruments
+from hermes_finance.services.portfolio_review_package import _export_ref_maps
+from hermes_finance.services.positions import create_position_snapshot
+from hermes_finance.services.reporting_months import create_reporting_month
+from hermes_finance.services.returns_overall import read_clean_overall
+from hermes_finance.services.source_intake import save_intake
+from hermes_finance.statement_import.mybroker import NS
+
+
+def _report(session, month, *, purchases):
+    report = financial.assemble_ai_financial_review(session, include_purchases=purchases)
+    if report["schema_version"] in {"3.8.0", "3.9.0"}:
+        # Before integrating the paired schema builder, apply the same extension
+        # to an assembled historical file and a private copy of its schema.
+        schema = financial._schema(report["schema_version"])
+        review.extend_investment_schema(schema)
+        accounts, instruments = _export_ref_maps(list_accounts(session), list_instruments(session))
+        review.enrich_investment_review(
+            session,
+            report,
+            month=month,
+            accounts=accounts,
+            instruments=instruments,
+            overview=read_clean_overview(
+                session,
+                include_purchases=True,
+                include_position_rates=True,
+                include_position_results=True,
+            ),
+            overall=read_clean_overall(session),
+        )
+        Draft202012Validator(schema, format_checker=FormatChecker()).validate(report)
+    else:
+        financial.validate_ai_financial_review(report)
+    return json.loads(financial.canonical_json(report))["sections"]
+
+
+def _xml(trades, *, closing, beginning=("0", "0"), marker=None):
+    root = ET.fromstring(provisional_xml(candidate_count=0))
+    position = root.find(".//m:Details[@ISIN1]", NS)
+    position.attrib.update(
+        income_rest=beginning[0],
+        income_volume=beginning[1],
+        real_rest=closing[0],
+        forward_rest=closing[0],
+        real_volume=closing[1],
+    )
+    template = root.find(".//m:Details[@trade_no]", NS)
+    collection = root.find("m:Trades/m:Report/m:Tablix2/m:Details_Collection", NS)
+    collection.remove(template)
+    for index, (hour, qty, amount) in enumerate(trades):
+        stamp = f"15.04.2030 {hour}:00:00"
+        row = deepcopy(template)
+        row.attrib.update(
+            trade_no=f"1000000000{index + 1}\n200000000{index + 1}",
+            qty=qty,
+            summ_trade=amount,
+            db_time=f"{stamp}\n{stamp}",
+            summ_nkd="0",
+            Price=str(Decimal(amount) / Decimal(qty).copy_abs()),
+        )
+        collection.append(row)
+    if marker:
+        root.set("synthetic_marker", marker)
+    return ET.tostring(root, encoding="utf-8")
+
+
+def _accept(session, xml, *, intake=True, filename=FILENAME_APRIL, request_id="intake"):
+    if intake:
+        save_intake(session, document=xml, filename=filename, request_id=request_id)
+    accepted = accept_source(session, xml, filename)
+    promote(session, [t["identity"] for t in accepted["document"]["trades"]])
+
+
+def _card(database, isin=ISIN):
+    with TestClient(create_app(database)) as client:
+        response = client.get("/api/returns/instrument-card", params={"isin": isin})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+
+def _position(session, month, *, instrument_id=1, account_id=1, quantity="2", price="120"):
+    return create_position_snapshot(
+        session,
+        reporting_month_id=month.id,
+        account_id=account_id,
+        instrument_id=instrument_id,
+        quantity=quantity,
+        average_cost_per_unit="100",
+        market_price_per_unit=price,
+        price_date=month.snapshot_date,
+    )
+
+
+def test_two_simultaneous_executions_and_overlapping_documents_match_card(database):
+    terms = [(9, "1", "100"), (9, "1", "100")]
+    with database.session_factory() as session:
+        _accept(session, _xml(terms, closing=("2", "240")))
+        _accept(session, _xml(terms, closing=("2", "240"), marker="copy"), request_id="duplicate")
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        _position(session, month)
+    before = snapshot(database)
+    card = _card(database)
+    with database.session_factory() as session:
+        for purchases in (False, True):
+            sections = _report(session, month, purchases=purchases)
+            rows = sections["trades_in_period"]["data"]["items"]
+            assert len(rows) == 2
+            assert len({row["execution_ref"] for row in rows}) == 2
+            assert len({row["purchase_ref"] for row in rows}) == 2
+            assert all(row["return_status"] == "included" for row in rows)
+            clean = sections["clean_returns"]["data"]
+            (account,) = clean["accounts"]
+            (item,) = account["instruments"]
+            assert account["portfolio_account_ref"] == rows[0]["account_ref"]
+            assert item["instrument_ref"] == rows[0]["instrument_ref"]
+            assert item["reconciliation"] == card["accounts"][0]["reconciliation"]
+            assert item["reconciliation"]["quantity_matches"] is True
+            assert ("purchases" in item) is purchases
+            assert item["pnl"]["value"] == "4000"
+            assert item["buys"]["value"] == "20000"
+            for key, value in card["isin_summary"].items():
+                assert clean["isin_summary"][0][key] == value
+            assert clean["isin_summary"][0]["total_result"]["value"] == "4000"
+            assert ACCOUNT not in json.dumps(sections)
+            assert "10000000001" not in json.dumps(sections)
+    assert snapshot(database) == before
+
+
+def test_lost_execution_never_promotes_a_partial_purchase_to_profit(database):
+    terms = [(9, "1", "100"), (10, "1", "100"), (11, "-1", "120")]
+    with database.session_factory() as session:
+        # Same closing units: missing buy AND missing sale. No quantity check alone can detect it.
+        _accept(session, _xml(terms, closing=("1", "150")), intake=False)
+        save_intake(
+            session,
+            document=_xml(terms[:1], closing=("1", "150")),
+            filename=FILENAME_APRIL,
+            request_id="partial-history",
+        )
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        _position(session, month, quantity="1", price="150")
+    card = _card(database)
+    assert card["accounts"][0]["clean"]["pnl"]["value"] is None
+    with database.session_factory() as session:
+        for include in (False, True):
+            sections = _report(session, month, purchases=include)
+            rows = sections["trades_in_period"]["data"]["items"]
+            assert (
+                sum(
+                    "accepted_execution_missing_from_source" in row["return_reason_codes"]
+                    for row in rows
+                )
+                == 2
+            )
+            data = sections["clean_returns"]["data"]
+            item = data["accounts"][0]["instruments"][0]
+            assert item["reconciliation"]["quantity_matches"] is True
+            assert item["buys"]["value"] == "10000"
+            assert item["pnl"]["value"] is None
+            assert item["known_result"]["value"] is None
+            assert item["unrealized_result"]["value"] is None
+            assert data["isin_summary"][0]["total_result"]["value"] is None
+            assert data["isin_summary"][0]["current_value"]["value"] == "15000"
+
+
+def test_legacy_security_without_code_remains_separate_and_overlap_is_identified(database):
+    from hermes_finance.services.instruments import create_instrument
+
+    with database.session_factory() as session:
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        _position(session, month, quantity="1", price="101.02")
+        legacy = create_instrument(session, name="SYNTHETIC SECURITY", instrument_type="stock")
+        _position(session, month, instrument_id=legacy.id, quantity="1", price="98.08")
+        create_instrument(
+            session, name="SYNTHETIC SECURITY", isin="RU000A000009", instrument_type="stock"
+        )
+        sections = _report(session, month, purchases=False)
+        coverage = sections["current_portfolio"]["data"]["investment_coverage"]
+        assert len(coverage["active_instruments"]) == 2
+        assert len(coverage["historical_instruments"]) == 1
+        assert len(coverage["review_pairs"]) == 3
+        assert coverage["positions_without_account_result_kopecks"] == "19910"
+        assert coverage["positions_without_isin_summary_kopecks"] == "19910"
+        assert coverage["overlapping_positions_kopecks"] == "19910"
+        assert not sections["clean_returns"]["data"]["isin_summary"]
+
+
+def test_isin_totals_keep_booked_net_and_do_not_double_count_revisions(
+    tmp_path, source_returns_database_factory
+):
+    from test_source_instrument_events import _booked_payout_fixture
+
+    from hermes_finance.services.reporting_months import list_reporting_months
+
+    db = source_returns_database_factory(tmp_path)
+    try:
+        isin = _booked_payout_fixture(db)
+        before = snapshot(db)
+        card = _card(db, isin)
+        with db.session_factory() as session:
+            (month,) = list_reporting_months(session)
+            for mode in (False, True):
+                sections = _report(session, month, purchases=mode)
+                data = sections["clean_returns"]["data"]
+                summary = next(row for row in data["isin_summary"] if row["isin"] == isin)
+                for key, value in card["isin_summary"].items():
+                    assert summary[key] == value
+                assert summary["payouts"]["value"] == "17402"
+                assert summary["dividends"]["value"] == "17402"
+                assert summary["current_value"]["value"] == "220000"
+                results = [
+                    item["pnl"]["value"]
+                    for account in data["accounts"]
+                    for item in account["instruments"]
+                    if item["isin"] == isin
+                ]
+                assert len(results) == 2
+                if all(results):
+                    assert summary["total_result"]["value"] == str(sum(map(int, results)))
+                assert len(summary["account_refs"]) == 2
+        assert snapshot(db) == before
+    finally:
+        db.engine.dispose()
+
+
+def test_complete_sale_keeps_result_after_snapshot_disappears(database):
+    with database.session_factory() as session:
+        _accept(
+            session,
+            _xml([(9, "3", "300"), (10, "-1", "120"), (11, "-2", "210")], closing=("0", "0")),
+        )
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+    card = _card(database)
+    with database.session_factory() as session:
+        for detailed in (False, True):
+            data = _report(session, month, purchases=detailed)["clean_returns"]["data"]
+            item = data["accounts"][0]["instruments"][0]
+            assert item["reconciliation"] == card["accounts"][0]["reconciliation"]
+            assert item["reconciliation"]["closing_basis"] == "proved_closed"
+            assert item["reconciliation"]["recorded_value_kopecks"] is None
+            assert item["reconciliation"]["quantity_matches"] is True
+            assert item["pnl"]["value"] == "3000"
+            assert data["isin_summary"][0]["total_result"]["value"] == "3000"
+            assert data["isin_summary"][0]["current_value"]["value"] == "0"
+
+
+def test_delivery_next_month_and_prior_trade_keep_one_inventory_effect(database):
+    xml = _xml([(9, "2", "200")], closing=("0", "0")).replace(b"17.04.2030", b"03.05.2030")
+    with database.session_factory() as session:
+        _accept(session, xml)
+        april = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        sections = _report(session, april, purchases=True)
+        trade = sections["trades_in_period"]["data"]["items"][0]
+        assert trade["delivery_date"] == "2030-05-03"
+        assert trade["return_status"] == "outside_period"
+        row = sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]["reconciliation"]
+        assert row["purchases_quantity"] == "0"
+        assert "settlement_after_snapshot" in row["reason_codes"]
+        may = create_reporting_month(session, year=2030, month=5, snapshot_date=date(2030, 5, 31))
+        _position(session, may)
+        sections = _report(session, may, purchases=False)
+        block = sections["trades_in_period"]["data"]
+        assert not block["items"]
+        assert len(block["settlements_from_prior_period"]) == 1
+        row = sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]["reconciliation"]
+        assert row["purchases_quantity"] == "2"
+        assert "return_endpoint_unavailable" in row["reason_codes"]
+        assert sections["clean_returns"]["data"]["isin_summary"][0]["total_result"]["value"] is None
+
+
+def test_buy_after_missing_statement_keeps_dates_and_known_amount(database):
+    with database.session_factory() as session:
+        _accept(session, _xml([(9, "1", "100")], closing=("1", "120")))
+        later = _xml([(9, "1", "130")], beginning=("1", "120"), closing=("2", "270"))
+        later = later.replace(b"10000000001", b"10000000007").replace(b"2000000001", b"2000000007")
+        later = later.replace(b".04.2030", b".06.2030").replace(b"2030-04-", b"2030-06-")
+        _accept(session, later, filename=FILENAME_APRIL.replace(".04.", ".06."), request_id="later")
+        june = create_reporting_month(session, year=2030, month=6, snapshot_date=date(2030, 6, 30))
+        _position(session, june, price="135")
+    card = _card(database)
+    with database.session_factory() as session:
+        for detailed in (False, True):
+            data = _report(session, june, purchases=detailed)["clean_returns"]["data"]
+            item = data["accounts"][0]["instruments"][0]
+            assert item["reconciliation"] == card["accounts"][0]["reconciliation"]
+            assert item["reconciliation"]["last_purchase_date"] == "2030-06-15"
+            assert Decimal(item["reconciliation"]["opening_quantity"]) == 1
+            assert item["reconciliation"]["quantity_matches"] is True
+            assert "incomplete_source_coverage" in item["reconciliation"]["reason_codes"]
+            assert item["buys"]["value"] == "23000"
+            assert item["pnl"]["value"] is None
+            assert item["known_result"]["value"] is None
+            assert data["isin_summary"][0]["current_value"]["value"] == "27000"
+            assert data["isin_summary"][0]["total_result"]["value"] is None
+
+
+def test_fifo_after_partial_sale_and_repurchase_never_invents_unit_quote(database):
+    from sqlalchemy import select
+
+    from hermes_finance.persistence import MyBrokerImport
+
+    with database.session_factory() as session:
+        _accept(
+            session,
+            _xml([(9, "3", "300"), (10, "-1", "120"), (11, "2", "300")], closing=("4", "560")),
+        )
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        snap = _position(session, month, quantity="4", price="140")
+        snap.price_source = "broker_statement_native"
+        snap.source_import_id = session.scalar(select(MyBrokerImport.id))
+        snap.source_row_key = "a" * 64
+        snap.native_contract_version = 1
+        snap.bond_nkd_basis = "not_applicable"
+        snap.historical_instrument_type = "stock"
+        snap.average_cost_per_unit_kopecks = snap.market_price_per_unit_kopecks = None
+        snap.cost_basis_kopecks = snap.unrealized_result_kopecks = None
+        session.commit()
+        for mode in (False, True):
+            sections = _report(session, month, purchases=mode)
+            item = sections["current_portfolio"]["data"]["positions"][0]
+            assert item["market_price_per_unit"]["value"] is None
+            assert item["position_basis"]["clean_unit_kopecks"] is None
+            assert item["position_basis"]["cost_source"] == "fifo"
+            assert item["cost_basis"]["value"]["amount"] == "500.00"
+            assert item["average_acquisition_cost_per_unit"]["value"]["amount"] == "125.00"
+            assert item["unrealized_result"]["value"]["amount"] == "60.00"
+            clean = sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]
+            assert clean["realized_result"]["value"] == "2000"
+            assert clean["unrealized_result"]["value"] == "6000"
+            assert clean["pnl"]["value"] == "8000"
+            remaining = {
+                trade["purchase_ref"]: trade["remaining_quantity"]
+                for trade in clean["reconciliation"]["executions"]
+                if trade["side"] == "buy"
+            }
+            assert remaining == {"purchase-1": "2", "purchase-2": "2"}
+            trade = sections["trades_in_period"]["data"]["items"][0]
+            assert trade["price_unit"] == "currency_per_unit"
+            assert trade["amount"]["status"] == "observed"
+            assert trade["accrued_interest"]["status"] == "observed"
+            assert trade["accrued_interest"]["value"] == "0"
+            assert trade["accrued_interest"]["included_in_amount"] is False
+
+
+def _second_account(session):
+    from hermes_finance.services.accounts import create_account
+    from hermes_finance.services.broker_identity_mappings import confirm_mapping
+    from hermes_finance.statement_import.mybroker import PROVIDER
+
+    account = create_account(session, name="Another synthetic account", account_type="iis")
+    for identity in ("7654321", "7654321-000"):
+        confirm_mapping(
+            session,
+            provider=PROVIDER,
+            subject_kind="account",
+            provider_identity=identity,
+            hermes_target_id=account.id,
+        )
+    return account.id
+
+
+def _other_statement(session, xml):
+    _accept(
+        session,
+        xml.replace(b"1234567", b"7654321"),
+        filename=FILENAME_APRIL.replace("1234567", "7654321"),
+        request_id="second",
+    )
+
+
+def test_sale_on_one_account_keeps_the_other_balance_and_both_results(database):
+    with database.session_factory() as session:
+        other = _second_account(session)
+        _accept(session, _xml([(9, "2", "200"), (10, "-2", "220")], closing=("0", "0")))
+        _other_statement(session, _xml([(9, "3", "300")], closing=("3", "330")))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        _position(session, month, account_id=other, quantity="3", price="110")
+    card = _card(database)
+    assert len(card["accounts"]) == 2
+    assert card["isin_summary"]["current_value"]["value"] == "33000"
+    assert card["isin_summary"]["total_result"]["value"] == "5000"
+    with database.session_factory() as session:
+        for mode in (False, True):
+            data = _report(session, month, purchases=mode)["clean_returns"]["data"]
+            summary = data["isin_summary"][0]
+            assert summary["total_result"] == card["isin_summary"]["total_result"]
+            assert summary["current_value"] == card["isin_summary"]["current_value"]
+
+
+def test_transfer_between_accounts_moves_units_once_and_never_creates_profit(database):
+    from hermes_finance.services.in_kind_boundary_coverage import create_in_kind_movement
+
+    with database.session_factory() as session:
+        other = _second_account(session)
+        _accept(session, _xml([(9, "2", "200")], closing=("1", "110")))
+        _other_statement(session, _xml([(9, "1", "100")], closing=("2", "220")))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        _position(session, month, quantity="1", price="110")
+        _position(session, month, account_id=other, quantity="2", price="110")
+        create_in_kind_movement(
+            session,
+            reporting_month_id=month.id,
+            event_date=date(2030, 4, 19),
+            movement_kind="internal_transfer",
+            source_account_id=1,
+            destination_account_id=other,
+            instrument_id=1,
+            quantity="1",
+        )
+    card = _card(database)
+    changes = [account["reconciliation"] for account in card["accounts"]]
+    assert sorted(Decimal(row["non_trade_change"]) for row in changes) == [-1, 1]
+    assert all(row["quantity_matches"] is True for row in changes)
+    assert card["isin_summary"]["current_value"]["value"] == "33000"
+    assert card["isin_summary"]["total_result"]["value"] is None
+
+
+def test_price_comparison_needs_compatible_clean_basis_and_nominal():
+    from types import SimpleNamespace
+
+    snap = SimpleNamespace(price_source="manual", historical_instrument_type="bond")
+    first = SimpleNamespace(snapshot_date=date(2030, 3, 31))
+    last = SimpleNamespace(snapshot_date=date(2030, 4, 30))
+    opening = {
+        "currency": "RUB",
+        "price_date": "2030-03-31",
+        "clean_unit_kopecks": 99890,
+        "accrued_unit_kopecks": 501,
+        "nominal_kopecks": 100000,
+        "basis": "clean",
+    }
+    closing = {
+        **opening,
+        "price_date": "2030-04-30",
+        "clean_unit_kopecks": 99991,
+        "accrued_unit_kopecks": 99,
+    }
+    for changes, reason in (
+        ({"nominal_kopecks": 70000}, "bond_nominal_changed"),
+        ({"basis": "unknown"}, "clean_bond_price_unavailable"),
+        ({"currency": "USD"}, "position_endpoint_price_basis_unverified"),
+        ({"price_date": "2030-04-29"}, "position_endpoint_price_basis_unverified"),
+        ({}, None),
+    ):
+        row = {"unit_price_change": None}
+        review._comparison(row, snap, snap, first, last, opening, {**closing, **changes}, "bond")
+        if reason:
+            assert row["unit_price_change"] is None
+            assert row["reason_codes"] == [reason]
+        else:
+            assert row["unit_price_change"]["amount"] == "1.01"
+            assert row["accrued_unit_change_kopecks"] == "-402"
+            assert row["nominal_change_kopecks"] == "0"
+
+
+def test_snapshot_only_second_account_keeps_shared_value_and_partial_result(database):
+    with database.session_factory() as session:
+        other = _second_account(session)
+        _accept(session, _xml([(9, "2", "200")], closing=("2", "220")))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        _position(session, month, price="110")
+        _position(session, month, account_id=other, quantity="3", price="110")
+    card = _card(database)
+    assert card["isin_summary"]["current_value"]["value"] == "55000"
+    assert card["isin_summary"]["total_result"]["value"] is None
+    assert card["isin_summary"]["total_result"]["known_kopecks"] == "2000"
+    with database.session_factory() as session:
+        sections = _report(session, month, purchases=False)
+        portfolio = sections["current_portfolio"]["data"]
+        summary = sections["clean_returns"]["data"]["isin_summary"][0]
+        for key, value in card["isin_summary"].items():
+            assert summary[key] == value
+        (link,) = portfolio["investment_coverage"]["snapshot_account_links"]
+        assert summary["total_result"]["excluded_accounts"] == [link["account_ref"]]
+        assert summary["invested"]["value"] is None
+        assert summary["sales"]["value"] is None
+        assert link["portfolio_account_ref"] in {
+            position["account_ref"] for position in portfolio["positions"]
+        }
+        assert (
+            portfolio["investment_coverage"]["positions_without_account_result_kopecks"] == "33000"
+        )
+        assert portfolio["investment_coverage"]["positions_without_isin_summary_kopecks"] == "0"
+
+
+def test_distinct_histories_share_valuation_date_only():
+    from types import SimpleNamespace
+
+    from hermes_finance.services.investment_reconciliation import Holding, summarize
+
+    day = date(2030, 4, 30)
+
+    def scope(index, start):
+        return Holding(
+            f"source-account-{index}",
+            index,
+            1,
+            ISIN,
+            dict(
+                opening_date=start,
+                closing_date=day,
+                closing_value={"value": "10100"},
+                pnl={"value": "1000", "status": "supported"},
+            ),
+            None,
+        )
+
+    result = summarize(
+        [scope(1, date(2030, 3, 31)), scope(2, date(2030, 2, 28))],
+        SimpleNamespace(snapshot_date=day),
+    )
+    assert result["total_result"]["value"] is None
+    assert result["payouts"]["value"] is None
+    assert result["current_value"]["value"] == "20200"
+    assert result["period_start"] is result["period_end"] is None
+    assert result["reason_codes"] == ["instrument_account_periods_differ"]
+
+
+def test_bond_uncertain_price_basis_keeps_market_value(database, monkeypatch):
+    from hermes_finance.services.instruments import create_instrument
+
+    with database.session_factory() as session:
+        bond = create_instrument(
+            session, name="Synthetic bond", instrument_type="bond", isin="RU000A000089"
+        )
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        _position(session, month, instrument_id=bond.id, quantity="3", price="115")
+
+        def missing(session, position, month):
+            assert position.instrument_id == bond.id
+            return dict(
+                currency="RUB",
+                clean_unit_kopecks=None,
+                dirty_unit_kopecks=None,
+                accrued_unit_kopecks=None,
+                nominal_kopecks=None,
+                full_value_kopecks=None,
+                price_date=month.snapshot_date.isoformat(),
+                basis="unknown",
+                reason_codes=["missing_clean_basis"],
+            )
+
+        monkeypatch.setattr(review, "_bond_price", missing)
+        for mode in (False, True):
+            item = _report(session, month, purchases=mode)["current_portfolio"]["data"][
+                "positions"
+            ][0]
+            assert item["market_value"]["value"]["amount"] == "345.00"
+            assert item["market_price_per_unit"]["value"] is None
+            assert item["unrealized_result"]["value"] is None
+            assert item["position_basis"]["price_reason_codes"] == ["missing_clean_basis"]
+
+
+def test_pending_time_and_unknown_commission_never_become_cash(database):
+    from test_statement_import_mybroker import FILENAME, fixture
+
+    with database.session_factory() as session:
+        _accept(session, fixture(qty="10", pending=True), intake=False, filename=FILENAME)
+        month = create_reporting_month(session, year=2030, month=1, snapshot_date=date(2030, 1, 31))
+        for mode in (False, True):
+            item = _report(session, month, purchases=mode)["trades_in_period"]["data"]["items"][0]
+            assert item["state"] == item["return_status"] == "pending"
+            assert item["settlement_date"] is item["delivery_date"] is None
+            assert item["planned_delivery_date"] == item["planned_settlement_date"] == "2030-01-17"
+            assert item["commission"] == {
+                "value": None,
+                "status": "unknown",
+                "included_in_amount": None,
+            }
+            assert item["accrued_interest"]["status"] == "not_applicable"
+            assert item["purchase_ref"] is None
+        _accept(
+            session,
+            fixture(qty="10"),
+            intake=False,
+            filename=FILENAME.replace("31.01.30", "28.02.30"),
+        )
+        item = _report(session, month, purchases=True)["trades_in_period"]["data"]["items"][0]
+        assert item["state"] == "settled"
+        assert item["commission"] == {
+            "value": "0",
+            "status": "observed",
+            "included_in_amount": False,
+        }
+        assert item["return_status"] == "unavailable"
+
+
+def test_same_identity_with_changed_execution_time_is_not_the_accepted_trade(database):
+    with database.session_factory() as session:
+        _accept(session, _xml([(9, "2", "200")], closing=("2", "250")), intake=False)
+        save_intake(
+            session,
+            document=_xml([(10, "2", "200")], closing=("2", "250")),
+            filename=FILENAME_APRIL,
+            request_id="changed",
+        )
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        data = _report(session, month, purchases=False)
+        assert (
+            "accepted_execution_conflict"
+            in data["trades_in_period"]["data"]["items"][0]["return_reason_codes"]
+        )
+        assert (
+            data["clean_returns"]["data"]["accounts"][0]["instruments"][0]["pnl"]["value"] is None
+        )
+
+
+def test_unpromoted_source_trade_is_no_proof_of_zero_purchases(database):
+    with database.session_factory() as session:
+        save_intake(
+            session,
+            document=_xml([(9, "2", "200")], closing=("2", "240")),
+            filename=FILENAME_APRIL,
+            request_id="no-s2",
+        )
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        _position(session, month)
+        clean = _report(session, month, purchases=True)["clean_returns"]["data"]
+        item = clean["accounts"][0]["instruments"][0]
+        assert item["pnl"]["value"] == "4000"
+        bridge = item["reconciliation"]
+        assert bridge["purchases_quantity"] is bridge["quantity_matches"] is None
+        assert "source_execution_not_accepted" in bridge["reason_codes"]
+
+
+def test_mapping_history_prompts_review_without_joining_current_position(database):
+    from hermes_finance.services.broker_identity_mappings import (
+        list_effective_mappings,
+        remap_mapping,
+    )
+    from hermes_finance.services.instruments import create_instrument
+    from hermes_finance.statement_import.mybroker import PROVIDER
+
+    with database.session_factory() as session:
+        _accept(session, _xml([(9, "2", "200")], closing=("2", "240")))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        _position(session, month)
+        other = create_instrument(
+            session, name="Unrelated synthetic instrument", instrument_type="stock"
+        )
+        link = next(
+            mapping
+            for mapping in list_effective_mappings(session, provider=PROVIDER)
+            if mapping.subject_kind == "instrument"
+        )
+        remap_mapping(session, link.id, hermes_target_id=other.id)
+        data = _report(session, month, purchases=True)
+        coverage = data["current_portfolio"]["data"]["investment_coverage"]
+        assert coverage["review_pairs"][0]["reason"] == "mapping_history"
+        summary = data["clean_returns"]["data"]["isin_summary"][0]
+        assert summary["instrument_ref"] is None
+        assert summary["current_value"]["value"] is None
+        assert "instrument_mapping_unconfirmed" in summary["reason_codes"]
+        assert coverage["positions_without_isin_summary_kopecks"] == "24000"
+
+
+def test_booked_credit_with_conflicting_revision_excludes_one_account_only(
+    tmp_path, source_returns_database_factory
+):
+    from test_source_instrument_events import _booked_payout_fixture
+
+    from hermes_finance.services.reporting_months import list_reporting_months
+
+    db = source_returns_database_factory(tmp_path)
+    try:
+        code = _booked_payout_fixture(db, fault="duplicate")
+        card = _card(db, code)
+        with db.session_factory() as session:
+            (month,) = list_reporting_months(session)
+            rows = _report(session, month, purchases=False)["clean_returns"]["data"]["isin_summary"]
+            summary = next(row for row in rows if row["isin"] == code)
+            assert summary["payouts"] == card["isin_summary"]["payouts"]
+            assert summary["payouts"]["value"] is None
+            assert summary["payouts"]["known_kopecks"] == "8701"
+            assert len(summary["payouts"]["excluded_accounts"]) == 1
+            assert summary["current_value"]["value"] == "220000"
+    finally:
+        db.engine.dispose()
+
+
+def test_previous_month_end_prefers_calendar_month_to_late_snapshot_on_same_date(database):
+    with database.session_factory() as session:
+        create_reporting_month(session, year=2030, month=2, snapshot_date=date(2030, 3, 31))
+        march = create_reporting_month(session, year=2030, month=3, snapshot_date=date(2030, 3, 31))
+        _position(session, march, quantity="7")
+        april = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        for mode in (False, True):
+            sections = _report(session, april, purchases=mode)
+            (change,) = sections["position_changes"]["data"]["items"]
+            assert Decimal(change["opening_quantity"]) == 7
+            assert change["closing_quantity"] is None
+            assert change["reason_codes"] == ["closing_position_snapshot_missing"]
+
+
+@pytest.mark.parametrize("previous_month", [2, 3])
+def test_late_snapshot_or_invalid_historical_type_cannot_supply_opening(database, previous_month):
+    from hermes_finance.services.positions import update_position_snapshot
+
+    with database.session_factory() as session:
+        _accept(session, _xml([(9, "2", "200")], closing=("2", "240")))
+        prev = create_reporting_month(
+            session, year=2030, month=previous_month, snapshot_date=date(2030, 3, 31)
+        )
+        opening = _position(session, prev, quantity="9")
+        if previous_month == 3:
+            update_position_snapshot(session, opening.id, historical_instrument_type="bond")
+        april = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        _position(session, april)
+    bridge = _card(database)["accounts"][0]["reconciliation"]
+    assert Decimal(bridge["opening_quantity"]) == 0
+    assert bridge["quantity_matches"] is True
+    with database.session_factory() as session:
+        sections = _report(session, april, purchases=False)
+        if previous_month == 2:
+            assert sections["position_changes"]["data"] is None
+        else:
+            assert sections["position_changes"]["data"]["items"][0]["unit_price_change"] is None
+        assert (
+            sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]["reconciliation"]
+            == bridge
+        )
+
+
+def test_late_snapshot_keeps_next_month_delivery_and_transfer_out_of_monthly_balance(database):
+    from hermes_finance.services.in_kind_boundary_coverage import create_in_kind_movement
+
+    with database.session_factory() as session:
+        xml = _xml([(9, "2", "200")], closing=("0", "0")).replace(b"17.04.2030", b"03.05.2030")
+        _accept(session, xml)
+        april = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 5, 5))
+        _position(session, april, quantity="3")
+        may = create_reporting_month(session, year=2030, month=5, snapshot_date=date(2030, 5, 31))
+        create_in_kind_movement(
+            session,
+            reporting_month_id=may.id,
+            event_date=date(2030, 5, 4),
+            movement_kind="external_in",
+            destination_account_id=1,
+            instrument_id=1,
+            quantity="1",
+        )
+        april.status = "closed"
+        session.commit()
+    bridge = _card(database)["accounts"][0]["reconciliation"]
+    assert bridge["snapshot_date"] == "2030-05-05"
+    assert bridge["period_end"] == "2030-04-30"
+    assert bridge["purchases_quantity"] == bridge["non_trade_change"] == "0"
+    assert bridge["closing_basis"] == "proved_closed"
+    assert bridge["closing_quantity"] == bridge["expected_quantity"] == "0"
+    assert bridge["quantity_matches"] is True
+    assert bridge["recorded_value_kopecks"] == "36000"
+    assert "snapshot_after_period" in bridge["reason_codes"]
+    assert "settlement_after_period" in bridge["reason_codes"]
+    with database.session_factory() as session:
+        for mode in (False, True):
+            sections = _report(session, april, purchases=mode)
+            assert sections["trades_in_period"]["data"]["period_end"] == "2030-04-30"
+            assert (
+                sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]["reconciliation"]
+                == bridge
+            )
+
+
+@pytest.mark.parametrize("conflict", ["currency", "source_type", "historical_type"])
+def test_conflicting_instrument_cannot_reenter_ruble_totals_via_snapshot(database, conflict):
+    from hermes_finance.services.instruments import update_instrument
+    from hermes_finance.services.positions import update_position_snapshot
+
+    with database.session_factory() as session:
+        _accept(session, _xml([(9, "2", "200")], closing=("2", "240")))
+        april = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        snap = _position(session, april)
+        if conflict == "currency":
+            update_instrument(session, 1, currency="USD")
+        elif conflict == "source_type":
+            update_instrument(session, 1, instrument_type="fund")
+        else:
+            update_position_snapshot(session, snap.id, historical_instrument_type="bond")
+    summary = _card(database)["isin_summary"]
+    assert summary["current_value"]["value"] is None
+    assert summary["current_value"]["known_kopecks"] is None
+    assert "instrument_currency_or_type_conflict" in summary["current_value"]["reason_codes"]
+    assert summary["account_refs"] == ["source-account-1"]
+    with database.session_factory() as session:
+        for mode in (False, True):
+            sections = _report(session, april, purchases=mode)
+            assert (
+                sections["clean_returns"]["data"]["isin_summary"][0]["current_value"]
+                == summary["current_value"]
+            )
+            coverage = sections["current_portfolio"]["data"]["investment_coverage"]
+            assert not coverage["snapshot_account_links"]
+            assert coverage["unvalued_positions"] == 1
+            assert coverage["positions_without_account_result_kopecks"] is None
+
+
+def test_conflicting_second_snapshot_is_excluded_without_losing_first_account(database):
+    from hermes_finance.services.positions import update_position_snapshot
+
+    with database.session_factory() as session:
+        other = _second_account(session)
+        _accept(session, _xml([(9, "2", "200")], closing=("2", "240")))
+        april = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        _position(session, april)
+        second = _position(session, april, account_id=other, quantity="7")
+        update_position_snapshot(session, second.id, historical_instrument_type="bond")
+    value = _card(database)["isin_summary"]["current_value"]
+    assert value["value"] is None
+    assert value["known_kopecks"] == "24000"
+    assert value["included_accounts"] == ["source-account-1"]
+    assert value["reason_codes"] == ["instrument_currency_or_type_conflict"]
+    with database.session_factory() as session:
+        sections = _report(session, april, purchases=False)
+        assert sections["clean_returns"]["data"]["isin_summary"][0]["current_value"] == value

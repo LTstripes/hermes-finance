@@ -90,7 +90,7 @@ def test_current_clean_returns_match_ordinary_overview_and_card(database, monkey
         overview["annual_return"] = read_annual_return(session, overview["source_accounts"])
         isin = clean["accounts"][0]["instruments"][0]["isin"]
         card = returns_overall.read_clean_instrument_card(session, isin)
-    assert report["schema_version"] == "3.8.0"
+    assert report["schema_version"] == "3.10.0"
     assert report["sections"]["capital_flow_twrr"] == {
         "status": "unavailable",
         "reason_codes": ["performance_window_reporting_month_not_closed"],
@@ -135,15 +135,19 @@ def test_current_clean_returns_match_ordinary_overview_and_card(database, monkey
     assert card["accounts"][0]["ai_account_ref"] == clean["accounts"][0]["account_ref"]
     assert card["summary"]["payouts"]["value"] == item["payouts"]["value"]
     summary = exported["isin_summary"][0]
-    for key, source in (
-        ("current_value", "reported_value"),
-        ("redemptions", "redemption"),
-        ("payouts", "payouts"),
-        ("total_result", "pnl"),
-        ("partial", "partial"),
-        ("reason_codes", "reason_codes"),
-    ):
-        assert summary[key] == card["summary"][source]
+    if report["schema_version"] in {"3.8.0", "3.9.0"}:
+        for key, source in (
+            ("current_value", "reported_value"),
+            ("redemptions", "redemption"),
+            ("payouts", "payouts"),
+            ("total_result", "pnl"),
+            ("partial", "partial"),
+            ("reason_codes", "reason_codes"),
+        ):
+            assert summary[key] == card["summary"][source]
+    else:
+        for key, value in jsonable_encoder(card["isin_summary"]).items():
+            assert summary[key] == value
     assert json.loads(canonical_json(report))["sections"]["clean_returns"]["data"] == exported
     assert ACCOUNT not in canonical_json(report)
     for internal in ("position:", "source:", "_position_inputs", "money:", "private-purchase-id"):
@@ -235,6 +239,9 @@ def test_redeemed_bond_export_copies_fifo_and_retains_instrument_year_rule(
     )
     monkeypatch.setattr(review, "read_instrument_returns", lambda *a, **k: source)
     monkeypatch.setattr(returns_view, "_catalogue_names", lambda *a: {})
+    monkeypatch.setattr(
+        "hermes_finance.services.investment_executions.accepted_executions", lambda *a: {}
+    )
     db = create_database(tmp_path / "redeemed-export.db")
     try:
         with db.session_factory() as session:
@@ -469,7 +476,7 @@ def test_current_fifo_export_matches_card(database):
         assert compact.status_code == 200, compact.text
     assert response.status_code == 200, response.text
     report = response.json()
-    assert report["schema_version"] == "3.8.0"
+    assert report["schema_version"] == "3.10.0"
     data = report["sections"]["clean_returns"]["data"]
     assert data["purchase_method"] == "fifo_clean_price_and_sales_without_payouts_v1"
     account = data["accounts"][0]
@@ -1767,7 +1774,9 @@ def test_v32_preserves_saved_v3_validation(database, monkeypatch, version):
     _save(database, monkeypatch)
     with database.session_factory() as session:
         create_reporting_month(session, year=2030, month=1, snapshot_date=END)
-        report = assemble_ai_financial_review(session)
+        # Saved v3 reports kept one warning per scope, before compact grouping.
+        report = assemble_ai_financial_review(session, detailed_reference=True)
+        assert all("additional_scopes" not in warning for warning in report["warnings"])
         legacy = clean_export_data(
             read_clean_overview(session, include_purchases=version == "3.1.0"),
             include_purchases=version == "3.1.0",
@@ -1786,7 +1795,15 @@ def test_v32_preserves_saved_v3_validation(database, monkeypatch, version):
         legacy.pop("annual_return", None)
         legacy["reading_guide"].pop("annual_return", None)
     # Recreate the historic payload shape without any later sections.
-    for field in ("expense_reconciliation", "export_pair_id", "pair_scope"):
+    for field in (
+        "expense_reconciliation",
+        "export_pair_id",
+        "pair_scope",
+        "flow_review",
+        "bond_review",
+        "savings",
+        "reading_notes",
+    ):
         report.pop(field)
     legacy.pop("payout_reconciliation", None)
 
@@ -1830,9 +1847,11 @@ def test_v32_preserves_saved_v3_validation(database, monkeypatch, version):
             row.pop(field)
     # Recreate the saved format: current-only display metadata is not a v3/v3.1 field.
     portfolio = report["sections"]["current_portfolio"]["data"]
+    portfolio.pop("investment_coverage", None)
     for row in portfolio["instruments"]:
         row.pop("short_name")
     for row in portfolio["positions"]:
+        row.pop("position_basis", None)
         row.pop("short_name", None)
     # The historical schemas reject fields introduced by the current generator.
     assert "instrument_reference_data" not in report["sections"]

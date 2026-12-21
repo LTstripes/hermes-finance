@@ -519,3 +519,146 @@ def test_historical_v1_4_report_remains_losslessly_expandable(report):
     normalized = payloads.normalize_source_payloads(report)
     validate_ai_financial_review(normalized)
     assert payloads.expand_source_payloads(normalized) == report
+
+
+def test_reference_compaction_preserves_outlier_clocks_gaps_and_portfolio_scope():
+    from hermes_finance.services.ai_compact_review import finish_review, validate_freshness_refs
+
+    common = "2024-01-01T00:00:00Z"
+    late = "2024-03-02T00:00:00Z"
+    clocks = {**dict.fromkeys(("amount", "type", "start", "end", "currency"), common), "date": late}
+    gap = [{"from": "2024-03-01", "to": "2024-03-10"}]
+    detail = {
+        "successful_windows": [{"from": "2000-03-01", "to": "2000-03-10"}],
+        "failed_windows": gap,
+        "response_completeness": "partial",
+    }
+    row = {
+        "instrument_ref": "inst-1",
+        "field_freshness": clocks,
+        "events": [
+            {"field_freshness": clocks, "observed_in_latest_attempt": False, "last_seen_at": late}
+            for _ in range(20)
+        ],
+        "coverage": {"events": {"status": "partial", "types": {"coupons": detail}}},
+    }
+    report = {
+        "warnings": [
+            {"scope": key, "code": "data_gap", "message": "gap", "severity": "warning"}
+            for key in ("a", "b")
+        ],
+        "sections": {
+            "current_portfolio": {
+                "data": {"positions": [{"instrument_ref": "inst-1", "quantity": "2"}]}
+            },
+            "clean_returns": {"weighted_holding_days": "1.123450000", "amount": "0.01000"},
+            "instrument_reference_data": {
+                "data": {"instruments": [row, dict(row, instrument_ref="inst-2")]}
+            },
+        },
+    }
+    full = deepcopy(report)
+    finish_review(full, detailed=True)
+    finish_review(report, detailed=False)
+    validate_freshness_refs(full)
+    validate_freshness_refs(report)
+    notes = report["reading_notes"]
+    assert notes["portfolio"] == {"held": ["inst-1"], "not_in_snapshot": ["inst-2"]}
+    assert len(notes["freshness_profiles"]) == 1
+    assert len(report["warnings"]) == 1 and report["warnings"][0]["additional_scopes"] == ["b"]
+    assert report["sections"]["clean_returns"] == {
+        "weighted_holding_days": "1.1235",
+        "amount": "0.01000",
+    }
+    assert row["coverage"]["events"]["types"]["coupons"] == dict(
+        successful_count=1, failed_windows=gap, response_completeness="partial"
+    )
+    assert len(row["events"]) == 20
+    event = row["events"][0]
+    profile = notes["freshness_profiles"][event["freshness_ref"]]
+    assert {
+        **dict.fromkeys(profile["fields"], profile["checked_at"]),
+        **event["field_freshness"],
+    } == clocks
+    assert not event["observed_in_latest_attempt"] and event["last_seen_at"] == late
+    assert "2000-03-01" in canonical_json(full) and "2000-03-01" not in canonical_json(report)
+    assert len(canonical_json(report).encode()) < len(canonical_json(full).encode())
+    event["freshness_ref"] = 1
+    with pytest.raises(payloads.PayloadReferenceError):
+        validate_freshness_refs(report)
+    event["freshness_ref"] = 0
+    event["field_freshness"] = {"type": late}
+    with pytest.raises(payloads.PayloadReferenceError):
+        validate_freshness_refs(report)
+
+
+def test_partial_coupon_enrichment_and_missing_catalogue_still_have_scope():
+    from hermes_finance.services.ai_compact_review import _coverage, finish_review
+
+    incomplete = [{"from": "2023-08-01", "to": "2023-09-02"}]
+    detail = dict(
+        successful_windows=[{}],
+        failed_windows=[],
+        response_completeness="partial",
+        enrichment_successful_windows=[{}],
+        enrichment_failed_windows=incomplete,
+    )
+    view = _coverage({"events": {"status": "partial", "types": {"coupons": detail}}})["events"][
+        "types"
+    ]["coupons"]
+    assert (
+        view["enrichment_failed_windows"] == incomplete and view["enrichment_successful_count"] == 1
+    )
+    row = {"weighted_holding_days": "123.11223344"}
+    payload = {
+        "sections": {
+            "current_portfolio": {
+                "data": {"positions": [dict(instrument_ref="inst-01", quantity="5")]}
+            },
+            "instrument_reference_data": {"data": None},
+            "returns_summary": deepcopy(row),
+            "clean_returns": deepcopy(row),
+        },
+        "warnings": [],
+    }
+    finish_review(payload, detailed=False)
+    assert payload["reading_notes"]["portfolio"]["held"] == ["inst-01"]
+    assert (
+        payload["sections"]["returns_summary"]
+        == payload["sections"]["clean_returns"]
+        == {"weighted_holding_days": "123.1122"}
+    )
+
+
+@pytest.mark.parametrize("detailed", [False, True])
+def test_scrub_keeps_fractional_utc_timestamps_for_instrument_and_event(detailed):
+    from hermes_finance.services.ai_compact_review import finish_review, validate_freshness_refs
+
+    time = "2030-01-31T12:34:56.123456+00:00"
+    other = "2030-01-31T12:34:50.987654+00:00"
+    keys = ["provider_name", "issuer_name", "borrower_name", "description"]
+    row = {
+        "instrument_ref": "inst-1",
+        "reference_data": {"provider_name": "Synthetic 123456789"},
+        "field_freshness": dict.fromkeys(keys, time),
+        "events": [dict(field_freshness={"event_note": other})],
+        "coverage": {},
+    }
+    payload = {
+        "warnings": [],
+        "sections": {
+            "instrument_reference_data": {"data": {"instruments": [row]}},
+            "current_portfolio": {"data": None},
+        },
+    }
+    finish_review(payload, detailed=detailed)
+    validate_freshness_refs(payload)
+    assert "123456789" not in row["reference_data"]["provider_name"]
+    assert row["events"][0]["field_freshness"]["event_note"] == other
+    if detailed:
+        assert row["field_freshness"] == dict.fromkeys(keys, time)
+    else:
+        assert (
+            payload["reading_notes"]["freshness_profiles"][row["freshness_ref"]]["checked_at"]
+            == time
+        )

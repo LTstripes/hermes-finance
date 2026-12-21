@@ -90,6 +90,7 @@ export function App({ queryClient: providedQueryClient }: AppProps = {}) {
           <Route path="v2/spending/reserve" element={<SpendingEntry screen="reserve" />} />
           <Route path="v2/spending/import" element={<SpendingEntry screen="import" />} />
           <Route path="v2/spending/rules" element={<SpendingEntry screen="rules" />} />
+          <Route path="v2/spending/analysis" element={<SpendingEntry screen="analysis" />} />
           <Route path="v1" element={<Navigate replace to="/v2" />} />
           <Route path="analytics" element={<ReturnsLegacyRedirect />} />
           <Route

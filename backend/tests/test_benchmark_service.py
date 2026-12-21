@@ -381,7 +381,7 @@ def test_closed_account_api_and_ai_share_values_and_guard_against_stale_selectio
             exported = client.post(EXPORT, json=selection)
             assert exported.status_code == 200, exported.text
             report = exported.json()
-            assert report["schema_version"] == "3.9.0"
+            assert report["schema_version"] == "3.11.0"
             item = report["sections"]["returns_summary"]["data"]["benchmark"]
             assert item.pop("account_ref").startswith("acct-")
             assert item == r
@@ -391,7 +391,7 @@ def test_closed_account_api_and_ai_share_values_and_guard_against_stale_selectio
                 ).status_code
                 == 409
             )
-            assert client.get(EXPORT).json()["schema_version"] == "3.8.0"
+            assert client.get(EXPORT).json()["schema_version"] == "3.10.0"
             gross = body | {"csv": CSV.replace(";net;", ";gross;")}
             refusal = client.post(API, json=gross).json()
             exported = client.post(
@@ -485,13 +485,13 @@ def closed_with_reference(tmp_path, monkeypatch):
         db.engine.dispose()
 
 
-@pytest.mark.parametrize("version", ["3.9.0", "3.8.0"])
+@pytest.mark.parametrize("version", ["3.11.0", "3.10.0"])
 def test_export_keeps_partial_reference_clocks_and_hides_private_fields(
     closed_with_reference, version
 ):
     db, key, now, earlier, uid = closed_with_reference
     with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
-        if version == "3.9.0":
+        if version == "3.11.0":
             body = dict(account_id=key, start=str(START), end=str(END), csv=CSV)
             revision = client.post(API, json=body).json()["revision"]
             response = client.post(EXPORT, json=body | {"revision": revision})

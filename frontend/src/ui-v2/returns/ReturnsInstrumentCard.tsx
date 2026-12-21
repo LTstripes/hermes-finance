@@ -3,6 +3,7 @@ import { type ReactNode, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { formatQuantity } from "../../lib/format";
 import { reasonCopy } from "../../lib/reasonCopy";
+import { BondReference } from "../BondReference";
 import sheet from "../ReportSheet.module.css";
 import { money } from "../SourceInstrumentDetail";
 import { UiV2Skeleton } from "../UiV2StateBlocks";
@@ -16,6 +17,9 @@ import {
   selectCardScope,
 } from "./cards";
 import styles from "./InstrumentCard.module.css";
+import { InstrumentReferencePanel } from "./InstrumentReferencePanel";
+import { InstrumentResultCheck } from "./InstrumentResultCheck";
+import { ExecutionCheck, IsinOverview } from "./InvestmentReconciliation";
 import {
   compareDecimal,
   dateLabel,
@@ -38,9 +42,7 @@ import {
   visibleReturnReasons,
 } from "./ReturnsInfo";
 import { ReturnsInstrumentResult } from "./ReturnsInstrumentResult";
-import { InstrumentResultCheck } from "./InstrumentResultCheck";
 import { ReturnsResultMeta } from "./ReturnsResultMeta";
-import { InstrumentReferencePanel } from "./InstrumentReferencePanel";
 import { useAccountName } from "./useAccountName";
 import { useReturnsInvalidated } from "./useReturnsInvalidated";
 
@@ -140,12 +142,18 @@ export function ReturnsInstrumentCard({
     : null;
   const invalidated = useReturnsInvalidated(["returns", "instrument-card", isin, revision]);
   const card = !query.isError && !invalidated ? selection?.card : undefined;
+  const multiple = !selectedScope && (card?.isin_summary?.account_refs.length ?? 0) > 1;
   const data = card?.aggregate
     ? {
         ...card,
         summary: {
           ...card.summary,
-          pnl: cleanMetric(card.aggregate.pnl),
+          pnl:
+            card.aggregate.pnl.value === null &&
+            card.accounts.length === 1 &&
+            card.accounts[0].clean
+              ? cleanMetric(card.accounts[0].clean.known_result)
+              : cleanMetric(card.aggregate.pnl),
           reported_value: cleanMetric(card.aggregate.current_value),
         },
       }
@@ -211,7 +219,8 @@ export function ReturnsInstrumentCard({
   // Caveats of the shown total are explained once beside it; rows below do not repeat them.
   const shownCaveats = new Set(data?.summary.pnl.reason_codes ?? []);
   const partialTotal = data
-    ? [data.summary.valuation_and_trades, data.summary.payouts, data.summary.pnl].some(
+    ? (data.aggregate?.pnl.value === null && data.summary.pnl.value !== null) ||
+      [data.summary.valuation_and_trades, data.summary.payouts, data.summary.pnl].some(
         isPartialResult,
       )
     : false;
@@ -311,205 +320,208 @@ export function ReturnsInstrumentCard({
               бумаги по всем счетам.
             </p>
           )}
-          <section className={styles.summary} aria-label="Разложение результата">
-            <div className={styles.lead}>
-              <section className={styles.total}>
-                <h2 className={sheet.eyebrow}>Результат за всю историю</h2>
-                <strong className={sheet.hero} title={displayMetric(data.summary.pnl, true)}>
-                  {displayWhole(data.summary.pnl, true)}
-                </strong>
-                {data.aggregate && (
-                  <dl className={styles.resultSplit}>
-                    {(
-                      [
-                        [
-                          "Зафиксировано",
-                          data.aggregate.realized_result,
-                          "Результат продаж и погашений за вычетом FIFO-стоимости выбывших лотов, плюс полученные купоны и дивиденды. Комиссии и налоги исключены.",
-                        ],
-                        [
-                          "В цене",
-                          data.aggregate.unrealized_result,
-                          "Текущая оценка открытых лотов минус их FIFO-стоимость. Для закрытой позиции — ноль.",
-                        ],
-                      ] as const
-                    ).map(([label, value, explanation]) => (
-                      <div key={label}>
-                        <dt>
-                          {label}{" "}
-                          <Info label={label}>
-                            <p>{explanation}</p>
-                            <Explanation codes={[...value.reason_codes, ...value.assumptions]} />
-                          </Info>
-                        </dt>
-                        <dd title={displayMetric(cleanMetric(value), true)}>
-                          {displayWhole(cleanMetric(value), true)}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                )}
-                <div className={styles.totalMeta}>
-                  {partialTotal && data.summary.pnl.value !== null && (
-                    <span className={styles.estimate}>по доступным данным</span>
-                  )}
-                  {data.summary.pnl.value !== null &&
-                    data.summary.pnl.estimate &&
-                    !isPartialResult(data.summary.pnl) &&
-                    !primaryCaveats.length && <span className={styles.estimate}>Оценка</span>}
-                  {simpleRate && (
-                    <span className={sheet.delta} data-tone={tone(simpleRate)}>
-                      {displayCompactRate(simpleRate)}
-                    </span>
-                  )}
-                  {simpleRate && (
-                    <span className={sheet.muted}>
-                      на вложенное
-                      {annualRate ? ` · ${displayCompactRate(annualRate)} годовых` : ""}{" "}
-                      <Info label="Процент">
-                        <p>
-                          Процент на вложенное — итог позиции, делённый на сумму покупок. Он не
-                          пересчитан на год.
-                        </p>
-                        <p>
-                          Годовая доходность (XIRR) учитывает даты и суммы покупок, продаж и выплат.
-                          Её показываем, когда деньги в среднем пролежали в позиции не меньше года,
-                          иначе годовой процент вводит в заблуждение.
-                        </p>
-                      </Info>
-                    </span>
-                  )}
-                  {annualRate && (
-                    <small className={sheet.muted}>{positionRatePeriod(onlyClean?.xirr)}</small>
-                  )}
-                  {simpleRate &&
-                    !annualRate &&
-                    onlyClean?.xirr?.reason_codes.includes("short_holding") && (
-                      <small className={sheet.muted}>
-                        Годовая не считается: деньги в среднем были в позиции меньше года
-                      </small>
-                    )}
-                </div>
-                {partialTotal && !primaryCaveats.length && (
-                  <p className={styles.caveat}>
-                    В сумму входят только рассчитанные составляющие. Это не полный итог.
-                  </p>
-                )}
-                <div className={styles.caveatGroup}>
-                  {data.summary.pnl.value === null && (
-                    <MissingMetricNote metrics={summaryMetrics} />
-                  )}
-                  <ResultNote
-                    metric={{ ...data.summary.pnl, reason_codes: primaryCaveats.slice(0, 1) }}
-                  />
-                  {data.summary.pnl.reason_codes.some(
-                    (code) =>
-                      !primaryCaveats.slice(0, 1).includes(code) &&
-                      !["clean_partial_result", "selected_components_incomplete"].includes(code),
-                  ) && (
-                    <Info label="Оговорки результата">
-                      <Explanation
-                        codes={data.summary.pnl.reason_codes.filter(
-                          (code) =>
-                            !primaryCaveats.slice(0, 1).includes(code) &&
-                            !["clean_partial_result", "selected_components_incomplete"].includes(
-                              code,
-                            ),
-                        )}
-                      />
-                    </Info>
-                  )}
-                </div>
-              </section>
-              <dl className={styles.position}>
-                {data.summary.quantity.value !== null && (
-                  <section aria-label="Известное количество инструмента">
-                    <h3>{quantityStatus?.sold ? "Позиция продана" : "Количество"}</h3>
-                    <strong>{formatQuantity(data.summary.quantity.value)}</strong>
-                    {!!data.summary.valuation_dates.length && (
-                      <small>На {data.summary.valuation_dates.map(dateLabel).join(", ")}</small>
-                    )}
-                  </section>
-                )}
-                {nonzeroAmount(data.summary.reported_value) && (
-                  <section>
-                    <h3>Стоимость позиции</h3>
-                    <strong title={displayMetric(data.summary.reported_value)}>
-                      {displayWhole(data.summary.reported_value)}
-                    </strong>
-                    {!!data.summary.valuation_dates.length && (
-                      <small>
-                        Оценки на {data.summary.valuation_dates.map(dateLabel).join(", ")}
-                      </small>
-                    )}
-                  </section>
-                )}
-              </dl>
-            </div>
-            {quantityStatus?.partial && (
-              <p className={styles.caveat}>
-                Не по всем счетам подтверждён остаток. Показанное известное количество не означает,
-                что позиция полностью продана.
-              </p>
-            )}
-            <div className={styles.bridge}>
-              <h3 className={styles.bridgeTitle}>Из чего сложился результат</h3>
-              <div className={styles.equation}>
-                <Figure label="Стоимость и сделки" metric={data.summary.valuation_and_trades}>
-                  <small>
-                    {nonzeroAmount(data.summary.redemption)
-                      ? `Погашение включено в стоимость и сделки: ${displayMetric(data.summary.redemption, true)}`
-                      : "покупки, продажи и стоимость сейчас"}
-                  </small>
-                </Figure>
-                {bridgeAdds && (
-                  <span className={styles.operator} aria-hidden="true">
-                    +
-                  </span>
-                )}
-                <Figure label="Полученные выплаты" metric={data.summary.payouts}>
-                  {[
-                    ["купоны", data.summary.coupons],
-                    ["дивиденды", data.summary.dividends],
-                  ].some(([, value]) => nonzeroAmount(value as Metric)) && (
-                    <small>
+          {!multiple && (
+            <section className={styles.summary} aria-label="Разложение результата">
+              <div className={styles.lead}>
+                <section className={styles.total}>
+                  <h2 className={sheet.eyebrow}>Результат за всю историю</h2>
+                  <strong className={sheet.hero} title={displayMetric(data.summary.pnl, true)}>
+                    {displayWhole(data.summary.pnl, true)}
+                  </strong>
+                  {data.aggregate && (
+                    <dl className={styles.resultSplit}>
                       {(
                         [
-                          ["Купоны", data.summary.coupons],
-                          ["Дивиденды", data.summary.dividends],
+                          [
+                            "Зафиксировано",
+                            data.aggregate.realized_result,
+                            "Результат продаж и погашений за вычетом FIFO-стоимости выбывших лотов, плюс полученные купоны и дивиденды. Комиссии и налоги исключены.",
+                          ],
+                          [
+                            "В цене",
+                            data.aggregate.unrealized_result,
+                            "Текущая оценка открытых лотов минус их FIFO-стоимость. Для закрытой позиции — ноль.",
+                          ],
                         ] as const
-                      )
-                        .filter(([, value]) => nonzeroAmount(value))
-                        .map(([label, value]) => `${label}: ${displayMetric(value, true)}`)
-                        .join(" · ")}
-                    </small>
+                      ).map(([label, value, explanation]) => (
+                        <div key={label}>
+                          <dt>
+                            {label}{" "}
+                            <Info label={label}>
+                              <p>{explanation}</p>
+                              <Explanation codes={[...value.reason_codes, ...value.assumptions]} />
+                            </Info>
+                          </dt>
+                          <dd title={displayMetric(cleanMetric(value), true)}>
+                            {displayWhole(cleanMetric(value), true)}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
                   )}
-                </Figure>
-                {bridgeAdds && (
-                  <>
-                    <span className={styles.operator} aria-hidden="true">
-                      =
-                    </span>
-                    <div className={styles.term} aria-hidden="true">
-                      <span className={styles.termLabel}>Итог</span>
-                      <strong data-tone={tone(data.summary.pnl)}>
-                        {displayMetric(data.summary.pnl, true)}
+                  <div className={styles.totalMeta}>
+                    {partialTotal && data.summary.pnl.value !== null && (
+                      <span className={styles.estimate}>по доступным данным</span>
+                    )}
+                    {data.summary.pnl.value !== null &&
+                      data.summary.pnl.estimate &&
+                      !isPartialResult(data.summary.pnl) &&
+                      !primaryCaveats.length && <span className={styles.estimate}>Оценка</span>}
+                    {simpleRate && (
+                      <span className={sheet.delta} data-tone={tone(simpleRate)}>
+                        {displayCompactRate(simpleRate)}
+                      </span>
+                    )}
+                    {simpleRate && (
+                      <span className={sheet.muted}>
+                        на вложенное
+                        {annualRate ? ` · ${displayCompactRate(annualRate)} годовых` : ""}{" "}
+                        <Info label="Процент">
+                          <p>
+                            Процент на вложенное — итог позиции, делённый на сумму покупок. Он не
+                            пересчитан на год.
+                          </p>
+                          <p>
+                            Годовая доходность (XIRR) учитывает даты и суммы покупок, продаж и
+                            выплат. Её показываем, когда деньги в среднем пролежали в позиции не
+                            меньше года, иначе годовой процент вводит в заблуждение.
+                          </p>
+                        </Info>
+                      </span>
+                    )}
+                    {annualRate && (
+                      <small className={sheet.muted}>{positionRatePeriod(onlyClean?.xirr)}</small>
+                    )}
+                    {simpleRate &&
+                      !annualRate &&
+                      onlyClean?.xirr?.reason_codes.includes("short_holding") && (
+                        <small className={sheet.muted}>
+                          Годовая не считается: деньги в среднем были в позиции меньше года
+                        </small>
+                      )}
+                  </div>
+                  {partialTotal && !primaryCaveats.length && (
+                    <p className={styles.caveat}>
+                      В сумму входят только рассчитанные составляющие. Это не полный итог.
+                    </p>
+                  )}
+                  <div className={styles.caveatGroup}>
+                    {data.summary.pnl.value === null && (
+                      <MissingMetricNote metrics={summaryMetrics} />
+                    )}
+                    <ResultNote
+                      metric={{ ...data.summary.pnl, reason_codes: primaryCaveats.slice(0, 1) }}
+                    />
+                    {data.summary.pnl.reason_codes.some(
+                      (code) =>
+                        !primaryCaveats.slice(0, 1).includes(code) &&
+                        !["clean_partial_result", "selected_components_incomplete"].includes(code),
+                    ) && (
+                      <Info label="Оговорки результата">
+                        <Explanation
+                          codes={data.summary.pnl.reason_codes.filter(
+                            (code) =>
+                              !primaryCaveats.slice(0, 1).includes(code) &&
+                              !["clean_partial_result", "selected_components_incomplete"].includes(
+                                code,
+                              ),
+                          )}
+                        />
+                      </Info>
+                    )}
+                  </div>
+                </section>
+                <dl className={styles.position}>
+                  {data.summary.quantity.value !== null && (
+                    <section aria-label="Известное количество инструмента">
+                      <h3>{quantityStatus?.sold ? "Позиция продана" : "Количество"}</h3>
+                      <strong>{formatQuantity(data.summary.quantity.value)}</strong>
+                      {!!data.summary.valuation_dates.length && (
+                        <small>На {data.summary.valuation_dates.map(dateLabel).join(", ")}</small>
+                      )}
+                    </section>
+                  )}
+                  {nonzeroAmount(data.summary.reported_value) && (
+                    <section>
+                      <h3>Стоимость позиции</h3>
+                      <strong title={displayMetric(data.summary.reported_value)}>
+                        {displayWhole(data.summary.reported_value)}
                       </strong>
-                    </div>
-                  </>
-                )}
+                      {!!data.summary.valuation_dates.length && (
+                        <small>
+                          Оценки на {data.summary.valuation_dates.map(dateLabel).join(", ")}
+                        </small>
+                      )}
+                    </section>
+                  )}
+                </dl>
               </div>
-              {bridgeKnown && !partialTotal && !bridgeSums && (
+              {quantityStatus?.partial && (
                 <p className={styles.caveat}>
-                  Части и итог посчитаны по разным наборам данных, поэтому их сумма не равна итогу.
+                  Не по всем счетам подтверждён остаток. Показанное известное количество не
+                  означает, что позиция полностью продана.
                 </p>
               )}
-              <p className={sheet.muted}>
-                Комиссии и налоги не входят в расчёт. По облигациям берём суммы сделок и оценку с
-                НКД, когда он известен. Купоны учитываем по зачислению.
-              </p>
-            </div>
-          </section>
+              <div className={styles.bridge}>
+                <h3 className={styles.bridgeTitle}>Из чего сложился результат</h3>
+                <div className={styles.equation}>
+                  <Figure label="Стоимость и сделки" metric={data.summary.valuation_and_trades}>
+                    <small>
+                      {nonzeroAmount(data.summary.redemption)
+                        ? `Погашение включено в стоимость и сделки: ${displayMetric(data.summary.redemption, true)}`
+                        : "покупки, продажи и стоимость сейчас"}
+                    </small>
+                  </Figure>
+                  {bridgeAdds && (
+                    <span className={styles.operator} aria-hidden="true">
+                      +
+                    </span>
+                  )}
+                  <Figure label="Полученные выплаты" metric={data.summary.payouts}>
+                    {[
+                      ["купоны", data.summary.coupons],
+                      ["дивиденды", data.summary.dividends],
+                    ].some(([, value]) => nonzeroAmount(value as Metric)) && (
+                      <small>
+                        {(
+                          [
+                            ["Купоны", data.summary.coupons],
+                            ["Дивиденды", data.summary.dividends],
+                          ] as const
+                        )
+                          .filter(([, value]) => nonzeroAmount(value))
+                          .map(([label, value]) => `${label}: ${displayMetric(value, true)}`)
+                          .join(" · ")}
+                      </small>
+                    )}
+                  </Figure>
+                  {bridgeAdds && (
+                    <>
+                      <span className={styles.operator} aria-hidden="true">
+                        =
+                      </span>
+                      <div className={styles.term} aria-hidden="true">
+                        <span className={styles.termLabel}>Итог</span>
+                        <strong data-tone={tone(data.summary.pnl)}>
+                          {displayMetric(data.summary.pnl, true)}
+                        </strong>
+                      </div>
+                    </>
+                  )}
+                </div>
+                {bridgeKnown && !partialTotal && !bridgeSums && (
+                  <p className={styles.caveat}>
+                    Части и итог посчитаны по разным наборам данных, поэтому их сумма не равна
+                    итогу.
+                  </p>
+                )}
+                <p className={sheet.muted}>
+                  Комиссии и налоги не входят в расчёт. По облигациям берём суммы сделок и оценку с
+                  НКД, когда он известен. Купоны учитываем по зачислению.
+                </p>
+              </div>
+            </section>
+          )}
           {!!data.accounts.length && (
             <section className={styles.section} aria-label="Позиции и результат по счетам">
               <h2>По счетам</h2>
@@ -560,6 +572,11 @@ export function ReturnsInstrumentCard({
                             >
                               {accountName(account.scope, account.label)}
                             </Link>
+                            {multiple && account.period && (
+                              <small>
+                                {dateLabel(account.period.start)} – {dateLabel(account.period.end)}
+                              </small>
+                            )}
                           </th>
                           <td>
                             {account.detail?.closing_quantity != null
@@ -571,6 +588,9 @@ export function ReturnsInstrumentCard({
                           </td>
                           <td data-tone={tone(pnl)} title={displayMetric(pnl, true)}>
                             {displayWhole(pnl, true)}
+                            {clean &&
+                              clean.pnl.value === null &&
+                              clean.known_result.value !== null && <small>Известная часть</small>}
                           </td>
                           <td data-tone={tone(simple)}>{displayCompactRate(simple)}</td>
                           {showAnnual && (
@@ -584,6 +604,15 @@ export function ReturnsInstrumentCard({
                   </tbody>
                 </table>
               </div>
+              {query.data && <IsinOverview card={query.data} />}
+              {data.accounts.some((a) => a.reconciliation) && (
+                <details className={styles.details}>
+                  <summary>Сверить исполнения и остаток за месяц</summary>
+                  {data.accounts.map((account) => (
+                    <ExecutionCheck key={account.scope} account={account} />
+                  ))}
+                </details>
+              )}
               <details className={styles.details}>
                 <summary>Проверить результат по счетам</summary>
                 <p>
@@ -1029,6 +1058,7 @@ export function ReturnsInstrumentCard({
               ))}
             </details>
           )}
+          {data.kind === "bond" && <BondReference key={isin} isin={isin} />}
           <InstrumentReferencePanel isin={isin} />
         </>
       )}

@@ -54,6 +54,7 @@ def _env(tmp_path: Path):
             quantity=1,
             average_cost_per_unit="100.00",
             market_price_per_unit="100.00",
+            accrued_interest="0.00",
             price_date=month.snapshot_date,
         )
         create_deposit_snapshot(
@@ -76,6 +77,7 @@ def _env(tmp_path: Path):
             quantity=1,
             average_cost_per_unit="50.00",
             market_price_per_unit="50.00",
+            accrued_interest="0.00",
             price_date=month.snapshot_date,
         )
         create_deposit_snapshot(

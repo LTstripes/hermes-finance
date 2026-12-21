@@ -67,8 +67,20 @@ def _affects(row, core, evidence):
             and old("provenance_kind") != SOURCE_CASH_PROVENANCE
             and old("coverage_state") == "complete"
         )
-        if not legacy_complete and not was_legacy_complete:
-            return False
+        # Compare old and new facts as complete tuples. Moving an unrelated
+        # COMPLETE assertion while making it UNKNOWN cannot create an overlap.
+        return bool(
+            (
+                legacy_complete
+                and row.account_id == account_id
+                and row.covered_from <= day <= row.covered_to
+            )
+            or (
+                was_legacy_complete
+                and old("account_id") == account_id
+                and old("covered_from") <= day <= old("covered_to")
+            )
+        )
     if isinstance(row, BrokerIdentityMapping):
         return any(
             any(a["mapping_id"] == row.id for a in b["accepted"]) for b in deps["bindings"]
@@ -102,6 +114,13 @@ def _affects(row, core, evidence):
     if isinstance(row, ExternalFlow):
         return day in _values(row, "event_date")
     if isinstance(row, AccountPerformanceScopeMembership):
+        if (
+            evidence["contract_version"] in SOURCE_CASH_FLOW_CONTRACTS
+            and not deps["membership"]
+            and row in inspect(row).session.new
+            and row.effective_to is not None
+        ):
+            return False
         if any(m["id"] == str(row.id) for m in deps["membership"]):
             return True
         starts, ends = _values(row, "effective_from"), _values(row, "effective_to")
@@ -176,7 +195,9 @@ def _after_flush_postexec(session, _context):
                 continue
             try:
                 frozen = OwnerFlowIntent.model_validate(evidence["intent"])
-                rebuilt, reasons, _, _ = _build(session, frozen)
+                rebuilt, reasons, _, _ = _build(
+                    session, frozen, initially_unassigned=not evidence["dependencies"]["membership"]
+                )
                 changed = (
                     bool(reasons)
                     or frozen.evidence_version != SECTION_FLOW_CONTRACT

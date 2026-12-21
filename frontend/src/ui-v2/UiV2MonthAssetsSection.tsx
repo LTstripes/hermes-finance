@@ -1,14 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { type FormEvent, Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { createAccount, listAccounts } from "../api/accounts";
 
 import {
-  applyAlfaDeposit,
   type AlfaDepositRequest,
   type AlfaDepositRow,
+  applyAlfaDeposit,
 } from "../api/alfaDeposits";
-import { AlfaDepositImport } from "./AlfaDepositImport";
-import { createAccount, listAccounts } from "../api/accounts";
-import { ApiClientError, formatApiError } from "../api/client";
 import {
   createCashBalance,
   deleteCashBalance,
@@ -16,9 +14,10 @@ import {
   listCashBalances,
   updateCashBalance,
 } from "../api/cash";
+import { ApiClientError, formatApiError } from "../api/client";
 import { getDashboard } from "../api/dashboard";
-import { createDeposit, deleteDeposit, listDeposits, updateDeposit } from "../api/deposits";
 import { listDebts } from "../api/debts";
+import { createDeposit, deleteDeposit, listDeposits, updateDeposit } from "../api/deposits";
 import type { CashBalance, DepositSnapshot, MoneyValue } from "../api/types";
 import {
   Badge,
@@ -37,14 +36,16 @@ import {
   Td,
   Th,
 } from "../components/ui";
-import { formatDate, formatMonth, formatMoney, formatPercent } from "../lib/format";
-import { ACCOUNT_TYPE_LABELS, DEPOSIT_TYPE_LABELS, SOURCE_LABELS, labelOf } from "../lib/labels";
+import { formatDate, formatMoney, formatMonth, formatPercent } from "../lib/format";
+import { ACCOUNT_TYPE_LABELS, DEPOSIT_TYPE_LABELS, labelOf, SOURCE_LABELS } from "../lib/labels";
 import { moneyAmount, normalizeMoneyInput, sumMoneyAmounts, toKopecks } from "../lib/money";
 import { queryKeys } from "../queryClient";
-import type { MonthEditorContext } from "./UiV2MonthEditorPage";
+import { AlfaDepositImport } from "./AlfaDepositImport";
 import { MonthMoneyInput } from "./MonthMoneyInput";
 import { MonthSaveBar } from "./MonthSaveBar";
+import { SavingContract, SavingTotals, useTerms } from "./SavingContract";
 import styles from "./UiV2MonthAssets.module.css";
+import type { MonthEditorContext } from "./UiV2MonthEditorPage";
 
 type DepositDraft = {
   name: string;
@@ -423,6 +424,7 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
       }),
     [depositsQuery.data],
   );
+  const termsQuery = useTerms(monthId, depositRows.length > 0 && !depositsForeign);
   const showDepositType = closed && new Set(depositRows.map((row) => row.deposit_type)).size > 1;
   const changedDepositFields = Object.entries(editDeposits ?? {}).reduce((count, [id, draft]) => {
     const original = editOriginals[Number(id)];
@@ -518,6 +520,7 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
       throw new Error("Список вкладов изменился во время чтения. Обнови данные ещё раз.");
     }
     const rows = requireMonthRows(result.data, monthId, "вкладов");
+    void termsQuery.refetch();
     const editsConfirmed = [...pendingDepositEdits.current].every(([id, intent]) =>
       matchesDepositIntent(
         rows.find((row) => row.id === id),
@@ -1193,6 +1196,13 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
               label=""
               title="Депозиты"
             >
+              <SavingTotals
+                data={
+                  termsQuery.isSuccess && !termsQuery.isFetching && !depositTotalsUnconfirmed
+                    ? termsQuery.data
+                    : undefined
+                }
+              />
               {!readOnly && !closed && !depositsForeign && (
                 <AlfaDepositImport
                   monthId={monthId}
@@ -1262,7 +1272,8 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
                               else rowRefs.current.delete(row.id);
                             }}
                             onKeyDown={(event) => {
-                              if (busy) return;
+                              if (busy || !event.currentTarget.contains(event.target as Node))
+                                return;
                               if (event.key === "Escape" && editing) {
                                 event.preventDefault();
                                 cancelDeposit(row);
@@ -1278,6 +1289,18 @@ function MonthAssetsBody({ context }: { context: MonthEditorContext }) {
                           >
                             <Td data-label="Название">
                               {row.name}
+                              <SavingContract
+                                key={row.id}
+                                data={
+                                  termsQuery.isSuccess &&
+                                  !termsQuery.isFetching &&
+                                  !depositTotalsUnconfirmed
+                                    ? termsQuery.data
+                                    : undefined
+                                }
+                                deposit={row.id}
+                                name={row.name}
+                              />
                               {!readOnly ? (
                                 <small className={styles.cashAccount}>
                                   {labelOf(DEPOSIT_TYPE_LABELS, row.deposit_type)}

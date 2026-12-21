@@ -66,6 +66,7 @@ def _environment(tmp_path: Path):
             quantity=1,
             average_cost_per_unit=value,
             market_price_per_unit=value,
+            accrued_interest="0.00",
             price_date=month.snapshot_date,
         )
         create_deposit_snapshot(
@@ -148,6 +149,7 @@ def _seed_account_month_valuations(session, month, account, instrument, value: s
         quantity=1,
         average_cost_per_unit=value,
         market_price_per_unit=value,
+        accrued_interest="0.00",
         price_date=month.snapshot_date,
     )
     create_deposit_snapshot(

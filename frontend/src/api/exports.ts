@@ -43,8 +43,12 @@ export function downloadAiFinancialReviewJson(
   includePurchases = false,
   signal?: AbortSignal,
   comparison?: BenchmarkExport,
+  detailedReference = false,
 ): Promise<ApiDownload> {
-  const query = includePurchases ? "?include_purchases=true" : "";
+  const params = new URLSearchParams();
+  if (includePurchases) params.set("include_purchases", "true");
+  if (detailedReference) params.set("detailed_reference", "true");
+  const query = params.size ? `?${params}` : "";
   return apiDownload(`/api/export/ai-financial-review/json${query}`, {
     method: comparison ? "POST" : "GET",
     body: comparison,
@@ -56,8 +60,12 @@ export function downloadAiReviewsZip(
   includePurchases = false,
   signal?: AbortSignal,
   comparison?: BenchmarkExport,
+  detailedReference = false,
 ): Promise<ApiDownload> {
-  const query = includePurchases ? "?include_purchases=true" : "";
+  const params = new URLSearchParams();
+  if (includePurchases) params.set("include_purchases", "true");
+  if (detailedReference) params.set("detailed_reference", "true");
+  const query = params.size ? `?${params}` : "";
   return apiDownload(`/api/export/ai-reviews/zip${query}`, {
     method: comparison ? "POST" : "GET",
     body: comparison,

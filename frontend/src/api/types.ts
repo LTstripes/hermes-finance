@@ -1390,6 +1390,7 @@ export type PropertySnapshot = {
 };
 
 export type PropertyUpdate = {
+  confirm_balance?: boolean;
   name?: string;
   estimated_value?: MoneyValue;
   mortgage_balance?: MoneyValue;

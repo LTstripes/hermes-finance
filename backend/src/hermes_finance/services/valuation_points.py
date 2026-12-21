@@ -41,6 +41,7 @@ from hermes_finance.persistence import (
     ReportingMonth,
 )
 from hermes_finance.services.external_flows import classify_external_flow
+from hermes_finance.services.flow_values import position_value
 from hermes_finance.services.reporting_months import ReportingMonthNotFoundError
 
 
@@ -268,13 +269,8 @@ def valuation_point_for_month(
         )
     )
     position_ids = [row.id for row in positions]
-    invalid_positions = [
-        row.id
-        for row in positions
-        if not _valid_amount(row.market_value_kopecks)
-        or row.price_source == "broker_statement_native"
-        or (row.price_date and month.snapshot_date and row.price_date > month.snapshot_date)
-    ]
+    values = {r.id: position_value(session, r, month)[0] for r in positions}
+    invalid_positions = [key for key, amount in values.items() if amount is None]
     if positions:
         components.append(
             _component(
@@ -284,11 +280,7 @@ def valuation_point_for_month(
                     if invalid_positions
                     else ComponentStatus.AUTHORITATIVE
                 ),
-                amount=(
-                    None
-                    if invalid_positions
-                    else sum(row.market_value_kopecks for row in positions)
-                ),
+                amount=(None if invalid_positions else sum(values.values())),
                 source_kind="position_snapshot",
                 source_ids=position_ids,
                 reason_codes=(
@@ -396,10 +388,21 @@ def valuation_point_for_month(
         if row.account_id is not None:
             account_evidence[row.account_id].add("performance_cash")
     required_components = {"positions", "deposits", "performance_cash"}
+    # A complete native receipt proves the whole brokerage perimeter:
+    # positions and cash. No deposit balance or fictitious zero is inserted.
+    native_accounts = {
+        r.account_id
+        for r in positions
+        if r.price_source == "broker_statement_native" and values[r.id] is not None
+    }
     incomplete_accounts = sorted(
         account_id
         for account_id in selected_account_ids
         if account_evidence[account_id] != required_components
+        and not (
+            account_id in native_accounts
+            and account_evidence[account_id] == {"positions", "performance_cash"}
+        )
     )
     if incomplete_accounts:
         components.append(

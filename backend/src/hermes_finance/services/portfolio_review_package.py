@@ -411,8 +411,12 @@ def _export_ref_maps(
     accounts = sorted(accounts, key=lambda item: (item.name, item.account_type, item.id))
     instruments = sorted(instruments, key=lambda item: (item.name, item.instrument_type, item.id))
     used: set[str] = set()
-    account_refs = {row.id: _bundle_slug("acct", row.name, used) for row in accounts}
-    instrument_refs = {row.id: _bundle_slug("inst", row.name, used) for row in instruments}
+    account_refs = {
+        row.id: _bundle_slug("acct", f"{n:04d}", used) for n, row in enumerate(accounts, 1)
+    }
+    instrument_refs = {
+        row.id: _bundle_slug("inst", f"{n:04d}", used) for n, row in enumerate(instruments, 1)
+    }
     return account_refs, instrument_refs
 
 
@@ -801,7 +805,10 @@ def _annotate_capital_goal(goal: dict[str, object]) -> None:
 
 
 def _key_slug(value: object, *, fallback: str, used: set[str], max_length: int) -> str:
-    raw = value if isinstance(value, str) else ""
+    from hermes_finance.services.ai_compact_review import scrub_label
+
+    raw = scrub_label(value) if isinstance(value, str) else ""
+    fallback = scrub_label(fallback)
     candidate = re.sub(r"[^a-z0-9]+", "_", raw.lower()).strip("_")
     if not candidate or not candidate[0].isalpha():
         candidate = re.sub(r"[^a-z0-9]+", "_", fallback.lower()).strip("_") or "item"

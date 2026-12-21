@@ -511,8 +511,27 @@ def _issuer_data(objects: list[dict[str, object]]) -> dict[str, object]:
             {
                 key: value
                 for key, value in {
-                    "agency": _scalar(_field(row, "agency", "ratingAgency")),
-                    "rating": _scalar(_field(row, "rating", "value")),
+                    "agency": _scalar(
+                        _field(
+                            row,
+                            "agency",
+                            "ratingAgency",
+                            "agencyName",
+                            "ratingAgencyName",
+                            "rating_agency",
+                        )
+                    ),
+                    "rating": _scalar(
+                        _field(
+                            row,
+                            "rating",
+                            "value",
+                            "ratingValue",
+                            "rating_value",
+                            "creditRating",
+                            "ratingLevel",
+                        )
+                    ),
                     "date": _date_value(_field(row, "date", "ratingDate")),
                     "outlook": _scalar(_field(row, "outlook", "forecast", "ratingOutlook")),
                     "outlook_date": _date_value(

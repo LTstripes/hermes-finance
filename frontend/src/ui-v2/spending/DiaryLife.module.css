@@ -1,0 +1,49 @@
+.totals,
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 18px;
+}
+.totals {
+  align-items: flex-end;
+  justify-content: space-between;
+}
+.total {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  text-align: left;
+  background: none;
+  color: var(--ink);
+  cursor: pointer;
+  padding: 6px 0;
+}
+.total[aria-pressed="true"],
+.total:hover {
+  border-color: var(--accent);
+}
+.total span,
+.table small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+.table td {
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+.table small {
+  margin-top: 3px;
+}
+.filters select {
+  max-width: 330px;
+}
+.note {
+  color: var(--fc-ink);
+}
+.note a {
+  color: var(--accent);
+}

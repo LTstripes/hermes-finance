@@ -42,7 +42,8 @@ _MONEY_SECURITY_REVISION = "source_investment_semantics_v31"
 _SOURCE_EXCLUSION_REVISION = "source_investment_semantics_v32"
 _TINVEST_REGISTRATION_REVISION = "source_investment_semantics_v33"
 _SCOPED_PAYOUTS_REVISION = "source_investment_semantics_v34"
-SEMANTICS_REVISION = _SCOPED_PAYOUTS_REVISION
+_FLOW_REVIEW_REVISION = "source_investment_semantics_v35"
+SEMANTICS_REVISION = _FLOW_REVIEW_REVISION
 _V29_COMPAT_CODE = _ACCOUNT_ADJUSTMENTS_REVISION
 _V30_COMPAT_CODE = _PAYOUT_RECONCILIATION_REVISION
 _V28_COMPAT_CODE = "source_investment_semantics_v28"
@@ -66,6 +67,7 @@ def uses_statement_account_adjustments(*, preview: bool) -> bool:
         _SOURCE_EXCLUSION_REVISION,
         _TINVEST_REGISTRATION_REVISION,
         _SCOPED_PAYOUTS_REVISION,
+        _FLOW_REVIEW_REVISION,
     }
 
 
@@ -450,6 +452,7 @@ def _snapshot(
             _SOURCE_EXCLUSION_REVISION,
             _TINVEST_REGISTRATION_REVISION,
             _SCOPED_PAYOUTS_REVISION,
+            _FLOW_REVIEW_REVISION,
         }
     ):
         # V9 retains additional uncounted native Money observations and marks
@@ -526,7 +529,13 @@ def _snapshot(
         # V26 and V25 both support signed IDs; all older guards still apply.
         # V34 scopes catalogue invalidation and reads the instrument detail
         # against booked net flows. All account operands still have to match.
-        compatible_codes = (_TINVEST_REGISTRATION_REVISION, _SOURCE_EXCLUSION_REVISION) + (
+        # V35 changes projected returns and external flow evidence. The original
+        # account operands and byte-for-byte dependency comparison still apply.
+        compatible_codes = (
+            _SCOPED_PAYOUTS_REVISION,
+            _TINVEST_REGISTRATION_REVISION,
+            _SOURCE_EXCLUSION_REVISION,
+        ) + (
             (
                 _PENDING_CAPTIONS_CODE,
                 _SIGNED_ID_COMPAT_CODE,
