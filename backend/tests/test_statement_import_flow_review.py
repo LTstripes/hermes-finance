@@ -167,6 +167,9 @@ def test_review_from_account_to_portfolio_and_independent_observations(database)
             material=event["material"],
         )
         change = dict(kind="crossings", month_id=month_id, links=[link])
+        for wrong in (b for b in event["candidates"] if not b["eligible"]):
+            rejected = {**change, "links": [{**link, "bank_id": wrong["bank_id"]}]}
+            assert client.post(URL + "/preview", json=rejected).status_code == 409
         payload = _write(client, change)
         assert client.post(URL + "/apply", json=payload).status_code == 409
         assert _read(client)["months"][0]["accounts"][0]["events"][0]["scope"] == "outside"
@@ -251,6 +254,17 @@ def test_review_from_account_to_portfolio_and_independent_observations(database)
                 "ordinal",
             ]
         )
+
+    with database.session_factory() as session:
+        session.get(SpendingOperation, eligible[0]["bank_id"]).description = "Different payment"
+        session.commit()
+    with TestClient(create_app(database=database)) as client:
+        stale = _read(client)
+        row = stale["months"][0]["accounts"][0]
+        assert row["events"][0]["scope"] == "stale"
+        assert row["contributions_kopecks"] == "10000"
+        assert row["portfolio_contributions_kopecks"] is None
+        assert stale["twrr_percentage_points"] is None
 
 
 def test_roster_including_hidden_exclusions_does_not_rewrite_history(database):
@@ -412,7 +426,7 @@ def test_monthly_statement_topups_stay_effective_on_initial_finite_membership(da
             client,
             dict(
                 kind="roster",
-                start=str(A),
+                start="2029-12-31",
                 end=str(B),
                 account_ids=[intent.account_id],
                 excluded_ids=[
@@ -425,6 +439,38 @@ def test_monthly_statement_topups_stay_effective_on_initial_finite_membership(da
     row = _read(client)["months"][0]["accounts"][0]
     assert row["statement_top_ups_kopecks"] == str(total.kopecks)
     assert len(row["events"]) == 1 and row["events"][0]["scope"] == "unresolved"
+    event = row["events"][0]
+    _write(
+        client,
+        dict(
+            kind="crossings",
+            month_id=intent.reporting_month_id,
+            links=[dict(flow_id=event["flow_id"], material=event["material"], role="outside")],
+        ),
+    )
+    _write(
+        client,
+        dict(
+            kind="cash",
+            account_id=intent.account_id,
+            opening_date="2029-12-31",
+            closing_date=str(B),
+            all_report_channels_disclosed=True,
+            full_interval_no_omitted_crossing=True,
+            every_owner_crossing_enumerated=True,
+            source_and_legacy_conflicts_resolved=True,
+            zero_owner_cash_crossings=False,
+        ),
+    )
+    row = _read(client)["months"][0]["accounts"][0]
+    assert row["portfolio_cash"] == row["cash"] == "complete"
+    assert (
+        row["portfolio_contributions_kopecks"]
+        == row["statement_top_ups_kopecks"]
+        == str(total.kopecks)
+    )
+    assert row["portfolio_withdrawals_kopecks"] == "0"
+    assert row["in_kind"] == "unknown"
 
 
 def test_accepted_bonus_and_fee_have_named_roles_and_no_owner_flow(database):

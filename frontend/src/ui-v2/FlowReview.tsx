@@ -193,7 +193,7 @@ function Monthly({
           flow_id: row.flow_id,
           material: row.material,
           decision_id: row.decision_id,
-          bank_id: row.candidates?.find((b) => String(b.bank_id) === choice)?.bank_id ?? null,
+          bank_id: choice === "direct" || choice === "revoke" ? null : Number(choice),
           role: choice === "revoke" ? "unresolved" : "outside",
         },
       ];

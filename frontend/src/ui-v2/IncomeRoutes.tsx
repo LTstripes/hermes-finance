@@ -39,6 +39,7 @@ function Reserve({ monthId }: { monthId: number }) {
   const data = query.data;
   let known = 0n;
   let partial = false;
+  let evidence = false;
   for (const row of data?.records ?? []) {
     if (row.purpose === "unknown" || row.access === "unknown") {
       partial = true;
@@ -49,14 +50,17 @@ function Reserve({ monthId }: { monthId: number }) {
     const free =
       row.purpose === "obligation" ? row.free_after_obligation_kopecks : row.balance_kopecks;
     if (free === null || !Number.isSafeInteger(free)) partial = true;
-    else known += BigInt(free);
+    else {
+      known += BigInt(free);
+      evidence = true;
+    }
   }
   return (
     <div className={styles.metricCard}>
       <strong>Доступный резерв {data?.as_of && `на ${formatDate(data.as_of)}`}</strong>
       {query.isPending ? (
         <p>Проверяем остатки…</p>
-      ) : !data?.as_of || !data.records.length || query.isError ? (
+      ) : !data?.as_of || !data.records.length || query.isError || (partial && !evidence) ? (
         <p>Нет подтверждённого остатка.</p>
       ) : (
         <p>
