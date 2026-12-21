@@ -40,12 +40,30 @@ def delta(current: int, average: Decimal) -> str | None:
     )
 
 
+def income_by_kind(rows: list[dict]) -> dict[str, dict]:
+    """Recognized Sber credits for reconciliation only, independent of month facts."""
+    totals = defaultdict(int)
+    for row in rows:
+        if row["source"] == "sber_pdf" and row["kind"] == "income":
+            kind = json.loads(row["raw_json"]).get("income_kind")
+            if kind in {
+                "salary",
+                "advance",
+                "vacation",
+                "bonus",
+                "annual_bonus",
+                "travel_reimbursement",
+            }:
+                totals[kind] -= row["amount_kopecks"]
+    return {kind: money(amount) for kind, amount in sorted(totals.items())}
+
+
 def statement_account_sets(uploads: list[SpendingUpload]) -> dict[str, frozenset[str]]:
     """Keep account values inside the reader. Only compare sets or publish counts."""
     accounts = defaultdict(set)
     for upload in uploads:
-        if upload.source == "alfa_csv":
-            accounts[upload.month].add(upload.account)
+        if upload.source in diary.BANK_SOURCES:
+            accounts[upload.month].add(f"{upload.source}:{upload.account}")
     return {month: frozenset(values) for month, values in accounts.items()}
 
 
@@ -71,26 +89,41 @@ def coverage_status(
     latest, intervals = {}, defaultdict(list)
     for upload in uploads:
         latest[upload["source"], upload["account"]] = upload
-        if upload["source"] == "alfa_csv":
+        key = upload["source"], upload["account"]
+        if upload["source"] in diary.BANK_SOURCES:
             if upload["period_from"] is None or upload["period_to"] is None:
-                intervals[upload["account"]] = []
+                intervals[key] = []
             else:
-                intervals[upload["account"]].append((upload["period_from"], upload["period_to"]))
-    statements = [u for u in latest.values() if u["source"] == "alfa_csv"]
+                intervals[key].append((upload["period_from"], upload["period_to"]))
+    statements = [u for u in latest.values() if u["source"] in diary.BANK_SOURCES]
     spans, full = [], bool(statements)
+    coverage = []
     for upload in statements:
+        key = upload["source"], upload["account"]
         a, b = upload["period_from"], upload["period_to"]
         merged = []
-        for first, last in sorted(intervals[upload["account"]]):
+        for first, last in sorted(intervals[key]):
             if merged and first.toordinal() <= merged[-1][1].toordinal() + 1:
                 merged[-1] = (merged[-1][0], max(last, merged[-1][1]))
             else:
                 merged.append((first, last))
-        full = full and any(first <= start and last >= end for first, last in merged)
+        covered = any(first <= start and last >= end for first, last in merged)
+        full = full and covered
         if merged:
             a, b = merged[0][0], merged[-1][1]
         a, b = (
             (a, b) if a is not None and b is not None else (upload["date_from"], upload["date_to"])
+        )
+        bank = "Сбер" if upload["source"] == "sber_pdf" else "Альфа"
+        coverage.append(
+            {
+                "source": upload["source"],
+                "label": bank + " ··" + upload["account"][-4:],
+                "from": a,
+                "to": b,
+                "full": covered,
+                "periods": [{"from": first, "to": last} for first, last in merged],
+            }
         )
         if a <= end and b >= start:
             spans.append((max(a, start), min(b, end)))
@@ -103,6 +136,7 @@ def coverage_status(
     return dict(
         has_statement=has_statement,
         statement_account_count=len(statements),
+        statement_coverage=coverage,
         has_manual=has_manual,
         coverage={
             "from": common_from,
@@ -123,6 +157,8 @@ def coverage_status(
 def _source(item: dict) -> str:
     if item["source"] == "expense_entries":
         return "month_entries"
+    if item["source"] == "sber_pdf":
+        return "sber_pdf"
     if item["source"] == "alfa_csv" or item["payment"] == "альфа":
         return "alfa"
     return {"нал": "cash", "сбер": "sber"}.get(item["payment"], "manual_other")
@@ -185,7 +221,7 @@ def operations(
     expense_type: str | None = None,
     limit: int | None = 50,
 ) -> dict:
-    if source not in {None, "alfa", "cash", "sber", "manual_other", "month_entries"}:
+    if source not in {None, "alfa", "cash", "sber", "sber_pdf", "manual_other", "month_entries"}:
         raise ValueError("Неизвестный источник трат")
     linked = {
         operation_id: link
@@ -257,6 +293,12 @@ GROUPS = {
 def exception_views(session: Session, result: dict) -> list[dict]:
     items = []
     rows = {r["id"]: r for r in result["operations"] if r["id"] is not None}
+    expenses = {e.id: e for e in diary._expense_rows(session, result["month"])}
+    available = {
+        link["expense_entry_id"]
+        for link in result["links"]
+        if not link["confirmed"] and not link["separate"]
+    }
     for row in result["exceptions"]:
         reason = row["effective_reason"]
         # Failed carry-over explains the review, but the original candidate determines its actions.
@@ -271,7 +313,33 @@ def exception_views(session: Session, result: dict) -> list[dict]:
         )
         # A changed fingerprint has no provable one-to-one prior decision. Show all receipts.
         candidates = [rows[i] for i in (row.get("duplicate_candidates") or []) if i in rows]
-        key = row["merchant_key"] if row["source"] == "alfa_csv" else None
+        key = row.get("remember_key")
+        transfers = []
+        suggested = None
+        if group_reason == "transfer_decision":
+            transfers = [
+                other
+                for other in result["operations"]
+                if other["source"] in diary.BANK_SOURCES
+                and other["source"] != row["source"]
+                and other["amount_kopecks"] == -row["amount_kopecks"]
+                and other["currency"] == row["currency"]
+                and not other["included"]
+                and (other["kind_hint"] == "transfer_decision" or other["kind"] == "transfer")
+                and abs((other["operation_date"] - row["operation_date"]).days) <= 3
+            ]
+        if group_reason == "loan_payment":
+            matches = [
+                entry
+                for entry in expenses.values()
+                if entry.amount_kopecks == row["amount_kopecks"]
+                and any(word in entry.category.casefold() for word in ("ипотек", "кредит"))
+                and entry.id in available
+            ]
+            if len(matches) == 1:
+                entry = matches[0]
+                suggested = dict(category=entry.category, amount=money(entry.amount_kopecks))
+
         items.append(
             dict(
                 id=f"operation:{row['id']}"
@@ -289,6 +357,9 @@ def exception_views(session: Session, result: dict) -> list[dict]:
                 ),
                 bank_category=row.get("bank_category"),
                 candidates=candidates,
+                transfer_candidates=transfers,
+                suggested_entry=suggested,
+                source=row["source"],
                 remember_key=key,
                 remember_default=reason == "uncategorized" and key is not None,
                 carried_over_failed=reason == "decision_not_transferred",
@@ -318,7 +389,6 @@ def exception_views(session: Session, result: dict) -> list[dict]:
                 candidates=[],
             )
         )
-    expenses = {e.id: e for e in diary._expense_rows(session, result["month"])}
     for link in result["month_link_candidates"]:
         entry = expenses[link["expense_entry_id"]]
         items.append(
@@ -433,6 +503,8 @@ def enrich_month(session: Session, result: dict) -> dict:
     result["total"] = money(result["total_kopecks"]) if result["loaded"] else None
     result["known_subtotal"] = money(result["known_subtotal_kopecks"])
     sources = dict.fromkeys(("alfa", "cash", "sber", "manual_other", "month_entries"), 0)
+    if any(account["source"] == "sber_pdf" for account in result["statement_coverage"]):
+        sources["sber_pdf"] = 0
     types = dict.fromkeys(("mandatory", "comfortable", "other"), 0)
     contributions_by_type = defaultdict(list)
     for item in result["contributions"]:
@@ -601,6 +673,7 @@ def history(
                 if result["loaded"]
                 else None,
                 coverage=result["coverage"],
+                statement_coverage=result["statement_coverage"],
                 partial=result["partial"],
                 has_statement=result["has_statement"],
                 statement_account_count=result["statement_account_count"],
@@ -658,6 +731,7 @@ def enrich_preview(
         total_before=money(public["before"]["total_kopecks"]),
         total_after=money(public["after"]["total_kopecks"]),
         coverage=coverage["coverage"],
+        statement_coverage=coverage["statement_coverage"],
         out_of_month={
             "count": parsed["outside_month"],
             "from": parsed.get("outside_from"),
@@ -666,7 +740,7 @@ def enrich_preview(
         stale=False,
         file_errors=[
             dict(
-                file="statement" if source == "alfa_csv" else "manual",
+                file="statement" if source in diary.BANK_SOURCES else "manual",
                 code=ERROR_CODES.get(error["reason"], "invalid_row"),
                 line=error["line"],
                 month=month,
@@ -701,8 +775,12 @@ def enrich_preview(
         account_name = next(
             (json.loads(row["raw_json"]).get("accountName", "") for row in rows), ""
         )
+        if source == "sber_pdf":
+            account_name = "Сбер"
         label = (
-            (account_name + " ··" + account[-4:]).strip() if source == "alfa_csv" else "Ручной файл"
+            (account_name + " ··" + account[-4:]).strip()
+            if source in diary.BANK_SOURCES
+            else "Ручной файл"
         )
         identities = {diary._identity(row) for row in rows}
         removed = [
@@ -727,7 +805,19 @@ def enrich_preview(
         public["sets"].append(
             dict(
                 label=label,
-                kind="statement" if source == "alfa_csv" else "manual",
+                source=source,
+                **(
+                    dict(
+                        control={
+                            name.removesuffix("_kopecks"): money(amount)
+                            for name, amount in parsed["control"].items()
+                        },
+                        income_by_kind=income_by_kind(rows),
+                    )
+                    if source == "sber_pdf"
+                    else {}
+                ),
+                kind="statement" if source in diary.BANK_SOURCES else "manual",
                 added=sum(diary._identity(row) in identities for row in public["added"]),
                 changed=len(changed),
                 removed=len(removed),

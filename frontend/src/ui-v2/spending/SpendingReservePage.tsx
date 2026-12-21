@@ -1,24 +1,24 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
-import type { MoneyValue } from "../../api/types";
-import { MonthMoneyInput } from "../MonthMoneyInput";
-import type { Purchase } from "../../api/spendingPayments";
-import { PaymentRuleDialog } from "./PaymentRuleDialog";
+import { type FormEvent, useState } from "react";
 import { formatApiError } from "../../api/client";
+import type { Purchase } from "../../api/spendingPayments";
 import {
   getReserve,
   putReserve,
   type ReservePlan,
   type ReserveView,
 } from "../../api/spendingReserve";
+import type { MoneyValue } from "../../api/types";
 import { Badge, Button, Field, Input, Table, Td, Th } from "../../components/ui";
 import { formatMonthKey, pluralRu } from "../../lib/format";
+import { MonthMoneyInput } from "../MonthMoneyInput";
 import { MonthNavigationGuard } from "../MonthNavigationGuard";
+import sheet from "../ReportSheet.module.css";
 import { UiV2Shell } from "../UiV2Shell";
 import { UiV2Loading, UiV2WidgetState } from "../UiV2StateBlocks";
-import sheet from "../ReportSheet.module.css";
-import { Money, Section, shortDate, isNonzero } from "./common";
+import { isNonzero, Money, Section, shortDate } from "./common";
 import { ExpenseTabs } from "./ExpenseTabs";
+import { PaymentRuleDialog } from "./PaymentRuleDialog";
 import styles from "./Reserve.module.css";
 
 const queryKey = ["spending", "reserve"];
@@ -584,7 +584,7 @@ export default function SpendingReservePage() {
                           {m.full
                             ? "по загруженным выпискам весь месяц"
                             : "период выписок неполный"}{" "}
-                          · счетов Альфы {m.accounts} ·{" "}
+                          · счетов в выписках {m.accounts} ·{" "}
                           {m.manual ? "ручной файл загружен" : "ручного файла нет"}
                           {!m.same_sources ? " · другой набор источников" : ""}
                           {m.unresolved ? " · есть вопросы к операциям" : ""}

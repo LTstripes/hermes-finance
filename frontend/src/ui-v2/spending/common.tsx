@@ -1,21 +1,22 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { useId, useState, type ReactNode } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router";
 import {
-  spendingApi,
   type Coverage,
   type ExpenseType,
   type SpendingHistoryItem,
   type SpendingSource,
+  type StatementCoverage,
+  spendingApi,
 } from "../../api/spending";
 import type { MoneyValue } from "../../api/types";
 import { Button, Select } from "../../components/ui";
 import { triggerDownload } from "../../lib/download";
 import { formatMonthKey, formatPercent, pluralRu } from "../../lib/format";
 import { queryKeys } from "../../queryClient";
+import sheet from "../ReportSheet.module.css";
 import { moneyText } from "../valueFormat";
 import { wholeMoneyText } from "../wholeMoney";
-import sheet from "../ReportSheet.module.css";
 import styles from "./Spending.module.css";
 
 export const spendingPath = "/v2/spending";
@@ -39,11 +40,19 @@ export const types = ["mandatory", "comfortable", "other"] as const;
 export const sourceLabels = {
   alfa: "Альфа",
   cash: "Наличные",
-  sber: "Сбер",
+  sber: "Сбер · вручную",
+  sber_pdf: "Сбер · выписка",
   manual_other: "Ручной файл, оплата не указана",
   month_entries: "Записи месяца",
 } satisfies Record<SpendingSource, string>;
-export const sources = ["alfa", "cash", "sber", "manual_other", "month_entries"] as const;
+export const sources = [
+  "alfa",
+  "sber_pdf",
+  "cash",
+  "sber",
+  "manual_other",
+  "month_entries",
+] as const;
 
 export function currentMonth(now = new Date()) {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
@@ -72,12 +81,31 @@ export function rangeText(coverage: Pick<Coverage, "from" | "to">) {
     ? `${shortDate(coverage.from)}–${shortDate(coverage.to)}`
     : "";
 }
+export function BankCoverage({ accounts }: { accounts?: StatementCoverage[] }) {
+  if (!accounts?.length) return null;
+  return (
+    <span className={sheet.muted}>
+      {accounts
+        .map((account) =>
+          [
+            account.label,
+            account.periods.length
+              ? account.periods.map(rangeText).join(", ")
+              : "период не подтверждён",
+            account.full ? "весь месяц" : "частично",
+          ].join(" · "),
+        )
+        .join(" / ")}
+    </span>
+  );
+}
 export function coverageLabel(data: SpendingHistoryItem) {
   const included = data.included_sources;
   if (!data.loaded)
     return included.includes("expense_entries") ? "Только записи отчёта" : "Нет данных";
   const parts = [
     included.includes("alfa_csv") && "Альфа",
+    included.includes("sber_pdf") && "Сбер",
     included.includes("manual_md") && "ручной файл",
     included.includes("expense_entries") && "записи отчёта",
   ]

@@ -109,7 +109,7 @@ class PreviewStore:
             except FileProblem as error:
                 errors.append(
                     dict(
-                        file="statement" if file["source"] == "alfa_csv" else "manual",
+                        file="statement" if file["source"] in diary.BANK_SOURCES else "manual",
                         code=error.code,
                         **{"month": month, **error.parameters},
                     )
@@ -173,11 +173,7 @@ class PreviewStore:
         )
         for plan in plans:
             for scope, account in zip(plan["public"]["sets"], plan["scopes"], strict=True):
-                source = (
-                    next(row["source"] for row in plan["projected"] if row["account"] == account)
-                    if plan["incoming"]
-                    else "manual_md"
-                )
+                source = scope["source"]
                 scope["total_after"] = insights.money(
                     sum(
                         row["amount_kopecks"]
@@ -229,6 +225,7 @@ class PreviewStore:
                 amount=insights.money(after["pending_kopecks"]),
             ),
             coverage=after["coverage"],
+            statement_coverage=after["statement_coverage"],
             coverage_kind=after["coverage_kind"],
             statement_account_count=after["statement_account_count"],
             included_sources=list(after["sources"]),
@@ -323,7 +320,7 @@ class PreviewStore:
         applicable_kinds = {scope["kind"] for scope in public["sets"]}
         applied_choices = set()
         for file in item["files"]:
-            kind = "statement" if file["source"] == "alfa_csv" else "manual"
+            kind = "statement" if file["source"] in diary.BANK_SOURCES else "manual"
             if kind not in applicable_kinds:
                 continue
             initial = diary._plan(

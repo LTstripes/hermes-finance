@@ -171,7 +171,7 @@ test("spending: CSV and Markdown, disappearance, manual decision, saved review a
   await page.getByRole("button", { name: "По типам", exact: true }).click();
   await page.getByRole("link", { name: "Загрузить расходы" }).click();
 
-  const uploads = page.getByLabel("Выписка Альфа-Банка (CSV)", { exact: true });
+  const uploads = page.getByLabel("Выписка Альфа-Банка (CSV) или Сбера (PDF)", { exact: true });
   await uploads.setInputFiles({
     name: "fixture.xlsx",
     mimeType: "application/octet-stream",

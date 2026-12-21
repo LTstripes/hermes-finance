@@ -144,7 +144,7 @@ class SpendingOperation(Base):
             "source", "month", "fingerprint", "ordinal", name="uq_spending_occurrence"
         ),
         CheckConstraint("ordinal > 0 AND amount_kopecks != 0"),
-        CheckConstraint("source IN ('alfa_csv','manual_md')"),
+        CheckConstraint("source IN ('alfa_csv','manual_md','sber_pdf')"),
         CheckConstraint(
             "decision IS NULL OR decision IN ('expense','refund','not_spending','duplicate','separate')"
         ),
@@ -180,7 +180,7 @@ class SpendingOperation(Base):
 class SpendingUpload(Base):
     __tablename__ = "spending_uploads"
     __table_args__ = (
-        CheckConstraint("source IN ('alfa_csv','manual_md')"),
+        CheckConstraint("source IN ('alfa_csv','manual_md','sber_pdf')"),
         CheckConstraint("date_to >= date_from"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

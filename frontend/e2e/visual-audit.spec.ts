@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
-import { syntheticApiResponse, syntheticXirrReasonCode, type AuditState } from "./visual-fixtures";
+import { type AuditState, syntheticApiResponse, syntheticXirrReasonCode } from "./visual-fixtures";
 
 type AuditRoute = {
   slug: string;
@@ -250,11 +250,13 @@ test("spending visual matrix @viewport-owned", async ({ browser }, testInfo) => 
         ]) {
           await page.goto(route);
           if (slug === "import") {
-            await page.getByLabel("Выписка Альфа-Банка (CSV)", { exact: true }).setInputFiles({
-              name: "synthetic.csv",
-              mimeType: "text/csv",
-              buffer: Buffer.from("synthetic"),
-            });
+            await page
+              .getByLabel("Выписка Альфа-Банка (CSV) или Сбера (PDF)", { exact: true })
+              .setInputFiles({
+                name: "synthetic.csv",
+                mimeType: "text/csv",
+                buffer: Buffer.from("synthetic"),
+              });
             await page.getByRole("button", { name: "Проверить" }).click();
           }
           await expect(page.getByRole("heading", { name: ready, exact: true })).toBeVisible();

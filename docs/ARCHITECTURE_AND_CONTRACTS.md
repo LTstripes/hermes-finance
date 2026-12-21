@@ -288,11 +288,11 @@ The spending month projects category amounts separately for each expense type us
 
 Persisted entities:
 
-- `spending_uploads`: source (`alfa_csv`/`manual_md`), month, local account,
+- `spending_uploads`: source (`alfa_csv`/`sber_pdf`/`manual_md`), month, local account,
   basename, SHA256, actual operation-date replacement range and upload timestamp.
   Multi-account files create one upload scope per account. Prior upload metadata
   is retained; operations represent the current diary. `period_from/period_to`
-  retain the filename period separately from the operation replacement range;
+  retain the CSV filename period or the PDF statement period separately from the replacement range.
   `account_name` retains the source label. Upgrade backfills available metadata
   and corrects obsolete cardless/savings-debit classification, preserving decisions.
 - `spending_operations`: both dates, signed integer kopecks (positive spending,
@@ -318,6 +318,31 @@ Persisted entities:
   rows additionally require a fresh per-row decision.
 
 Migration `0071_spending_payment_rules` stores private owner annotations and optional repeat schedules on a counted diary purchase or saved expense entry. One rule per fact. Reads resolve category membership and purchase identity against the effective contributions. An explicit personal classification wins for planning. NULL amount, period or due date denotes unknown. A repeat is a forecast only. Its monthly equivalent uses integer kopecks and ROUND_HALF_UP; the purchase stays wholly in its cash month. Disabling renewal preserves the note, original expense and historical schedule marker for excluding its purchase from category averaging. A detached rule can be archived when no replacement exists; archived notes remain readable and explicitly reattachable, but leave the budget. Restore, deletion, changed duplicate multiplicity, or loss of inclusion may invalidate a binding. Detached rules retain their note and parameters; a same-month reattachment requires explicit owner choice, target receipt and matching version. In the same migration, `spending_payment_occurrences` records explicit decisions on subsequent purchases: paid under an existing schedule, or a separate purchase relative to that schedule. Each purchase can pay at most one schedule. These links create no new financial facts or schedules. Reimport keeps the same evidence; missing, reclassified out of spending, ambiguous or changed evidence requires review. Both the purchase and schedule cards can undo a decision. Consumers exclude confirmed payments alongside the schedule's anchor from category averages. A confirmed separate purchase remains eligible for the average. No merchant, amount or date coincidence establishes a payment. An explicit same-purchase decision may transfer one manual note to its confirmed bank operation when the bank row has no competing note. Competing notes stay available for owner review. Imported data never overwrites a personal note. Writes validate the current purchase and receipt under a single SQLite write reservation.
+
+Migration `0086_sber_spending` adds the `sber_pdf` source to uploads and operations.
+The SQLite rebuild preserves IDs, the AUTOINCREMENT high-water mark, foreign keys,
+checks, the month index and the unique occurrence key. Saved Sber data prevents
+downgrade to the earlier constraints.
+
+The Sber adapter accepts original unencrypted ruble payment-account PDFs with a text
+layer and a period within the selected month. It validates page sequence, row pairs,
+operation dates, each running balance, credits, debits and opening/closing balances.
+Failures return `sber_format`, `sber_balance` or `sber_period` with page and operation
+positions when available. No partial bank replacement is allowed. A successful import
+replaces only this source, local account key and exact statement period. The account
+key contains a digest and last four digits. The occurrence fingerprint uses the bank,
+account key, operation day and time, authorization code, signed amount and normalized
+description. Retain both operation and processing dates. The PDF is transient.
+
+Sber income carries `raw_json.income_kind` and is excluded from spending, questions
+and merchant rules. The preview's `sets[].control` carries opening, credits, debits
+and closing as MoneyValue. `income_by_kind` includes only observed salary, advance,
+vacation, annual_bonus, bonus and travel_reimbursement. These totals never write report
+facts. Sber merchant keys use a separate prefix. Ambiguous Sber transfers and loan
+payments require per-row decisions. Opposite signed same-currency transfer candidates
+from another bank within three days are suggestions only. A unique available loan or
+mortgage entry of equal amount supplies a category suggestion. Counting the debit and
+linking the entry require separate explicit decisions.
 
 `alfa_csv_v1` is a shared, pure adapter for #1228: UTF-8 BOM, comma, LF/CRLF,
 exactly `operationDate, transactionDate, accountName, accountNumber, cardName,
@@ -360,9 +385,9 @@ Obsidian properties are ignored. Table structure is validated; errors remain
 visible. A new manual category is counted as `other` and retains an open
 `new_category` decision until confirmed or reassigned. Explicit
 `skip_error_lines` is allowed for manual errors only. New manual rows with
-`альфа`/empty payment remain excluded while a same-signed-amount bank candidate
-exists (±3 days if dated); only currently included statement operations are
-candidates, never technical/excluded rows. `нал`/`сбер` are never matched.
+`альфа` or `сбер` payment check only the corresponding bank. An empty payment checks
+both banks. `нал` is never matched. A same-signed-amount included statement operation
+(±3 days if dated) keeps a possible manual duplicate excluded pending confirmation.
 
 Replacement preserves decisions and operation IDs only for one-to-one matching
 fingerprints; unchanged content is idempotent, including renamed files/repeated
@@ -374,8 +399,8 @@ atomically; changed state returns `409 preview_changed`. Exact no-op Apply may
 return unchanged even with the prior token. Preview/GET use coherent read snapshots
 and never create categories/uploads/rules/links.
 
-The month exposes `statement_account_count` for distinct Alfa accounts in
-the upload, `included_sources` for contributors (`alfa_csv`, `manual_md`,
+The month exposes `statement_account_count` for distinct bank/account pairs in
+the upload, `included_sources` for contributors (`alfa_csv`, `sber_pdf`, `manual_md`,
 `expense_entries`, including zero net) and `processing_count` alongside
 `processing_total`. Comparison months include the account count, sources
 and `same_accounts` for an exact match to the current statement account set.
@@ -476,7 +501,12 @@ currency: RUB}`; legacy integer `*_kopecks` fields remain):
   that account's completeness and uses its row range; manual uploads do not affect
   completeness. From/to give the common account span; gaps still make full=false.
   This is source-period coverage, not proof that every purchase was recorded.
-- Month: `processing_total`, `by_source:{alfa,cash,sber,manual_other,month_entries}`,
+- Preview, month and history expose `statement_coverage[]` with source, masked label,
+  from/to dates, full flag and merged confirmed periods per account. Labels are local.
+  The Sber header supplies its period. An empty periods list indicates unproven dates.
+- `by_source.sber_pdf` identifies Sber statement purchases when that bank is present.
+  `by_source.sber` remains the manual payment method.
+- Month: `processing_total`, `by_source:{alfa,cash,sber,sber_pdf?,manual_other,month_entries}`,
   `cash:{withdrawn:null,recorded}`. Separate manual payments marked Alfa belong to
   alfa; missing payment belongs to manual_other. Withdrawal recognition remains unproven.
 - `categories` retains legacy negative rows with null shares. The screen reads
@@ -514,7 +544,9 @@ currency: RUB}`; legacy integer `*_kopecks` fields remain):
   prefixes; actions are operation choices, review acknowledge, entry link/separate,
   link unlink. Cross-month targets are rejected. Foreign/unknown-status rows can
   be explicitly not-spending. Ordinary unresolved decisions do not block Apply.
-- New preview paths: `POST /preview` multipart month, optional statement/manual;
+- `POST /preview` accepts a multipart month, one optional statement (Alfa CSV or
+  Sber PDF selected by extension) and an optional manual Markdown. Send successive
+  statements in separate previews after applying each one.
   `GET /preview/{preview_id}`, `POST /preview/{preview_id}/decisions`,
   `POST /preview/{preview_id}/apply`. Private bytes/decisions are process-local
   only (16 previews, 16 MiB per preview, 30 minute TTL); expiry/restart requires a
@@ -529,14 +561,14 @@ currency: RUB}`; legacy integer `*_kopecks` fields remain):
   added/changed/removed and month. Concurrent DB changes yield stale=true on GET
   and 409 preview_changed on decisions/Apply, including exact-content no-ops.
 - Preview returns total_before/total_after per month and set,
-  `sets[{label,kind,added,changed,removed,total_before,total_after,removed_items,changed_items}]`,
+  `sets[{source,label,kind,added,changed,removed,total_before,total_after,removed_items,changed_items,control?,income_by_kind?}]`,
   coverage, `out_of_month:{count,from,to}`, technical/processing summaries,
   file_errors (codes and safe parameters such as line/month/file_month/date range,
-  no finished text), blocking, exceptions. CSV errors block replacement of that
+  no finished text), blocking, exceptions. CSV or PDF errors block replacement of that
   statement. Manual row errors block the manual file until explicitly skipped.
   The valid file can still be previewed and applied on its own. Removals from
   applicable sets require confirmation. Exception fields:
-  group,candidates,counted_now,remember_key,remember_default,kind_hint,
+  source,group,candidates,transfer_candidates,suggested_entry,counted_now,remember_key,remember_default,kind_hint,
   carried_over_failed,previous_decision. If old/new correspondence is unproven,
   previous_decision is null and previous_decisions retains all old receipts;
   no guessed association is made. Remember defaults true only for uncategorized

@@ -2,12 +2,24 @@ import { apiDownload, apiMultipart, apiRequest } from "./client";
 import type { MoneyValue } from "./types";
 
 export type ExpenseType = "mandatory" | "comfortable" | "other";
-export type SpendingSource = "alfa" | "cash" | "sber" | "manual_other" | "month_entries";
+export type SpendingSource =
+  | "alfa"
+  | "cash"
+  | "sber_pdf"
+  | "sber"
+  | "manual_other"
+  | "month_entries";
 export type Coverage = { from: string | null; to: string | null; full: boolean };
+export type StatementCoverage = Coverage & {
+  source: "sber_pdf" | "alfa_csv";
+  label: string;
+  periods: Pick<Coverage, "from" | "to">[];
+};
 type SpendingSources = {
+  statement_coverage?: StatementCoverage[];
   has_manual: boolean;
   statement_account_count: number;
-  included_sources: ("alfa_csv" | "manual_md" | "expense_entries")[];
+  included_sources: ("alfa_csv" | "sber_pdf" | "manual_md" | "expense_entries")[];
 };
 export type SpendingComparison = {
   average_total: MoneyValue;
@@ -86,7 +98,7 @@ export type SpendingMonth = SpendingHistoryItem & {
   known_subtotal: MoneyValue;
   processing_count: number;
   processing_total: MoneyValue;
-  by_source: Record<SpendingSource, MoneyValue>;
+  by_source: Partial<Record<SpendingSource, MoneyValue>>;
   categories: CategoryAmount[];
   categories_by_type: Record<ExpenseType, CategoryAmount[]>;
   positive_categories: CategoryAmount[];
@@ -120,11 +132,14 @@ export type FileProblem = {
   file: FileKind;
   code: string;
   line?: number;
+  page?: number;
+  operation?: number;
   file_month?: string | null;
   from?: string;
   to?: string;
 };
 export type PreviewRow = {
+  source?: "alfa_csv" | "sber_pdf" | "manual_md";
   id: number;
   operation_date: string | null;
   description: string;
@@ -148,6 +163,9 @@ export type ExceptionGroup =
 export type RowAction = "expense" | "refund" | "not_spending" | "separate" | "duplicate";
 type PreviousDecision = { action?: RowAction; decision?: RowAction; description?: string };
 export type SpendingException = {
+  source?: PreviewRow["source"];
+  transfer_candidates?: PreviewRow[];
+  suggested_entry?: { category: string; amount: MoneyValue } | null;
   saved_only?: boolean;
   id: string;
   expense_entry_id?: number;
@@ -200,7 +218,11 @@ export type SpendingPreview = {
   applicable: boolean;
   total_before: MoneyValue | null;
   total_after: MoneyValue | null;
+  statement_coverage?: StatementCoverage[];
   sets: {
+    source?: PreviewRow["source"];
+    control?: Record<"opening" | "credits" | "debits" | "closing", MoneyValue>;
+    income_by_kind?: Record<string, MoneyValue>;
     label: string;
     kind: FileKind;
     added: number;

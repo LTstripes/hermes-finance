@@ -218,7 +218,7 @@ def _options(choices: str, skip_error_lines: str) -> tuple[list[dict], list[int]
 async def preview(
     session: SessionDep,
     file: Annotated[UploadFile, File()],
-    source: Annotated[Literal["alfa_csv", "manual_md"], Form()],
+    source: Annotated[Literal["alfa_csv", "sber_pdf", "manual_md"], Form()],
     month: Annotated[str, Form()],
     choices: Annotated[str, Form()] = "[]",
     skip_error_lines: Annotated[str, Form()] = "[]",
@@ -244,7 +244,7 @@ async def preview(
 async def apply(
     session: SessionDep,
     file: Annotated[UploadFile, File()],
-    source: Annotated[Literal["alfa_csv", "manual_md"], Form()],
+    source: Annotated[Literal["alfa_csv", "sber_pdf", "manual_md"], Form()],
     month: Annotated[str, Form()],
     preview_token: Annotated[str, Form()],
     confirm_disappearance: Annotated[bool, Form()] = False,
@@ -387,10 +387,21 @@ async def screen_preview(
     manual: Annotated[UploadFile | None, File()] = None,
 ):
     files = []
-    for source, file in (("alfa_csv", statement), ("manual_md", manual)):
+    if len((await request.form()).getlist("statement")) > 1:
+        return JSONResponse({"detail": "Загружайте выписки по одной"}, status_code=422)
+    bank = (
+        "sber_pdf"
+        if statement and (statement.filename or "").lower().endswith(".pdf")
+        else "alfa_csv"
+    )
+    for source, file in ((bank, statement), ("manual_md", manual)):
         if file is not None:
             files.append(
-                dict(source=source, filename=file.filename or "", content=await file.read())
+                dict(
+                    source=source,
+                    filename=file.filename or "",
+                    content=await file.read(MAX_HISTORY_STATEMENT_BYTES + 1),
+                )
             )
     return _call(session, lambda: _store(request).create(session, month, files))
 
@@ -588,7 +599,7 @@ def merge_category(category_id: int, request: MergeRequest, session: SessionDep)
     )
 
 
-PaymentSource = Literal["alfa", "cash", "sber", "manual_other", "month_entries"]
+PaymentSource = Literal["alfa", "cash", "sber", "sber_pdf", "manual_other", "month_entries"]
 
 
 class PaymentRuleRequest(StrictRequest):

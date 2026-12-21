@@ -4,10 +4,19 @@ import { pluralRu } from "../../lib/format";
 import sheet from "../ReportSheet.module.css";
 import { UiV2Notice } from "../UiV2StateBlocks";
 import { spendingMonthForm } from "../uiV2Copy";
-import { Money, rangeText } from "./common";
-import { PreviewRowText } from "./SpendingExceptions";
+import { BankCoverage, Money, rangeText } from "./common";
 import { previewProblem, unreadableReason } from "./previewCopy";
 import styles from "./Spending.module.css";
+import { PreviewRowText } from "./SpendingExceptions";
+
+const incomeLabels: Record<string, string> = {
+  salary: "Зарплата",
+  advance: "Аванс",
+  vacation: "Отпускные",
+  annual_bonus: "Годовая премия",
+  bonus: "Премия",
+  travel_reimbursement: "Возмещение командировочных",
+};
 
 export function TotalChange({ preview }: { preview: SpendingPreview }) {
   return (
@@ -147,6 +156,28 @@ export function PreviewDetails({
           ))}
         </tbody>
       </Table>
+      <BankCoverage accounts={preview.statement_coverage} />
+      {preview.sets.map(
+        (set) =>
+          set.control && (
+            <div key={set.label} className={styles.group}>
+              <h3>Сверка выписки · {set.label}</h3>
+              <p>
+                На начало <Money value={set.control.opening} /> · Поступило{" "}
+                <Money value={set.control.credits} /> · Списано <Money value={set.control.debits} />{" "}
+                · На конец <Money value={set.control.closing} />
+              </p>
+              {Object.entries(set.income_by_kind ?? {}).map(([kind, amount]) => (
+                <p key={kind}>
+                  {incomeLabels[kind]} <Money value={amount} />
+                </p>
+              ))}
+              <p className={sheet.muted}>
+                Суммы показаны для сверки. Доходы в отчёте за месяц не изменятся.
+              </p>
+            </div>
+          ),
+      )}
       {preview.out_of_month.count > 0 && (
         <details className={sheet.muted}>
           <summary>
@@ -184,10 +215,18 @@ export function PreviewDetails({
           изменить описание
         </p>
       )}
-      {!preview.coverage.full && range && (
+      {!preview.coverage.full && preview.statement_coverage?.length ? (
         <p className={styles.coverageWarning}>
-          Файл покрывает {range}: месяц будет помечен „частично“
+          По одному или нескольким счетам нет подтверждения за весь месяц. Учтены известные
+          операции.
         </p>
+      ) : (
+        !preview.coverage.full &&
+        range && (
+          <p className={styles.coverageWarning}>
+            Файл покрывает {range}: месяц будет помечен „частично“
+          </p>
+        )
       )}
       {automatic.length > 0 && (
         <details className={sheet.muted}>

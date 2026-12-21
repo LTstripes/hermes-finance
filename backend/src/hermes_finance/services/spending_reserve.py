@@ -219,8 +219,8 @@ def historical_amounts(session, plan, rules, evidence=None, candidates=None):
         base = diary.read_month_base(session, month)
         accounts = set(
             session.scalars(
-                select(SpendingUpload.account).where(
-                    SpendingUpload.month == month, SpendingUpload.source == "alfa_csv"
+                select(SpendingUpload.source + ":" + SpendingUpload.account).where(
+                    SpendingUpload.month == month, SpendingUpload.source.in_(diary.BANK_SOURCES)
                 )
             )
         )

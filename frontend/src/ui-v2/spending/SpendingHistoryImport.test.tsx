@@ -319,10 +319,77 @@ it.each(["unchanged", "occupied", "recurrence removed"])(
 
 it("keeps the existing single-month form once a file is selected", () => {
   setup(async () => Response.error());
-  fireEvent.change(screen.getByLabelText("Выписка Альфа-Банка (CSV)"), {
+  fireEvent.change(screen.getByLabelText("Выписка Альфа-Банка (CSV) или Сбера (PDF)"), {
     target: { files: [csv("first.csv")] },
   });
   expect(screen.queryByLabelText("Выбрать несколько выписок")).toBeNull();
   expect(screen.getByLabelText("Ручной файл (.md)")).toBeEnabled();
   expect(button("Проверить")).toBeEnabled();
+});
+
+it("sends a Sber PDF through the monthly form and previews controls without changing report income", async () => {
+  const money = (amount: string) => ({ amount, currency: "RUB" });
+  const { previews } = setup(
+    async () => Response.error(),
+    () => ({
+      statement_coverage: [
+        {
+          source: "sber_pdf",
+          label: "Сбер ··0000",
+          periods: [{ from: "2020-06-01", to: "2020-06-15" }],
+          full: false,
+        },
+      ],
+      sets: [
+        {
+          kind: "statement",
+          label: "Сбер ··0000",
+          removed_items: [],
+          removed: 0,
+          added: 3,
+          control: {
+            opening: money("100.00"),
+            credits: money("600.00"),
+            debits: money("300.00"),
+            closing: money("400.00"),
+          },
+          income_by_kind: { salary: money("500.00"), travel_reimbursement: money("100.00") },
+        },
+      ],
+    }),
+  );
+  const input = screen.getByLabelText("Выписка Альфа-Банка (CSV) или Сбера (PDF)");
+  expect(input).toHaveAttribute("accept", ".csv,.pdf");
+  await userEvent.upload(
+    input,
+    new File(["%PDF-synthetic"], "monthly.PDF", { type: "application/pdf" }),
+  );
+  fireEvent.click(button("Проверить"));
+  await screen.findByText(/Сверка выписки/);
+  expect(previews).toEqual(["2020-06 monthly.PDF false"]);
+  expect(screen.getByText(/01.06–15.06 · частично/)).toBeVisible();
+  expect(screen.getByText(/Зарплата/)).toHaveTextContent("500");
+  expect(screen.getByText(/Возмещение командировочных/)).toHaveTextContent("100");
+  expect(screen.getByText(/Доходы в отчёте за месяц не изменятся/)).toBeVisible();
+});
+
+it.each([
+  ["sber_format", "Не удалось прочитать выписку Сбера"],
+  ["sber_balance", "Суммы в выписке Сбера не сходятся"],
+  ["sber_period", "Проверь период выписки Сбера"],
+])("explains %s on the upload form", async (code, title) => {
+  setup(
+    async () => Response.error(),
+    () => ({
+      applicable: false,
+      sets: [],
+      file_errors: [{ file: "statement", code, page: 2, operation: 4 }],
+    }),
+  );
+  fireEvent.change(screen.getByLabelText("Выписка Альфа-Банка (CSV) или Сбера (PDF)"), {
+    target: { files: [new File(["%PDF-synthetic"], "invalid.pdf")] },
+  });
+  fireEvent.click(button("Проверить"));
+  await screen.findByText(title);
+  expect(screen.queryByText(/колонок выписки Альфа-Банка/)).toBeNull();
 });

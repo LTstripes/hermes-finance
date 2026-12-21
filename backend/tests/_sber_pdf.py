@@ -3,7 +3,7 @@
 from _statement_pdf import build_text_pdf
 
 
-def sber_pdf(*, replace=None):
+def sber_pdf(*, replace=None, changes=()):
     pages = [
         [
             "Заказано в СберБанк Онлайн",
@@ -31,6 +31,8 @@ def sber_pdf(*, replace=None):
             "Дата формирования документа 15.11.2030",
         ],
     ]
+    for old, new in changes:
+        pages = [[line.replace(old, new) for line in page] for page in pages]
     return build_text_pdf(
         [
             [

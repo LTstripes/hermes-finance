@@ -44,6 +44,7 @@ TRANSITION = (
     "0083_month_diary_expenses",
     "0084_broker_proof_scopes",
     "0085_position_price_reason",
+    "0086_sber_spending",
 )
 
 
@@ -77,7 +78,7 @@ def test_recovery_graph_accepts_published_0058_to_selected_head():
     )
     assert proof.relationship == "forward_upgrade"
     assert proof.source_revisions == (PUBLISHED_HEAD,)
-    assert proof.selected_heads == ("0085_position_price_reason",)
+    assert proof.selected_heads == ("0086_sber_spending",)
 
 
 @pytest.mark.parametrize("route", ["direct", "each_revision"])
@@ -217,3 +218,63 @@ def test_legacy_source_filename_migration_allows_one_display_backfill(tmp_path):
             connection.execute(
                 "UPDATE source_intake_originals SET document_sha256=? WHERE id=1", ("c" * 64,)
             )
+
+
+def test_spending_sber_upgrade_preserves_occurrences_and_deleted_high_ids(tmp_path):
+    path = tmp_path / "synthetic-spending.db"
+    old, current = TRANSITION[-2:]
+    _upgrade(path, old)
+    with sqlite3.connect(path) as c:
+        c.execute(
+            "INSERT INTO spending_uploads VALUES(1,'alfa_csv','2030-10','test','test.csv','hash','2030-10-01','2030-10-31','2030-11-04','2030-10-01','2030-10-31','test')"
+        )
+        c.execute(
+            "INSERT INTO spending_uploads VALUES(2,'manual_md','2030-10','','test.md','hash','2030-10-01','2030-10-31','2030-11-04',NULL,NULL,'')"
+        )
+        c.execute("INSERT INTO spending_categories VALUES(1,'test','TEST','other')")
+        for i in (1, 2, 91):
+            c.execute(
+                "INSERT INTO spending_operations VALUES(?,?,?,'2030-10','2030-10-05','2030-10-06',123,'test','RUR','test','test','test','test','','','purchase',NULL,'test',?,1,'{}',?,1,?,0)",
+                (
+                    i,
+                    2 if i == 2 else 1,
+                    "manual_md" if i == 2 else "alfa_csv",
+                    str(i),
+                    "duplicate" if i == 2 else "expense",
+                    1 if i == 2 else None,
+                ),
+            )
+        c.execute("DELETE FROM spending_operations WHERE id=91")
+        c.execute(
+            "INSERT INTO spending_payment_rules VALUES(1,2,NULL,'2030-10','manual_other','test','note',NULL,0,0,0,NULL,NULL,NULL,1)"
+        )
+        before = _snapshot(c)
+    _upgrade(path, current)
+    with sqlite3.connect(path) as c:
+        _integrity(c)
+        _assert_original_rows(c, before)
+        assert c.execute(
+            "SELECT seq FROM sqlite_sequence WHERE name='spending_operations'"
+        ).fetchone() == (91,)
+        assert c.execute("PRAGMA index_info(ix_spending_operations_month)").fetchone()[2] == "month"
+        with pytest.raises(sqlite3.IntegrityError):
+            c.execute("UPDATE spending_operations SET source='unknown'")
+        with pytest.raises(sqlite3.IntegrityError):
+            c.execute("UPDATE spending_operations SET ordinal=0")
+        with pytest.raises(sqlite3.IntegrityError):
+            c.execute("UPDATE spending_operations SET decision='other'")
+        with pytest.raises(sqlite3.IntegrityError):
+            c.execute("UPDATE spending_operations SET fingerprint='1',source='alfa_csv' WHERE id=2")
+        c.execute("UPDATE spending_uploads SET source='sber_pdf' WHERE id=1")
+        c.execute("UPDATE spending_operations SET source='sber_pdf' WHERE id=1")
+    assert run_alembic(path, "downgrade", old).returncode != 0
+    assert revision_rows(path) == [current]
+    with sqlite3.connect(path) as c:
+        c.execute("UPDATE spending_uploads SET source='alfa_csv' WHERE id=1")
+        c.execute("UPDATE spending_operations SET source='alfa_csv' WHERE id=1")
+    assert run_alembic(path, "downgrade", old).returncode == 0
+    with sqlite3.connect(path) as c:
+        _assert_original_rows(c, before)
+        _integrity(c)
+        with pytest.raises(sqlite3.IntegrityError):
+            c.execute("UPDATE spending_operations SET source='sber_pdf' WHERE id=1")

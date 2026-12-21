@@ -5,6 +5,28 @@ import { shortDate } from "./common";
 
 export function previewProblem(problem: FileProblem, month: string, count = 1) {
   if (problem.file === "statement") {
+    const position = problem.page
+      ? `Страница ${problem.page}, операция ${problem.operation}. `
+      : "";
+    if (problem.code === "sber_format")
+      return {
+        title: "Не удалось прочитать выписку Сбера",
+        text:
+          position +
+          "Загрузи исходный PDF по рублёвому платёжному счёту из СберБанк Онлайн. Сканы и файлы с паролем не подходят.",
+      };
+    if (problem.code === "sber_balance")
+      return {
+        title: "Суммы в выписке Сбера не сходятся",
+        text:
+          position +
+          "Не удалось сверить операции и остатки. Выгрузи выписку заново со всеми страницами.",
+      };
+    if (problem.code === "sber_period")
+      return {
+        title: "Проверь период выписки Сбера",
+        text: "Выбери месяц, указанный в PDF. Если выписка охватывает несколько месяцев, выгрузи каждый отдельно.",
+      };
     if (problem.line !== undefined)
       return {
         title: "Выписку нельзя применить",

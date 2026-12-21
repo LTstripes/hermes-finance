@@ -35,10 +35,11 @@ _PAYROLL = (
 )
 
 
-def _error(code: str = "sber_format") -> FileProblem:
+def _error(code: str = "sber_format", **location) -> FileProblem:
     return FileProblem(
         code,
         "Проверь выписку Сбера по платёжному счёту в рублях. Нужен исходный PDF с текстовым слоем.",
+        **location,
     )
 
 
@@ -121,20 +122,21 @@ def _parse_pages(pages: list[str], month: str) -> dict:
             idx += 1
             if re.fullmatch(r"\*{4}\d{4}|Продолжение на следующей странице", line):
                 continue
+            location = dict(page=number, operation=len(rows) + 1)
             row = _HEAD.fullmatch(line)
             if not row or idx == len(lines):
-                raise _error()
+                raise _error(**location)
             detail = _DETAIL.fullmatch(lines[idx])
             idx += 1
             if not detail:
-                raise _error()
+                raise _error(**location)
             when, clock, category, money, after = row.groups()
             processed, auth, description = detail.groups()
             day = _date(when)
             deposited = money.startswith("+")
             amount = abs(_amount(money)) * (-1 if deposited else 1)
             if not start <= day <= end or not amount or _amount(after) != balance:
-                raise _error("sber_balance")
+                raise _error("sber_balance", **location)
             balance += amount
             kind, reason = _kind(deposited, category, description)
             fingerprint = digest(
@@ -155,7 +157,7 @@ def _parse_pages(pages: list[str], month: str) -> dict:
                     payment="сбер",
                     kind=kind,
                     reason=None if kind == "income" else reason,
-                    merchant_key=merchant_key(description),
+                    merchant_key="СБЕР · " + merchant_key(description),
                     fingerprint=fingerprint,
                     raw_json=json.dumps(
                         {
@@ -175,6 +177,7 @@ def _parse_pages(pages: list[str], month: str) -> dict:
         raise _error("sber_balance")
     return dict(
         rows=_ordinals(rows),
+        account=account,
         period=(start, end),
         errors=[],
         outside_month=0,

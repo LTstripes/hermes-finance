@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { type ReactNode, useId, useState } from "react";
 import type {
   PreviewRow,
   Resolution,
@@ -50,7 +50,7 @@ function actionsFor(item: SpendingException, saved: boolean): Action[] {
   if (item.link_id) return saved ? ["unlink"] : [];
   switch (item.group) {
     case "transfer":
-      return ["not_spending", "expense"];
+      return ["not_spending", item.amount?.amount.startsWith("-") ? "refund" : "expense"];
     case "possible_duplicate":
       return ["duplicate", "separate"];
     case "refund":
@@ -64,6 +64,9 @@ function actionsFor(item: SpendingException, saved: boolean): Action[] {
       return item.kind_hint === "cash_withdrawal" ? ["not_spending"] : ["expense", "not_spending"];
   }
 }
+function bankLabel(source: PreviewRow["source"]) {
+  return source === "sber_pdf" ? "Сбер · " : source === "alfa_csv" ? "Альфа · " : "";
+}
 export function PreviewRowText({ row }: { row: PreviewRow }) {
   const amount = Number.isSafeInteger(row.amount_kopecks)
     ? normalizeMoneyInput(
@@ -74,6 +77,7 @@ export function PreviewRowText({ row }: { row: PreviewRow }) {
     : null;
   return (
     <>
+      {bankLabel(row.source)}
       {shortDate(row.operation_date)} · {row.description}
       {row.category ? ` · ${row.category}` : ""} ·{" "}
       <Money
@@ -268,6 +272,7 @@ function ExceptionRow({
         ) : (
           <>
             {item.group === "possible_duplicate" && "Ручной файл: "}
+            {bankLabel(item.source)}
             {shortDate(item.date)} · {item.group === "refund" && "Пополнение · "}
             {item.description ?? previous?.description} · <Money value={item.amount} />
             {item.bank_category && <small className={sheet.muted}> · {item.bank_category}</small>}
@@ -315,6 +320,24 @@ function ExceptionRow({
         </fieldset>
       )}
       <p className={sheet.muted}>{consequence(item)}</p>
+      {item.transfer_candidates?.map((row) => (
+        <p key={row.id} className={sheet.muted}>
+          Возможный перевод между своими счетами · <PreviewRowText row={row} />. Проверь обе
+          операции. Если перевод свой, исключи обе из трат.
+        </p>
+      ))}
+      {item.kind_hint === "loan_payment" && (
+        <p className={sheet.muted}>
+          Возможно, это платёж по кредиту. Погашение кредитной карты исключи из расходов.{" "}
+          {item.suggested_entry && (
+            <>
+              В отчёте есть «{item.suggested_entry.category}» на{" "}
+              <Money value={item.suggested_entry.amount} />. Если это один платёж, выбери расход и
+              затем подтверди связь с записью месяца.
+            </>
+          )}
+        </p>
+      )}
       {item.kind_hint === "cash_withdrawal" && (
         <p className={sheet.muted}>
           Похоже на снятие наличных. Снятие — не трата: наличные траты берутся из ручного файла.
@@ -353,7 +376,13 @@ function ExceptionRow({
                     disabled={disabled}
                     onChange={() => {
                       setAction(value);
-                      setCategory(value === "refund" ? (item.bank_category ?? "") : "");
+                      setCategory(
+                        value === "refund"
+                          ? (item.bank_category ?? "")
+                          : value === "expense"
+                            ? (item.suggested_entry?.category ?? "")
+                            : "",
+                      );
                       if (
                         value !== "expense" &&
                         value !== "refund" &&
