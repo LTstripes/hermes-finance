@@ -628,3 +628,37 @@ def test_partial_coupon_enrichment_and_missing_catalogue_still_have_scope():
         == payload["sections"]["clean_returns"]
         == {"weighted_holding_days": "123.1122"}
     )
+
+
+@pytest.mark.parametrize("detailed", [False, True])
+def test_scrub_keeps_fractional_utc_timestamps_for_instrument_and_event(detailed):
+    from hermes_finance.services.ai_compact_review import finish_review, validate_freshness_refs
+
+    time = "2030-01-31T12:34:56.123456+00:00"
+    other = "2030-01-31T12:34:50.987654+00:00"
+    keys = ["provider_name", "issuer_name", "borrower_name", "description"]
+    row = {
+        "instrument_ref": "inst-1",
+        "reference_data": {"provider_name": "Synthetic 123456789"},
+        "field_freshness": dict.fromkeys(keys, time),
+        "events": [dict(field_freshness={"event_note": other})],
+        "coverage": {},
+    }
+    payload = {
+        "warnings": [],
+        "sections": {
+            "instrument_reference_data": {"data": {"instruments": [row]}},
+            "current_portfolio": {"data": None},
+        },
+    }
+    finish_review(payload, detailed=detailed)
+    validate_freshness_refs(payload)
+    assert "123456789" not in row["reference_data"]["provider_name"]
+    assert row["events"][0]["field_freshness"]["event_note"] == other
+    if detailed:
+        assert row["field_freshness"] == dict.fromkeys(keys, time)
+    else:
+        assert (
+            payload["reading_notes"]["freshness_profiles"][row["freshness_ref"]]["checked_at"]
+            == time
+        )

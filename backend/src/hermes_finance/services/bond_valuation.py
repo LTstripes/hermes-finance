@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 from sqlalchemy import func, select
 
@@ -68,14 +68,17 @@ def _statement_quote(session, isin, day, nominal, total, qty):
     if not price:
         return None
     included = raw["statement_basis"] == "included"
-    reported = price["dirty_unit_kopecks" if included else "clean_unit_kopecks"]
-    if not reported or rounded(reported * qty) != total:
+    dirty = exact_dirty_price(raw, nominal)
+    if not included and price["accrued_unit_kopecks"] is None:
         return None
+    reported = dirty if included else dirty - price["accrued_unit_kopecks"]
+    if reported <= 0 or quote_total(reported, qty) != total:
+        return {"reason_codes": ["quote_conflict"]}
     return {
         **price,
         "source": "broker_statement_with_confirmed_quote",
         "basis": "dirty" if included else "clean",
-        "full_value_kopecks": rounded(price["dirty_unit_kopecks"] * qty),
+        "full_value_kopecks": quote_total(dirty, qty),
     }
 
 
@@ -168,21 +171,38 @@ def bond_price_basis(session, position, month, *, instrument=None):
     return result
 
 
+def quote_total(value, qty):
+    with localcontext() as ctx:
+        ctx.prec = 80
+        return rounded(value * qty)
+
+
+def exact_dirty_price(quote, nominal):
+    """Use the original unrounded currency or percent quote for all arithmetic."""
+    with localcontext() as ctx:
+        ctx.prec = 80
+        value = Decimal(quote["value"])
+        if quote["unit"] == "percent":
+            if not nominal:
+                return None
+            value = value * nominal / 100
+        else:
+            value *= 100
+        nkd = quote.get("accrued_unit_kopecks")
+        if quote["basis"] == "clean":
+            return value + nkd if nkd is not None else None
+        return value if nkd is None or nkd <= value else None
+
+
 def dated_quote(quote, day, nominal):
     if not quote or quote["price_date"] != day.isoformat():
         return None
-    value = Decimal(quote["value"])
-    if quote["unit"] == "percent":
-        if not nominal:
-            return None
-        value = value * nominal / 100
-    else:
-        value = value * 100
-    unit = rounded(value)
+    full = exact_dirty_price(quote, nominal)
+    if full is None or full <= 0:
+        return None
     nkd = quote.get("accrued_unit_kopecks")
     clean = quote["basis"] == "clean"
-    if (clean and nkd is None) or (not clean and nkd is not None and nkd > unit):
-        return None
+    unit = rounded(full) - nkd if clean else rounded(full)
     return dict(
         basis=quote["basis"],
         source="confirmed_quote",
@@ -264,7 +284,9 @@ def redemption_yield(facts, basis, day, *, offer=False):
         reasons.append("cash_flow_conflict")
     if reasons:
         return output
-    flows = [XirrCashFlow(day, -basis["dirty_unit_kopecks"])]
+    # A common integer multiplier preserves the rate for sub-kopeck quotes.
+    price, scale = Decimal(basis.get("exact_dirty", basis["dirty_unit_kopecks"])).as_integer_ratio()
+    flows = [XirrCashFlow(day, -price)]
     payments = schedule["payments"]
     for i, p in enumerate(payments):
         principal = (
@@ -274,7 +296,7 @@ def redemption_yield(facts, basis, day, *, offer=False):
         )
         amount = p["coupon_kopecks"] + principal
         if amount:
-            flows.append(XirrCashFlow(date.fromisoformat(p["date"]), amount))
+            flows.append(XirrCashFlow(date.fromisoformat(p["date"]), amount * scale))
     solver = calculate_xirr(flows)
     if solver.annualized_rate is None:
         reasons.extend(solver.reason_codes)

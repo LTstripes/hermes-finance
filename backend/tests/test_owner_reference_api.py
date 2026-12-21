@@ -240,9 +240,7 @@ def test_bond_statement_quote_requires_exact_document_date_price_and_convention(
     app = create_app(database)
     app.state.quote_preview_clock = lambda: date(2030, 2, 2)
     with TestClient(app) as http:
-        xml = broker_month_xml(bond=True).replace(
-            b'real_volume="1000.01"', b'real_volume="1000.00"'
-        )
+        xml = broker_month_xml(bond=True)
         plan = _broker_month_preview(http, intent, xml)
         assert _broker_month_apply(http, intent, plan, xml).is_success
 
@@ -296,8 +294,12 @@ def test_bond_statement_quote_requires_exact_document_date_price_and_convention(
         assert evaluate(price_date="2030-01-30", statement_basis="excluded") == unknown
         assert evaluate(statement_basis="included") == unknown
         assert evaluate(statement_basis="excluded", value="100.01") == unknown
-        assert evaluate(statement_basis="excluded") == (101250, None)
-        assert evaluate(statement_basis="included", basis="dirty") == (100000, None)
+        assert evaluate(statement_basis="excluded") == unknown
+        assert evaluate(statement_basis="excluded", value="100.001") == (101251, None)
+        assert evaluate(statement_basis="included", basis="dirty", value="100.001") == (
+            100001,
+            None,
+        )
 
 
 def test_explicit_offer_cancellation_keeps_previous_observation_for_earlier_dates(client):
@@ -324,7 +326,46 @@ def test_explicit_offer_cancellation_keeps_previous_observation_for_earlier_date
         offer_window_start="2032-01-01",
         offer_window_end="2032-01-20",
     )
+    batch = dict(
+        schema="manual_bond_reference",
+        version=1,
+        checked_on="2030-02-02",
+        instruments=[
+            dict(
+                isin=ISIN,
+                terms_source="https://bond.example/offer",
+                offer_status="put",
+                offer_date="2032-01-31",
+            )
+        ],
+    )
+    assert client.post(PREFIX + "/bonds/preview", json=batch).json()["write_count"] == 0
     row = client.get(PREFIX + "/bonds").json()["records"][0]
     assert row["known_at_snapshot"]["values"]["offer_date"] == "2032-01-31"
     assert row["current"]["offer_status"] == "none"
     assert not {"offer_date", "offer_window_start", "offer_window_end"}.intersection(row["current"])
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "localhost",
+        "127.0.0.1",
+        "192.168.0.1",
+        "[::1]",
+        "nas.local",
+        "printer.home.arpa",
+        "host.internal",
+        "machine",
+    ],
+)
+def test_private_evidence_host_is_local_only(host):
+    from types import SimpleNamespace
+
+    from hermes_finance.services.bond_facts import evidence
+
+    row = SimpleNamespace(source=f"http://{host}/private", checked_on=DAY, published_on=None)
+    assert evidence(row, True)["source"] == row.source
+    assert evidence(row, False)["source"] is None
+    row.source = "https://issuer.example.org/source?id=12"
+    assert evidence(row, False)["source"] == "issuer.example.org"

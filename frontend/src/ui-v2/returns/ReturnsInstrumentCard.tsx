@@ -3,6 +3,7 @@ import { type ReactNode, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { formatQuantity } from "../../lib/format";
 import { reasonCopy } from "../../lib/reasonCopy";
+import { BondReference } from "../BondReference";
 import sheet from "../ReportSheet.module.css";
 import { money } from "../SourceInstrumentDetail";
 import { UiV2Skeleton } from "../UiV2StateBlocks";
@@ -16,6 +17,9 @@ import {
   selectCardScope,
 } from "./cards";
 import styles from "./InstrumentCard.module.css";
+import { InstrumentReferencePanel } from "./InstrumentReferencePanel";
+import { InstrumentResultCheck } from "./InstrumentResultCheck";
+import { ExecutionCheck, IsinOverview } from "./InvestmentReconciliation";
 import {
   compareDecimal,
   dateLabel,
@@ -38,10 +42,7 @@ import {
   visibleReturnReasons,
 } from "./ReturnsInfo";
 import { ReturnsInstrumentResult } from "./ReturnsInstrumentResult";
-import { InstrumentResultCheck } from "./InstrumentResultCheck";
-import { ExecutionCheck, IsinOverview } from "./InvestmentReconciliation";
 import { ReturnsResultMeta } from "./ReturnsResultMeta";
-import { InstrumentReferencePanel } from "./InstrumentReferencePanel";
 import { useAccountName } from "./useAccountName";
 import { useReturnsInvalidated } from "./useReturnsInvalidated";
 
@@ -1057,6 +1058,7 @@ export function ReturnsInstrumentCard({
               ))}
             </details>
           )}
+          {data.kind === "bond" && <BondReference key={isin} isin={isin} />}
           <InstrumentReferencePanel isin={isin} />
         </>
       )}

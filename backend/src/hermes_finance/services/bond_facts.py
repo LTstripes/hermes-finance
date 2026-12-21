@@ -5,6 +5,7 @@ from __future__ import annotations
 import calendar
 import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -24,8 +25,9 @@ from hermes_finance.persistence import (
 from hermes_finance.services.bond_valuation import (
     bond_price_basis,
     dated_quote,
+    exact_dirty_price,
+    quote_total,
     redemption_yield,
-    rounded,
 )
 
 Text = Annotated[str, Field(min_length=1, max_length=160)]
@@ -277,7 +279,9 @@ def review_batch(session, batch, today, *, confirm=None):
         if known[bond.isin] != 1:
             preview.append({"isin": bond.isin, "status": "unknown", "changes": []})
             continue
-        for field, value, source, pub in observations(bond):
+        changeset = sorted(observations(bond), key=lambda r: r[0] != "offer_status")
+        status_rejected = False
+        for field, value, source, pub in changeset:
             if pub and pub > batch.checked_on:
                 raise ValueError("Публикация позже даты проверки")
             old = current.get(field)
@@ -287,15 +291,18 @@ def review_batch(session, batch, today, *, confirm=None):
                 value = previous | {k: v for k, v in value.items() if v is not None}
             data = _serial(value)
             cancelled_term = (
-                cancelled
-                and field.startswith("offer_")
+                field.startswith("offer_")
                 and field != "offer_status"
                 and (
-                    cancelled.checked_on > batch.checked_on
-                    or (cancelled.published_on or cancelled.checked_on) > (pub or batch.checked_on)
+                    status_rejected
                     or (
-                        bond.offer_status not in ("put", "call")
-                        and current.get("offer_status") is cancelled
+                        cancelled
+                        and (
+                            cancelled.checked_on > batch.checked_on
+                            or (cancelled.published_on or cancelled.checked_on)
+                            > (pub or batch.checked_on)
+                            or current.get("offer_status") is cancelled
+                        )
                     )
                 )
             )
@@ -314,6 +321,8 @@ def review_batch(session, batch, today, *, confirm=None):
                 status = "unchanged" if old.checked_on == batch.checked_on else "rechecked"
             else:
                 status = "change" if old else "add"
+            if field == "offer_status" and status == "older":
+                status_rejected = True
             changes.append(
                 dict(
                     field=field,
@@ -385,9 +394,36 @@ def missing_fields(facts):
     return missing
 
 
+def _export_host(source):
+    """No network lookups. Keep paths, local addresses and hostnames on this machine."""
+    host = (urlsplit(source).hostname or "").rstrip(".").lower()
+    if not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host):
+        return None
+    if host.rsplit(".", 1)[-1] in {
+        "localhost",
+        "local",
+        "internal",
+        "invalid",
+        "localdomain",
+        "intranet",
+        "home",
+        "lan",
+        "arpa",
+        "corp",
+        "test",
+        "example",
+        "private",
+        "onion",
+    }:
+        return None
+    if re.search(r"\d{7}", host):
+        return None
+    return host
+
+
 def evidence(row, private):
     return {
-        "source": row.source if private else urlsplit(row.source).hostname,
+        "source": row.source if private else _export_host(row.source),
         "checked_on": str(row.checked_on),
         "published_on": str(row.published_on) if row.published_on else None,
     }
@@ -569,23 +605,24 @@ def bond_report(session, month, *, today, accounts=None, instruments=None, only_
         for p, i in pairs:
             basis = bond_price_basis(session, p, month, instrument=i)
             price_facts = historical | {"nominal_kopecks": basis.get("nominal_kopecks")}
-            quote = dated_quote(
-                historical.get("quote." + str(day)), day, price_facts["nominal_kopecks"]
-            )
-            for_yield = quote or basis
+            raw = historical.get("quote." + str(day))
+            quote = dated_quote(raw, day, price_facts["nominal_kopecks"])
+            exact = exact_dirty_price(raw, price_facts["nominal_kopecks"]) if quote else None
+            for_yield = (quote | {"exact_dirty": exact}) if quote else basis
             if quote and (
-                (
+                "quote_conflict" in basis["reason_codes"]
+                or (
                     basis["dirty_unit_kopecks"] is not None
                     and quote["dirty_unit_kopecks"] != basis["dirty_unit_kopecks"]
                 )
                 or (
                     basis["full_value_kopecks"] is not None
-                    and rounded(quote["dirty_unit_kopecks"] * p.quantity)
-                    != basis["full_value_kopecks"]
+                    and quote_total(exact, p.quantity) != basis["full_value_kopecks"]
                 )
             ):
                 for_yield = {"price_date": str(day), "currency": "RUB"}
-                basis["reason_codes"].append("quote_conflict")
+                if "quote_conflict" not in basis["reason_codes"]:
+                    basis["reason_codes"].append("quote_conflict")
             position = {
                 "basis": basis,
                 "confirmed_quote": quote,

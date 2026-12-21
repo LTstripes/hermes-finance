@@ -769,6 +769,15 @@ export function syntheticApiResponse(
   }
   if (/^\/api\/iis\/\d+\/(contributions|benefits)$/.test(path)) return { json: [] };
   if (path === "/api/tax-iis-planner") return { json: taxPlanner };
+  if (path === "/api/owner-reference/bonds" && method === "GET") {
+    return {
+      json: {
+        as_of: "2026-10-31",
+        counts: { current: 0, partial: 0, missing: 0, stale: 0 },
+        records: [],
+      },
+    };
+  }
   if (path === "/api/export/ai-spending-review/period" && method === "GET") {
     return { json: { first: "2026-01", last: "2026-10", months: 10 } };
   }

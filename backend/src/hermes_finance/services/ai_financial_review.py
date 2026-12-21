@@ -1946,17 +1946,19 @@ def _remap_warnings(
     *,
     extra: list[dict[str, str]],
 ) -> list[dict[str, str]]:
-    collected: dict[str, dict[str, str]] = {}
+    collected: dict[tuple[str, str], dict[str, str]] = {}
 
     def keep(warning: dict[str, str]) -> None:
         code = warning["code"]
-        existing = collected.get(code)
+        # The retired-return notice is a single compatibility marker.
+        key = code, "" if code == "superseded_by_clean_returns" else warning["scope"]
+        existing = collected.get(key)
         if existing is None or (
             -_SEVERITY_RANK[warning["severity"]],
             warning["scope"],
             warning["message"],
         ) < (-_SEVERITY_RANK[existing["severity"]], existing["scope"], existing["message"]):
-            collected[code] = warning
+            collected[key] = warning
 
     for value in _list(package_warnings, label="package warnings"):
         warning = _mapping(value, label="package warning")

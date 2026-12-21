@@ -892,6 +892,17 @@ def test_future_dated_valuation_is_unavailable_in_period_aggregates(
     _financial_review_validator().validate(review)
     assert review["scope"]["selection_reason"] == "latest_closed"
     assert "future_dated_valuation" in review["sections"]["current_capital"]["reason_codes"]
+    affected = {
+        scope
+        for warning in review["warnings"]
+        if warning["code"] == "future_dated_valuation"
+        for scope in [warning["scope"], *warning.get("additional_scopes", [])]
+    }
+    assert {
+        "sections.current_capital",
+        "sections.current_portfolio",
+        "sections.allocation_and_concentration",
+    } <= affected
     assert review["sections"]["current_portfolio"]["status"] == "partial"
     assert "future_dated_valuation" in review["sections"]["current_portfolio"]["reason_codes"]
     assert review["sections"]["allocation_and_concentration"]["status"] == "partial"

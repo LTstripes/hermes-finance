@@ -66,6 +66,9 @@ def _coverage(item):
 
 def _deidentify(report):
     def visit(node, k=""):
+        # In field_freshness and field_sources the field name identifies metadata.
+        if k in ("field_freshness", "field_sources"):
+            return node
         if isinstance(node, dict):
             for key, value in node.items():
                 node[key] = visit(value, key)
