@@ -52,6 +52,19 @@ export function downloadAiFinancialReviewJson(
   });
 }
 
+export function downloadAiReviewsZip(
+  includePurchases = false,
+  signal?: AbortSignal,
+  comparison?: BenchmarkExport,
+): Promise<ApiDownload> {
+  const query = includePurchases ? "?include_purchases=true" : "";
+  return apiDownload(`/api/export/ai-reviews/zip${query}`, {
+    method: comparison ? "POST" : "GET",
+    body: comparison,
+    signal,
+  });
+}
+
 export function downloadAiSpendingReviewJson(signal?: AbortSignal): Promise<ApiDownload> {
   return apiDownload("/api/export/ai-spending-review/json", { method: "GET", signal });
 }

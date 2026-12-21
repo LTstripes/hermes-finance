@@ -86,8 +86,8 @@ from hermes_finance.services.risk_allocation import DEFAULT_TOP_N
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-COMPARISON_VERSION = "3.7.0"
-SCHEMA_VERSION = "3.6.0"
+COMPARISON_VERSION = "3.9.0"
+SCHEMA_VERSION = "3.8.0"
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -159,10 +159,14 @@ class AiFinancialReviewValidationError(RuntimeError):
 
 def _schema_path(version: str = SCHEMA_VERSION) -> Path:
     filename = (
-        "ai_financial_review.v3_7.schema.json"
+        "ai_financial_review.v3_9.schema.json"
         if version == COMPARISON_VERSION
-        else "ai_financial_review.v3_6.schema.json"
+        else "ai_financial_review.v3_8.schema.json"
         if version == SCHEMA_VERSION
+        else "ai_financial_review.v3_7.schema.json"
+        if version == "3.7.0"
+        else "ai_financial_review.v3_6.schema.json"
+        if version == "3.6.0"
         else "ai_financial_review.v3_5.schema.json"
         if version == "3.5.0"
         else "ai_financial_review.v3_4.schema.json"
@@ -1125,9 +1129,22 @@ def _portfolio_data(
 
     data = _mapping(package_positions.get("data"), label="package positions data")
 
+    months = list_reporting_months(session)
+    current_month = next(m for m in months if m.id == current_month_id)
+    previous = max(
+        (m for m in months if m.status == "closed" and m.period_start < current_month.period_start),
+        key=lambda m: m.period_start,
+        default=None,
+    )
+    snapshots = list_position_snapshots(session)
+    prior = {
+        (p.account_id, p.instrument_id): p
+        for p in snapshots
+        if previous and p.reporting_month_id == previous.id
+    }
     position_rows = {
         (row.account_id, row.instrument_id): row
-        for row in list_position_snapshots(session)
+        for row in snapshots
         if row.reporting_month_id == current_month_id
     }
     deposit_groups: dict[tuple[object, str], list[object]] = {}
@@ -1204,6 +1221,7 @@ def _portfolio_data(
                 break
         average_cost: dict[str, object]
         price_source = "manual"
+        old = prior.get((row.account_id, row.instrument_id)) if row is not None else None
         notes: str | None = None
         if row is not None:
             average_cost = (
@@ -1257,6 +1275,19 @@ def _portfolio_data(
                 "accrued_interest": item.get("accrued_interest"),
                 "price_date": item.get("price_date"),
                 "price_source": price_source,
+                "price_carry_reason": row.price_carry_reason if row is not None else None,
+                "price_date_matches_snapshot": row.price_date == current_month.snapshot_date
+                if row is not None and current_month.snapshot_date
+                else None,
+                "changed_price_same_date": (
+                    old.market_price_per_unit_kopecks != row.market_price_per_unit_kopecks
+                    and old.price_source == row.price_source
+                    and old.price_date == row.price_date
+                )
+                if old is not None
+                and old.market_price_per_unit_kopecks is not None
+                and row.market_price_per_unit_kopecks is not None
+                else None,
                 "valuation_provenance": item.get("valuation_provenance"),
                 "notes": notes,
             }
@@ -2492,6 +2523,13 @@ def assemble_ai_financial_review(
         "warnings": warnings,
     }
     # Both assemblers use the same sorted account refs and selected period.
+    from hermes_finance.services.ai_expense_reconciliation import expense_reconciliation
+
+    report["export_pair_id"] = None
+    report["pair_scope"] = None
+    report["expense_reconciliation"] = expense_reconciliation(
+        session, [m for m in months if m.id in report_month_ids]
+    )
     report["statement_top_ups"] = bundle["statement_top_ups"]
     report["sections"]["clean_returns"] = _section(
         status="partial", reasons=("source_only_not_financial_close",), data=clean_data

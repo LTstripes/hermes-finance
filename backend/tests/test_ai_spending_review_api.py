@@ -17,6 +17,78 @@ from hermes_finance.services.reporting_months import create_reporting_month
 URL = "/api/export/ai-spending-review/json"
 
 
+def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
+    import io
+    import json
+    import zipfile
+    from datetime import datetime
+    from decimal import Decimal
+
+    import pytest
+    from test_ai_analysis_bundle_export import _seed_history
+
+    from hermes_finance.services.ai_review_pair import paired_months
+
+    def read_pair(client):
+        response = client.get("/api/export/ai-reviews/zip?include_purchases=true")
+        assert response.status_code == 200, response.content[:200]
+        assert response.headers["content-type"] == "application/zip"
+        assert response.headers["cache-control"] == "no-store"
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            assert len(archive.namelist()) == 2
+            financial, spending = (json.loads(archive.read(name)) for name in archive.namelist())
+        assert financial["export_pair_id"] == spending["export_pair_id"]
+        assert financial["metadata"]["generated_at"] == spending["generated_at"]
+        assert datetime.fromisoformat(spending["generated_at"]).tzinfo is not None
+        assert financial["pair_scope"] == spending["pair_scope"]
+        assert "HIDDEN-CARD" not in str(spending)
+        return financial, spending
+
+    with TestClient(create_app(db)) as client:
+        _seed_history(client)
+        with db.session_factory() as session:
+            upload(
+                session,
+                csv_file(
+                    bank_row(
+                        operationDate="13.04.2026",
+                        transactionDate="14.04.2026",
+                        cardNumber="HIDDEN-CARD",
+                        amount="24.37",
+                    )
+                ),
+                month="2026-04",
+            )
+            named_upload(session, csv_file(bank_row(amount="42")))
+            session.commit()
+        with _forbid_sql_writes(db.engine):
+            first, expenses = read_pair(client)
+            second, other_expenses = read_pair(client)
+            single = client.get("/api/export/ai-financial-review/json").json()
+        assert single["export_pair_id"] is None and single["pair_scope"] is None
+        assert first["export_pair_id"] != second["export_pair_id"]
+        assert first["pair_scope"]["last_closed_month"] == "2026-04"
+        assert first["pair_scope"]["spending_to"] == MONTH
+        assert MONTH not in paired_months(first, expenses)
+        for invalid in (other_expenses, {}, {"generated_at": expenses["generated_at"]}):
+            with pytest.raises(ValueError):
+                paired_months(first, invalid)
+        rec = first["expense_reconciliation"]
+        april = next(r for r in rec["months"] if r["month"] == "2026-04")
+        diary_row = next(r for r in expenses["months"] if r["month"] == "2026-04")
+        assert april["diary_kopecks"] == Decimal(diary_row["total"]) * 100
+        assert sum(april["diary_sources"].values()) == april["diary_kopecks"]
+        change = rec["latest_capital_change"]
+        assert (
+            change["with_diary"]["unexplained_kopecks"]
+            == change["report"]["unexplained_kopecks"] + april["expense_delta_kopecks"]
+        )
+        assert (
+            change["with_diary"]["monthly_flow_kopecks"]
+            == change["report"]["monthly_flow_kopecks"] - april["expense_delta_kopecks"]
+        )
+
+
 def test_no_history_even_with_empty_report(db):
     with db.session_factory() as session:
         create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
@@ -70,9 +142,23 @@ def test_sparse_history_in_one_read_snapshot_preserves_unknown_zero_and_full_sta
     assert 0 < len(queries) <= 10
     assert all(in_transaction for _, in_transaction in queries)
     report = response.json()
-    assert set(report) == {"schema_name", "schema_version", "currency", "months", "gaps", "notes"}
+    assert set(report) == {
+        "schema_name",
+        "schema_version",
+        "currency",
+        "months",
+        "gaps",
+        "notes",
+        "generated_at",
+        "export_pair_id",
+        "pair_scope",
+    }
+    from datetime import datetime
+
+    assert datetime.fromisoformat(report["generated_at"]).tzinfo
+    assert report["export_pair_id"] is report["pair_scope"] is None
     assert report["schema_name"] == "hermes.finance.ai_spending_review"
-    assert report["schema_version"] == "1.1.0"
+    assert report["schema_version"] == "1.2.0"
     assert report["currency"] == "RUB"
     assert report["gaps"] == [{"from": "1901-01", "to": "2030-08"}]
     empty, entries, bank = report["months"]

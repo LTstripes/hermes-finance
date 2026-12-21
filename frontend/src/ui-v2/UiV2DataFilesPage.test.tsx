@@ -131,6 +131,9 @@ function setup({
           409,
         )
       );
+    if (method === "GET" && url.pathname === "/api/export/ai-reviews/zip") {
+      return downloadResponse("hermes-pair.zip");
+    }
     if (method === "GET" && url.pathname === "/api/export/ai-financial-review/json") {
       return downloadResponse("hermes-ai-financial-review.json");
     }
@@ -482,6 +485,29 @@ describe("UI v2 Data files", () => {
       ["include_purchases", "true"],
     ]);
     expect(calls.some(({ method }) => method !== "GET")).toBe(false);
+  });
+
+  it("saves a paired review as one archive preserving the financial options", async () => {
+    const user = userEvent.setup();
+    const anchor = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+    vi.stubGlobal("URL", {
+      ...NativeURL,
+      createObjectURL: vi.fn(() => "blob:pair"),
+      revokeObjectURL: vi.fn(),
+    });
+    const { fetchMock, mount } = setup({});
+    mount();
+    await user.click(await screen.findByLabelText("Включить историю покупок бумаг"));
+    await user.click(screen.getByRole("button", { name: "Выгрузить оба (ZIP)" }));
+    expect(await screen.findByText(/hermes-pair.zip/)).toBeInTheDocument();
+    expect(anchor).toHaveBeenCalledTimes(1);
+    expect(anchor.mock.instances[0]).toHaveAttribute("download", "hermes-pair.zip");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/export/ai-reviews/zip?include_purchases=true",
+      expect.objectContaining({ method: "GET" }),
+    );
   });
 
   it("downloads all spending independently of the selected month and both financial review options", async () => {

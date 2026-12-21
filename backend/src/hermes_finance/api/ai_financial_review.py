@@ -17,6 +17,7 @@ from hermes_finance.services.ai_financial_review import (
     assemble_ai_financial_review,
     canonical_json,
 )
+from hermes_finance.services.ai_review_pair import assemble_review_pair
 from hermes_finance.services.benchmark import ExportInput
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
 
@@ -51,6 +52,50 @@ def download_with_comparison(
     session: Session = Depends(session_for_request),
 ) -> Response:
     return _download(request, forecast_version, generated_at, include_purchases, session, selection)
+
+
+@router.get("/ai-reviews/zip")
+def download_review_pair(
+    request: Request,
+    include_purchases: bool = Query(default=False),
+    session: Session = Depends(session_for_request),
+) -> Response:
+    return _pair_response(request, session, include_purchases, None)
+
+
+@router.post("/ai-reviews/zip")
+def download_comparison_pair(
+    request: Request,
+    selection: ExportInput,
+    include_purchases: bool = Query(default=False),
+    session: Session = Depends(session_for_request),
+) -> Response:
+    return _pair_response(request, session, include_purchases, selection)
+
+
+def _pair_response(request, session, include_purchases, selection):
+    try:
+        filename, content = assemble_review_pair(
+            session,
+            evaluated_on=moscow_today(request),
+            include_purchases=include_purchases,
+            benchmark_selection=selection,
+        )
+    except StaleComparison:
+        raise HTTPException(409, "benchmark_changed") from None
+    except LookupError as err:
+        if err.args != ("no_spending_history",):
+            raise
+        raise HTTPException(404, "no_spending_history") from None
+    return Response(
+        content=content,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 def _download(request, forecast_version, generated_at, include_purchases, session, selection):

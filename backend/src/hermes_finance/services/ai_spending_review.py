@@ -1,5 +1,6 @@
 """Aggregate-only projection of every recorded month of the spending diary."""
 
+from datetime import UTC, datetime
 from itertools import pairwise
 
 from sqlalchemy.orm import Session
@@ -58,7 +59,7 @@ def _month_summary(result: dict, account_set: int | None) -> dict:
 
 
 @coherent_read_operation
-def assemble_ai_spending_review(session: Session) -> dict:
+def assemble_ai_spending_review(session: Session, *, generated_at: str | None = None) -> dict:
     uploads = diary._objects(session, SpendingUpload)
     window = diary.HistoryWindow(
         session,
@@ -83,11 +84,15 @@ def assemble_ai_spending_review(session: Session) -> dict:
             gaps.append({"from": first_missing, "to": shift_month(current, -1)})
     return {
         "schema_name": "hermes.finance.ai_spending_review",
-        "schema_version": "1.1.0",
+        "schema_version": "1.2.0",
+        "generated_at": generated_at or datetime.now(UTC).isoformat(),
+        "export_pair_id": None,
+        "pair_scope": None,
         "currency": "RUB",
         "months": summaries,
         "gaps": gaps,
         "notes": [
+            "При пустом export_pair_id файл сформирован отдельно. Сравнивайте только общие месяцы подтверждённой пары.",
             "total — итог дневника по доступным данным. Он уже учитывает расходы отчёта "
             "с исключением подтверждённых повторов. Не прибавляйте расходы отчёта ещё раз.",
             "null и интервалы gaps (включительно) означают неизвестный итог. "
