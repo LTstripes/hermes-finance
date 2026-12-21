@@ -146,10 +146,48 @@ def _item(row, account, asset, kind, day, net, basis, proof):
     )
 
 
-def _payments(session, month, accounts, assets, proofs):
+def _statement_links(session):
     typed = defaultdict(list)
     for event in session.scalars(select(AppliedStatementEvent)):
         typed[event.investment_cash_flow_id].append(event)
+    return typed
+
+
+def current_net_payout_ids(session, rows):
+    """Use the accepted broker net only while the receipt and target still agree."""
+    from hermes_finance.services.source_native import NATIVE_SOURCE, NET_BASIS
+
+    candidates = [
+        row
+        for row in rows
+        if row.amount_basis == NET_BASIS
+        and row.source == NATIVE_SOURCE
+        and row.flow_type in SECURITY_PAYOUTS
+        and row.instrument_id is not None
+        and type(row.net_amount_kopecks) is int
+        and row.net_amount_kopecks >= 0
+    ]
+    if not candidates:
+        return set()
+    typed = _statement_links(session)
+    proofs = broker_money.latest_proofs(session)
+    accepted = set()
+    for row in candidates:
+        month = session.get(ReportingMonth, row.reporting_month_id)
+        account = session.get(Account, row.account_id)
+        asset = session.get(Instrument, row.instrument_id)
+        if (
+            month
+            and account
+            and _payout_proof(session, row, month, account, asset, typed, proofs)[0]
+            == "broker_money"
+        ):
+            accepted.add(row.id)
+    return accepted
+
+
+def _payments(session, month, accounts, assets, proofs):
+    typed = _statement_links(session)
 
     def rows(cls):
         return session.scalars(

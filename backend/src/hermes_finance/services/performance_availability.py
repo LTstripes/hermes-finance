@@ -627,13 +627,13 @@ def _legacy_flow_ids(
     return tuple(ids)
 
 
-def _valid_income_evidence(row: InvestmentCashFlow) -> bool:
+def _valid_income_evidence(row: InvestmentCashFlow, net_receipts: set[int]) -> bool:
     return (
         row.flow_type in _REALIZED_INCOME_FLOW_TYPES
         and row.instrument_id is not None
         and isinstance(row.source, str)
         and bool(row.source.strip())
-        and _valid_nonnegative_investment_flow(row)
+        and (_valid_nonnegative_investment_flow(row) or row.id in net_receipts)
     )
 
 
@@ -641,6 +641,7 @@ def _direct_payout_reason_codes(
     *,
     external_flows: tuple[ExternalFlowEvidence, ...],
     income_rows: tuple[InvestmentCashFlow, ...],
+    net_receipts: set[int],
 ) -> set[str]:
     """Validate direct-payout corroboration without creating another flow.
 
@@ -665,7 +666,7 @@ def _direct_payout_reason_codes(
         exact = [
             row
             for row in same_key
-            if _valid_income_evidence(row)
+            if _valid_income_evidence(row, net_receipts)
             and row.net_amount_kopecks == flow.boundary_amount_kopecks
         ]
         if same_key:
@@ -682,7 +683,7 @@ def _direct_payout_reason_codes(
             if row.account_id != flow.account_id
             and row.event_date == flow.event_date
             and _normalise_currency(row.currency) == flow.currency
-            and _valid_income_evidence(row)
+            and _valid_income_evidence(row, net_receipts)
             and row.net_amount_kopecks == flow.boundary_amount_kopecks
         ]
         if elsewhere:
@@ -699,6 +700,7 @@ def _calendar_payout_reason_codes(
     end_date: date,
     rows_by_account: dict[int, list[AccountPerformanceScopeMembership]],
     actual_income_rows: tuple[InvestmentCashFlow, ...],
+    net_receipts: set[int],
 ) -> set[str]:
     """Require independent actual income evidence for payout calendar rows.
 
@@ -730,7 +732,7 @@ def _calendar_payout_reason_codes(
         defaultdict(list)
     )
     for row in actual_income_rows:
-        if not _valid_income_evidence(row):
+        if not _valid_income_evidence(row, net_receipts):
             continue
         actual_by_key[
             (
@@ -911,8 +913,12 @@ def _external_flow_coverage(
     actual_income_rows = tuple(
         row for row in investment_rows if row.flow_type in _REALIZED_INCOME_FLOW_TYPES
     )
+    from hermes_finance.services.income_routes import current_net_payout_ids
+
+    net_receipts = current_net_payout_ids(session, actual_income_rows)
     reasons.update(
         _direct_payout_reason_codes(
+            net_receipts=net_receipts,
             external_flows=tuple(evidence),
             income_rows=actual_income_rows,
         )
@@ -926,6 +932,7 @@ def _external_flow_coverage(
             end_date=end_date,
             rows_by_account=rows_by_account,
             actual_income_rows=actual_income_rows,
+            net_receipts=net_receipts,
         )
     )
 
