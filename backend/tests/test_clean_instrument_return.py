@@ -1402,6 +1402,9 @@ def test_redeemed_bond_account_dto_keeps_existing_fields_and_formats_new_duratio
         source_instrument_returns, "read_instrument_returns", lambda *a, **k: source
     )
     monkeypatch.setattr(returns_view, "_catalogue_names", lambda *a: {})
+    monkeypatch.setattr(
+        "hermes_finance.services.investment_executions.accepted_executions", lambda *a: {}
+    )
     from hermes_finance.database import create_database
 
     database = create_database(tmp_path / "clean-dto.db")

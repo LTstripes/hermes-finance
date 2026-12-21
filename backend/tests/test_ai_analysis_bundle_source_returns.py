@@ -135,15 +135,19 @@ def test_current_clean_returns_match_ordinary_overview_and_card(database, monkey
     assert card["accounts"][0]["ai_account_ref"] == clean["accounts"][0]["account_ref"]
     assert card["summary"]["payouts"]["value"] == item["payouts"]["value"]
     summary = exported["isin_summary"][0]
-    for key, source in (
-        ("current_value", "reported_value"),
-        ("redemptions", "redemption"),
-        ("payouts", "payouts"),
-        ("total_result", "pnl"),
-        ("partial", "partial"),
-        ("reason_codes", "reason_codes"),
-    ):
-        assert summary[key] == card["summary"][source]
+    if report["schema_version"] in {"3.8.0", "3.9.0"}:
+        for key, source in (
+            ("current_value", "reported_value"),
+            ("redemptions", "redemption"),
+            ("payouts", "payouts"),
+            ("total_result", "pnl"),
+            ("partial", "partial"),
+            ("reason_codes", "reason_codes"),
+        ):
+            assert summary[key] == card["summary"][source]
+    else:
+        for key, value in jsonable_encoder(card["isin_summary"]).items():
+            assert summary[key] == value
     assert json.loads(canonical_json(report))["sections"]["clean_returns"]["data"] == exported
     assert ACCOUNT not in canonical_json(report)
     for internal in ("position:", "source:", "_position_inputs", "money:", "private-purchase-id"):
@@ -235,6 +239,9 @@ def test_redeemed_bond_export_copies_fifo_and_retains_instrument_year_rule(
     )
     monkeypatch.setattr(review, "read_instrument_returns", lambda *a, **k: source)
     monkeypatch.setattr(returns_view, "_catalogue_names", lambda *a: {})
+    monkeypatch.setattr(
+        "hermes_finance.services.investment_executions.accepted_executions", lambda *a: {}
+    )
     db = create_database(tmp_path / "redeemed-export.db")
     try:
         with db.session_factory() as session:

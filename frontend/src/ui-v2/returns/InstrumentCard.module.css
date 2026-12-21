@@ -417,6 +417,13 @@
   overflow-wrap: anywhere;
 }
 
+.excluded {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink-2);
+  font-size: var(--t-xs);
+}
+
 .details p {
   color: var(--ink-2);
   font-size: var(--t-sm);

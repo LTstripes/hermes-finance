@@ -26,6 +26,7 @@ from hermes_finance.api.returns_view import (
 )
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.services import benchmark
+from hermes_finance.services.investment_types import HoldingReconciliation, IsinTotals
 from hermes_finance.services.returns_overall import (
     read_clean_income,
     read_clean_instrument_card,
@@ -394,6 +395,7 @@ class CardPayoutMonth(DTO):
 
 
 class CardAccount(DTO):
+    reconciliation: HoldingReconciliation | None = None
     payout_reconciliation: list[CardPayoutMonth] | None = None
     account_link: AccountLink | None = None
     valuation_date: date | None
@@ -412,6 +414,7 @@ class CardAccount(DTO):
 
 
 class InstrumentCard(DTO):
+    isin_summary: IsinTotals | None = None
     aggregate: InstrumentAggregate | None = None
     contract_version: Literal["returns_instrument_card_v1", "returns_instrument_card_v2"]
     isin: str

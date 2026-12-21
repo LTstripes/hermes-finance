@@ -1,0 +1,538 @@
+"""Read-only, exact-account security reconciliation shared by the card and report."""
+
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import timedelta
+from decimal import Decimal, localcontext
+from functools import cached_property
+
+from sqlalchemy import select
+
+from hermes_finance.persistence import (
+    APP_SETTINGS_ID,
+    AppSettings,
+    BrokerIdentityMapping,
+    InKindMovement,
+)
+from hermes_finance.services.ai_analysis_bundle import _select_current
+from hermes_finance.services.ai_review_clean_returns import _account_details, _payments
+from hermes_finance.services.ai_review_monthly import monthly_executions
+from hermes_finance.services.ai_source_returns import decimal_quantity
+from hermes_finance.services.clean_purchase_returns import purchase_identity
+from hermes_finance.services.instruments import list_instruments
+from hermes_finance.services.investment_executions import match_event, trade_events
+from hermes_finance.services.payout_reconciliation import PayoutReconciliation
+from hermes_finance.services.positions import list_position_snapshots
+from hermes_finance.services.reporting_months import list_reporting_months
+from hermes_finance.statement_import.mybroker import PROVIDER
+
+
+@dataclass
+class Holding:
+    ref: str
+    account_id: int | None
+    instrument_id: int | None
+    isin: str
+    item: dict
+    analysis: object | None
+    payments: list = field(default_factory=list)
+    reasons: set = field(default_factory=set)
+    executions: list = field(default_factory=list)
+    snapshot: object | None = None
+    reconciliation: dict | None = None
+    month_analysis: object | None = None
+    unmatched_income: set = field(default_factory=set)
+    result_gaps: set = field(default_factory=set)
+
+    @cached_property
+    def trade_events(self):
+        return trade_events(self.analysis, self.isin) if self.analysis else {}
+
+    @cached_property
+    def purchases(self):
+        return {
+            lot["id"]: f"purchase-{i}" for i, lot in enumerate(self.item.get("purchases") or (), 1)
+        }
+
+    @property
+    def period(self):
+        return self.item.get("opening_date"), self.item.get("closing_date")
+
+    @property
+    def key(self):
+        return self.account_id, self.instrument_id
+
+
+@dataclass
+class Review:
+    month: object
+    previous: object
+    catalogue: dict
+    snapshots: dict
+    prior: dict
+    holdings: dict
+    linked: dict
+    trades: list
+    summaries: dict
+
+
+def exact_instruments(session, catalogue):
+    """A superseded or contradictory broker binding cannot confirm a catalogue join."""
+    history = defaultdict(set)
+    current = {}
+    for row in session.scalars(
+        select(BrokerIdentityMapping).where(
+            BrokerIdentityMapping.provider == PROVIDER,
+            BrokerIdentityMapping.subject_kind == "instrument",
+        )
+    ):
+        history[row.provider_identity].add(row.hermes_instrument_id)
+        if row.status == "effective":
+            current[row.provider_identity] = row
+    result = {}
+    for item in catalogue.values():
+        if not item.isin or not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", item.isin):
+            continue
+        if item.isin in history:
+            link = current.get(item.isin)
+            if (
+                link is None
+                or link.hermes_instrument_id != item.id
+                or link.observed_isin not in (None, item.isin)
+                or history[item.isin] != {item.id}
+            ):
+                continue
+        result[item.isin] = item
+    return result
+
+
+def _holdings(session, overview, sources, exact, months, month, *, isin=None, conflicts=()):
+    links = {row["scope"]: row.get("account_link") or {} for row in sources}
+    settings = session.get(AppSettings, APP_SETTINGS_ID)
+    start = settings.passive_income_history_start_month if settings else None
+    check = PayoutReconciliation(
+        session,
+        history_month_ids={
+            (m.year, m.month): m.id
+            for m in months
+            if not start or m.period_start.isoformat()[:7] >= start
+        },
+    )
+    rows = {}
+    for index, raw in enumerate(overview["accounts"], 1):
+        scope = raw["scope"]
+        link = links.get(scope, {})
+        ref = f"source-account-{index}"
+        account_id = link.get("financial_account_id") if link.get("status") == "linked" else None
+        details = _account_details(session, raw)
+        monthly = details
+        if month:
+            period = {"start": month.period_start - timedelta(days=1), "end": month.snapshot_date}
+            if raw["period"] != period and raw["period"]["end"] >= month.period_start:
+                monthly = _account_details(session, {**raw, "period": period}, native_period=False)
+        # Consider all competing observations even on the single-instrument card.
+        payments = {
+            code: _payments(
+                detail,
+                isin=code,
+                account_ref=ref,
+                account_name="",
+                check=check,
+                link=link if scope not in conflicts else None,
+            )
+            for code, detail in details.items()
+        }
+        for item in raw["result"]["instruments"]:
+            code = item["isin"]
+            if isin and code != isin:
+                continue
+            instrument = exact.get(code)
+            reasons = set()
+            if instrument and (
+                instrument.currency != "RUB"
+                or item.get("instrument_type") not in (instrument.instrument_type, None)
+            ):
+                reasons.add("instrument_currency_or_type_conflict")
+                instrument = None
+            if scope in conflicts or "source_account_mapping_ambiguous" in link.get(
+                "reason_codes", ()
+            ):
+                reasons.add("source_account_identity_mapping_conflict")
+            rows[ref, code] = Holding(
+                ref,
+                account_id,
+                instrument.id if instrument else None,
+                code,
+                item,
+                details.get(code, {}).get("analysis"),
+                payments.get(code, []),
+                reasons,
+                month_analysis=monthly.get(code, {}).get("analysis"),
+            )
+    check.totals()
+    for row in rows.values():
+        if not row.analysis:
+            continue
+        for code, kind, day in check.unallocated.get(row.account_id, ()):
+            if not row.analysis.opening_date < day <= row.analysis.closing_date:
+                continue
+            if code == row.isin or (
+                not code and (kind == "coupon") == (row.item.get("instrument_type") == "bond")
+            ):
+                row.unmatched_income.add(kind)
+    return rows
+
+
+def _trace(trade, holding, execution_ref, instrument):
+    evidence, core = trade["evidence"], trade["core"]
+    active = trade["acceptance_state"] == "active" and not trade["conflicts"]
+    event = holding.trade_events.get(trade["source_identity"]) if holding else None
+    purchase_ref = None
+    issues = set()
+    cash = evidence.get("settlement_date") if active else None
+    delivery = evidence.get("depo_settlement_date") if active else None
+    status = "unavailable"
+    if not active:
+        issues.add("execution_not_current")
+    elif evidence["lifecycle"] == "pending":
+        status = "pending"
+        issues.add("awaiting_settlement")
+    elif not cash or not delivery:
+        issues.add("settlement_date_unknown")
+    elif not instrument or not instrument.isin or instrument.isin != core["isin"]:
+        issues.add("instrument_mapping_unconfirmed")
+    elif not holding or not holding.analysis:
+        issues.add("account_or_source_unavailable")
+    elif not all(
+        str(holding.period[0]) < day <= str(holding.period[1]) for day in (cash, delivery)
+    ):
+        status = "outside_period"
+        issues.add("settlement_outside_return_period")
+    elif reason := match_event(event, core, evidence):
+        issues.add(reason)
+        if event:
+            issues.update(event.reason_codes)
+    else:
+        status = "included"
+        if event.kind == "BUY":
+            purchase_ref = holding.purchases.get(purchase_identity(event.event_key))
+            if not purchase_ref:
+                issues.add("purchase_allocation_unproven")
+    trace = {
+        "execution_ref": execution_ref,
+        "execution_date": trade["execution_date"],
+        "settlement_date": cash,
+        "delivery_date": delivery,
+        "side": "buy" if Decimal(core["quantity"]) > 0 else "sell",
+        "quantity": decimal_quantity(Decimal(core["quantity"]).copy_abs()),
+        "return_status": status,
+        "purchase_ref": purchase_ref,
+        "reason_codes": sorted(issues),
+    }
+    if holding:
+        holding.executions.append(trace)
+    return trace, event
+
+
+def _non_trade_changes(session, month):
+    changes = defaultdict(list)
+    for row in session.scalars(
+        select(InKindMovement).where(
+            InKindMovement.event_date.between(month.period_start, month.snapshot_date)
+        )
+    ):
+        for target, direction in ((row.source_account_id, -1), (row.destination_account_id, 1)):
+            if target is not None:
+                changes[target, row.instrument_id].append(
+                    None if row.quantity is None else row.quantity * direction
+                )
+    return changes
+
+
+def _reconcile(row, month, prior, movements):
+    """Delivery changes inventory. Cash dates separately determine clean return membership."""
+    source = row.month_analysis or row.analysis
+    opening_date = month.period_start - timedelta(days=1)
+    opening = prior.quantity if prior else None
+    snapshot = row.snapshot
+    closing = snapshot.quantity if snapshot else None
+    basis = "snapshot" if snapshot else "unknown"
+    reasons = set(row.reasons)
+    if source:
+        if opening is None and source.opening_date == opening_date:
+            opening = source.opening.quantity
+        if source.closing_date == month.snapshot_date and source.closing.quantity is not None:
+            if closing is None:
+                closing = source.closing.quantity
+                basis = "proved_closed" if closing == 0 else "statement"
+            elif closing != source.closing.quantity:
+                reasons.add("snapshot_return_quantity_conflict")
+        if (
+            row.analysis
+            and "incomplete_source_coverage" in row.analysis.coverage["events"].reason_codes
+        ):
+            reasons.add("incomplete_source_coverage")
+    if opening is None:
+        reasons.add("opening_quantity_unknown")
+    if closing is None:
+        reasons.add("closing_quantity_unknown")
+    if not row.analysis or row.analysis.closing_date != month.snapshot_date:
+        reasons.add("return_endpoint_unavailable")
+    if row.account_id is None or row.instrument_id is None:
+        reasons.add("account_or_instrument_unlinked")
+    start, end = month.period_start.isoformat(), month.snapshot_date.isoformat()
+    sales = buys = Decimal(0)
+    unknown = False
+    for trace in row.executions:
+        delivery = trace["delivery_date"]
+        if trace["return_status"] == "pending" or delivery and delivery > end:
+            reasons.add("settlement_after_snapshot" if delivery else "awaiting_settlement")
+            continue
+        if not delivery:
+            unknown = True
+        elif start <= delivery <= end:
+            if trace["side"] == "buy":
+                buys += Decimal(trace["quantity"])
+            else:
+                sales += Decimal(trace["quantity"])
+        if trace["return_status"] != "included":
+            reasons.update(trace["reason_codes"])
+            if not delivery or start <= delivery <= end:
+                row.result_gaps.update(trace["reason_codes"])
+    changes = list(movements.get(row.key, ()))
+    if row.account_id and movements.get((row.account_id, None)):
+        changes.append(None)
+    if changes:
+        row.result_gaps.add("in_kind_value_unverified")
+        reasons.add("in_kind_value_unverified")
+    if source:
+        changes.extend(
+            event.quantity_delta
+            for event in source.events
+            if event.isin == row.isin
+            and event.kind == "REDEMPTION"
+            and event.current
+            and event.counted
+            and event.depository_settlement_date
+            and month.period_start <= event.depository_settlement_date <= month.snapshot_date
+        )
+    other = sum(changes, Decimal(0)) if None not in changes else None
+    if other is None:
+        reasons.add("non_trade_quantity_unknown")
+    linked = None not in row.key
+    known_trades = linked and not unknown
+    expected = (
+        opening + buys - sales + other
+        if opening is not None and known_trades and other is not None
+        else None
+    )
+    matches = expected == closing if expected is not None and closing is not None else None
+    if matches is False:
+        reasons.add("accepted_quantity_mismatch")
+    if "snapshot_return_quantity_conflict" in reasons:
+        row.result_gaps.add("snapshot_return_quantity_conflict")
+    if unknown:
+        reasons.add("delivery_date_unknown")
+    lots = row.item.get("purchases") or []
+    for key in ("pnl", "buys", "sells"):
+        reasons.update(row.item.get(key, {}).get("reason_codes", ()))
+    return {
+        "period_start": start,
+        "period_end": month.period_end.isoformat(),
+        "snapshot_date": end,
+        "opening_quantity": decimal_quantity(opening),
+        "purchases_quantity": decimal_quantity(buys) if known_trades else None,
+        "sales_quantity": decimal_quantity(sales) if known_trades else None,
+        "non_trade_change": decimal_quantity(other) if linked else None,
+        "expected_quantity": decimal_quantity(expected),
+        "closing_quantity": decimal_quantity(closing),
+        "closing_basis": basis,
+        "quantity_matches": matches,
+        "recorded_value_kopecks": str(snapshot.market_value_kopecks) if snapshot else None,
+        "return_value_kopecks": row.item.get("closing_value", {}).get("value"),
+        "return_value_date": row.period[1],
+        "last_purchase_date": max((lot["date"] for lot in lots), default=None),
+        "history_start": row.period[0],
+        "history_end": row.period[1],
+        "executions": row.executions,
+        "reason_codes": sorted(reasons),
+    }
+
+
+def _part(rows, key, *, valuation_date, same_period):
+    included, excluded, values, gaps = [], [], [], []
+    for row in rows:
+        reasons = set(row.reasons)
+        item = row.item
+        metric = item.get(key, {})
+        value = known = None
+        if key == "current_value":
+            snap = row.snapshot
+            if snap:
+                if snap.price_date > valuation_date:
+                    reasons.add("future_dated_price")
+                else:
+                    value = snap.market_value_kopecks
+            elif row.period[1] == valuation_date:
+                value = item.get("closing_value", {}).get("value")
+            else:
+                reasons.add("valuation_dates_differ")
+        elif not same_period:
+            reasons.add("instrument_account_periods_differ")
+        elif not item:
+            reasons.add("account_return_missing")
+        elif key in ("coupons", "dividends", "payouts"):
+            kind = {"coupons": "coupon", "dividends": "dividend"}.get(key)
+            observed = [
+                p
+                for p in row.payments
+                if p["kind"] in {"coupon", "dividend"} and (kind is None or p["kind"] == kind)
+            ]
+            booked = [int(p["amount_kopecks"]) for p in observed if p["cash_status"] == "booked"]
+            known = sum(booked) if booked else None
+            if (
+                metric.get("status") in ("supported", "provisional")
+                and len(booked) == len(observed)
+                and str(sum(booked)) == metric.get("value")
+                and row.account_id is not None
+                and row.analysis
+                and not (row.unmatched_income if kind is None else kind in row.unmatched_income)
+            ):
+                value = sum(booked)
+            else:
+                reasons.add("booked_income_incomplete")
+        else:
+            if metric.get("status") in {"supported", "provisional"}:
+                value = metric.get("value")
+            if key == "pnl":
+                if row.result_gaps:
+                    reasons.update(row.result_gaps)
+                    value = None
+                else:
+                    known = item.get("known_result", {}).get("value")
+            if value is None:
+                reasons.update(metric.get("reason_codes", ()))
+                reasons.add("clean_partial_result")
+        if not reasons and value is not None:
+            values.append(int(value))
+            included.append(row.ref)
+        else:
+            if known is not None and not row.reasons:
+                values.append(int(known))
+            excluded.append(row.ref)
+            gaps.append(
+                {"account_ref": row.ref, "reason_codes": sorted(reasons or {"value_unknown"})}
+            )
+    subtotal = str(sum(values)) if values else None
+    return {
+        "value": subtotal if not excluded else None,
+        "known_kopecks": subtotal,
+        "included_accounts": included,
+        "excluded_accounts": excluded,
+        "exclusions": gaps,
+        "reason_codes": sorted({reason for gap in gaps for reason in gap["reason_codes"]}),
+    }
+
+
+def summarize(rows, month):
+    """Never add percentages, periods or overlapping financial/source identities."""
+    periods = {row.period for row in rows if all(row.period)}
+    start, end = next(iter(periods)) if len(periods) == 1 else (None, None)
+    dates = {row.period[1] for row in rows if row.period[1]}
+    valuation = month.snapshot_date if month else next(iter(dates)) if len(dates) == 1 else None
+    parts = {
+        name: _part(rows, key, valuation_date=valuation, same_period=len(periods) == 1)
+        for name, key in (
+            ("current_value", "current_value"),
+            ("coupons", "coupons"),
+            ("dividends", "dividends"),
+            ("payouts", "payouts"),
+            ("redemptions", "redemption"),
+            ("total_result", "pnl"),
+        )
+    }
+    reasons = {reason for part in parts.values() for reason in part["reason_codes"]}
+    return {
+        "currency": "RUB",
+        "unit": "integer_kopecks",
+        "method": "same_account_rows_clean_return_v1",
+        "account_refs": [row.ref for row in rows],
+        "valuation_date": valuation,
+        "period_start": start,
+        "period_end": end,
+        "partial": bool(reasons),
+        "reason_codes": sorted(reasons),
+        **parts,
+    }
+
+
+def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()):
+    months = list_reporting_months(session)
+    if month is None and months:
+        month = _select_current(months)[0]
+    previous = next(
+        (m for m in months if month and m.snapshot_date == month.period_start - timedelta(days=1)),
+        None,
+    )
+    catalogue = {i.id: i for i in list_instruments(session)}
+    exact = exact_instruments(session, catalogue)
+    holdings = _holdings(
+        session, overview, sources, exact, months, month, isin=isin, conflicts=conflicts
+    )
+    linked = {}
+    for row in holdings.values():
+        if None not in row.key:
+            if row.key in linked:
+                row.reasons.add("source_account_identity_mapping_conflict")
+                linked[row.key].reasons.update(row.reasons)
+            linked[row.key] = row
+    positions = list_position_snapshots(session) if month else []
+
+    def index(at):
+        return {
+            (snap.account_id, snap.instrument_id): snap
+            for snap in positions
+            if at and snap.reporting_month_id == at.id
+        }
+
+    snapshots, prior = index(month), index(previous)
+    trades = []
+    if month:
+        extra = {
+            identity: f"snapshot-account-{i}"
+            for i, identity in enumerate(sorted({a for a, _ in snapshots}), 1)
+        }
+        for key, snap in snapshots.items():
+            issue = catalogue[snap.instrument_id].isin
+            if not issue or issue not in exact or (isin and issue != isin):
+                continue
+            if key not in linked:
+                ref = extra[snap.account_id]
+                holding = Holding(ref, *key, issue, {}, None)
+                holdings[ref, issue] = linked[key] = holding
+            linked[key].snapshot = snap
+        for i, trade in enumerate(
+            monthly_executions(session, month.period_start, month.period_end), 1
+        ):
+            key = trade["account_id"], trade["instrument_id"]
+            instrument = catalogue.get(key[1])
+            holding = linked.get(key)
+            trace, event = _trace(trade, holding, f"execution-{i}", instrument)
+            trades.append((trade, trace, event, holding))
+        movements = _non_trade_changes(session, month)
+        with localcontext() as ctx:
+            ctx.prec = 200
+            for row in holdings.values():
+                row.reconciliation = _reconcile(row, month, prior.get(row.key), movements)
+    groups = defaultdict(list)
+    for row in holdings.values():
+        groups[row.isin].append(row)
+    summaries = {}
+    for code, rows in groups.items():
+        if len(rows) > 1:
+            for row in rows:
+                if row.account_id is None:
+                    row.reasons.add("source_account_mapping_missing")
+        summaries[code] = summarize(rows, month)
+    return Review(month, previous, catalogue, snapshots, prior, holdings, linked, trades, summaries)
