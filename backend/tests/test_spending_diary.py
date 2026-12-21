@@ -2462,3 +2462,33 @@ def test_screen_preview_applies_only_valid_input(db, invalid):
         assert saved["total"]["amount"] == expected
         assert saved["has_manual"] == (invalid == "csv_row")
         assert saved["has_statement"] == (invalid != "csv_row")
+
+
+def test_sber_original_controls_and_redaction():
+    from _sber_pdf import sber_pdf
+
+    from hermes_finance.sber_statement import FileProblem, sber_operations
+
+    report = sber_operations(sber_pdf(), "2030-10")
+    assert report["control"] == dict(
+        opening_kopecks=10000, closing_kopecks=102460, credits_kopecks=100000, debits_kopecks=7540
+    )
+    assert [r["amount_kopecks"] for r in report["rows"]] == [540, 7000, -100000]
+    assert [r["kind"] for r in report["rows"]] == ["purchase", "exception", "income"]
+    assert report["rows"][0]["transaction_date"] == date(2030, 10, 15)
+    assert "vacation" in report["rows"][-1]["raw_json"]
+    assert "00000 000" not in str(report) and "001123" not in str(report)
+    for change in (
+        ("1 030,00", "1 030,01"),
+        ("Пополнение 1 000,00", "Пополнение 800,00"),
+        ("Страница 2 из 2", "Страница 2 из 3"),
+        ("14.10.2030", "14.09.2030"),
+        ("Операция по карте", "НЕТ"),
+        ("Российский рубль", "USD"),
+    ):
+        with pytest.raises(FileProblem):
+            sber_operations(sber_pdf(replace=change), "2030-10")
+    with pytest.raises(FileProblem):
+        sber_operations(sber_pdf(), "2030-11")
+    with pytest.raises(FileProblem):
+        sber_operations(b"%PDF-broken", "2030-10")
