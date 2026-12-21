@@ -649,3 +649,67 @@ def test_retired_quiet_source_cannot_certify_a_zero_or_preserve_prior_attestatio
         assert account["cash"] == "unknown" and account["contributions_kopecks"] is None
         retry = client.post(URL + "/preview", json=change)
         assert "source_range_gap" in retry.json()["blockers"], retry.text
+
+
+def test_historical_xirr_counts_internal_credit_on_receiving_account(database, monkeypatch):
+    from test_historical_source_xirr import result
+    from test_statement_import_source_cash_coverage import certify, claims
+
+    from hermes_finance.domain.source_cash_coverage import SourceCashIntent
+    from hermes_finance.services import flow_partition
+    from hermes_finance.services.accounts import create_account
+    from hermes_finance.services.external_flows import (
+        create_external_flow,
+        create_external_transfer_link,
+    )
+    from hermes_finance.statement_import.mybroker import digest
+
+    with database.session_factory() as session:
+        prepared = prepare(session, amounts=("100.00",))
+        target, imports, _ = prepared
+        bank = create_account(session, name="Bank", account_type="cash")
+        month = create_reporting_month(session, year=2030, month=1, snapshot_date=B)
+        link = create_external_transfer_link(session, transfer_key="bank-transfer")
+        for identity, direction in ((bank.id, "withdrawal"), (target, "contribution")):
+            leg = create_external_flow(
+                session,
+                reporting_month_id=month.id,
+                account_id=identity,
+                event_date=DAY,
+                boundary_amount="100.00",
+                direction=direction,
+                kind=f"external_{direction}",
+                scope_membership="stable_in_scope",
+                transfer_link_id=link.id,
+                source="synthetic-bank-statement",
+            )
+        credit_id = leg.id
+        from hermes_finance.persistence import MyBrokerImport
+
+        row = json.loads(session.get(MyBrokerImport, imports[1]).normalized_json)["money"][0]
+
+        # Isolate the projection of an already reconciled bank transfer. The
+        # broker import suite verifies the matching receipt itself.
+        def accepted(session, *, account_id):
+            assert account_id == target
+            return [
+                dict(
+                    credit_id=credit_id,
+                    occurrence=dict(
+                        import_id=imports[1], ordinal=row["ordinal"], row_fingerprint=digest(row)
+                    ),
+                )
+            ]
+
+        monkeypatch.setattr(flow_partition, "effective_internal_funding", accepted)
+        accept_inputs(session, (target, imports, ()), coverage=False)
+        raw = SourceCashIntent(account_id=target, opening_date=A, closing_date=B)
+        applied = certify(session, claims(session, raw))
+        assert applied["readback"]["evidence"]["dependencies"]["effective_internal_ids"] == [
+            credit_id
+        ]
+        month.status = "closed"
+        session.commit()
+        actual = result(session, target)
+        assert actual.is_available, actual.reason_codes
+        assert actual.annualized_rate == 0
