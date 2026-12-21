@@ -12,6 +12,7 @@ import {
   replaceSalaryIncome,
   updateIncome,
 } from "../api/incomes";
+import { listSberCredits, type SberCredit } from "../api/sberIncome";
 import { getMonthSummary } from "../api/summary";
 import type { IncomeEntry, IncomeType, MonthSummary, ReportingMonth } from "../api/types";
 import { formatMoney } from "../lib/format";
@@ -28,6 +29,7 @@ vi.mock("../api/incomes", () => ({
   deleteIncome: vi.fn(),
   replaceSalaryIncome: vi.fn(),
 }));
+vi.mock("../api/sberIncome", () => ({ listSberCredits: vi.fn() }));
 vi.mock("../api/summary", () => ({ getMonthSummary: vi.fn() }));
 
 const draft: ReportingMonth = {
@@ -121,6 +123,7 @@ let sequence: number;
 let summaryData: MonthSummary;
 
 beforeEach(() => {
+  vi.mocked(listSberCredits).mockReset().mockResolvedValue(null);
   store = [];
   sequence = 0;
   summaryData = summaryFixture();
@@ -856,4 +859,125 @@ it("confirms a copied zero salary without invoking the salary deletion command",
       screen.queryByRole("button", { name: "Подтвердить без изменений" }),
     ).not.toBeInTheDocument(),
   );
+});
+
+describe("Sber statement comparison", () => {
+  const credit = (kind: SberCredit["kind"], amount: string): SberCredit => ({
+    kind,
+    net_amount: money(amount),
+    day: "2030-04-05",
+  });
+  const credits = [
+    credit("salary", "100.01"),
+    credit("advance", "51.02"),
+    credit("vacation", "20.33"),
+    credit("annual_bonus", "10.01"),
+    credit("bonus", "4.02"),
+    credit("travel_reimbursement", "599.90"),
+  ];
+  const manual = () =>
+    entry({
+      id: 55,
+      income_type: "salary",
+      gross_amount: money("190.00"),
+      net_amount: money("151.03"),
+      tax_amount: money("18.64"),
+    });
+  beforeEach(() => {
+    store = [manual()];
+    vi.mocked(listSberCredits).mockResolvedValue(credits);
+  });
+
+  it("preserves manual gross, tax and unrelated rows when replacing only a selected net", async () => {
+    store.push(
+      entry({ id: 56, income_type: "bonus", net_amount: money("5.00"), tax_amount: money("7.00") }),
+    );
+    const user = userEvent.setup();
+    renderSection();
+    const salary = within(await screen.findByRole("region", { name: "Зарплата на руки" }));
+    expect(screen.getByText(/только для справки/)).toHaveTextContent("599,90");
+    expect(screen.queryByRole("checkbox", { name: /Командировочные/ })).toBeNull();
+    expect(salary.getByText(/Разница/)).toHaveTextContent("+20,33");
+    await user.click(salary.getByRole("checkbox", { name: "Зарплата и аванс" }));
+    expect(salary.getByText("Совпадает")).toBeInTheDocument();
+    expect(salary.queryByRole("button")).toBeNull();
+    await user.click(salary.getByRole("checkbox", { name: "Отпускные" }));
+    expect(updateIncome).not.toHaveBeenCalled();
+    await user.click(salary.getByRole("button", { name: /Заменить и сохранить/ }));
+    await screen.findByText("Доходы сохранены и подтверждены.");
+    expect(updateIncome).toHaveBeenCalledWith(55, { net_amount: money("171.36") });
+    expect(store[0]).toEqual({ ...manual(), net_amount: money("171.36") });
+    expect(salary.queryByRole("button")).toBeNull();
+    const bonus = within(screen.getByRole("region", { name: "Премии на руки" }));
+    await user.click(bonus.getByRole("checkbox", { name: "Годовая премия" }));
+    expect(bonus.getByRole("button")).toHaveTextContent("10,01");
+    await user.click(bonus.getByRole("checkbox", { name: "Обычная премия" }));
+    await user.click(bonus.getByRole("button"));
+    await waitFor(() => expect(bonus.getByText("Совпадает")).toBeInTheDocument());
+    expect(updateIncome).toHaveBeenCalledWith(56, { net_amount: money("14.03") });
+    expect(updateIncome).toHaveBeenCalledTimes(2);
+    expect(createIncome).not.toHaveBeenCalled();
+    expect(replaceSalaryIncome).not.toHaveBeenCalled();
+  });
+
+  it("keeps missing, copied and ambiguous existing lines comparison-only", async () => {
+    store = [
+      { ...manual(), actual_fact_origin: "clone_template_v1" },
+      entry({ id: 51, income_type: "bonus", net_amount: money("3.00") }),
+      entry({ id: 52, income_type: "bonus", net_amount: money("4.00") }),
+    ];
+    const user = userEvent.setup();
+    const { rerenderWithMonth } = renderSection();
+    await screen.findByText("Доходы Сбера");
+    await user.click(screen.getByRole("checkbox", { name: "Зарплата и аванс" }));
+    await user.click(screen.getByRole("checkbox", { name: "Годовая премия" }));
+    expect(screen.getByText(/Есть несколько записей/)).toBeInTheDocument();
+    expect(screen.getByText(/Сначала проверь/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Заменить/ })).toBeNull();
+    vi.mocked(listSberCredits).mockResolvedValue([credit("salary", "20.00")]);
+    rerenderWithMonth(nextMonth);
+    await screen.findByText(/Записи пока нет/);
+    expect(screen.queryByText(/Командировочные/)).toBeNull();
+    expect(createIncome).not.toHaveBeenCalled();
+    expect(updateIncome).not.toHaveBeenCalled();
+  });
+
+  it("does not offer edits for a closed month or leak the panel to a month with no original", async () => {
+    const { rerenderWithMonth } = renderSection({ month: { ...draft, status: "closed" } });
+    await screen.findByText("Доходы Сбера");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Заменить/ })).toBeNull();
+    vi.mocked(listSberCredits).mockResolvedValue(null);
+    rerenderWithMonth(nextMonth);
+    await readySection();
+    expect(screen.queryByText("Доходы Сбера")).toBeNull();
+  });
+
+  it("respects unsaved edits and a manual payment changed since the panel opened", async () => {
+    const user = userEvent.setup();
+    renderSection();
+    const section = await readySection();
+    const choice = await screen.findByRole("checkbox", { name: "Зарплата и аванс" });
+    await user.type(within(section).getByLabelText("Премия"), "6");
+    expect(choice).toBeDisabled();
+    await user.clear(within(section).getByLabelText("Премия"));
+    await user.click(choice);
+    await user.click(screen.getByRole("checkbox", { name: "Отпускные" }));
+    store[0].net_amount = money("128.77");
+    await user.click(screen.getByRole("button", { name: /Заменить/ }));
+    await screen.findByText(/Выписка или доходы изменились/);
+    expect(updateIncome).not.toHaveBeenCalled();
+    expect(store[0].net_amount).toEqual(money("128.77"));
+  });
+
+  it("does not apply an outdated proposal after a statement replacement", async () => {
+    renderSection();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("checkbox", { name: "Отпускные" }));
+    vi.mocked(listSberCredits).mockResolvedValue(null);
+    await user.click(screen.getByRole("button", { name: /Заменить/ }));
+    await screen.findByText(/Выписка или доходы изменились/);
+    expect(updateIncome).not.toHaveBeenCalled();
+    expect(screen.queryByText("Доходы Сбера")).toBeNull();
+  });
 });

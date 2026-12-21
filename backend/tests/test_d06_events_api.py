@@ -73,6 +73,30 @@ def _instrument(client: TestClient, name: str = "ОФЗ", instrument_type: str =
 # --- incomes ---
 
 
+def test_income_comparison_without_statement_and_net_only_update(client: TestClient) -> None:
+    month_id = _month(client)
+    report = client.get(f"/api/incomes/sber/{month_id}")
+    assert report.status_code == 200
+    assert report.json() is None
+    created = client.post(
+        "/api/incomes",
+        json={
+            "reporting_month_id": month_id,
+            "income_type": "salary",
+            "name": "Начисление",
+            "gross_amount": _rub("200.00"),
+            "tax_amount": _rub("21.00"),
+            "net_amount": _rub("150.00"),
+        },
+    ).json()
+    response = client.patch(f"/api/incomes/{created['id']}", json={"net_amount": _rub("160.41")})
+    assert response.status_code == 200
+    rows = client.get(f"/api/incomes?month_id={month_id}").json()
+    assert rows == [
+        created | {"net_amount": _rub("160.41"), "actual_fact_origin": "saved_actual_v1"}
+    ]
+
+
 def test_income_crud_and_cashback_flag(client: TestClient) -> None:
     month_id = _month(client)
     created = client.post(

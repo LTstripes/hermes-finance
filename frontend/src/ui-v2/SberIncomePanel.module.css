@@ -1,0 +1,55 @@
+.panel {
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  background: var(--soft);
+  border-radius: var(--r);
+  font-size: var(--t-sm);
+  overflow-wrap: anywhere;
+}
+.panel summary {
+  cursor: pointer;
+  font-weight: var(--w-semibold);
+}
+.panel small {
+  display: block;
+  color: var(--muted);
+  font-size: inherit;
+}
+.comparison {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  margin-top: 12px;
+  padding: 12px;
+  background: var(--surface);
+  border-radius: var(--r-sm);
+}
+.comparison h4 {
+  margin: 0;
+}
+.line,
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+  width: 100%;
+}
+.line > span {
+  flex: 1 1 160px;
+}
+.line input {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.summary {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.comparison button {
+  white-space: normal;
+  height: auto;
+}
