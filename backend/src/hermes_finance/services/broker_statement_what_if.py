@@ -16,7 +16,7 @@ from hermes_finance.domain.broker_statement_what_if import (
     WhatIfObserved,
     evaluate_context,
 )
-from hermes_finance.persistence import MyBrokerImport
+from hermes_finance.persistence import Account, MyBrokerImport
 from hermes_finance.services import broker_money_ownership, source_cash_coverage
 from hermes_finance.services.broker_statement_return import read_statement_return
 from hermes_finance.services.mybroker_money_candidates import read_money_candidates
@@ -161,6 +161,11 @@ def read_context(
         raise WhatIfStaleError("what_if_actual_stale")
     source = actual.sources[0]
     hard = set()
+    # The original single-statement simulation remains brokerage-only.
+    # A portfolio can also accept IIS statements for its verified coverage.
+    account = session.get(Account, account_id)
+    if account is None or account.account_type != "brokerage":
+        hard.add("brokerage_account_required")
     requirements = []
     native_ref = f"source:{source.import_id}:{source.document_sha256}:{actual.material_fingerprint}"
 
