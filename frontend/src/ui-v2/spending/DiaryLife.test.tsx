@@ -3,7 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { FullAnalysis, DiaryLine } from "../../api/diaryAnalysis";
+import type { DiaryLine, FullAnalysis } from "../../api/diaryAnalysis";
 import { DiaryLife } from "./DiaryLife";
 
 beforeEach(() => {
@@ -157,6 +157,11 @@ it("explains a disputed refund and lets the owner remove the suspended link", as
   const save = screen.getByRole("button", { name: "Сохранить" });
   expect(save).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Снять спорную связь с покупкой" }));
+  expect(save).toBeEnabled();
+  expect(calls).toHaveLength(0);
   await user.click(save);
-  expect(calls[0].payload).toMatchObject({ kind: "mark", ref: "e1", refund_of: null });
+  expect(calls[0]).toEqual({
+    method: "PUT",
+    payload: { kind: "mark", ref: "e1", revision: "before", ...row.edit },
+  });
 });
