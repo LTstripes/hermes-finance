@@ -1,0 +1,175 @@
+"""Exact position values for performance, without deriving unit prices or bond yields."""
+
+import json
+from decimal import Decimal, DecimalException
+
+from sqlalchemy import select
+
+from hermes_finance.database import snapshot_read_result
+from hermes_finance.persistence import (
+    Account,
+    BrokerMonthApply,
+    CashBalance,
+    DepositSnapshot,
+    Instrument,
+    MyBrokerImport,
+    PositionSnapshot,
+)
+from hermes_finance.services import broker_month_journal as journal
+from hermes_finance.services.source_native import NATIVE_SOURCE
+from hermes_finance.statement_import.mybroker import MyBrokerError, digest
+
+
+def _bond_value(session, position, month):
+    try:
+        from hermes_finance.services.bond_valuation import bond_price_basis
+    except ModuleNotFoundError as exc:
+        if exc.name != "hermes_finance.services.bond_valuation":
+            raise
+        return None
+
+    proof = bond_price_basis(session, position, month)
+    if (
+        proof["basis"] not in {"clean", "dirty"}
+        or proof["currency"] != "RUB"
+        or proof["price_date"] != month.snapshot_date.isoformat()
+    ):
+        return None
+    return proof["full_value_kopecks"]
+
+
+def _confirmed_statement(session, month, account_id):
+    from hermes_finance.services import broker_months
+    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
+
+    account = session.get(Account, account_id)
+    if not account or account.account_type not in ("brokerage", "iis"):
+        return False
+    ignored = superseded_receipt_ids(session)
+    retired = retired_import_ids(session)
+    receipts = [
+        r
+        for r in session.scalars(
+            select(BrokerMonthApply).where(
+                BrokerMonthApply.reporting_month_id == month.id,
+                BrokerMonthApply.account_id == account_id,
+            )
+        )
+        if r.request_id not in ignored
+        and r.import_id not in retired
+        and journal.kind(r) == journal.SOURCE
+    ]
+    if not receipts:
+        return False
+    positions = list(
+        session.scalars(
+            select(PositionSnapshot).where(
+                PositionSnapshot.reporting_month_id == month.id,
+                PositionSnapshot.account_id == account_id,
+            )
+        )
+    )
+    cash = list(
+        session.scalars(
+            select(CashBalance).where(
+                CashBalance.reporting_month_id == month.id, CashBalance.account_id == account_id
+            )
+        )
+    )
+    if len(cash) != 1 or cash[0].currency != "RUB" or not positions:
+        return False
+    if session.scalar(
+        select(DepositSnapshot.id)
+        .where(
+            DepositSnapshot.reporting_month_id == month.id, DepositSnapshot.account_id == account_id
+        )
+        .limit(1)
+    ):
+        return False
+    if broker_months._account_readiness(session, month.id, account_id):
+        return False
+    for receipt in receipts:
+        accepted = journal.payload(receipt)
+        source = session.get(MyBrokerImport, receipt.import_id)
+        if (
+            source is None
+            or source.covered_to != month.snapshot_date
+            or sorted(accepted["position_ids"]) != sorted(r.id for r in positions)
+            or accepted["cash_id"] != cash[0].id
+        ):
+            return False
+        document = json.loads(source.normalized_json)
+        if (
+            len(document["rub_money"]) != 1
+            or broker_months._minor(document["rub_money"][0]["ending_amount"])
+            != cash[0].amount_kopecks
+        ):
+            return False
+        for row in positions:
+            instrument = session.get(Instrument, row.instrument_id)
+            if (
+                not instrument
+                or instrument.currency != "RUB"
+                or row.price_source != NATIVE_SOURCE
+                or row.native_contract_version != 1
+                or row.price_date != month.snapshot_date
+                or row.source_import_id not in {r.import_id for r in receipts}
+                or instrument.instrument_type != row.historical_instrument_type
+                or row.source_row_key
+                != digest(
+                    [
+                        "mybroker-native-position-v1",
+                        account_id,
+                        instrument.isin,
+                        str(month.snapshot_date),
+                    ]
+                )
+            ):
+                return False
+            matches = [p for p in document["positions"] if p["isin"] == instrument.isin]
+            if (
+                len(matches) != 1
+                or Decimal(matches[0]["actual_quantity"]) != row.quantity
+                or broker_months._minor(matches[0]["ending_value"]) != row.market_value_kopecks
+            ):
+                return False
+    return True
+
+
+def statement_confirmed(session, month, account_id):
+    try:
+        return snapshot_read_result(
+            session,
+            "performance_statement",
+            (month.id, account_id),
+            lambda: _confirmed_statement(session, month, account_id),
+        )
+    except (KeyError, TypeError, ValueError, MyBrokerError, DecimalException):
+        return False
+
+
+def position_value(session, row, month):
+    value = row.market_value_kopecks
+    if (
+        type(value) is not int
+        or value < 0
+        or (row.price_date and month.snapshot_date and row.price_date > month.snapshot_date)
+    ):
+        return None, "position_invalid"
+    if row.price_source == "manual" and (
+        row.price_carry_reason
+        or (row.price_date and month.snapshot_date and row.price_date < month.snapshot_date)
+    ):
+        return None, "stale_manual"
+    if row.price_source != NATIVE_SOURCE:
+        return value, None
+    if not statement_confirmed(session, month, row.account_id):
+        return None, "statement_unconfirmed"
+    if row.historical_instrument_type == "stock" and row.bond_nkd_basis == "not_applicable":
+        return value, None
+    if row.historical_instrument_type == "bond":
+        amount = _bond_value(session, row, month)
+        if type(amount) is int and amount >= 0:
+            return amount, None
+        return None, "bond_basis_unknown"
+    return None, "position_invalid"

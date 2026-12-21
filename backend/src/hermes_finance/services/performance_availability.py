@@ -8,7 +8,7 @@ valuation/flow from another date.
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
 from sqlalchemy import select
@@ -52,6 +52,7 @@ from hermes_finance.persistence import (
     ObservedValuationPoint,
     ReportingMonth,
 )
+from hermes_finance.services import flow_authority
 from hermes_finance.services.cash_boundary_coverage import (
     cash_boundary_coverage_for_interval,
 )
@@ -135,12 +136,16 @@ def xirr_boundary_flow_inclusions(
             reasons.add(_BOUNDARY_ORDER_UNKNOWN)
             continue
         target = boundary_targets[0]
-        signature = material_signature_for_boundary(
-            session,
-            scope=scope.value,
-            account_id=account_id,
-            external_flow_id=target.flow_ids[0] if target.boundary_group_id is None else None,
-            boundary_group_id=target.boundary_group_id,
+        signature = (
+            flow_authority.observation_binding(session, target, scope, account_id)
+            if target.flow_ids[0] < 0
+            else material_signature_for_boundary(
+                session,
+                scope=scope.value,
+                account_id=account_id,
+                external_flow_id=target.flow_ids[0] if target.boundary_group_id is None else None,
+                boundary_group_id=target.boundary_group_id,
+            )
         )
         applicable = [
             row
@@ -789,6 +794,7 @@ def _external_flow_coverage(
     end_date: date,
     performance_currency: str,
     rows_by_account: dict[int, list[AccountPerformanceScopeMembership]],
+    statement_accounts: set[int] | None = None,
 ) -> ExternalFlowCoverage:
     flows = list(
         session.scalars(
@@ -873,6 +879,14 @@ def _external_flow_coverage(
                 source=flow.source,
             )
         )
+
+    if statement_accounts:
+        projected, blockers = flow_authority.projected_flows(
+            session, statement_accounts, start_date, end_date, scope
+        )
+        reasons.update(blockers)
+        evidence.extend(projected)
+        evidence.sort(key=lambda row: (row.event_date, row.id))
 
     investment_rows = _selected_investment_cash_flows(
         session,
@@ -1047,6 +1061,18 @@ def _external_flow_boundary_targets(
         )
         assigned_flow_ids.update(selected_member_ids)
 
+    # The historical writer accepts a pair explicitly enclosing *all* listed
+    # source crossings on this date. This alone does not assert a sequence.
+    by_day = defaultdict(list)
+    for item in external_flows:
+        if item.id < 0:
+            by_day[item.event_date].append(item.id)
+    for day, ids in by_day.items():
+        ordered = tuple(sorted(ids))
+        targets.append(
+            _BoundaryTarget(ordered[0] if len(ids) > 1 else None, ordered, day, len(ids) > 1)
+        )
+        assigned_flow_ids.update(ordered)
     for flow_id in sorted(external_flow_ids - assigned_flow_ids):
         flow = flow_by_id[flow_id]
         targets.append(
@@ -1077,6 +1103,8 @@ def _observed_points_for_target(
     scope: PerformanceScope,
     account_id: int | None,
 ) -> list[ObservedValuationPoint]:
+    if target.flow_ids[0] < 0:
+        return flow_authority.observed_sides(session, target, scope, account_id)
     statement = select(ObservedValuationPoint).where(
         ObservedValuationPoint.scope == scope.value,
     )
@@ -1121,12 +1149,16 @@ def _observed_boundary_for_target(
         account_id=account_id,
     )
     reasons: set[str] = set()
-    current_signature = material_signature_for_boundary(
-        session,
-        scope=scope.value,
-        account_id=account_id,
-        external_flow_id=target.flow_ids[0] if target.boundary_group_id is None else None,
-        boundary_group_id=target.boundary_group_id,
+    current_signature = (
+        flow_authority.observation_binding(session, target, scope, account_id)
+        if target.flow_ids[0] < 0
+        else material_signature_for_boundary(
+            session,
+            scope=scope.value,
+            account_id=account_id,
+            external_flow_id=target.flow_ids[0] if target.boundary_group_id is None else None,
+            boundary_group_id=target.boundary_group_id,
+        )
     )
     if not target.invalid_group_state and (
         current_signature is None
@@ -1492,8 +1524,29 @@ def performance_availability_for_interval(
     boundary_cache[start_date] = opening
     boundary_cache[end_date] = closing
 
+    # Only consume source completeness together with its exact ledger. An
+    # accepted EOD slice never certifies a legacy day, or vice versa.
+    statement_accounts = flow_authority.authorized_source_accounts(
+        cash_boundary_coverage, start_date, end_date
+    )
+    if statement_accounts:
+        missing = tuple(
+            i
+            for i in cash_boundary_coverage.missing_or_incomplete_account_ids
+            if i not in statement_accounts
+        )
+        reasons = set(cash_boundary_coverage.reason_codes)
+        if not missing:
+            reasons.discard(AvailabilityReasonCode.EXTERNAL_FLOWS_INCOMPLETE.value)
+        cash_boundary_coverage = replace(
+            cash_boundary_coverage,
+            missing_or_incomplete_account_ids=missing,
+            status="unknown" if reasons or missing else "complete",
+            reason_codes=tuple(sorted(reasons)),
+        )
     flows = _external_flow_coverage(
         session,
+        statement_accounts=statement_accounts,
         scope=normalized_scope,
         account_id=account_id,
         start_date=start_date,

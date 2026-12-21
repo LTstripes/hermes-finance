@@ -95,12 +95,13 @@ def _affects(session, change, row, evidence):
         from hermes_finance.services.source_cash_coverage import (
             COUPON_CONTRACT,
             PAID_NKD_CONTRACT,
+            REVIEWED_CONTRACT,
             SECTION_CONTRACT,
         )
 
         return (
             evidence.get("contract_version")
-            in (SECTION_CONTRACT, COUPON_CONTRACT, PAID_NKD_CONTRACT)
+            in (SECTION_CONTRACT, COUPON_CONTRACT, PAID_NKD_CONTRACT, REVIEWED_CONTRACT)
             and journal.kind(change) != journal.MONEY
             and account_id in _values(change, "account_id")
             and any(s["import_id"] in _values(change, "import_id") for s in deps["sources"])
@@ -261,6 +262,7 @@ def _after_flush_postexec(session, _context):
     from hermes_finance.services.source_cash_coverage import (
         COUPON_CONTRACT,
         PAID_NKD_CONTRACT,
+        REVIEWED_CONTRACT,
         SECTION_CONTRACT,
         _evidence,
         _support,
@@ -280,6 +282,7 @@ def _after_flush_postexec(session, _context):
                 SECTION_CONTRACT,
                 COUPON_CONTRACT,
                 PAID_NKD_CONTRACT,
+                REVIEWED_CONTRACT,
             ):
                 continue
             row = session.get(CashBoundaryCoverage, current.coverage_id)

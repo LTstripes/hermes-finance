@@ -102,6 +102,13 @@ def _affects(row, core, evidence):
     if isinstance(row, ExternalFlow):
         return day in _values(row, "event_date")
     if isinstance(row, AccountPerformanceScopeMembership):
+        if (
+            evidence["contract_version"] in SOURCE_CASH_FLOW_CONTRACTS
+            and not deps["membership"]
+            and row in inspect(row).session.new
+            and row.effective_to is not None
+        ):
+            return False
         if any(m["id"] == str(row.id) for m in deps["membership"]):
             return True
         starts, ends = _values(row, "effective_from"), _values(row, "effective_to")
@@ -176,7 +183,9 @@ def _after_flush_postexec(session, _context):
                 continue
             try:
                 frozen = OwnerFlowIntent.model_validate(evidence["intent"])
-                rebuilt, reasons, _, _ = _build(session, frozen)
+                rebuilt, reasons, _, _ = _build(
+                    session, frozen, initially_unassigned=not evidence["dependencies"]["membership"]
+                )
                 changed = (
                     bool(reasons)
                     or frozen.evidence_version != SECTION_FLOW_CONTRACT

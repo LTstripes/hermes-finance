@@ -31,6 +31,7 @@ export type Preparation = {
   start_date: string;
   end_date: string;
   evidence_token: string;
+  has_statement_crossings?: boolean;
   flows: ExternalFlow[];
   transfer_links: { id: number; status: string; flow_ids: number[] }[];
   cash_coverages: BoundaryCoverage[];

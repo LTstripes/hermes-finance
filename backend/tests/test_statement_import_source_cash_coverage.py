@@ -415,6 +415,7 @@ def test_section_aware_quiet_real_reader_shared_assessor_and_ten_gets_no_writes(
         assert accepted["evidence"]["contract_version"] in {
             "h2-a2-source-cash-rub-v3",
             "h2-a2-source-cash-rub-v4",
+            "h2-a2-source-cash-rub-v5",
         }
         authority = accepted["evidence"]["dependencies"]["sources"][0]["section_authority"]
         assert codes <= set(authority["raw_blockers"])
@@ -2087,6 +2088,7 @@ def test_coupon_v3_real_money_five_targets_overlap_no_write_no_owner_cash(databa
         assert accepted["evidence"]["contract_version"] in {
             "h2-a2-source-cash-rub-v3",
             "h2-a2-source-cash-rub-v4",
+            "h2-a2-source-cash-rub-v5",
         }
         assert (
             len(deps["effective_coupon_icf_ids"]) == len(set(deps["effective_coupon_icf_ids"])) == 5

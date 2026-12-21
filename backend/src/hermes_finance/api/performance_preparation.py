@@ -26,7 +26,7 @@ from hermes_finance.api.in_kind_boundary_coverage import (
 from hermes_finance.api.performance_evidence_guard import evidence_signature
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.database import coherent_read_snapshot
-from hermes_finance.persistence import Account, CashBalance, ReportingMonth
+from hermes_finance.persistence import Account, CashBalance, HistoricalOwnerFlow, ReportingMonth
 from hermes_finance.services.cash_boundary_coverage import list_cash_boundary_coverages
 from hermes_finance.services.external_flows import list_external_flows, list_external_transfer_links
 from hermes_finance.services.in_kind_boundary_coverage import (
@@ -49,6 +49,7 @@ class PreparationResponse(BaseModel):
     start_date: date
     end_date: date
     evidence_token: str
+    has_statement_crossings: bool
     flows: list[ExternalFlowResponse]
     transfer_links: list[TransferLinkResponse]
     cash_coverages: list[CashBoundaryCoverageResponse]
@@ -94,6 +95,16 @@ def read_preparation(
                 _transfer_link_response(session, link)
                 for link in list_external_transfer_links(session)
             ],
+            has_statement_crossings=session.scalar(
+                select(HistoricalOwnerFlow.id)
+                .where(
+                    HistoricalOwnerFlow.account_id == account_id,
+                    HistoricalOwnerFlow.event_date > start_date,
+                    HistoricalOwnerFlow.event_date <= end_date,
+                )
+                .limit(1)
+            )
+            is not None,
             flows=[
                 _flow_response(session, f)
                 for f in list_external_flows(session, account_id=account_id)
