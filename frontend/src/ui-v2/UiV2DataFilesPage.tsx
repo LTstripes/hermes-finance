@@ -1,11 +1,9 @@
-import { discardComparison, selectedComparison, selectComparison } from "../api/benchmark";
-import { triggerDownload } from "../lib/download";
-import { brokerOriginalSession } from "../components/month-close/brokerOriginalSession";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { createBackup, listBackups, restoreBackup } from "../api/backups";
-import { type ApiDownload, ApiClientError, formatApiError } from "../api/client";
+import { discardComparison, selectComparison, selectedComparison } from "../api/benchmark";
+import { ApiClientError, type ApiDownload, formatApiError } from "../api/client";
 import {
   downloadAiAnalysisBundleJson,
   downloadAiAnalysisBundleMarkdown,
@@ -19,6 +17,7 @@ import {
 import { listMonths } from "../api/months";
 import type { BackupMetadata, ReportingMonth, RestoreResponse } from "../api/types";
 import { MyBrokerImportPanel } from "../components/MyBrokerImportPanel";
+import { brokerOriginalSession } from "../components/month-close/brokerOriginalSession";
 import {
   Button,
   ButtonLink,
@@ -26,9 +25,11 @@ import {
   OverflowMenu,
   OverflowMenuItem,
 } from "../components/ui";
+import { triggerDownload } from "../lib/download";
 import { formatDate, formatMonth, formatMonthKey } from "../lib/format";
 import { labelOf, MONTH_STATUS_LABELS } from "../lib/labels";
 import { queryKeys } from "../queryClient";
+import { BondReference } from "./BondReference";
 import { latestClosedMonth, sortReportingMonths } from "./monthSelection";
 import styles from "./UiV2DataFiles.module.css";
 import {
@@ -295,6 +296,7 @@ export default function UiV2DataFilesPage() {
     return () => window.removeEventListener("storage", changed);
   }, [comparison, includeComparison]);
   const [includeAiPurchases, setIncludeAiPurchases] = useState(false);
+  const [detailedReference, setDetailedReference] = useState(false);
   const [downloadKind, setDownloadKind] = useState<DownloadKind | null>(null);
   const [notice, setNotice] = useState<DownloadNotice | null>(null);
   const pendingDownload = useRef<AbortController | null>(null);
@@ -412,7 +414,12 @@ export default function UiV2DataFilesPage() {
     let stale = false;
     if (requested && requested === selectedComparison()) {
       try {
-        file = await requestReport(includeAiPurchases, signal, requested.selection);
+        file = await requestReport(
+          includeAiPurchases,
+          signal,
+          requested.selection,
+          detailedReference,
+        );
       } catch (error) {
         if (
           signal.aborted ||
@@ -437,7 +444,7 @@ export default function UiV2DataFilesPage() {
       file = undefined;
     }
     if (!file) {
-      file = await requestReport(includeAiPurchases, signal);
+      file = await requestReport(includeAiPurchases, signal, undefined, detailedReference);
       if (requested) {
         setComparisonWarning(
           selectedComparison()
@@ -717,6 +724,7 @@ export default function UiV2DataFilesPage() {
           <div className={styles.cardGrid}>
             <article className={`${styles.card} ${styles.cardRecommended}`}>
               <h2 id="files-exports-title">Отчёты для AI</h2>
+              {overviewMonth && <BondReference key={overviewMonth.id} monthId={overviewMonth.id} />}
               <div className={styles.warning} role="note">
                 Оба файла содержат финансовые данные. Приложение создаёт их локально и никуда не
                 отправляет.
@@ -761,6 +769,15 @@ export default function UiV2DataFilesPage() {
                           onChange={(event) => setIncludeAiPurchases(event.target.checked)}
                         />
                         <span>Включить историю покупок бумаг</span>
+                      </label>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={detailedReference}
+                          disabled={downloadsDisabled}
+                          onChange={(e) => setDetailedReference(e.target.checked)}
+                        />{" "}
+                        <span>Подробный справочник и даты проверки каждого поля</span>
                       </label>
                       {comparison && (
                         <label>

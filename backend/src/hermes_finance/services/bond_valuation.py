@@ -1,0 +1,170 @@
+"""Separate snapshot totals, executable unit prices and hypothetical redemption yields."""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+
+from hermes_finance.domain.xirr import XirrCashFlow, calculate_xirr
+from hermes_finance.persistence import Instrument
+
+
+def rounded(n):
+    return int(Decimal(n).to_integral_value(rounding=ROUND_HALF_UP))
+
+
+def bond_price_basis(session, position, month, *, instrument=None):
+    inst = instrument or session.get(Instrument, position.instrument_id)
+    p = position
+    reasons = []
+    currency = inst.currency if inst else None
+    result = dict(
+        currency=currency,
+        price_date=p.price_date.isoformat() if p.price_date else None,
+        source=p.price_source,
+        basis="unknown",
+        nominal_kopecks=None,
+        clean_unit_kopecks=None,
+        dirty_unit_kopecks=None,
+        accrued_unit_kopecks=None,
+        full_value_kopecks=None,
+        reported_value_kopecks=p.market_value_kopecks,
+        reason_codes=reasons,
+    )
+    if (
+        not inst
+        or p.historical_instrument_type != "bond"
+        or inst.instrument_type != "bond"
+        or currency != "RUB"
+    ):
+        reasons.append("identity_or_currency_unknown")
+        return result
+    if p.reporting_month_id != month.id or p.price_date != month.snapshot_date or p.quantity <= 0:
+        reasons.append("price_date_or_quantity_unverified")
+        return result
+    qty = Decimal(p.quantity)
+    total = p.market_value_kopecks
+    unit = p.market_price_per_unit_kopecks
+    nkd = p.accrued_interest_kopecks
+    native = p.price_source == "broker_statement_native"
+    if native and p.bond_nkd_basis not in ("included", "excluded"):
+        reasons.append("bond_valuation_basis_unknown")
+        return result
+    if native and p.bond_nkd_basis == "included":
+        result.update(basis="dirty", full_value_kopecks=total)
+        if unit is None or rounded(unit * qty) != total:
+            reasons.append("dirty_unit_unconfirmed")
+            return result
+        result["dirty_unit_kopecks"] = unit
+        if nkd is not None and nkd <= total and rounded(nkd / qty) * qty == nkd:
+            result.update(
+                clean_unit_kopecks=unit - rounded(nkd / qty),
+                accrued_unit_kopecks=rounded(nkd / qty),
+            )
+        return result
+    if unit is None or nkd is None:
+        reasons.append("clean_price_or_accrual_missing")
+        return result
+    # Legacy editor records accrued interest for the entire position once.
+    if rounded(unit * qty) + (0 if native else nkd) != total:
+        reasons.append("position_value_conflict")
+        return result
+    result.update(
+        basis="clean", clean_unit_kopecks=unit, full_value_kopecks=rounded(unit * qty) + nkd
+    )
+    if rounded(nkd / qty) * qty != nkd:
+        reasons.append("unit_accrual_inexact")
+        return result
+    result.update(
+        accrued_unit_kopecks=rounded(nkd / qty), dirty_unit_kopecks=unit + rounded(nkd / qty)
+    )
+    return result
+
+
+def dated_quote(quote, day, nominal):
+    if not quote or quote["price_date"] != day.isoformat():
+        return None
+    value = Decimal(quote["value"])
+    if quote["unit"] == "percent":
+        if not nominal:
+            return None
+        value = value * nominal / 100
+    else:
+        value = value * 100
+    unit = rounded(value)
+    nkd = quote.get("accrued_unit_kopecks")
+    clean = quote["basis"] == "clean"
+    if (clean and nkd is None) or (not clean and nkd is not None and nkd > unit):
+        return None
+    return dict(
+        basis=quote["basis"],
+        source="confirmed_quote",
+        price_date=day.isoformat(),
+        dirty_unit_kopecks=unit + nkd if clean else unit,
+        clean_unit_kopecks=unit if clean else (unit - nkd if nkd is not None else None),
+        nominal_kopecks=nominal,
+        accrued_unit_kopecks=nkd,
+        currency="RUB",
+    )
+
+
+def redemption_yield(facts, basis, day, *, offer=False):
+    """All flows per one bond. A schedule is a single confirmed, dated remaining leg."""
+    reasons = []
+    output = {
+        "type": "offer" if offer else "maturity",
+        "percent": None,
+        "settlement_date": day.isoformat(),
+        "method": "effective_annual_actual_365_gross",
+        "reason_codes": reasons,
+    }
+    if not basis.get("dirty_unit_kopecks"):
+        reasons.append("full_unit_price_missing")
+    if (
+        basis.get("price_date") != day.isoformat()
+        or basis.get("currency") != "RUB"
+        or facts.get("currency") != "RUB"
+    ):
+        reasons.append("date_or_currency_unverified")
+    if facts.get("coupon_type") not in ("fixed", "zero"):
+        reasons.append("coupon_path_unknown")
+    if not offer and (facts.get("perpetual") is not False or facts.get("offer_status") != "none"):
+        reasons.append("redemption_terms_unconfirmed")
+    if offer and facts.get("offer_status") not in ("put", "call"):
+        reasons.append("offer_not_confirmed")
+    end = facts.get("offer_date" if offer else "maturity_date")
+    if not end or end <= day.isoformat():
+        reasons.append("redemption_date_missing")
+    schedule = facts.get("offer_schedule" if offer else "schedule")
+    if not schedule or schedule["settlement_date"] != day.isoformat() or not schedule["complete"]:
+        reasons.append("schedule_incomplete")
+    elif (
+        schedule["payments"][-1]["date"] != end
+        or any(item["date"] <= day.isoformat() for item in schedule["payments"])
+        or not facts.get("nominal_kopecks")
+        or sum(i["principal_kopecks"] for i in schedule["payments"]) != facts["nominal_kopecks"]
+        or (offer and not schedule.get("redemption_kopecks"))
+        or (not offer and schedule.get("redemption_kopecks") is not None)
+    ):
+        reasons.append("cash_flow_conflict")
+    if reasons:
+        return output
+    flows = [XirrCashFlow(day, -basis["dirty_unit_kopecks"])]
+    payments = schedule["payments"]
+    for i, p in enumerate(payments):
+        principal = (
+            schedule["redemption_kopecks"]
+            if offer and i == len(payments) - 1
+            else p["principal_kopecks"]
+        )
+        amount = p["coupon_kopecks"] + principal
+        if amount:
+            flows.append(XirrCashFlow(date.fromisoformat(p["date"]), amount))
+    solver = calculate_xirr(flows)
+    if solver.annualized_rate is None:
+        reasons.extend(solver.reason_codes)
+    else:
+        output["percent"] = str(
+            (solver.annualized_rate * 100).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+        )
+    return output

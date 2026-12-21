@@ -75,6 +75,7 @@ from hermes_finance.api.mybroker_import import router as mybroker_import_router
 from hermes_finance.api.mybroker_preflight import router as mybroker_preflight_router
 from hermes_finance.api.owner_manual_gold_history import GoldHistoryNoStoreMiddleware
 from hermes_finance.api.owner_manual_gold_history import router as owner_manual_gold_history_router
+from hermes_finance.api.owner_reference import router as owner_reference_router
 from hermes_finance.api.payouts import router as payouts_router
 from hermes_finance.api.performance_attribution import router as performance_attribution_router
 from hermes_finance.api.performance_availability import router as performance_availability_router
@@ -244,6 +245,7 @@ def create_app(
     application.include_router(instrument_eod_observations_router)
     application.include_router(instrument_mappings_router)
     application.include_router(instrument_reference_router)
+    application.include_router(owner_reference_router)
     application.include_router(iis_router)
     application.include_router(positions_router)
     application.include_router(deposits_router)

@@ -149,9 +149,9 @@ def assemble_ai_spending_review(session: Session, *, generated_at: str | None = 
         first_missing = shift_month(previous, 1)
         if first_missing < current:
             gaps.append({"from": first_missing, "to": shift_month(current, -1)})
-    return {
+    report = {
         "schema_name": "hermes.finance.ai_spending_review",
-        "schema_version": "1.2.0",
+        "schema_version": "1.3.0",
         "generated_at": generated_at or datetime.now(UTC).isoformat(),
         "export_pair_id": None,
         "pair_scope": None,
@@ -189,3 +189,8 @@ def assemble_ai_spending_review(session: Session, *, generated_at: str | None = 
             "Не заменяйте пропуски нулями.",
         ],
     }
+
+    from hermes_finance.services.diary_analysis_review import enrich_spending_review
+
+    enrich_spending_review(session, report, window=window)
+    return report

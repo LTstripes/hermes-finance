@@ -58,6 +58,7 @@ function downloadResponse(filename: string): Response {
 function setup({
   months = uiV2Months,
   listedBackups = backups,
+  pendingBackup,
   restoreStatus = 200,
   restoreStatuses,
   restoreErrorCode = "unprocessable",
@@ -69,6 +70,7 @@ function setup({
 }: {
   months?: typeof uiV2Months;
   listedBackups?: BackupMetadata[];
+  pendingBackup?: Promise<Response>;
   restoreStatus?: number;
   restoreStatuses?: number[];
   restoreErrorCode?: string;
@@ -97,8 +99,10 @@ function setup({
     if (method === "GET" && url.pathname === "/api/backups") {
       return jsonResponse(listedBackups);
     }
+    if (method === "GET" && url.pathname === "/api/owner-reference/bonds")
+      return jsonResponse({ records: [] });
     if (method === "POST" && url.pathname === "/api/backups") {
-      return jsonResponse(preRestoreBackup, 201);
+      return pendingBackup ?? jsonResponse(preRestoreBackup, 201);
     }
     if (method === "POST" && /^\/api\/backups\/[^/]+\/restore$/.test(url.pathname)) {
       const currentRestoreStatus = restoreStatuses?.[restoreAttempt] ?? restoreStatus;
@@ -872,10 +876,9 @@ describe("UI v2 Data files", () => {
     const pendingCreate = new Promise<Response>((resolve) => {
       resolveCreate = resolve;
     });
-    const { fetchMock, mount } = setup();
+    const { fetchMock, mount } = setup({ pendingBackup: pendingCreate });
     mount();
     const createButton = await screen.findByRole("button", { name: "Создать копию" });
-    fetchMock.mockImplementationOnce(() => pendingCreate);
     await user.click(createButton);
 
     await user.click(screen.getByRole("button", { name: `Действия с копией ${backups[0].name}` }));

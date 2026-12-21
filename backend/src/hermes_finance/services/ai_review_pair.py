@@ -86,12 +86,14 @@ def assemble_review_pair(
     *,
     evaluated_on: date,
     include_purchases: bool = False,
+    detailed_reference: bool = False,
     benchmark_selection: ExportInput | None = None,
 ) -> tuple[str, bytes]:
     financial = assemble_ai_financial_review(
         session,
         evaluated_on=evaluated_on,
         include_purchases=include_purchases,
+        detailed_reference=detailed_reference,
         benchmark_selection=benchmark_selection,
     )
     spending = assemble_ai_spending_review(

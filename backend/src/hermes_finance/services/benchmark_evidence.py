@@ -316,8 +316,14 @@ def account_series(session, account_id, start, end, *, evidence=None):
                 continue
             if row.historical_instrument_type not in {"stock", "fund", "bond"}:
                 return None, None, ("security_basis_unknown",)
-            if row.historical_instrument_type == "bond" and row.bond_nkd_basis != "included":
-                return None, None, ("bond_valuation_basis_unknown",)
+            if row.historical_instrument_type == "bond":
+                from hermes_finance.services.bond_valuation import bond_price_basis
+
+                basis = bond_price_basis(
+                    session, row, session.get(ReportingMonth, row.reporting_month_id)
+                )
+                if basis["full_value_kopecks"] != row.market_value_kopecks:
+                    return None, None, ("bond_valuation_basis_unknown",)
     resolved = scope_cash_flows(
         session,
         start_date=start,

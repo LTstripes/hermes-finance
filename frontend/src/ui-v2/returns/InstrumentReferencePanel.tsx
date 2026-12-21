@@ -4,9 +4,9 @@ import {
   confirmInstrumentReferenceMapping,
   discoverInstrumentReference,
   getInstrumentReference,
-  refreshInstrumentReference,
   type InstrumentReferenceCard,
   type InstrumentReferenceEvent,
+  refreshInstrumentReference,
 } from "../../api/instrumentReference";
 import styles from "./InstrumentReferencePanel.module.css";
 
@@ -172,6 +172,8 @@ function valueText(key: string, value: unknown): string {
 function ratingText(value: unknown): string {
   if (!value || typeof value !== "object") return pretty(value);
   const rating = value as Record<string, unknown>;
+  if (!rating.rating)
+    return "Нет значения рейтинга" + (rating.date ? " · " + dateText(rating.date) : "");
   const parts = [rating.agency, rating.rating, rating.date, rating.outlook, rating.outlook_date]
     .filter((item) => item !== undefined && item !== null && item !== "")
     .map(String);
@@ -219,6 +221,7 @@ function eventDate(event: InstrumentReferenceEvent) {
   return dateText(event.data.payment_date ?? event.data.event_date);
 }
 
+import { BondReference } from "../BondReference";
 export function InstrumentReferencePanel({ isin }: { isin: string }) {
   const queryClient = useQueryClient();
   const [candidates, setCandidates] = useState<
@@ -258,6 +261,7 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
 
   return (
     <section className={styles.panel} aria-labelledby="instrument-reference-title">
+      <BondReference key={isin} isin={isin} />
       <div className={styles.heading}>
         <div>
           <h2 id="instrument-reference-title">Сведения об инструменте</h2>

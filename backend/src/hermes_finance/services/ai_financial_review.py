@@ -91,8 +91,8 @@ from hermes_finance.services.risk_allocation import DEFAULT_TOP_N
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-COMPARISON_VERSION = "3.9.0"
-SCHEMA_VERSION = "3.8.0"
+COMPARISON_VERSION = "3.11.0"
+SCHEMA_VERSION = "3.10.0"
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -164,10 +164,14 @@ class AiFinancialReviewValidationError(RuntimeError):
 
 def _schema_path(version: str = SCHEMA_VERSION) -> Path:
     filename = (
-        "ai_financial_review.v3_9.schema.json"
+        "ai_financial_review.v3_11.schema.json"
         if version == COMPARISON_VERSION
-        else "ai_financial_review.v3_8.schema.json"
+        else "ai_financial_review.v3_10.schema.json"
         if version == SCHEMA_VERSION
+        else "ai_financial_review.v3_9.schema.json"
+        if version == "3.9.0"
+        else "ai_financial_review.v3_8.schema.json"
+        if version == "3.8.0"
         else "ai_financial_review.v3_7.schema.json"
         if version == "3.7.0"
         else "ai_financial_review.v3_6.schema.json"
@@ -213,7 +217,7 @@ def validate_ai_financial_review(report: dict[str, object]) -> None:
 
 
 def canonical_json(report: dict[str, object]) -> str:
-    return json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+    return json.dumps(report, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
 def ai_financial_review_filename(*, as_of_date: date, media: str) -> str:
@@ -2012,6 +2016,7 @@ def assemble_ai_financial_review(
     top_n: int = DEFAULT_TOP_N,
     include_purchases: bool = False,
     benchmark_selection=None,
+    detailed_reference: bool = False,
 ) -> dict[str, object]:
     """Compose the canonical AI financial review from accepted read models."""
 
@@ -2627,6 +2632,27 @@ def assemble_ai_financial_review(
             "account_ref": account_ref,
             **comparison.model_dump(mode="json"),
         }
+    from hermes_finance.services.ai_compact_review import finish_review
+    from hermes_finance.services.bond_facts import bond_report
+    from hermes_finance.services.diary_analysis_review import enrich_diary_financial
+    from hermes_finance.services.flow_review import enrich_flow_review
+    from hermes_finance.services.investment_review import enrich_investment_review
+    from hermes_finance.services.saving_contracts import savings_report
+
+    context = dict(
+        month=current_month, accounts=account_ref_by_id, instruments=instrument_ref_by_id
+    )
+    with source_read_snapshot(session):
+        enrich_investment_review(
+            session, report, **context, overview=clean_overview, overall=clean_overall
+        )
+        enrich_flow_review(session, report, **context)
+    enrich_diary_financial(session, report)
+    report["bond_review"] = bond_report(
+        session, **context, today=evaluated_on or current_month.snapshot_date
+    )
+    report["savings"] = savings_report(session, current_month, account_ref_by_id)
     report = with_short_names(session, report)
+    finish_review(report, account_ref_by_id, instrument_ref_by_id, detailed=detailed_reference)
     validate_ai_financial_review(report)
     return report
