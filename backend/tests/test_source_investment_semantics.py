@@ -120,7 +120,7 @@ SEMANTIC_MODULES = (
 # V35 adds scoped membership and review of statement executions and valuations.
 SEMANTICS_PIN = (
     "source_investment_semantics_v35",
-    "38d6f262896cb1fc7b6c67e12026da5d1e8809df430ca2b644ee7e97c4dbb3e2",
+    "2042729d5d65cc017d21f5b3fda6f3c7cc0e89933513687e0ca274afc05a2ee2",
 )
 
 
