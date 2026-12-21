@@ -21,6 +21,7 @@ from hermes_finance.domain.historical_owner_flows import (
 )
 from hermes_finance.persistence import (
     Account,
+    HistoricalOwnerFlow,
     ReportingMonth,
     SourceCashCoverageRevision,
 )
@@ -141,6 +142,29 @@ def get_cash_boundary_coverage(session: Session, coverage_id: int) -> CashBounda
     return coverage
 
 
+def statement_accounts(session, account_ids, covered_from, covered_to):
+    """H2 owns its occurrences permanently. Loss of proof never establishes zero."""
+    return set(
+        session.scalars(
+            select(HistoricalOwnerFlow.account_id)
+            .where(
+                HistoricalOwnerFlow.account_id.in_(account_ids),
+                HistoricalOwnerFlow.event_date.between(covered_from, covered_to),
+            )
+            .distinct()
+        )
+    )
+
+
+def _require_legacy_complete(session, account_id, covered_from, covered_to):
+    # Called under the same writer reservation and before changing an ORM row:
+    # even an autoflush here would retire a previously valid statement crossing.
+    if statement_accounts(session, (account_id,), covered_from, covered_to):
+        raise ValueError("Review statement crossings before confirming source cash coverage")
+    if impact(session, (account_id,)):
+        raise ValueError(REASON)
+
+
 def stage_create_cash_boundary_coverage(
     session: Session,
     *,
@@ -158,8 +182,8 @@ def stage_create_cash_boundary_coverage(
     )
     _require_account(session, account_id)
     normalized_state = _coerce_state(coverage_state)
-    if normalized_state.value == "complete" and impact(session, (account_id,)):
-        raise ValueError(REASON)
+    if normalized_state.value == "complete":
+        _require_legacy_complete(session, account_id, covered_from, covered_to)
     normalized_provenance = _normalize_text(provenance_kind, field="provenance_kind", max_length=64)
     if normalized_provenance == SOURCE_CASH_PROVENANCE:
         raise ValueError("source cash coverage requires Preview/Apply")
@@ -216,9 +240,8 @@ def attest_cash_boundary_history(
         )
     )
     if existing is not None:
-        if impact(session, (account_id,)):
-            raise ValueError(REASON)
         _require_legacy_mutable(session, existing)
+        _require_legacy_complete(session, account_id, covered_from, covered_to)
         existing.coverage_state = CashBoundaryCoverageState.COMPLETE.value
         existing.provenance_kind = _DEFAULT_PROVENANCE_KIND
         existing.provenance_reference = (
@@ -272,15 +295,18 @@ def stage_update_cash_boundary_coverage(
         session, covered_from=coverage.covered_from, covered_to=coverage.covered_to
     )
     require_editable_cash_boundary_interval(session, covered_from=new_from, covered_to=new_to)
+    new_account = coverage.account_id if account_id is None else account_id
     if account_id is not None:
         _require_account(session, account_id)
-        coverage.account_id = account_id
+    new_state = (
+        coverage.coverage_state if coverage_state is None else _coerce_state(coverage_state).value
+    )
+    if new_state == "complete":
+        _require_legacy_complete(session, new_account, new_from, new_to)
+    coverage.account_id = new_account
     coverage.covered_from = new_from
     coverage.covered_to = new_to
-    if coverage_state is not None:
-        coverage.coverage_state = _coerce_state(coverage_state).value
-    if coverage.coverage_state == "complete" and impact(session, (coverage.account_id,)):
-        raise ValueError(REASON)
+    coverage.coverage_state = new_state
     if provenance_kind is not None:
         coverage.provenance_kind = _normalize_text(
             provenance_kind, field="provenance_kind", max_length=64
@@ -561,10 +587,27 @@ def _assess_interval(
     excluded_accounts = {
         b["hermes_id"] for i in impact(session, required_ids) for b in i["accounts"]
     }
+    # The opening snapshot is end-of-day. A legacy assertion cannot stand
+    # in for an H2 ledger in (opening, closing], even if a superseded writer
+    # already retired the H2 revision when the assertion was saved.
+    conflicting = (
+        statement_accounts(session, required_ids, start_date + timedelta(days=1), end_date)
+        if (
+            ledger_binding == "external_flow"
+            and start_date < end_date
+            and any(
+                row.coverage_state == "complete"
+                and row.provenance_kind in ACCEPTED_AUTHORITATIVE_PROVENANCE_KINDS
+                for row in rows
+            )
+        )
+        else set()
+    )
     missing = tuple(
         current_account_id
         for current_account_id in required_ids
-        if current_account_id in excluded_accounts
+        if current_account_id in conflicting
+        or current_account_id in excluded_accounts
         or not _account_is_covered(
             rows_by_required_account[current_account_id],
             start_date=start_date,

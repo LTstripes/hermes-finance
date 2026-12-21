@@ -16,6 +16,8 @@ from hermes_finance.persistence import (
     ExternalFlow,
     ExternalTransferLink,
     ExternalTransferReconciliationEvidence,
+    HistoricalOwnerFlow,
+    HistoricalOwnerFlowRevision,
     InKindBoundaryCoverage,
     InKindMovement,
     ReportingMonth,
@@ -32,6 +34,8 @@ _SOURCES = (
     ExternalTransferLink,
     ExternalTransferReconciliationEvidence,
     CashBoundaryCoverage,
+    HistoricalOwnerFlow,
+    HistoricalOwnerFlowRevision,
     InKindBoundaryCoverage,
     InKindMovement,
 )

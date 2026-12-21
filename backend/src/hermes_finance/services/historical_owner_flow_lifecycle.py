@@ -67,8 +67,20 @@ def _affects(row, core, evidence):
             and old("provenance_kind") != SOURCE_CASH_PROVENANCE
             and old("coverage_state") == "complete"
         )
-        if not legacy_complete and not was_legacy_complete:
-            return False
+        # Compare old and new facts as complete tuples. Moving an unrelated
+        # COMPLETE assertion while making it UNKNOWN cannot create an overlap.
+        return bool(
+            (
+                legacy_complete
+                and row.account_id == account_id
+                and row.covered_from <= day <= row.covered_to
+            )
+            or (
+                was_legacy_complete
+                and old("account_id") == account_id
+                and old("covered_from") <= day <= old("covered_to")
+            )
+        )
     if isinstance(row, BrokerIdentityMapping):
         return any(
             any(a["mapping_id"] == row.id for a in b["accepted"]) for b in deps["bindings"]

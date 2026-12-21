@@ -499,3 +499,109 @@ def test_accepted_bonus_and_fee_have_named_roles_and_no_owner_flow(database):
     assert {"broker_bonus", "account_fee"} <= purposes
     assert not account["events"]
     assert account["contributions_kopecks"] is None
+
+
+def test_legacy_attestation_cannot_hide_statement_crossing_even_from_stale_client(database):
+    import pytest
+
+    from hermes_finance.services.cash_boundary_coverage import attest_cash_boundary_history
+    from hermes_finance.services.historical_owner_flows import read_historical_owner_flow
+
+    with database.session_factory() as session:
+        prepared = prepare(session, amounts=("100.00",))
+        _snapshots(session, prepared[0])
+    cash = "/api/cash-boundary-coverages"
+    params = dict(account_id=prepared[0], start_date=str(A), end_date=str(B))
+    body = dict(
+        account_id=prepared[0], covered_from=str(A), covered_to=str(B), coverage_state="complete"
+    )
+    with TestClient(create_app(database=database)) as client:
+        before = client.get("/api/performance/preparation", params=params).json()
+        with database.session_factory() as session:
+            event = accept_inputs(session, prepared, endpoints=False, coverage=False)[0]
+        # Legacy clients do not send the optimistic form token.
+        response = client.post(cash, json=body)
+        assert response.status_code == 422, response.text
+        assert (
+            client.post(
+                cash, json=body, headers={"X-Performance-Evidence": before["evidence_token"]}
+            ).status_code
+            == 409
+        )
+        assert client.get(cash).json() == []
+        # Non-overlapping attestations remain allowed. A later date edit is guarded too.
+        row = client.post(cash, json={**body, "covered_from": str(B)}).json()
+        assert (
+            client.patch(f"{cash}/{row['id']}", json={"covered_from": str(DAY)}).status_code == 422
+        )
+        assert (
+            client.patch(
+                f"{cash}/{row['id']}", json={"coverage_state": "unknown", "covered_from": str(A)}
+            ).status_code
+            == 200
+        )
+        assert (
+            client.patch(f"{cash}/{row['id']}", json={"coverage_state": "complete"}).status_code
+            == 422
+        )
+        with database.session_factory() as session:
+            with pytest.raises(ValueError, match="statement"):
+                attest_cash_boundary_history(
+                    session, account_id=prepared[0], covered_from=A, covered_to=B
+                )
+            session.rollback()
+            assert (
+                read_historical_owner_flow(session, event["flow_id"])["effective_state"]
+                == "accepted"
+            )
+
+
+def test_old_legacy_overlap_is_never_an_affirmative_zero_for_returns(database):
+    from hermes_finance.persistence import CashBoundaryCoverage
+    from hermes_finance.services.historical_owner_flows import read_historical_owner_flow
+    from hermes_finance.services.performance_availability import (
+        performance_availability_for_interval,
+    )
+
+    with database.session_factory() as session:
+        prepared = prepare(session, amounts=("100.00",))
+        _snapshots(session, prepared[0])
+        event = accept_inputs(session, prepared, endpoints=False, coverage=False)[0]
+        # State written by an older app, including its historical dependency retirement.
+        session.add(
+            CashBoundaryCoverage(
+                account_id=prepared[0],
+                covered_from=A,
+                covered_to=B,
+                coverage_state="complete",
+                provenance_kind="owner_attestation",
+            )
+        )
+        session.commit()
+        assert (
+            read_historical_owner_flow(session, event["flow_id"])["effective_state"] != "accepted"
+        )
+        for month in session.scalars(select(ReportingMonth)):
+            month.status = "closed"
+        session.commit()
+        for account_id in (None, prepared[0]):
+            actual = review(session, A, B, account_id)
+            assert actual["twrr_percentage_points"] is None, actual["twrr_percentage_points"]
+            assert actual["xirr_fraction"] is None
+            assert actual["longest"] is None
+            evidence = performance_availability_for_interval(
+                session,
+                start_date=A,
+                end_date=B,
+                account_id=account_id,
+                scope="account" if account_id else "portfolio",
+            )
+            assert evidence.cash_boundary_coverage.missing_or_incomplete_account_ids == (
+                prepared[0],
+            )
+            assert "not_computable_external_flows_incomplete" in actual["twrr_reasons"]
+        # An unreconciled crossing on the opening date does not belong to the next EOD slice.
+        later = performance_availability_for_interval(
+            session, start_date=DAY, end_date=B, scope="portfolio"
+        )
+        assert not later.cash_boundary_coverage.missing_or_incomplete_account_ids

@@ -18,6 +18,7 @@ from hermes_finance.services.cash_boundary_coverage import (
     create_cash_boundary_coverage,
     get_cash_boundary_coverage,
     list_cash_boundary_coverages,
+    statement_accounts,
     update_cash_boundary_coverage,
 )
 from hermes_finance.services.source_cash_coverage import (
@@ -81,18 +82,26 @@ def _response(row: CashBoundaryCoverageRecord, session=None) -> CashBoundaryCove
     from hermes_finance.services.mybroker_dispositions import REASON, impact
 
     excluded = bool(session is not None and impact(session, (row.account_id,)))
+    blockers = [REASON] if excluded else []
+    if (
+        session is not None
+        and not acceptance
+        and row.coverage_state == "complete"
+        and statement_accounts(session, (row.account_id,), row.covered_from, row.covered_to)
+    ):
+        blockers.append("historical_flow_requires_statement_coverage")
     return CashBoundaryCoverageResponse(
         id=row.id,
         account_id=row.account_id,
         covered_from=row.covered_from,
         covered_to=row.covered_to,
         coverage_state="unknown"
-        if excluded
+        if blockers
         else acceptance["coverage_state"]
         if acceptance
         else row.coverage_state,
-        exclusion_blockers=[REASON] if excluded else [],
-        recorded_coverage_state=row.coverage_state if excluded else None,
+        exclusion_blockers=blockers,
+        recorded_coverage_state=row.coverage_state if blockers else None,
         provenance_kind=SOURCE_CASH_PROVENANCE if acceptance else row.provenance_kind,
         provenance_reference=row.provenance_reference,
         notes=row.notes,
