@@ -298,6 +298,8 @@ def _coverage(session, change):
     documents = flow_review._documents(
         session, change.opening_date + timedelta(days=1), change.closing_date
     )
+    if not documents[change.account_id]:
+        blockers.add("source_range_gap")
     if any(balance is False for _, _, balance in documents[change.account_id]):
         blockers.add("balance_mismatch")
     if plan["candidate_action"] == "noop":

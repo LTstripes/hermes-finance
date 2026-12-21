@@ -185,6 +185,9 @@ def _history(session, start, end, account_ids):
     )
     if not flows:
         return []
+    from hermes_finance.services.broker_sources import retired_import_ids
+
+    retired = retired_import_ids(session)
     heads = _head_rows(session)
     occupied = {h.bank_id: h.flow_id for h in heads.values() if h.bank_id is not None}
     proofs = broker_money.latest_proofs(session)
@@ -206,6 +209,10 @@ def _history(session, start, end, account_ids):
                 reasons.extend(view["blockers"] or ["flow_ineffective"])
             if proof:
                 reasons.extend(broker_money.proof_blockers(session, *proof))
+            if not reasons and any(
+                o["import_id"] in retired for o in view["evidence"]["occurrences"]
+            ):
+                reasons.append("source_ineffective")
             if not reasons:
                 identity = view["revision_id"]
                 description = _description(view, flow.direction)

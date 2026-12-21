@@ -605,3 +605,47 @@ def test_old_legacy_overlap_is_never_an_affirmative_zero_for_returns(database):
             session, start_date=DAY, end_date=B, scope="portfolio"
         )
         assert not later.cash_boundary_coverage.missing_or_incomplete_account_ids
+
+
+def test_retired_quiet_source_cannot_certify_a_zero_or_preserve_prior_attestation(database):
+    from test_statement_import_mybroker import FILENAME, fixture
+    from test_statement_import_source_cash_coverage import quiet_intent
+
+    from hermes_finance.persistence import CashBoundaryCoverage, MyBrokerImport
+    from hermes_finance.services.broker_sources import retire_source_file
+    from hermes_finance.services.source_cash_coverage import read_source_cash_coverage
+    from hermes_finance.services.source_intake import save_intake
+
+    with database.session_factory() as session:
+        intent = quiet_intent(session)
+        month = create_reporting_month(session, year=2030, month=1, snapshot_date=B)
+        month_id = month.id
+        intake = save_intake(
+            session, document=fixture(quiet=True), filename=FILENAME, request_id="original-quiet"
+        )
+    with TestClient(create_app(database=database)) as client:
+        change = dict(
+            kind="cash",
+            account_id=intent.account_id,
+            opening_date="2029-12-31",
+            closing_date=str(B),
+            all_report_channels_disclosed=True,
+            full_interval_no_omitted_crossing=True,
+            every_owner_crossing_enumerated=True,
+            source_and_legacy_conflicts_resolved=True,
+            zero_owner_cash_crossings=True,
+        )
+        _write(client, change)
+        with database.session_factory() as session:
+            identity = session.scalar(select(CashBoundaryCoverage.id))
+            assert read_source_cash_coverage(session, identity)["effective_state"] == "accepted"
+            retire_source_file(session, month_id=month_id, intake_id=intake["intake_id"])
+            assert session.scalar(select(MyBrokerImport.id)) is not None
+            coverage = read_source_cash_coverage(session, identity)
+            assert coverage["coverage_state"] == "unknown", coverage["blockers"]
+            assert coverage["history"][-1]["acceptance_state"] == "retired"
+        account = _read(client)["months"][0]["accounts"][0]
+        assert account["document"] == "missing"
+        assert account["cash"] == "unknown" and account["contributions_kopecks"] is None
+        retry = client.post(URL + "/preview", json=change)
+        assert "source_range_gap" in retry.json()["blockers"], retry.text
