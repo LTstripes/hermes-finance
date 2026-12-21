@@ -2875,3 +2875,26 @@ def test_sber_period_expansion_is_a_change_even_when_the_other_bank_is_partial(s
     upload(session, pdf, source="sber_pdf")
     after = diary_close.preview(session, month.id)
     assert after["changed"] and after["partial"] and after["expense_delta_kopecks"] == 0
+
+
+def test_rounded_split_offers_all_candidates_and_keeps_unrelated_payment(session):
+    from hermes_finance.services import diary_close
+
+    month = create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+    entry = create_expense_entry(
+        session,
+        reporting_month_id=month.id,
+        category="Продукты",
+        amount="100",
+        expense_type="mandatory",
+    )
+    named_upload(
+        session, csv_file(*(bank_row(amount=amount) for amount in ("40.10", "59.80", "8")))
+    )
+    data = diary.read_month_base(session, MONTH)
+    assert data["unresolved"] and len(data["month_link_candidates"][0]["operation_ids"]) == 3
+    parts = [row["id"] for row in data["operations"] if row["amount_kopecks"] in {4010, 5980}]
+    diary.create_link(session, entry.id, parts)
+    check = diary_close.preview(session, month.id)
+    assert check["status"] == "available" and check["diary_kopecks"] == 10790
+    assert check["linked_payments_kopecks"] == 9990 and check["rounding_delta_kopecks"] == -10

@@ -594,6 +594,26 @@ def _link_views(session: Session, month: str, rows: list[dict], window=None) -> 
     return result
 
 
+def _possible_split(rows: list[dict], target: int) -> bool:
+    """Suggest a same-category group. Never select a subset on the owner's behalf."""
+    if len(rows) < 2 or target <= 0:
+        return False
+    amounts = sorted(row["amount_kopecks"] for row in rows)
+    tolerance = 99 if target % 100 == 0 else 0
+    if abs(sum(amounts) - target) <= tolerance:
+        return True
+    low, high = 0, len(amounts) - 1
+    while low < high:
+        delta = amounts[low] + amounts[high] - target
+        if abs(delta) <= tolerance:
+            return True
+        if delta < 0:
+            low += 1
+        else:
+            high -= 1
+    return False
+
+
 def _read(
     session: Session,
     month: str,
@@ -734,14 +754,10 @@ def _read(
             and r["amount_kopecks"] > 0
             and normalize(r["category"]) == normalize(expense.category)
         ]
-        amounts = Counter(r["amount_kopecks"] for r in same_category)
-        target = expense.amount_kopecks
-        split_candidate = len(same_category) > 1 and (
-            abs(sum(a * n for a, n in amounts.items()) - target) < (100 if target % 100 == 0 else 1)
-            or any(amounts[target - a] > int(target == 2 * a) for a in amounts)
-        )
         candidate_ids = (
-            {r["id"] for r in same_category} if expense.is_recurring or split_candidate else set()
+            {r["id"] for r in same_category}
+            if expense.is_recurring or _possible_split(same_category, expense.amount_kopecks)
+            else set()
         )
         candidates = [
             r["id"]

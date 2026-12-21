@@ -667,6 +667,34 @@ describe("native month positions leaf", () => {
     ).toBe(true);
   });
 
+  it.each([
+    ["manual", "moex"],
+    ["t_invest", "manual"],
+    ["t_invest", null],
+  ])(
+    "sends only explicitly changed sources without rewriting a quote (%s to %s)",
+    async (source, selected) => {
+      const user = userEvent.setup();
+      const old = { ...position, price_source: source as string };
+      const { fetchMock } = setup({ "PATCH /api/positions/31": () => json(old) }, [old]);
+      await screen.findByText("Synthetic Fund");
+      await user.click(screen.getByRole("button", { name: "Действия для позиции Synthetic Fund" }));
+      await user.click(screen.getByRole("menuitem", { name: "Изменить" }));
+      const form = within(document.querySelector(".position-inline-edit") as HTMLElement);
+      const select = form.getByLabelText("Источник оценки");
+      expect(select).toHaveValue(source);
+      if (selected) await user.selectOptions(select, selected);
+      else fireEvent.change(form.getByLabelText("Количество"), { target: { value: "1.25" } });
+      await user.click(form.getByRole("button", { name: "Сохранить" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Сохранить" })).toBeNull());
+      const patch = fetchMock.mock.calls.find(([url]) => String(url) === "/api/positions/31");
+      const data = JSON.parse(String(patch?.[1]?.body));
+      expect(data.price_source).toBe(selected ?? undefined);
+      expect(data).not.toHaveProperty("price_date");
+      expect(data).not.toHaveProperty("market_price_per_unit");
+    },
+  );
+
   it("freezes every inline edit field until a delayed PATCH and readback complete", async () => {
     const gate = deferred();
     const revised = { ...position, quantity: "0.750000", updated_at: "2031-02-02T00:00:00Z" };

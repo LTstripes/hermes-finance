@@ -559,7 +559,8 @@ def test_pair_approved_sber_split_payments_and_manual_expense_match_month_and_le
         original = client.post(f"/api/months/{mid}/export/json")
         assert original.status_code == 200, original.text[:200]
         assert sum(
-            Decimal(row["amount"]["amount"]) for row in original.json()["derived"]["report"]["expense_rows"]
+            Decimal(row["amount"]["amount"])
+            for row in original.json()["derived"]["report"]["expense_rows"]
         ) == Decimal("97.90")
         current = second["months"][0]
         assert current["statement_income"] == {"vacation": "1000.00"}

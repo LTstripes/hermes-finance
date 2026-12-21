@@ -115,14 +115,14 @@ function changePrice(
   const normalized = normalizeMoneyInput(value);
   const changed =
     normalized !== null && toKopecks(normalized) !== valueKopecks(row.market_price_per_unit);
-  const manual = form.price_source === "manual";
+  const manual = form.price_source === "manual" || form.price_source === "t_invest";
   return {
     ...form,
     market_price: value,
     price_date: form.dateEdited || !manual ? form.price_date : changed ? snapshot : row.price_date,
     price_carry_reason: form.reasonEdited
       ? form.price_carry_reason
-      : changed || form.dateEdited
+      : changed || form.dateEdited || form.price_source !== row.price_source
         ? null
         : row.price_carry_reason,
   };
@@ -252,7 +252,7 @@ function editDraftFromPosition(row: PositionSnapshot): PositionDraft {
     average_cost: moneyAmount(row.average_cost_per_unit),
     market_price: moneyAmount(row.market_price_per_unit),
     accrued_interest: moneyAmount(row.accrued_interest),
-    price_source: row.price_source === "t_invest" ? "manual" : row.price_source,
+    price_source: row.price_source,
     price_date: row.price_date,
     price_carry_reason: row.price_carry_reason,
   };
@@ -703,9 +703,11 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
             ? {
                 market_price_per_unit: nextPrice,
                 price_date: editDraft.price_date,
-                price_source: nextSource === "t_invest" ? "manual" : nextSource,
+                price_source: nextSource,
               }
-            : {}),
+            : nextSource !== current.price_source
+              ? { price_source: nextSource }
+              : {}),
         },
         current.updated_at,
       );
@@ -1342,9 +1344,28 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                                       id={`pos-edit-${row.id}-source`}
                                       value={editDraft.price_source}
                                       onChange={(e) =>
-                                        setEditDraft({ ...editDraft, price_source: e.target.value })
+                                        setEditDraft({
+                                          ...editDraft,
+                                          price_source: e.target.value,
+                                          price_carry_reason:
+                                            editDraft.reasonEdited ||
+                                            e.target.value === row.price_source
+                                              ? editDraft.price_carry_reason
+                                              : null,
+                                        })
                                       }
                                     >
+                                      {row.price_source === "t_invest" && (
+                                        <option value="t_invest">
+                                          Т-Инвестиции
+                                          {editDraft.price_date !== row.price_date ||
+                                          (normalizeMoneyInput(editDraft.market_price) &&
+                                            toKopecks(editDraft.market_price) !==
+                                              valueKopecks(row.market_price_per_unit))
+                                            ? " → вручную"
+                                            : ""}
+                                        </option>
+                                      )}
                                       <option value="manual">Вручную</option>
                                       <option value="moex">Мосбиржа</option>
                                       <option value="alfa_pdf">Выписка Альфа-Банка</option>
@@ -1422,10 +1443,13 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
                               {showCurrency || !instrument?.currency
                                 ? ` · ${instrument?.currency ?? "валюта неизвестна"}`
                                 : ""}
+                              {!row.price_carry_reason &&
+                              !row.previous_price_same_date &&
+                              row.price_date !== defaultPriceDate
+                                ? ` · цена от ${formatDate(row.price_date)}`
+                                : ""}
                             </div>
-                            {(row.price_carry_reason ||
-                              row.price_date !== defaultPriceDate ||
-                              row.previous_price_same_date) && (
+                            {(row.price_carry_reason || row.previous_price_same_date) && (
                               <div className={styles.priceNotice}>
                                 Цена от {formatDate(row.price_date)}
                                 {row.price_carry_reason && ` · ${reasons[row.price_carry_reason]}`}

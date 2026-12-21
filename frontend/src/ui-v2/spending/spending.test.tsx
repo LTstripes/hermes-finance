@@ -234,6 +234,8 @@ it("lets a single entry replace two explicit payment parts, without selecting a 
       source: "sber_pdf",
       operation_date: "2026-10-20",
       description: `Платёж ${index + 1}`,
+      fingerprint: `part-${index}`,
+      ordinal: 1,
       amount_kopecks: value,
       currency: "RUR",
     })),
