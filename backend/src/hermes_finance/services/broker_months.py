@@ -890,7 +890,9 @@ def _projection(session, receipt):
                     [
                         str(getattr(row, c.name))
                         for c in model.__table__.columns
-                        if c.name not in {"updated_at", "notes"}
+                        # broker_month_v1 predates 0085. Even a NULL valuation
+                        # annotation would shift every accepted position's fields.
+                        if c.name not in {"updated_at", "notes", "price_carry_reason"}
                     ],
                 ]
             )

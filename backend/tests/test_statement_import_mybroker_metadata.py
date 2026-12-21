@@ -989,9 +989,63 @@ def test_metadata_preview_preserves_advisory_period_warnings(database, filename,
     ] * 2
 
 
+def _map_0082_positions(patch):
+    """Use the historical ORM column order, including its defaults, on a real 0082 database."""
+    from sqlalchemy import Column, ForeignKey, Table
+    from sqlalchemy.orm import registry
+
+    from hermes_finance.persistence import PositionSnapshot
+    from hermes_finance.services import (
+        broker_money_lifecycle,
+        broker_months,
+        broker_sources,
+        mybroker_import,
+        source_native,
+    )
+
+    mapper = registry()
+    columns = PositionSnapshot.__table__.columns
+    # Frozen order from 0082's mapper, not SQLite's physical column order.
+    names = (
+        "id reporting_month_id archived_from_period account_id instrument_id quantity "
+        "historical_instrument_type average_cost_per_unit_kopecks market_price_per_unit_kopecks "
+        "accrued_interest_kopecks market_value_kopecks cost_basis_kopecks unrealized_result_kopecks "
+        "source_import_id source_row_key native_contract_version bond_nkd_basis price_date "
+        "price_source manual_adjustment notes updated_at"
+    ).split()
+
+    @mapper.mapped
+    class LegacyPosition:
+        __tablename__ = "position_snapshots"
+        __table__ = Table(
+            __tablename__,
+            mapper.metadata,
+            *(
+                Column(
+                    column.name,
+                    column.type,
+                    *(ForeignKey(fk.column) for fk in column.foreign_keys),
+                    primary_key=column.primary_key,
+                    default=column.default.arg if column.default is not None else None,
+                )
+                for column in (columns[name] for name in names)
+            ),
+        )
+
+    for module in (
+        broker_months,
+        broker_sources,
+        broker_money_lifecycle,
+        mybroker_import,
+        source_native,
+    ):
+        patch.setattr(module, "PositionSnapshot", LegacyPosition)
+    return LegacyPosition
+
+
 @pytest.mark.parametrize("retired_before_upgrade", [False, True])
 def test_closed_funding_survives_legacy_upgrade_next_account_and_catalogue_notes(
-    tmp_path, retired_before_upgrade
+    tmp_path, retired_before_upgrade, monkeypatch
 ):
     from _migration_helpers import run_alembic
     from test_statement_import_historical_owner_flows import attest, section_cash_setup
@@ -1010,41 +1064,48 @@ def test_closed_funding_survives_legacy_upgrade_next_account_and_catalogue_notes
         MyBrokerCorrectionChange,
         ReportingMonth,
     )
+    from hermes_finance.services import broker_months
     from hermes_finance.services.accounts import create_account
     from hermes_finance.services.broker_identity_mappings import confirm_mapping
 
     path = tmp_path / "synthetic-notes.db"
     assert run_alembic(path, "upgrade", "0082_annual_tax_facts").returncode == 0
     db = create_database(path)
-    seed_broker_catalogue(db)
-    client, section, document, owner = section_cash_setup(db)
-    _section_accept(client, section, document, "first-sections")
-    month_id = section["reporting_month_id"]
-    with db.session_factory() as session:
-        reviewed = attest(session, owner)
-        money = MoneyIntent(
-            contract_version="broker_money_v1",
-            base_request_id=section["base_request_id"],
-            account_id=1,
-            reporting_month_id=month_id,
-            money_decisions=[
-                {
-                    "role": "account_funding",
-                    "seed": owner.seed.model_dump(),
-                    "owner_flow_intent": reviewed.model_dump(mode="json"),
-                }
-            ],
-        )
-        saved = _money_apply(session, money, [(FILENAME, document)], "funded")
-        original = saved["targets"][0]["target_id"]
-        if retired_before_upgrade:
-            from hermes_finance.persistence import Account
+    with monkeypatch.context() as patch:
+        position_0082 = _map_0082_positions(patch)
+        seed_broker_catalogue(db)
+        client, section, document, owner = section_cash_setup(db)
+        _section_accept(client, section, document, "first-sections")
+        month_id = section["reporting_month_id"]
+        with db.session_factory() as session:
+            reviewed = attest(session, owner)
+            money = MoneyIntent(
+                contract_version="broker_money_v1",
+                base_request_id=section["base_request_id"],
+                account_id=1,
+                reporting_month_id=month_id,
+                money_decisions=[
+                    {
+                        "role": "account_funding",
+                        "seed": owner.seed.model_dump(),
+                        "owner_flow_intent": reviewed.model_dump(mode="json"),
+                    }
+                ],
+            )
+            saved = _money_apply(session, money, [(FILENAME, document)], "funded")
+            original = saved["targets"][0]["target_id"]
+            if retired_before_upgrade:
+                from hermes_finance.persistence import Account
 
-            session.get(Account, 1).notes = "Legacy comment"
-            session.commit()
-        receipts = list(
-            session.execute(select(BrokerMonthApply.request_id, BrokerMonthApply.projection_json))
-        )
+                session.get(Account, 1).notes = "Legacy comment"
+                session.commit()
+            receipts = list(
+                session.execute(
+                    select(BrokerMonthApply.request_id, BrokerMonthApply.projection_json)
+                )
+            )
+            quantity = session.scalars(select(position_0082.quantity)).one()
+            assert quantity > 0
     db.engine.dispose()
     upgrade = run_alembic(path, "upgrade", "head")
     assert upgrade.returncode == 0, upgrade.stderr
@@ -1052,6 +1113,17 @@ def test_closed_funding_survives_legacy_upgrade_next_account_and_catalogue_notes
         assert receipts == list(
             session.execute(select(BrokerMonthApply.request_id, BrokerMonthApply.projection_json))
         )
+        from hermes_finance.persistence import PositionSnapshot
+
+        base = session.get(BrokerMonthApply, section["base_request_id"])
+        accepted_digest = json.loads(base.projection_json)["projection_digest"]
+        position = session.scalars(select(PositionSnapshot)).one()
+        assert position.quantity == quantity and position.price_carry_reason is None
+        assert broker_months._projection(session, base) == accepted_digest
+        position.market_value_kopecks += 1
+        session.flush()
+        assert broker_months._projection(session, base) != accepted_digest
+        session.rollback()
         if retired_before_upgrade:
             from test_statement_import_mybroker_endpoints import _money_decide
 
