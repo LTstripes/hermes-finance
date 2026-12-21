@@ -174,7 +174,14 @@ def position_value(session, row, month):
     ):
         return None, "position_invalid"
     if row.price_source == "manual" and (
-        row.price_carry_reason
+        (
+            row.price_carry_reason
+            and not (
+                row.price_carry_reason == "verified_date"
+                and row.price_date is not None
+                and row.price_date == month.snapshot_date
+            )
+        )
         or (row.price_date and month.snapshot_date and row.price_date < month.snapshot_date)
     ):
         return None, "stale_manual"

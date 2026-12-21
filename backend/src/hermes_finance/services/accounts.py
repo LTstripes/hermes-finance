@@ -133,7 +133,18 @@ def update_account(
 
     if normalized_name is not None:
         account.name = normalized_name
-    if normalized_account_type is not None:
+    if (
+        normalized_account_type is not None
+        and normalized_account_type.value != account.account_type
+    ):
+        # A later switch back must not restore consent for a different kind of account.
+        from hermes_finance.persistence_flows import RuleAccountBinding
+
+        binding = session.scalar(
+            select(RuleAccountBinding).where(RuleAccountBinding.account_id == account_id)
+        )
+        if binding is not None:
+            session.delete(binding)
         account.account_type = normalized_account_type.value
     if external_code is not None:
         account.external_code = normalized_external_code

@@ -42,6 +42,17 @@ def upgrade():
         sa.CheckConstraint("before_kopecks >= 0 AND after_kopecks >= 0"),
     )
     _create(
+        "rule_account_bindings",
+        sa.Column(
+            "account_id",
+            sa.Integer,
+            sa.ForeignKey("accounts.id", ondelete="CASCADE"),
+            nullable=False,
+            unique=True,
+        ),
+        sa.Column("token", sa.String(32), nullable=False),
+    )
+    _create(
         "reinvestment_rules",
         sa.Column("effective_from", sa.Date, nullable=False, unique=True),
         sa.Column("accounts_json", sa.Text, nullable=False),
@@ -49,6 +60,17 @@ def upgrade():
     _create(
         "income_allocations",
         sa.Column("income_key", sa.String(64), nullable=False, index=True),
+        sa.Column(
+            "cash_flow_id",
+            sa.Integer,
+            sa.ForeignKey("investment_cash_flows.id", ondelete="SET NULL"),
+        ),
+        sa.Column(
+            "deposit_id", sa.Integer, sa.ForeignKey("deposit_snapshots.id", ondelete="SET NULL")
+        ),
+        sa.Column("income_id", sa.Integer, sa.ForeignKey("income_entries.id", ondelete="SET NULL")),
+        sa.Column("fact_signature", sa.String(64), nullable=False),
+        sa.Column("source_signature", sa.String(64), nullable=False),
         sa.Column("allocations_json", sa.Text, nullable=False),
     )
 
@@ -57,6 +79,7 @@ def downgrade():
     tables = (
         "income_allocations",
         "reinvestment_rules",
+        "rule_account_bindings",
         "funding_observations",
         "reviewed_funding",
     )
