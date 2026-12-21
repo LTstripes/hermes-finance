@@ -96,7 +96,17 @@ export type DiaryLine = {
   cadence: Cadence;
   mortgage: MortgageKind | null;
   pending: boolean;
-  reason: "owner" | "schedule" | "report" | "mortgage" | "refund" | "lost_link" | "unclassified";
+  reason:
+    | "owner"
+    | "schedule"
+    | "report"
+    | "mortgage"
+    | "refund"
+    | "lost_link"
+    | "refund_excess"
+    | "refund_date"
+    | "refund_unverified"
+    | "unclassified";
   bucket: "ordinary" | "events" | "one_off" | "unknown";
   edit: Mark;
   recurring_hint: boolean;

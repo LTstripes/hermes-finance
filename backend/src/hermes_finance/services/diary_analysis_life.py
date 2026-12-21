@@ -106,6 +106,26 @@ def _ref(row):
     return row["month"] + ":" + row["ref"]
 
 
+def _refund_problem(purchase, claims):
+    if not purchase:
+        return "lost_link"
+    if (
+        purchase["value"] <= 0
+        or purchase["pending"]
+        or any(r["value"] >= 0 or r["pending"] for r in claims)
+    ):
+        return "refund_unverified"
+    if any(
+        purchase["month"] > r["month"]
+        or (purchase["date"] and r["date"] and purchase["date"] > r["date"])
+        for r in claims
+    ):
+        return "refund_date"
+    if purchase["value"] + _sum(claims) < 0:
+        return "refund_excess"
+    return None
+
+
 def _slice(row):
     if row["event"]:
         return "events"
@@ -149,6 +169,7 @@ class LifeLedger:
         self.rows = defaultdict(list)
         self.receipts = {}
         self.refs = {}
+        self.refund_claims = defaultdict(list)
         self.refunds = defaultdict(list)
         self.events = {}
         self.group_labels = {}
@@ -170,7 +191,25 @@ class LifeLedger:
             self._month(key)
         for row in self.receipts.values():
             if row["refund_receipt"]:
-                self._attach(row)
+                self.refund_claims[row["refund_receipt"]].append(row)
+        # Excluding then restoring a refund can invalidate the whole purchase group.
+        for receipt, claims in self.refund_claims.items():
+            purchase = self.receipts.get(receipt)
+            problem = _refund_problem(purchase, claims)
+            if problem:
+                for row in claims:
+                    row["reason"] = problem
+                    row["edit"]["refund_of"] = None
+                continue
+            self.refunds[receipt] = claims
+            for row in claims:
+                row.update(
+                    group=purchase["group"],
+                    event=purchase["event"],
+                    cadence=purchase["cadence"],
+                    reason="refund",
+                )
+                row["edit"]["refund_of"] = _ref(purchase)
 
     def category(self, name):
         # The aliases of all live diary categories are allocated before frozen/plan-only labels.
@@ -255,21 +294,6 @@ class LifeLedger:
             self.receipts[receipt] = row
             self.refs[_ref(row)] = row
 
-    def _attach(self, row):
-        purchase = self.receipts.get(row["refund_receipt"])
-        if not purchase or purchase["pending"]:
-            row["reason"] = "lost_link"
-            row["edit"]["refund_of"] = None
-            return
-        self.refunds[purchase["receipt"]].append(row)
-        row.update(
-            group=purchase["group"],
-            event=purchase["event"],
-            cadence=purchase["cadence"],
-            reason="refund",
-        )
-        row["edit"]["refund_of"] = _ref(purchase)
-
     def _large(self, row, group):
         linked = self.refunds[row["receipt"]]
         kind = {
@@ -350,6 +374,7 @@ class LifeLedger:
                         r["receipt"],
                         r["alias"],
                         r["edit"],
+                        r["refund_receipt"],
                         r["alias_group"],
                         r["cadence"],
                         r["pending"],
@@ -418,14 +443,13 @@ class LifeLedger:
 
 def _check_refund(life, row, pair):
     purchase = life.refs.get(pair)
-    if not purchase or purchase["value"] <= 0 or purchase["pending"] or row["pending"]:
+    claims = life.refund_claims[purchase["receipt"]] if purchase else []
+    problem = _refund_problem(purchase, [row, *(r for r in claims if r is not row)])
+    if problem in {"lost_link", "refund_unverified"}:
         raise ValueError("Выбери проведённую покупку и проведённый возврат.")
-    if purchase["month"] > row["month"] or (
-        purchase["date"] and row["date"] and purchase["date"] > row["date"]
-    ):
+    if problem == "refund_date":
         raise ValueError("Покупка не может быть позже возврата.")
-    previous = [r for r in life.refunds[purchase["receipt"]] if r is not row]
-    if purchase["value"] + row["value"] + _sum(previous) < 0:
+    if problem == "refund_excess":
         raise ValueError("Сумма возвратов превышает стоимость покупки.")
     return purchase["receipt"]
 
@@ -434,7 +458,7 @@ def _alias_preview(life, key, row, name):
     # A linked refund follows its original purchase even across months and accounts.
     moved = []
     for item in life.receipts.values():
-        source = life.receipts.get(item["refund_receipt"], item)
+        source = life.receipts[item["refund_receipt"]] if item["reason"] == "refund" else item
         if source["alias"] != row["alias"] or source["edit"]["group_name"]:
             continue
         if item["group"] != _group(source, name):

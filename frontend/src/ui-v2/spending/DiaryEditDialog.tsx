@@ -56,6 +56,8 @@ export function DiaryEditDialog({
   const [discard, askDiscard] = useState(false);
   const row = target === "threshold" ? null : target;
   const [draft, setDraft] = useState<Mark>(row?.edit ?? clear);
+  const [removeLink, setRemoveLink] = useState(false);
+  const disputed = row?.reason === "lost_link" || row?.reason.startsWith("refund_");
   const [threshold, setThreshold] = useState(initial.life.threshold);
   const [alias, setAlias] = useState(false);
   const [group, setGroup] = useState(row?.alias_group ?? "");
@@ -67,7 +69,7 @@ export function DiaryEditDialog({
   const dirty = row
     ? alias
       ? group !== (row.alias_group ?? "")
-      : JSON.stringify(row.edit) !== JSON.stringify(draft)
+      : removeLink || JSON.stringify(row.edit) !== JSON.stringify(draft)
     : threshold !== initial.life.threshold;
   const hasRefund = Boolean(draft.refund_of);
   const isNegative = row?.amount.startsWith("-");
@@ -213,6 +215,11 @@ export function DiaryEditDialog({
                     </option>
                   </Select>
                 </Field>
+              )}
+              {!alias && disputed && !dirty && (
+                <Button type="button" variant="ghost" onClick={() => setRemoveLink(true)}>
+                  Снять спорную связь с покупкой
+                </Button>
               )}
               {!alias && isNegative && (
                 <Field htmlFor="diary-refund" label="Вернули за покупку">
