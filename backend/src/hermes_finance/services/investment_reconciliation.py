@@ -44,6 +44,8 @@ class Holding:
     month_analysis: object | None = None
     unmatched_income: set = field(default_factory=set)
     result_gaps: set = field(default_factory=set)
+    income_history_complete: bool = True
+    accepted: set = field(default_factory=set)
 
     @cached_property
     def trade_events(self):
@@ -52,7 +54,8 @@ class Holding:
     @cached_property
     def purchases(self):
         return {
-            lot["id"]: f"purchase-{i}" for i, lot in enumerate(self.item.get("purchases") or (), 1)
+            lot["id"]: (f"purchase-{i}", lot["remaining_quantity"])
+            for i, lot in enumerate(self.item.get("purchases") or (), 1)
         }
 
     @property
@@ -75,6 +78,7 @@ class Review:
     linked: dict
     trades: list
     summaries: dict
+    mapping_pairs: set
 
 
 def exact_instruments(session, catalogue):
@@ -91,6 +95,8 @@ def exact_instruments(session, catalogue):
         if row.status == "effective":
             current[row.provider_identity] = row
     result = {}
+    pairs = set()
+    blocked = set()
     for item in catalogue.values():
         if not item.isin or not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", item.isin):
             continue
@@ -102,23 +108,25 @@ def exact_instruments(session, catalogue):
                 or link.observed_isin not in (None, item.isin)
                 or history[item.isin] != {item.id}
             ):
+                blocked.add(item.isin)
+                for identity in history[item.isin] - {item.id}:
+                    if identity in catalogue:
+                        pairs.add(tuple(sorted((identity, item.id))))
                 continue
         result[item.isin] = item
-    return result
+    return result, blocked, pairs
 
 
 def _holdings(session, overview, sources, exact, months, month, *, isin=None, conflicts=()):
     links = {row["scope"]: row.get("account_link") or {} for row in sources}
     settings = session.get(AppSettings, APP_SETTINGS_ID)
     start = settings.passive_income_history_start_month if settings else None
-    check = PayoutReconciliation(
-        session,
-        history_month_ids={
-            (m.year, m.month): m.id
-            for m in months
-            if not start or m.period_start.isoformat()[:7] >= start
-        },
-    )
+    income_months = {
+        (m.year, m.month): m.id
+        for m in months
+        if not start or m.period_start.isoformat()[:7] >= start
+    }
+    check = PayoutReconciliation(session, history_month_ids=income_months)
     rows = {}
     for index, raw in enumerate(overview["accounts"], 1):
         scope = raw["scope"]
@@ -126,6 +134,12 @@ def _holdings(session, overview, sources, exact, months, month, *, isin=None, co
         ref = f"source-account-{index}"
         account_id = link.get("financial_account_id") if link.get("status") == "linked" else None
         details = _account_details(session, raw)
+        begin = raw["period"]["start"] + timedelta(days=1)
+        end = raw["period"]["end"]
+        months_needed = (end.year - begin.year) * 12 + end.month - begin.month + 1
+        covered = sum(
+            (begin.year, begin.month) <= period <= (end.year, end.month) for period in income_months
+        )
         monthly = details
         if month:
             period = {"start": month.period_start - timedelta(days=1), "end": month.snapshot_date}
@@ -169,6 +183,7 @@ def _holdings(session, overview, sources, exact, months, month, *, isin=None, co
                 payments.get(code, []),
                 reasons,
                 month_analysis=monthly.get(code, {}).get("analysis"),
+                income_history_complete=covered == months_needed,
             )
     check.totals()
     for row in rows.values():
@@ -188,7 +203,7 @@ def _trace(trade, holding, execution_ref, instrument):
     evidence, core = trade["evidence"], trade["core"]
     active = trade["acceptance_state"] == "active" and not trade["conflicts"]
     event = holding.trade_events.get(trade["source_identity"]) if holding else None
-    purchase_ref = None
+    purchase_ref = remaining = None
     issues = set()
     cash = evidence.get("settlement_date") if active else None
     delivery = evidence.get("depo_settlement_date") if active else None
@@ -204,6 +219,8 @@ def _trace(trade, holding, execution_ref, instrument):
         issues.add("instrument_mapping_unconfirmed")
     elif not holding or not holding.analysis:
         issues.add("account_or_source_unavailable")
+    elif holding.reasons:
+        issues.update(holding.reasons)
     elif not all(
         str(holding.period[0]) < day <= str(holding.period[1]) for day in (cash, delivery)
     ):
@@ -216,8 +233,10 @@ def _trace(trade, holding, execution_ref, instrument):
     else:
         status = "included"
         if event.kind == "BUY":
-            purchase_ref = holding.purchases.get(purchase_identity(event.event_key))
-            if not purchase_ref:
+            purchase_ref, remaining = holding.purchases.get(
+                purchase_identity(event.event_key), (None, None)
+            )
+            if remaining is None:
                 issues.add("purchase_allocation_unproven")
     trace = {
         "execution_ref": execution_ref,
@@ -228,10 +247,13 @@ def _trace(trade, holding, execution_ref, instrument):
         "quantity": decimal_quantity(Decimal(core["quantity"]).copy_abs()),
         "return_status": status,
         "purchase_ref": purchase_ref,
+        "remaining_quantity": remaining,
         "reason_codes": sorted(issues),
     }
     if holding:
         holding.executions.append(trace)
+        if active:
+            holding.accepted.add(trade["source_identity"])
     return trace, event
 
 
@@ -307,6 +329,16 @@ def _reconcile(row, month, prior, movements):
         row.result_gaps.add("in_kind_value_unverified")
         reasons.add("in_kind_value_unverified")
     if source:
+        if any(
+            identity not in row.accepted
+            and event.current
+            and event.counted
+            and event.depository_settlement_date
+            and month.period_start <= event.depository_settlement_date <= month.snapshot_date
+            for identity, event in row.trade_events.items()
+        ):
+            unknown = True
+            reasons.add("source_execution_not_accepted")
         changes.extend(
             event.quantity_delta
             for event in source.events
@@ -332,7 +364,7 @@ def _reconcile(row, month, prior, movements):
         reasons.add("accepted_quantity_mismatch")
     if "snapshot_return_quantity_conflict" in reasons:
         row.result_gaps.add("snapshot_return_quantity_conflict")
-    if unknown:
+    if unknown and "source_execution_not_accepted" not in reasons:
         reasons.add("delivery_date_unknown")
     lots = row.item.get("purchases") or []
     for key in ("pnl", "buys", "sells"):
@@ -391,12 +423,15 @@ def _part(rows, key, *, valuation_date, same_period):
             ]
             booked = [int(p["amount_kopecks"]) for p in observed if p["cash_status"] == "booked"]
             known = sum(booked) if booked else None
+            # A verified booking can resolve attribution of an assumed clean
+            # credit. It cannot supply a zero for a missing source component.
             if (
-                metric.get("status") in ("supported", "provisional")
+                (metric.get("status") in ("supported", "provisional") or booked)
                 and len(booked) == len(observed)
                 and str(sum(booked)) == metric.get("value")
                 and row.account_id is not None
                 and row.analysis
+                and row.income_history_complete
                 and not (row.unmatched_income if kind is None else kind in row.unmatched_income)
             ):
                 value = sum(booked)
@@ -409,6 +444,13 @@ def _part(rows, key, *, valuation_date, same_period):
                 if row.result_gaps:
                     reasons.update(row.result_gaps)
                     value = None
+                    # Independently observed credits survive an unusable cost basis.
+                    if (
+                        row.analysis
+                        and item.get("payouts", {}).get("value") is not None
+                        and any(p["kind"] in {"dividend", "coupon"} for p in row.payments)
+                    ):
+                        known = item["payouts"]["value"]
                 else:
                     known = item.get("known_result", {}).get("value")
             if value is None:
@@ -476,12 +518,14 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
         None,
     )
     catalogue = {i.id: i for i in list_instruments(session)}
-    exact = exact_instruments(session, catalogue)
+    exact, blocked, mapping_pairs = exact_instruments(session, catalogue)
     holdings = _holdings(
         session, overview, sources, exact, months, month, isin=isin, conflicts=conflicts
     )
     linked = {}
     for row in holdings.values():
+        if row.isin in blocked:
+            row.reasons.add("instrument_mapping_unconfirmed")
         if None not in row.key:
             if row.key in linked:
                 row.reasons.add("source_account_identity_mapping_conflict")
@@ -516,7 +560,9 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
             monthly_executions(session, month.period_start, month.period_end), 1
         ):
             key = trade["account_id"], trade["instrument_id"]
-            instrument = catalogue.get(key[1])
+            instrument = exact.get(trade["core"]["isin"])
+            if instrument and instrument.id != key[1]:
+                instrument = None
             holding = linked.get(key)
             trace, event = _trace(trade, holding, f"execution-{i}", instrument)
             trades.append((trade, trace, event, holding))
@@ -535,4 +581,15 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
                 if row.account_id is None:
                     row.reasons.add("source_account_mapping_missing")
         summaries[code] = summarize(rows, month)
-    return Review(month, previous, catalogue, snapshots, prior, holdings, linked, trades, summaries)
+    return Review(
+        month,
+        previous,
+        catalogue,
+        snapshots,
+        prior,
+        holdings,
+        linked,
+        trades,
+        summaries,
+        mapping_pairs,
+    )

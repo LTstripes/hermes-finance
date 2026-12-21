@@ -239,6 +239,7 @@ test("ISIN totals preserve selected scope and show a monthly execution gap", asy
         quantity: "1",
         return_status: "unavailable",
         purchase_ref: null,
+        remaining_quantity: null,
         reason_codes: ["accepted_execution_missing_from_source"],
       },
     ],
@@ -268,6 +269,7 @@ test("ISIN totals preserve selected scope and show a monthly execution gap", asy
   const table = screen.getByRole("table", { name: "Учёт исполнений в доходности" });
   expect(table).toHaveTextContent("12.05.2030");
   expect(table).toHaveTextContent("№1");
+  expect(table).toHaveTextContent("Остаток покупки на 31.05.2030");
   expect(screen.getByText(/в истории выписок есть пропуски/)).toBeVisible();
   expect(table).toHaveTextContent("нет в выписке для расчёта");
   expect(table).not.toHaveTextContent("accepted_execution_missing_from_source");
