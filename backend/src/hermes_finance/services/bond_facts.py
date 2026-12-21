@@ -89,6 +89,8 @@ class Quote(Record):
     basis: Literal["clean", "dirty"]
     value: str = Field(pattern=r"^[0-9]{1,10}(\.[0-9]{1,8})?$")
     accrued_unit_kopecks: Kop | None = None
+    # Independent evidence about this broker's ending value, never inferred from price.
+    statement_basis: Literal["included", "excluded"] | None = None
     source: Source
 
 
@@ -130,7 +132,10 @@ class Bond(Record):
         if self.group and not self.group_source:
             raise ValueError("Укажи источник связи с группой")
         if self.offer_status == "none" and (
-            self.offer_date or self.offer_window_start or self.offer_window_end
+            self.offer_date
+            or self.offer_window_start
+            or self.offer_window_end
+            or self.offer_schedule
         ):
             raise ValueError("Проверь наличие оферты")
         if (
@@ -226,6 +231,21 @@ def _serial(obj):
     return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
+def _latest(rows):
+    current = {}
+    for row in rows:
+        if row.field == "offer_status" and json.loads(row.value_json) == "none":
+            for field in tuple(current):
+                if field in (
+                    "offer_date",
+                    "offer_window_start",
+                    "offer_window_end",
+                ) or field.startswith("offer_schedule."):
+                    del current[field]
+        current[row.field] = row
+    return current
+
+
 def review_batch(session, batch, today, *, confirm=None):
     if batch.checked_on > today:
         raise ValueError("Проверка датирована будущим")
@@ -244,7 +264,7 @@ def review_batch(session, batch, today, *, confirm=None):
     pending = []
     for bond in batch.instruments:
         changes = []
-        current = {row.field: row for row in by[bond.isin]}
+        current = _latest(by[bond.isin])
         if known[bond.isin] != 1:
             preview.append({"isin": bond.isin, "status": "unknown", "changes": []})
             continue
@@ -286,7 +306,7 @@ def review_batch(session, batch, today, *, confirm=None):
                     published_on=pub,
                     checked_on=batch.checked_on,
                 )
-                current[field] = row
+                current = _latest([*current.values(), row])
                 pending.append(row)
         preview.append(
             {
@@ -472,15 +492,15 @@ def bond_report(session, month, *, today, accounts=None, instruments=None, only_
         isin = key if isinstance(key, str) else None
         inst = pairs[0][1]
         rows = timelines.get(isin, [])
-        latest = {r.field: r for r in rows}
+        latest = _latest(rows)
         # Keep the original publication date on a recheck of unchanged evidence.
         dated = ("quote.", "schedule.", "offer_schedule.")
-        as_of = {
-            r.field: r
+        as_of = _latest(
+            r
             for r in rows
             if (r.published_on or r.checked_on) <= day
             and (not r.field.startswith(dated) or r.field.endswith("." + str(day)))
-        }
+        )
         latest = {
             k: r for k, r in latest.items() if not k.startswith(dated) or k.endswith("." + str(day))
         }

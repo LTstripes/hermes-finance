@@ -5,6 +5,7 @@ from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
+from test_statement_import_mybroker import database as database
 
 from hermes_finance.database import create_database
 from hermes_finance.main import create_app
@@ -208,9 +209,103 @@ def test_effective_yield_independent_cashflows(amortize):
     )
     assert Decimal(redemption_yield(facts, price, DAY)["percent"]) == 10
     assert redemption_yield(facts, price, DAY, offer=True)["percent"] is None
+    invalid = facts | dict(
+        offer_status="call",
+        offer_date="2032-01-31",
+        maturity_date="2031-01-31",
+        offer_schedule=facts["schedule"],
+    )
+    result = redemption_yield(invalid, price, DAY, offer=True)
+    assert result["percent"] is None and "offer_conflict" in result["reason_codes"]
     payments.pop()
     assert redemption_yield(facts, price, DAY)["percent"] is None
     assert (
         dated_quote(dict(price_date=str(DAY), unit="rub", value="990", basis="clean"), DAY, None)
         is None
     )
+
+
+def test_bond_statement_quote_requires_exact_document_date_price_and_convention(database):
+    from sqlalchemy import select
+    from test_statement_import_mybroker_endpoints import (
+        _broker_month_apply,
+        _broker_month_preview,
+        _broker_month_setup,
+        broker_month_xml,
+    )
+
+    from hermes_finance.services.flow_values import position_value
+
+    intent = _broker_month_setup(database, bond=True)
+    app = create_app(database)
+    app.state.quote_preview_clock = lambda: date(2030, 2, 2)
+    with TestClient(app) as http:
+        xml = broker_month_xml(bond=True).replace(
+            b'real_volume="1000.01"', b'real_volume="1000.00"'
+        )
+        plan = _broker_month_preview(http, intent, xml)
+        assert _broker_month_apply(http, intent, plan, xml).is_success
+
+        def evaluate(**updates):
+            quote = (
+                dict(
+                    price_date=str(DAY),
+                    unit="rub",
+                    basis="clean",
+                    value="100",
+                    accrued_unit_kopecks=125,
+                    source="https://example.org/terms",
+                )
+                | updates
+            )
+            bundle = dict(
+                schema="manual_bond_reference",
+                version=1,
+                checked_on="2030-02-01",
+                instruments=[{"isin": "RU000A000001", "quote": quote}],
+            )
+            preview = http.post(PREFIX + "/bonds/preview", json=bundle)
+            assert preview.is_success
+            assert http.post(
+                PREFIX + "/bonds/apply", json=dict(batch=bundle, token=preview.json()["token"])
+            ).is_success
+            with database.session_factory() as session:
+                month = session.get(ReportingMonth, intent["reporting_month_id"])
+                p = session.scalar(
+                    select(PositionSnapshot).where(
+                        PositionSnapshot.historical_instrument_type == "bond"
+                    )
+                )
+                assert p.market_price_per_unit_kopecks is None and p.bond_nkd_basis == "unknown"
+                return position_value(session, p, month)
+
+        unknown = (None, "bond_basis_unknown")
+        assert evaluate() == unknown
+        assert evaluate(price_date="2030-01-30", statement_basis="excluded") == unknown
+        assert evaluate(statement_basis="included") == unknown
+        assert evaluate(statement_basis="excluded", value="100.01") == unknown
+        assert evaluate(statement_basis="excluded") == (101250, None)
+        assert evaluate(statement_basis="included", basis="dirty") == (100000, None)
+
+
+def test_explicit_offer_cancellation_keeps_previous_observation_for_earlier_dates(client):
+    def submit(day, **facts):
+        item = dict(
+            isin=ISIN, terms_source="https://bond.example/offer", terms_published_on=day, **facts
+        )
+        batch = dict(schema="manual_bond_reference", version=1, checked_on=day, instruments=[item])
+        token = client.post(PREFIX + "/bonds/preview", json=batch).json()["token"]
+        assert client.post(PREFIX + "/bonds/apply", json=dict(batch=batch, token=token)).is_success
+
+    submit(
+        str(DAY),
+        offer_status="put",
+        offer_date="2032-01-31",
+        offer_window_start="2032-01-01",
+        offer_window_end="2032-01-20",
+    )
+    submit("2030-02-01", offer_status="none")
+    row = client.get(PREFIX + "/bonds").json()["records"][0]
+    assert row["known_at_snapshot"]["values"]["offer_date"] == "2032-01-31"
+    assert row["current"]["offer_status"] == "none"
+    assert not {"offer_date", "offer_window_start", "offer_window_end"}.intersection(row["current"])

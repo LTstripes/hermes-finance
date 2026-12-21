@@ -590,3 +590,41 @@ def test_reference_compaction_preserves_outlier_clocks_gaps_and_portfolio_scope(
     event["field_freshness"] = {"type": late}
     with pytest.raises(payloads.PayloadReferenceError):
         validate_freshness_refs(report)
+
+
+def test_partial_coupon_enrichment_and_missing_catalogue_still_have_scope():
+    from hermes_finance.services.ai_compact_review import _coverage, finish_review
+
+    incomplete = [{"from": "2023-08-01", "to": "2023-09-02"}]
+    detail = dict(
+        successful_windows=[{}],
+        failed_windows=[],
+        response_completeness="partial",
+        enrichment_successful_windows=[{}],
+        enrichment_failed_windows=incomplete,
+    )
+    view = _coverage({"events": {"status": "partial", "types": {"coupons": detail}}})["events"][
+        "types"
+    ]["coupons"]
+    assert (
+        view["enrichment_failed_windows"] == incomplete and view["enrichment_successful_count"] == 1
+    )
+    row = {"weighted_holding_days": "123.11223344"}
+    payload = {
+        "sections": {
+            "current_portfolio": {
+                "data": {"positions": [dict(instrument_ref="inst-01", quantity="5")]}
+            },
+            "instrument_reference_data": {"data": None},
+            "returns_summary": deepcopy(row),
+            "clean_returns": deepcopy(row),
+        },
+        "warnings": [],
+    }
+    finish_review(payload, detailed=False)
+    assert payload["reading_notes"]["portfolio"]["held"] == ["inst-01"]
+    assert (
+        payload["sections"]["returns_summary"]
+        == payload["sections"]["clean_returns"]
+        == {"weighted_holding_days": "123.1122"}
+    )

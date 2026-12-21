@@ -233,6 +233,10 @@ def _period(year: int, month: int) -> dict[str, int]:
 
 
 def _slug(prefix: str, name: str, used: set[str]) -> str:
+    from hermes_finance.services.ai_compact_review import scrub_label
+
+    if prefix not in ("flow", "linked-pair", "inst", "acct"):
+        name = scrub_label(name)
     base = re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-") or "item"
     candidate = f"{prefix}-{base}"
     index = 2

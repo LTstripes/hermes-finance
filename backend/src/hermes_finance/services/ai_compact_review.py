@@ -6,6 +6,15 @@ import re
 from collections import Counter
 from decimal import ROUND_HALF_UP, Decimal
 
+_PERSONAL_NUMBER = re.compile(r"\d(?:[\s_()\-]*\d){6,}")
+
+
+def scrub_label(value):
+    """Keep real dates readable, remove long numbers before slug or label generation."""
+    return _PERSONAL_NUMBER.sub(
+        lambda m: m[0] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", m[0]) else "…", value
+    )
+
 
 def _compact_times(row, profiles):
     times = row["field_freshness"]
@@ -33,6 +42,13 @@ def _coverage(item):
                 "successful_count": len(detail["successful_windows"]),
                 "failed_windows": detail["failed_windows"],
             }
+            if "enrichment_failed_windows" in detail or "enrichment_successful_windows" in detail:
+                result["events"]["types"][k].update(
+                    enrichment_successful_count=len(
+                        detail.get("enrichment_successful_windows", [])
+                    ),
+                    enrichment_failed_windows=detail.get("enrichment_failed_windows", []),
+                )
     return result
 
 
@@ -44,8 +60,24 @@ def _deidentify(report):
         elif isinstance(node, list):
             return [visit(v, k) for v in node]
         elif isinstance(node, str):
-            if k in {"account_name", "name", "short_name"} and re.search(r"(?:\d[ -]?){7,}", node):
-                return re.sub(r"(?:\d[ -]?){7,}", "…", node)
+            if k.endswith("_name") or k in {
+                "name",
+                "label",
+                "category",
+                "destination",
+                "description",
+                "title",
+                "note",
+                "notes",
+                "comment",
+                "event_note",
+                "text",
+                "message",
+                "alias",
+                "group_name",
+                "monthly_comments",
+            }:
+                return scrub_label(node)
         return node
 
     visit(report)
@@ -74,11 +106,12 @@ def finish_review(report, *, detailed):
     active = {
         r["instrument_ref"] for r in portfolio.get("positions", []) if Decimal(r["quantity"]) > 0
     }
-    by_state = {"held": [], "not_in_snapshot": []}
+    by_state = {"held": sorted(active), "not_in_snapshot": []}
     section = report["sections"]["instrument_reference_data"]["data"] or {}
     for row in section.get("instruments", []):
         ref = row["instrument_ref"]
-        by_state["held" if ref in active else "not_in_snapshot"].append(ref)
+        if ref not in active:
+            by_state["not_in_snapshot"].append(ref)
         if not detailed:
             _compact_times(row, profiles)
             row["coverage"] = _coverage(row["coverage"])
@@ -93,7 +126,7 @@ def finish_review(report, *, detailed):
             else:
                 grouped[key] = w
         report["warnings"] = list(grouped.values())
-        _round_derived(report["sections"]["clean_returns"])
+        _round_derived(report["sections"])
     report["reading_notes"] = {
         "detail": "full" if detailed else "compact",
         "freshness_profiles": profiles,

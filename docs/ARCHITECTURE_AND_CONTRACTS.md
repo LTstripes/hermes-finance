@@ -15363,7 +15363,7 @@ Read-only `GET /api/export/ai-spending-review/period` returns `first`, `last`
 and the distinct count `months` across uploads and report expenses. An empty
 history has null endpoints and zero months.
 
-[Spending schema 1.2.0](schemas/ai_spending_review.v1_2.schema.json) uses RUB decimal
+[Spending schema 1.3.0](schemas/ai_spending_review.v1_3.schema.json) uses RUB decimal
 strings and an offset-aware `generated_at`. Each `statement_coverage` item describes
 one uploaded bank account with its own date intervals and completeness. Sber PDF
 credits are grouped by kind in `statement_income`. Compare them with monthly
@@ -15387,7 +15387,7 @@ An empty history returns 404 with `no_spending_history`.
   already reduce these amounts. Confirmed links count once. Adding the
   financial review’s budget to these amounts would double-count expenses.
 - The file includes category labels, which can contain user-entered text.
-  The separate download omits individual transactions. Both modes omit
+  The separate download includes large purchases. Only the pair includes the full contribution ledger. Both modes omit
   counterparties, notes, account details, source files and internal identifiers.
 
 ### Paired financial and spending reviews
@@ -15420,9 +15420,9 @@ is unknown. Raw expense entries retain their manual origin.
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.8.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.10.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.9.0`](schemas/ai_financial_review.v3_9.schema.json) with
+[`3.11.0`](schemas/ai_financial_review.v3_11.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -15448,7 +15448,8 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.8.0`](schemas/ai_financial_review.v3_8.schema.json).
+**Ordinary download schema** [`3.10.0`](schemas/ai_financial_review.v3_10.schema.json).
+Saved [3.8.0](schemas/ai_financial_review.v3_8.schema.json), [3.9.0](schemas/ai_financial_review.v3_9.schema.json) and [spending 1.2.0](schemas/ai_spending_review.v1_2.schema.json) files retain their original contracts.
 Previous [3.6.0](schemas/ai_financial_review.v3_6.schema.json) and [3.7.0](schemas/ai_financial_review.v3_7.schema.json) schemas remain unchanged.
 The [synthetic 3.6.0 report](schemas/ai_financial_review.v3_6.synthetic.json) uses
 the compact mode.
@@ -16436,3 +16437,60 @@ GET `/api/performance/flows/income-routes?month_id=...` и `flow_review.income_r
 Поле `purchase_within_rule` входит в `by_rule`. Показатели `confirmed_purchase` и
 `confirmed_operations` уточняют уже распределённые суммы. В JSON имена сумм имеют
 суффикс `_kopecks`. Остаток на дату в `savings` не входит в распределение за месяц.
+
+### Условия сбережений и подтверждённые наблюдения (#1436–1438)
+
+Миграция 0089 продолжает 0088 и хранит дополнения отдельно от снимков.
+GET `/api/owner-reference/savings/{month_id}` возвращает состояние на дату
+снимка. PUT `/api/owner-reference/savings/accounts/{account_id}` требует
+`confirmed`, `terms.effective_on` и сверки `previous_id`. Последующее
+наблюдение не переписывает снимки и существующие подтверждения. Дата —
+календарный день. Для фиксированного срока достаточно даты окончания.
+Отсутствие условия и бессрочный договор различаются. В JSON передаются
+коды назначения, доступности и договора, без свободных пояснений из
+карточки условий. Переходы договора не создают проводок.
+
+Локальный пакет `manual_bond_reference` версии 1 проходит POST
+`/api/owner-reference/bonds/preview`. Подтверждение на `/bonds/apply`
+повторно сверяет тот же пакет и токен с текущей историей. Только
+единственное совпадение ISIN с облигацией допускает запись. Валюта,
+остаточный номинал, амортизация и условия оферты проверяются раздельно.
+Явная отмена оферты снимает прежние даты и графики для последующих
+оценок. Датированные наблюдения и их источники сохраняются.
+При известных датах публикации условия могут действовать на более ранний
+снимок. Остальные дополнения выделены в `subsequent_observations`.
+Проверка карточек локальная. Дата очередной квартальной проверки
+рейтингов не определяет свежесть котировки.
+
+В `quote` указываются `price_date`, `source`, единица `rub` или `percent`,
+`value` десятичной строкой и база `clean` или `dirty`. Для чистой цены нужен
+`accrued_unit_kopecks`. Для процентов нужен остаточный номинал на дату.
+В исходном отчёте бывает только итог позиции. Если документально известен
+порядок учёта НКД брокером, к котировке можно добавить `statement_basis`
+(`included` или `excluded`). При неизвестном порядке поле пропускают.
+Для оценки на границе проверяются действующая связь с выпиской, счёт,
+количество, дата, тип, валюта и равенство подтверждённой цены, умноженной
+на количество, сумме выписки на указанной базе. Одна котировка без
+подтверждения базы не заменяет эту сверку. НКД входит в полную стоимость
+ровно один раз. Подтверждённый итог не используется для подстановки цены
+за штуку. Доходность к погашению или оферте считается отдельно по полной
+цене и датированному графику в копейках на одну бумагу, по эффективной
+годовой ставке с фактическими днями и базой 365, до налогов и комиссий.
+Неполный график, неизвестные будущие купоны, конфликт сумм или условия
+оферты за датой погашения исключают зависимую метрику.
+
+### Чтение компактного отчёта (#1448)
+
+`detailed_reference=true` сохраняет все границы запросов и даты полей.
+Параметр независим от `include_purchases`. В обычном режиме
+`freshness_ref` — индекс с нуля в `reading_notes.freshness_profiles`.
+Примени `checked_at` к перечисленным полям и добавь оставшиеся
+`field_freshness`. Индекс и непересечение проверяются при чтении.
+В успешных окнах передаются количества. Неудачные интервалы сохраняются
+отдельно для основного запроса и уточнений купонов. При неизвестной дате
+выпуска сохранён прежний поиск за 30 лет, его старт не задаёт дату выпуска
+или владения. Все сохранённые события остаются в файле. `held` определяется
+снимком независимо от наличия карточек. Отсутствие бумаги в снимке
+не доказывает продажу. Одинаковые предупреждения сохраняют области
+в `additional_scopes`. Время владения для чтения округляется до четырёх
+знаков по HALF_UP. Денежные расчёты и исходные измерения не изменяются.

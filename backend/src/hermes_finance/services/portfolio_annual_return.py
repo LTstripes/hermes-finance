@@ -152,7 +152,7 @@ def calculate(histories):
         ),
         "first_operation_date": first,
         "valuation_date": end,
-        "weighted_holding_days": None if days is None else str(days),
+        "weighted_holding_days": None if days is None else format(days, "f"),
         "eligibility_basis": "capital_weighted_holding_days",
     }
 

@@ -805,7 +805,10 @@ def _annotate_capital_goal(goal: dict[str, object]) -> None:
 
 
 def _key_slug(value: object, *, fallback: str, used: set[str], max_length: int) -> str:
-    raw = value if isinstance(value, str) else ""
+    from hermes_finance.services.ai_compact_review import scrub_label
+
+    raw = scrub_label(value) if isinstance(value, str) else ""
+    fallback = scrub_label(fallback)
     candidate = re.sub(r"[^a-z0-9]+", "_", raw.lower()).strip("_")
     if not candidate or not candidate[0].isalpha():
         candidate = re.sub(r"[^a-z0-9]+", "_", fallback.lower()).strip("_") or "item"

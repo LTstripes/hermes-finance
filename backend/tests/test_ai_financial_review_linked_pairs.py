@@ -622,3 +622,27 @@ def test_invalid_canonical_linked_pair_fails_whole_report_closed(
     assert "linked_pairs" not in body
     assert "account_id" not in response.text
     assert "debt_id" not in response.text
+
+
+@pytest.mark.parametrize("detail", [True, False])
+def test_review_masks_numbers_in_allocation_labels_debts_and_export_refs(app_context, detail):
+    client, db = app_context
+    with db.session_factory() as session:
+        month = _month(session, year=2038, month=5)
+        for suffix in ("123456789", "987654321"):
+            _linked_pair(
+                session,
+                month_id=month.id,
+                account_name="Broker " + suffix,
+                asset_balance="100.00",
+                debt_name="Balance " + suffix,
+                debt_balance="10.00",
+            )
+        close_reporting_month(session, month.id)
+    resp = client.get("/api/export/ai-financial-review/json", params={"detailed_reference": detail})
+    assert resp.status_code == 200
+    assert "123456789" not in resp.text and "987654321" not in resp.text
+    report = resp.json()
+    _assert_report_privacy(report)
+    pairs = report["sections"]["current_capital"]["data"]["linked_pairs"]
+    assert len({item["debt_ref"] for item in pairs}) == len({item["ref"] for item in pairs}) == 2

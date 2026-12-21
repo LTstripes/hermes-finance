@@ -48,6 +48,37 @@ def rounded(n):
     return int(Decimal(n).to_integral_value(rounding=ROUND_HALF_UP))
 
 
+def _statement_quote(session, isin, day, nominal, total, qty):
+    """Only a dated statement convention and an independently matching price can fill a native gap."""
+
+    def quotes():
+        return {
+            row.isin: json.loads(row.value_json)
+            for row in session.scalars(
+                select(BondFact)
+                .where(BondFact.field == "quote." + day.isoformat(), BondFact.published_on == day)
+                .order_by(BondFact.id)
+            )
+        }
+
+    raw = snapshot_read_result(session, "bond_statement_quotes", day, quotes).get(isin)
+    if not raw or raw.get("statement_basis") not in ("included", "excluded"):
+        return None
+    price = dated_quote(raw, day, nominal)
+    if not price:
+        return None
+    included = raw["statement_basis"] == "included"
+    reported = price["dirty_unit_kopecks" if included else "clean_unit_kopecks"]
+    if not reported or rounded(reported * qty) != total:
+        return None
+    return {
+        **price,
+        "source": "broker_statement_with_confirmed_quote",
+        "basis": "dirty" if included else "clean",
+        "full_value_kopecks": rounded(price["dirty_unit_kopecks"] * qty),
+    }
+
+
 def bond_price_basis(session, position, month, *, instrument=None):
     inst = instrument or session.get(Instrument, position.instrument_id)
     p = position
@@ -87,6 +118,17 @@ def bond_price_basis(session, position, month, *, instrument=None):
     nkd = p.accrued_interest_kopecks
     native = p.price_source == "broker_statement_native"
     if native and p.bond_nkd_basis not in ("included", "excluded"):
+        if inst.isin and p.bond_nkd_basis == "unknown" and unit is None and nkd is None:
+            confirmed = _statement_quote(
+                session,
+                inst.isin.strip().upper(),
+                month.snapshot_date,
+                result["nominal_kopecks"],
+                total,
+                qty,
+            )
+            if confirmed:
+                return result | confirmed
         reasons.append("bond_valuation_basis_unknown")
         return result
     if native and p.bond_nkd_basis == "included":
@@ -192,6 +234,8 @@ def redemption_yield(facts, basis, day, *, offer=False):
         ):
             reasons.append("offer_window_unverified")
     end = facts.get("offer_date" if offer else "maturity_date")
+    if offer and end and facts.get("maturity_date") and end > facts["maturity_date"]:
+        reasons.append("offer_conflict")
     if not end or end <= day.isoformat():
         reasons.append("redemption_date_missing")
     schedule = facts.get("offer_schedule" if offer else "schedule")
