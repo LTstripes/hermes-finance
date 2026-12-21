@@ -80,6 +80,7 @@ def _environment(
             quantity=1,
             average_cost_per_unit=value,
             market_price_per_unit=value,
+            accrued_interest="0.00",
             price_date=month.snapshot_date,
         )
         create_deposit_snapshot(
@@ -444,6 +445,7 @@ def _account_history(
                 quantity=1,
                 average_cost_per_unit=value,
                 market_price_per_unit=value,
+                accrued_interest="0.00",
                 price_date=START,
             )
             create_deposit_snapshot(
@@ -472,6 +474,7 @@ def _account_history(
             quantity=1,
             average_cost_per_unit=value,
             market_price_per_unit=value,
+            accrued_interest="0.00",
             price_date=END,
         )
         create_deposit_snapshot(

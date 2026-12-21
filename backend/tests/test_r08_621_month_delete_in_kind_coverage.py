@@ -145,6 +145,7 @@ def test_public_performance_stays_unavailable_after_in_kind_month_delete(tmp_pat
                 quantity=1,
                 average_cost_per_unit=value,
                 market_price_per_unit=value,
+                accrued_interest="0.00",
                 price_date=month.snapshot_date,
             )
             create_deposit_snapshot(

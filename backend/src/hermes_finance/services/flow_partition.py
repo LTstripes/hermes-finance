@@ -2,8 +2,17 @@
 
 from hermes_finance.services import broker_money
 from hermes_finance.services.broker_money_ownership import owners
-from hermes_finance.services.broker_statement_money import effective_internal_funding
+from hermes_finance.services.broker_statement_money import (
+    effective_internal_funding,
+    ignored_statement_reason,
+)
 from hermes_finance.statement_import.mybroker import digest
+
+
+def excluded_role(session, source, row):
+    return {"broker_fee_excluded": "account_fee", "broker_promo_gift_excluded": "broker_bonus"}.get(
+        ignored_statement_reason(session, source, row)
+    )
 
 
 def extra_authority(session, account_id, scoped):
@@ -13,6 +22,10 @@ def extra_authority(session, account_id, scoped):
         key = (source, "money", row["ordinal"])
         occurrence = dict(import_id=source, section="money", ordinal=row["ordinal"])
         found = owners(session, [occurrence])
+        if not found and row["kind"] == "unsupported":
+            role = excluded_role(session, source, row)
+            if role:
+                by_key[key] = dict(role=role, target=None, proof=digest(row))
         if len(found) != 1 or found[0]["row_fingerprint"] != digest(row):
             continue
         role = found[0]["role"]

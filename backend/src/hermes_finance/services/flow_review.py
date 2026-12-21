@@ -152,6 +152,7 @@ def _documents(session, start, end):
 
 def _document_for_month(session, rows, first, last, owned):
     from hermes_finance.services.broker_money_ownership import owners
+    from hermes_finance.services.flow_partition import excluded_role
 
     ranges = []
     matched = []
@@ -175,7 +176,9 @@ def _document_for_month(session, rows, first, last, owned):
                     day=item["date"],
                     document=source.id,
                     ordinal=item["ordinal"],
-                    purpose=labels[0]["role"] if len(labels) == 1 else "",
+                    purpose=labels[0]["role"]
+                    if len(labels) == 1
+                    else (excluded_role(session, source.id, item) or ""),
                     amount_kopecks=str(_minor(item["amount"], signed=True)),
                     currency=item["currency"],
                     confirmed=effective,
