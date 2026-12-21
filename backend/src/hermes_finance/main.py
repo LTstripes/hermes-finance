@@ -42,6 +42,7 @@ from hermes_finance.api.expected_flows import router as expected_flows_router
 from hermes_finance.api.expenses import router as expenses_router
 from hermes_finance.api.exports import router as exports_router
 from hermes_finance.api.external_flows import router as external_flows_router
+from hermes_finance.api.flow_review import router as flow_review_router
 from hermes_finance.api.freshness_provenance import router as freshness_provenance_router
 from hermes_finance.api.goals import router as goals_router
 from hermes_finance.api.historical_endpoints import router as historical_endpoints_router
@@ -204,6 +205,7 @@ def create_app(
     application.include_router(performance_readiness_router)
     application.include_router(performance_preparation_router)
     application.include_router(historical_membership_router)
+    application.include_router(flow_review_router)
     application.include_router(performance_valuation_capture_router)
     application.include_router(performance_attribution_router)
     application.include_router(portfolio_xirr_router)

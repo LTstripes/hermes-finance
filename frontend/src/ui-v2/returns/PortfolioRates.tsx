@@ -125,6 +125,20 @@ export function PortfolioRates({ data }: { data: SelectedRates }) {
           <Link to={review}>Проверить состав счетов</Link>
         </div>
       )}
+      {validDetailPeriod(data.period) && !params.has("scope") && (
+        <div>
+          <Link
+            to={`${performanceDetailHref({
+              ...data.period,
+              scope: "portfolio",
+              accountId: null,
+              view: "accounts",
+            })}#funding-review`}
+          >
+            Сверить вводы и выводы по портфелю
+          </Link>
+        </div>
+      )}
       {data.estimate && data.xirr.value !== null && (
         <small className={styles.meta}>Годовая ставка предварительная.</small>
       )}

@@ -348,6 +348,7 @@ function PreparationForms({
   locked: boolean;
   save: Save;
 }) {
+  const { search } = useLocation();
   const [editing, setEditing] = useState<ExternalFlow | null | undefined>(undefined);
   return (
     <>
@@ -408,14 +409,21 @@ function PreparationForms({
           ))}
         </ul>
       )}
-      <button
-        type="button"
-        className={styles.inlineButton}
-        disabled={locked}
-        onClick={() => setEditing(null)}
-      >
-        Добавить операцию
-      </button>
+      {data.has_statement_crossings ? (
+        <p>
+          В выписке уже есть движения этого счёта.{" "}
+          <Link to={{ search, hash: "#funding-review" }}>Сверить их и подтвердить полноту</Link>.
+        </p>
+      ) : (
+        <button
+          type="button"
+          className={styles.inlineButton}
+          disabled={locked}
+          onClick={() => setEditing(null)}
+        >
+          Добавить операцию
+        </button>
+      )}
       {editing !== undefined ? (
         <FlowForm
           key={editing?.id ?? "new"}
@@ -427,7 +435,9 @@ function PreparationForms({
           cancel={() => setEditing(undefined)}
         />
       ) : null}
-      <CoverageForm kind="cash" data={data} locked={locked} save={save} />
+      {!data.has_statement_crossings && (
+        <CoverageForm kind="cash" data={data} locked={locked} save={save} />
+      )}
       <h4>Известные неденежные движения</h4>
       {data.movements.length === 0 ? (
         <p>Записей нет; проверь источник отдельно от денежных операций.</p>

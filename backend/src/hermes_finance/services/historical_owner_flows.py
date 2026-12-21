@@ -153,7 +153,7 @@ def _bookkeeping_sources(evidence):
     }
 
 
-def _build(session, intent, *, frozen_bookkeeping=None):
+def _build(session, intent, *, frozen_bookkeeping=None, initially_unassigned=False):
     """Discover all accepted reports covering the source date for this account.
 
     Equality only discovers a cohort to review. It never establishes identity.
@@ -193,7 +193,7 @@ def _build(session, intent, *, frozen_bookkeeping=None):
             and m.hermes_account_id == intent.account_id
         }
         account = session.get(Account, intent.account_id)
-        if account is None or account.account_type != "brokerage":
+        if account is None or account.account_type not in {"brokerage", "iis"}:
             blockers.add("brokerage_account_required")
         from hermes_finance.services import mybroker_import
 
@@ -307,6 +307,16 @@ def _build(session, intent, *, frozen_bookkeeping=None):
             and m.effective_from <= day
             and (m.effective_to is None or m.effective_to >= day)
         ]
+        # v2+ account evidence explicitly excludes tracked transfers. First
+        # recording an unambiguous finite roster cannot change that account
+        # crossing. Existing membership dependencies remain bound exactly.
+        if (
+            initially_unassigned
+            and intent.evidence_version in SOURCE_CASH_FLOW_CONTRACTS
+            and len(membership) == 1
+            and membership[0]["effective_to"] != "None"
+        ):
+            membership = []
         legacy_rows = [
             f
             for f in _rows(session, ExternalFlow)
@@ -623,7 +633,10 @@ def _read_historical_owner_flow(session: Session, flow_id: str):
         if evidence["contract_version"] != frozen.evidence_version or frozen.claims is None:
             raise ValueError("invalid_acceptance")
         rebuilt, reasons, _, _ = _build(
-            session, frozen, frozen_bookkeeping=_bookkeeping_sources(evidence)
+            session,
+            frozen,
+            frozen_bookkeeping=_bookkeeping_sources(evidence),
+            initially_unassigned=not evidence["dependencies"]["membership"],
         )
         blockers.extend(reasons)
         if (
