@@ -9,6 +9,25 @@ from hermes_finance.services.broker_statement_money import (
 from hermes_finance.statement_import.mybroker import digest
 
 
+def statement_balance(document, aliases):
+    """Reconcile the complete original, even for a clipped coverage interval."""
+    from hermes_finance.services.broker_months import _minor
+
+    balances = [row for row in document["rub_money"] if row["source_account"] in aliases]
+    if len(balances) != 1:
+        return None
+    opening = _minor(balances[0]["beginning_amount"], signed=True)
+    closing = _minor(balances[0]["ending_amount"], signed=True)
+    if opening is None or closing is None:
+        return None
+    postings = sum(
+        _minor(row["amount"], signed=True)
+        for row in document["money"]
+        if row["source_account"] in aliases and row["currency"] == "RUB"
+    )
+    return closing - opening == postings
+
+
 def excluded_role(session, source, row):
     return {"broker_fee_excluded": "account_fee", "broker_promo_gift_excluded": "broker_bonus"}.get(
         ignored_statement_reason(session, source, row)

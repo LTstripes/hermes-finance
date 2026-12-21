@@ -302,8 +302,6 @@ def _coverage(session, change):
     )
     if not documents[change.account_id]:
         blockers.add("source_range_gap")
-    if any(balance is False for _, _, balance in documents[change.account_id]):
-        blockers.add("balance_mismatch")
     if plan["candidate_action"] == "noop":
         blockers.add("already_confirmed")
     return dict(

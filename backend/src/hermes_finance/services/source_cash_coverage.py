@@ -253,6 +253,11 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
                 blockers.add("source_integrity_or_version")
             # Opaque sections cannot be scoped more finely than the full range.
             if intersects:
+                if contract == REVIEWED_CONTRACT:
+                    from hermes_finance.services.flow_partition import statement_balance
+
+                    if statement_balance(document, relevant_aliases) is False:
+                        blockers.add("balance_mismatch")
                 if contract == LEGACY_CONTRACT:
                     blockers.update(document["syntax_blockers"])
                 else:
@@ -303,7 +308,7 @@ def inventory(session, account_id, a, b, *, retained=None, contract=CONTRACT):
                     scoped_money.append((source.id, row))
                     if row["currency"] != "RUB":
                         blockers.add("source_currency_unsupported")
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, ArithmeticError):
             blockers.add("source_envelope_invalid")
     source_union, gaps = _union_and_gaps(ranges, start, b)
     if gaps:

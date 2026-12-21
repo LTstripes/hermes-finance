@@ -112,6 +112,8 @@ def _positions(session, start, end, accounts):
 
 def _documents(session, start, end):
     """Disclose unresolved rows individually. They never enter a subtotal."""
+    from hermes_finance.services.flow_partition import statement_balance
+
     docs = defaultdict(list)
     retired = retired_import_ids(session)
     for source in session.scalars(
@@ -131,20 +133,7 @@ def _documents(session, start, end):
                     if m["kind"] == "account" and m["hermes_id"] == account
                 }
                 items = [row for row in document["money"] if row["source_account"] in aliases]
-                balances = document["rub_money"]
-                reconciled = None
-                if (
-                    len(balances) == 1
-                    and balances[0]["source_account"] in aliases
-                    and all(i["currency"] == "RUB" for i in items)
-                ):
-                    opening = _minor(balances[0]["beginning_amount"], signed=True)
-                    closing = _minor(balances[0]["ending_amount"], signed=True)
-                    if opening is not None and closing is not None:
-                        reconciled = closing - opening == sum(
-                            _minor(i["amount"], signed=True) for i in items
-                        )
-                docs[account].append((source, items, reconciled))
+                docs[account].append((source, items, statement_balance(document, aliases)))
         except (ValueError, KeyError, TypeError, MyBrokerError, ArithmeticError):
             continue
     return docs
