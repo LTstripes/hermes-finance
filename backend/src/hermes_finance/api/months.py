@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from hermes_finance.api.market_data import moscow_today
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.database import coherent_read_snapshot
+from hermes_finance.persistence import MonthDiaryExpense
 from hermes_finance.services.intentional_empty_close import (
     IntentionalEmptyCloseCommand,
     close_intentionally_empty_month,
@@ -120,12 +121,20 @@ def create_month(
     return ReportingMonthResponse.model_validate(month)
 
 
-@router.get("/{month_id}", response_model=ReportingMonthResponse)
+class MonthDetail(ReportingMonthResponse):
+    expense_basis: Literal["diary"] | None = None
+
+
+@router.get("/{month_id}", response_model=MonthDetail, response_model_exclude_none=True)
 def get_month(
     month_id: int,
     session: Session = Depends(session_for_request),
 ) -> ReportingMonthResponse:
-    return ReportingMonthResponse.model_validate(get_reporting_month(session, month_id))
+    with coherent_read_snapshot(session):
+        result = MonthDetail.model_validate(get_reporting_month(session, month_id))
+        if session.get(MonthDiaryExpense, month_id) is not None:
+            result.expense_basis = "diary"
+        return result
 
 
 @router.patch("/{month_id}", response_model=ReportingMonthResponse)

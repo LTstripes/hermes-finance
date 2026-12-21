@@ -355,6 +355,7 @@ def _expense_rows(session: Session, month: str) -> list[ExpenseEntry]:
             select(ExpenseEntry)
             .join(ReportingMonth, ExpenseEntry.reporting_month_id == ReportingMonth.id)
             .where(ReportingMonth.year == year, ReportingMonth.month == number)
+            .where(ExpenseEntry.actual_fact_origin.is_distinct_from("clone_template_v1"))
             .order_by(ExpenseEntry.id)
         )
     )
@@ -434,6 +435,8 @@ class HistoryWindow:
         self.reviews = defaultdict(list)
         self.operations = defaultdict(list)
         for expense in self.expenses.values():
+            if expense.actual_fact_origin == "clone_template_v1":
+                continue
             year, month = self.month_keys[expense.reporting_month_id]
             self.expenses_by_month[f"{year:04d}-{month:02d}"].append(expense)
         for upload in uploads:
@@ -675,9 +678,15 @@ def _read(
             for r in effective
             if r["included"]
             and (
-                normalize(r["category"]) == normalize(expense.category)
-                if expense.is_recurring
-                else r["amount_kopecks"] == expense.amount_kopecks
+                (expense.is_recurring and normalize(r["category"]) == normalize(expense.category))
+                or r["amount_kopecks"] == expense.amount_kopecks
+                # Whole-rouble estimates can differ from bank charges. Only
+                # suggest a link, never infer one or collapse repeat purchases.
+                or (
+                    expense.amount_kopecks > 0
+                    and expense.amount_kopecks % 100 == 0
+                    and abs(r["amount_kopecks"] - expense.amount_kopecks) < 100
+                )
             )
         ]
         if candidates:

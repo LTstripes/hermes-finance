@@ -22,6 +22,7 @@ from hermes_finance.persistence import (
     SpendingRule,
     SpendingUpload,
 )
+from hermes_finance.services import diary_close
 from hermes_finance.services import spending_diary as diary
 from hermes_finance.services import spending_insights as insights
 from hermes_finance.services import spending_payment_rules as payments
@@ -39,6 +40,23 @@ SessionDep = Annotated[Session, Depends(session_for_request)]
 
 class StrictRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class BasisChoice(StrictRequest):
+    basis: Literal["manual", "diary"]
+    token: str = Field(min_length=64, max_length=64)
+
+
+@router.get("/close/{month_id}")
+def preview_close_expenses(session: SessionDep, month_id: int):
+    return _call(session, lambda: diary_close.preview(session, month_id))
+
+
+@router.post("/close/{month_id}")
+def choose_close_expenses(session: SessionDep, month_id: int, body: BasisChoice):
+    return _call(
+        session, lambda: diary_close.approve(session, month_id, body.basis, body.token), write=True
+    )
 
 
 class Choice(StrictRequest):

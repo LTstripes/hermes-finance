@@ -3667,7 +3667,7 @@ def test_annual_documents_additive_and_protected_on_downgrade(tmp_path):
     assert run_alembic(path, "upgrade", previous).returncode == 0
     with sqlite3.connect(path) as db:
         db.execute("INSERT INTO accounts(name, account_type) VALUES ('Synthetic','iis')")
-    assert run_alembic(path, "upgrade", "head").returncode == 0
+    assert run_alembic(path, "upgrade", "0082_annual_tax_facts").returncode == 0
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT * FROM annual_tax_facts").fetchall() == []
         db.execute(
@@ -3676,7 +3676,31 @@ def test_annual_documents_additive_and_protected_on_downgrade(tmp_path):
         )
     result = run_alembic(path, "downgrade", previous)
     assert result.returncode != 0 and "cannot discard annual document evidence" in result.stderr
-    assert revision_rows(path) == [REVISION]
+    assert revision_rows(path) == ["0082_annual_tax_facts"]
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT count(*) FROM annual_tax_facts").fetchone() == (1,)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_diary_receipts_are_opt_in_and_protected_on_downgrade(tmp_path):
+    path = tmp_path / "synthetic-diary-receipts.db"
+    previous = "0082_annual_tax_facts"
+    assert run_alembic(path, "upgrade", previous).returncode == 0
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "INSERT INTO reporting_months (year,month,period_start,period_end,snapshot_date,"
+            "status,source,created_at,updated_at) VALUES (2030,10,'2030-10-01','2030-10-31',"
+            "'2030-10-31','closed','manual',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"
+        )
+        original = db.execute("SELECT * FROM reporting_months").fetchall()
+    assert run_alembic(path, "upgrade", "0083_month_diary_expenses").returncode == 0
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT * FROM month_diary_expenses").fetchall() == []
+        assert db.execute("SELECT * FROM reporting_months").fetchall() == original
+        db.execute("INSERT INTO month_diary_expenses VALUES (1,'{}')")
+    result = run_alembic(path, "downgrade", previous)
+    assert result.returncode != 0 and "cannot discard accepted expense receipts" in result.stderr
+    assert revision_rows(path) == ["0083_month_diary_expenses"]
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT count(*) FROM month_diary_expenses").fetchone() == (1,)
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []

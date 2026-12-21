@@ -27,6 +27,7 @@ from hermes_finance.persistence import (
     ExpenseEntry,
     IncomeEntry,
     InvestmentCashFlow,
+    MonthDiaryExpense,
     MonthlyComment,
     PositionSnapshot,
     PropertySnapshot,
@@ -89,7 +90,9 @@ def _section_conditions(month_id: int) -> dict[str, ColumnElement[bool]]:
             )
         ),
         "budget": (
-            _saved_actual(ExpenseEntry, month_id) | _saved_actual(SavingAllocation, month_id)
+            _rows(MonthDiaryExpense, month_id)
+            | _saved_actual(ExpenseEntry, month_id)
+            | _saved_actual(SavingAllocation, month_id)
         ),
         "note": _rows(MonthlyComment, month_id),
     }

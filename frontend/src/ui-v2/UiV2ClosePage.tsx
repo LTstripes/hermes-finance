@@ -30,6 +30,7 @@ import { formatDate, formatMonth } from "../lib/format";
 import { MONTH_STATUS_LABELS } from "../lib/labels";
 import { queryKeys } from "../queryClient";
 import { MonthDraftPayouts } from "./MonthDraftPayouts";
+import { DiaryClose } from "./DiaryClose";
 import { MonthNavigationGuard } from "./MonthNavigationGuard";
 import {
   monthWorkspacePath,
@@ -151,6 +152,7 @@ export default function UiV2ClosePage() {
   const fetching = useIsFetching();
   const [params] = useSearchParams();
   const [emptyClosePending, setEmptyClosePending] = useState(false);
+  const [basisPending, setBasisPending] = useState(false);
   const location = useLocation();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -541,6 +543,7 @@ export default function UiV2ClosePage() {
                         preparingClose ||
                         lifecycleBusy ||
                         lifecycleRecovery ||
+                        basisPending ||
                         emptyClosePending
                       }
                       onClick={() => void prepareClose()}
@@ -558,6 +561,21 @@ export default function UiV2ClosePage() {
                     <CloseFindings items={blockers} closed={false} pathFor={panelPath} />
                   </section>
                 ) : null}
+                <DiaryClose
+                  key={`${workflow.month.id}:${closed}`}
+                  id={workflow.month.id}
+                  period={`${workflow.month.year}-${String(workflow.month.month).padStart(2, "0")}`}
+                  closed={closed}
+                  disabled={
+                    !workflowReady ||
+                    preparingClose ||
+                    lifecycleBusy ||
+                    lifecycleRecovery ||
+                    Boolean(pendingLifecycle) ||
+                    emptyClosePending
+                  }
+                  onPending={setBasisPending}
+                />
                 {!workflowReady ? <UiV2Loading label="Проверяем актуальное состояние…" /> : null}
                 {workflowQuery.isError ? (
                   <UiV2Notice
@@ -685,6 +703,7 @@ export default function UiV2ClosePage() {
           lifecycleBusy ||
           lifecycleRecovery ||
           Boolean(pendingLifecycle) ||
+          basisPending ||
           emptyClosePending
         }
         onDiscard={(destination) => {

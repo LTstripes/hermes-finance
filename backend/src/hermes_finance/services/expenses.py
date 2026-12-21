@@ -1,8 +1,11 @@
+import json
+from collections import defaultdict
+
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from hermes_finance.domain import ExpenseType, RubleAmount
-from hermes_finance.persistence import ExpenseEntry, SavingAllocation
+from hermes_finance.persistence import ExpenseEntry, MonthDiaryExpense, SavingAllocation
 from hermes_finance.services._guard import (
     require_editable_child_month,
     require_editable_reporting_month,
@@ -56,18 +59,62 @@ def get_expense_entry(session: Session, entry_id: int) -> ExpenseEntry:
     return entry
 
 
+def diary_receipt(session: Session, month_id: int) -> dict | None:
+    receipt = session.get(MonthDiaryExpense, month_id)
+    return json.loads(receipt.receipt_json) if receipt else None
+
+
+def _require_manual_expenses(session: Session, month_id: int):
+    if session.get(MonthDiaryExpense, month_id) is not None:
+        raise ValueError(
+            "Чтобы править записи месяца, верни ручной расчёт расходов в итогах месяца."
+        )
+
+
+def expense_row_count(session: Session, month_id: int, expense_type: str | None = None) -> int:
+    receipt = diary_receipt(session, month_id)
+    if receipt is not None:
+        return sum(
+            1
+            for item in receipt["items"]
+            if expense_type is None or item["expense_type"] == expense_type
+        )
+    statement = select(func.count(ExpenseEntry.id)).where(
+        ExpenseEntry.reporting_month_id == month_id
+    )
+    if expense_type is not None:
+        statement = statement.where(ExpenseEntry.expense_type == expense_type)
+    return session.scalar(statement)
+
+
+def actuals_by_key(session: Session, month_id: int) -> dict[tuple[str, str], int]:
+    receipt = diary_receipt(session, month_id)
+    if receipt is not None:
+        totals = defaultdict(int)
+        for item in receipt["items"]:
+            totals[item["category"], item["expense_type"]] += item["amount_kopecks"]
+        return dict(totals)
+    rows = session.execute(
+        select(
+            ExpenseEntry.category, ExpenseEntry.expense_type, func.sum(ExpenseEntry.amount_kopecks)
+        )
+        .where(ExpenseEntry.reporting_month_id == month_id)
+        .group_by(ExpenseEntry.category, ExpenseEntry.expense_type)
+    )
+    return {(category, kind): total for category, kind, total in rows}
+
+
 def total_expenses(
     session: Session, reporting_month_id: int, *, expense_type: ExpenseType | str | None = None
 ) -> RubleAmount:
-    statement = select(func.coalesce(func.sum(ExpenseEntry.amount_kopecks), 0)).where(
-        ExpenseEntry.reporting_month_id == reporting_month_id
-    )
-    if expense_type is not None:
-        statement = statement.where(
-            ExpenseEntry.expense_type == _coerce_expense_type(expense_type).value
+    kind = _coerce_expense_type(expense_type).value if expense_type is not None else None
+    return RubleAmount(
+        sum(
+            total
+            for (_, item_type), total in actuals_by_key(session, reporting_month_id).items()
+            if kind is None or item_type == kind
         )
-    total = session.scalar(statement)
-    return RubleAmount(int(total or 0))
+    )
 
 
 def total_mandatory_expenses(session: Session, reporting_month_id: int) -> RubleAmount:
@@ -85,6 +132,7 @@ def create_expense_entry(
     notes: str | None = None,
 ) -> ExpenseEntry:
     require_editable_reporting_month(session, reporting_month_id)
+    _require_manual_expenses(session, reporting_month_id)
     entry = ExpenseEntry(
         reporting_month_id=reporting_month_id,
         category=_normalize_text(category, field="category"),
@@ -111,6 +159,7 @@ def update_expense_entry(
 ) -> ExpenseEntry:
     entry = get_expense_entry(session, entry_id)
     require_editable_child_month(session, entry)
+    _require_manual_expenses(session, entry.reporting_month_id)
     if category is not None:
         entry.category = _normalize_text(category, field="category")
     if amount is not None:
@@ -130,6 +179,7 @@ def update_expense_entry(
 def delete_expense_entry(session: Session, entry_id: int) -> None:
     entry = get_expense_entry(session, entry_id)
     require_editable_child_month(session, entry)
+    _require_manual_expenses(session, entry.reporting_month_id)
     session.delete(entry)
     session.commit()
 

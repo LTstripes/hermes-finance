@@ -101,6 +101,171 @@ def operation(session, reason=None):
     return next(r for r in rows if r["effective_reason"] == reason)
 
 
+def test_close_approved_diary_receipt_only_once_with_templates_refunds_and_reopen(session, db):
+    from hermes_finance.services import diary_close
+    from hermes_finance.services.expenses import create_saving_allocation, update_expense_entry
+    from hermes_finance.services.planned_budget import plan_vs_actual
+    from hermes_finance.services.reporting_months import (
+        close_reporting_month,
+        reopen_reporting_month,
+    )
+
+    month = create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+
+    def manual(name, amount):
+        return create_expense_entry(
+            session,
+            reporting_month_id=month.id,
+            category=name,
+            amount=amount,
+            expense_type="mandatory",
+        )
+
+    first = manual("ЖКХ 1", "110")
+    second = manual("ЖКХ 2", "230")
+    phone = manual("Связь", "49.50")
+    rent = manual("Аренда", "300")
+    old = manual("Из предыдущего месяца", "750")
+    old.actual_fact_origin = "clone_template_v1"
+    session.commit()
+    create_saving_allocation(
+        session, reporting_month_id=month.id, destination="Резерв", amount="20"
+    )
+    content = csv_file(
+        bank_row(amount="109.61"),
+        bank_row(amount="230.22"),
+        bank_row(amount="49.50"),
+        bank_row(amount="80"),
+        bank_row(amount="80"),
+        bank_row(amount="80", accountNumber="SYNTHETIC-B"),
+        bank_row(merchant="Пополнение ИИС"),
+        bank_row(merchant="Погашение кредитной карты"),
+        bank_row(category="Между своими счетами"),
+        bank_row(amount="90", operationDate="31.10.2030", transactionDate="02.11.2030"),
+    )
+    data = upload(session, content)["month"]
+    assert {x["expense_entry_id"] for x in data["month_link_candidates"]} == {
+        first.id,
+        second.id,
+        phone.id,
+    }
+    for expense, amount in ((first, 10961), (second, 23022), (phone, 4950)):
+        diary.create_link(
+            session,
+            expense.id,
+            [next(op["id"] for op in data["operations"] if op["amount_kopecks"] == amount)],
+        )
+    upload(session, md_file(("", "-10", "Продукты", "Возврат", "нал")), source="manual_md")
+    session.commit()
+    path = f"/api/spending/close/{month.id}"
+    with TestClient(create_app(db)) as client:
+        preview = client.get(path).json()
+        assert preview["basis"] == "manual" and preview["partial"]
+        assert preview["diary_kopecks"] == 100933
+        assert preview["linked_report_kopecks"] == 38950
+        assert preview["linked_payments_kopecks"] == 38933
+        assert preview["rounding_delta_kopecks"] == -17
+        assert preview["unlinked_bank_kopecks"] == 33000
+        assert preview["unlinked_manual_kopecks"] == 29000
+        assert preview["template_kopecks"] == 75000
+        assert preview["diary_balance_kopecks"] == -102933
+        choice = dict(token=preview["token"], basis="diary")
+        ack = client.post(path, json=choice)
+        assert ack.status_code == 200, ack.text
+        saved = client.get(path).json()
+        assert client.get(f"/api/months/{month.id}").json()["expense_basis"] == "diary"
+        workflow = client.get(f"/api/months/{month.id}/close-workflow?include_checklist=true")
+        assert workflow.status_code == 200, workflow.text
+        assert saved["basis"] == "diary" and not saved["changed"]
+        assert saved["report_kopecks"] == 100933 and saved["expense_delta_kopecks"] == 0
+        assert client.post(path, json=choice).status_code == 409
+        with pytest.raises(ValueError, match="ручной"):
+            update_expense_entry(session, rent.id, amount="100")
+        session.rollback()
+        assert total_expenses(session, month.id).kopecks == 100933
+        assert total_expenses(session, month.id, expense_type="mandatory").kopecks == 30000
+        assert len(plan_vs_actual(session, month.id)) == 2
+        assert upload(session, content)["changed"] is False
+        session.commit()
+        close_reporting_month(session, month.id)
+        assert client.post(path, json=choice).status_code == 422
+        assert not client.get(path).json()["changed"]
+        upload(session, csv_file(bank_row(amount="4.50", operationDate="25.10.2030")))
+        session.commit()
+        after = client.get(path).json()
+        assert after["changed"] and after["expense_delta_kopecks"] == 450
+        assert after["report_kopecks"] == 100933
+        assert diary_close.expense_comparisons(session, [month])[
+            MONTH
+        ] == diary_close.expense_comparison(session, month)
+        reopen_reporting_month(session, month.id)
+        restore = client.get(path).json()
+        assert (
+            client.post(path, json=dict(token=restore["token"], basis="manual")).status_code == 200
+        )
+        assert client.get(path).json()["report_kopecks"] == 143950
+        assert "expense_basis" not in client.get(f"/api/months/{month.id}").json()
+        assert len(session.scalars(select(ExpenseEntry)).all()) == 5
+
+
+def test_diary_empty_not_missing_and_preview_stale(session, db):
+    month = create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+    path = f"/api/spending/close/{month.id}"
+    with TestClient(create_app(db)) as client:
+        blank = client.get(path).json()
+        assert blank["status"] == "missing" and blank["diary_kopecks"] is None
+        assert client.post(path, json=dict(token=blank["token"], basis="diary")).status_code == 422
+        upload(session, md_file(), source="manual_md")
+        session.commit()
+        empty = client.get(path).json()
+        assert empty["status"] == "available" and empty["diary_kopecks"] == 0
+        upload(session, csv_file(bank_row(merchant="Ипотека"), bank_row(status="В обработке")))
+        session.commit()
+        assert client.post(path, json=dict(token=empty["token"], basis="diary")).status_code == 409
+        review = client.get(path).json()
+        assert (
+            review["status"] == "needs_review"
+            and review["pending_count"] == 1
+            and review["excluded_count"] == 1
+        )
+        assert client.post(path, json=dict(token=review["token"], basis="diary")).status_code == 422
+
+
+@pytest.mark.parametrize("accepted,report_residual", [(False, -10000), (True, 10000)])
+def test_historical_capital_bridge_diary_delta_only_once(session, db, accepted, report_residual):
+    from hermes_finance.services.cash import create_cash_balance
+    from hermes_finance.services.reporting_months import close_reporting_month
+
+    for number, day, amount in [(9, 30, "1000"), (10, 31, "900")]:
+        month = create_reporting_month(
+            session, year=2030, month=number, snapshot_date=date(2030, number, day)
+        )
+        create_cash_balance(session, reporting_month_id=month.id, name="Остаток", amount=amount)
+        if number == 9:
+            close_reporting_month(session, month.id)
+    upload(session, csv_file(bank_row(amount="200")))
+    session.commit()
+    path = f"/api/spending/close/{month.id}"
+    with TestClient(create_app(db)) as client:
+        if accepted:
+            token = client.get(path).json()["token"]
+            assert client.post(path, json=dict(token=token, basis="diary")).status_code == 200
+        close_reporting_month(session, month.id)
+        later = create_reporting_month(
+            session, year=2030, month=11, snapshot_date=date(2030, 11, 30)
+        )
+        close_reporting_month(session, later.id)
+        bridge = client.get(path).json()["capital"]
+        assert bridge["report_residual_kopecks"] == report_residual
+        assert bridge["diary_residual_kopecks"] == 10000
+        assert sum(bridge["classes"].values()) == bridge["change_kopecks"] == -10000
+        assert bridge["accounts"][0]["delta_kopecks"] == -10000
+        assert bridge["steps"][-1]["report_residual_kopecks"] == report_residual
+        upload(session, csv_file(bank_row(amount="100")), confirm_disappearance=True)
+        session.commit()
+        assert client.get(path).json()["capital"]["diary_residual_kopecks"] == 0
+
+
 def test_history_inspection_is_private_independent_and_stateless(db):
     app = create_app(db)
     queries = []

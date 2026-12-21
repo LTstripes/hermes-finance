@@ -162,6 +162,9 @@ def _entry_links(
             entry_category=expenses[link["expense_entry_id"]].category,
             month_amount=money(link["month_amount_kopecks"]),
             diary_amount=money(link["diary_amount_kopecks"]),
+            difference=money(link["diary_amount_kopecks"] - link["month_amount_kopecks"])
+            if link["confirmed"]
+            else None,
             automatic=link["remembered"],
             operation_ids=link["operation_ids"],
             confirmed=link["confirmed"],
@@ -211,7 +214,14 @@ def operations(
                 amount=money(item["amount_kopecks"]),
                 kind="refund" if item["amount_kopecks"] < 0 else "purchase",
                 processing=item["pending"],
-                linked_entry={"category": link["entry_category"], "amount": link["month_amount"]}
+                linked_entry={
+                    "category": link["entry_category"],
+                    "amount": link["month_amount"],
+                    "payments": link["diary_amount"],
+                    "difference": link["difference"],
+                    "automatic": link["automatic"],
+                    "parts": len(link["operation_ids"]),
+                }
                 if link
                 else None,
                 is_month_entry=month_entry,

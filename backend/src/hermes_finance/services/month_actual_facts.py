@@ -22,6 +22,7 @@ from hermes_finance.persistence import (
     IncomeEntry,
     InKindMovement,
     InvestmentCashFlow,
+    MonthDiaryExpense,
     ObservedValuationPoint,
     PositionSnapshot,
     PropertySnapshot,
@@ -49,6 +50,8 @@ MONTH_ACTUAL_MODELS = (
 
 def has_month_actual_facts(session: Session, month: ReportingMonth) -> bool:
     with session.no_autoflush:
+        if session.get(MonthDiaryExpense, month.id) is not None:
+            return True
         for model in MONTH_ACTUAL_MODELS:
             statement = select(model.id).where(model.reporting_month_id == month.id)
             if model in (IncomeEntry, ExpenseEntry, SavingAllocation):

@@ -14,11 +14,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from hermes_finance.domain import ExpenseType, RubleAmount
-from hermes_finance.persistence import ExpenseEntry, PlannedBudgetLine
+from hermes_finance.persistence import PlannedBudgetLine
 from hermes_finance.services._guard import (
     require_editable_child_month,
     require_editable_reporting_month,
 )
+from hermes_finance.services.expenses import actuals_by_key
 
 
 class PlannedBudgetLineNotFoundError(LookupError):
@@ -148,19 +149,6 @@ def _sums_by_key(session: Session, reporting_month_id: int) -> dict[tuple[str, s
     return {(row[0], row[1]): int(row[2]) for row in session.execute(statement)}
 
 
-def _actuals_by_key(session: Session, reporting_month_id: int) -> dict[tuple[str, str], int]:
-    statement = (
-        select(
-            ExpenseEntry.category,
-            ExpenseEntry.expense_type,
-            func.coalesce(func.sum(ExpenseEntry.amount_kopecks), 0),
-        )
-        .where(ExpenseEntry.reporting_month_id == reporting_month_id)
-        .group_by(ExpenseEntry.category, ExpenseEntry.expense_type)
-    )
-    return {(row[0], row[1]): int(row[2]) for row in session.execute(statement)}
-
-
 def plan_vs_actual(session: Session, reporting_month_id: int) -> list[PlannedVsActual]:
     """Group plan and actuals by exact ``(category, expense_type)``.
 
@@ -171,7 +159,7 @@ def plan_vs_actual(session: Session, reporting_month_id: int) -> list[PlannedVsA
     a different key. Ordering is stable: ``(category, expense_type)``.
     """
     planned = _sums_by_key(session, reporting_month_id)
-    actuals = _actuals_by_key(session, reporting_month_id)
+    actuals = actuals_by_key(session, reporting_month_id)
     rows: list[PlannedVsActual] = []
     for key in sorted(set(planned) | set(actuals)):
         category, expense_type = key

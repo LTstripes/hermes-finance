@@ -116,7 +116,14 @@ def classify_alfa(row: AlfaRow) -> tuple[str, str | None]:
         return "exception", "foreign_currency"
     if row.status not in {"", "Выполнен", "В обработке"}:
         return "exception", "unknown_status"
-    if category == "МЕЖДУ СВОИМИ СЧЕТАМИ":
+    if category == "МЕЖДУ СВОИМИ СЧЕТАМИ" or description.startswith(
+        (
+            "ПОПОЛНЕНИЕ БРОКЕРСКОГО СЧЕТА",
+            "ПОПОЛНЕНИЕ БРОКЕРСКОГО СЧЁТА",
+            "ПОПОЛНЕНИЕ ИИС",
+            "ПОГАШЕНИЕ КРЕДИТНОЙ КАРТЫ",
+        )
+    ):
         return "transfer", None
     if category == "КРЕДИТЫ" and "ПОГАШЕНИЕ ОД" in description:
         return "repayment", None
@@ -128,7 +135,7 @@ def classify_alfa(row: AlfaRow) -> tuple[str, str | None]:
         return "exception", "cash_withdrawal_decision"
     if any(
         word in category + " " + description
-        for word in ("КРЕДИТ", "ПРОЦЕНТ", "КОМИСС", "ОБСЛУЖИВАН")
+        for word in ("КРЕДИТ", "ПРОЦЕНТ", "КОМИСС", "ОБСЛУЖИВАН", "ИПОТЕК", "ИНВЕСТИЦ")
     ):
         return "exception", "unknown_technical"
     if row.direction == "Пополнение":

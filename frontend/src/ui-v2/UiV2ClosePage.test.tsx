@@ -80,6 +80,18 @@ function setup(path = "/v2/close") {
     const url = new URL(String(input), "http://localhost");
     const method = init?.method ?? "GET";
     if (url.pathname === "/api/months" && method === "GET") return jsonResponse(state.months);
+    if (url.pathname === `/api/spending/close/${state.workflow.month.id}` && method === "GET") {
+      const { id, year, month, status } = state.workflow.month;
+      return jsonResponse({
+        reporting_month_id: id,
+        month: `${year}-${String(month).padStart(2, "0")}`,
+        lifecycle: status,
+        report_kopecks: 0,
+        basis: "manual",
+        status: "missing",
+        exception_count: 0,
+      });
+    }
     if (url.pathname === "/api/months/12/broker-sources" && method === "GET")
       return jsonResponse({
         reporting_month_id: 12,

@@ -1198,7 +1198,7 @@ it.each([
       reason_codes: amount === null ? ["capital_investment_flows_unproven"] : [],
     });
     const hint =
-      "Сюда попадают мелкие расходы, которые не вносятся отдельно, и всё неподтверждённое";
+      "Причина разницы не установлена. Сверь остатки на счетах, даты переводов и оценку активов.";
     state.comparison.capital_change = {
       reporting_month_id: uiV2CapitalMonthId,
       previous_reporting_month_id: uiV2CapitalPreviousMonthId,

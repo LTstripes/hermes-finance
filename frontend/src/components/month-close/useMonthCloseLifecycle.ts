@@ -226,7 +226,12 @@ export function useMonthCloseLifecycle(
       // Refresh the month list in parallel with authoritative readback.
       // Unrelated summaries must not hold up the Close result.
       void queryClient.invalidateQueries({ queryKey: queryKeys.months });
-      const refreshed = await refetchAuthoritativeWorkflow();
+      const refreshed = await refetchAuthoritativeWorkflow().catch((error) => {
+        // A valid later read can recover month state, but cannot retroactively
+        // confirm a response that identified a different financial period.
+        if (!(error instanceof ApiClientError)) protocolError.current = formatApiError(error);
+        throw error;
+      });
       if (refreshed.month.status !== expectedStatus) {
         throw new Error("Актуальное состояние месяца не совпало с полученными данными.");
       }

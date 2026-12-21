@@ -41,6 +41,7 @@ TRANSITION = (
     "0080_legacy_source_display_name_guard",
     "0081_broker_money_occurrence_reupload_index",
     "0082_annual_tax_facts",
+    "0083_month_diary_expenses",
     "0085_position_price_reason",
 )
 

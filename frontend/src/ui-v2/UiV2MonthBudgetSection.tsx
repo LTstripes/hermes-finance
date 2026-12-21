@@ -144,6 +144,7 @@ type PlanDraft = {
 export function UiV2MonthBudgetSection({ context }: { context: MonthEditorContext }) {
   const { month, readOnly, refresh, setDirty } = context;
   const monthId = month.id;
+  const diary = month.expense_basis === "diary";
   const journalMonth = `${month.year}-${String(month.month).padStart(2, "0")}`;
 
   const journalAvailable = validMonth(journalMonth);
@@ -268,21 +269,33 @@ export function UiV2MonthBudgetSection({ context }: { context: MonthEditorContex
 
   const mandatoryTotal = useMemo(
     () =>
-      sumMoneyAmounts(
-        expenses
-          .filter((row) => row.expense_type === "mandatory")
-          .map((row) => moneyAmount(row.amount)),
-      ),
-    [expenses],
+      diary
+        ? sumMoneyAmounts(
+            comparison
+              .filter((row) => row.expense_type === "mandatory")
+              .map((row) => moneyAmount(row.actual)),
+          )
+        : sumMoneyAmounts(
+            expenses
+              .filter((row) => row.expense_type === "mandatory")
+              .map((row) => moneyAmount(row.amount)),
+          ),
+    [expenses, diary, comparison],
   );
   const otherExpenseTotal = useMemo(
     () =>
-      sumMoneyAmounts(
-        expenses
-          .filter((row) => row.expense_type !== "mandatory")
-          .map((row) => moneyAmount(row.amount)),
-      ),
-    [expenses],
+      diary
+        ? sumMoneyAmounts(
+            comparison
+              .filter((row) => row.expense_type !== "mandatory")
+              .map((row) => moneyAmount(row.actual)),
+          )
+        : sumMoneyAmounts(
+            expenses
+              .filter((row) => row.expense_type !== "mandatory")
+              .map((row) => moneyAmount(row.amount)),
+          ),
+    [expenses, diary, comparison],
   );
   const savingsTotal = useMemo(
     () => sumMoneyAmounts(savings.map((row) => moneyAmount(row.amount))),
@@ -315,11 +328,11 @@ export function UiV2MonthBudgetSection({ context }: { context: MonthEditorContex
       }
       return value;
     }
-    for (const row of expenses) group(row.category, row.expense_type).actual.push(row);
+    if (!diary) for (const row of expenses) group(row.category, row.expense_type).actual.push(row);
     for (const row of plan) group(row.category, row.expense_type).planned.push(row);
     for (const row of comparison) group(row.category, row.expense_type).comparison = row;
     return [...groups.values()];
-  }, [expenses, plan, comparison]);
+  }, [expenses, plan, comparison, diary]);
 
   function isStale(token: number, target: number): boolean {
     return operation.current !== token || month.id !== target;
@@ -408,12 +421,12 @@ export function UiV2MonthBudgetSection({ context }: { context: MonthEditorContex
     );
   }
 
-  const templates = [...expenses, ...savings].filter(
+  const templates = [...(diary ? [] : expenses), ...savings].filter(
     (row) => row.actual_fact_origin === "clone_template_v1",
   );
   async function confirmTemplates() {
     if (readOnly || busy || localDirty || !templates.length) return;
-    const expenseTemplates = expenses.filter(
+    const expenseTemplates = (diary ? [] : expenses).filter(
       (row) => row.actual_fact_origin === "clone_template_v1",
     );
     const savingTemplates = savings.filter((row) => row.actual_fact_origin === "clone_template_v1");
@@ -432,7 +445,7 @@ export function UiV2MonthBudgetSection({ context }: { context: MonthEditorContex
       const snapshot = await refetchBudget(monthId);
       if (isStale(token, monthId)) return;
       if (
-        [...snapshot.expenses, ...snapshot.savings].some(
+        [...(diary ? [] : snapshot.expenses), ...snapshot.savings].some(
           (row) => row.actual_fact_origin === "clone_template_v1",
         )
       )
@@ -890,6 +903,14 @@ export function UiV2MonthBudgetSection({ context }: { context: MonthEditorContex
           </Button>
         </div>
       ) : null}
+      <p>
+        <Link to={`/v2/close?month=${monthId}&panel=close#diary-close`}>
+          {diary ? "В отчёте зафиксированы расходы из дневника" : "Сверить расходы перед закрытием"}
+        </Link>
+        {diary && !readOnly
+          ? " · Для правки ручных записей верни ручной расчёт в итогах месяца."
+          : null}
+      </p>
       {journalAvailable && (
         <div className={styles.journalLinks}>
           <div className={styles.toolbar}>
@@ -904,9 +925,11 @@ export function UiV2MonthBudgetSection({ context }: { context: MonthEditorContex
           {journalFirst && (
             <>
               <p>
-                {expenses.length
-                  ? `Записей в отчёте: ${expenses.length}`
-                  : "В отчёте пока нет записей о расходах"}
+                {diary
+                  ? "Ручные расходы без совпадений уже учтены"
+                  : expenses.length
+                    ? `Записей в отчёте: ${expenses.length}`
+                    : "В отчёте пока нет записей о расходах"}
                 {plan.length > 0 && <> · План {formatMoney(plannedTotal)}</>}
               </p>
               <Button
@@ -949,81 +972,82 @@ export function UiV2MonthBudgetSection({ context }: { context: MonthEditorContex
           );
           if (readOnly && !rows.length && !groups.length) return null;
           const addingHere = (expType === "mandatory") === (expenseGroup.id === "mandatory");
-          const addRow = !readOnly ? (
-            <tr>
-              <Td
-                colSpan={
-                  plan.length
-                    ? 3 + Number(editingExpenseId !== null)
-                    : 3 +
-                      Number(editingExpenseId !== null) +
-                      Number(rows.some((row) => row.notes?.trim()) || editingExpenseId !== null)
-                }
-              >
-                {addingHere ? (
-                  <form
-                    className={styles.addExpenseRow}
-                    onSubmit={(event) => void addExpense(event)}
-                  >
-                    <label>
-                      Категория расхода
-                      <input
-                        required
-                        value={expCategory}
-                        onChange={(event) => {
-                          setExpCategory(event.target.value);
-                          setExpenseDraftTouched(true);
-                        }}
-                      />
-                    </label>
-                    <label htmlFor={`budget-add-${expenseGroup.id}`}>
-                      Сумма расхода
-                      <MonthMoneyInput
-                        aria-label="Сумма расхода"
-                        id={`budget-add-${expenseGroup.id}`}
-                        required
-                        value={expAmount}
-                        onChange={(value) => {
-                          setExpAmount(value);
-                          setExpenseDraftTouched(true);
-                        }}
-                      />
-                    </label>
-                    <label>
-                      Комментарий расхода
-                      <input
-                        value={expNotes}
-                        onChange={(event) => {
-                          setExpNotes(event.target.value);
-                          setExpenseDraftTouched(true);
-                        }}
-                      />
-                    </label>
-                    <Button variant="primary" disabled={busy} type="submit">
-                      Добавить расход
+          const addRow =
+            !readOnly && !diary ? (
+              <tr>
+                <Td
+                  colSpan={
+                    plan.length
+                      ? 3 + Number(editingExpenseId !== null)
+                      : 3 +
+                        Number(editingExpenseId !== null) +
+                        Number(rows.some((row) => row.notes?.trim()) || editingExpenseId !== null)
+                  }
+                >
+                  {addingHere ? (
+                    <form
+                      className={styles.addExpenseRow}
+                      onSubmit={(event) => void addExpense(event)}
+                    >
+                      <label>
+                        Категория расхода
+                        <input
+                          required
+                          value={expCategory}
+                          onChange={(event) => {
+                            setExpCategory(event.target.value);
+                            setExpenseDraftTouched(true);
+                          }}
+                        />
+                      </label>
+                      <label htmlFor={`budget-add-${expenseGroup.id}`}>
+                        Сумма расхода
+                        <MonthMoneyInput
+                          aria-label="Сумма расхода"
+                          id={`budget-add-${expenseGroup.id}`}
+                          required
+                          value={expAmount}
+                          onChange={(value) => {
+                            setExpAmount(value);
+                            setExpenseDraftTouched(true);
+                          }}
+                        />
+                      </label>
+                      <label>
+                        Комментарий расхода
+                        <input
+                          value={expNotes}
+                          onChange={(event) => {
+                            setExpNotes(event.target.value);
+                            setExpenseDraftTouched(true);
+                          }}
+                        />
+                      </label>
+                      <Button variant="primary" disabled={busy} type="submit">
+                        Добавить расход
+                      </Button>
+                    </form>
+                  ) : (
+                    <Button
+                      variant="secondary"
+                      type="button"
+                      disabled={busy || expenseDraftTouched}
+                      onClick={() =>
+                        setExpType(expenseGroup.id === "mandatory" ? "mandatory" : "other")
+                      }
+                    >
+                      + Добавить расход
                     </Button>
-                  </form>
-                ) : (
-                  <Button
-                    variant="secondary"
-                    type="button"
-                    disabled={busy || expenseDraftTouched}
-                    onClick={() =>
-                      setExpType(expenseGroup.id === "mandatory" ? "mandatory" : "other")
-                    }
-                  >
-                    + Добавить расход
-                  </Button>
-                )}
-              </Td>
-            </tr>
-          ) : null;
+                  )}
+                </Td>
+              </tr>
+            ) : null;
           return (
             <section key={expenseGroup.id} aria-label={expenseGroup.title}>
               <h3>
                 {expenseGroup.title} · {formatMoney(expenseGroup.total)}
               </h3>
-              {plan.length > 0 ? (
+              {plan.length > 0 || diary ? (
                 <Table aria-label="Расходы месяца" className={styles.budgetTable}>
                   <thead>
                     <tr>
@@ -1061,7 +1085,7 @@ export function UiV2MonthBudgetSection({ context }: { context: MonthEditorContex
                           {editingExpenseId !== null ? (
                             <Td>{labelOf(EXPENSE_TYPE_LABELS, group.expenseType)}</Td>
                           ) : null}
-                          {!readOnly ? (
+                          {!readOnly || diary ? (
                             <Td numeric>
                               {actual === null ? "—" : formatMoney(moneyAmount(actual))}
                               {group.actual.length ? (

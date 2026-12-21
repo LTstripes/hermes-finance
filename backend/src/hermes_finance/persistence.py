@@ -3013,6 +3013,17 @@ class AppliedStatementEventRevision(Base):
     applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class MonthDiaryExpense(Base):
+    """Frozen approved contributions, independent of mutable diary operations."""
+
+    __tablename__ = "month_diary_expenses"
+
+    reporting_month_id: Mapped[int] = mapped_column(
+        ForeignKey("reporting_months.id", ondelete="CASCADE"), primary_key=True
+    )
+    receipt_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class ExpenseEntry(Base):
     __tablename__ = "expense_entries"
     __table_args__ = (

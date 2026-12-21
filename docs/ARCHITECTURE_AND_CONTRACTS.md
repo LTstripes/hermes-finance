@@ -384,7 +384,12 @@ full known months with that set. It is null when unavailable or identical to
 the default selection. Category averages retain the default months.
 
 `GET /api/spending/months/{YYYY-MM}` is the one spending reader: included diary
-operations + all `expense_entries`, minus only confirmed linked expense entries.
+operations + actual `expense_entries`, minus confirmed linked expense entries.
+Explicit `clone_template_v1` rows stay outside diary contributions until confirmed.
+NULL legacy provenance is preserved. Exact amounts, whole-rouble estimates
+less than one rouble from the payment and recurring category matches are
+suggestions only. Linked operations expose the payment sum, part count, signed
+difference from the report entry and whether a remembered rule was used.
 It returns integer-kopek total/known subtotal, category/type/source contributions,
 dated daily totals and source breakdowns, undated sum, negative returns, pending
 sum, operation exceptions, lost-decision reviews, link candidates and both linked
@@ -394,6 +399,28 @@ An unloaded month without facts has `total_kopecks=null`; unresolved lost decisi
 or invalid active links also make the total unknown. Ordinary unresolved rows are
 excluded and visible, while possible month duplicates retain the monthly fact.
 Operation date spans alone never establish full coverage; source periods follow the T1b rule below.
+
+**Choosing the monthly expense basis (#1433).** `GET /api/spending/close/{month_id}`
+reads a coherent preview with signed integer kopecks, original manual amount,
+chosen report amount and sources, current diary and linked contributions,
+exceptions, coverage, cash-flow income, saving allocations and balances.
+Unique manual plus unmatched bank plus confirmed payments equals the known
+diary subtotal. Refunds already have a negative sign. A missing upload has
+no diary total. A loaded empty month may have zero. Partial statement periods
+are eligible, unresolved questions or processing payments remain provisional.
+
+`POST /api/spending/close/{month_id}` requires the matching preview token
+and `basis=diary|manual` under the DRAFT writer reservation. A stale choice
+returns 409. The response is followed by an independent GET. Migration
+`0083_month_diary_expenses` adds one optional `diary_close_v1` receipt per
+report with signed contributions by category/type, source identities, links,
+operation decisions and coverage. Existing reports have no receipt or backfill.
+Imports never update receipts. With a receipt, the month detail exposes
+`expense_basis=diary`, cash flow, budget actuals, checklist and coverage use
+its amounts. Original entries remain separate. A manual selection removes
+the receipt and restores editing of those entries. Saving allocations, plans
+and Close remain separate commands. Cloning never copies the receipt.
+Reopen preserves the selection until an explicit DRAFT change.
 
 API v1 (all under `/api/spending`, local only):
 
@@ -1141,9 +1168,15 @@ codes retain their endpoint-first precedence. These diagnostic fields neither
 classify money nor attest completeness and do not change amounts or eligibility.
 
 `flow_breakdown.unexplained_hint` is NULL for a zero or positive residual. For a
-negative residual it says «Сюда попадают мелкие расходы, которые не вносятся
-отдельно, и всё неподтверждённое». It is neutral context, not attribution of the
-residual to spending, and is displayed once below the bridge using `gapNote`.
+negative residual it directs attention to balances, transfers and valuations.
+The [monthly reconciliation](#c2-spending-diary) exposes the same bridge
+for each eligible historical CLOSED pair. The account and class breakdown
+shows movement of balances, including debts with reversed sign. Missing
+account endpoints remain NULL. These deltas are never added to causal flows.
+Each step deducts the known component from capital change. Only the first
+flow step differs by `-expense_delta` with the diary, so all subsequent
+residuals differ by `+expense_delta`. A matching accepted receipt gives
+zero adjustment. No residual is automatically booked as a financial fact.
 
 Physical gold is a saved gold position outside brokerage/IIS (snapshot historical
 type first, catalogue type for legacy untyped rows), matched by account and

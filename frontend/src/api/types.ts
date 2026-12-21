@@ -63,6 +63,7 @@ export type ReportingMonthStatus = "draft" | "closed";
 export type ReportingMonthSource = "manual" | "excel_migration" | "alfa_pdf" | string;
 
 export type ReportingMonth = {
+  expense_basis?: "diary";
   id: number;
   year: number;
   month: number;

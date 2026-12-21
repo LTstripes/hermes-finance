@@ -56,7 +56,14 @@ export type SpendingOperation = {
   amount: MoneyValue;
   kind: "refund" | "purchase";
   processing: boolean;
-  linked_entry: { category: string; amount: MoneyValue } | null;
+  linked_entry: {
+    category: string;
+    amount: MoneyValue;
+    payments?: MoneyValue;
+    difference?: MoneyValue;
+    parts?: number;
+    automatic?: boolean;
+  } | null;
   is_month_entry: boolean;
 };
 type OperationList = {
