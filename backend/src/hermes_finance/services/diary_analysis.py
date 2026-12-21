@@ -106,6 +106,7 @@ class DiaryHistory:
         self.accounts = {}
         self.incomes = None
         self.mortgages = None
+        self.life = None
         # Opaque account references are stable across months of one read only.
         for month in self.months:
             for upload in window.uploads[month]:
@@ -259,11 +260,14 @@ class DiaryHistory:
                 self.savings[item.reporting_month_id].append(item)
             for item in diary._objects(self.session, IncomeEntry):
                 self.incomes[item.reporting_month_id].append(item)
-                if item.received_at and item.income_type == "salary" and item.include_in_cash_flow:
+                if (
+                    item.received_at
+                    and item.income_type == "salary"
+                    and item.actual_fact_origin != "clone_template_v1"
+                ):
                     self.paid[item.received_at.isoformat()[:7]].append(item)
         entries = self.incomes[month_id]
         salary = [i for i in entries if i.income_type == "salary"]
-        included = [i for i in salary if i.include_in_cash_flow]
         active = [
             i
             for i in entries
@@ -274,14 +278,14 @@ class DiaryHistory:
         income = _fact(active, "net_amount_kopecks", "active_income")
         gross = _fact(salary, "gross_amount_kopecks", "salary_rows")
         withheld = _fact(salary, "tax_amount_kopecks", "salary_rows")
-        net = _fact(included, "net_amount_kopecks", "salary_cash_flow")
+        # The cash-flow inclusion switch controls the active income component
+        # only. It cannot suppress a separately recorded employer payment.
+        net = _fact(salary, "net_amount_kopecks", "salary_rows")
         dated = _fact(self.paid[key], "net_amount_kopecks", "payment_date")
-        if len(included) < len(salary) and net["amount"] is not None:
-            net["state"] = "partial"
         if (
             income["amount"] is not None
             and net["state"] in ("missing", "ambiguous_zero", "partial")
-            and salary
+            and (not salary or any(i.include_in_cash_flow for i in salary))
         ):
             income["state"] = "partial" if income["amount"] != "0.00" else "ambiguous_zero"
         snap = salary_tax_snapshot_for_month(self.session, month.id) if salary and month else None
@@ -290,7 +294,7 @@ class DiaryHistory:
         dates = sorted(
             {
                 i.received_at.isoformat()
-                for i in included
+                for i in salary
                 if i.received_at and i.actual_fact_origin != "clone_template_v1"
             }
         )
@@ -353,8 +357,18 @@ class DiaryHistory:
             checks=agreement,
         )
 
-    def analysis(self, month, previous=None, *, financial=False, checked=None):
+    def analysis(
+        self, month, previous=None, *, financial=False, checked=None, local=False, ledger=False
+    ):
+        from hermes_finance.services.diary_analysis_life import LifeLedger
+
+        month_bounds(month)
+        if self.life is None:
+            self.life = LifeLedger(self)
         data = {**self.coverage(month), "comparison": self.comparison(month, previous)}
+        data["life"] = self.life.summary(month, data["comparison"], local=local, ledger=ledger)
+        if local:
+            data["editor"] = self.life.editor(month)
         if financial:
             from hermes_finance.services.diary_analysis_mortgage import Mortgages
 

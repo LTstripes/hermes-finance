@@ -22,6 +22,7 @@ import {
   validMonth,
 } from "./common";
 import { ExpenseTabs } from "./ExpenseTabs";
+import { DiaryLife } from "./DiaryLife";
 import styles from "./Spending.module.css";
 
 const reasons: Record<string, string> = {
@@ -118,7 +119,7 @@ export function Coverage({ data, compare }: { data: Analysis; compare: (month: s
   const options = new Set([...data.months, ...(comparison.previous ? [comparison.previous] : [])]);
   return (
     <>
-      <Section title="Какие расходы учтены">
+      <Section title="Какие расходы учтены" id="source-check">
         <div className={sheet.figures}>
           <Figure label="Дневник" fact={data.diary} />
           <Figure
@@ -257,6 +258,8 @@ export function MortgageSection({ data }: { data: NonNullable<Analysis["mortgage
           {amount(data.estimate)}
           {data.with_estimate !== null ? `, получится ${amount(data.with_estimate)}` : ""}. В отчёте
           оценка не учитывается.
+          {data.ordinary_with_estimate !== null &&
+            ` Обычные расходы с оценкой · ${amount(data.ordinary_with_estimate)}.`}
         </p>
       ) : data.status === "manual" ? (
         <p>Учтён ручной платёж. Банковское списание не подтверждено.</p>
@@ -295,6 +298,9 @@ export default function DiaryAnalysisPage() {
     queryKey: ["spending", "analysis", month, previous],
     queryFn: ({ signal }) => readAnalysis(month, previous, signal),
     enabled: !invalid,
+    // Payments, imports and the report itself can change on other pages.
+    refetchOnMount: "always",
+    gcTime: 0,
   });
   const data = query.data;
   return (
@@ -324,6 +330,7 @@ export default function DiaryAnalysisPage() {
           <UiV2Skeleton label="Загружаем разбор" />
         ) : (
           <div key={month} className={sheet.sheet}>
+            {data.life.known !== null && <DiaryLife data={data} previous={previous} />}
             <Coverage
               data={data}
               compare={(value) => update({ month, previous: value }, { preventScrollReset: true })}

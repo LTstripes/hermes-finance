@@ -98,9 +98,21 @@ def test_accounts_different_months_gaps_and_replay(session):
     assert "SYNTHETIC" not in json.dumps(row)
     session.commit()
     spending = assemble_ai_spending_review(session)
-    enrich_spending_review(session, spending)
+    if "analysis" not in spending["months"][0]:
+        enrich_spending_review(session, spending)
     assert spending["months"][-1]["analysis"]["comparison"] == row["comparison"]
     assert "financial" not in spending["months"][-1]["analysis"]
+
+
+def test_excluded_salary_and_tax_mismatch_preserve_actual_net(session):
+    closed(session, 1, gross=10000, tax=500, net=9000, received=date(2030, 1, 8))
+    session.execute(update(IncomeEntry).values(include_in_cash_flow=False))
+    session.commit()
+    evidence = DiaryHistory(session).financial("2030-01")
+    assert evidence["active"]["state"] == "missing"
+    assert evidence["checks"] == ["tax_difference", "net_difference", "components_differ"]
+    assert evidence["net"]["amount"] == evidence["dated"]["amount"] == "90.00"
+    assert evidence["estimated_net"]["amount"] == "87.00"
 
 
 def test_incomplete_source_is_excluded_not_filled(session):
@@ -128,8 +140,9 @@ def test_enrichment_preserves_closed_rows_and_legacy_data(db):
             s.commit()
         with _forbid_sql_writes(db.engine):
             report = client.get("/api/export/ai-financial-review/json").json()
-            with db.session_factory() as s:
-                enrich_diary_financial(s, report)
+            if "analysis" not in report["expense_reconciliation"]["months"][0]:
+                with db.session_factory() as s:
+                    enrich_diary_financial(s, report)
             selected = report["sections"]["iis_and_tax"]["data"]["salary_tax_context"][
                 "selected_month"
             ]
@@ -180,6 +193,7 @@ def test_owner_payment_without_date_http_preserves_other_month_and_no_new_statem
         assert response.status_code == 200, response.text
         assert response.json()["additions"] == [dict(method="other", count=1, amount="714.28")]
         assert response.json()["financial"]["report"]["state"] == "missing"
+        assert response.json()["mortgage"]["manual"] == "714.28"
     with db.session_factory() as s:
         assert s.scalar(select(ReportingMonth)).status == "closed"
         ops = list(s.scalars(select(SpendingOperation)))

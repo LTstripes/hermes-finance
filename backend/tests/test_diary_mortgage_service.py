@@ -108,6 +108,24 @@ def test_clone_gaps_and_confirmed_balance_do_not_derive_principal(session):
     assert _read(session, "2031-01")["balance_change"] is None
 
 
+def test_explicit_final_zero_does_not_disappear(session):
+    _house(session)
+    november = create_reporting_month(
+        session, year=2030, month=11, snapshot_date=date(2030, 11, 30)
+    )
+    create_property_snapshot(
+        session,
+        reporting_month_id=november.id,
+        name="Дом",
+        estimated_value="75000",
+        mortgage_balance="0",
+        monthly_payment="0",
+    )
+    m = _read(session, "2030-11")
+    assert m["balance"] == "0.00" and m["balance_change"] == "-10000.00"
+    assert m["payment"] is m["estimate"] is None
+
+
 @pytest.mark.migration
 def test_additive_upgrade_preserves_old_month_and_refuses_discard(tmp_path):
     path = tmp_path / "diary.db"

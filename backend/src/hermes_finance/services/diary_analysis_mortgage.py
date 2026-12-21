@@ -38,8 +38,20 @@ class Mortgages:
         self.origins = {
             s.property_id: s for s in diary._objects(history.session, PropertyBalanceSource)
         }
-        for row in diary._objects(history.session, PropertySnapshot):
-            if row.monthly_payment_kopecks or row.mortgage_balance_kopecks:
+        snapshots = diary._objects(history.session, PropertySnapshot)
+        active = {
+            (row.reporting_month_id, row.name)
+            for row in snapshots
+            if row.monthly_payment_kopecks or row.mortgage_balance_kopecks
+        }
+        for row in snapshots:
+            # A final explicit zero can follow a confirmed outstanding debt.
+            year, month = history.window.month_keys[row.reporting_month_id]
+            previous = shift_month(f"{year:04d}-{month:02d}", -1)
+            if (row.reporting_month_id, row.name) in active or (
+                history.month_ids.get(previous),
+                row.name,
+            ) in active:
                 self.rows[row.reporting_month_id].append(row)
 
     def _origin(self, row):
@@ -74,31 +86,29 @@ class Mortgages:
                 movement = balance - prior.mortgage_balance_kopecks
 
         result = self.history.month(key)
-        operations = {o["id"]: o for o in self.history.window.operations[key]}
         expenses = self.history.window.expenses
-        linked = {
-            i: expenses[link["expense_entry_id"]]
-            for link in result["links"]
-            if link["confirmed"]
-            for i in link["operation_ids"]
-        }
         items = defaultdict(list)
         refs = []
         candidate = False
         replaced = {}
-        for n, item in enumerate(result["contributions"], 1):
-            op = operations.get(item["id"]) if item["source"] != "expense_entries" else None
-            entry = linked.get(item["id"]) if op else None
-            kind = payment_kind(item, op, entry)
-            value = item["amount_kopecks"]
+        rows = self.history.life.rows[key]
+        for item in rows:
+            entry = item["linked_entry"]
+            kind = item["mortgage"]
+            value = item["value"]
             if not kind:
-                if contract and value > 0 and abs(value - contract) < 100:
+                if (
+                    contract
+                    and value > 0
+                    and abs(value - contract) < 100
+                    and item["edit"]["mortgage"] != "other"
+                ):
                     candidate = True
                 continue
             if item["pending"]:
                 candidate = True
                 continue
-            refs.append(f"e{n}")
+            refs.append(item["ref"])
             if entry:
                 replaced[entry.id] = entry.amount_kopecks
             source = "bank" if item["source"] in diary.BANK_SOURCES else "manual"
@@ -122,8 +132,14 @@ class Mortgages:
         estimate = contract if status == "missing" and contract and balance else None
         known = self.history.coverage(key)["diary"]["amount"]
         scenario = None
+        ordinary = None
         if known is not None and status != "review":
+            from hermes_finance.services.diary_analysis_life import _slice
+
             scenario = rub(result["known_subtotal_kopecks"] + (estimate or 0))
+            ordinary = rub(
+                sum(r["value"] for r in rows if _slice(r) == "ordinary") + (estimate or 0)
+            )
 
         def total(values):
             return rub(sum(values)) if values else None
@@ -141,6 +157,7 @@ class Mortgages:
             refs=refs,
             estimate=rub(estimate),
             with_estimate=scenario,
+            ordinary_with_estimate=ordinary,
             balance=rub(balance),
             balance_change=rub(movement),
             balance_source=origin,

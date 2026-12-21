@@ -16304,3 +16304,24 @@ amount once. The mortgage scenario uses the contract only if a regular
 payment is missing and no competing candidate needs review. It creates no
 bank row, liquid debt or principal adjustment. Property notes are local
 and excluded from the new financial review.
+
+`diary_analysis_marks` stores optional cadence, mortgage role, event, group
+and refund decisions. A purchase receipt includes its signed amount, identity
+and duplicate multiplicity. A refund references the original receipt. Recheck
+dates, inclusion, pending status and available refund balance before linking.
+The diary keeps both cash dates. `diary_analysis_groups` maps source plus
+original and effective category to an owner group. Individual choices take
+precedence. `diary_analysis_preferences` stores the large-purchase threshold
+in kopecks, default 2 500 000. `POST /api/spending/analysis/{month}/preview`
+reads a proposed grouping. `PUT /api/spending/analysis/{month}` requires
+the current revision under a SQLite writer reservation. Neither endpoint
+changes month facts, schedules, import choices or Close eligibility.
+
+The signed `life.known` subtotal partitions into `events`, `ordinary`
+(regular or subscription outside events), `one_off` and `unknown`.
+Large purchases, groups and subscriptions overlap these totals. Linked
+refunds reduce the disclosed net cost across months. In paired spending
+exports `life.lines[].ref` matches `ledger.contributions[].ref` within the
+month. Other files disclose individual large purchases only. Safe labels
+come from a closed vocabulary. Other categories, groups and event names
+use file-local aliases. Expense and plan notes stay local.

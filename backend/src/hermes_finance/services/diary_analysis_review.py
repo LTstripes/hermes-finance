@@ -12,7 +12,12 @@ GUIDE = (
     "current_bank и previous_bank охватывают общие счета с полными выписками, без ручных строк. "
     "Состав остальных счетов неизвестен. Границы действия счёта не выводятся из первой загрузки. "
     "Новые счета сами по себе не доказывают пропуск. Величины с состоянием missing, "
-    "ambiguous_zero или partial не используйте как полную основу нормы накоплений."
+    "ambiguous_zero или partial не используйте как полную основу нормы накоплений. "
+    "life делит известные расходы known на обычные ordinary (регулярные, включая подписки), "
+    "events (события имеют приоритет), one_off (разовые) и unknown (неразобранные). "
+    "subscriptions, groups и large — другие срезы этих же денег, не прибавляйте их. "
+    "Порог threshold применяется к покупке до возврата. net учитывает все связанные возвраты, "
+    "но в дневнике они остаются на дате получения. Для ref нужны месяц и номер строки."
 )
 
 
@@ -21,7 +26,15 @@ def enrich_spending_review(
 ) -> None:
     history = DiaryHistory(session, window)
     for row in report["months"]:
-        row["analysis"] = history.analysis(row["month"])
+        key = row["month"]
+        row["analysis"] = history.analysis(key, ledger=row["ledger"] is not None)
+        for category in row["by_category"]:
+            category["name"] = history.life.category(category["name"])
+        if row["ledger"]:
+            for entry, item in zip(
+                row["ledger"]["contributions"], history.life.rows[key], strict=True
+            ):
+                entry["category"] = history.life.category(item["category"])
     report["notes"].append(GUIDE)
 
 
@@ -41,7 +54,16 @@ def _qualify(metric, fact, reason):
 
 def _cash(metric, facts):
     for key in ("active", "report"):
-        _qualify(metric, facts[key], f"{key}_coverage_incomplete")
+        fact = facts[key]
+        if (
+            fact["state"] in ("missing", "ambiguous_zero")
+            and metric.get("value")
+            and metric["value"]["amount"] != "0.00"
+        ):
+            # Retain the original recorded flow where independent rows still
+            # contribute. It cannot establish a complete saving rate.
+            fact = {"state": "partial"}
+        _qualify(metric, fact, f"{key}_coverage_incomplete")
 
 
 def enrich_diary_financial(session: Session, report: dict) -> None:
@@ -55,7 +77,10 @@ def enrich_diary_financial(session: Session, report: dict) -> None:
             "Их заполненность определяет analysis.financial. gross и withheld относятся к начислению, "
             "net к учтённому получению, dated к указанной дате оплаты, bank_salary к распознанным "
             "зачислениям зарплаты, аванса и отпускных. Это разные срезы, не слагаемые. "
-            "Расчёт по годовой налоговой базе не подтверждает получение денег."
+            "Расчёт по годовой налоговой базе не подтверждает получение денег. "
+            "mortgage.estimate — только допущение о пропущенном платеже. "
+            "with_estimate и ordinary_with_estimate добавляют его к известным и обычным расходам. "
+            "balance_change сравнивает остатки, не заменяет платёж или его разбивку."
         )
     )
     evidence = {}
@@ -69,7 +94,23 @@ def enrich_diary_financial(session: Session, report: dict) -> None:
     for item in sections["debts_and_real_estate"]["data"]["real_estate"]:
         item["notes"] = None
     context = sections["user_context"]["data"]
-    context["entity_notes"] = [n for n in context["entity_notes"] if n["source_type"] != "property"]
+    context["entity_notes"] = [
+        n
+        for n in context["entity_notes"]
+        if n["source_type"] not in {"property", "expense", "planned_budget"}
+    ]
+    budget = sections["budget_and_saving"]["data"]
+    plans = budget["planned_budget"]
+    for prefix, items in (
+        ("expense", budget["actual_expenses"]),
+        ("planned-budget", plans["lines"]),
+        ("", plans["plan_vs_actual"]),
+    ):
+        for index, item in enumerate(items, 1):
+            if history.life is not None:
+                item["category"] = history.life.category(item["category"])
+            if prefix:
+                item.update(ref=f"{prefix}-row-{index}", notes=None)
     for point in sections["historical_dynamics"]["data"]["history"]:
         if facts := evidence.get(_period(point["period"])):
             _qualify(point["active_income_net"], facts["active"], "active_coverage_incomplete")
