@@ -58,6 +58,8 @@ class Mortgages:
         source = self.origins.get(row.id)
         if not source or source.balance_kopecks != row.mortgage_balance_kopecks:
             return "legacy", None
+        if source.observed_on is None or source.observed_on != self.dates[row.reporting_month_id]:
+            return "carried", source.observed_on
         return source.origin, source.observed_on
 
     def read(self, key):

@@ -6,7 +6,14 @@ from datetime import date
 from _sber_pdf import sber_pdf
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
-from test_ai_analysis_bundle_export import _forbid_sql_writes, _seed_history
+from test_ai_analysis_bundle_export import (
+    _close,
+    _create_month,
+    _forbid_sql_writes,
+    _money,
+    _ok,
+    _seed_history,
+)
 from test_spending_diary import MONTH, bank_row, csv_file, md_file, named_upload, upload
 from test_spending_diary import db as db
 from test_spending_diary import session as session
@@ -113,6 +120,82 @@ def test_excluded_salary_and_tax_mismatch_preserve_actual_net(session):
     assert evidence["checks"] == ["tax_difference", "net_difference", "components_differ"]
     assert evidence["net"]["amount"] == evidence["dated"]["amount"] == "90.00"
     assert evidence["estimated_net"]["amount"] == "87.00"
+
+
+def test_mixed_salary_dates_do_not_report_a_bank_mismatch(session):
+    month = create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+    for amount in (70000, 30000):
+        session.add(
+            IncomeEntry(
+                reporting_month_id=month.id,
+                income_type="salary",
+                name=f"Synthetic {amount}",
+                gross_amount_kopecks=amount,
+                tax_amount_kopecks=0,
+                net_amount_kopecks=amount,
+            )
+        )
+    upload(session, sber_pdf(), source="sber_pdf")
+    session.commit()
+    assert DiaryHistory(session).financial(MONTH)["dated"]["state"] == "missing"
+    session.execute(
+        update(IncomeEntry)
+        .where(IncomeEntry.net_amount_kopecks == 70000)
+        .values(received_at=date(2030, 10, 10))
+    )
+    session.commit()
+    row = DiaryHistory(session).financial(MONTH)
+    assert row["net"]["amount"] == row["bank_salary"]["amount"] == "1000.00"
+    assert row["dated"] == dict(amount="700.00", source="payment_date", state="partial")
+    assert "payment_date_unverified" in row["checks"] and "bank_difference" not in row["checks"]
+    session.execute(update(IncomeEntry).values(received_at=date(2030, 10, 10)))
+    session.commit()
+    row = DiaryHistory(session).financial(MONTH)
+    assert row["dated"]["state"] == "recorded"
+    assert "payment_date_unverified" not in row["checks"]
+
+
+def test_missing_saving_allocations_qualify_current_and_historical_cash_flows(db):
+    with TestClient(create_app(db)) as client:
+        month = _create_month(client, 2026, 1)
+        _ok(
+            client.post(
+                "/api/incomes",
+                json=dict(
+                    reporting_month_id=month,
+                    income_type="salary",
+                    name="Synthetic",
+                    gross_amount=_money("115.00"),
+                    tax_amount=_money("15.00"),
+                    net_amount=_money("100.00"),
+                ),
+            )
+        )
+        _ok(
+            client.post(
+                "/api/expenses",
+                json=dict(
+                    reporting_month_id=month,
+                    category="Rent",
+                    amount=_money("60.00"),
+                    expense_type="mandatory",
+                ),
+            )
+        )
+        _close(client, month)
+        with _forbid_sql_writes(db.engine):
+            report = client.get("/api/export/ai-financial-review/json").json()
+            if "analysis" not in report["expense_reconciliation"]["months"][0]:
+                with db.session_factory() as s:
+                    enrich_diary_financial(s, report)
+            sections = report["sections"]
+            history = sections["historical_dynamics"]["data"]["history"][0]
+            assert history["saving_allocations"]["availability"] == "unavailable"
+            for base in (history, sections["current_capital"]["data"]):
+                cash = base["cash_flow_after_allocations"]
+                assert cash["value"]["amount"] == "40.00"
+                assert cash["precision"] == "approximate"
+                assert "saving_coverage_incomplete" in cash["reason_codes"]
 
 
 def test_incomplete_source_is_excluded_not_filled(session):

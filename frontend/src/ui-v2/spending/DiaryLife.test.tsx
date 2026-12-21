@@ -37,7 +37,7 @@ const row: DiaryLine = {
   suggestions: ["Техника", "Связь"],
   edit: { cadence: null, event: null, group_name: null, refund_of: null, mortgage: null },
 };
-function setup() {
+function setup(line: DiaryLine = row) {
   const data = {
     month: "2026-01",
     limits: [],
@@ -63,7 +63,7 @@ function setup() {
     },
     editor: {
       revision: "before",
-      rows: [row],
+      rows: [line],
       events: [],
       groups: ["Техника", "Связь"],
       purchases: [],
@@ -143,4 +143,20 @@ it("keeps the subscription, event and individual group independent", async () =>
     event: "Поездка",
     group_name: "Связь",
   });
+});
+
+it("explains a disputed refund and lets the owner remove the suspended link", async () => {
+  const { calls, user } = setup({
+    ...row,
+    amount: "-80.00",
+    recurring_hint: false,
+    reason: "refund_excess",
+  });
+  expect(screen.getByText(/Сумма возвратов больше стоимости покупки/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Разобрать операцию 1" }));
+  const save = screen.getByRole("button", { name: "Сохранить" });
+  expect(save).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Снять спорную связь с покупкой" }));
+  await user.click(save);
+  expect(calls[0].payload).toMatchObject({ kind: "mark", ref: "e1", refund_of: null });
 });

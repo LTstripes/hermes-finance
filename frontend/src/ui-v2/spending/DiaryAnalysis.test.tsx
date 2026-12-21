@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { it, expect, vi } from "vitest";
 import type { Analysis, Fact } from "../../api/diaryAnalysis";
-import { Coverage, Income } from "./DiaryAnalysisPage";
+import { Coverage, Income, MortgageSection } from "./DiaryAnalysisPage";
 
 const unknown: Fact = { state: "missing", source: "report_rows", amount: null };
 const zero: Fact = { state: "zero", source: "report_rows", amount: "0.00" };
@@ -30,6 +30,36 @@ it("distinguishes reported, missing, explicit and ambiguous zero values", () => 
   expect(screen.getByText("Ноль без подтверждения")).toBeInTheDocument();
   expect(screen.getByText(/Нет записей/)).toBeInTheDocument();
   expect(screen.getByText(/не хватает данных/)).toBeInTheDocument();
+});
+
+it("shows both dates when a balance was carried within the same month", () => {
+  render(
+    <MortgageSection
+      data={{
+        status: "missing",
+        contract: null,
+        bank: null,
+        manual: null,
+        replaced_report: null,
+        payment: null,
+        principal: null,
+        interest: null,
+        early_principal: null,
+        estimate: null,
+        with_estimate: null,
+        ordinary_with_estimate: null,
+        balance: "10000.00",
+        balance_source: "carried",
+        balance_date: "2030-10-28",
+        snapshot_date: "2030-10-30",
+        balance_change: null,
+      }}
+    />,
+  );
+  expect(screen.getByText(/без нового подтверждения/)).toHaveTextContent(
+    /28\.10\.2030.*30\.10\.2030/,
+  );
+  expect(screen.queryByText(/Изменение остатка/)).not.toBeInTheDocument();
 });
 
 it("explains account changes while preserving the common subtotal and month choice", async () => {

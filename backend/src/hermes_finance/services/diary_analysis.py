@@ -282,6 +282,10 @@ class DiaryHistory:
         # only. It cannot suppress a separately recorded employer payment.
         net = _fact(salary, "net_amount_kopecks", "salary_rows")
         dated = _fact(self.paid[key], "net_amount_kopecks", "payment_date")
+        if dated["state"] in ("recorded", "zero") and any(
+            i.received_at is None and i.actual_fact_origin != "clone_template_v1" for i in salary
+        ):
+            dated["state"] = "partial"
         if (
             income["amount"] is not None
             and net["state"] in ("missing", "ambiguous_zero", "partial")

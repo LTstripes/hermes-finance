@@ -19,6 +19,7 @@ from hermes_finance.services.properties import create_property_snapshot, update_
 from hermes_finance.services.reporting_months import (
     ClosedReportingMonthError,
     create_reporting_month,
+    update_reporting_month,
 )
 
 
@@ -124,6 +125,34 @@ def test_explicit_final_zero_does_not_disappear(session):
     m = _read(session, "2030-11")
     assert m["balance"] == "0.00" and m["balance_change"] == "-10000.00"
     assert m["payment"] is m["estimate"] is None
+
+
+@pytest.mark.parametrize("changed", [10, 11])
+def test_balance_movement_waits_for_reconfirmation_after_snapshot_date_change(session, changed):
+    rows = {}
+    for number, balance in ((10, "10000"), (11, "9800")):
+        month = create_reporting_month(
+            session, year=2030, month=number, snapshot_date=date(2030, number, 28)
+        )
+        prop = create_property_snapshot(
+            session,
+            reporting_month_id=month.id,
+            name="Дом",
+            estimated_value="75000",
+            mortgage_balance=balance,
+            monthly_payment="300",
+        )
+        rows[number] = (month, prop, balance)
+    assert _read(session, "2030-11")["balance_change"] == "-200.00"
+    month, prop, balance = rows[changed]
+    update_reporting_month(session, month.id, snapshot_date=date(2030, changed, 30))
+    moved = _read(session, f"2030-{changed}")
+    assert moved["balance_source"] == "carried"
+    assert moved["balance_date"] == f"2030-{changed}-28"
+    assert moved["snapshot_date"] == f"2030-{changed}-30"
+    assert _read(session, "2030-11")["balance_change"] is None
+    update_property_snapshot(session, prop.id, mortgage_balance=balance, confirm_balance=True)
+    assert _read(session, "2030-11")["balance_change"] == "-200.00"
 
 
 @pytest.mark.migration

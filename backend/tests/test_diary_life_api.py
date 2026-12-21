@@ -12,7 +12,9 @@ from test_spending_diary import db as db
 
 from hermes_finance.main import create_app
 from hermes_finance.persistence import SpendingOperation, SpendingPaymentRule
+from hermes_finance.services import spending_diary as diary
 from hermes_finance.services.ai_spending_review import assemble_ai_spending_review
+from hermes_finance.services.diary_analysis_life import _refund_problem
 from hermes_finance.services.diary_analysis_review import enrich_spending_review
 
 BASE = "/api/spending/analysis/"
@@ -169,6 +171,70 @@ def test_events_are_distinct_from_cadence_and_refunds_cross_months(db):
             assert second["analysis"]["life"]["lines"][0]["refund_of"] == MONTH + ":e1"
         save(client, url=next_url, ref="e1", refund_of=None)
         assert get(client)["life"]["large"][0]["net"] == "29000.00"
+
+
+def test_reinstated_refund_disputes_the_entire_group_until_one_link_is_removed(db):
+    next_url = BASE + "2030-11"
+    pair = MONTH + ":e1"
+    with db.session_factory() as s:
+        named_upload(s, csv_file(bank_row(amount="100")))
+        upload(
+            s,
+            md_file(
+                ("03.11", "-80", "Продукты", "one", "нал"),
+                ("04.11", "-70", "Продукты", "two", "нал"),
+                month="2030-11",
+            ),
+            source="manual_md",
+            month="2030-11",
+        )
+        first = s.scalar(
+            select(SpendingOperation.id).where(SpendingOperation.amount_kopecks == -8000)
+        )
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        save(client, kind="threshold", amount="1")
+        save(client, ref="e1", cadence="subscription", event="Поездка", group_name="Техника")
+        save(client, url=next_url, ref="e1", refund_of=pair)
+        assert get(client)["life"]["large"][0]["net"] == "20.00"
+        with db.session_factory() as s:
+            diary.decide_operation(s, first, action="not_spending")
+            s.commit()
+        save(client, url=next_url, ref="e1", refund_of=pair)
+        assert get(client)["life"]["large"][0]["net"] == "30.00"
+        with db.session_factory() as s:
+            diary.decide_operation(s, first, action="refund", category="Продукты")
+            s.commit()
+        with _forbid_sql_writes(db.engine), db.session_factory() as s:
+            data = get(client, next_url)
+            assert data["life"]["known"] == data["life"]["unknown"] == "-150.00"
+            assert [r["amount"] for r in data["editor"]["rows"]] == ["-80.00", "-70.00"]
+            for row in data["editor"]["rows"]:
+                assert row["reason"] == "refund_excess"
+                assert row["edit"]["refund_of"] is None and row["event"] is None
+                assert row["group"] == "Продукты"
+            purchase, refunds = review(s, True)["months"]
+            large = purchase["analysis"]["life"]["large"][0]
+            assert large["refunds"] == [] and large["net"] == "100.00"
+            for line in refunds["analysis"]["life"]["lines"]:
+                assert line["refund_of"] is None and line["reason"] == "refund_excess"
+        change = dict(kind="mark", ref="e1", revision=data["editor"]["revision"], refund_of=pair)
+        assert client.put(next_url, json=change).status_code == 422
+        resolved = save(client, url=next_url, ref="e1", refund_of=None)
+        assert resolved["editor"]["rows"][1]["edit"]["refund_of"] == pair
+        assert get(client)["life"]["large"][0]["net"] == "30.00"
+
+
+def test_refund_group_checks_both_sides_and_accepts_exact_total():
+    purchase = dict(month=MONTH, date="2030-10-05", value=10000, pending=False)
+    refund = {**purchase, "value": -5000}
+    assert _refund_problem(purchase, [refund, refund]) is None
+    assert _refund_problem(None, [refund]) == "lost_link"
+    for change in (dict(pending=True), dict(value=0)):
+        assert _refund_problem({**purchase, **change}, [refund]) == "refund_unverified"
+        assert _refund_problem(purchase, [refund, {**refund, **change}]) == "refund_unverified"
+    for change in (dict(date="2030-10-04"), dict(month="2030-09", date=None)):
+        assert _refund_problem(purchase, [refund, {**refund, **change}]) == "refund_date"
 
 
 def test_mortgage_scenario_and_partial_early_principal_never_replace_balance(db):

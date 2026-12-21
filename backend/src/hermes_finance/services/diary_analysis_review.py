@@ -53,7 +53,11 @@ def _qualify(metric, fact, reason):
 
 
 def _cash(metric, facts):
-    for key in ("active", "report"):
+    for key, reason in (
+        ("active", "active_coverage_incomplete"),
+        ("report", "report_coverage_incomplete"),
+        ("savings", "saving_coverage_incomplete"),
+    ):
         fact = facts[key]
         if (
             fact["state"] in ("missing", "ambiguous_zero")
@@ -63,7 +67,7 @@ def _cash(metric, facts):
             # Retain the original recorded flow where independent rows still
             # contribute. It cannot establish a complete saving rate.
             fact = {"state": "partial"}
-        _qualify(metric, fact, f"{key}_coverage_incomplete")
+        _qualify(metric, fact, reason)
 
 
 def enrich_diary_financial(session: Session, report: dict) -> None:

@@ -223,7 +223,7 @@ export function Coverage({ data, compare }: { data: Analysis; compare: (month: s
 
 const balanceLabels = {
   confirmed: "Подтверждено на дату отчёта",
-  carried: "Перенесено из другого месяца",
+  carried: "Остаток перенесён без нового подтверждения",
   legacy: "Давность подтверждения неизвестна",
   multiple: "Несколько ипотек, нужна отдельная сверка",
   missing: "Нет снимка за этот месяц",
