@@ -126,6 +126,7 @@ class PayoutReconciliation:
 
     def __init__(self, session, *, history_month_ids=None, account_id=None):
         self._observed = defaultdict(list)
+        self.unallocated = defaultdict(set)
         self._credits = Counter()
         self._periods = tuple(history_month_ids or ())
         self._cash = _cash_rows(
@@ -210,6 +211,7 @@ class PayoutReconciliation:
                         reason = "statement_tax_conflict"
             if reason:
                 group.reasons.add(reason)
+                self.unallocated[flow.account_id].add((key[1], flow.flow_type, flow.event_date))
                 continue
             payment.update(
                 cash_status="booked", link_basis="active_statement" if event else "booked_flow"

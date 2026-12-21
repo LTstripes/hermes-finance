@@ -6,12 +6,12 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from hermes_finance.database import coherent_read_snapshot
+from hermes_finance.database import coherent_read_snapshot, snapshot_read_result
 from hermes_finance.domain.risk_allocation import percentage
 from hermes_finance.domain.values import RubleAmount
-from hermes_finance.persistence import ExecutedTrade
+from hermes_finance.persistence import ExecutedTrade, ExecutedTradeRevision
 from hermes_finance.services.ai_source_returns import canonical_reason_code, decimal_quantity
 from hermes_finance.services.capital_composition import closed_report_comparison
 from hermes_finance.services.executed_trades import read_executed_trades
@@ -70,72 +70,92 @@ def capital_bridge(session, month, account_refs, instrument_refs, passive_income
     return _section(data, reasons)
 
 
-def read_executed_trades_in_period(session, start: date, end: date) -> list[dict]:
-    """Select execution dates for the export; reuse the accepted canonical reader."""
-    with coherent_read_snapshot(session):
-        first_day, last_day = start.isoformat(), end.isoformat()
-        dates = {
-            trade.id: json.loads(trade.core_json)["trade_time"][:10]
-            for trade in session.scalars(
-                select(ExecutedTrade)
-                .order_by(ExecutedTrade.id)
-                .execution_options(populate_existing=True)
-            )
-        }
-        selected = {
-            trade_id: day for trade_id, day in dates.items() if first_day <= day <= last_day
-        }
+def monthly_executions(session, start: date, end: date):
+    """Include earlier trades delivered this month for reconciliation only."""
+
+    def read():
+        first, last = start.isoformat(), end.isoformat()
+        trade, rev = ExecutedTrade, ExecutedTradeRevision
+        latest = (
+            select(func.max(rev.revision))
+            .where(rev.trade_id == trade.id)
+            .correlate(trade)
+            .scalar_subquery()
+        )
+        selected = {}
+        for trade_id, core, evidence in session.execute(
+            select(trade.id, trade.core_json, rev.evidence_json)
+            .outerjoin(rev, (rev.trade_id == trade.id) & (rev.revision == latest))
+            .order_by(trade.id)
+        ):
+            day = json.loads(core)["trade_time"][:10]
+            if first <= day <= last:
+                selected[trade_id] = day
+            elif day < first and evidence:
+                saved = json.loads(evidence)
+                if any(
+                    first <= (saved.get(key) or "") <= last
+                    for key in ("settlement_date", "depo_settlement_date")
+                ):
+                    selected[trade_id] = day
         if not selected:
             return []
         return [
-            {**trade, "execution_date": selected[trade["trade_id"]]}
-            for trade in read_executed_trades(session, list(selected))["trades"]
+            {**row, "execution_date": selected[row["trade_id"]]}
+            for row in read_executed_trades(session, list(selected))["trades"]
         ]
+
+    with coherent_read_snapshot(session):
+        return snapshot_read_result(session, "monthly_executions", (start, end), read)
+
+
+def read_executed_trades_in_period(session, start: date, end: date) -> list[dict]:
+    return [
+        trade
+        for trade in monthly_executions(session, start, end)
+        if start.isoformat() <= trade["execution_date"] <= end.isoformat()
+    ]
+
+
+def execution_item(trade, account_refs, instrument_refs):
+    core, evidence = trade["core"], trade["evidence"]
+    quantity = Decimal(core["quantity"])
+    lifecycle = evidence.get("lifecycle")
+    conflicts = trade["conflicts"]
+    current = trade["acceptance_state"] == "active" and not conflicts
+    amount = evidence.get("trade_amount_minor") if current else None
+    return {
+        "execution_date": trade["execution_date"],
+        "settlement_date": evidence.get("settlement_date") if current else None,
+        "account_ref": account_refs[trade["account_id"]],
+        "instrument_ref": instrument_refs[trade["instrument_id"]],
+        "side": "buy" if quantity > 0 else "sell",
+        "quantity": decimal_quantity(quantity.copy_abs()),
+        "observed_trade_amount": _money(abs(int(amount))) if amount is not None else None,
+        "state": lifecycle if current and lifecycle in {"pending", "settled"} else "unavailable",
+        "reason_codes": _reasons(
+            set(conflicts)
+            | ({"execution_revision_inactive"} if trade["acceptance_state"] != "active" else set())
+            | ({"observed_trade_amount_unavailable"} if amount is None else set())
+        ),
+    }
+
+
+def execution_order(row):
+    return (
+        row["execution_date"],
+        row["account_ref"],
+        row["instrument_ref"],
+        row["side"],
+        row["quantity"],
+        (row["observed_trade_amount"] or {}).get("amount", ""),
+    )
 
 
 def trades_in_period(session, month, account_refs, instrument_refs):
     trades = read_executed_trades_in_period(session, month.period_start, month.period_end)
-    rows = []
-    for trade in trades:
-        core, evidence = trade["core"], trade["evidence"]
-        quantity = Decimal(core["quantity"])
-        lifecycle = evidence.get("lifecycle")
-        conflicts = trade["conflicts"]
-        current = trade["acceptance_state"] == "active" and not conflicts
-        amount = evidence.get("trade_amount_minor") if current else None
-        rows.append(
-            {
-                "execution_date": trade["execution_date"],
-                "settlement_date": evidence.get("settlement_date") if current else None,
-                "account_ref": account_refs[trade["account_id"]],
-                "instrument_ref": instrument_refs[trade["instrument_id"]],
-                "side": "buy" if quantity > 0 else "sell",
-                "quantity": decimal_quantity(quantity.copy_abs()),
-                "observed_trade_amount": _money(abs(int(amount))) if amount is not None else None,
-                "state": lifecycle
-                if current and lifecycle in {"pending", "settled"}
-                else "unavailable",
-                "reason_codes": _reasons(
-                    set(conflicts)
-                    | (
-                        {"execution_revision_inactive"}
-                        if trade["acceptance_state"] != "active"
-                        else set()
-                    )
-                    | ({"observed_trade_amount_unavailable"} if amount is None else set())
-                ),
-            }
-        )
-    rows.sort(
-        key=lambda row: (
-            row["execution_date"],
-            row["account_ref"],
-            row["instrument_ref"],
-            row["side"],
-            row["quantity"],
-            (row["observed_trade_amount"] or {}).get("amount", ""),
-        )
-    )
+    rows = [execution_item(trade, account_refs, instrument_refs) for trade in trades]
+    rows.sort(key=execution_order)
     return _section(
         {
             "period_start": month.period_start.isoformat(),
