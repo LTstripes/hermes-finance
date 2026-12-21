@@ -1774,7 +1774,9 @@ def test_v32_preserves_saved_v3_validation(database, monkeypatch, version):
     _save(database, monkeypatch)
     with database.session_factory() as session:
         create_reporting_month(session, year=2030, month=1, snapshot_date=END)
-        report = assemble_ai_financial_review(session)
+        # Saved v3 reports kept one warning per scope, before compact grouping.
+        report = assemble_ai_financial_review(session, detailed_reference=True)
+        assert all("additional_scopes" not in warning for warning in report["warnings"])
         legacy = clean_export_data(
             read_clean_overview(session, include_purchases=version == "3.1.0"),
             include_purchases=version == "3.1.0",
