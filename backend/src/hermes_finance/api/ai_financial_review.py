@@ -17,7 +17,7 @@ from hermes_finance.services.ai_financial_review import (
     assemble_ai_financial_review,
     canonical_json,
 )
-from hermes_finance.services.ai_review_pair import assemble_review_pair
+from hermes_finance.services.ai_review_pair import NoSpendingHistory, assemble_review_pair
 from hermes_finance.services.benchmark import ExportInput
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
 
@@ -83,9 +83,7 @@ def _pair_response(request, session, include_purchases, selection):
         )
     except StaleComparison:
         raise HTTPException(409, "benchmark_changed") from None
-    except LookupError as err:
-        if err.args != ("no_spending_history",):
-            raise
+    except NoSpendingHistory:
         raise HTTPException(404, "no_spending_history") from None
     return Response(
         content=content,

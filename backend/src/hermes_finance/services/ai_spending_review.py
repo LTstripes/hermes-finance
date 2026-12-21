@@ -1,4 +1,4 @@
-"""Aggregate-only projection of every recorded month of the spending diary."""
+"""Aggregate spending history and a minimal anonymous ledger for explicit pair downloads."""
 
 from datetime import UTC, datetime
 from itertools import pairwise
@@ -9,14 +9,48 @@ from hermes_finance.database import coherent_read_operation
 from hermes_finance.domain import ExpenseType, RubleAmount
 from hermes_finance.persistence import ReportingMonth, SpendingUpload
 from hermes_finance.services import spending_diary as diary
-from hermes_finance.services.spending_insights import shift_month, statement_account_sets
+from hermes_finance.services.spending_insights import income_by_kind, shift_month, statement_account_sets
 
 
 def _rub(kopecks: int) -> str:
     return RubleAmount(kopecks).to_api()
 
 
-def _month_summary(result: dict, account_set: int | None) -> dict:
+def _ledger(result: dict) -> dict:
+    # Month-local references only. A payment contributes once, even for a
+    # rounded or multi-payment manual entry. Never include merchant or memo.
+    entries, refs = [], {}
+    for n, item in enumerate(result["contributions"], 1):
+        ref = f"e{n}"
+        if item["source"] != "expense_entries":
+            refs[item["id"]] = ref
+        entries.append({
+            "ref": ref, "source": item["source"], "amount": _rub(item["amount_kopecks"]),
+            "category": item["category"], "expense_type": item["expense_type"],
+            "pending": item["pending"],
+        })
+    linked = [
+        {
+            "payment_refs": [refs[i] for i in link["operation_ids"]],
+            "replaced_amount": _rub(link["month_amount_kopecks"]),
+            "paid": _rub(link["diary_amount_kopecks"]),
+        }
+        for link in result["links"] if link["confirmed"]
+    ]
+    return {"contributions": entries, "replaced_report_entries": linked}
+
+
+def _coverage(item: dict) -> dict:
+    def bounds(interval):
+        return {k: interval[k].isoformat() if interval[k] else None for k in ("from", "to")}
+
+    return {
+        "source": item["source"], "full": item["full"], **bounds(item),
+        "periods": [bounds(period) for period in item["periods"]],
+    }
+
+
+def _month_summary(result: dict, account_set: int | None, operations: list[dict], *, paired: bool) -> dict:
     # The diary may have known report expenses even without a diary upload.
     total = result["total_kopecks"] if result["loaded"] else None
     coverage = result["coverage"]
@@ -31,6 +65,11 @@ def _month_summary(result: dict, account_set: int | None) -> dict:
         "statement_to": coverage["to"].isoformat() if coverage["to"] else None,
         "statement_account_count": result["statement_account_count"],
         "statement_account_set": account_set,
+        "statement_coverage": [_coverage(item) for item in result["statement_coverage"]],
+        "statement_income": {
+            key: amount["amount"] for key, amount in income_by_kind(operations).items()
+        } if any(item["source"] == "sber_pdf" for item in result["statement_coverage"]) else None,
+        "ledger": _ledger(result) if paired else None,
         "has_month_entries": bool(result["links"]),
         "open_questions": (
             len(result["exceptions"])
@@ -76,7 +115,10 @@ def assemble_ai_spending_review(session: Session, *, generated_at: str | None = 
     summaries = []
     for month in months:
         group = groups.setdefault(accounts[month], len(groups) + 1) if month in accounts else None
-        summaries.append(_month_summary(diary.read_month_base(session, month, window), group))
+        summaries.append(_month_summary(
+            diary.read_month_base(session, month, window), group, window.operations[month],
+            paired=generated_at is not None,
+        ))
     gaps = []
     for previous, current in pairwise(months):
         first_missing = shift_month(previous, 1)
@@ -103,7 +145,15 @@ def assemble_ai_spending_review(session: Session, *, generated_at: str | None = 
             "statement_from и statement_to — общие границы выписок, возможны пропуски. "
             "statement_account_count — число счетов. Одинаковый statement_account_set "
             "обозначает тот же набор счетов только внутри этого файла. Без выписки он равен null.",
-            "by_source — суммы включённых строк выписки (alfa_csv), ручного файла (manual_md) "
+            "statement_coverage содержит интервалы отдельно по каждому загруженному счёту. "
+            "Полный месяц одного банка не доказывает наличие остальных выписок.",
+            "statement_income — сверка фактических зачислений Сбера, рубли после налога. "
+            "Сопоставьте зарплату, аванс, отпускные и премии с отчётом. Не прибавляйте их повторно. "
+            "Командировочные travel_reimbursement показаны отдельно. null означает отсутствие выписки.",
+            "Только в паре ledger.contributions раскрывает состав known_subtotal в рублях. "
+            "replaced_report_entries показывает заменённые суммы отчёта, ссылки действуют внутри месяца. "
+            "paid уже входит в итог по payment_refs.",
+            "by_source — суммы включённых строк выписок (alfa_csv, sber_pdf), ручного файла (manual_md) "
             "и записей отчёта без подтверждённой связи (expense_entries).",
             "processing — число и сумма уже включённых операций в обработке. "
             "Даже при нулевой сумме они могут измениться после проводки.",

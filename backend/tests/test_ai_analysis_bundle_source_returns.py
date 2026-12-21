@@ -1067,6 +1067,7 @@ def test_existing_portfolio_quantity_uses_exact_fixed_point_representation(monke
         account_ref_by_id={},
         instrument_ref_by_id={},
         current_month_id=17,
+        months=[review.ReportingMonth(id=17, status="draft")],
     )
     actual = data["positions"][0]["quantity"]
     assert actual is None if quantity is None else Decimal(actual) == Decimal(quantity)
@@ -1785,6 +1786,21 @@ def test_v32_preserves_saved_v3_validation(database, monkeypatch, version):
         legacy.pop("annual_return", None)
         legacy["reading_guide"].pop("annual_return", None)
     # Recreate the historic payload shape without any later sections.
+    for field in ("expense_reconciliation", "export_pair_id", "pair_scope"):
+        report.pop(field)
+    legacy.pop("payout_reconciliation", None)
+
+    def historic_payments(data):
+        if isinstance(data, list):
+            for child in data:
+                historic_payments(child)
+        if isinstance(data, dict):
+            data.pop("link_basis", None)
+            data.pop("cash_status", None)
+            for child in data.values():
+                historic_payments(child)
+
+    historic_payments(legacy)
     for section in (
         "instrument_reference_data",
         "capital_flow_twrr",
@@ -1806,6 +1822,8 @@ def test_v32_preserves_saved_v3_validation(database, monkeypatch, version):
     report["sections"]["clean_returns"]["data"] = legacy
     for row in report["sections"]["current_portfolio"]["data"]["positions"]:
         row.pop("cost_basis_state")
+        for field in ("price_carry_reason", "changed_price_same_date", "price_date_matches_snapshot"):
+            row.pop(field)
     # Recreate the saved format: current-only display metadata is not a v3/v3.1 field.
     portfolio = report["sections"]["current_portfolio"]["data"]
     for row in portfolio["instruments"]:
@@ -1842,6 +1860,7 @@ def test_v32_portfolio_cost_basis_unknown_is_distinct_from_zero(monkeypatch, kno
         account_ref_by_id={},
         instrument_ref_by_id={},
         current_month_id=1,
+        months=[review.ReportingMonth(id=1, status="draft")],
     )
     actual = portfolio["positions"][0]
     assert actual["cost_basis"] == cost

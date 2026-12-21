@@ -9,6 +9,7 @@ from hermes_finance.services.capital_composition import (
     capital_spending_context,
     closed_report_comparison,
 )
+from hermes_finance.services.capital_reconciliation import reconcile
 from hermes_finance.services.diary_close import expense_comparisons
 
 
@@ -28,7 +29,12 @@ def expense_reconciliation(session: Session, months: list[ReportingMonth]) -> di
     growth = comparison.liquid_capital_net_delta
     result = None
     if flow and current and comparison.previous and growth is not None:
+        closing = next((m for m in months if m.id == current.reporting_month_id), None)
+        bridge = reconcile(session, closing, checked[last]) if closing is not None else None
         result = {
+            "steps": bridge["steps"] if bridge is not None else None,
+            "asset_class_changes_kopecks": dict(bridge["classes"]) if bridge is not None else None,
+            "partial": bridge["partial"] if bridge is not None else None,
             "from": comparison.previous.snapshot_date.isoformat(),
             "to": current.snapshot_date.isoformat(),
             "capital_delta_kopecks": growth.kopecks,
@@ -64,6 +70,8 @@ def expense_reconciliation(session: Session, months: list[ReportingMonth]) -> di
             "Не вычитайте связанные платежи повторно. changed означает изменения дневника с момента принятия. "
             "У отчёта и сценария с дневником одинаковое изменение капитала. Необъяснённая разница требует сверки "
             "и сама по себе не доказывает потерю денег или дополнительный доход. "
+            "В steps показан остаток после потока, рыночного изменения, разницы оценок и переоценки золота. "
+            "Изменения классов активов показывают тот же капитал в другом разрезе. Не складывайте их с потоком. "
             "Неполный охват и статус расчёта учитывайте отдельно."
         ),
     }

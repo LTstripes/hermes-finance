@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from hermes_finance.persistence import (
     ExpenseEntry,
+    MonthDiaryExpense,
     ReportingMonth,
     SpendingCategory,
     SpendingExpenseLink,
@@ -348,6 +349,20 @@ def _decision_receipt(session: Session, row: dict) -> dict:
     return receipt
 
 
+def diary_entry_filter():
+    """Keep historical manual totals, including approved carryovers, intact.
+
+    An unconfirmed DRAFT template is not a purchase. Closing from the diary
+    must not turn that template into a new contribution either.
+    """
+    return ExpenseEntry.actual_fact_origin.is_distinct_from("clone_template_v1") | (
+        (ReportingMonth.status == "closed")
+        & ~select(MonthDiaryExpense.reporting_month_id)
+        .where(MonthDiaryExpense.reporting_month_id == ReportingMonth.id)
+        .exists()
+    )
+
+
 def _expense_rows(session: Session, month: str) -> list[ExpenseEntry]:
     year, number = map(int, month.split("-"))
     return list(
@@ -355,7 +370,7 @@ def _expense_rows(session: Session, month: str) -> list[ExpenseEntry]:
             select(ExpenseEntry)
             .join(ReportingMonth, ExpenseEntry.reporting_month_id == ReportingMonth.id)
             .where(ReportingMonth.year == year, ReportingMonth.month == number)
-            .where(ExpenseEntry.actual_fact_origin.is_distinct_from("clone_template_v1"))
+            .where(diary_entry_filter())
             .order_by(ExpenseEntry.id)
         )
     )
@@ -426,7 +441,12 @@ class HistoryWindow:
         self.categories = _categories(session)
         self.category_index = CategoryIndex(self.categories.values())
         self.rules = {(r.scope, r.key): r for r in _objects(session, SpendingRule)}
-        self.expenses = {e.id: e for e in _objects(session, ExpenseEntry)}
+        entries = session.execute(
+            select(ExpenseEntry, diary_entry_filter())
+            .join(ReportingMonth, ExpenseEntry.reporting_month_id == ReportingMonth.id)
+            .order_by(ExpenseEntry.id)
+        ).all()
+        self.expenses = {e.id: e for e, _ in entries}
         self.month_keys = {m.id: (m.year, m.month) for m in months}
         self.links = _objects(session, SpendingExpenseLink)
         self.members = _objects(session, SpendingLinkOperation)
@@ -434,8 +454,8 @@ class HistoryWindow:
         self.uploads = defaultdict(list)
         self.reviews = defaultdict(list)
         self.operations = defaultdict(list)
-        for expense in self.expenses.values():
-            if expense.actual_fact_origin == "clone_template_v1":
+        for expense, contribute in entries:
+            if not contribute:
                 continue
             year, month = self.month_keys[expense.reporting_month_id]
             self.expenses_by_month[f"{year:04d}-{month:02d}"].append(expense)

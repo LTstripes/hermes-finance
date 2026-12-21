@@ -70,7 +70,14 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
         assert first["pair_scope"]["last_closed_month"] == "2026-04"
         assert first["pair_scope"]["spending_to"] == MONTH
         assert MONTH not in paired_months(first, expenses)
-        for invalid in (other_expenses, {}, {"generated_at": expenses["generated_at"]}):
+        for invalid in (
+            other_expenses,
+            {},
+            {"generated_at": expenses["generated_at"]},
+            {**expenses, "pair_scope": None},
+            {**expenses, "months": expenses["months"][:-1]},
+            {**expenses, "pair_scope": {**expenses["pair_scope"], "spending_to": "1999-01"}},
+        ):
             with pytest.raises(ValueError):
                 paired_months(first, invalid)
         rec = first["expense_reconciliation"]
@@ -180,6 +187,12 @@ def test_sparse_history_in_one_read_snapshot_preserves_unknown_zero_and_full_sta
         "statement_to": "2030-10-31",
         "statement_account_count": 1,
         "statement_account_set": 1,
+        "statement_coverage": [{
+            "source": "alfa_csv", "full": True, "from": "2030-10-01", "to": "2030-10-31",
+            "periods": [{"from": "2030-10-01", "to": "2030-10-31"}],
+        }],
+        "statement_income": None,
+        "ledger": None,
         "processing": {"count": 0, "amount": "0.00"},
         "by_source": {"alfa_csv": "0.01"},
         "has_month_entries": False,

@@ -308,7 +308,10 @@
                 "capital_delta_kopecks",
                 "report",
                 "with_diary",
-                "diary_status"
+                "diary_status",
+                "steps",
+                "asset_class_changes_kopecks",
+                "partial"
               ],
               "properties": {
                 "from": {
@@ -371,6 +374,90 @@
                 },
                 "diary_status": {
                   "type": "string"
+                },
+                "steps": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "code",
+                          "partial",
+                          "report_kopecks",
+                          "diary_kopecks",
+                          "report_residual_kopecks",
+                          "diary_residual_kopecks"
+                        ],
+                        "properties": {
+                          "code": {
+                            "enum": [
+                              "flow",
+                              "market",
+                              "valuation",
+                              "gold"
+                            ]
+                          },
+                          "partial": {
+                            "type": "boolean"
+                          },
+                          "report_kopecks": {
+                            "type": "integer"
+                          },
+                          "diary_kopecks": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "report_residual_kopecks": {
+                            "type": "integer"
+                          },
+                          "diary_residual_kopecks": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "asset_class_changes_kopecks": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "integer"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "partial": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               }
             },
@@ -6041,7 +6128,10 @@
           ]
         },
         "is_recurring": {
-          "type": "boolean"
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "notes": {
           "oneOf": [

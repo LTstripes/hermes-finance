@@ -52,7 +52,12 @@ from hermes_finance.services.cash import list_cash_balances
 from hermes_finance.services.comments import list_monthly_comments
 from hermes_finance.services.debts import list_debts
 from hermes_finance.services.deposits import list_deposit_snapshots
-from hermes_finance.services.expenses import list_expense_entries, list_saving_allocations
+from hermes_finance.services.expenses import (
+    actuals_by_key,
+    diary_receipt,
+    list_expense_entries,
+    list_saving_allocations,
+)
 from hermes_finance.services.goals import list_goals
 from hermes_finance.services.instruments import list_instruments
 from hermes_finance.services.linked_pairs import (
@@ -1118,6 +1123,7 @@ def _portfolio_data(
     account_ref_by_id: Mapping[int, str],
     instrument_ref_by_id: Mapping[int, str],
     current_month_id: int,
+    months: list[ReportingMonth],
 ) -> tuple[dict[str, object], list[tuple[str, str]]]:
     """Lift the envelope portfolio and enrich it with persisted row facts.
 
@@ -1129,7 +1135,6 @@ def _portfolio_data(
 
     data = _mapping(package_positions.get("data"), label="package positions data")
 
-    months = list_reporting_months(session)
     current_month = next(m for m in months if m.id == current_month_id)
     previous = max(
         (m for m in months if m.status == "closed" and m.period_start < current_month.period_start),
@@ -1819,29 +1824,43 @@ def _budget_data(
     saving_allocations.sort(key=lambda item: str(item["ref"]))
 
     actual_expenses = []
-    for row in sorted(
-        (
-            item
-            for item in list_expense_entries(session)
-            if item.reporting_month_id == current_month_id
-        ),
-        key=lambda item: (item.category, item.expense_type, item.id),
-    ):
-        ref = _bundle_slug("expense", f"{row.category}-{row.expense_type}", used)
-        notes = _text(row.notes)
-        if notes is not None:
-            note_pairs["expense"].append((ref, notes))
-        actual_expenses.append(
-            {
-                "ref": ref,
-                "period": {"year": reporting_period[0], "month": reporting_period[1]},
-                "category": row.category,
-                "amount": _money(int(row.amount_kopecks)),
-                "expense_type": row.expense_type,
-                "is_recurring": bool(row.is_recurring),
-                "notes": notes,
-            }
-        )
+    if diary_receipt(session, current_month_id) is not None:
+        for (category, kind), amount in sorted(actuals_by_key(session, current_month_id).items()):
+            actual_expenses.append(
+                {
+                    "ref": _bundle_slug("expense", f"{category}-{kind}", used),
+                    "period": {"year": reporting_period[0], "month": reporting_period[1]},
+                    "category": category,
+                    "amount": _money(amount),
+                    "expense_type": kind,
+                    "is_recurring": None,
+                    "notes": None,
+                }
+            )
+    else:
+        for row in sorted(
+            (
+                item
+                for item in list_expense_entries(session)
+                if item.reporting_month_id == current_month_id
+            ),
+            key=lambda item: (item.category, item.expense_type, item.id),
+        ):
+            ref = _bundle_slug("expense", f"{row.category}-{row.expense_type}", used)
+            notes = _text(row.notes)
+            if notes is not None:
+                note_pairs["expense"].append((ref, notes))
+            actual_expenses.append(
+                {
+                    "ref": ref,
+                    "period": {"year": reporting_period[0], "month": reporting_period[1]},
+                    "category": row.category,
+                    "amount": _money(int(row.amount_kopecks)),
+                    "expense_type": row.expense_type,
+                    "is_recurring": bool(row.is_recurring),
+                    "notes": notes,
+                }
+            )
     actual_expenses.sort(key=lambda item: str(item["ref"]))
 
     plan_lines = []
@@ -2135,6 +2154,7 @@ def assemble_ai_financial_review(
         account_ref_by_id=account_ref_by_id,
         instrument_ref_by_id=instrument_ref_by_id,
         current_month_id=current_month_id,
+        months=months,
     )
     passive_data = _passive_data(package_passive, bundle_points, reporting_period)
     future_data = _future_cash_flows_data(package_future)

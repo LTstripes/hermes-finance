@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.persistence import ExpenseEntry, ReportingMonth, SpendingUpload
 from hermes_finance.services.ai_spending_review import assemble_ai_spending_review
+from hermes_finance.services.spending_diary import diary_entry_filter
 
 router = APIRouter(prefix="/api/export", tags=["ai-spending-review"])
 
@@ -21,6 +22,7 @@ def spending_review_period(session: Session = Depends(session_for_request)) -> J
             select(func.substr(ReportingMonth.period_start, 1, 7))
             .select_from(ReportingMonth)
             .join(ExpenseEntry, ExpenseEntry.reporting_month_id == ReportingMonth.id)
+            .where(diary_entry_filter())
         )
         .subquery()
     )
