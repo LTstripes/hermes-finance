@@ -28,6 +28,7 @@ import { formatDate, formatMonth, formatPercent } from "../lib/format";
 import { queryKeys } from "../queryClient";
 import { ClosedReportTitle } from "./ClosedReportTitle";
 import { IncomeFactBars } from "./IncomeFactBars";
+import { IncomeRoutesPanel } from "./IncomeRoutes";
 import { IncomeTabs } from "./IncomeTabs";
 import { sortReportingMonths } from "./monthSelection";
 import sheet from "./ReportSheet.module.css";
@@ -396,6 +397,9 @@ function PassiveSection({
             <UiV2WidgetState title="История появится после закрытия первого отчёта" />
           )}
         </div>
+      )}
+      {selectionValid && selected && selectedMonth && (
+        <IncomeRoutesPanel monthId={selectedMonth.id} />
       )}
     </Section>
   );

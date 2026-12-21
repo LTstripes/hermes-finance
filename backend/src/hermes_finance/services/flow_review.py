@@ -24,7 +24,12 @@ from hermes_finance.persistence import (
 from hermes_finance.persistence import (
     AccountPerformanceScopeMembership as Membership,
 )
-from hermes_finance.services import broker_money, flow_authority, in_kind_boundary_coverage
+from hermes_finance.services import (
+    broker_money,
+    flow_authority,
+    in_kind_boundary_coverage,
+    income_routes,
+)
 from hermes_finance.services.broker_months import _minor
 from hermes_finance.services.broker_sources import retired_import_ids
 from hermes_finance.services.cash_boundary_coverage import (
@@ -542,7 +547,39 @@ def flow_review_schema():
             )
         ),
     )
+    split = {
+        k + "_kopecks": {"type": "string", "pattern": "^-?[0-9]+$"} for k in income_routes.PARTS
+    }
     return _record(
+        income_routes=_record(
+            period=_STRING,
+            balanced=_BOOL,
+            reserve_source=_enum("savings"),
+            totals=_record(**split),
+            included_in_by_rule=_enum("purchase_within_rule_kopecks"),
+            confirmed_operations_basis=_enum("settlement_or_bank_schedule"),
+            rules=_list(_record(effective_from=_DAY, account_refs=_list(_STRING), changed=_BOOL)),
+            payments=_list(
+                _record(
+                    day=_optional(_DAY),
+                    account_ref=_optional(_STRING),
+                    instrument_ref=_optional(_STRING),
+                    kind=_enum("coupon", "dividend", "interest", "other"),
+                    payment_basis=_enum(
+                        "broker_money",
+                        "statement",
+                        "manual",
+                        "bank_schedule",
+                        "deposit_interest",
+                        "income_entry",
+                        "unresolved",
+                    ),
+                    allocation_basis=_enum("rule", "owner", "unknown", "bank_schedule", "stale"),
+                    rule_from=_optional(_DAY),
+                    **split,
+                )
+            ),
+        ),
         months=_list(_record(period=_STRING, closed=_BOOL, accounts=_list(monthly))),
         performance=_optional(
             _record(
@@ -673,7 +710,43 @@ def enrich_flow_review(session, report: dict, *, month, accounts, instruments) -
         )
     )
     membership = _memberships(session, month.period_start, month.period_end, None)
+    routing = income_routes.read(session, month)
     report["flow_review"] = dict(
+        income_routes=dict(
+            period=routing["period"],
+            balanced=routing["balanced"],
+            reserve_source="savings",
+            totals=routing["totals"],
+            included_in_by_rule="purchase_within_rule_kopecks",
+            confirmed_operations_basis="settlement_or_bank_schedule",
+            rules=[
+                dict(
+                    effective_from=r["effective_from"],
+                    account_refs=[accounts[i] for i in r["account_ids"] if i in accounts],
+                    changed=r["changed"] or any(i not in accounts for i in r["account_ids"]),
+                )
+                for r in routing["rules"]
+                if r["effective_from"] <= str(month.period_end)
+            ],
+            payments=[
+                dict(
+                    account_ref=accounts.get(p["account_id"]),
+                    instrument_ref=instruments.get(p["instrument_id"]),
+                    **{
+                        k: p[k]
+                        for k in (
+                            "day",
+                            "kind",
+                            "payment_basis",
+                            "allocation_basis",
+                            "rule_from",
+                            *routing["totals"].keys(),
+                        )
+                    },
+                )
+                for p in routing["payments"]
+            ],
+        ),
         months=list(_export_months(month_rows(session, history, membership), accounts)),
         performance=metrics,
         longest=_longest(session, None, month.snapshot_date),
