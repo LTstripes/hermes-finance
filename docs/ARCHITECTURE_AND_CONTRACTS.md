@@ -410,8 +410,11 @@ the default selection. Category averages retain the default months.
 
 `GET /api/spending/months/{YYYY-MM}` is the one spending reader: included diary
 operations + actual `expense_entries`, minus confirmed linked expense entries.
-Explicit `clone_template_v1` rows stay outside diary contributions until confirmed.
-NULL legacy provenance is preserved. Exact amounts, whole-rouble estimates
+New `clone_template_v1` rows stay outside diary contributions until confirmed.
+Manual Close and Reopen do not change their status. Migration 0083 records the
+IDs of carried expenses already counted in previously closed reports in
+`legacy_diary_entries` so their amounts and payment links stay visible. It
+leaves existing entries and NULL provenance intact. Exact amounts, whole-rouble estimates
 less than one rouble from the payment and recurring category matches are
 suggestions only. Linked operations expose the payment sum, part count, signed
 difference from the report entry and whether a remembered rule was used.
@@ -15360,7 +15363,12 @@ Read-only `GET /api/export/ai-spending-review/period` returns `first`, `last`
 and the distinct count `months` across uploads and report expenses. An empty
 history has null endpoints and zero months.
 
-`hermes.finance.ai_spending_review` version `1.1.0` uses RUB decimal strings.
+[Spending schema 1.2.0](schemas/ai_spending_review.v1_2.schema.json) uses RUB decimal
+strings and an offset-aware `generated_at`. Each `statement_coverage` item describes
+one uploaded bank account with its own date intervals and completeness. Sber PDF
+credits are grouped by kind in `statement_income`. Compare them with monthly
+income already saved, without adding them to it. An absent Sber statement yields
+null. A manual payment method does not imply bank coverage.
 `statement_from` and `statement_to` give common statement bounds.
 `statement_account_count` and the file-local `statement_account_set` (null
 without a statement) allow coverage comparison without account identifiers.
@@ -15379,16 +15387,42 @@ An empty history returns 404 with `no_spending_history`.
   already reduce these amounts. Confirmed links count once. Adding the
   financial review’s budget to these amounts would double-count expenses.
 - The file includes category labels, which can contain user-entered text.
-  It omits individual transactions, counterparties, notes, account details,
-  source files and internal identifiers.
+  The separate download omits individual transactions. Both modes omit
+  counterparties, notes, account details, source files and internal identifiers.
+
+### Paired financial and spending reviews
+
+`GET /api/export/ai-reviews/zip` accepts the same purchase option as the
+financial review. POST adds the same reviewed comparison selection and revision.
+One read transaction builds both JSON files. Only the complete archive is
+returned. No spending history returns 404 and a changed comparison returns 409.
+A single export has null `export_pair_id` and `pair_scope`. Earlier files may
+omit both. Neither case establishes a pair.
+
+Check the same opaque UUID v4, financial `metadata.generated_at` against spending
+`generated_at`, and identical `pair_scope` with each file's actual boundaries.
+A shared name, date or period is insufficient. Compare only `comparable_months`
+with a closed report, full uploaded statement periods, matching totals, no
+pending decisions or changed receipt. Missing banks remain a coverage limit.
+Within a paired month, sum `ledger.contributions` once to `known_subtotal`.
+`payment` is a manual payment method. The local `payment_refs` of
+`replaced_report_entries` explain the payment total already counted.
+
+Financial `expense_reconciliation` uses integer kopecks. Each month identifies
+the basis used by the report, known amounts by source and readiness. The
+latest capital change has one net delta, separate report and diary flows,
+and a residual after each step. Asset-class changes are another breakdown of
+the same delta. The budget and monthly JSON/Markdown report use the frozen
+category/type sums when a receipt was accepted. Recurrence of an aggregate
+is unknown. Raw expense entries retain their manual origin.
 
 <a id="c10-ai_financial_review-1"></a>
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.6.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.8.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.7.0`](schemas/ai_financial_review.v3_7.schema.json) with
+[`3.9.0`](schemas/ai_financial_review.v3_9.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -15405,7 +15439,7 @@ fractions in the AI JSON are rounded half-up to at most six decimal places
 (1 = 100%); the saved/read-model values, kopecks, and quantities are unchanged.
 This presentation precision is not applied to percentage-point TWRR or to prices.
 The UI sends no `format_version`. That retired query parameter returns `422`
-(including an explicit `3.6.0`), with guidance on the applicable version.
+(including an explicit `3.8.0`), with guidance on the applicable version.
 Omit the parameter. Validation occurs before assembly. The unsuffixed
 `GET /api/export/ai-financial-review` is removed. `forecast_version` and
 `generated_at` retain their existing validation; responses retain attachment
@@ -15414,7 +15448,8 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.6.0`](schemas/ai_financial_review.v3_6.schema.json).
+**Ordinary download schema** [`3.8.0`](schemas/ai_financial_review.v3_8.schema.json).
+Previous [3.6.0](schemas/ai_financial_review.v3_6.schema.json) and [3.7.0](schemas/ai_financial_review.v3_7.schema.json) schemas remain unchanged.
 The [synthetic 3.6.0 report](schemas/ai_financial_review.v3_6.synthetic.json) uses
 the compact mode.
 Historical [`3.5.0`](schemas/ai_financial_review.v3_5.schema.json), [`3.4.0`](schemas/ai_financial_review.v3_4.schema.json), [`3.3.0`](schemas/ai_financial_review.v3_3.schema.json), [`3.2.0`](schemas/ai_financial_review.v3_2.schema.json), [`3.1.0`](schemas/ai_financial_review.v3_1.schema.json),

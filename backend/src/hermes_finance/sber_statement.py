@@ -62,9 +62,20 @@ def _kind(incoming: bool, category: str, description: str) -> tuple[str, str | N
         return "exception", "refund_candidate"
     if "выдача наличных" in category.casefold():
         return "exception", "cash_withdrawal_decision"
+    context = f"{category.casefold()} {title}".replace("ё", "е")
+    if any(
+        key in context
+        for key in (
+            "погашение кредитной карты",
+            "между своими счетами",
+            "пополнение брокерского счета",
+            "пополнение иис",
+        )
+    ):
+        return "transfer", None
     if "перевод" in category.casefold():
         return "exception", "transfer_decision"
-    if title == "branch karta-credit":
+    if title == "branch karta-credit" or "ипотек" in context or "погашение кредита" in context:
         # The bank descriptor alone does not establish the type of loan.
         return "exception", "loan_payment"
     if category.casefold() == "прочие операции":
@@ -109,7 +120,7 @@ def _parse_pages(pages: list[str], month: str) -> dict:
     rows = []
     balance = closing
     for number, page in enumerate(pages, 1):
-        if number > 1 and f"Страница {number} из {len(pages)}" not in page:
+        if number > 1 and not re.search(rf"Страница {number} из {len(pages)}\b", page):
             raise _error()
         header = "В валюте счёта\n"
         if header not in page:
@@ -133,6 +144,13 @@ def _parse_pages(pages: list[str], month: str) -> dict:
             when, clock, category, money, after = row.groups()
             processed, auth, description = detail.groups()
             day = _date(when)
+            try:
+                datetime.strptime(clock, "%H:%M")
+                booked = _date(processed)
+            except ValueError:
+                raise _error(**location) from None
+            if booked < day:
+                raise _error(**location)
             deposited = money.startswith("+")
             amount = abs(_amount(money)) * (-1 if deposited else 1)
             if not start <= day <= end or not amount or _amount(after) != balance:
@@ -145,7 +163,7 @@ def _parse_pages(pages: list[str], month: str) -> dict:
             rows.append(
                 dict(
                     operation_date=day,
-                    transaction_date=_date(processed),
+                    transaction_date=booked,
                     amount_kopecks=amount,
                     direction="Пополнение" if deposited else "Списание",
                     currency="RUR",

@@ -32,7 +32,7 @@ import {
 } from "./common";
 import { previewHeading } from "./previewCopy";
 import styles from "./Spending.module.css";
-import { needsDecision, type ResolvedException, SpendingExceptions } from "./SpendingExceptions";
+import { type ResolvedException, SpendingExceptions } from "./SpendingExceptions";
 import { type HistoryStep, SpendingHistoryImport } from "./SpendingHistoryImport";
 import {
   FormatErrors,
@@ -495,7 +495,7 @@ function Upload(props: UploadProps) {
       );
       return row?.category ? { ...item, category: row.category } : item;
     }) ?? [];
-  const deferred = exceptions.filter(needsDecision).length;
+  const deferred = exceptions.length;
   function skip() {
     if (!request.current) history?.finish(failure === "readback" ? "uncertain" : "skipped");
   }

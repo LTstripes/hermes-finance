@@ -341,9 +341,11 @@ def stage_update_position_snapshot(
         manual_adjustment if manual_adjustment is not None else snapshot.manual_adjustment
     )
     next_notes = notes if notes is not None else snapshot.notes
-    if not quote_changed and all(
-        value is None
-        for value in (quantity, average_cost_per_unit, market_price_per_unit, accrued_interest)
+    if (
+        next_quantity == snapshot.quantity
+        and next_average_cost == snapshot.average_cost_per_unit_kopecks
+        and next_price == snapshot.market_price_per_unit_kopecks
+        and next_accrued_interest == snapshot.accrued_interest_kopecks
     ):
         # Metadata-only corrections must preserve authoritative stored valuations,
         # including legacy totals that do not round-trip through per-unit prices.

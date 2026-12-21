@@ -40,7 +40,11 @@ def paired_months(financial: dict, spending: dict) -> list[str]:
     if str(UUID(token, version=4)) != token or datetime.fromisoformat(generated).tzinfo is None:
         raise ValueError("invalid export metadata")
     scope = financial.get("pair_scope")
-    if not isinstance(scope, dict) or scope != spending.get("pair_scope") or not spending.get("months"):
+    if (
+        not isinstance(scope, dict)
+        or scope != spending.get("pair_scope")
+        or not spending.get("months")
+    ):
         raise ValueError("mismatched report scope")
     if any(scope.get(k) != v for k, v in _boundaries(financial, spending).items()):
         raise ValueError("mismatched report period")
@@ -68,8 +72,11 @@ def _common_months(financial: dict, spending: dict) -> list[str]:
     return sorted(
         r["month"]
         for r in spending["months"]
-        if r["total"] is not None and r["statement_full"] and not r["open_questions"]
-        and not r["processing"]["count"] and closed.get(r["month"]) == Decimal(r["total"]) * 100
+        if r["total"] is not None
+        and r["statement_full"]
+        and not r["open_questions"]
+        and not r["processing"]["count"]
+        and closed.get(r["month"]) == Decimal(r["total"]) * 100
     )
 
 

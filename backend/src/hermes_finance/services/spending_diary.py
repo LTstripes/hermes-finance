@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from hermes_finance.persistence import (
     ExpenseEntry,
-    MonthDiaryExpense,
+    LegacyDiaryEntry,
     ReportingMonth,
     SpendingCategory,
     SpendingExpenseLink,
@@ -31,6 +31,7 @@ from hermes_finance.spending_files import (
     VERSION,
     FileProblem,
     alfa_operations,
+    classify_alfa_fields,
     digest,
     manual_operations,
     month_bounds,
@@ -203,6 +204,18 @@ def _effective(
     result = []
     for original in rows:
         row = original.copy()
+        # Older uploads may predate debt or investment detection. Reuse the
+        # current classifier before applying the original owner's decisions.
+        if row["source"] == "alfa_csv" and row["kind"] == "purchase":
+            kind, reason = classify_alfa_fields(
+                row["category"],
+                row["description"],
+                row["direction"],
+                row["currency"],
+                row["status"],
+            )
+            if kind != "purchase" and not row.get("decision"):
+                row["kind"], row["reason"] = kind, reason
         row["bank_category"] = original["category"] if original["source"] in BANK_SOURCES else None
         category = by_name.get(normalize(row["category"]))
         action, category_id = row.get("decision"), row.get("decision_category_id")
@@ -377,12 +390,9 @@ def diary_entry_filter():
     An unconfirmed DRAFT template is not a purchase. Closing from the diary
     must not turn that template into a new contribution either.
     """
-    return ExpenseEntry.actual_fact_origin.is_distinct_from("clone_template_v1") | (
-        (ReportingMonth.status == "closed")
-        & ~select(MonthDiaryExpense.reporting_month_id)
-        .where(MonthDiaryExpense.reporting_month_id == ReportingMonth.id)
-        .exists()
-    )
+    return ExpenseEntry.actual_fact_origin.is_distinct_from(
+        "clone_template_v1"
+    ) | ExpenseEntry.id.in_(select(LegacyDiaryEntry.expense_entry_id))
 
 
 def _expense_rows(session: Session, month: str) -> list[ExpenseEntry]:
@@ -712,15 +722,34 @@ def _read(
     ]
     exceptions = [_public(r) for r in effective if r["effective_reason"]]
     double_count = []
+    claimed = {i for item in links if item["confirmed"] for i in item["operation_ids"]}
     for expense, link in zip(expenses, links, strict=True):
         if link["confirmed"] or link["separate"]:
             continue
+        same_category = [
+            r
+            for r in effective
+            if r["included"]
+            and r["id"] not in claimed
+            and r["amount_kopecks"] > 0
+            and normalize(r["category"]) == normalize(expense.category)
+        ]
+        amounts = Counter(r["amount_kopecks"] for r in same_category)
+        target = expense.amount_kopecks
+        split_candidate = len(same_category) > 1 and (
+            abs(sum(a * n for a, n in amounts.items()) - target) < (100 if target % 100 == 0 else 1)
+            or any(amounts[target - a] > int(target == 2 * a) for a in amounts)
+        )
+        candidate_ids = (
+            {r["id"] for r in same_category} if expense.is_recurring or split_candidate else set()
+        )
         candidates = [
             r["id"]
             for r in effective
             if r["included"]
+            and r["id"] not in claimed
             and (
-                (expense.is_recurring and normalize(r["category"]) == normalize(expense.category))
+                r["id"] in candidate_ids
                 or r["amount_kopecks"] == expense.amount_kopecks
                 # Whole-rouble estimates can differ from bank charges. Only
                 # suggest a link, never infer one or collapse repeat purchases.

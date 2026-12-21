@@ -405,7 +405,19 @@ def payout_attribution(
         isin = _attribute(text, exact)
         kinds = set(identities.get(isin, {}).get("types", ()))
         catalogue = {i.instrument_type for i in resolver.instruments.values() if i.isin == isin}
-        if isin and kinds | catalogue == {"bond"}:
+        from hermes_finance.statement_import.investment_money import _REG
+
+        explicit = set(re.findall(r"(?<!\w)[A-Z]{2}[A-Z0-9]{9}[0-9](?!\w)", text.upper()))
+        regs = set(re.findall(rf"(?<!\w){_REG}(?!\w)", text.upper()))
+        known = {k.upper() for k in identities.get(isin, {}).get("identifiers", ())}
+        if (
+            isin
+            and kinds | catalogue == {"bond"}
+            and explicit <= {isin}
+            and len(regs) <= 1
+            and regs <= known
+            and all(resolver.reg_isins.get(reg, isin) == isin for reg in regs)
+        ):
             return isin, "clean_exact_coupon_identity", ()
         return None, "clean_coupon_unattributed", ("unattributed_income",)
     isin = attribute(saved["operation"] + " " + saved["narrative"])

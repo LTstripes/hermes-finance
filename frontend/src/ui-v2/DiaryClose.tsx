@@ -190,6 +190,17 @@ function Details({ data: d }: { data: CloseExpenses }) {
         исключено операций {d.excluded_count} · возможных повторов {d.duplicate_count} · на проверке{" "}
         {d.exception_count} · в обработке {d.pending_count} на {amount(d.pending_kopecks)}.
       </p>
+      {d.statement_coverage?.map((item) => (
+        <p key={`${item.label}-${JSON.stringify(item.periods)}`}>
+          {item.label} ·{" "}
+          {item.periods.length
+            ? item.periods
+                .map((period) => `${formatDate(period.from)} – ${formatDate(period.to)}`)
+                .join(", ")
+            : "даты не подтверждены"}
+          {item.full ? " · полный месяц" : " · неполная выписка"}
+        </p>
+      ))}
       {d.status === "needs_review" && (
         <p>
           Известная часть {amount(d.known_subtotal_kopecks)}. Разбери спорные операции перед выбором

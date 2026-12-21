@@ -4,6 +4,7 @@ import {
   type FormEvent,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -141,10 +142,12 @@ function PriceReason({
   update: (v: PositionDraft) => void;
   disabled: boolean;
 }) {
+  const id = useId();
   return (
-    <label>
+    <label htmlFor={id}>
       Основание оценки
       <Select
+        id={id}
         disabled={disabled}
         value={form.price_carry_reason ?? ""}
         onChange={(e) =>
@@ -1632,9 +1635,10 @@ function PositionsLeaf({ context }: { context: MonthEditorContext }) {
               {priceOnly && editingId !== null ? (
                 <>
                   {editDraft && (
-                    <label>
+                    <label htmlFor={`price-inline-${editingId}`}>
                       Дата оценки{" "}
                       <Input
+                        id={`price-inline-${editingId}`}
                         type="date"
                         disabled={busy}
                         value={editDraft.price_date}

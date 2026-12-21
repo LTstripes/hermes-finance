@@ -6,8 +6,10 @@ from dataclasses import dataclass, field
 from sqlalchemy import func, select
 
 from hermes_finance.persistence import (
+    APP_SETTINGS_ID,
     AppliedStatementEvent,
     AppliedStatementEventRevision,
+    AppSettings,
     Instrument,
     InvestmentCashFlow,
     ReportingMonth,
@@ -51,6 +53,12 @@ def _cash_rows(session, month_ids=None, account_id=None):
         query = query.where(flow.reporting_month_id.in_(month_ids))
     if account_id is not None:
         query = query.where(flow.account_id == account_id)
+        settings = session.get(AppSettings, APP_SETTINGS_ID)
+        if settings and settings.passive_income_history_start_month:
+            query = query.where(
+                func.substr(ReportingMonth.period_start, 1, 7)
+                >= settings.passive_income_history_start_month
+            )
     return session.execute(query).all()
 
 

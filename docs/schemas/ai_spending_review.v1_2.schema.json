@@ -306,6 +306,7 @@
                       "additionalProperties": false,
                       "required": [
                         "ref",
+                        "payment",
                         "source",
                         "amount",
                         "category",
@@ -316,6 +317,21 @@
                         "ref": {
                           "type": "string",
                           "pattern": "^e[1-9][0-9]*$"
+                        },
+                        "payment": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "alfa",
+                                "sber",
+                                "cash",
+                                "manual_other"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         },
                         "source": {
                           "enum": [

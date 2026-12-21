@@ -1822,7 +1822,11 @@ def test_v32_preserves_saved_v3_validation(database, monkeypatch, version):
     report["sections"]["clean_returns"]["data"] = legacy
     for row in report["sections"]["current_portfolio"]["data"]["positions"]:
         row.pop("cost_basis_state")
-        for field in ("price_carry_reason", "changed_price_same_date", "price_date_matches_snapshot"):
+        for field in (
+            "price_carry_reason",
+            "changed_price_same_date",
+            "price_date_matches_snapshot",
+        ):
             row.pop(field)
     # Recreate the saved format: current-only display metadata is not a v3/v3.1 field.
     portfolio = report["sections"]["current_portfolio"]["data"]

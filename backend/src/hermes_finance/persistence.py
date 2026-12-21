@@ -3028,6 +3028,16 @@ class AppliedStatementEventRevision(Base):
     applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class LegacyDiaryEntry(Base):
+    """Rows previously counted by the diary of an already closed manual month."""
+
+    __tablename__ = "legacy_diary_entries"
+
+    expense_entry_id: Mapped[int] = mapped_column(
+        ForeignKey("expense_entries.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
 class MonthDiaryExpense(Base):
     """Frozen approved contributions, independent of mutable diary operations."""
 

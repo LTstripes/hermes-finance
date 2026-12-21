@@ -30,6 +30,10 @@ def _receipt(diary: dict) -> dict:
     return dict(
         version="diary_close_v1",
         month=diary["month"],
+        statement_coverage=[
+            {k: v for k, v in entry.items() if k != "label"}
+            for entry in diary["statement_coverage"]
+        ],
         coverage=diary["coverage"],
         coverage_kind=diary["coverage_kind"],
         statement_account_count=diary["statement_account_count"],
@@ -69,6 +73,7 @@ def _receipt(diary: dict) -> dict:
 
 
 def _compare(diary: dict, saved: dict | None, manual: list[ExpenseEntry]) -> dict:
+    participating = {link["expense_entry_id"] for link in diary["links"]}
     linked = [link for link in diary["links"] if link["confirmed"]]
     matched = {i for link in linked for i in link["operation_ids"]}
     linked_report = sum(link["month_amount_kopecks"] for link in linked)
@@ -105,7 +110,9 @@ def _compare(diary: dict, saved: dict | None, manual: list[ExpenseEntry]) -> dic
         report_partial=saved["partial"] if saved is not None else None,
         manual_kopecks=manual_amount,
         template_kopecks=sum(
-            e.amount_kopecks for e in manual if e.actual_fact_origin == "clone_template_v1"
+            e.amount_kopecks
+            for e in manual
+            if e.actual_fact_origin == "clone_template_v1" and e.id not in participating
         ),
         diary_kopecks=total,
         known_subtotal_kopecks=diary["known_subtotal_kopecks"],
@@ -182,6 +189,7 @@ def _preview(session: Session, month: ReportingMonth) -> tuple[dict, dict]:
         diary_balance_kopecks=after_expenses - total if total is not None else None,
         manual_balance_kopecks=after_expenses - comparison["manual_kopecks"],
         coverage_kind=diary["coverage_kind"],
+        statement_coverage=diary["statement_coverage"],
         coverage=diary["coverage"],
         statement_account_count=diary["statement_account_count"],
         returns_kopecks=diary["returns_kopecks"],

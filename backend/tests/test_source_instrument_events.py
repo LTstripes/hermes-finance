@@ -4599,7 +4599,15 @@ def test_clean_coupon_variant_never_uses_same_issuer_stock(db, wording, identity
     assert snapshot(db) == before
 
 
-@pytest.mark.parametrize("narrative", ["Купон Example", "Купон RU000A000001 Example"])
+@pytest.mark.parametrize(
+    "narrative",
+    [
+        "Купон Example",
+        "Купон RU000A000001 Example",
+        "Купон RU000A000001 RU000A000099",
+        "Купон RU000A000001 1-04-33498-E",
+    ],
+)
 def test_clean_legacy_coupon_needs_exact_bond_identity(db, narrative):
 
     def labels(root):
@@ -4618,8 +4626,10 @@ def test_clean_legacy_coupon_needs_exact_bond_identity(db, narrative):
         events.update({e.event_key: e for e in clean.unresolved_events if e.kind == "COUPON"})
         assert events
         assert all(e.isin != ISIN for e in events.values())
-        if "RU000A000001" in narrative:
+        if narrative == "Купон RU000A000001 Example":
             assert all(e.isin == BOND for e in events.values())
+        else:
+            assert all(e.isin is None for e in events.values())
     assert snapshot(db) == before
 
 
@@ -5564,11 +5574,14 @@ def test_booked_payout_reconciliation_across_closed_revisions_and_overlapping_xm
 
 def test_no_payment_total_before_configured_history(db):
     from hermes_finance.services.ai_financial_review import assemble_ai_financial_review
+    from hermes_finance.services.returns_overall import read_clean_instrument_card
     from hermes_finance.services.settings import update_settings
 
-    _booked_payout_fixture(db)
+    isin = _booked_payout_fixture(db)
     with db.session_factory() as session:
         update_settings(session, passive_income_history_start_month="2030-05")
+        card = read_clean_instrument_card(session, isin)
+        assert card["accounts"] and all(a["payout_reconciliation"] == [] for a in card["accounts"])
         data = assemble_ai_financial_review(session)["sections"]["clean_returns"]["data"]
         assert data["payout_reconciliation"] == []
         assert all(

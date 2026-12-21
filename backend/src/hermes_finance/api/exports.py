@@ -26,7 +26,7 @@ from hermes_finance.persistence import (
 from hermes_finance.services.comments import list_monthly_comments
 from hermes_finance.services.dashboard import build_dashboard
 from hermes_finance.services.debts import list_debts
-from hermes_finance.services.expenses import list_expense_entries
+from hermes_finance.services.expenses import actuals_by_key, diary_receipt, list_expense_entries
 from hermes_finance.services.goal_achievement import build_goal_achievement_summary
 from hermes_finance.services.goals import (
     DEFAULT_PASSIVE_INCOME_CALCULATION_MODE,
@@ -163,14 +163,21 @@ def _report_for_month(
         for item in list_investment_cash_flows(session)
         if item.reporting_month_id == month_id
     )
-    expenses = tuple(
-        ExpenseReportRow(
-            category=item.category,
-            expense_type=item.expense_type,
-            amount=RubleAmount(item.amount_kopecks),
+    expenses = (
+        tuple(
+            ExpenseReportRow(category=category, expense_type=kind, amount=RubleAmount(amount))
+            for (category, kind), amount in sorted(actuals_by_key(session, month_id).items())
         )
-        for item in list_expense_entries(session)
-        if item.reporting_month_id == month_id
+        if diary_receipt(session, month_id) is not None
+        else tuple(
+            ExpenseReportRow(
+                category=item.category,
+                expense_type=item.expense_type,
+                amount=RubleAmount(item.amount_kopecks),
+            )
+            for item in list_expense_entries(session)
+            if item.reporting_month_id == month_id
+        )
     )
     debts = tuple(
         DebtReportRow(

@@ -1,4 +1,5 @@
 import { apiRequest } from "./client";
+import type { StatementCoverage } from "./spending";
 
 export type ExpenseBasis = "manual" | "diary";
 export type CapitalReconciliation = {
@@ -60,6 +61,7 @@ export type CloseExpenses = {
   manual_balance_kopecks: number;
   coverage_kind: string;
   statement_account_count: number;
+  statement_coverage?: StatementCoverage[];
   returns_kopecks: number;
   pending_count: number;
   pending_kopecks: number;

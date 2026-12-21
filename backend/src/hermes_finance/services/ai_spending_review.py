@@ -9,7 +9,11 @@ from hermes_finance.database import coherent_read_operation
 from hermes_finance.domain import ExpenseType, RubleAmount
 from hermes_finance.persistence import ReportingMonth, SpendingUpload
 from hermes_finance.services import spending_diary as diary
-from hermes_finance.services.spending_insights import income_by_kind, shift_month, statement_account_sets
+from hermes_finance.services.spending_insights import (
+    income_by_kind,
+    shift_month,
+    statement_account_sets,
+)
 
 
 def _rub(kopecks: int) -> str:
@@ -24,18 +28,29 @@ def _ledger(result: dict) -> dict:
         ref = f"e{n}"
         if item["source"] != "expense_entries":
             refs[item["id"]] = ref
-        entries.append({
-            "ref": ref, "source": item["source"], "amount": _rub(item["amount_kopecks"]),
-            "category": item["category"], "expense_type": item["expense_type"],
-            "pending": item["pending"],
-        })
+        entries.append(
+            {
+                "ref": ref,
+                "source": item["source"],
+                "amount": _rub(item["amount_kopecks"]),
+                "payment": {"альфа": "alfa", "сбер": "sber", "нал": "cash"}.get(
+                    item["payment"], "manual_other"
+                )
+                if item["source"] == "manual_md"
+                else None,
+                "category": item["category"],
+                "expense_type": item["expense_type"],
+                "pending": item["pending"],
+            }
+        )
     linked = [
         {
             "payment_refs": [refs[i] for i in link["operation_ids"]],
             "replaced_amount": _rub(link["month_amount_kopecks"]),
             "paid": _rub(link["diary_amount_kopecks"]),
         }
-        for link in result["links"] if link["confirmed"]
+        for link in result["links"]
+        if link["confirmed"]
     ]
     return {"contributions": entries, "replaced_report_entries": linked}
 
@@ -45,12 +60,16 @@ def _coverage(item: dict) -> dict:
         return {k: interval[k].isoformat() if interval[k] else None for k in ("from", "to")}
 
     return {
-        "source": item["source"], "full": item["full"], **bounds(item),
+        "source": item["source"],
+        "full": item["full"],
+        **bounds(item),
         "periods": [bounds(period) for period in item["periods"]],
     }
 
 
-def _month_summary(result: dict, account_set: int | None, operations: list[dict], *, paired: bool) -> dict:
+def _month_summary(
+    result: dict, account_set: int | None, operations: list[dict], *, paired: bool
+) -> dict:
     # The diary may have known report expenses even without a diary upload.
     total = result["total_kopecks"] if result["loaded"] else None
     coverage = result["coverage"]
@@ -68,7 +87,9 @@ def _month_summary(result: dict, account_set: int | None, operations: list[dict]
         "statement_coverage": [_coverage(item) for item in result["statement_coverage"]],
         "statement_income": {
             key: amount["amount"] for key, amount in income_by_kind(operations).items()
-        } if any(item["source"] == "sber_pdf" for item in result["statement_coverage"]) else None,
+        }
+        if any(item["source"] == "sber_pdf" for item in result["statement_coverage"])
+        else None,
         "ledger": _ledger(result) if paired else None,
         "has_month_entries": bool(result["links"]),
         "open_questions": (
@@ -115,10 +136,14 @@ def assemble_ai_spending_review(session: Session, *, generated_at: str | None = 
     summaries = []
     for month in months:
         group = groups.setdefault(accounts[month], len(groups) + 1) if month in accounts else None
-        summaries.append(_month_summary(
-            diary.read_month_base(session, month, window), group, window.operations[month],
-            paired=generated_at is not None,
-        ))
+        summaries.append(
+            _month_summary(
+                diary.read_month_base(session, month, window),
+                group,
+                window.operations[month],
+                paired=generated_at is not None,
+            )
+        )
     gaps = []
     for previous, current in pairwise(months):
         first_missing = shift_month(previous, 1)
@@ -151,6 +176,7 @@ def assemble_ai_spending_review(session: Session, *, generated_at: str | None = 
             "Сопоставьте зарплату, аванс, отпускные и премии с отчётом. Не прибавляйте их повторно. "
             "Командировочные travel_reimbursement показаны отдельно. null означает отсутствие выписки.",
             "Только в паре ledger.contributions раскрывает состав known_subtotal в рублях. "
+            "payment у manual_md обозначает лишь ручную пометку способа оплаты. "
             "replaced_report_entries показывает заменённые суммы отчёта, ссылки действуют внутри месяца. "
             "paid уже входит в итог по payment_refs.",
             "by_source — суммы включённых строк выписок (alfa_csv, sber_pdf), ручного файла (manual_md) "

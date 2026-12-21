@@ -6,7 +6,7 @@ import { pluralRu } from "../../lib/format";
 import { spendingComparisonNote, spendingMonthForm } from "../uiV2Copy";
 import { comparisonPeriod, coverageLabel, signedPercent } from "./common";
 import { HistoryChart } from "./SpendingCharts";
-import { needsDecision, SpendingExceptions } from "./SpendingExceptions";
+import { SpendingExceptions } from "./SpendingExceptions";
 import { previewProblem } from "./previewCopy";
 
 vi.mock("../../components/charts/CssResponsiveContainer", () => ({
@@ -211,9 +211,90 @@ describe("spending exceptions", () => {
       />,
     );
     for (const radio of screen.queryAllByRole("radio")) expect(radio).not.toBeChecked();
-    if (group === "foreign_currency" || group === "uncategorized") {
-      expect(needsDecision(item)).toBe(false);
-      expect(screen.getByText("осталось 0 из 0")).toBeVisible();
-    } else expect(screen.getAllByRole("radio").length).toBeGreaterThan(0);
+    expect(screen.getByText("осталось 1 из 1")).toBeVisible();
+    if (group !== "uncategorized") expect(screen.getAllByRole("radio").length).toBeGreaterThan(0);
+    if (group === "foreign_currency") {
+      const choice = screen.getByRole("radio", { name: "Исключить из расчёта" });
+      expect(choice).toBeEnabled();
+      expect(screen.getByText("Исключить из расчёта")).toBeVisible();
+    }
   });
+});
+
+it("lets a single entry replace two explicit payment parts, without selecting a third", async () => {
+  const user = userEvent.setup();
+  const onResolve = vi.fn();
+  const item: SpendingException = {
+    id: "entry",
+    group: "entry_link",
+    expense_entry_id: 7,
+    category: "Покупка",
+    candidates: [4000, 6000, 6000].map((value, index) => ({
+      id: index + 1,
+      source: "sber_pdf",
+      operation_date: "2026-10-20",
+      description: `Платёж ${index + 1}`,
+      amount_kopecks: value,
+      currency: "RUR",
+    })),
+    remember_key: null,
+    remember_default: false,
+    carried_over_failed: false,
+    counted_now: true,
+    kind_hint: null,
+    recurring: false,
+  };
+  render(
+    <SpendingExceptions
+      items={[item]}
+      categories={[]}
+      month="2026-10"
+      disabled={false}
+      onResolve={onResolve}
+    />,
+  );
+  const boxes = screen.getAllByRole("checkbox");
+  expect(boxes).toHaveLength(3);
+  await user.click(boxes[0]);
+  await user.click(boxes[1]);
+  await user.click(screen.getByRole("radio", { name: "Это она" }));
+  expect(onResolve).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Подтвердить" }));
+  expect(onResolve).toHaveBeenCalledWith(
+    item,
+    expect.objectContaining({ action: "link", operation_ids: [1, 2] }),
+  );
+});
+
+it("uses the refund sign when confirming a new category", async () => {
+  const user = userEvent.setup();
+  const onResolve = vi.fn();
+  const item: SpendingException = {
+    id: "new",
+    group: "new_category",
+    category: "Аксессуары",
+    amount: { amount: "-10.00", currency: "RUB" },
+    candidates: [],
+    remember_key: null,
+    remember_default: false,
+    carried_over_failed: false,
+    counted_now: true,
+    kind_hint: null,
+    recurring: false,
+  };
+  render(
+    <SpendingExceptions
+      items={[item]}
+      categories={[]}
+      month="2026-10"
+      disabled={false}
+      onResolve={onResolve}
+    />,
+  );
+  await user.click(screen.getByRole("radio", { name: /Создать категорию/ }));
+  await user.click(screen.getByRole("button", { name: "Подтвердить" }));
+  expect(onResolve).toHaveBeenCalledWith(
+    item,
+    expect.objectContaining({ action: "refund", category: "Аксессуары" }),
+  );
 });

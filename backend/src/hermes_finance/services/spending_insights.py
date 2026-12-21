@@ -44,8 +44,23 @@ def income_by_kind(rows: list[dict]) -> dict[str, dict]:
     """Recognized Sber credits for reconciliation only, independent of month facts."""
     totals = defaultdict(int)
     for row in rows:
-        if row["source"] == "sber_pdf" and row["kind"] == "income":
-            kind = json.loads(row["raw_json"]).get("income_kind")
+        if (
+            row["source"] == "sber_pdf"
+            and row["kind"] == "income"
+            and row["status"] == "Выполнен"
+            and row["currency"] == "RUR"
+            and row["amount_kopecks"] < 0
+            and not row.get("needs_review")
+            and row.get("decision") in (None, "not_spending")
+            and row.get("duplicate_of_id") is None
+        ):
+            try:
+                raw = json.loads(row["raw_json"])
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(raw, dict) or raw.get("accountName") != "Сбер":
+                continue
+            kind = raw.get("income_kind")
             if kind in {
                 "salary",
                 "advance",
@@ -332,7 +347,13 @@ def exception_views(session: Session, result: dict) -> list[dict]:
             matches = [
                 entry
                 for entry in expenses.values()
-                if entry.amount_kopecks == row["amount_kopecks"]
+                if (
+                    entry.amount_kopecks == row["amount_kopecks"]
+                    or (
+                        entry.amount_kopecks % 100 == 0
+                        and abs(entry.amount_kopecks - row["amount_kopecks"]) < 100
+                    )
+                )
                 and any(word in entry.category.casefold() for word in ("ипотек", "кредит"))
                 and entry.id in available
             ]

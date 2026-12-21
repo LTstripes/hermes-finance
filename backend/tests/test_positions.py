@@ -554,6 +554,40 @@ def test_carrying_manual_price_keeps_provenance_until_value_changes(tmp_path, sn
         database.engine.dispose()
 
 
+def test_metadata_only_full_editor_body_preserves_non_round_tripping_totals(tmp_path):
+    session, database = session_for(tmp_path)
+    try:
+        month_id, account_id, instrument_id = build_environment(
+            session, instrument_type=InstrumentType.BOND
+        )
+        numbers = dict(
+            quantity=1, average_cost_per_unit="10", market_price_per_unit="20", accrued_interest="1"
+        )
+        row = create_position_snapshot(
+            session,
+            reporting_month_id=month_id,
+            account_id=account_id,
+            instrument_id=instrument_id,
+            price_date=date(2030, 5, 8),
+            **numbers,
+        )
+        row.market_value_kopecks = 2001
+        row.cost_basis_kopecks = 1002
+        row.unrealized_result_kopecks = 999
+        session.commit()
+        for patch in ({"price_carry_reason": "frozen"}, {"price_date": date(2030, 5, 14)}):
+            saved = update_position_snapshot(session, row.id, **numbers, **patch)
+            assert (
+                saved.market_value_kopecks,
+                saved.cost_basis_kopecks,
+                saved.unrealized_result_kopecks,
+            ) == (2001, 1002, 999)
+        assert update_position_snapshot(session, row.id, quantity=2).market_value_kopecks != 2001
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
 def test_position_metrics_are_computed_and_recomputed_on_price_change(tmp_path: Path) -> None:
     session, database = session_for(tmp_path)
     try:

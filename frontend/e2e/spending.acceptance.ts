@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "./spending-test";
 
 const month = "2026-10";
@@ -637,4 +641,96 @@ month: 2022-02
   await checkReport();
   await expect(diary).toBeVisible();
   await expect(residual).toHaveAccessibleDescription(/С дневником остаток составил бы −374,50\s₽/);
+});
+
+test("Sber PDF to a reviewed draft, then download both reports", async ({ page }) => {
+  test.setTimeout(90_000);
+  page.setDefaultTimeout(9500);
+  const api = page.request;
+  const created = await api.post("/api/months", {
+    data: { year: 2025, month: 10, snapshot_date: "2025-10-31" },
+  });
+  expect(created.status(), await created.text()).toBe(201);
+  const { id } = await created.json();
+  const money = (amount: string) => ({ amount, currency: "RUB" });
+  const income = await api.post("/api/incomes", {
+    data: {
+      reporting_month_id: id,
+      income_type: "salary",
+      name: "Выплаты",
+      gross_amount: money("1100.00"),
+      tax_amount: money("100.00"),
+      net_amount: money("900.00"),
+    },
+  });
+  expect(income.status(), await income.text()).toBe(201);
+  const backend = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../backend");
+  const python =
+    process.env.HERMES_E2E_PYTHON ??
+    (process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python");
+  const buffer = execFileSync(
+    path.resolve(backend, python),
+    [
+      "-I",
+      "-B",
+      "-X",
+      "utf8",
+      "-c",
+      "import sys; sys.path.insert(0, 'tests'); from _sber_pdf import sber_pdf; sys.stdout.buffer.write(sber_pdf(changes=[('2030','2025'),('Перевод с карты','Покупка'),('Перевод для Теста','Второй магазин')]))",
+    ],
+    { cwd: backend },
+  );
+  await page.setViewportSize({ width: 1280, height: 820 });
+  const layout = async () =>
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+  await page.goto("/v2/spending/import?month=2025-10");
+  const input = page.getByLabel("Выписка Альфа-Банка (CSV) или Сбера (PDF)", { exact: true });
+  const submit = page.getByRole("button", { name: "Проверить", exact: true });
+  const file = { name: "test.pdf", mimeType: "application/pdf", buffer };
+  await input.setInputFiles({ ...file, buffer: Buffer.from("%PDF-broken") });
+  await submit.click();
+  await expect(page.getByText(/Не удалось прочитать выписку Сбера/).first()).toBeVisible();
+  await input.setInputFiles(file);
+  await submit.click();
+  const apply = page.getByRole("button", { name: "Применить", exact: true });
+  await expect(apply).toBeEnabled();
+  await expect(page.getByText(/Отпускные/).first()).toBeVisible();
+  await layout();
+  await apply.focus();
+  await expect(apply).toBeFocused();
+  await apply.press("Enter");
+  await expect(page).toHaveURL(/spending\?month=2025-10$/);
+  await page.reload();
+  await expect(page.getByTestId("spending-history")).toBeVisible();
+  expect((await (await api.get("/api/spending/months/2025-10")).json()).total.amount).toBe("75.40");
+  await page.goto(`/v2/close?month=${id}&panel=income`);
+  await page.getByRole("checkbox", { name: "Отпускные" }).check();
+  const saved = page.waitForResponse(
+    (r) => r.request().method() === "PATCH" && r.url().includes("/api/incomes/"),
+  );
+  await page.getByRole("button", { name: /Заменить и сохранить/ }).click();
+  expect((await (await saved).json()).net_amount.amount).toBe("1000.00");
+  await expect(page.getByText("Совпадает", { exact: true })).toBeVisible();
+  await layout();
+  await page.goto(`/v2/close?month=${id}&panel=close#diary-close`);
+  await page.getByRole("button", { name: "Принять расходы из дневника" }).click();
+  const manual = page.getByRole("button", { name: "Вернуть ручной расчёт" });
+  await expect(manual).toBeEnabled();
+  await page.reload();
+  await expect(manual).toBeEnabled();
+  await layout();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/v2/data/files");
+  const button = page.getByRole("button", { name: "Выгрузить оба (ZIP)" });
+  await expect(button).toBeEnabled();
+  await layout();
+  const pending = page.waitForEvent("download");
+  await button.click();
+  const download = await pending;
+  expect(download.suggestedFilename()).toMatch(/^hermes-ai-reviews-.*\.zip$/);
+  expect((await readFile(await download.path())).subarray(0, 2).toString()).toBe("PK");
+  await page.goBack();
+  await expect(manual).toBeEnabled();
 });

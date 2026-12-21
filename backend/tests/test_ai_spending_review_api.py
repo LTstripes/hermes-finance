@@ -187,10 +187,15 @@ def test_sparse_history_in_one_read_snapshot_preserves_unknown_zero_and_full_sta
         "statement_to": "2030-10-31",
         "statement_account_count": 1,
         "statement_account_set": 1,
-        "statement_coverage": [{
-            "source": "alfa_csv", "full": True, "from": "2030-10-01", "to": "2030-10-31",
-            "periods": [{"from": "2030-10-01", "to": "2030-10-31"}],
-        }],
+        "statement_coverage": [
+            {
+                "source": "alfa_csv",
+                "full": True,
+                "from": "2030-10-01",
+                "to": "2030-10-31",
+                "periods": [{"from": "2030-10-01", "to": "2030-10-31"}],
+            }
+        ],
         "statement_income": None,
         "ledger": None,
         "processing": {"count": 0, "amount": "0.00"},
@@ -412,3 +417,165 @@ def test_more_than_twelve_uploaded_months_without_reporting_months(db):
         report = client.get(URL).json()
     assert [item["month"] for item in report["months"]] == months
     assert report["gaps"] == []
+
+
+def _read_zip(response):
+    import json
+    from io import BytesIO
+    from pathlib import Path
+    from zipfile import ZipFile
+
+    from jsonschema import Draft202012Validator, FormatChecker
+
+    assert response.status_code == 200, response.content[:300]
+    with ZipFile(BytesIO(response.content)) as bundle:
+        financial, spending = [json.loads(bundle.read(name)) for name in bundle.namelist()]
+    schemas = Path(__file__).resolve().parents[2] / "docs" / "schemas"
+    for data, schema in (
+        (financial, "ai_financial_review.v3_8"),
+        (spending, "ai_spending_review.v1_2"),
+    ):
+        spec = json.loads((schemas / (schema + ".schema.json")).read_text(encoding="utf-8"))
+        Draft202012Validator(spec, format_checker=FormatChecker()).validate(data)
+    return financial, spending
+
+
+def test_pair_interleaved_write_and_failed_second_assembly(db, monkeypatch):
+    from hermes_finance.services import ai_review_pair as pair
+
+    with db.engine.connect() as connection:
+        assert connection.exec_driver_sql("PRAGMA journal_mode=WAL").scalar_one() == "wal"
+    with db.session_factory() as session:
+        create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+        named_upload(session, csv_file(bank_row(amount="10")))
+        session.commit()
+
+    original = pair.assemble_ai_spending_review
+
+    def interleaved(session, **kwargs):
+        with db.session_factory() as writer:
+            from hermes_finance.persistence import SpendingOperation
+
+            writer.scalar(select(SpendingOperation)).amount_kopecks = 1100
+            writer.commit()
+        return original(session, **kwargs)
+
+    path = "/api/export/ai-reviews/zip"
+    with TestClient(create_app(db), raise_server_exceptions=False) as client:
+        monkeypatch.setattr(pair, "assemble_ai_spending_review", interleaved)
+        first, second = _read_zip(client.get(path))
+        assert first["expense_reconciliation"]["months"][0]["diary_kopecks"] == 1000
+        assert second["months"][0]["total"] == "10.00"
+        assert client.get(URL).json()["months"][0]["total"] == "11.00"
+
+        def failed(*args, **kwargs):
+            raise ValueError("synthetic private assembly detail")
+
+        monkeypatch.setattr(pair, "assemble_ai_spending_review", failed)
+        response = client.get(path)
+        assert response.status_code >= 400
+        assert "content-disposition" not in response.headers and not response.content.startswith(
+            b"PK"
+        )
+        assert b"synthetic private" not in response.content
+        assert client.get(URL).is_success
+
+
+def test_pair_approved_sber_split_payments_and_manual_expense_match_month_and_legacy_exports(db):
+    from decimal import Decimal
+
+    from _sber_pdf import sber_pdf
+
+    from hermes_finance.services import diary_close
+    from hermes_finance.services.incomes import create_income_entry
+    from hermes_finance.services.reporting_months import close_reporting_month
+
+    period = "2030-01"
+    with db.session_factory() as session:
+        month = create_reporting_month(session, year=2030, month=1, snapshot_date=date(2030, 1, 31))
+        create_income_entry(
+            session,
+            reporting_month_id=month.id,
+            income_type="salary",
+            name="Fact",
+            gross_amount="1050",
+            net_amount="1000",
+            tax_amount="50",
+        )
+        entry = create_expense_entry(
+            session,
+            reporting_month_id=month.id,
+            category="Покупка",
+            expense_type="mandatory",
+            amount="75.40",
+        )
+        pdf = sber_pdf(
+            changes=(
+                (".10.2030", ".01.2030"),
+                ("Перевод с карты", "Покупка"),
+                ("Перевод для Теста", "Другой магазин"),
+            )
+        )
+        upload(session, pdf, source="sber_pdf", month=period)
+        named_upload(
+            session,
+            csv_file(
+                bank_row(amount="2.50", operationDate="03.01.2030", transactionDate="05.01.2030")
+            ),
+            month=period,
+            filename="Statement 01.01.2030 - 31.01.2030.CSV",
+        )
+        upload(
+            session,
+            md_file(("18.01", "20", "Покупка", "Личный комментарий", "сбер"), month=period),
+            source="manual_md",
+            month=period,
+        )
+        session.commit()
+        before = diary.read_month_base(session, period)
+        assert before["unresolved"]
+        ids = [c["id"] for c in before["contributions"] if c["source"] == "sber_pdf"]
+        assert len(ids) == 2 and set(before["month_link_candidates"][0]["operation_ids"]) >= set(
+            ids
+        )
+        diary.create_link(session, entry.id, ids)
+        preview = diary_close.preview(session, month.id)
+        assert preview["diary_kopecks"] == 9790 and preview["income_kopecks"] == 100000
+        diary_close.approve(session, month.id, "diary", preview["token"])
+        session.commit()
+        close_reporting_month(session, month.id)
+        mid = month.id
+
+    with TestClient(create_app(db)) as client:
+        first, second = _read_zip(client.get("/api/export/ai-reviews/zip"))
+        assert first["pair_scope"]["comparable_months"] == [period]
+        report = next(
+            row for row in first["expense_reconciliation"]["months"] if row["month"] == period
+        )
+        assert report["basis"] == "diary" and report["report_kopecks"] == 9790
+        expenses = first["sections"]["budget_and_saving"]["data"]["actual_expenses"]
+        assert sum(Decimal(row["amount"]["amount"]) for row in expenses) == Decimal("97.90")
+        assert all(row["is_recurring"] is None for row in expenses)
+        original = client.post(f"/api/months/{mid}/export/json")
+        assert original.status_code == 200, original.text[:200]
+        assert sum(
+            Decimal(row["amount"]["amount"]) for row in original.json()["derived"]["report"]["expense_rows"]
+        ) == Decimal("97.90")
+        current = second["months"][0]
+        assert current["statement_income"] == {"vacation": "1000.00"}
+        assert {row["source"] for row in current["statement_coverage"]} == {"sber_pdf", "alfa_csv"}
+        assert all(
+            x not in str(second)
+            for x in ("Личный комментарий", "Другой магазин", "··0000", "SYNTHETIC", "card.pdf")
+        )
+        assert Decimal(current["total"]) * 100 == report["report_kopecks"]
+        ledger = current["ledger"]
+        totals = {row["ref"]: Decimal(row["amount"]) for row in ledger["contributions"]}
+        assert sum(totals.values()) == Decimal("97.90")
+        assert (
+            next(row for row in ledger["contributions"] if row["source"] == "manual_md")["payment"]
+            == "sber"
+        )
+        (link,) = ledger["replaced_report_entries"]
+        assert sum(totals[key] for key in link["payment_refs"]) == Decimal("75.40")
+        assert client.get(URL).json()["months"][0]["ledger"] is None

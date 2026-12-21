@@ -1327,7 +1327,16 @@ data to an AI service. The page shows the effective financial snapshot date and
 the range and number of recorded spending months. It signals different ending
 months without changing either download.
 
-The recommended portfolio JSON is a full-history financial review in format `3.6.0`,
+«Выгрузить оба (ZIP)» сохраняет финансовый обзор и расходы за одно чтение.
+Проверь одинаковые номер пары и время. Сравнивай только месяцы из
+`pair_scope.comparable_months`, отдельно учитывая охват счетов. В архиве
+дневник раскрывает суммы, категории и способ оплаты по каждой учтённой
+строке и показывает, какие суммы отчёта заменены платежами. Отдельная
+выгрузка дневника сохраняет помесячные итоги без детализации по операциям.
+Сверка выплат работодателя служит проверкой на стороне расходов. Она не
+добавляется к доходу отчёта. В обоих вариантах видны интервалы по банкам.
+
+The recommended portfolio JSON is a full-history financial review in format `3.8.0`,
 served by `GET /api/export/ai-financial-review/json`. The default keeps every
 account and instrument with the same finance totals, dates, units and coverage,
 without the FIFO purchase rows. Select «Включить историю покупок» for the same
