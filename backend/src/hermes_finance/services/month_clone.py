@@ -96,6 +96,7 @@ def _copy_positions(session: Session, *, source_id: int, target_id: int) -> None
                 cost_basis_kopecks=row.cost_basis_kopecks,
                 unrealized_result_kopecks=row.unrealized_result_kopecks,
                 price_date=row.price_date,
+                price_carry_reason=row.price_carry_reason,
                 price_source=row.price_source,
                 manual_adjustment=row.manual_adjustment,
                 notes=row.notes,

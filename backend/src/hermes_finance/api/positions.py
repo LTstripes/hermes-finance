@@ -32,6 +32,9 @@ from hermes_finance.services.source_monthly_returns import source_read_snapshot
 router = APIRouter(prefix="/api/positions", tags=["positions"])
 
 
+PriceCarryReason = Literal["frozen", "last_known", "verified_date"]
+
+
 class PositionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -44,6 +47,7 @@ class PositionCreate(BaseModel):
     accrued_interest: MoneyValue | None = None
     price_source: str = Field(default="manual", min_length=1, max_length=16)
     price_date: date
+    price_carry_reason: PriceCarryReason | None = None
     notes: str | None = Field(default=None, max_length=2000)
 
 
@@ -56,6 +60,7 @@ class PositionUpdate(BaseModel):
     accrued_interest: MoneyValue | None = None
     price_source: str | None = Field(default=None, min_length=1, max_length=16)
     price_date: date | None = None
+    price_carry_reason: PriceCarryReason | None = None
     notes: str | None = Field(default=None, max_length=2000)
     historical_instrument_type: InstrumentType | None = None
 
@@ -88,6 +93,7 @@ class PositionResponse(BaseModel):
     accrued_interest: MoneyValue | None
     price_source: str
     price_date: date
+    price_carry_reason: PriceCarryReason | None
     notes: str | None
     updated_at: datetime
 
@@ -135,6 +141,7 @@ def _response_from_snapshot(snapshot: object, *, names=None) -> PositionResponse
         accrued_interest=_money_from_kopecks(snapshot.accrued_interest_kopecks),
         price_source=snapshot.price_source,
         price_date=snapshot.price_date,
+        price_carry_reason=snapshot.price_carry_reason,
         notes=snapshot.notes,
         updated_at=snapshot.updated_at,
         native_contract_version=snapshot.native_contract_version,
@@ -234,6 +241,7 @@ def create_position_endpoint(
         price_date=payload.price_date,
         price_source=payload.price_source,
         notes=payload.notes,
+        price_carry_reason=payload.price_carry_reason,
     )
     return _response_from_snapshot(snapshot, names=instrument_names(session))
 
@@ -269,6 +277,9 @@ def update_position_endpoint(
         price_date=payload.price_date,
         price_source=payload.price_source,
         notes=payload.notes,
+        price_carry_reason=payload.price_carry_reason
+        if "price_carry_reason" in payload.model_fields_set
+        else "keep",
         expected_updated_at=expected_updated_at,
         historical_instrument_type=payload.historical_instrument_type
         if "historical_instrument_type" in payload.model_fields_set

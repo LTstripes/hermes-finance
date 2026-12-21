@@ -1893,6 +1893,7 @@ class PositionSnapshot(Base):
         String(16), nullable=False, default="unknown", server_default=text("'unknown'")
     )
     price_date: Mapped[date] = mapped_column(Date, nullable=False)
+    price_carry_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
     price_source: Mapped[str] = mapped_column(
         String(32), nullable=False, default="manual", server_default=text("'manual'")
     )

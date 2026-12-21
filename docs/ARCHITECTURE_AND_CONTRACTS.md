@@ -663,6 +663,7 @@ ISIN является предпочтительным внешним идент
 - `cost_basis`;
 - `unrealized_result`;
 - `price_date`;
+- `price_carry_reason` is optional per snapshot (frozen, last_known, verified_date). Omission on a manual update keeps the annotation for an unchanged quote, explicit null removes it. A new price, date or source drops an old reason. A DRAFT manual price change without a submitted date uses the snapshot date. Provider and statement timestamps remain authoritative. An annotation is not a new observation or a return input.
 - `price_source`: `manual`, `moex`, `alfa_pdf`;
 - `manual_adjustment`;
 - `notes`.

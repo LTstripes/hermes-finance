@@ -36,6 +36,7 @@ POSITION_KEYS = {
     "accrued_interest",
     "price_source",
     "price_date",
+    "price_carry_reason",
     "notes",
     "updated_at",
     "native_contract_version",

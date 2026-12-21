@@ -229,7 +229,12 @@ In open months, expense edits use **Готово**, Enter to save and Escape to 
 with focus on the first field. Each expense group has an add row; uncommon row
 actions for expenses, debts and property use **⋯**. Position creation and its
 instrument mini-form open explicitly; manual prices are edited in the table and
-saved through the existing position writer. **Подтянуть котировки** opens the
+saved through the existing position writer. A changed manual price proposes the
+reporting snapshot date in both editors. An explicit date takes precedence.
+An unchanged price retains its date, including when only quantity changes.
+The owner can mark a frozen position, the last known price or a verified date.
+A marker follows the valuation through month cloning and is cleared on a new
+quote. The marker alone never blocks closing. **Подтянуть котировки** opens the
 existing explicit preview and selected-row Apply. Closed month step marks use
 **✓** as a presentation of the closed lifecycle, while the separate remarks keep
 their authoritative checklist state. Month figures use whole-ruble display with

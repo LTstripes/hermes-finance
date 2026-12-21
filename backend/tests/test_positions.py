@@ -504,6 +504,56 @@ def _run_concurrent_position_updates(
         return [future.result(timeout=10) for future in futures]
 
 
+@pytest.mark.parametrize("snapshot_date", [date(2032, 2, 29), date(2031, 1, 31)])
+def test_carrying_manual_price_keeps_provenance_until_value_changes(tmp_path, snapshot_date):
+    from hermes_finance.services.month_clone import _copy_positions
+
+    session, database = session_for(tmp_path)
+    try:
+        mid, account_id, instrument_id = build_environment(
+            session, instrument_type=InstrumentType.GOLD
+        )
+        old = create_position_snapshot(
+            session,
+            reporting_month_id=mid,
+            account_id=account_id,
+            instrument_id=instrument_id,
+            quantity=10,
+            average_cost_per_unit="11",
+            market_price_per_unit="15",
+            price_date=date(2030, 5, 12),
+            price_carry_reason="frozen",
+        )
+        month = create_reporting_month(
+            session, year=snapshot_date.year, month=snapshot_date.month, snapshot_date=snapshot_date
+        )
+        _copy_positions(session, source_id=mid, target_id=month.id)
+        session.commit()
+        row = next(p for p in list_position_snapshots(session) if p.reporting_month_id == month.id)
+        assert (row.price_date, row.price_carry_reason) == (old.price_date, "frozen")
+        updated = update_position_snapshot(
+            session, row.id, quantity=20, market_price_per_unit="15.00"
+        )
+        assert (updated.price_date, updated.price_carry_reason) == (old.price_date, "frozen")
+        updated = update_position_snapshot(session, row.id, market_price_per_unit="16")
+        assert (updated.price_date, updated.price_carry_reason) == (snapshot_date, None)
+        chosen = snapshot_date.replace(day=15)
+        updated = update_position_snapshot(
+            session,
+            row.id,
+            market_price_per_unit="17",
+            price_date=chosen,
+            price_carry_reason="verified_date",
+        )
+        assert (updated.price_date, updated.price_carry_reason) == (chosen, "verified_date")
+        updated = update_position_snapshot(session, row.id, price_date=snapshot_date)
+        assert updated.market_value_kopecks == 34_000 and updated.price_carry_reason is None
+        assert old.price_date == date(2030, 5, 12)
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
 def test_position_metrics_are_computed_and_recomputed_on_price_change(tmp_path: Path) -> None:
     session, database = session_for(tmp_path)
     try:

@@ -714,6 +714,7 @@ def test_native_migration_preserves_legacy_and_guards_nullable_modes_and_downgra
                 "source_row_key",
                 "native_contract_version",
                 "bond_nkd_basis",
+                "price_carry_reason",
             }
         ]
         assert (

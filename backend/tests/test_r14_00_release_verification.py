@@ -41,6 +41,7 @@ TRANSITION = (
     "0080_legacy_source_display_name_guard",
     "0081_broker_money_occurrence_reupload_index",
     "0082_annual_tax_facts",
+    "0085_position_price_reason",
 )
 
 
@@ -74,7 +75,7 @@ def test_recovery_graph_accepts_published_0058_to_selected_head():
     )
     assert proof.relationship == "forward_upgrade"
     assert proof.source_revisions == (PUBLISHED_HEAD,)
-    assert proof.selected_heads == ("0082_annual_tax_facts",)
+    assert proof.selected_heads == ("0085_position_price_reason",)
 
 
 @pytest.mark.parametrize("route", ["direct", "each_revision"])

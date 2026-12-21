@@ -154,6 +154,12 @@ def get_position_snapshot_by_key(
     )
 
 
+def _checked_reason(reason: str | None) -> str | None:
+    if reason not in (None, "frozen", "last_known", "verified_date"):
+        raise ValueError("unsupported price carry reason")
+    return reason
+
+
 def stage_create_position_snapshot(
     session: Session,
     *,
@@ -166,6 +172,7 @@ def stage_create_position_snapshot(
     accrued_interest: RubleAmount | str | int | None = None,
     price_date: date,
     price_source: PriceSource | str = PriceSource.MANUAL,
+    price_carry_reason: str | None = None,
     manual_adjustment: bool = False,
     notes: str | None = None,
 ) -> PositionSnapshot:
@@ -203,6 +210,7 @@ def stage_create_position_snapshot(
         unrealized_result_kopecks=unrealized,
         price_date=price_date,
         price_source=source.value,
+        price_carry_reason=_checked_reason(price_carry_reason),
         manual_adjustment=manual_adjustment,
         notes=notes,
     )
@@ -223,6 +231,7 @@ def create_position_snapshot(
     accrued_interest: RubleAmount | str | int | None = None,
     price_date: date,
     price_source: PriceSource | str = PriceSource.MANUAL,
+    price_carry_reason: str | None = None,
     manual_adjustment: bool = False,
     notes: str | None = None,
 ) -> PositionSnapshot:
@@ -238,6 +247,7 @@ def create_position_snapshot(
             accrued_interest=accrued_interest,
             price_date=price_date,
             price_source=price_source,
+            price_carry_reason=price_carry_reason,
             manual_adjustment=manual_adjustment,
             notes=notes,
         )
@@ -261,6 +271,7 @@ def stage_update_position_snapshot(
     accrued_interest: RubleAmount | str | int | None = None,
     price_date: date | None = None,
     price_source: PriceSource | str | None = None,
+    price_carry_reason: str | None = "keep",
     manual_adjustment: bool | None = None,
     notes: str | None = None,
     expected_updated_at: datetime | None = None,
@@ -274,7 +285,7 @@ def stage_update_position_snapshot(
     Flushes staged column changes; does not commit.
     """
     snapshot = get_position_snapshot(session, snapshot_id)
-    require_editable_child_month(session, snapshot)
+    month = require_editable_child_month(session, snapshot)
     if snapshot.price_source == "broker_statement_native":
         raise ValueError("source-owned position requires a reviewed source revision")
     instrument = _require_instrument(session, snapshot.instrument_id)
@@ -290,6 +301,13 @@ def stage_update_position_snapshot(
             market_price_per_unit, field="market_price_per_unit"
         )
     next_date = price_date if price_date is not None else snapshot.price_date
+    if (
+        price_date is None
+        and requested_source is PriceSource.MANUAL
+        and next_price != snapshot.market_price_per_unit_kopecks
+        and month.snapshot_date
+    ):
+        next_date = month.snapshot_date
     quote_changed = (
         next_price != snapshot.market_price_per_unit_kopecks or next_date != snapshot.price_date
     )
@@ -298,6 +316,14 @@ def stage_update_position_snapshot(
             _reject_generic_t_invest_source(requested_source)
         if quote_changed:
             raise ValueError("cannot change a T-Invest quote while keeping t_invest price_source")
+    if price_carry_reason == "keep":
+        reason = (
+            None
+            if quote_changed or requested_source is not current_source
+            else snapshot.price_carry_reason
+        )
+    else:
+        reason = _checked_reason(price_carry_reason)
     next_quantity = snapshot.quantity
     if quantity is not None:
         next_quantity = _normalize_quantity(quantity, instrument_type=instrument.instrument_type)
@@ -315,11 +341,11 @@ def stage_update_position_snapshot(
         manual_adjustment if manual_adjustment is not None else snapshot.manual_adjustment
     )
     next_notes = notes if notes is not None else snapshot.notes
-    if not isinstance(historical_instrument_type, _UnchangedIdentity) and all(
+    if not quote_changed and all(
         value is None
         for value in (quantity, average_cost_per_unit, market_price_per_unit, accrued_interest)
     ):
-        # C1-only corrections must preserve authoritative stored valuations,
+        # Metadata-only corrections must preserve authoritative stored valuations,
         # including legacy totals that do not round-trip through per-unit prices.
         market_value = snapshot.market_value_kopecks
         cost_basis = snapshot.cost_basis_kopecks
@@ -340,6 +366,7 @@ def stage_update_position_snapshot(
         "cost_basis_kopecks": cost_basis,
         "unrealized_result_kopecks": unrealized_result,
         "price_date": next_date,
+        "price_carry_reason": reason,
         "price_source": requested_source.value,
         "manual_adjustment": next_manual_adjustment,
         "notes": next_notes,
@@ -382,6 +409,7 @@ def update_position_snapshot(
     accrued_interest: RubleAmount | str | int | None = None,
     price_date: date | None = None,
     price_source: PriceSource | str | None = None,
+    price_carry_reason: str | None = "keep",
     manual_adjustment: bool | None = None,
     notes: str | None = None,
     expected_updated_at: datetime | None = None,
@@ -399,6 +427,7 @@ def update_position_snapshot(
         accrued_interest=accrued_interest,
         price_date=price_date,
         price_source=price_source,
+        price_carry_reason=price_carry_reason,
         manual_adjustment=manual_adjustment,
         notes=notes,
         expected_updated_at=expected_updated_at,
@@ -428,6 +457,7 @@ def apply_snapshot_market_quote(
         raise ValueError("market_price_per_unit must not be negative")
     snapshot.market_price_per_unit_kopecks = market_price_per_unit_kopecks
     snapshot.price_date = price_date
+    snapshot.price_carry_reason = None
     snapshot.price_source = _coerce_price_source(price_source).value
     snapshot.manual_adjustment = False
     (
