@@ -198,7 +198,7 @@ def _project_position(item, holding, snap, kind, quote, month):
 
     basis = {
         "quote_date": quote["price_date"],
-        "source": snap.price_source,
+        "source": quote.get("source") or snap.price_source,
         "currency": quote["currency"],
         "unit": "kopecks_per_unit",
         "basis": quote["basis"],
@@ -220,7 +220,7 @@ def _project_position(item, holding, snap, kind, quote, month):
         # A dirty quote is not a clean market price. Both units remain in the basis.
         item["market_price_per_unit"] = metric(
             quote["clean_unit_kopecks"],
-            snap.price_source,
+            basis["source"],
             quote["reason_codes"] or ["clean_bond_price_unavailable"],
         )
         if snap.accrued_interest_kopecks is None:

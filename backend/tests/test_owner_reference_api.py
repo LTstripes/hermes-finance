@@ -277,6 +277,18 @@ def test_bond_statement_quote_requires_exact_document_date_price_and_convention(
                     )
                 )
                 assert p.market_price_per_unit_kopecks is None and p.bond_nkd_basis == "unknown"
+                from hermes_finance.services.bond_valuation import bond_price_basis
+                from hermes_finance.services.investment_review import _project_position
+
+                basis = bond_price_basis(session, p, month)
+                if basis["full_value_kopecks"] is not None:
+                    item = {"cost_basis": {"value": None, "reason_codes": []}}
+                    _project_position(item, None, p, "bond", basis, month)
+                    assert (
+                        item["position_basis"]["source"]
+                        == item["market_price_per_unit"]["source"]
+                        == "broker_statement_with_confirmed_quote"
+                    )
                 return position_value(session, p, month)
 
         unknown = (None, "bond_basis_unknown")
@@ -305,6 +317,13 @@ def test_explicit_offer_cancellation_keeps_previous_observation_for_earlier_date
         offer_window_end="2032-01-20",
     )
     submit("2030-02-01", offer_status="none")
+    submit(
+        str(DAY),
+        offer_status="put",
+        offer_date="2032-01-31",
+        offer_window_start="2032-01-01",
+        offer_window_end="2032-01-20",
+    )
     row = client.get(PREFIX + "/bonds").json()["records"][0]
     assert row["known_at_snapshot"]["values"]["offer_date"] == "2032-01-31"
     assert row["current"]["offer_status"] == "none"

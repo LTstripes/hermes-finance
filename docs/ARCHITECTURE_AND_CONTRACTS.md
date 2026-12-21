@@ -15386,7 +15386,7 @@ An empty history returns 404 with `no_spending_history`.
   `by_type` and `by_category` describe the known portion. Signed `refunds`
   already reduce these amounts. Confirmed links count once. Adding the
   financial review’s budget to these amounts would double-count expenses.
-- The file includes category labels, which can contain user-entered text.
+- Standard category labels are retained. Personal categories receive file-local aliases.
   The separate download includes large purchases. Only the pair includes the full contribution ledger. Both modes omit
   counterparties, notes, account details, source files and internal identifiers.
 

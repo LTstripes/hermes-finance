@@ -4,16 +4,28 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
-_PERSONAL_NUMBER = re.compile(r"\d(?:[\s_()\-]*\d){6,}")
+_PERSONAL_NUMBER = re.compile(r"\d(?:[\s_()/\.\-]*\d){6,}")
 
 
 def scrub_label(value):
     """Keep real dates readable, remove long numbers before slug or label generation."""
-    return _PERSONAL_NUMBER.sub(
-        lambda m: m[0] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", m[0]) else "…", value
-    )
+
+    def clean(match):
+        token = match[0]
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", token):
+            try:
+                date.fromisoformat(token)
+                return token
+            except ValueError:
+                pass
+        if re.fullmatch(r"\d{1,6}\.\d{1,2}", token):
+            return token
+        return "…"
+
+    return _PERSONAL_NUMBER.sub(clean, value)
 
 
 def _compact_times(row, profiles):

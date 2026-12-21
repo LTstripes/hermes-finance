@@ -264,7 +264,16 @@ def review_batch(session, batch, today, *, confirm=None):
     pending = []
     for bond in batch.instruments:
         changes = []
-        current = _latest(by[bond.isin])
+        earlier = by[bond.isin]
+        current = _latest(earlier)
+        cancelled = next(
+            (
+                r
+                for r in reversed(earlier)
+                if r.field == "offer_status" and json.loads(r.value_json) == "none"
+            ),
+            None,
+        )
         if known[bond.isin] != 1:
             preview.append({"isin": bond.isin, "status": "unknown", "changes": []})
             continue
@@ -277,9 +286,26 @@ def review_batch(session, batch, today, *, confirm=None):
                 previous = json.loads(old.value_json)
                 value = previous | {k: v for k, v in value.items() if v is not None}
             data = _serial(value)
-            if old and (
-                old.checked_on > batch.checked_on
-                or (old.published_on and (pub or date.min) < old.published_on)
+            cancelled_term = (
+                cancelled
+                and field.startswith("offer_")
+                and field != "offer_status"
+                and (
+                    cancelled.checked_on > batch.checked_on
+                    or (cancelled.published_on or cancelled.checked_on) > (pub or batch.checked_on)
+                    or (
+                        bond.offer_status not in ("put", "call")
+                        and current.get("offer_status") is cancelled
+                    )
+                )
+            )
+            if (
+                cancelled_term
+                or old
+                and (
+                    old.checked_on > batch.checked_on
+                    or (old.published_on and (pub or date.min) < old.published_on)
+                )
             ):
                 status = "older"
             elif (
