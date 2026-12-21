@@ -443,3 +443,48 @@ def test_0087_additive_bindings_guard_saved_decisions_on_downgrade(tmp_path):
     result = run_alembic(path, "downgrade", old)
     assert result.returncode != 0 and "forward recovery" in result.stderr
     assert revision_rows(path) == [new]
+
+
+@pytest.mark.parametrize(
+    "change", [{"source": "owner-recheck"}, {"gross_amount": "50.00", "net_amount": "37.00"}]
+)
+def test_release_stale_purchase_link_never_confirms_disputed_payment(database, change):
+    from hermes_finance.services.investment_cash_flows import update_investment_cash_flow
+
+    client, intent, asset = setup_stock(database)
+    mid = intent.reporting_month_id
+    with database.session_factory() as session:
+        flow_id = _flow(session, mid, account=intent.account_id, asset=asset).id
+        _flow(session, mid, account=intent.account_id, asset=asset, day=3)
+    _write(client, dict(kind="rule", account_ids=[intent.account_id], effective_from="2030-01-01"))
+    original, other = _income(client, mid)["payments"]
+    key = original["purchases"][0]["purchase_key"]
+    _write(client, _allocate(original, mid, purchase_key=key, purchased_kopecks="5555"))
+    active = _income(client, mid)["payments"][0]
+    release = dict(
+        kind="release_purchase",
+        month_id=mid,
+        income_key=active["income_key"],
+        allocation_id=active["allocation_id"],
+    )
+    assert client.post(URL + "/preview", json=release).status_code == 409
+    with database.session_factory() as session:
+        update_investment_cash_flow(session, flow_id, **change)
+    disputed, other = _income(client, mid)["payments"]
+    assert disputed["allocation_basis"] == "stale"
+    assert disputed["confirmed_purchase_kopecks"] == "0"
+    assert disputed["stale_purchase_kopecks"] == "5555"
+    if "source" in change:
+        assert disputed["payment_basis"] == "unresolved"
+        assert client.post(URL + "/preview", json=_allocate(disputed, mid)).status_code == 409
+    large = _allocate(other, mid, purchase_key=key, purchased_kopecks="4446")
+    assert client.post(URL + "/preview", json=large).status_code == 409
+    saved = _write(client, release)
+    assert client.post(URL + "/apply", json=saved).status_code == 409
+    first, second = _income(client, mid)["payments"]
+    assert first["stale_purchase_kopecks"] is None and first["allocation_basis"] == "stale"
+    assert first["payment_basis"] == disputed["payment_basis"]
+    assert first["unknown_kopecks"] == first["received_kopecks"]
+    assert second["purchases"][0]["remaining_kopecks"] == "10000"
+    _write(client, large)
+    assert _income(client, mid)["totals"]["confirmed_purchase_kopecks"] == "4446"

@@ -346,6 +346,28 @@ function Contents({ monthId }: { monthId: number }) {
             </p>
           )}
           <p>Неизвестно · {minorText(p.unknown_kopecks)}</p>
+          {p.stale_purchase_kopecks && (
+            <details>
+              <summary>
+                Снять прежнюю связь с покупкой · {minorText(p.stale_purchase_kopecks)}
+              </summary>
+              <p>
+                Эта доля покупки пока недоступна другим выплатам. Снятие связи освободит её и
+                сохранит исходные операции.
+              </p>
+              <ReviewDecision
+                change={{
+                  kind: "release_purchase",
+                  month_id: monthId,
+                  income_key: p.income_key,
+                  allocation_id: p.allocation_id,
+                }}
+              >
+                Снять связь на {minorText(p.stale_purchase_kopecks)}. Основание выплаты нужно
+                проверить отдельно.
+              </ReviewDecision>
+            </details>
+          )}
           {p.payment_basis !== "unresolved" && <Allocation item={p} monthId={monthId} />}
         </details>
       ))}

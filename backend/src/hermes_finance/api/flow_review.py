@@ -63,6 +63,13 @@ class Allocation(Model):
     available_kopecks: Kopecks
 
 
+class ReleasePurchase(Model):
+    kind: Literal["release_purchase"]
+    month_id: int = Field(gt=0)
+    income_key: str = Field(pattern="^[a-f0-9]{64}$")
+    allocation_id: int = Field(gt=0)
+
+
 class Roster(Model):
     kind: Literal["roster"]
     start: date
@@ -101,7 +108,7 @@ class Observation(Model):
 
 
 Change = Annotated[
-    Allocation | Rule | Roster | ConfirmLinks | ConfirmCoverage | Observation,
+    Allocation | ReleasePurchase | Rule | Roster | ConfirmLinks | ConfirmCoverage | Observation,
     Field(discriminator="kind"),
 ]
 
@@ -367,6 +374,7 @@ def _plan(request, session, change):
         "roster": _roster,
         "rule": income_routes.rule_plan,
         "allocation": income_routes.allocation_plan,
+        "release_purchase": income_routes.allocation_plan,
         "crossings": _crossings,
         "cash": _coverage,
         "observation": _observation,

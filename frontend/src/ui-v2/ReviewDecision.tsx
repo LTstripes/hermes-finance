@@ -81,7 +81,11 @@ export function ReviewDecision({
   }, [plan]);
   async function refresh(strict = false) {
     const income =
-      change && "kind" in change && (change.kind === "allocation" || change.kind === "rule");
+      change &&
+      "kind" in change &&
+      (change.kind === "allocation" ||
+        change.kind === "release_purchase" ||
+        change.kind === "rule");
     if (income)
       return client.invalidateQueries({ queryKey: ["income-routes"] }, { throwOnError: strict });
     await Promise.all([
