@@ -1238,3 +1238,52 @@ def test_closed_funding_survives_legacy_upgrade_next_account_and_catalogue_notes
     )
     assert client.get("/api/broker-months/funded").json()["targets"][0]["effective"]
     db.engine.dispose()
+
+
+def test_instrument_impact_includes_other_trades_in_same_statement_proof(database):
+    from test_broker_statement_evidence import (
+        _add_synthetic_stock_and_pending,
+        _map_synthetic_stock,
+        typed_bond_intake_xml,
+    )
+
+    from hermes_finance.persistence import BrokerMonthApply, Instrument
+    from hermes_finance.services import broker_money
+    from hermes_finance.services.broker_statement_money import plan_statement_money
+
+    with database.session_factory() as session:
+        session.get(Instrument, 1).instrument_type = "bond"
+        _map_synthetic_stock(session)
+    raw = metadata_xml(_add_synthetic_stock_and_pending(typed_bond_intake_xml()))
+    client, section, raw = section_setup(database, raw=raw)
+    section["sections"].append({"section": "source_bookkeeping"})
+    _section_accept(client, section, raw)
+    with database.session_factory() as session:
+        base = session.get(BrokerMonthApply, section["base_request_id"])
+        intent, plan = plan_statement_money(session, base, (FILENAME, raw), payouts=[])
+        broker_money.stage_money(
+            session,
+            intent,
+            plan,
+            base,
+            request_id="joint-trades",
+            fingerprint="a" * 64,
+            confirmation_digest=plan["confirmation_digest"],
+        )
+        session.commit()
+    receipt = "/api/broker-months/joint-trades"
+    before = client.get(receipt).json()
+    assert len(before["targets"]) == 2 and all(t["effective"] for t in before["targets"])
+    assert len(before["accepted"]["statement_evidence"]["instruments"]) == 2
+    instrument = "/api/instruments/1"
+    preview = instrument + "/broker-impact-preview"
+    assert client.post(preview, json={"notes": "annotation"}).json() == []
+    patch = {"name": "Changed synthetic bond"}
+    impact = client.post(preview, json=patch)
+    assert impact.status_code == 200, impact.text
+    assert client.get(receipt).json() == before
+    assert client.patch(instrument, json=patch).status_code == 200
+    after = client.get(receipt).json()
+    assert all("statement_money_instrument_changed" in t["exceptions"] for t in after["targets"])
+    assert sorted(item["role"] for item in impact.json()) == ["sections", "trade", "trade"]
+    assert client.post(preview, json={"name": "Another name"}).json() == []

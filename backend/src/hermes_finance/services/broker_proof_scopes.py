@@ -91,7 +91,7 @@ def catalogue_impact(session, row, patch):
 
     from hermes_finance.persistence import Account, BrokerMonthApply, MyBrokerImport, ReportingMonth
     from hermes_finance.services import broker_month_journal as journal
-    from hermes_finance.services.broker_money import latest_proofs, proof_blockers
+    from hermes_finance.services.broker_money import CONTRACT_V3, latest_proofs, proof_blockers
     from hermes_finance.services.broker_sections import _heads, _valid_current
 
     if not any(
@@ -129,6 +129,15 @@ def catalogue_impact(session, row, patch):
             receipt.account_id == row.id
             if isinstance(row, Account)
             else str(facts.get("instrument_id")) == str(row.id)
+            # Money v3 checks a shared instrument list for every target in
+            # this proof, even when only one trade names the edited security.
+            or (
+                proof["contract_version"] == CONTRACT_V3
+                and any(
+                    str(instrument["id"]) == str(row.id)
+                    for instrument in proof.get("statement_evidence", {}).get("instruments", ())
+                )
+            )
             or (
                 target["role"] == "account_funding"
                 and any(item["import_id"] in affected for item in proof["sources"])
