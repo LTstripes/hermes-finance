@@ -742,10 +742,13 @@ def test_early_rating_prompt_only_at_an_exact_comparable_clean_price_drop(client
     assert client.get(PREFIX + "/bonds?drop_threshold_percent=0").status_code == 422
 
 
-def test_pending_account_validates_delivered_stock_for_display_only(database, monkeypatch):
+@pytest.mark.parametrize("overdue", [None, "cash", "delivery"])
+def test_pending_account_validates_delivered_stock_for_display_only(database, monkeypatch, overdue):
     from types import SimpleNamespace
+    from xml.etree import ElementTree as ET
 
     from sqlalchemy import select
+    from test_statement_import_mybroker import fixture
     from test_statement_import_mybroker_endpoints import (
         _broker_month_apply,
         _broker_month_preview,
@@ -758,17 +761,26 @@ def test_pending_account_validates_delivered_stock_for_display_only(database, mo
 
     intent = _broker_month_setup(database)
     with TestClient(create_app(database)) as http:
-        xml = broker_month_xml()
+        root = ET.fromstring(broker_month_xml())
+        root.find(".//{MyBroker}Details[@ISIN1]").set("forward_rest", "11")
+        table = ET.fromstring(
+            fixture(pending=True, primary="10000000002", secondary="-2000000002", qty="1")
+        ).find(".//{MyBroker}Tablix3")
+        plan_row = table.find(".//{MyBroker}Details2")
+        cash = "31.01.2030" if overdue == "cash" else "01.02.2030"
+        delivery = "31.01.2030" if overdue == "delivery" else "01.02.2030"
+        plan_row.attrib.update(
+            p_name2="Synthetic stock",
+            Textbox16="RUB",
+            db_time2="31.01.2030 09:00:00",
+            save_settlement_date3=cash,
+            save_depo_settlement_date3=delivery,
+            settlement_time2=cash + " 10:00:00",
+        )
+        root.find(".//{MyBroker}Trades/{MyBroker}Report").append(table)
+        xml = ET.tostring(root, encoding="utf-8")
         plan = _broker_month_preview(http, intent, xml)
         assert _broker_month_apply(http, intent, plan, xml).is_success
-    pending = {
-        "pending_not_cash",
-        "endpoint_unsettled",
-        "commission_basis_unresolved",
-        "actual_settlement_missing",
-        "settlement_cash_missing_or_ambiguous",
-    }
-    monkeypatch.setattr(broker_months, "_account_readiness", lambda *args: sorted(pending))
     with database.session_factory() as session:
         month = session.get(ReportingMonth, intent["reporting_month_id"])
         p = session.scalar(select(PositionSnapshot))
@@ -796,7 +808,25 @@ def test_pending_account_validates_delivered_stock_for_display_only(database, mo
 
         assert not flow_values.statement_confirmed(session, month, p.account_id)
         assert _derived_stock_price(session, p, month) is None
-        assert projected()["value_rub"] == "100.000000"
+        pending = set(broker_months._account_readiness(session, month.id, p.account_id))
+        assert {"endpoint_unsettled", "pending_not_cash"} <= pending
+        if overdue:
+            assert projected() is None
+            return
+        assert projected()["value_rub"] == "100.000000", pending
+        import json
+
+        from hermes_finance.persistence import MyBrokerImport
+
+        doc = json.loads(session.get(MyBrokerImport, p.source_import_id).normalized_json)
+        assert flow_values._pending_display_control(doc, month)
+        delivered = next(t for t in doc["trades"] if t["state"] == "settled")
+        legs = delivered["cash_legs"]
+        delivered["cash_legs"] = []
+        assert not flow_values._pending_display_control(doc, month)
+        delivered["cash_legs"] = legs
+        doc["positions"][0]["forward_quantity"] = "12"
+        assert not flow_values._pending_display_control(doc, month)
         assert flow_values.position_value(session, p, month) == (None, "statement_unconfirmed")
         for obj, field, changed in (
             (closing, "reason_codes", ("pdf_xml_position_mismatch",)),
@@ -813,6 +843,7 @@ def test_pending_account_validates_delivered_stock_for_display_only(database, mo
             setattr(obj, field, changed)
             assert projected() is None
             setattr(obj, field, old)
+        monkeypatch.setattr(broker_months, "_account_readiness", lambda *args: sorted(pending))
         pending.add("unparsed_source_rows")
         assert projected() is None
         pending.remove("unparsed_source_rows")

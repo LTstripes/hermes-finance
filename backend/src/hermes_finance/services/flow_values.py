@@ -1,7 +1,9 @@
 """Exact position values for performance, without deriving unit prices or bond yields."""
 
 import json
+from collections import defaultdict
 from decimal import Decimal, DecimalException
+from fractions import Fraction
 from types import SimpleNamespace
 
 from sqlalchemy import select
@@ -53,6 +55,64 @@ def _bond_value(session, position, month, instrument):
     ):
         return None
     return proof["full_value_kopecks"]
+
+
+def _pending_display_control(document, month):
+    """Resolve each settlement warning on the active monthly statement.
+
+    Commission attribution does not change the delivered closing mark.
+    A missing payment for a delivered trade, an overdue plan or unexplained
+    forward quantity cannot be hidden by the same warning on a pending row.
+    """
+    end = month.snapshot_date.isoformat()
+    forward = defaultdict(Fraction)
+    posted = {row.get("primary_id") for row in document["money"]}
+    seen = set()
+    for t in document["trades"]:
+        core = t["core"]
+        refs = t.get("ids", ())
+        if (
+            not t.get("identity")
+            or t.get("repo_observed")
+            or len(refs) != 2
+            or not all(refs)
+            or len(set(refs)) != 2
+            or seen.intersection(refs)
+            or not document["covered_from"] <= core["trade_time"][:10] <= end
+        ):
+            return False
+        seen.update(refs)
+        dates = (t.get("settlement_date"), t.get("depo_settlement_date"))
+        if not all(dates) or min(dates) < core["trade_time"][:10]:
+            return False
+        if t["state"] == "settled":
+            if (
+                t["section"] != "completed"
+                or max(dates) > end
+                or sum(leg["kind"] == "settlement" for leg in t["cash_legs"]) != 1
+            ):
+                return False
+        elif (
+            t["state"] == "pending"
+            and t["section"] == "pending"
+            and min(dates) > end
+            and Decimal(core["quantity"]) > 0
+            and not posted.intersection(refs)
+            and not t["cash_legs"]
+            and not t["cash_available"]
+        ):
+            forward[core["isin"]] += Fraction(Decimal(core["quantity"]))
+        else:
+            return False
+    return (
+        bool(forward)
+        and all(
+            Fraction(Decimal(row["forward_quantity"])) - Fraction(Decimal(row["actual_quantity"]))
+            == forward.get(row["isin"], 0)
+            for row in document["positions"]
+        )
+        and not forward.keys() - {p["isin"] for p in document["positions"]}
+    )
 
 
 def _statement_matches(session, month, account_id, *, stock_display=False):
@@ -132,6 +192,15 @@ def _statement_matches(session, month, account_id, *, stock_display=False):
         ):
             return False
         document = json.loads(source.normalized_json)
+        if readiness and (
+            len(receipts) != 1
+            or any(
+                item.id != source.id
+                for item in broker_months._intersecting_sources(session, document, account_id)
+            )
+            or not _pending_display_control(document, month)
+        ):
+            return False
         if (
             len(document["rub_money"]) != 1
             or broker_months._minor(document["rub_money"][0]["ending_amount"])

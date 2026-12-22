@@ -15491,9 +15491,12 @@ separately. No trade implies the price basis of a closing position.
 
 `derived_unit_price` identifies the eligible stock ratio of reported value
 to positive quantity and carries its date and scale. An unsettled account
-may expose this display ratio when only pending settlement checks remain,
-all native statement receipts still match, and the linked stock has a
-separately reconciled delivered quantity and value at month end. Account
+may expose this display ratio when a single verified monthly statement
+has only future purchases pending with reconciled forward quantities.
+Delivered trades must have their own dated settlement posting. Uncertain
+allocation of a separate commission cannot change the closing mark.
+The linked stock needs a separately reconciled delivered quantity and
+value at month end. Account
 valuation, return eligibility, bond prices and quote comparisons retain
 their regular requirements.
 
