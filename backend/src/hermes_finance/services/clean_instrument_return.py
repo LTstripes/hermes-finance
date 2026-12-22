@@ -218,6 +218,10 @@ def proved_empty(analysis, isin):
             or not event.depository_settlement_date
             or not analysis.opening_date < cash <= analysis.closing_date
             or not analysis.opening_date < event.depository_settlement_date <= analysis.closing_date
+            or (
+                event.kind in {"BUY", "SELL"}
+                and trade_settlement_gap(event, analysis.opening_date, analysis.closing_date)
+            )
             or ("overlapping_trade_conflict" in event.reason_codes and not cost_only_trade(event))
             or set(event.reason_codes)
             & {
@@ -513,7 +517,11 @@ def _clean_quantity_reconciled(analysis, events, isin):
                 return False
             if event.kind in {"BUY", "SELL"}:
                 principal_day = clean_trade_date(event)
-                if principal_day is None or trade_amount_with_nkd(event) is None:
+                if (
+                    principal_day is None
+                    or trade_amount_with_nkd(event) is None
+                    or trade_settlement_gap(event, analysis.opening_date, analysis.closing_date)
+                ):
                     return False
                 cash_inside = analysis.opening_date < principal_day <= analysis.closing_date
             else:

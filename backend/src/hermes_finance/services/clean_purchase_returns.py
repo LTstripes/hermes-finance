@@ -8,10 +8,10 @@ from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal, localcontext
 
 from hermes_finance.domain.clean_instrument_return import (
     clean_trade_assumptions,
-    clean_trade_date,
     cost_only_trade,
     trade_amount_with_nkd,
 )
+from hermes_finance.services.source_trade_identity import trade_settlement_dates
 
 UNKNOWN_PURCHASE_NKD = "purchase_nkd_basis_unknown"
 
@@ -110,6 +110,17 @@ def _unordered_buys_resolve_as_a_group(group, prefix, by_day):
         return True
 
 
+def _lot_settlement(analysis, event, execution):
+    """Require all three dates before admitting a purchase or consuming lots."""
+    dates = trade_settlement_dates(event)
+    if execution and all(
+        day and execution <= day and analysis.opening_date < day <= analysis.closing_date
+        for day in dates
+    ):
+        return dates[1]
+    return None
+
+
 def _observed_purchase_facts(analysis, isin, *, instrument_type):
     """Expose independently supported purchases without inferring FIFO results."""
     identity_counts = defaultdict(int)
@@ -139,22 +150,15 @@ def _observed_purchase_facts(analysis, isin, *, instrument_type):
         ):
             event = replace(event, native_total_basis="excludes_paid_nkd")
         day, _ = _execution(event)
-        settlement = clean_trade_date(event)
+        settlement = _lot_settlement(analysis, event, day)
         quantity = event.quantity_delta
         amount = trade_amount_with_nkd(event)
         if (
-            day is None
-            or settlement is None
-            or event.depository_settlement_date is None
+            settlement is None
             or quantity is None
             or not quantity.is_finite()
             or quantity <= 0
             or amount is None
-            or day > analysis.closing_date
-            or not analysis.opening_date < settlement <= analysis.closing_date
-            or not analysis.opening_date < event.depository_settlement_date <= analysis.closing_date
-            or day > settlement
-            or day > event.depository_settlement_date
         ):
             continue
         reasons = ["purchase_allocation_unproven", *clean_trade_assumptions(event)]
@@ -335,28 +339,27 @@ def _fifo_purchase_price_contributions(
             and event.accrued_interest_kopecks in (None, 0)
         ):
             event = replace(event, native_total_basis="excludes_paid_nkd")
-        settlement = clean_trade_date(event)
-        amount = trade_amount_with_nkd(event) if event.counted or cost_only_trade(event) else None
-        day, instant = _execution(event)
         if redemption:
             # The existing source recognizer owns identity, cancellation and
             # cash. A date-only disposal gains no invented intraday order.
             day, instant = event.depository_settlement_date, None
             settlement = event.cash_legs[0].date
             amount = event.cash_legs[0].account_cash_kopecks
+            if not (analysis.opening_date < day <= settlement <= analysis.closing_date):
+                return None
+        else:
+            day, instant = _execution(event)
+            settlement = _lot_settlement(analysis, event, day)
+            amount = (
+                trade_amount_with_nkd(event) if event.counted or cost_only_trade(event) else None
+            )
         q = event.quantity_delta
         if (
             q is None
             or not q.is_finite()
             or q == 0
             or (q > 0) != (event.kind == "BUY")
-            or day is None
             or settlement is None
-            or event.depository_settlement_date is None
-            or day > settlement
-            or day > event.depository_settlement_date
-            or not analysis.opening_date < settlement <= analysis.closing_date
-            or not analysis.opening_date < event.depository_settlement_date <= analysis.closing_date
         ):
             return None
         trades.append((event, day, instant, settlement, q, amount))

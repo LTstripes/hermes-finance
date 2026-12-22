@@ -1826,6 +1826,21 @@ def test_fifo_checks_actual_linked_money_date_not_only_native_settlement(role):
     assert case([event], quantity="1", closing=11000) is None
 
 
+@pytest.mark.parametrize("complete", [False, True])
+@pytest.mark.parametrize("native", [None, START, END + timedelta(days=1)])
+def test_posting_inside_cannot_replace_native_settlement_for_fifo_or_purchase_facts(
+    complete, native
+):
+    day = date(2030, 1, 10)
+    event = replace(
+        buy("a", 10000, "1", day),
+        native_identity="native-a",
+        cash_settlement_date=native,
+        cash_legs=(CashLeg("principal", day, -10000, 10000, ("m",), "m"),),
+    )
+    assert case([event], quantity="1", closing=11000, complete=complete) is None
+
+
 def test_purchase_cost_keeps_nkd_and_missing_commission_does_not_block():
     event = replace(
         buy("bond", 10200, "1", date(2030, 1, 10)),

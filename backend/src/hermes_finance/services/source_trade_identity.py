@@ -35,16 +35,27 @@ def deferred_trade(event, cutoff):
     )
 
 
+def trade_settlement_dates(event):
+    """Contractual settlement, observed principal posting, delivery."""
+    return event.cash_settlement_date, clean_trade_date(event), event.depository_settlement_date
+
+
 def trade_settlement_gap(event, start, end, *, quantity_proved=False):
     """Scope a trade to (start, end] using both settlement and actual principal."""
-    dates = [event.cash_settlement_date, clean_trade_date(event)]
+    dates = trade_settlement_dates(event)
     # An independently reconciled quantity can support a simple result
     # without an exact delivery day. FIFO and holding time still require it.
-    if event.depository_settlement_date or not quantity_proved:
-        dates.append(event.depository_settlement_date)
+    if not event.depository_settlement_date and quantity_proved:
+        dates = dates[:2]
     inside = [bool(day and start < day <= end) for day in dates]
+    if None in dates and (
+        any(inside) or (event.execution_date and start < event.execution_date <= end)
+    ):
+        # Execution is not a settlement. An undated leg, however, cannot
+        # be assumed to follow the other leg into a later month.
+        return "settlement_date_unknown"
     if any(inside) and not all(inside):
-        return "settlement_date_unknown" if None in dates else "cross_boundary_settlement"
+        return "cross_boundary_settlement"
     return None
 
 

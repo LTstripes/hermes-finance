@@ -940,7 +940,9 @@ def test_pending_does_not_displace_delivered_position_and_settles_once(database,
     assert _card(database)["accounts"][0]["clean"]["pnl"] == item["pnl"]
 
 
-@pytest.mark.parametrize("inside,net_posting", [(False, False), (False, True), (True, True)])
+@pytest.mark.parametrize(
+    "inside,net_posting", [(False, False), (False, True), (True, True), (True, False)]
+)
 def test_execution_charge_once_inside_or_outside_trade_amount(database, inside, net_posting):
     from hermes_finance.services.source_instrument_returns import read_instrument_returns
 
@@ -970,6 +972,10 @@ def test_execution_charge_once_inside_or_outside_trade_amount(database, inside, 
     root.find(".//m:Details[@active_name='RUB']", NS).set("real_rest", "906.80")
     with database.session_factory() as session:
         _accept(session, ET.tostring(root, encoding="utf-8"))
+        if inside and net_posting:
+            # Two overlapping originals are still one execution and one charge.
+            root.set("synthetic_marker", "second-copy")
+            _accept(session, ET.tostring(root, encoding="utf-8"), request_id="copy")
         month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
         source = read_instrument_returns(session, source_account=ACCOUNT)
         assert source.reconciliation.residual.value == 0
@@ -1001,6 +1007,8 @@ def test_execution_charge_once_inside_or_outside_trade_amount(database, inside, 
         ("17.04.2030", "03.05.2030", "1", "1"),
         ("02.05.2030", "17.04.2030", "2", "2"),
         ("17.04.2030", "", "1", None),
+        ("02.05.2030", "", "1", None),
+        ("", "03.05.2030", "1", "1"),
         ("", "17.04.2030", "2", "2"),
     ],
 )
@@ -1025,8 +1033,43 @@ def test_incomplete_settlement_limits_dependent_figures(database, cash, depo, cl
         assert item["unrealized_result"]["value"] is None
         assert item["current_value"]["value"] == "15000"
         assert item["buys"]["value"] == "10000"
-        assert item["purchases"][0]["cost_kopecks"] == "10000"
-        assert item["purchases"][0]["remaining_quantity"] is None
+        (purchase,) = item["purchases"]
+        assert purchase["cost_kopecks"] == "10000"
+        assert purchase["remaining_quantity"] is None
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_early_posting_cannot_move_future_settlement_into_april_fifo(database, accepted):
+    from hermes_finance.services.source_instrument_returns import read_instrument_returns
+
+    root = ET.fromstring(_xml([(9, "1", "100"), (10, "1", "100")], closing=("2", "150")))
+    row = root.findall(".//m:Details[@trade_no]", NS)[1]
+    row.attrib.update(
+        save_settlement_date="02.05.2030", save_depo_settlement_date="17.04.2030", bank_tax="0"
+    )
+    _add_money(root, "Расчеты по сделке 10000000002", "Principal", "-100", day="2030-04-17")
+    root.find(".//m:Details[@active_name='RUB']", NS).set("real_rest", "900")
+    xml = ET.tostring(root, encoding="utf-8")
+    with database.session_factory() as session:
+        if accepted:
+            _accept(session, xml)
+        else:
+            save_intake(session, document=xml, filename=FILENAME_APRIL, request_id="no-s2")
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        item = _report(session, month, purchases=True)["clean_returns"]["data"]["accounts"][0][
+            "instruments"
+        ][0]
+        assert item["buys"]["value"] == "10000"
+        assert item["pnl"]["value"] is item["unrealized_result"]["value"] is None
+        (purchase,) = item["purchases"]
+        assert purchase["cost_kopecks"] == "10000" and purchase["remaining_quantity"] is None
+        assert item["current_value"]["value"] == "15000"
+        raw = read_instrument_returns(session, source_account=ACCOUNT).instruments[0]
+        assert "cross_boundary_settlement" in raw.analysis.coverage["quantity"].reason_codes
+        assert raw.analysis.pnl.value is raw.months[0].total_kopecks is None
+    card = _card(database)["accounts"][0]
+    assert card["clean"]["pnl"] == item["pnl"]
+    assert len(card["purchases"]) == 1
 
 
 def test_cancelled_execution_does_not_consume_inventory_or_hide_settled_result(database):
@@ -1130,17 +1173,29 @@ def test_selected_month_proved_zero_survives_later_reopening(database):
         assert data["isin_summary"][0]["valuation_date"] == "2030-04-30"
 
 
-def test_disappeared_snapshot_only_account_never_becomes_zero(database):
+@pytest.mark.parametrize("gap", [False, True])
+def test_disappeared_snapshot_only_account_never_becomes_zero(database, gap):
     with database.session_factory() as session:
         other = _second_account(session)
+        if gap:
+            feb = create_reporting_month(
+                session, year=2030, month=2, snapshot_date=date(2030, 2, 28)
+            )
         march = create_reporting_month(session, year=2030, month=3, snapshot_date=date(2030, 3, 31))
-        _position(session, march, account_id=other, quantity="3", price="100")
+        _position(session, feb if gap else march, account_id=other, quantity="3", price="100")
         _accept(session, _xml([(9, "1", "100")], closing=("1", "120")))
         month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
-        data = _report(session, month, purchases=False)["clean_returns"]["data"]
+        sections = _report(session, month, purchases=False)
+        data = sections["clean_returns"]["data"]
         value = data["isin_summary"][0]["current_value"]
         assert value["value"] is None and value["known_kopecks"] == "12000"
         assert "closing_position_snapshot_missing" in value["reason_codes"]
+        portfolio = sections["current_portfolio"]["data"]
+        (link,) = portfolio["investment_coverage"]["snapshot_account_links"]
+        assert value["excluded_accounts"] == [link["account_ref"]]
+        if gap:
+            assert not portfolio["positions"]
+            assert not (sections["position_changes"]["data"] or {}).get("items")
     assert _card(database)["isin_summary"]["current_value"] == value
 
 
@@ -1191,14 +1246,47 @@ def test_pending_delivery_cannot_hide_conflicting_inventory(database):
         assert raw.months[0].total_kopecks is None
 
 
-def test_changed_embedded_commission_cannot_supply_accepted_principal(database):
-    source = ET.fromstring(_xml([(9, "1", "101")], closing=("1", "110")))
+@pytest.mark.parametrize(
+    "fault", ["changed_fee", "extra_fee", "repeated_debit", "repeated_fee", "wrong_date", "outside"]
+)
+def test_changed_embedded_commission_cannot_supply_accepted_principal(database, fault):
+    from hermes_finance.services.source_instrument_returns import read_instrument_returns
+
+    source = ET.fromstring(
+        _xml([(9, "1", "100" if fault == "outside" else "101")], closing=("1", "110"))
+    )
     trade = source.find(".//m:Details[@trade_no]", NS)
-    trade.attrib.update(Price="100", bank_tax="2")
+    trade.attrib.update(Price="100", bank_tax="1")
+    approved = deepcopy(source)
+    if fault == "changed_fee":
+        approved.find(".//m:Details[@trade_no]", NS).set("bank_tax", "2")
+    else:
+        count = 2 if fault == "repeated_debit" else 1
+        charge_count = {"extra_fee": 1, "repeated_fee": 2, "outside": 1}.get(fault, 0)
+        principal = "-100" if fault == "repeated_fee" else "-101"
+        for _ in range(count):
+            _add_money(
+                approved,
+                "Расчеты по сделке 10000000001",
+                "Principal",
+                principal,
+                day="2030-04-16" if fault == "wrong_date" else "2030-04-17",
+            )
+        for _ in range(charge_count):
+            _add_money(approved, "Комиссия по сделке 10000000001", "Fee", "-1", day="2030-04-17")
+        balance = 1000 + int(principal) * count - charge_count
+        approved.find(".//m:Details[@active_name='RUB']", NS).set("real_rest", str(balance))
     with database.session_factory() as session:
-        _accept(session, ET.tostring(source, encoding="utf-8"), intake=False)
-        trade.set("bank_tax", "1")
-        _add_money(source, "Расчеты по сделке 10000000001", "Principal", "-101", day="2030-04-17")
+        _accept(session, ET.tostring(approved, encoding="utf-8"), intake=False)
+        if fault == "repeated_fee":
+            _add_money(
+                source, "Расчеты по сделке 10000000001", "Principal", "-100", day="2030-04-17"
+            )
+            _add_money(source, "Комиссия по сделке 10000000001", "Fee", "-1", day="2030-04-17")
+        else:
+            _add_money(
+                source, "Расчеты по сделке 10000000001", "Principal", "-101", day="2030-04-17"
+            )
         source.find(".//m:Details[@active_name='RUB']", NS).set("real_rest", "899")
         save_intake(
             session,
@@ -1211,8 +1299,45 @@ def test_changed_embedded_commission_cannot_supply_accepted_principal(database):
         row = data["trades_in_period"]["data"]["items"][0]
         assert "accepted_execution_conflict" in row["return_reason_codes"]
         assert row["commission"]["included_in_amount"] is None
+        raw = read_instrument_returns(session, source_account=ACCOUNT).instruments[0]
+        assert raw.analysis.pnl.value is raw.months[0].total_kopecks is None
         item = data["clean_returns"]["data"]["accounts"][0]["instruments"][0]
-        assert item["pnl"]["value"] is None
+        assert item["pnl"]["value"] is item["buys"]["value"] is None
+        assert not item["purchases"]
+        assert item["current_value"]["value"] == "11000"
+
+
+@pytest.mark.parametrize(
+    "side,total,signed,balance",
+    [("1", "101.01", "-101.01", "898.99"), ("-1", "98.99", "98.99", "1098.99")],
+)
+def test_stock_posting_disagrees_with_both_principal_and_net(
+    database, side, total, signed, balance
+):
+    from hermes_finance.services.source_instrument_returns import read_instrument_returns
+
+    opening, closing = (("0", "0"), ("1", "110")) if side == "1" else (("1", "110"), ("0", "0"))
+    root = ET.fromstring(_xml([(9, side, total)], beginning=opening, closing=closing))
+    root.find(".//m:Details[@trade_no]", NS).attrib.update(Price="100", bank_tax="1")
+    _add_money(root, "Расчеты по сделке 10000000001", "Principal", signed, day="2030-04-17")
+    root.find(".//m:Details[@active_name='RUB']", NS).set("real_rest", balance)
+    with database.session_factory() as session:
+        _accept(session, ET.tostring(root, encoding="utf-8"))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        raw = read_instrument_returns(session, source_account=ACCOUNT).instruments[0]
+        assert raw.months[0].total_kopecks is raw.analysis.pnl.value is None
+        assert "execution_commission_basis_unknown" in raw.months[0].flags
+        assert [leg.account_cash_kopecks for e in raw.analysis.events for leg in e.cash_legs] == [
+            int(Decimal(signed) * 100)
+        ]
+        sections = _report(session, month, purchases=True)
+        row = sections["trades_in_period"]["data"]["items"][0]
+        assert row["commission"]["included_in_amount"] is None
+        assert row["amount"]["value"] == total
+        item = sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]
+        metric = "buys" if side == "1" else "sells"
+        assert item["pnl"]["value"] is item[metric]["value"] is None
+        assert not item["purchases"]
 
 
 def test_bond_trade_basis_is_independent_of_snapshot_and_keeps_net_cash_once(database):

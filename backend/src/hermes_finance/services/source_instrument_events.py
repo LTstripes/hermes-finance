@@ -38,6 +38,7 @@ from hermes_finance.services.source_trade_identity import (
     deferred_trade,
     repo_return_identities,
     trade_observation_conflict,
+    trade_settlement_gap,
 )
 from hermes_finance.statement_import.investment_money import parse_investment_money_security
 from hermes_finance.statement_import.money import normalize_currency
@@ -567,6 +568,40 @@ def _stock_fee_split(trade, groups, principal, fee, cash_date, sign):
     return settlements[0]["flow"].amount_kopecks == sign * principal - (0 if charges else fee)
 
 
+def _accepted_split_conflicts(evidence, groups, fee):
+    """A conflicting accepted posting vetoes an inferred fee split.
+
+    Compare money before splitting the analytical cash legs. Multiple copies
+    across documents are provenance. Multiplicity within one document is not.
+    """
+    if evidence is None:
+        return False
+    if evidence["lifecycle"] != "settled" or evidence.get("bank_commission_minor") != fee:
+        return True
+    legs = evidence.get("cash_legs")
+    if not legs:
+        return False
+    observed = {
+        row["raw"]["kind"]: row
+        for role in ("principal", "commission")
+        for row in groups.get(role, ())
+    }
+    for leg in legs:
+        row = observed.pop(leg["role"], None)
+        if not row or leg.get("observed_multiplicity") != 1:
+            return True
+        amount = row["flow"].amount_kopecks
+        if (
+            leg["source_account"] != row["raw"]["source_account"]
+            or leg["currency"] != "RUB"
+            or leg["effective_date"] != row["flow"].event_date.isoformat()
+            or leg["direction"] != ("debit" if amount < 0 else "credit")
+            or leg["amount_minor"] != abs(amount)
+        ):
+            return True
+    return bool(observed)
+
+
 def read_events(
     session,
     views,
@@ -578,6 +613,7 @@ def read_events(
     analytical_payouts=None,
     payout_inputs=None,
 ):
+    from hermes_finance.services.investment_executions import accepted_executions
     from hermes_finance.services.source_instrument_returns import (
         InstrumentReturnGap,
         _attribute_reader,
@@ -863,6 +899,7 @@ def read_events(
         for key in m["trade_keys"]:
             money_by_trade[key].append(m)
     events = invalid_events
+    accepted_cash = None
     for key, observations in trades.items():
         settled = [(v, t) for v, t in observations if t["state"] == "settled"]
         selected = settled or observations
@@ -1051,11 +1088,26 @@ def read_events(
                     and _stock_fee_split(trade, groups, principal, fee, cash_date, sign)
                 )
                 if split:
+                    if accepted_cash is None:
+                        accepted_cash = {
+                            identity: evidence
+                            for entries in accepted_executions(session, native_account).values()
+                            for identity, _, evidence in entries
+                        }
+                    if _accepted_split_conflicts(accepted_cash.get(key), groups, fee):
+                        reasons.update(
+                            ("accepted_execution_conflict", "execution_commission_basis_unknown")
+                        )
+                        split = False
+                if split:
                     attribution = FEE_OUTSIDE_AMOUNT if amount == principal else FEE_IN_AMOUNT
                     expected["principal"] = sign * principal
-                elif amount == net:
-                    # A price difference alone cannot prove an embedded
-                    # charge. Applying a second fee may double count it.
+                elif amount == net or (
+                    groups.get("principal") and not groups.get("commission") and amount != principal
+                ):
+                    # A lone posting cannot explain a price difference or
+                    # support adding a second, inferred debit. Separate
+                    # postings are checked against their own amounts below.
                     reasons.add("execution_commission_basis_unknown")
             # MyBroker bond BUY principal Money excludes NKD. Retain the trade's
             # native NKD at settlement unless an independently linked Money row
@@ -1089,7 +1141,7 @@ def read_events(
                                 m["key"],
                             )
                         )
-                else:
+                elif "execution_commission_basis_unknown" not in reasons:
                     legs.append(
                         CashLeg(role, cash_date, value, -value, refs, f"trade:{key}:{role}")
                     )
@@ -1475,6 +1527,8 @@ def analyse(views, isin, kind, start, end, events, references, gaps, *, reviewed
             if not e.counted or e.quantity_delta is None or e.depository_settlement_date is None:
                 quantity_reasons.add("quantity_events_incomplete")
                 continue
+            if e.kind in {"BUY", "SELL"} and (gap := trade_settlement_gap(e, start, end)):
+                quantity_reasons.add(gap)
             cash_inside = any(start < leg.date <= end for leg in e.cash_legs)
             depo_inside = start < e.depository_settlement_date <= end
             if cash_inside != depo_inside:

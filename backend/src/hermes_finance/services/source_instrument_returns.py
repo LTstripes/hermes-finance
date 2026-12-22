@@ -615,7 +615,7 @@ def _trade_cash_total(amount, nkd, fee, quantity, basis):
     return total + fee if quantity > 0 else total - fee
 
 
-def _trades(session, views, isin, month, instrument_type, flags, *, deferred=(), embedded=()):
+def _trades(session, views, isin, month, instrument_type, flags, *, deferred, trades_by_id):
     from hermes_finance.services.source_trade_identity import (
         repo_return_identities,
         trade_observation_conflict,
@@ -675,6 +675,11 @@ def _trades(session, views, isin, month, instrument_type, flags, *, deferred=(),
                 )
             ]
             if not relevant:
+                continue
+            event = trades_by_id.get(key)
+            if event and "execution_commission_basis_unknown" in event.reason_codes:
+                flags.add("execution_commission_basis_unknown")
+                invalid = True
                 continue
             if any(
                 not t.get("return_identity")
@@ -745,7 +750,9 @@ def _trades(session, views, isin, month, instrument_type, flags, *, deferred=(),
             else:
                 basis = _native_total_basis(session, trade)
             cash_total = (
-                amount if key in embedded else _trade_cash_total(amount, nkd, fee, qty, basis)
+                amount
+                if event and event.counted and event.attribution_basis == FEE_IN_AMOUNT
+                else _trade_cash_total(amount, nkd, fee, qty, basis)
             )
             if cash_total is None:
                 flags.add("trade_nkd_basis_unknown")
@@ -854,26 +861,26 @@ def _month(
         for e in events
         if e.isin == isin and q1 is not None and q1 > 0 and deferred_trade(e, end)
     }
-    embedded = {
-        e.native_identity
+    trades_by_id = {
+        e.native_identity: e
         for e in events
-        if e.isin == isin and e.counted and e.attribution_basis == FEE_IN_AMOUNT
+        if e.isin == isin and e.native_identity and e.kind in {"BUY", "SELL"}
     }
     buys, sells, traded_quantity = _trades(
-        session, views, isin, month, instrument_type, flags, deferred=deferred, embedded=embedded
+        session,
+        views,
+        isin,
+        month,
+        instrument_type,
+        flags,
+        deferred=deferred,
+        trades_by_id=trades_by_id,
     )
     for event in events:
         if event.isin != isin or event.kind not in {"BUY", "SELL"}:
             continue
         if gap := trade_settlement_gap(event, month - timedelta(days=1), end):
             flags.add(gap)
-            buys = sells = None
-        if (
-            event.cash_settlement_date
-            and month <= event.cash_settlement_date <= end
-            and "execution_commission_basis_unknown" in event.reason_codes
-        ):
-            flags.add("execution_commission_basis_unknown")
             buys = sells = None
     redemptions = [
         e

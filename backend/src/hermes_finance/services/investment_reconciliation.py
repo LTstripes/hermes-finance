@@ -347,9 +347,11 @@ def _reconcile(row, month, prior, movements):
                 row.result_gaps.update(trace["reason_codes"])
                 unknown = True
             continue
-        if "cross_boundary_settlement" in trace["reason_codes"]:
-            reasons.add("cross_boundary_settlement")
-            row.result_gaps.add("cross_boundary_settlement")
+        gaps = {"cross_boundary_settlement", "settlement_date_unknown"}.intersection(
+            trace["reason_codes"]
+        )
+        reasons.update(gaps)
+        row.result_gaps.update(gaps)
         if delivery and delivery > end:
             reasons.add(
                 "settlement_after_period"
@@ -640,6 +642,22 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
     rejected_snapshots = set()
     trades = []
     if month:
+        # Earlier ownership determines which accounts require evidence.
+        # Only a contiguous month-end may supply the opening quantity.
+        earlier = {
+            m.id: (m.snapshot_date, m.period_end)
+            for m in months
+            if m.period_end < month.period_start and m.snapshot_date < month.period_start
+        }
+        historical = {}
+        for snap in positions:
+            if snap.reporting_month_id not in earlier:
+                continue
+            key = snap.account_id, snap.instrument_id
+            last = historical.get(key)
+            if not last or earlier[last.reporting_month_id] < earlier[snap.reporting_month_id]:
+                historical[key] = snap
+        observed = historical | snapshots
         # Avoid creating another account for a rejected source row. Retain
         # independent compatible snapshots of the issue on other accounts.
         rejected_sources = {
@@ -647,9 +665,9 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
         }
         extra = {
             identity: f"snapshot-account-{i}"
-            for i, identity in enumerate(sorted({a for a, _ in snapshots.keys() | prior.keys()}), 1)
+            for i, identity in enumerate(sorted({a for a, _ in observed}), 1)
         }
-        for key, snap in (prior | snapshots).items():
+        for key, snap in observed.items():
             instrument = catalogue[snap.instrument_id]
             issue = instrument.isin
             if not _compatible(instrument, snap.historical_instrument_type):
