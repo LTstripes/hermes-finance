@@ -15448,6 +15448,38 @@ unless the authoritative records establish the link. The residual split
 is unavailable without suitable endpoints. It never establishes market
 performance, exact TWRR coverage or a missing cash transaction.
 
+Instrument projections share the same as-of boundary for cash, delivery
+and lots. A complete future plan has `attribution_basis=pending_trade_plan`.
+Where independent balance evidence agrees, its planned quantity and cash
+remain outside settled results. Split or unknown settlement limits dependent
+metrics. A proved closed position can have zero economic value on that date
+and a missing `recorded_value_kopecks`. A later reopening cannot change
+the earlier value. Only compatible values may be added by ISIN. Performance
+percentages stay with the individual account.
+
+For MyBroker v2 RUB shares, unique execution and cash evidence by account,
+ID, date and side must agree with the reconciled statement and the rounded
+price times quantity. `matched_money_fee_in_amount` splits an included fee
+F from net amount T as T−F for purchase cost and T+F for sale proceeds.
+`matched_money_fee_outside_amount` retains separate charges once. A completed
+MyBroker bond trade includes accrued interest in T and carries its fee
+separately. No trade implies the price basis of a closing position.
+
+`derived_unit_price` identifies the eligible stock ratio of reported value
+to positive quantity and carries its date and scale. Gold history currentness
+checks the dependencies of the FIFO calculation. `valuation_coverage` gives
+its confirmation horizon and the latest snapshot and price dates. The saved
+average-cost result stays separate. A carry reason requires explicit evidence.
+
+Bond terms are evaluated by publication, effective dates and source.
+`retrospective_published` identifies any relevant facts checked later but
+published and effective as of the valuation. Each redemption scenario has
+its own gaps. Agency, scale and issuer or issue identify a rating. Conflicting
+provider data calls for primary-source verification. Only like-for-like,
+fresh clean prices with a stable basis and no amortization may trigger an
+early rating reminder at an explicitly selected percentage. The preference
+is local to the browser. No rating is written by the calculation.
+
 <a id="c10-ai_financial_review-1"></a>
 ### Financial review composition and consumer constraints
 
