@@ -1173,27 +1173,42 @@ def test_selected_month_proved_zero_survives_later_reopening(database):
         assert data["isin_summary"][0]["valuation_date"] == "2030-04-30"
 
 
-@pytest.mark.parametrize("gap", [False, True])
-def test_disappeared_snapshot_only_account_never_becomes_zero(database, gap):
+@pytest.mark.parametrize("previous", ["march", "february", "late", "after_valuation"])
+def test_disappeared_snapshot_only_account_never_becomes_zero(database, previous):
     with database.session_factory() as session:
         other = _second_account(session)
-        if gap:
+        if previous == "february":
             feb = create_reporting_month(
                 session, year=2030, month=2, snapshot_date=date(2030, 2, 28)
             )
-        march = create_reporting_month(session, year=2030, month=3, snapshot_date=date(2030, 3, 31))
-        _position(session, feb if gap else march, account_id=other, quantity="3", price="100")
+        march_day = {
+            "late": date(2030, 4, 2),
+            "after_valuation": date(2030, 5, 1),
+        }.get(previous, date(2030, 3, 31))
+        march = create_reporting_month(session, year=2030, month=3, snapshot_date=march_day)
+        _position(
+            session,
+            feb if previous == "february" else march,
+            account_id=other,
+            quantity="3",
+            price="100",
+        )
         _accept(session, _xml([(9, "1", "100")], closing=("1", "120")))
         month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
         sections = _report(session, month, purchases=False)
         data = sections["clean_returns"]["data"]
         value = data["isin_summary"][0]["current_value"]
-        assert value["value"] is None and value["known_kopecks"] == "12000"
-        assert "closing_position_snapshot_missing" in value["reason_codes"]
         portfolio = sections["current_portfolio"]["data"]
-        (link,) = portfolio["investment_coverage"]["snapshot_account_links"]
-        assert value["excluded_accounts"] == [link["account_ref"]]
-        if gap:
+        links = portfolio["investment_coverage"]["snapshot_account_links"]
+        if previous == "after_valuation":
+            assert value["value"] == "12000" and not value["excluded_accounts"]
+            assert not links
+        else:
+            assert value["value"] is None and value["known_kopecks"] == "12000"
+            assert "closing_position_snapshot_missing" in value["reason_codes"]
+            (link,) = links
+            assert value["excluded_accounts"] == [link["account_ref"]]
+        if previous != "march":
             assert not portfolio["positions"]
             assert not (sections["position_changes"]["data"] or {}).get("items")
     assert _card(database)["isin_summary"]["current_value"] == value
@@ -1247,21 +1262,31 @@ def test_pending_delivery_cannot_hide_conflicting_inventory(database):
 
 
 @pytest.mark.parametrize(
-    "fault", ["changed_fee", "extra_fee", "repeated_debit", "repeated_fee", "wrong_date", "outside"]
+    "fault",
+    [
+        "changed_fee",
+        "extra_fee",
+        "repeated_debit",
+        "repeated_fee",
+        "wrong_date",
+        "outside",
+        "unsplit_repeat",
+        "unsplit_amount",
+    ],
 )
 def test_changed_embedded_commission_cannot_supply_accepted_principal(database, fault):
     from hermes_finance.services.source_instrument_returns import read_instrument_returns
 
-    source = ET.fromstring(
-        _xml([(9, "1", "100" if fault == "outside" else "101")], closing=("1", "110"))
-    )
+    unsplit = fault in {"unsplit_repeat", "unsplit_amount"}
+    total = "100" if unsplit or fault == "outside" else "101"
+    source = ET.fromstring(_xml([(9, "1", total)], closing=("1", "110")))
     trade = source.find(".//m:Details[@trade_no]", NS)
     trade.attrib.update(Price="100", bank_tax="1")
     approved = deepcopy(source)
     if fault == "changed_fee":
         approved.find(".//m:Details[@trade_no]", NS).set("bank_tax", "2")
     else:
-        count = 2 if fault == "repeated_debit" else 1
+        count = 2 if fault in {"repeated_debit", "unsplit_repeat"} else 1
         charge_count = {"extra_fee": 1, "repeated_fee": 2, "outside": 1}.get(fault, 0)
         principal = "-100" if fault == "repeated_fee" else "-101"
         for _ in range(count):
@@ -1278,7 +1303,11 @@ def test_changed_embedded_commission_cannot_supply_accepted_principal(database, 
         approved.find(".//m:Details[@active_name='RUB']", NS).set("real_rest", str(balance))
     with database.session_factory() as session:
         _accept(session, ET.tostring(approved, encoding="utf-8"), intake=False)
-        if fault == "repeated_fee":
+        if unsplit:
+            _add_money(
+                source, "Расчеты по сделке 10000000001", "Principal", "-100", day="2030-04-17"
+            )
+        elif fault == "repeated_fee":
             _add_money(
                 source, "Расчеты по сделке 10000000001", "Principal", "-100", day="2030-04-17"
             )
@@ -1287,7 +1316,9 @@ def test_changed_embedded_commission_cannot_supply_accepted_principal(database, 
             _add_money(
                 source, "Расчеты по сделке 10000000001", "Principal", "-101", day="2030-04-17"
             )
-        source.find(".//m:Details[@active_name='RUB']", NS).set("real_rest", "899")
+        source.find(".//m:Details[@active_name='RUB']", NS).set(
+            "real_rest", "900" if unsplit else "899"
+        )
         save_intake(
             session,
             document=ET.tostring(source, encoding="utf-8"),
@@ -1301,6 +1332,10 @@ def test_changed_embedded_commission_cannot_supply_accepted_principal(database, 
         assert row["commission"]["included_in_amount"] is None
         raw = read_instrument_returns(session, source_account=ACCOUNT).instruments[0]
         assert raw.analysis.pnl.value is raw.months[0].total_kopecks is None
+        if unsplit:
+            assert [
+                leg.account_cash_kopecks for e in raw.analysis.events for leg in e.cash_legs
+            ] == [-10000]
         item = data["clean_returns"]["data"]["accounts"][0]["instruments"][0]
         assert item["pnl"]["value"] is item["buys"]["value"] is None
         assert not item["purchases"]
@@ -1309,7 +1344,12 @@ def test_changed_embedded_commission_cannot_supply_accepted_principal(database, 
 
 @pytest.mark.parametrize(
     "side,total,signed,balance",
-    [("1", "101.01", "-101.01", "898.99"), ("-1", "98.99", "98.99", "1098.99")],
+    [
+        ("1", "101.01", "-101.01", "898.99"),
+        ("-1", "98.99", "98.99", "1098.99"),
+        ("1", "100", "-101.01", "898.99"),
+        ("-1", "100", "98.99", "1098.99"),
+    ],
 )
 def test_stock_posting_disagrees_with_both_principal_and_net(
     database, side, total, signed, balance

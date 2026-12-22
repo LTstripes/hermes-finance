@@ -568,8 +568,8 @@ def _stock_fee_split(trade, groups, principal, fee, cash_date, sign):
     return settlements[0]["flow"].amount_kopecks == sign * principal - (0 if charges else fee)
 
 
-def _accepted_split_conflicts(evidence, groups, fee):
-    """A conflicting accepted posting vetoes an inferred fee split.
+def _accepted_cash_conflicts(evidence, groups, fee):
+    """Accepted cash can veto the source interpretation even without a split.
 
     Compare money before splitting the analytical cash legs. Multiple copies
     across documents are provenance. Multiplicity within one document is not.
@@ -581,6 +581,8 @@ def _accepted_split_conflicts(evidence, groups, fee):
     legs = evidence.get("cash_legs")
     if not legs:
         return False
+    if len(legs) != len(groups.get("principal", ())) + len(groups.get("commission", ())):
+        return True
     observed = {
         row["raw"]["kind"]: row
         for role in ("principal", "commission")
@@ -1079,6 +1081,16 @@ def read_events(
                         (price * abs(qty) * 100).to_integral_value(rounding=ROUND_HALF_UP)
                     )
                 net = principal - sign * fee
+                if accepted_cash is None:
+                    accepted_cash = {
+                        identity: evidence
+                        for entries in accepted_executions(session, native_account).values()
+                        for identity, _, evidence in entries
+                    }
+                if _accepted_cash_conflicts(accepted_cash.get(key), groups, fee):
+                    reasons.update(
+                        ("accepted_execution_conflict", "execution_commission_basis_unknown")
+                    )
                 split = (
                     not reasons
                     and principal > 0
@@ -1088,22 +1100,16 @@ def read_events(
                     and _stock_fee_split(trade, groups, principal, fee, cash_date, sign)
                 )
                 if split:
-                    if accepted_cash is None:
-                        accepted_cash = {
-                            identity: evidence
-                            for entries in accepted_executions(session, native_account).values()
-                            for identity, _, evidence in entries
-                        }
-                    if _accepted_split_conflicts(accepted_cash.get(key), groups, fee):
-                        reasons.update(
-                            ("accepted_execution_conflict", "execution_commission_basis_unknown")
-                        )
-                        split = False
-                if split:
                     attribution = FEE_OUTSIDE_AMOUNT if amount == principal else FEE_IN_AMOUNT
                     expected["principal"] = sign * principal
                 elif amount == net or (
-                    groups.get("principal") and not groups.get("commission") and amount != principal
+                    groups.get("principal")
+                    and not groups.get("commission")
+                    and (
+                        amount != principal
+                        or len(groups["principal"]) != 1
+                        or groups["principal"][0]["flow"].amount_kopecks != sign * principal
+                    )
                 ):
                     # A lone posting cannot explain a price difference or
                     # support adding a second, inferred debit. Separate

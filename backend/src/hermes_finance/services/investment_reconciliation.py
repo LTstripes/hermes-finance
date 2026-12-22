@@ -642,12 +642,13 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
     rejected_snapshots = set()
     trades = []
     if month:
-        # Earlier ownership determines which accounts require evidence.
-        # Only a contiguous month-end may supply the opening quantity.
+        # A prior report may have been captured during the selected month.
+        # It establishes account coverage by the valuation date, but only
+        # a contiguous month-end may supply the opening quantity.
         earlier = {
             m.id: (m.snapshot_date, m.period_end)
             for m in months
-            if m.period_end < month.period_start and m.snapshot_date < month.period_start
+            if m.period_end < month.period_start and m.snapshot_date <= month.snapshot_date
         }
         historical = {}
         for snap in positions:
