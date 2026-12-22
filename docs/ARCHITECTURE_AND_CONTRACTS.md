@@ -325,7 +325,7 @@ checks, the month index and the unique occurrence key. Saved Sber data prevents
 downgrade to the earlier constraints.
 
 The Sber adapter accepts original unencrypted ruble payment-account PDFs with a text
-layer and a period within the selected month. It validates page sequence, row pairs,
+layer whose period intersects the selected month. It validates page sequence, row pairs,
 operation dates, each running balance, credits, debits and opening/closing balances.
 Failures return `sber_format`, `sber_balance` or `sber_period` with page and operation
 positions when available. No partial bank replacement is allowed. A successful import
@@ -333,6 +333,12 @@ replaces only this source, local account key and exact statement period. The acc
 key contains a digest and last four digits. The occurrence fingerprint uses the bank,
 account key, operation day and time, authorization code, signed amount and normalized
 description. Retain both operation and processing dates. The PDF is transient.
+For a multi-month original, verify the complete ledger before partitioning by
+operation month. Require contiguous months in reverse ledger order. The selected
+period is the intersection with the calendar month. Derive its opening and
+closing balances by removing earlier and later movements from the corresponding
+document balances. Keep the full-file hash, original occurrence identities and
+the count of operations outside this month. Only the selected period is applied.
 
 Sber income carries `raw_json.income_kind` and is excluded from spending, questions
 and merchant rules. The preview's `sets[].control` carries opening, credits, debits
@@ -856,6 +862,15 @@ Monthly amounts are never added wholesale to a differently dated window.
 `PATCH /api/incomes/{entry_id}` только с `net_amount`. После записи сверяются
 идентификатор, вид, месяц, net и неизменность gross и налога. Сверка не создаёт
 строк, не пересчитывает налог и не подтверждает шаблоны.
+
+В финансовом JSON с 3.14 у каждой строки истории с данными сверки есть
+`salary_net_basis` для сравнения записанного net с суммой распознанных
+зарплаты, аванса и отпускных. Совпадение суммы не подтверждает охват, даты
+заработка или налог. `payroll_check` отдельно проверяет арифметику сохранённых
+начисления, удержания и net. При конфликте исходные значения сохранены.
+`expense_basis` различает принятый дневник и ручной отчёт.
+`cash_flow_comparability` отражает готовность сравнения потока по текущему
+дневнику. Сопоставление месяцев двух файлов само по себе этого не гарантирует.
 
 
 <a id="c2-master_spec-295-912-investment_cash_flows"></a>

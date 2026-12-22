@@ -3,7 +3,7 @@
 from _statement_pdf import build_text_pdf
 
 
-def sber_pdf(*, replace=None, changes=()):
+def sber_pdf(*, replace=None, changes=(), previous_month=False):
     pages = [
         [
             "Заказано в СберБанк Онлайн",
@@ -31,6 +31,14 @@ def sber_pdf(*, replace=None, changes=()):
             "Дата формирования документа 15.11.2030",
         ],
     ]
+    if previous_month:
+        pages[0][2] = "За период 01.09.2030 - 31.10.2030"
+        pages[0][5] = "Остаток на 01.09.2030 50,00"
+        pages[0][6] = "Пополнение 1 050,00"
+        pages[1][-1:-1] = [
+            "30.09.2030 10:07 Прочие операции +50,00 100,00",
+            "01.10.2030 000045 Отпускные. Операция по счету ****0000",
+        ]
     for old, new in changes:
         pages = [[line.replace(old, new) for line in page] for page in pages]
     return build_text_pdf(

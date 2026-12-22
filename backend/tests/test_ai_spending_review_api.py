@@ -2,6 +2,7 @@
 
 from datetime import date
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
 from test_ai_analysis_bundle_export import _forbid_sql_writes
@@ -666,6 +667,29 @@ def test_pair_approved_sber_split_payments_and_manual_expense_match_month_and_le
         assert client.get(URL).json()["months"][0]["ledger"] is None
 
 
+@pytest.mark.parametrize(
+    ("net", "tax", "tax_state", "bank", "expected"),
+    [
+        ("91.25", "8.75", "recorded", "91.25", ("bank_total_matches", "aligned")),
+        ("91.25", "8.76", "recorded", "91.25", ("bank_total_matches", "components_conflict")),
+        ("91.25", "8.75", "recorded", "91.26", ("bank_differs", "aligned")),
+        ("91.25", "108.75", "recorded", None, ("report_only", "withheld_exceeds_gross")),
+        ("91.25", "0.00", "ambiguous_zero", None, ("report_only", "unverified")),
+        (None, "10.00", "recorded", "90.00", ("unavailable", "unavailable")),
+    ],
+)
+def test_salary_sources_distinguish_payroll_from_bank(net, tax, tax_state, bank, expected):
+    from hermes_finance.services.ai_cash_review import _payroll_basis
+
+    facts = {
+        "net": {"amount": net, "state": "recorded" if net else "missing"},
+        "gross": {"amount": "100.00", "state": "recorded"},
+        "withheld": {"amount": tax, "state": tax_state},
+        "bank_salary": {"amount": bank, "state": "partial" if bank else "missing"},
+    }
+    assert _payroll_basis(facts) == expected
+
+
 def test_monthly_income_details_distinguish_inclusion_posting_and_cashback_candidates(db):
     from hermes_finance.services.incomes import create_income_entry
 
@@ -736,6 +760,11 @@ def test_monthly_income_details_distinguish_inclusion_posting_and_cashback_candi
     with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
         first, diary = _read_zip(client.get("/api/export/ai-reviews/zip"))
         facts = first["expense_reconciliation"]["months"][0]["analysis"]["financial"]
+        (point,) = first["sections"]["historical_dynamics"]["data"]["history"]
+        assert point["expense_basis"] == "manual"
+        assert point["salary_net_basis"] == "report_only"
+        assert point["cash_flow_comparability"] == "provisional"
+        assert point["payroll_check"] == "aligned"
         assert "PRIVATE PAYOR" not in str(facts)
         assert facts["cash_flow"]["income"]["salary"]["records"] == [
             {"net": "700.00", "received_on": "2030-01-04"}

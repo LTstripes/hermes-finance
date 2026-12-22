@@ -787,7 +787,7 @@ test("Sber PDF to a reviewed draft, then download both reports", async ({ page }
       "-X",
       "utf8",
       "-c",
-      "import sys; sys.path.insert(0, 'tests'); from _sber_pdf import sber_pdf; sys.stdout.buffer.write(sber_pdf(changes=[('2030','2025'),('Перевод с карты','Покупка'),('Перевод для Теста','Второй магазин')]))",
+      "import sys; sys.path.insert(0, 'tests'); from _sber_pdf import sber_pdf; sys.stdout.buffer.write(sber_pdf(previous_month=True,changes=[('2030','2025'),('Перевод с карты','Покупка'),('Перевод для Теста','Второй магазин')]))",
     ],
     { cwd: backend },
   );
@@ -797,6 +797,7 @@ test("Sber PDF to a reviewed draft, then download both reports", async ({ page }
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     ).toBe(true);
   await page.goto("/v2/spending/import?month=2025-10");
+  await expect(page.getByText(/Из выписки за несколько месяцев/)).toBeVisible();
   const input = page.getByLabel("Выписка Альфа-Банка (CSV) или Сбера (PDF)", { exact: true });
   const submit = page.getByRole("button", { name: "Проверить", exact: true });
   const file = { name: "test.pdf", mimeType: "application/pdf", buffer };
@@ -816,6 +817,10 @@ test("Sber PDF to a reviewed draft, then download both reports", async ({ page }
   await page.reload();
   await expect(page.getByTestId("spending-history")).toBeVisible();
   expect((await (await api.get("/api/spending/months/2025-10")).json()).total.amount).toBe("75.40");
+  const payroll = await api.get(`/api/incomes/sber/${id}`);
+  expect(await payroll.json()).toEqual([
+    { kind: "vacation", day: "2025-10-10", net_amount: money("1000.00") },
+  ]);
   await page.goto(`/v2/close?month=${id}&panel=income`);
   await page.getByRole("checkbox", { name: "Отпускные" }).check();
   const saved = page.waitForResponse(
