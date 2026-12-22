@@ -901,7 +901,15 @@ def read_events(
         for key in m["trade_keys"]:
             money_by_trade[key].append(m)
     events = invalid_events
-    accepted_by_id = None
+    accepted_by_id = (
+        {
+            identity: (accepted_core, evidence)
+            for entries in accepted_executions(session, native_account).values()
+            for identity, accepted_core, evidence in entries
+        }
+        if trades
+        else {}
+    )
     for key, observations in trades.items():
         settled = [(v, t) for v, t in observations if t["state"] == "settled"]
         selected = settled or observations
@@ -917,6 +925,11 @@ def read_events(
         kind = next(iter(kinds)) if len(kinds) == 1 else None
         refs = tuple(f"trade:{v['id']}:{t['section']}:{t['ordinal']}" for v, t in observations)
         reasons, assumptions = set(), set()
+        # Broker IDs omit the ISIN. A reused pair can move the accepted head
+        # outside the instrument-specific check, even with a missing fee.
+        accepted_core, evidence = accepted_by_id.get(key, (None, None))
+        if accepted_core is not None and observed_isins != (accepted_core["isin"],):
+            reasons.add("accepted_execution_conflict")
         cash_date, depo_date = (
             _date(trade.get("settlement_date")),
             _date(trade.get("depo_settlement_date")),
@@ -1081,22 +1094,13 @@ def read_events(
                         principal = int(
                             (price * abs(qty) * 100).to_integral_value(rounding=ROUND_HALF_UP)
                         )
-                if accepted_by_id is None:
-                    accepted_by_id = {
-                        identity: (accepted_core, evidence)
-                        for entries in accepted_executions(session, native_account).values()
-                        for identity, accepted_core, evidence in entries
-                    }
-                accepted_core, evidence = accepted_by_id.get(key, (None, None))
                 # A reported zero fee still requires the settlement rows to
                 # agree. No fee split may bypass contradictory accepted cash.
-                conflict = _accepted_cash_conflicts(evidence, groups)
-                # The two broker IDs identify an observation, not its terms.
-                # An ISIN change also moves the accepted head outside the
-                # instrument-specific coverage check.
+                conflict = "accepted_execution_conflict" in reasons or _accepted_cash_conflicts(
+                    evidence, groups
+                )
                 if accepted_core is not None and (
-                    accepted_core["isin"] != core["isin"]
-                    or accepted_core["source_account"] != core["source_account"]
+                    accepted_core["source_account"] != core["source_account"]
                     or accepted_core["trade_time"] != core["trade_time"]
                     or normalize_currency(accepted_core["currency"]) != "RUB"
                     or _decimal(accepted_core["quantity"]) != qty

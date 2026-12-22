@@ -679,6 +679,7 @@ def _trades(session, views, isin, month, instrument_type, flags, *, deferred, tr
             event = trades_by_id.get(key)
             if event and (
                 cost_gaps := {
+                    "accepted_execution_conflict",
                     "trade_money_cash_conflict",
                     "execution_commission_basis_unknown",
                     "overlap_trade_commission_only",
