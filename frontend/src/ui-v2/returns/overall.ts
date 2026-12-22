@@ -1,6 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 import { apiRequest } from "../../api/client";
-import type { InstrumentAggregate, PositionRate } from "./cards";
+import type { HistoricalResult, InstrumentAggregate, PositionRate } from "./cards";
 import type { AccountLink, Metric, Period, Result } from "./model";
 
 export type OverallAccount = {
@@ -27,6 +27,8 @@ export type OverallInstrumentAccount = Pick<
 > & {
   canonical_account_id?: number | null;
   details_loaded: boolean;
+  historical_result?: HistoricalResult | null;
+  pnl_basis?: "clean_pnl" | "known_result" | null;
   simple_return?: PositionRate;
   realized_result?: Metric;
   unrealized_result?: Metric;

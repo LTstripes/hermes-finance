@@ -859,7 +859,16 @@ retain method and exact dates. A position is compared by its simple return on
 invested purchases (not annualized) and, when the capital-weighted holding period
 is at least 365 days, by its annual XIRR (owner decision on #1016). A shorter
 holding shows no annual figure and says so once. Position Modified Dietz is not
-shown; Modified Dietz stays an account period return, not annualized.
+shown. In «Брокерские счета», a separate statement panel shows the joint Modified
+Dietz estimate and money-weighted return over the selected calendar month, or over the
+latest closed month alongside lifetime figures. Show dates, account count and coverage.
+Keep annualization in the explanation and show independently available rates even if
+TWRR cannot be verified. An unavailable estimate never blocks importing or closing.
+
+In the home bridge, display included passive income, gold revaluation and market
+change excluding payouts separately. In the instrument list and detail, a dated
+partial statement result may explain a closed position when ordinary P&L is missing.
+Identify its commissions and dates. Keep ordinary P&L, rankings and sums unchanged.
 Closed positions, including proved full bond redemptions, use the same annual
 eligibility rule. Show the holding period from the first purchase to final
 disposal; if cash arrives later, distinguish the last included payment date.
@@ -1361,7 +1370,7 @@ months without changing either download.
 оферте. Досрочное напоминание о проверке рейтинга при снижении сопоставимой
 цены можно включить по выбранному порогу. Справочник обновляет владелец.
 
-The recommended portfolio JSON is a full-history financial review in format `3.14.0`,
+The recommended portfolio JSON is a full-history financial review in format `3.16.0`,
 served by `GET /api/export/ai-financial-review/json`. The default keeps every
 account and instrument with the same finance totals, dates, units and coverage,
 without the FIFO purchase rows. Select «Включить историю покупок» for the same

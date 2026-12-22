@@ -974,6 +974,16 @@ def _clean_overview_projection(
                                 "current_value": metric(item["current_value"]),
                                 "is_open": item["is_open"],
                                 "position_reason_codes": item["position_reason_codes"],
+                                **(
+                                    {
+                                        "historical_result": item["historical_result"],
+                                        "pnl_basis": "clean_pnl"
+                                        if item["pnl"]["value"] is not None
+                                        else "known_result",
+                                    }
+                                    if "historical_result" in item
+                                    else {}
+                                ),
                             }
                             if not home_summary
                             else {}

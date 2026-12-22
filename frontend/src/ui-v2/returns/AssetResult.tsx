@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { StatementReturns, type StatementMonth } from "./StatementReturns";
 import { PortfolioRates, type SelectedRates } from "./PortfolioRates";
 import {
   portfolioMode,
@@ -50,6 +51,7 @@ type Position = {
 };
 type Result = {
   performance?: SelectedRates;
+  statement_month?: StatementMonth | null;
   amount_kopecks: string | null;
   partial: boolean;
   period: Period | null;
@@ -337,6 +339,9 @@ export default function AssetResult() {
                   )}
               </div>
               {data.performance && <PortfolioRates data={data.performance} />}
+              {mode === "broker" && data.statement_month && (
+                <StatementReturns month={data.statement_month} />
+              )}
               {data.performance?.pnl_kopecks != null &&
                 data.amount_kopecks != null &&
                 (data.partial || data.performance.pnl_kopecks !== data.amount_kopecks) && (

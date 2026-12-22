@@ -674,6 +674,38 @@ test("same-day buys sold together show both supported price results", async () =
   expect(region.queryByText("Данные неполные")).toBeNull();
 });
 
+test("closed statement amount precedes a single known dividend without silently replacing clean P&L", async () => {
+  const card = instrumentCardFixture();
+  const clean = card.accounts[0].clean;
+  if (!clean) throw new Error("synthetic clean fixture missing");
+  clean.pnl.value = null;
+  clean.known_result.value = "12500";
+  clean.historical_result = {
+    opening_date: "2030-04-30",
+    closing_date: "2030-05-31",
+    basis: "closed_from_zero_linked_cash_including_nkd_and_fees",
+    known_subtotal: {
+      value: "-3456",
+      status: "partial",
+      reason_codes: ["unallocated_instrument_cost"],
+      assumptions: [],
+    },
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => response(card)),
+  );
+  setup(
+    "/v2/returns/instrument/RU000A000002?detail_scope=source%3ASYNTH-A&detail_start=2030-04-30&detail_end=2030-05-31",
+  );
+  const region = within(await screen.findByRole("region", { name: "Разложение результата" }));
+  const summary = region.getByRole("heading", { name: /Закрытая позиция/ }).closest("section");
+  expect(summary).toHaveTextContent("−34,56 ₽");
+  expect(summary).toHaveTextContent("30.04.2030 — 31.05.2030");
+  expect(summary).toHaveTextContent("привязанные комиссии");
+  expect(summary).not.toHaveTextContent("+125 ₽");
+});
+
 test("selected scope shows producer-owned price, payouts and result with redemption included once", async () => {
   const card = instrumentCardFixture();
   const account = card.accounts[0];

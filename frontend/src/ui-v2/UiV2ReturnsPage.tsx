@@ -213,7 +213,17 @@ export default function UiV2ReturnsPage() {
         ...row,
         name: row.short_name === undefined ? row.name : (row.short_name ?? "Без названия"),
         account,
-        pnl: account.resultAvailable ? account.pnl : unavailable,
+        history:
+          account.resultAvailable && account.pnl_basis === "known_result"
+            ? account.historical_result
+            : null,
+        // Only the displayed account row uses the dated subtotal. Keep ISIN
+        // totals and ranking inputs on the original clean basis.
+        pnl: !account.resultAvailable
+          ? unavailable
+          : account.pnl_basis === "known_result" && account.historical_result
+            ? cleanMetric(account.historical_result.known_subtotal)
+            : account.pnl,
         simple:
           account.resultAvailable && account.simple_return
             ? positionRateMetric(account.simple_return)
@@ -239,6 +249,8 @@ export default function UiV2ReturnsPage() {
         ...row,
         name: row.short_name === undefined ? row.name : (row.short_name ?? "Без названия"),
         accountRows,
+        history: accountRows.length === 1 ? representative.history : null,
+        pnl: accountRows.length === 1 && representative.history ? representative.pnl : row.pnl,
         ...(aggregate
           ? {
               simple: positionRateMetric(aggregate.simple_return),
@@ -251,10 +263,12 @@ export default function UiV2ReturnsPage() {
           : {}),
       };
     })
-    .filter(
-      (row) =>
-        position === "all" || (position === "sold" ? row.isOpen === false : row.isOpen !== false),
-    );
+    .filter((row) => {
+      // A documented historical sale can be found in the sold list even
+      // when the current value is unknown. Do not infer a current zero.
+      const sold = row.isOpen === false || (row.isOpen == null && !!row.history);
+      return position === "all" || (position === "sold" ? sold : !sold);
+    });
   tableRows.sort((a, b) => {
     if (sort === "name" || sort === "name-asc" || sort === "name-desc")
       return a.name.localeCompare(b.name, "ru") * (sort === "name-desc" ? -1 : 1);
@@ -878,7 +892,18 @@ export default function UiV2ReturnsPage() {
                                   ].join(". ")}
                                   data-tone={tone(row.pnl)}
                                 >
-                                  {displayWhole(row.pnl, true)}
+                                  {row.history ? (
+                                    <span
+                                      title={`Сверка с ${dateLabel(row.history.opening_date)} по ${dateLabel(row.history.closing_date)} с привязанными комиссиями, без общих расходов счёта`}
+                                    >
+                                      {displayMetric(row.pnl, true)}
+                                      <small className={layout.muted}>
+                                        по сверке до {dateLabel(row.history.closing_date)}
+                                      </small>
+                                    </span>
+                                  ) : (
+                                    displayWhole(row.pnl, true)
+                                  )}
                                   {showSplit && (
                                     <small className={layout.resultSplit}>
                                       <span

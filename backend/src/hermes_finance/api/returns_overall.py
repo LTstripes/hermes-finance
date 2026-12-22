@@ -4,6 +4,7 @@ from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import Field
 from sqlalchemy.orm import Session
 
 from hermes_finance.api.clean_return_types import (
@@ -12,6 +13,7 @@ from hermes_finance.api.clean_return_types import (
     CleanMetric,
     CleanPositionRate,
     CleanPurchase,
+    ClosedHistoryResult,
 )
 from hermes_finance.api.read_cache import cached_read_endpoint
 from hermes_finance.api.returns_view import (
@@ -131,6 +133,12 @@ class InstrumentAccount(Result):
 
 
 class CleanInstrumentAccount(InstrumentAccount):
+    pnl_basis: Literal["clean_pnl", "known_result"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    historical_result: ClosedHistoryResult | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     simple_return: CleanPositionRate
     xirr: CleanPositionRate
     modified_dietz: CleanDietzMetric | CleanMetric

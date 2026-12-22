@@ -54,6 +54,15 @@ class CleanPurchase(BaseModel):
     reason_codes: tuple[str, ...]
 
 
+class ClosedHistoryResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    opening_date: date
+    closing_date: date
+    basis: Literal["closed_from_zero_linked_cash_including_nkd_and_fees"]
+    known_subtotal: CleanMetric
+
+
 class CleanInstrument(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -73,6 +82,9 @@ class CleanInstrument(BaseModel):
     redemption: CleanMetric
     valuation_and_trades: CleanMetric
     known_result: CleanMetric
+    historical_result: ClosedHistoryResult | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     pnl: CleanMetric
     modified_dietz: CleanDietzMetric | CleanMetric
     simple_return: CleanPositionRate | None = None

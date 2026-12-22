@@ -65,7 +65,28 @@ class SelectedRates(DTO):
     twrr: SelectedMetric
 
 
+class StatementMonth(DTO):
+    scope: Literal["statement_accounts"]
+    currency: Literal["RUB"]
+    opening_date: date
+    closing_date: date
+    flow_dates: list[date]
+    account_count: int
+    status: Literal["partial", "estimated", "unavailable"]
+    reason_codes: list[str]
+    opening_kopecks: str | None
+    closing_kopecks: str | None
+    analytical_closing_adjustment_kopecks: str | None
+    net_flow_kopecks: str | None
+    pnl_kopecks: str | None
+    modified_dietz_return: str | None
+    xirr_period_return: str | None
+    xirr_annualized_return: str | None
+    xirr_reason_codes: list[str]
+
+
 class AssetResult(DTO):
+    statement_month: StatementMonth | None
     performance: SelectedRates
     period: Period | None
     scopes: list[AccountScope]

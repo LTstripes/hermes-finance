@@ -81,6 +81,12 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
             )
         assert first["pair_scope"]["mode"] == "full"
         assert compact["pair_scope"]["mode"] == "overview"
+        month = first["sections"]["returns_summary"]["data"]["statement_month"]
+        assert compact["sections"]["returns_summary"]["data"]["statement_month"] == month
+        assert month is None or (
+            month["status"] == "unavailable" and month["modified_dietz_return"] is None
+        )
+        assert "historical_result" in compact["reading_notes"]["guide"]
         from hermes_finance.services.ai_financial_review import (
             AiFinancialReviewValidationError,
             validate_ai_financial_review,
@@ -508,7 +514,7 @@ def _read_zip(response):
         financial, spending = [json.loads(bundle.read(name)) for name in bundle.namelist()]
     schemas = Path(__file__).resolve().parents[2] / "docs" / "schemas"
     for data, schema in (
-        (financial, "ai_financial_review.v3_14"),
+        (financial, "ai_financial_review.v3_16"),
         (spending, "ai_spending_review.v1_4"),
     ):
         spec = json.loads((schemas / (schema + ".schema.json")).read_text(encoding="utf-8"))

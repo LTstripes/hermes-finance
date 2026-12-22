@@ -91,10 +91,10 @@ from hermes_finance.services.risk_allocation import DEFAULT_TOP_N
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-COMPARISON_VERSION = "3.15.0"
-SCHEMA_VERSION = "3.14.0"
+COMPARISON_VERSION = "3.17.0"
+SCHEMA_VERSION = "3.16.0"
 # Only known version strings can select a file under docs/schemas.
-_V3_MINORS = {f"3.{minor}.0": minor for minor in range(16)}
+_V3_MINORS = {f"3.{minor}.0": minor for minor in range(18)}
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -2619,13 +2619,23 @@ def assemble_ai_financial_review(
         }
     )
     report["field_states"].sort(key=lambda item: str(item["path"]))
-    from hermes_finance.services.ai_review_presentation import present_clean_returns
+    from hermes_finance.services.ai_review_presentation import (
+        display_fraction,
+        present_clean_returns,
+    )
     from hermes_finance.services.instrument_names import with_short_names
+    from hermes_finance.services.portfolio_dietz import build_portfolio_dietz
 
     present_clean_returns(clean_data, include_purchases=include_purchases)
     sections["returns_summary"] = ai_review_monthly.returns_summary(
         clean_data, clean_overall, clean_overview, twrr
     )
+    statement_month = None
+    if current_month.status == "closed" and current_month.snapshot_date is not None:
+        statement_month = build_portfolio_dietz(session, month_end=current_month.snapshot_date)
+        for key in ("modified_dietz_return", "xirr_period_return", "xirr_annualized_return"):
+            statement_month[key] = display_fraction(statement_month[key])
+    sections["returns_summary"]["data"]["statement_month"] = statement_month
     for section_name in (
         "monthly_capital_bridge",
         "trades_in_period",
