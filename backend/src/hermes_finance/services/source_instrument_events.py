@@ -901,7 +901,7 @@ def read_events(
         for key in m["trade_keys"]:
             money_by_trade[key].append(m)
     events = invalid_events
-    accepted_cash = None
+    accepted_by_id = None
     for key, observations in trades.items():
         settled = [(v, t) for v, t in observations if t["state"] == "settled"]
         selected = settled or observations
@@ -1081,30 +1081,50 @@ def read_events(
                         principal = int(
                             (price * abs(qty) * 100).to_integral_value(rounding=ROUND_HALF_UP)
                         )
-                if accepted_cash is None:
-                    accepted_cash = {
-                        identity: evidence
+                if accepted_by_id is None:
+                    accepted_by_id = {
+                        identity: (accepted_core, evidence)
                         for entries in accepted_executions(session, native_account).values()
-                        for identity, _, evidence in entries
+                        for identity, accepted_core, evidence in entries
                     }
-                evidence = accepted_cash.get(key)
+                accepted_core, evidence = accepted_by_id.get(key, (None, None))
                 # A reported zero fee still requires the settlement rows to
                 # agree. No fee split may bypass contradictory accepted cash.
                 conflict = _accepted_cash_conflicts(evidence, groups)
+                # The two broker IDs identify an observation, not its terms.
+                # An ISIN change also moves the accepted head outside the
+                # instrument-specific coverage check.
+                if accepted_core is not None and (
+                    accepted_core["isin"] != core["isin"]
+                    or accepted_core["source_account"] != core["source_account"]
+                    or accepted_core["trade_time"] != core["trade_time"]
+                    or normalize_currency(accepted_core["currency"]) != "RUB"
+                    or _decimal(accepted_core["quantity"]) != qty
+                    or _decimal(accepted_core["price"]) != price
+                    or evidence["trade_amount_minor"] != amount
+                    or evidence.get("settlement_date") != cash_date.isoformat()
+                    or depo_date is None
+                    or evidence.get("depo_settlement_date") != depo_date.isoformat()
+                    or _minor(evidence.get("accrued_interest")) not in (None, 0)
+                ):
+                    conflict = True
                 if evidence and evidence.get("bank_commission_minor") != fee:
-                    # The same separately posted principal can be proved even
-                    # when the two observations disagree on an unposted fee.
+                    # Both reports must independently prove the same principal.
+                    # With no Money rows in either report, only the fee-free
+                    # result based on identical execution terms is supported.
                     separate_fee_disputed = (
                         not conflict
                         and not reasons
-                        and bool(evidence.get("cash_legs"))
-                        and not groups.get("commission")
-                        and principal == amount == evidence.get("trade_amount_minor")
+                        and principal == amount
                         and principal > 0
-                        and evidence.get("settlement_date") == cash_date.isoformat()
-                        and depo_date is not None
-                        and evidence.get("depo_settlement_date") == depo_date.isoformat()
-                        and _stock_fee_split(trade, groups, principal, 0, cash_date, sign)
+                        and (
+                            (not groups and not evidence.get("cash_legs"))
+                            or (
+                                bool(evidence.get("cash_legs"))
+                                and not groups.get("commission")
+                                and _stock_fee_split(trade, groups, principal, 0, cash_date, sign)
+                            )
+                        )
                     )
                     if separate_fee_disputed:
                         reasons.update(

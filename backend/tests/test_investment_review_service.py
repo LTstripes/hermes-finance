@@ -1261,7 +1261,22 @@ def test_pending_delivery_cannot_hide_conflicting_inventory(database):
         assert raw.months[0].total_kopecks is None
 
 
-def test_same_posted_principal_survives_disagreement_on_unposted_fee(database):
+def test_zero_fee_cannot_hide_inconsistent_settlement_in_monthly_return(database):
+    from hermes_finance.services.source_instrument_returns import read_instrument_returns
+
+    source = ET.fromstring(_xml([(9, "1", "100")], closing=("1", "110")))
+    source.find(".//m:Details[@trade_no]", NS).attrib.update(Price="100", bank_tax="0")
+    _add_money(source, "Расчеты по сделке 10000000001", "Principal", "-101", day="2030-04-17")
+    source.find(".//m:Details[@active_name='RUB']", NS).set("real_rest", "899")
+    with database.session_factory() as session:
+        _accept(session, ET.tostring(source, encoding="utf-8"))
+        raw = read_instrument_returns(session, source_account=ACCOUNT).instruments[0]
+        assert raw.analysis.pnl.value is raw.months[0].total_kopecks is None
+        assert "trade_money_cash_conflict" in raw.months[0].flags
+
+
+@pytest.mark.parametrize("wrong_isin", [False, True])
+def test_same_posted_principal_survives_disagreement_on_unposted_fee(database, wrong_isin):
     from hermes_finance.services.source_instrument_returns import read_instrument_returns
 
     source = ET.fromstring(_xml([(9, "1", "100")], closing=("1", "110")))
@@ -1272,9 +1287,12 @@ def test_same_posted_principal_survives_disagreement_on_unposted_fee(database):
     with database.session_factory() as session:
         _accept(session, ET.tostring(source, encoding="utf-8"), intake=False)
         trade.set("bank_tax", "1")
+        document = ET.tostring(source, encoding="utf-8")
+        if wrong_isin:
+            document = document.replace(ISIN.encode(), b"RU000A000001")
         save_intake(
             session,
-            document=ET.tostring(source, encoding="utf-8"),
+            document=document,
             filename=FILENAME_APRIL,
             request_id="same-principal",
         )
@@ -1282,8 +1300,13 @@ def test_same_posted_principal_survives_disagreement_on_unposted_fee(database):
         data = _report(session, month, purchases=True)
         raw = read_instrument_returns(session, source_account=ACCOUNT).instruments[0]
         assert raw.analysis.pnl.value is raw.months[0].total_kopecks is None
-        assert "overlap_trade_commission_only" in raw.months[0].flags
         item = data["clean_returns"]["data"]["accounts"][0]["instruments"][0]
+        if wrong_isin:
+            assert "overlap_trade_commission_only" not in raw.months[0].flags
+            assert item["buys"]["value"] is item["pnl"]["value"] is None
+            assert not item["purchases"]
+            return
+        assert "overlap_trade_commission_only" in raw.months[0].flags
         assert item["buys"]["value"] == "10000"
         assert item["purchases"][0]["cost_kopecks"] == "10000"
         assert (
