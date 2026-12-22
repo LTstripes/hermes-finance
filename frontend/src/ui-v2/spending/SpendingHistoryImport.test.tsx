@@ -391,5 +391,8 @@ it.each([
   });
   fireEvent.click(button("Проверить"));
   await screen.findByText(title);
+  if (code === "sber_period") {
+    expect(screen.getByText(/Для каждого месяца можно загрузить тот же PDF/)).toBeVisible();
+  }
   expect(screen.queryByText(/колонок выписки Альфа-Банка/)).toBeNull();
 });
