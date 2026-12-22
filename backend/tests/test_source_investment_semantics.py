@@ -118,9 +118,10 @@ SEMANTIC_MODULES = (
 # compatibility with older proofs
 # requires independent review and unchanged account-proof dependencies.
 # V35 adds scoped membership and review of statement executions and valuations.
+# V36 retains the exact reviewed trade commission once in instrument cash legs.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v35",
-    "66e7a467f09b971630e5ec62a35f3214293a01f41320e7da9db01ff835a40064",
+    "source_investment_semantics_v36",
+    "928061bdfad6004b15613f75fdbcac2e5c5adf14cad109749271fa9c69cf84bb",
 )
 
 

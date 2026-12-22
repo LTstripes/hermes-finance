@@ -43,7 +43,8 @@ _SOURCE_EXCLUSION_REVISION = "source_investment_semantics_v32"
 _TINVEST_REGISTRATION_REVISION = "source_investment_semantics_v33"
 _SCOPED_PAYOUTS_REVISION = "source_investment_semantics_v34"
 _FLOW_REVIEW_REVISION = "source_investment_semantics_v35"
-SEMANTICS_REVISION = _FLOW_REVIEW_REVISION
+_REVIEWED_FEE_REVISION = "source_investment_semantics_v36"
+SEMANTICS_REVISION = _REVIEWED_FEE_REVISION
 _V29_COMPAT_CODE = _ACCOUNT_ADJUSTMENTS_REVISION
 _V30_COMPAT_CODE = _PAYOUT_RECONCILIATION_REVISION
 _V28_COMPAT_CODE = "source_investment_semantics_v28"
@@ -68,6 +69,7 @@ def uses_statement_account_adjustments(*, preview: bool) -> bool:
         _TINVEST_REGISTRATION_REVISION,
         _SCOPED_PAYOUTS_REVISION,
         _FLOW_REVIEW_REVISION,
+        _REVIEWED_FEE_REVISION,
     }
 
 
@@ -453,6 +455,7 @@ def _snapshot(
             _TINVEST_REGISTRATION_REVISION,
             _SCOPED_PAYOUTS_REVISION,
             _FLOW_REVIEW_REVISION,
+            _REVIEWED_FEE_REVISION,
         }
     ):
         # V9 retains additional uncounted native Money observations and marks
@@ -531,7 +534,10 @@ def _snapshot(
         # against booked net flows. All account operands still have to match.
         # V35 changes projected returns and external flow evidence. The original
         # account operands and byte-for-byte dependency comparison still apply.
+        # V36 recognizes a proved separate fee only on its own instrument
+        # event. The account proof and exact dependency check are unchanged.
         compatible_codes = (
+            _FLOW_REVIEW_REVISION,
             _SCOPED_PAYOUTS_REVISION,
             _TINVEST_REGISTRATION_REVISION,
             _SOURCE_EXCLUSION_REVISION,

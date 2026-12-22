@@ -106,9 +106,15 @@ def test_typed_source_evidence_never_guesses_missing_basis_or_occurrences(mutati
 def test_typed_statement_money_reuses_trade_writer_and_complete_group_readback(
     database, sell, copies
 ):
+    from test_statement_import_mybroker import ACCOUNT
+    from test_statement_import_mybroker_endpoints import _all_month_tables
+
+    from hermes_finance.domain.clean_instrument_return import trade_amount_with_nkd
     from hermes_finance.persistence import BrokerMonthApply, Instrument
     from hermes_finance.services import broker_money
     from hermes_finance.services.broker_statement_money import plan_statement_money
+    from hermes_finance.services.source_instrument_returns import read_instrument_returns
+    from hermes_finance.services.source_intake import save_intake
 
     intent = _broker_month_setup(database)
     with database.session_factory() as session:
@@ -155,6 +161,32 @@ def test_typed_statement_money_reuses_trade_writer_and_complete_group_readback(
             r["ordinal"] not in {o["ordinal"] for o in proof["statement_groups"][0]["occurrences"]}
             for r in proof["occurrences"]
         )
+
+    with database.session_factory() as session:
+        save_intake(session, document=raw, filename=FILENAME, request_id="fee-original")
+    before = _all_month_tables(database)
+    with database.session_factory() as session:
+        report = read_instrument_returns(
+            session, source_account=ACCOUNT, clean_projection=True, include_monthly_history=False
+        )
+    executions = [
+        e for row in report.instruments for e in row.analysis.events if e.kind in {"BUY", "SELL"}
+    ]
+    assert len(executions) == copies
+    for event in executions:
+        assert event.kind == ("SELL" if sell else "BUY")
+        assert event.counted, event.reason_codes
+        (commission,) = [leg for leg in event.cash_legs if leg.role == "commission"]
+        assert commission.ownership.startswith("money:")
+        assert commission.account_cash_kopecks == -245
+        if not sell:
+            assert sum(leg.account_cash_kopecks for leg in event.cash_legs) == -100245
+        else:
+            # A sale cohort proves total accrued interest without assigning
+            # its anonymous cash rows to individual trades.
+            assert event.attribution_basis == "analytical_sale_nkd_group"
+        assert trade_amount_with_nkd(event) == 100000
+    assert _all_month_tables(database) == before
 
 
 def add_synthetic_posting(raw, operation, narrative, amount, day="2030-01-20"):

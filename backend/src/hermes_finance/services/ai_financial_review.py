@@ -414,6 +414,17 @@ def _text(value: object, *, limit: int = 2000) -> str | None:
     return result[:limit]
 
 
+def _snapshot_note(value: str | None) -> str | None:
+    """Skip only unchanged legacy_migration messages on deposits and positions."""
+    if value is not None and value.strip() in {
+        "Imported from legacy Excel.",
+        "Imported from legacy Excel; verify price and cost basis.",
+        "Imported physical gold snapshot from legacy Excel.",
+    }:
+        return None
+    return _text(value)
+
+
 def _note_refs(
     *,
     source_type: str,
@@ -1247,7 +1258,7 @@ def _portfolio_data(
                 )
             )
             price_source = row.price_source
-            notes = _text(row.notes)
+            notes = _snapshot_note(row.notes)
             if notes is not None and isinstance(instrument_ref, str):
                 position_notes.append((instrument_ref, notes))
         else:
@@ -1324,7 +1335,7 @@ def _portfolio_data(
                 "expected_monthly_interest": item.get("expected_monthly_interest"),
                 "actual_interest_received": item.get("actual_interest_received"),
                 "provenance": item.get("provenance"),
-                "notes": _text(row.notes) if row is not None else None,
+                "notes": _snapshot_note(row.notes) if row is not None else None,
             }
         )
     deposits.sort(key=lambda item: (str(item["account_ref"]), str(item["name"])))

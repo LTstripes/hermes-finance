@@ -15954,7 +15954,9 @@ The metadata also records the integrated `#336` financial-context contract by
 name, without pretending that it is a separate calculation schema.
 
 Allowed owner context is limited to persisted monthly comments and explicitly
-stored notes on exported owner facts. The report excludes tokens, credentials,
+stored notes on exported owner facts. For positions and deposits, exact legacy Excel
+import messages alone are omitted from the report and the note index. This leaves
+stored notes and financial values unchanged. The report excludes tokens, credentials,
 cookies, database/backup/export paths, local host/router details, database IDs,
 raw account/external codes, provider IDs, raw protocol payloads, uploaded
 documents, stack traces, SQL and open-ended diagnostic evidence.
@@ -16372,6 +16374,13 @@ month-close eligibility.
   trade set incomplete before calculating P&L and allocating FIFO. Observed
   purchases and independent credits survive. Equality of final units alone
   cannot prove completeness. A pending plan cannot prove settlement.
+- An account-level `broker_fee_excluded` adjustment can replace the native
+  commission leg only for an exact, current, separately proved commission
+  of the same settled execution. The source account, both native identifiers,
+  single owner, debit and settlement date must agree. A general account charge
+  cannot qualify. The cash debit is counted once. The instrument basis includes
+  accrued interest and excludes commission under #1089. Revision v36 retains
+  prior v35 account receipts only with unchanged exact dependencies.
 - `trades_in_period.items` follows execution date. Earlier trades with a leg
   this month are in `settlements_from_prior_period`. The monthly quantity
   bridge takes a prior snapshot only from the previous calendar month at

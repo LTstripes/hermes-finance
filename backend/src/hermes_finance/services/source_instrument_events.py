@@ -490,6 +490,37 @@ def _same_priced_bond_principal(observations):
     return len(signatures) == len(amounts) == 1
 
 
+def _reviewed_trade_commission(money, trade, proof, fee, settlement):
+    # The account view excludes both account charges and reviewed separate
+    # trade fees. Only the latter can replace a native commission leg here.
+    # statement_return_adjustment already verified the exact source occurrence
+    # against the current separate-fee receipt.
+    raw, flow = money["raw"], money["flow"]
+    ids = trade.get("ids") or []
+    identity = trade.get("identity")
+    return (
+        flow.classification == "broker_fee_excluded"
+        and flow.status == "confirmed"
+        and not flow.included
+        and raw["kind"] == "commission"
+        and money["saved"].get("classification") == "fee"
+        and trade["state"] == "settled"
+        and bool(identity)
+        and money["trade_keys"] == {identity}
+        and len(ids) == 2
+        and raw.get("primary_id") == ids[0]
+        and raw.get("source_account") == trade["core"]["source_account"]
+        and isinstance(proof, dict)
+        and proof.get("source_identity") == identity
+        and proof.get("native_ids") == ids
+        and fee is not None
+        and fee > 0
+        and flow.amount_kopecks == -fee
+        and settlement is not None
+        and flow.event_date == settlement
+    )
+
+
 def read_events(
     session,
     views,
@@ -908,6 +939,7 @@ def read_events(
             for v in views
         ):
             reasons.add("overlap_trade_occurrence_missing")
+        proof = broker_trade_money.effective_proof(session, trade.get("identity"))
         linked = money_by_trade.get(key, ())
         legs = []
         sign = -1 if qty is not None and qty > 0 else 1
@@ -925,7 +957,9 @@ def read_events(
             reasons.update(m["reasons"])
             if len(m["trade_keys"]) != 1:
                 reasons.add("money_ownership_ambiguous")
-            if m["flow"].classification not in {"trade_settlement", "fee"}:
+            if m["flow"].classification not in {"trade_settlement", "fee"} and not (
+                role == "commission" and _reviewed_trade_commission(m, trade, proof, fee, cash_date)
+            ):
                 reasons.add("trade_money_classification_conflict")
         if total is not None and cash_date:
             # Money's native role/date replaces its corresponding cash component.
@@ -1015,9 +1049,7 @@ def read_events(
                 attribution_basis="matched_money" if linked else "native_trade_settlement",
                 native_trade_amount_kopecks=amount,
                 native_total_basis=basis,
-                proof_dependency=_fingerprint(proof)
-                if (proof := broker_trade_money.effective_proof(session, trade.get("identity")))
-                else None,
+                proof_dependency=_fingerprint(proof) if proof else None,
                 accrued_interest_kopecks=nkd,
                 commission_kopecks=fee,
                 cash_legs=tuple(legs),
