@@ -130,9 +130,10 @@ SEMANTIC_MODULES = (
 # V38 verifies explicit PDF closures and forward marks against delivered XML units.
 # Reviewed instrument projections leave source account operands unchanged.
 # A dated quote in bond_report affects redemption yields only, outside investment proofs.
+# AI account references, units, closure and gold coverage project existing proof results.
 SEMANTICS_PIN = (
     "source_investment_semantics_v38",
-    "ec72636613c89894a79b40669c75727187168a278b369924e0532b2a51f0dcb2",
+    "20083b06bef65a88ff56dbdd9912e5a2c483d0863503978bf6cc8591caed5c86",
 )
 
 
