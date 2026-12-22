@@ -558,6 +558,31 @@ def test_partial_clean_quote_still_checks_comparable_snapshot_price(client, unit
         assert ytm["percent"] == (None if conflict else "10.0000")
 
 
+@pytest.mark.parametrize("value,conflict", [("100", True), ("990.003", True), ("990", False)])
+def test_complete_quote_checks_known_clean_price_when_snapshot_accrual_missing(
+    client, value, conflict
+):
+    with client.app.state.database.session_factory() as session:
+        position = session.get(PositionSnapshot, 1)
+        position.accrued_interest_kopecks = None
+        position.market_value_kopecks = 198000
+        position.unrealized_result_kopecks = 8000
+        session.commit()
+    quote = dict(
+        price_date=str(DAY),
+        source="https://market.example/",
+        unit="rub",
+        basis="clean",
+        value=value,
+        accrued_unit_kopecks=1000,
+    )
+    _save(client, **_fixed(quote=quote))
+    row = _record(client)["positions"][0]
+    assert row["basis"]["accrued_unit_kopecks"] is None
+    assert ("quote_conflict" in row["basis"]["reason_codes"]) is conflict
+    assert row["yields"][0]["percent"] == (None if conflict else "10.0000")
+
+
 def test_ratings_stay_separate_and_provider_is_only_a_prompt(client):
     from test_instrument_mappings import SyntheticReferenceClient
 
@@ -582,7 +607,7 @@ def test_ratings_stay_separate_and_provider_is_only_a_prompt(client):
         issue_ratings=[issue, issue | dict(scale="Global", value="CCC")],
         issuer_ratings=[issuer],
     )
-    observed = dict(agency="Example", rating="B", object="issue", scale="Local")
+    observed = dict(agency="Example", rating="B", object="issue", scale="local")
 
     class Provider(SyntheticReferenceClient):
         isin = ISIN

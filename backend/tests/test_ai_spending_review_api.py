@@ -80,6 +80,15 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
             )
         assert first["pair_scope"]["mode"] == "full"
         assert compact["pair_scope"]["mode"] == "overview"
+        from hermes_finance.services.ai_financial_review import (
+            AiFinancialReviewValidationError,
+            validate_ai_financial_review,
+        )
+
+        with pytest.raises(AiFinancialReviewValidationError):
+            validate_ai_financial_review(
+                first | {"pair_scope": first["pair_scope"] | {"mode": "standard"}}
+            )
         assert compact["reading_notes"]["detail"] == "overview"
         assert "REVIEW-PRIVATE-MARKER" in str(first)
         assert "REVIEW-PRIVATE-MARKER" not in str(compact)

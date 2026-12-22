@@ -156,6 +156,13 @@ def bond_price_basis(session, position, month, *, instrument=None):
             reasons.append("clean_unit_missing")
             return result
     if unit is None or nkd is None:
+        # A manual clean unit remains observable even when there is no
+        # accrual. Never infer a zero accrual or a dirty price from it.
+        if unit is not None:
+            if quote_total(unit, qty) == total:
+                result.update(basis="clean", clean_unit_kopecks=unit)
+            else:
+                reasons.append("position_value_conflict")
         reasons.append("clean_price_or_accrual_missing")
         return result
     # Legacy editor records accrued interest for the entire position once.

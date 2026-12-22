@@ -26,7 +26,12 @@ def rating_discrepancy(values, observations):
             if str(observed["agency"]).casefold() != rating["agency"].casefold():
                 continue
             scope = ("object", "scale")
-            if any(observed.get(k) and rating.get(k) and observed[k] != rating[k] for k in scope):
+            if any(
+                observed.get(k)
+                and rating.get(k)
+                and str(observed[k]).casefold() != str(rating[k]).casefold()
+                for k in scope
+            ):
                 continue
             if observed["rating"] == rating["value"] and not (
                 observed.get("outlook")

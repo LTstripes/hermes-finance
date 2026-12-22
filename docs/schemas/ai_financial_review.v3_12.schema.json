@@ -17307,6 +17307,72 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "pair_scope": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "const": "standard"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "sections": {
+            "properties": {
+              "clean_returns": {
+                "properties": {
+                  "data": {
+                    "properties": {
+                      "purchase_details": {
+                        "const": "omitted"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "pair_scope": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "const": "full"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "sections": {
+            "properties": {
+              "clean_returns": {
+                "properties": {
+                  "data": {
+                    "properties": {
+                      "purchase_details": {
+                        "const": "included"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }

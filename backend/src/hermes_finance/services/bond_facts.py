@@ -730,7 +730,9 @@ def bond_report(
                 )
             )
             if price_conflict or (
-                raw and not quote and partial_quote_conflict(raw, basis, p.quantity)
+                raw
+                and (not quote or basis["dirty_unit_kopecks"] is None)
+                and partial_quote_conflict(raw, basis, p.quantity)
             ):
                 if "quote_conflict" not in basis["reason_codes"]:
                     basis["reason_codes"].append("quote_conflict")
