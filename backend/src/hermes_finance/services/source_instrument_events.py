@@ -568,7 +568,7 @@ def _stock_fee_split(trade, groups, principal, fee, cash_date, sign):
     return settlements[0]["flow"].amount_kopecks == sign * principal - (0 if charges else fee)
 
 
-def _accepted_cash_conflicts(evidence, groups, fee):
+def _accepted_cash_conflicts(evidence, groups):
     """Accepted cash can veto the source interpretation even without a split.
 
     Compare money before splitting the analytical cash legs. Multiple copies
@@ -576,7 +576,7 @@ def _accepted_cash_conflicts(evidence, groups, fee):
     """
     if evidence is None:
         return False
-    if evidence["lifecycle"] != "settled" or evidence.get("bank_commission_minor") != fee:
+    if evidence["lifecycle"] != "settled":
         return True
     legs = evidence.get("cash_legs")
     if not legs:
@@ -1063,34 +1063,62 @@ def read_events(
             }
             split = False
             price = _decimal(core.get("price"))
-            if (
+            native_stock = (
                 kind == "stock"
                 and nkd == 0
-                and fee > 0
-                and price is not None
-                and price > 0
                 and all(
                     v["document"].get("provider") == PROVIDER
                     and v["document"].get("parser") == "mybroker-s1-v2"
                     for v, _ in observations
                 )
-            ):
-                with localcontext() as context:
-                    context.prec = 200
-                    principal = int(
-                        (price * abs(qty) * 100).to_integral_value(rounding=ROUND_HALF_UP)
-                    )
-                net = principal - sign * fee
+            )
+            principal = None
+            separate_fee_disputed = False
+            if native_stock:
+                if price is not None and price > 0:
+                    with localcontext() as context:
+                        context.prec = 200
+                        principal = int(
+                            (price * abs(qty) * 100).to_integral_value(rounding=ROUND_HALF_UP)
+                        )
                 if accepted_cash is None:
                     accepted_cash = {
                         identity: evidence
                         for entries in accepted_executions(session, native_account).values()
                         for identity, _, evidence in entries
                     }
-                if _accepted_cash_conflicts(accepted_cash.get(key), groups, fee):
+                evidence = accepted_cash.get(key)
+                # A reported zero fee still requires the settlement rows to
+                # agree. No fee split may bypass contradictory accepted cash.
+                conflict = _accepted_cash_conflicts(evidence, groups)
+                if evidence and evidence.get("bank_commission_minor") != fee:
+                    # The same separately posted principal can be proved even
+                    # when the two observations disagree on an unposted fee.
+                    separate_fee_disputed = (
+                        not conflict
+                        and not reasons
+                        and bool(evidence.get("cash_legs"))
+                        and not groups.get("commission")
+                        and principal == amount == evidence.get("trade_amount_minor")
+                        and principal > 0
+                        and evidence.get("settlement_date") == cash_date.isoformat()
+                        and depo_date is not None
+                        and evidence.get("depo_settlement_date") == depo_date.isoformat()
+                        and _stock_fee_split(trade, groups, principal, 0, cash_date, sign)
+                    )
+                    if separate_fee_disputed:
+                        reasons.update(
+                            ("overlapping_trade_conflict", "overlap_trade_commission_only")
+                        )
+                        del expected["commission"]
+                    else:
+                        conflict = True
+                if conflict:
                     reasons.update(
                         ("accepted_execution_conflict", "execution_commission_basis_unknown")
                     )
+            if native_stock and fee > 0 and principal is not None and not separate_fee_disputed:
+                net = principal - sign * fee
                 split = (
                     not reasons
                     and principal > 0

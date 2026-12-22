@@ -204,15 +204,25 @@ def partial_quote_conflict(raw, basis, quantity):
     if accrued is not None and basis["accrued_unit_kopecks"] not in (None, accrued):
         return True
     amount = _quoted_kopecks(raw, basis["nominal_kopecks"])
-    saved = basis[raw["basis"] + "_unit_kopecks"]
-    return (
-        amount is not None
-        and saved is not None
-        and (
-            rounded(amount) != saved
-            or quote_total(amount, quantity) != quote_total(saved, quantity)
-        )
-    )
+    if amount is None:
+        return False
+    # Compare every available unit on its own basis. Convert a full quote
+    # only with its own accrued interest, before rounding the position.
+    prices = {raw["basis"]: amount}
+    if accrued is not None:
+        with localcontext() as ctx:
+            ctx.prec = 80
+            if raw["basis"] == "dirty":
+                prices["clean"] = amount - accrued
+            else:
+                prices["dirty"] = amount + accrued
+    for kind, exact in prices.items():
+        saved = basis[kind + "_unit_kopecks"]
+        if saved is not None and (
+            rounded(exact) != saved or quote_total(exact, quantity) != quote_total(saved, quantity)
+        ):
+            return True
+    return False
 
 
 def exact_dirty_price(quote, nominal):

@@ -558,9 +558,18 @@ def test_partial_clean_quote_still_checks_comparable_snapshot_price(client, unit
         assert ytm["percent"] == (None if conflict else "10.0000")
 
 
-@pytest.mark.parametrize("value,conflict", [("100", True), ("990.003", True), ("990", False)])
+@pytest.mark.parametrize(
+    "price_basis,value,conflict",
+    [
+        ("clean", "100", True),
+        ("clean", "990.003", True),
+        ("clean", "990", False),
+        ("dirty", "1000.003", True),
+        ("dirty", "1000", False),
+    ],
+)
 def test_complete_quote_checks_known_clean_price_when_snapshot_accrual_missing(
-    client, value, conflict
+    client, price_basis, value, conflict
 ):
     with client.app.state.database.session_factory() as session:
         position = session.get(PositionSnapshot, 1)
@@ -572,7 +581,7 @@ def test_complete_quote_checks_known_clean_price_when_snapshot_accrual_missing(
         price_date=str(DAY),
         source="https://market.example/",
         unit="rub",
-        basis="clean",
+        basis=price_basis,
         value=value,
         accrued_unit_kopecks=1000,
     )

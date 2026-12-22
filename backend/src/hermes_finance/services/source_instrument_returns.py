@@ -677,8 +677,15 @@ def _trades(session, views, isin, month, instrument_type, flags, *, deferred, tr
             if not relevant:
                 continue
             event = trades_by_id.get(key)
-            if event and "execution_commission_basis_unknown" in event.reason_codes:
-                flags.add("execution_commission_basis_unknown")
+            if event and (
+                cost_gaps := {
+                    "execution_commission_basis_unknown",
+                    "overlap_trade_commission_only",
+                }.intersection(event.reason_codes)
+            ):
+                flags.update(cost_gaps)
+                if "overlap_trade_commission_only" in cost_gaps:
+                    flags.add("overlapping_trade_conflict")
                 invalid = True
                 continue
             if any(

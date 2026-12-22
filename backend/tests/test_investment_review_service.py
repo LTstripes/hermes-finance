@@ -1261,6 +1261,36 @@ def test_pending_delivery_cannot_hide_conflicting_inventory(database):
         assert raw.months[0].total_kopecks is None
 
 
+def test_same_posted_principal_survives_disagreement_on_unposted_fee(database):
+    from hermes_finance.services.source_instrument_returns import read_instrument_returns
+
+    source = ET.fromstring(_xml([(9, "1", "100")], closing=("1", "110")))
+    trade = source.find(".//m:Details[@trade_no]", NS)
+    trade.attrib.update(Price="100", bank_tax="2")
+    _add_money(source, "Расчеты по сделке 10000000001", "Principal", "-100", day="2030-04-17")
+    source.find(".//m:Details[@active_name='RUB']", NS).set("real_rest", "900")
+    with database.session_factory() as session:
+        _accept(session, ET.tostring(source, encoding="utf-8"), intake=False)
+        trade.set("bank_tax", "1")
+        save_intake(
+            session,
+            document=ET.tostring(source, encoding="utf-8"),
+            filename=FILENAME_APRIL,
+            request_id="same-principal",
+        )
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        data = _report(session, month, purchases=True)
+        raw = read_instrument_returns(session, source_account=ACCOUNT).instruments[0]
+        assert raw.analysis.pnl.value is raw.months[0].total_kopecks is None
+        assert "overlap_trade_commission_only" in raw.months[0].flags
+        item = data["clean_returns"]["data"]["accounts"][0]["instruments"][0]
+        assert item["buys"]["value"] == "10000"
+        assert item["purchases"][0]["cost_kopecks"] == "10000"
+        assert (
+            data["trades_in_period"]["data"]["items"][0]["commission"]["included_in_amount"] is None
+        )
+
+
 @pytest.mark.parametrize(
     "fault",
     [
@@ -1272,23 +1302,34 @@ def test_pending_delivery_cannot_hide_conflicting_inventory(database):
         "outside",
         "unsplit_repeat",
         "unsplit_amount",
+        "zero_source_fee",
+        "zero_repeated_debit",
     ],
 )
 def test_changed_embedded_commission_cannot_supply_accepted_principal(database, fault):
     from hermes_finance.services.source_instrument_returns import read_instrument_returns
 
-    unsplit = fault in {"unsplit_repeat", "unsplit_amount"}
+    unsplit = fault in {
+        "unsplit_repeat",
+        "unsplit_amount",
+        "zero_source_fee",
+        "zero_repeated_debit",
+    }
     total = "100" if unsplit or fault == "outside" else "101"
     source = ET.fromstring(_xml([(9, "1", total)], closing=("1", "110")))
     trade = source.find(".//m:Details[@trade_no]", NS)
     trade.attrib.update(Price="100", bank_tax="1")
     approved = deepcopy(source)
+    if fault.startswith("zero_"):
+        trade.set("bank_tax", "0")
+        if fault == "zero_repeated_debit":
+            approved.find(".//m:Details[@trade_no]", NS).set("bank_tax", "0")
     if fault == "changed_fee":
         approved.find(".//m:Details[@trade_no]", NS).set("bank_tax", "2")
     else:
-        count = 2 if fault in {"repeated_debit", "unsplit_repeat"} else 1
+        count = 2 if fault in {"repeated_debit", "unsplit_repeat", "zero_repeated_debit"} else 1
         charge_count = {"extra_fee": 1, "repeated_fee": 2, "outside": 1}.get(fault, 0)
-        principal = "-100" if fault == "repeated_fee" else "-101"
+        principal = "-100" if fault in {"repeated_fee", "zero_repeated_debit"} else "-101"
         for _ in range(count):
             _add_money(
                 approved,
@@ -1329,7 +1370,9 @@ def test_changed_embedded_commission_cannot_supply_accepted_principal(database, 
         data = _report(session, month, purchases=True)
         row = data["trades_in_period"]["data"]["items"][0]
         assert "accepted_execution_conflict" in row["return_reason_codes"]
-        assert row["commission"]["included_in_amount"] is None
+        assert row["commission"]["included_in_amount"] is (
+            False if fault == "zero_repeated_debit" else None
+        )
         raw = read_instrument_returns(session, source_account=ACCOUNT).instruments[0]
         assert raw.analysis.pnl.value is raw.months[0].total_kopecks is None
         if unsplit:
