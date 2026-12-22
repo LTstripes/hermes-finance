@@ -339,7 +339,9 @@
                       "event_totals",
                       "threshold",
                       "detail",
-                      "large"
+                      "large",
+                      "classified_count",
+                      "unclassified_count"
                     ],
                     "additionalProperties": false,
                     "properties": {
@@ -517,7 +519,8 @@
                             "description",
                             "amount",
                             "refunds",
-                            "net"
+                            "net",
+                            "category"
                           ],
                           "additionalProperties": false,
                           "properties": {
@@ -585,9 +588,21 @@
                             "net": {
                               "type": "string",
                               "pattern": "^-?(0|[1-9][0-9]*)\\.[0-9]{2}$"
+                            },
+                            "category": {
+                              "type": "string",
+                              "minLength": 1
                             }
                           }
                         }
+                      },
+                      "classified_count": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "unclassified_count": {
+                        "type": "integer",
+                        "minimum": 0
                       }
                     }
                   },
@@ -2147,7 +2162,9 @@
               "known_at_snapshot",
               "subsequent_observations",
               "provider_checked_on",
-              "provider_available"
+              "provider_available",
+              "rating_source_check",
+              "drop_threshold_percent"
             ],
             "properties": {
               "isin": {
@@ -2183,7 +2200,8 @@
                     "confirmed_quote",
                     "yields",
                     "account_ref",
-                    "instrument_ref"
+                    "instrument_ref",
+                    "price_signal"
                   ],
                   "properties": {
                     "basis": {
@@ -2408,7 +2426,10 @@
                           "percent",
                           "settlement_date",
                           "method",
-                          "reason_codes"
+                          "reason_codes",
+                          "price_source",
+                          "evidence_basis",
+                          "retrospective_fields"
                         ],
                         "properties": {
                           "type": {
@@ -2441,6 +2462,24 @@
                             "items": {
                               "type": "string"
                             }
+                          },
+                          "price_source": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "evidence_basis": {
+                            "enum": [
+                              "as_of_snapshot",
+                              "retrospective_published"
+                            ]
+                          },
+                          "retrospective_fields": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
                           }
                         },
                         "additionalProperties": false
@@ -2465,6 +2504,45 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "price_signal": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "previous_price_date",
+                        "clean_price_drop_percent",
+                        "early_rating_check",
+                        "reason_codes"
+                      ],
+                      "properties": {
+                        "previous_price_date": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "clean_price_drop_percent": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "pattern": "^[0-9]+\\.[0-9]{4}$"
+                        },
+                        "early_rating_check": {
+                          "type": "boolean"
+                        },
+                        "reason_codes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
                     }
                   },
                   "additionalProperties": false
@@ -2507,7 +2585,9 @@
                       "required": [
                         "source",
                         "checked_on",
-                        "published_on"
+                        "published_on",
+                        "effective_on",
+                        "effective_until"
                       ],
                       "properties": {
                         "source": {
@@ -2525,6 +2605,28 @@
                           "format": "date"
                         },
                         "published_on": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "effective_on": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "effective_until": {
                           "anyOf": [
                             {
                               "type": "string",
@@ -2575,7 +2677,9 @@
                       "required": [
                         "source",
                         "checked_on",
-                        "published_on"
+                        "published_on",
+                        "effective_on",
+                        "effective_until"
                       ],
                       "properties": {
                         "source": {
@@ -2593,6 +2697,28 @@
                           "format": "date"
                         },
                         "published_on": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "effective_on": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "effective_until": {
                           "anyOf": [
                             {
                               "type": "string",
@@ -2641,6 +2767,21 @@
               },
               "provider_available": {
                 "type": "boolean"
+              },
+              "rating_source_check": {
+                "enum": [
+                  "verify_primary_source",
+                  "verify_rating_scope",
+                  null
+                ]
+              },
+              "drop_threshold_percent": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 1,
+                "maximum": 100
               }
             },
             "additionalProperties": false
@@ -7116,6 +7257,16 @@
               },
               "title": "Cost Reason Codes",
               "type": "array"
+            },
+            "derived_unit_price": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DerivedStockPrice"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -7130,7 +7281,8 @@
             "nominal_kopecks",
             "cost_source",
             "price_reason_codes",
-            "cost_reason_codes"
+            "cost_reason_codes",
+            "derived_unit_price"
           ],
           "title": "PositionBasis",
           "type": "object"
@@ -11118,7 +11270,8 @@
         "sale_amount",
         "name",
         "account_name",
-        "split_status"
+        "split_status",
+        "valuation_coverage"
       ],
       "properties": {
         "account_ref": {
@@ -11187,6 +11340,106 @@
             },
             "unrealized_result": {
               "$ref": "#/$defs/clean_gold_metric"
+            }
+          }
+        },
+        "valuation_coverage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "currentness_scope",
+            "confirmed_through",
+            "price_date",
+            "snapshot_date",
+            "price_carry_reason",
+            "cost_method",
+            "latest_closed_snapshot_date",
+            "latest_closed_price_date",
+            "days_to_latest_snapshot",
+            "reason_codes"
+          ],
+          "properties": {
+            "currentness_scope": {
+              "const": "history_dependencies"
+            },
+            "confirmed_through": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "price_date": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "snapshot_date": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "price_carry_reason": {
+              "enum": [
+                "frozen",
+                "last_known",
+                "verified_date",
+                null
+              ]
+            },
+            "cost_method": {
+              "const": "clean_gold_fifo"
+            },
+            "latest_closed_snapshot_date": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "latest_closed_price_date": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "days_to_latest_snapshot": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "reason_codes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         }
@@ -11719,7 +11972,12 @@
         "current_value",
         "cost_basis",
         "split_status",
-        "source"
+        "source",
+        "price_date",
+        "snapshot_date",
+        "price_source",
+        "price_carry_reason",
+        "cost_method"
       ],
       "properties": {
         "name": {
@@ -11747,6 +12005,28 @@
         },
         "source": {
           "const": "saved_snapshot"
+        },
+        "price_date": {
+          "type": "string",
+          "format": "date"
+        },
+        "snapshot_date": {
+          "type": "string",
+          "format": "date"
+        },
+        "price_source": {
+          "type": "string"
+        },
+        "price_carry_reason": {
+          "enum": [
+            "frozen",
+            "last_known",
+            "verified_date",
+            null
+          ]
+        },
+        "cost_method": {
+          "const": "saved_average_cost"
         }
       }
     },
@@ -15643,6 +15923,51 @@
         "portfolio_account_ref"
       ],
       "title": "SnapshotAccountLink",
+      "type": "object"
+    },
+    "DerivedStockPrice": {
+      "additionalProperties": false,
+      "properties": {
+        "value_rub": {
+          "pattern": "^[0-9]+\\.[0-9]{6}$",
+          "title": "Value Rub",
+          "type": "string"
+        },
+        "source": {
+          "const": "broker_statement_native",
+          "title": "Source",
+          "type": "string"
+        },
+        "method": {
+          "const": "full_value_divided_by_quantity",
+          "title": "Method",
+          "type": "string"
+        },
+        "price_date": {
+          "format": "date",
+          "title": "Price Date",
+          "type": "string"
+        },
+        "decimal_places": {
+          "const": 6,
+          "title": "Decimal Places",
+          "type": "integer"
+        },
+        "rounding": {
+          "const": "ROUND_HALF_UP",
+          "title": "Rounding",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value_rub",
+        "source",
+        "method",
+        "price_date",
+        "decimal_places",
+        "rounding"
+      ],
+      "title": "DerivedStockPrice",
       "type": "object"
     },
     "monthly_income_operand": {
