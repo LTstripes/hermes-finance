@@ -49,8 +49,15 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
         return financial, spending
 
     with TestClient(create_app(db)) as client:
-        _seed_history(client)
+        from hermes_finance.persistence import Debt, DepositSnapshot
+
+        month_id = _seed_history(client)["latest_closed"]
         with db.session_factory() as session:
+            for snapshot in (Debt, DepositSnapshot):
+                target = session.scalar(
+                    select(snapshot).where(snapshot.reporting_month_id == month_id)
+                )
+                target.notes = "REVIEW-PRIVATE-MARKER"
             upload(
                 session,
                 csv_file(
@@ -74,6 +81,8 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
         assert first["pair_scope"]["mode"] == "full"
         assert compact["pair_scope"]["mode"] == "overview"
         assert compact["reading_notes"]["detail"] == "overview"
+        assert "REVIEW-PRIVATE-MARKER" in str(first)
+        assert "REVIEW-PRIVATE-MARKER" not in str(compact)
         assert "Проверьте совпадение" in brief["pair_scope"]["guide"]
         assert compact["export_pair_id"] != first["export_pair_id"]
         assert paired_months(compact, brief) == paired_months(first, expenses)
@@ -788,6 +797,10 @@ def test_rewards_and_multiple_payroll_credits_respect_source_and_scope():
     ]
     assert {v["kind"] for v in bank_receipts(payroll)} == set(income_by_kind(payroll))
     assert len(bank_receipts(payroll)) == 6
+    assert not bank_receipts(
+        [reward | dict(id=1, decision=None)],
+        [dict(id=1, effective_action="refund", included=True)],
+    )
     credits = {"2030-03": bank_receipts([reward])}
     _candidates(credits, {"3.10": [("2030-02", None), ("2029-12", None)]})
     notice = credits["2030-03"][0]
@@ -802,7 +815,9 @@ def test_rewards_and_multiple_payroll_credits_respect_source_and_scope():
 
 
 def test_offsetting_residuals_are_not_revaluation_or_confirmed_bank_transfers():
-    from hermes_finance.services.ai_capital_evidence import split_residual
+    from types import SimpleNamespace
+
+    from hermes_finance.services.ai_capital_evidence import explain_capital, split_residual
 
     period = "2030-02"
     day = date(2030, 2, 2)
@@ -861,7 +876,9 @@ def test_offsetting_residuals_are_not_revaluation_or_confirmed_bank_transfers():
         income_routes=dict(
             period=period,
             balanced=True,
-            payments=[dict(kind="coupon", account_ref="a", received_kopecks="8")],
+            payments=[
+                dict(kind="coupon", account_ref="a", received_kopecks="8", payment_basis="manual")
+            ],
         ),
     )
     op = dict(
@@ -890,5 +907,29 @@ def test_offsetting_residuals_are_not_revaluation_or_confirmed_bank_transfers():
         ]
         == 1
     )
+    # Original statement is keyed by operation month, matching uses posting day.
+    earlier = op | dict(operation_date=date(2030, 1, 31))
+    loaded = {"2030-01": [earlier], period: []}
+    history = SimpleNamespace(window=SimpleNamespace(operations=loaded))
+    report = dict(
+        expense_reconciliation=dict(latest_capital_change=latest, guide=""),
+        sections=sections,
+        flow_review=flows,
+    )
+    explain_capital(history, report)
+    assert latest["residual_split"]["transfers"]["possible"] == 1
+    loaded[period].append(op)
+    explain_capital(history, report)
+    assert latest["residual_split"]["transfers"]["ambiguous"] == 1
+
+    payment = flows["income_routes"]["payments"][0]
+    for kind in ("interest", "other"):
+        payment["kind"] = kind
+        assert split_residual(latest, sections, flows, [op]) == split
+    payment.update(kind="coupon", payment_basis="unresolved")
+    partial = split_residual(latest, sections, flows, [op])
+    assert "payments_incomplete" in partial["limits"]
+    assert partial["known_investment_income_kopecks"] == 0
+    assert partial["investment_residual_kopecks"] + partial["remaining_residual_kopecks"] == -13
     latest["investment_accounts"][0]["delta_kopecks"] = None
     assert split_residual(latest, sections, flows, [op]) is None

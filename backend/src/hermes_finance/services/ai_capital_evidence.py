@@ -120,9 +120,14 @@ def split_residual(latest, sections, flow, operations):
     paid = sum(
         int(p["received_kopecks"])
         for p in routes["payments"]
-        if p["account_ref"] in refs and p["kind"] in {"coupon", "dividend"}
+        if p["account_ref"] in refs
+        and p["payment_basis"] in {"broker_money", "statement", "manual"}
     )
-    if not routes["balanced"] or any(p["account_ref"] is None for p in routes["payments"]):
+    if not routes["balanced"] or any(
+        p["payment_basis"] == "unresolved"
+        or (p["account_ref"] is None and p["payment_basis"] != "income_entry")
+        for p in routes["payments"]
+    ):
         limits.append("payments_incomplete")
     if latest["partial"]:
         limits.append("partial_endpoints")
@@ -173,7 +178,7 @@ def explain_capital(history, report):
         " В monthly_capital_bridge основной расчёт — flow_breakdown. breakdown — прежний расчёт "
         "на другой базе. Не складывайте их. В latest_capital_change.residual_split показана "
         "проверка по известным данным. Изменение брокерских счетов и ИИС сопоставлено с "
-        "известными переводами, купонами, дивидендами и уже выделенной переоценкой. Остальные "
+        "известными переводами, подтверждёнными выплатами и уже выделенной переоценкой. Остальные "
         "активы и долги сверяются с оставшейся частью потока. Две residual_kopecks вместе "
         "объясняют один остаток report.unexplained_kopecks. Это не рыночный результат. "
         "Комиссии по расчётам приведены справочно, их нельзя вычитать повторно. "
@@ -187,5 +192,7 @@ def explain_capital(history, report):
             latest,
             report["sections"],
             report["flow_review"],
-            history.window.operations[latest["to"][:7]],
+            # The statement window groups by operation day. The bank
+            # posting matching a cash flow can belong to a different month.
+            (op for rows in history.window.operations.values() for op in rows),
         )

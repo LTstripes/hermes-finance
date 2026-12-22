@@ -15397,8 +15397,8 @@ keeps spending lines with no purchase lots. `include_purchases=true` selects
 `full`. The explicit `overview=true` option takes precedence over purchase
 and reference options. It selects `overview`, reducing the same validated
 snapshot to headline sections, amounts, coverage, limits and large purchases.
-It omits the expense ledger, trade and lot history, individual return records
-and detailed catalogue. Missing detail by request implies no zero or data gap.
+It omits free-form snapshot notes, the expense ledger, trade and lot history,
+individual return records and the detailed catalogue. Missing detail by request implies no zero or data gap.
 POST adds the same reviewed comparison selection and revision.
 One read transaction builds both JSON files. Only the complete archive is
 returned. No spending history returns 404 and a changed comparison returns 409.

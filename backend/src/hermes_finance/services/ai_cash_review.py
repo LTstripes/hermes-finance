@@ -20,8 +20,17 @@ def _credit(kind, row):
     }
 
 
-def bank_receipts(rows):
+def bank_receipts(rows, operations=()):
     """Fixed enum, dates and sums only. Exclude refunds, pending and reused rows."""
+    # Statement amounts and bank categories come from the original row,
+    # but an accepted expense or refund (including a stored merchant rule)
+    # must never be offered again as an income component.
+    excluded = {
+        op["id"]
+        for op in operations
+        if op["included"] or op["effective_action"] not in (None, "not_spending")
+    }
+    rows = [r for r in rows if r.get("id") not in excluded]
     result = [_credit(kind, row) for kind, row in statement_credits(rows)]
     for row in rows:
         if (
@@ -189,7 +198,9 @@ def explain_cash_flows(history, report, results):
     for row in reconciliation["months"]:
         key = row["month"]
         groups = _income_rows(history.incomes[history.month_ids[key]])
-        credits[key] = bank_receipts(history.window.operations[key])
+        credits[key] = bank_receipts(
+            history.window.operations[key], history.month(key)["operations"]
+        )
         for item in groups["cashback"]:
             if item.actual_fact_origin != "clone_template_v1" and item.net_amount_kopecks > 0:
                 saved[rub(item.net_amount_kopecks)].append((key, _day(item.received_at)))

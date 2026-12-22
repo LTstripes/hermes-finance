@@ -16,7 +16,7 @@ def _manual_mortgage(value):
 
 def payment_kind(item, op, linked, mark=None):
     """An owner-classified purchase or a confirmed report link, never merchant guessing."""
-    if item["amount_kopecks"] <= 0 or item.get("pending"):
+    if item["amount_kopecks"] <= 0:
         return None
     if mark and mark.mortgage:
         return None if mark.mortgage == "other" else mark.mortgage
@@ -105,6 +105,11 @@ class Mortgages:
         rows = self.history.life.rows[key]
         for item in rows:
             entry = item["linked_entry"]
+            # A pending payment can be in the known subtotal already. Its
+            # purpose is a review signal, never proof of a second payment.
+            if item["pending_mortgage"]:
+                candidate = True
+                continue
             kind = item["mortgage"]
             value = item["value"]
             if not kind:
@@ -125,9 +130,6 @@ class Mortgages:
                     and item["edit"]["mortgage"] != "other"
                 ):
                     candidate = True
-                continue
-            if item["pending"]:
-                candidate = True
                 continue
             refs.append(item["ref"])
             if entry:

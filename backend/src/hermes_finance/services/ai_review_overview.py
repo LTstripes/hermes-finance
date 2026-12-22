@@ -41,6 +41,16 @@ def reduce_pair(finance, spending):
     )
     sections = finance["sections"]
     finance["sections"] = {k: sections[k] for k in OVERVIEW_SECTIONS}
+    # These notes are free-form owner text. They belong to the detailed
+    # report only. Retain the fields for the nullable snapshot contract.
+    for section, sources in (
+        ("current_portfolio", ("positions", "deposits", "cash_balances")),
+        ("debts_and_real_estate", ("debts", "real_estate")),
+    ):
+        data = sections[section]["data"] or {}
+        for source in sources:
+            for entry in data.get(source, []):
+                entry["notes"] = None
     clean = sections["clean_returns"]
     if clean["data"] is not None:
         clean["data"] = {k: clean["data"][k] for k in OVERVIEW_RETURNS if k in clean["data"]}

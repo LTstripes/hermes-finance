@@ -244,7 +244,8 @@ class LifeLedger:
             alias = digest([item["source"], normalize(original), normalize(category)])
             title = op["description"] if op else item["category"]
             target = (_source(item), item["id"])
-            mortgage = payment_kind(item, op, purpose, mark)
+            payment_role = payment_kind(item, op, purpose, mark)
+            mortgage = None if item["pending"] else payment_role
             source = self.history.window.categories.get(item["category_id"])
             base_type = item["expense_type"] if report or not source else source.expense_type
             expense_type = edit["expense_type"] or planned_type(
@@ -310,6 +311,7 @@ class LifeLedger:
                 mortgage=mortgage,
                 peer=peer,
                 pending=item["pending"],
+                pending_mortgage=item["pending"] and bool(payment_role),
                 refund_receipt=edit["refund_of"],
                 linked_entry=entry,
             )

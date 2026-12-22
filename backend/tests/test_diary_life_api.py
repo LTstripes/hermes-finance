@@ -313,6 +313,21 @@ def test_refund_group_checks_both_sides_and_accepts_exact_total():
         assert _refund_problem(purchase, [refund, {**refund, **change}]) == "refund_date"
 
 
+def test_pending_mortgage_already_in_diary_cannot_trigger_a_second_payment(db):
+    with db.session_factory() as session:
+        _house(session)
+        named_upload(
+            session, csv_file(bank_row(amount="120", status="В обработке", transactionDate=""))
+        )
+        session.commit()
+    with TestClient(create_app(db)) as client:
+        data = save(client, ref="e1", mortgage="payment")
+        assert data["life"]["known"] == "120.00"
+        mortgage = data["mortgage"]
+        assert mortgage["status"] == "review"
+        assert mortgage["payment"] is mortgage["estimate"] is mortgage["with_estimate"] is None
+
+
 def test_mortgage_scenario_and_partial_early_principal_never_replace_balance(db):
     with db.session_factory() as s:
         _house(s)

@@ -12517,6 +12517,17 @@
             "null"
           ],
           "format": "date"
+        },
+        "object": {
+          "enum": [
+            "issue",
+            "issuer"
+          ]
+        },
+        "scale": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
         }
       }
     },

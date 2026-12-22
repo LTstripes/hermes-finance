@@ -96,7 +96,7 @@ def _month_summary(
         }
         if any(item["source"] == "sber_pdf" for item in result["statement_coverage"])
         else None,
-        "bank_credits": bank_receipts(operations),
+        "bank_credits": bank_receipts(operations, result["operations"]),
         "ledger": _ledger(result, operations) if paired else None,
         "has_month_entries": bool(result["links"]),
         "open_questions": (
