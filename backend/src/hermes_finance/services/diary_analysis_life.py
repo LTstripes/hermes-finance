@@ -3,66 +3,25 @@
 from collections import Counter, defaultdict
 
 from hermes_finance.domain import RubleAmount
-from hermes_finance.persistence import SpendingPaymentOccurrence, SpendingPaymentRule
-from hermes_finance.persistence_diary_analysis import DiaryGroup, DiaryMark, DiaryPreferences
+from hermes_finance.persistence import (
+    SpendingPaymentOccurrence,
+    SpendingPaymentRule,
+)
+from hermes_finance.persistence_diary_analysis import (
+    DiaryExportLabel,
+    DiaryGroup,
+    DiaryMark,
+    DiaryPreferences,
+)
 from hermes_finance.services import spending_diary as diary
 from hermes_finance.services.diary_analysis import rub
-from hermes_finance.services.diary_analysis_mortgage import payment_kind
+from hermes_finance.services.diary_analysis_mortgage import payment_kind, planned_type
+from hermes_finance.services.diary_category_labels import GROUPS, SAFE, ExportLabels
 from hermes_finance.services.spending_insights import _source
 from hermes_finance.services.spending_payment_rules import _occurrence_evidence, _target
 from hermes_finance.spending_files import digest, month_bounds, normalize
 
 DEFAULT_THRESHOLD = 25000 * 100
-GROUPS = (
-    "Продукты",
-    "Кафе и рестораны",
-    "Питание",
-    "Связь",
-    "Техника",
-    "Жильё",
-    "Ипотека",
-    "ЖКХ",
-    "Дом",
-    "Транспорт",
-    "Здоровье",
-    "Образование",
-    "Подписки",
-    "Путешествия",
-    "Спорт",
-    "Одежда",
-    "Книги",
-    "Хобби",
-    "Красота",
-    "Досуг",
-    "Подарки",
-    "Прочее",
-)
-SAFE = set(GROUPS) | {
-    "Рестораны",
-    "Кафе",
-    "Аптеки",
-    "Супермаркеты",
-    "Электроника",
-    "Одежда и обувь",
-    "Покупки",
-    "Развлечения",
-    "Товары для дома",
-    "Быт",
-    "Коммунальные услуги",
-    "Такси",
-    "Интернет",
-    "Мобильная связь",
-    "Медицина",
-    "Услуги",
-    "Авто",
-    "АЗС",
-    "Финансы",
-    "Платежи",
-    "Другие расходы",
-    "Другое",
-    "Без категории",
-    "Без группы",
-}
 SUGGESTIONS = {
     "телефон": ["Связь", "Техника"],
     "мобильная связь": ["Связь"],
@@ -75,7 +34,16 @@ SUGGESTIONS = {
     "аптеки": ["Здоровье"],
     "такси": ["Транспорт"],
 }
-EMPTY = dict(cadence=None, mortgage=None, event=None, group_name=None, refund_of=None)
+EMPTY = dict(
+    cadence=None,
+    mortgage=None,
+    event=None,
+    group_name=None,
+    refund_of=None,
+    category=None,
+    expense_type=None,
+    payment_part=None,
+)
 
 
 def _group(item, alias_group):
@@ -160,6 +128,27 @@ def _dimensions(rows, field, mapper):
     ]
 
 
+def _payment_evidence(link, entry):
+    if not link:
+        return None, None
+    payment = dict(
+        category=entry.category,
+        count=len(link["operation_ids"]),
+        automatic=link["remembered"],
+        recurring=entry.is_recurring,
+        report=rub(link["month_amount_kopecks"]),
+        paid=rub(link["diary_amount_kopecks"]),
+        difference=rub(link["diary_amount_kopecks"] - link["month_amount_kopecks"]),
+    )
+    return payment, digest([link, entry.category, entry.expense_type, entry.is_recurring])
+
+
+def _linked_purpose(link, edit):
+    if edit["payment_part"] is not None:
+        return edit["payment_part"]
+    return bool(link and not link["remembered"] and len(link["operation_ids"]) == 1)
+
+
 class LifeLedger:
     """Build the same opaque references for the local screen and both review downloads."""
 
@@ -173,7 +162,7 @@ class LifeLedger:
         self.refunds = defaultdict(list)
         self.events = {}
         self.group_labels = {}
-        self.categories = {}
+        self.accepted = history.window.accepted_types
         self.peers = defaultdict(set)
         self.marks = {m.receipt: m for m in diary._objects(session, DiaryMark)}
         self.groups = {g.alias: g.group_name for g in diary._objects(session, DiaryGroup)}
@@ -204,18 +193,26 @@ class LifeLedger:
             self.refunds[receipt] = claims
             for row in claims:
                 row.update(
+                    category=purchase["category"],
+                    expense_type=purchase["expense_type"],
                     group=purchase["group"],
                     event=purchase["event"],
                     cadence=purchase["cadence"],
                     reason="refund",
                 )
                 row["edit"]["refund_of"] = _ref(purchase)
+        self.labels = ExportLabels(
+            (r["category"] for r in self.receipts.values()),
+            {
+                entry.alias: entry.label
+                for entry in diary._objects(session, DiaryExportLabel)
+                if entry.label in SAFE
+            },
+        )
 
     def category(self, name):
         # The aliases of all live diary categories are allocated before frozen/plan-only labels.
-        if name in SAFE:
-            return name
-        return self.categories.setdefault(name, f"Категория {len(self.categories) + 1}")
+        return self.labels.category(name)
 
     def _month(self, key):
         month = self.history.month(key)
@@ -223,33 +220,56 @@ class LifeLedger:
         frequencies = Counter((op["source"], op["fingerprint"]) for op in ops.values())
         expenses = self.history.window.expenses
         linked = {
-            i: expenses[link["expense_entry_id"]]
-            for link in month["links"]
-            if link["confirmed"]
-            for i in link["operation_ids"]
+            i: link for link in month["links"] if link["confirmed"] for i in link["operation_ids"]
         }
         for n, item in enumerate(month["contributions"], 1):
             value = item["amount_kopecks"]
             report = item["source"] == "expense_entries"
             op = None if report else ops[item["id"]]
-            entry = expenses[item["id"]] if report else linked.get(item["id"])
+            link = linked.get(item["id"]) if not report else None
+            entry = expenses[link["expense_entry_id"]] if link else None
+            payment, payment_receipt = _payment_evidence(link, entry)
             receipt = _receipt(key, item, op, frequencies)
             mark = self.marks.get(receipt)
             edit = {name: getattr(mark, name, None) for name in EMPTY}
+            if not payment_receipt or not mark or mark.payment_receipt != payment_receipt:
+                edit["payment_part"] = None
+            purpose = (
+                expenses[item["id"]]
+                if report
+                else (entry if _linked_purpose(link, edit) and value > 0 else None)
+            )
             original = op["category"] if op else item["category"]
-            category = item["category_name"]
-            self.category(category)
+            category = edit["category"] or item["category_name"]
             alias = digest([item["source"], normalize(original), normalize(category)])
             title = op["description"] if op else item["category"]
             target = (_source(item), item["id"])
-            mortgage = payment_kind(item, op, entry, mark)
+            mortgage = payment_kind(item, op, purpose, mark)
+            source = self.history.window.categories.get(item["category_id"])
+            base_type = item["expense_type"] if report or not source else source.expense_type
+            expense_type = edit["expense_type"] or planned_type(
+                mortgage,
+                base_type,
+                explicit=report or (source and source.type_selected),
+                linked=purpose,
+            )
+            accepted = self.accepted.get(key)
+            report_type = (
+                accepted.get((item["source"], item["id"], value))
+                if accepted is not None
+                else purpose.expense_type
+                if report
+                else entry.expense_type
+                if entry
+                else None
+            )
             cadence = edit["cadence"]
             reason = "owner"
             if not cadence:
                 if mortgage:
                     cadence = "one_off" if mortgage == "early" else "regular"
                     reason = "mortgage"
-                elif entry and entry.is_recurring:
+                elif purpose and purpose.is_recurring:
                     cadence, reason = "regular", "report"
                 elif target in self.anchors or self.occurrences.get(target) == _occurrence_evidence(
                     {**item, "title": title}
@@ -275,6 +295,12 @@ class LifeLedger:
                 entry_id=item["id"] if report else None,
                 date=item["date"].isoformat() if item["date"] else None,
                 value=value,
+                base_category=item["category_name"],
+                expense_type=expense_type,
+                source_type=item["expense_type"],
+                report_type=report_type,
+                payment=payment,
+                payment_receipt=payment_receipt,
                 category=category,
                 original=original,
                 alias_group=self.groups.get(alias),
@@ -285,7 +311,7 @@ class LifeLedger:
                 peer=peer,
                 pending=item["pending"],
                 refund_receipt=edit["refund_of"],
-                linked_entry=entry if not report else None,
+                linked_entry=entry,
             )
             row["group"] = _group(row, row["alias_group"])
             if row["group"] not in SAFE:
@@ -294,7 +320,7 @@ class LifeLedger:
             self.receipts[receipt] = row
             self.refs[_ref(row)] = row
 
-    def _large(self, row, group):
+    def _large(self, row, group, category):
         linked = self.refunds[row["receipt"]]
         kind = {
             "subscription": "Подписка",
@@ -307,6 +333,7 @@ class LifeLedger:
             date=row["date"],
             source=row["source"],
             group=group,
+            category=category(row["category"]),
             description="Ипотечный платёж" if row["mortgage"] else kind,
             amount=rub(row["value"]),
             refunds=[dict(month=r["month"], ref=r["ref"], amount=rub(r["value"])) for r in linked],
@@ -329,7 +356,11 @@ class LifeLedger:
         def event(name):
             return name if local else self.events[name]
 
+        category = (lambda name: name) if local else self.category
+        unknown = sum(_slice(row) == "unknown" for row in rows)
         result.update(
+            classified_count=len(rows) - unknown,
+            unclassified_count=unknown,
             known=known,
             ordinary_comparable=comparable,
             previous_ordinary=previous_total,
@@ -343,7 +374,7 @@ class LifeLedger:
             threshold=rub(self.threshold),
             detail="ledger" if ledger else "threshold",
             large=[
-                self._large(r, group(r["group"]))
+                self._large(r, group(r["group"]), category)
                 for r in sorted(rows, key=lambda r: -r["value"])
                 if r["value"] >= self.threshold
             ],
@@ -352,6 +383,7 @@ class LifeLedger:
             result["lines"] = [
                 dict(
                     ref=r["ref"],
+                    category=category(r["category"]),
                     group=group(r["group"]),
                     cadence=r["cadence"],
                     reason=r["reason"],
@@ -369,10 +401,17 @@ class LifeLedger:
                 key,
                 self.history.session.info.get("source_intake_epoch"),
                 self.threshold,
+                self.labels.choices,
+                self.labels.names,
                 [
                     (
                         r["receipt"],
                         r["alias"],
+                        r["base_category"],
+                        r["source_type"],
+                        r["report_type"],
+                        r["expense_type"],
+                        r["payment_receipt"],
                         r["edit"],
                         r["refund_receipt"],
                         r["alias_group"],
@@ -388,7 +427,18 @@ class LifeLedger:
 
     def editor(self, key):
         rows = self.rows[key]
+        # Two or more distinct earlier months with the same observed amount.
+        # A jump is only a reason to look at a purchase, never a decision.
+        typical = {}
+        for (source, category, amount, merchant), months in self.peers.items():
+            previous = sorted(m for m in months if m < key)
+            if merchant and len(previous) >= 2:
+                key_peer = (source, category, merchant)
+                typical[key_peer] = max(
+                    typical.get(key_peer, ("", 0, 0)), (previous[-1], len(previous), amount)
+                )
         output = []
+        queue = []
         for row in rows:
             item = {
                 k: row[k]
@@ -398,6 +448,11 @@ class LifeLedger:
                     "date",
                     "original",
                     "category",
+                    "base_category",
+                    "expense_type",
+                    "source_type",
+                    "report_type",
+                    "payment",
                     "alias_group",
                     "group",
                     "event",
@@ -411,9 +466,33 @@ class LifeLedger:
             suggestions = [
                 g for g in SUGGESTIONS.get(row["category"].casefold(), []) if g != row["group"]
             ]
+            source, category, value, merchant = row["peer"]
+            usual = typical.get((source, category, merchant))
+            jump = usual and value >= 2 * usual[2] and (value - usual[2]) * 4 >= self.threshold
+            unknown = _slice(row) == "unknown"
+            unmatched = (
+                row["payment"]
+                and (row["payment"]["automatic"] or row["payment"]["count"] > 1)
+                and row["edit"]["payment_part"] is None
+                and unknown
+            )
+            large = value >= self.threshold
+            if large or jump or unknown:
+                priority = (
+                    0
+                    if unknown and (large or jump)
+                    else 1
+                    if jump or unmatched
+                    else 2
+                    if large
+                    else 3
+                )
+                queue.append((priority, -abs(value), row["ref"]))
             output.append(
                 dict(
                     **item,
+                    usual=rub(usual[2]) if jump else None,
+                    large=large,
                     bucket=_slice(row),
                     amount=rub(row["value"]),
                     suggestions=suggestions,
@@ -423,6 +502,26 @@ class LifeLedger:
         return dict(
             revision=self.revision(key),
             rows=output,
+            queue=[r[-1] for r in sorted(queue)],
+            labels=self.labels.editor(),
+            safe_labels=sorted(SAFE),
+            mortgage_review=[
+                dict(
+                    month=r["month"],
+                    ref=r["ref"],
+                    amount=rub(r["value"]),
+                    source_type=r["source_type"],
+                    report_type=r["report_type"],
+                    expense_type=r["expense_type"],
+                )
+                for r in reversed(list(self.receipts.values()))
+                if r["mortgage"] in {"payment", "interest", "principal"}
+                and (
+                    r["expense_type"] != "mandatory"
+                    or r["source_type"] != "mandatory"
+                    or r["report_type"] not in {None, "mandatory"}
+                )
+            ],
             events=sorted(self.events),
             groups=list(GROUPS) + sorted(self.group_labels),
             purchases=[
@@ -490,6 +589,15 @@ def edit_analysis(session, month, change, *, preview=False):
         if not 1 <= threshold <= 9223372036854775807:
             raise ValueError("Задай положительный порог в рублях и копейках.")
         session.merge(DiaryPreferences(id=1, threshold_kopecks=threshold))
+    elif kind == "label":
+        label = change["label"]
+        alias, labels = life.labels.change(change["ref"], label)
+        if preview:
+            return dict(labels=labels)
+        if label is not None:
+            session.merge(DiaryExportLabel(alias=alias, label=label))
+        elif saved := session.get(DiaryExportLabel, alias):
+            session.delete(saved)
     else:
         item = life.refs.get(month + ":" + change["ref"])
         if not item:
@@ -508,18 +616,24 @@ def edit_analysis(session, month, change, *, preview=False):
             data = {k: change.get(k) for k in EMPTY}
             data["group_name"] = group
             data["event"] = (data["event"] or "").strip() or None
+            data["category"] = (data["category"] or "").strip() or None
+            if data["payment_part"] is not None:
+                if not item["payment_receipt"] or item["value"] <= 0:
+                    raise ValueError("У покупки нет подходящей связи с записью отчёта.")
+                data["payment_receipt"] = item["payment_receipt"]
             if data["refund_of"]:
                 if item["value"] >= 0 or any(v for k, v in data.items() if k != "refund_of"):
                     raise ValueError("Связанный возврат учитывается по разметке исходной покупки.")
                 data["refund_of"] = _check_refund(life, item, data["refund_of"])
             if data["mortgage"] and item["value"] <= 0:
                 raise ValueError("Ипотечный платёж должен быть положительным.")
-            if any(data.values()):
+            if any(value is not None for value in data.values()):
                 session.merge(
                     DiaryMark(
                         receipt=item["receipt"],
                         operation_id=item["operation_id"],
                         entry_id=item["entry_id"],
+                        payment_receipt=data.pop("payment_receipt", None),
                         **data,
                     )
                 )

@@ -1,6 +1,7 @@
 """Owner annotations on synthetic counted facts only, including combined AI exports."""
 
 import json
+from datetime import date
 from decimal import Decimal
 
 from fastapi.testclient import TestClient
@@ -11,11 +12,18 @@ from test_spending_diary import MONTH, bank_row, csv_file, md_file, named_upload
 from test_spending_diary import db as db
 
 from hermes_finance.main import create_app
-from hermes_finance.persistence import SpendingOperation, SpendingPaymentRule
+from hermes_finance.persistence import MonthDiaryExpense, SpendingOperation, SpendingPaymentRule
+from hermes_finance.services import diary_close
 from hermes_finance.services import spending_diary as diary
 from hermes_finance.services.ai_spending_review import assemble_ai_spending_review
 from hermes_finance.services.diary_analysis_life import _refund_problem
 from hermes_finance.services.diary_analysis_review import enrich_spending_review
+from hermes_finance.services.expenses import (
+    create_expense_entry,
+    diary_receipt,
+    total_mandatory_expenses,
+)
+from hermes_finance.services.reporting_months import create_reporting_month
 
 BASE = "/api/spending/analysis/"
 URL = BASE + MONTH
@@ -358,3 +366,325 @@ def test_schedule_and_repeat_suggestion_do_not_spend_twice(db):
         after = save(client, ref="e1", cadence="subscription")
         assert after["life"]["ordinary"] == after["life"]["previous_ordinary"] == "500.00"
         assert after["life"]["ordinary_comparable"]
+
+
+def test_mixed_and_compound_payment_keeps_replacement_on_replay_and_undo(db):
+    content = csv_file(
+        bank_row(amount="500.44"), bank_row(amount="199.55"), bank_row(amount="33000")
+    )
+    with db.session_factory() as s:
+        month = create_reporting_month(s, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+        expense = create_expense_entry(
+            s,
+            reporting_month_id=month.id,
+            category="Продукты",
+            amount="700",
+            expense_type="mandatory",
+            is_recurring=True,
+        )
+        named_upload(s, content)
+        ids = list(s.scalars(select(SpendingOperation.id).order_by(SpendingOperation.id)))
+        diary.create_link(s, expense.id, ids, remember=True)
+        first = diary_close.preview(s, month.id)
+        diary_close.approve(s, month.id, "diary", first["token"])
+        month.status = "closed"
+        month_id = month.id
+        s.commit()
+        receipt = diary_receipt(s, month_id)
+        before = diary.read_month_base(s, MONTH)
+    with TestClient(create_app(db)) as client:
+        first = get(client)
+        assert first["life"]["unknown"] == "33699.99"
+        assert first["editor"]["queue"][0] == "e3"
+        assert first["editor"]["rows"][0]["payment"] == dict(
+            category="Продукты",
+            count=3,
+            automatic=False,
+            recurring=True,
+            report="700.00",
+            paid="33699.99",
+            difference="32999.99",
+        )
+        save(client, ref="e1", payment_part=True)
+        split = save(client, ref="e2", payment_part=True)
+        assert split["life"]["ordinary"] == "699.99"
+        assert split["life"]["unknown"] == "33000.00"
+        mixed = save(
+            client,
+            ref="e3",
+            payment_part=False,
+            cadence="one_off",
+            category="Подарки",
+            expense_type="comfortable",
+            event="PRIVATE EVENT",
+        )
+        assert mixed["life"]["events"] == "33000.00"
+        assert mixed["life"]["ordinary"] == "699.99"
+        with db.session_factory() as s:
+            named_upload(s, content)
+            s.commit()
+            assert get(client)["editor"]["rows"] == mixed["editor"]["rows"]
+            assert diary_receipt(s, month_id) == receipt
+            assert diary.read_month_base(s, MONTH) == before
+            assert not diary_close.preview(s, month_id)["changed"]
+            report = review(s, True)["months"][0]
+            assert report["by_type"]["comfortable"] == "33000.00"
+            assert report["analysis"]["life"]["classified_count"] == 3
+            assert report["analysis"]["life"]["unclassified_count"] == 0
+            assert report["analysis"]["life"]["large"][0]["category"] == "Подарки"
+            assert report["ledger"]["contributions"][-1]["category"] == "Подарки"
+            assert "PRIVATE" not in json.dumps(report)
+        after = save(client, ref="e3", payment_part=False)
+        assert after["editor"]["rows"][-1]["edit"]["payment_part"] is False
+        assert after["life"]["unclassified_count"] == 1
+        assert save(client, ref="e3")["life"]["unknown"] == "33000.00"
+        assert (
+            save(client, ref="e1", payment_part=True, cadence="one_off")["life"]["ordinary"]
+            == "199.55"
+        )
+        assert save(client, ref="e2")["life"]["known"] == "33699.99"
+
+
+def test_remembered_merchant_is_not_a_classification_and_jumps_are_only_hints(db):
+    with db.session_factory() as s:
+        for number in (8, 9, 10):
+            m = create_reporting_month(
+                s, year=2030, month=number, snapshot_date=date(2030, number, 28)
+            )
+            entry = create_expense_entry(
+                s,
+                reporting_month_id=m.id,
+                category="Продукты",
+                amount="500",
+                expense_type="mandatory",
+                is_recurring=True,
+            )
+            rows = [bank_row(operationDate=f"03.{number:02}.2030")]
+            if number == 10:
+                rows.append(bank_row(amount="9000.07"))
+            upload(s, csv_file(*rows), month=f"2030-{number:02}")
+            if number == 8:
+                op = s.scalar(select(SpendingOperation))
+                diary.create_link(s, entry.id, [op.id], remember=True)
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        data = get(client)
+        assert data["life"]["ordinary"] == "0.00"
+        assert data["life"]["known"] == data["life"]["unknown"] == "9500.07"
+        assert data["editor"]["queue"][0] == "e2"
+        regular, jump = data["editor"]["rows"]
+        assert regular["payment"]["automatic"] and jump["payment"]["automatic"]
+        assert jump["usual"] == "500.00" and not jump["large"]
+        changed = save(client, ref="e1", payment_part=True)
+        assert changed["life"]["ordinary"] == "500.00"
+        assert changed["life"]["unknown"] == "9000.07"
+        raised = save(client, kind="threshold", amount="50000")
+        assert raised["editor"]["rows"][-1]["usual"] is None
+        assert raised["life"]["known"] == "9500.07"
+
+
+def test_neutral_category_preview_rejects_free_text_and_distinguishes_collisions(db):
+    private = "PRIVATE / <проект> & #!"
+    categories = [
+        "Маме",
+        "Дом и ремонт",
+        "Теннис",
+        "Футбол",
+        "Дни рождения",
+        "Подписки",
+        "Фастфуд",
+        private,
+        "Спорт · PRIVATE",
+    ]
+    with db.session_factory() as s:
+        named_upload(s, csv_file(*(bank_row(category=c, amount="26000.03") for c in categories)))
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        first = get(client)
+        assert [row["label"] for row in first["editor"]["labels"]] == [
+            "Помощь близким",
+            "Дом и ремонт",
+            "Спорт",
+            "Спорт (2)",
+            "Дни рождения",
+            "Подписки",
+            "Фастфуд",
+            "Категория 1",
+            "Категория 2",
+        ]
+        choice = dict(kind="label", revision=first["editor"]["revision"], ref="c8", label="Спорт")
+        with _forbid_sql_writes(db.engine):
+            response = client.post(URL + "/preview", json=choice)
+            assert response.status_code == 200
+            assert response.json()["labels"][7]["label"] == "Спорт (3)"
+            assert get(client)["editor"]["labels"] == first["editor"]["labels"]
+        assert client.put(URL, json={**choice, "label": private}).status_code == 422
+        assert client.put(URL, json=choice).status_code == 200
+        assert client.put(URL, json=choice).status_code == 409
+        with db.session_factory() as s, _forbid_sql_writes(db.engine):
+            report = review(s, True)["months"][0]
+            assert "PRIVATE" not in json.dumps(report, ensure_ascii=False)
+            ledger = report["ledger"]["contributions"]
+            assert len(ledger) == len(report["by_category"]) == len(categories)
+            assert report["known_subtotal"] == first["life"]["known"]
+            assert ledger[7]["category"] == "Спорт (3)"
+            assert {item["name"] for item in report["by_category"]} == {
+                r["category"] for r in ledger
+            }
+            assert {item["category"] for item in report["analysis"]["life"]["large"]} == {
+                r["category"] for r in ledger
+            }
+        cleared = save(client, kind="label", ref="c8", label=None)
+        assert cleared["editor"]["labels"] == first["editor"]["labels"]
+
+
+def test_confirmed_mortgage_uses_same_type_for_new_receipt_and_analytics(db):
+    with db.session_factory() as s:
+        month, _ = _house(s)
+        month_id = month.id
+        entry = create_expense_entry(
+            s,
+            reporting_month_id=month.id,
+            category="Ипотека",
+            amount="123",
+            expense_type="mandatory",
+        )
+        content = csv_file(
+            bank_row(amount="123.45", category="Финансы"),
+            bank_row(amount="123.45", category="Между своими счетами"),
+        )
+        named_upload(s, content)
+        payment = s.scalar(select(SpendingOperation).where(SpendingOperation.category == "Финансы"))
+        diary.create_link(s, entry.id, [payment.id])
+        named_upload(s, content)
+        result = diary.read_month_base(s, MONTH)
+        assert result["known_subtotal_kopecks"] == 12345
+        assert result["contributions"][0]["expense_type"] == "mandatory"
+        before = diary_close.preview(s, month_id)
+        diary_close.approve(s, month_id, "diary", before["token"])
+        assert total_mandatory_expenses(s, month_id).kopecks == 12345
+        frozen = diary_receipt(s, month_id)
+        month.status = "closed"
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        current = get(client)
+        assert current["mortgage"]["payment"] == "123.45"
+        assert current["mortgage"]["balance"] == "10000.00"
+        assert current["mortgage"]["principal"] is current["mortgage"]["interest"] is None
+        assert not current["editor"]["mortgage_review"]
+        with db.session_factory() as s:
+            assert review(s, True)["months"][0]["by_type"]["mandatory"] == "123.45"
+        changed = save(client, ref="e1", expense_type="other", category="Жильё")
+        assert changed["editor"]["mortgage_review"][0]["report_type"] == "mandatory"
+        with db.session_factory() as s:
+            assert review(s, True)["months"][0]["by_type"]["other"] == "123.45"
+            assert total_mandatory_expenses(s, month_id).kopecks == 12345
+            assert diary_receipt(s, month_id) == frozen
+            assert not diary_close.preview(s, month_id)["changed"]
+        assert save(client, ref="e1")["editor"]["rows"][0]["expense_type"] == "mandatory"
+
+
+def test_manual_mortgage_and_explicit_other_type_survive_reimport(db):
+    content = md_file(("", "123,45", "Ипотека", "PRIVATE", "нал"))
+    with db.session_factory() as s:
+        upload(s, content, source="manual_md")
+        s.commit()
+        assert review(s, True)["months"][0]["by_type"]["mandatory"] == "123.45"
+    with TestClient(create_app(db)) as client:
+        category = get(client, "/api/spending/categories")[0]
+        assert (
+            client.patch(
+                f"/api/spending/categories/{category['id']}", json={"expense_type": "other"}
+            ).status_code
+            == 200
+        )
+        with db.session_factory() as s:
+            upload(s, content, source="manual_md")
+            s.commit()
+            assert review(s, True)["months"][0]["by_type"]["other"] == "123.45"
+        assert get(client)["editor"]["mortgage_review"][0]["expense_type"] == "other"
+        assert (
+            save(client, ref="e1", expense_type="mandatory")["editor"]["rows"][0]["expense_type"]
+            == "mandatory"
+        )
+
+
+def test_legacy_mortgage_preview_keeps_closed_approval_and_detects_real_changes(db):
+    with db.session_factory() as s:
+        month, _ = _house(s)
+        month_id = month.id
+        upload(s, md_file(("", "123,45", "Ипотека", "Синтетика", "нал")), source="manual_md")
+        original = diary_close._receipt(diary.read_month_base(s, MONTH))
+        original["items"][0]["expense_type"] = "other"
+        frozen = json.dumps(original, default=str)
+        s.add(MonthDiaryExpense(reporting_month_id=month.id, receipt_json=frozen))
+        month.status = "closed"
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        with _forbid_sql_writes(db.engine):
+            previous = get(client, f"/api/spending/close/{month_id}")
+            assert previous["lifecycle"] == "closed" and not previous["changed"]
+            first = get(client)
+            row = first["editor"]["mortgage_review"][0]
+            assert row["expense_type"] == "mandatory" and row["report_type"] == "other"
+        save(client, ref="e1", event="Событие", category="Дом", expense_type="comfortable")
+        assert get(client, f"/api/spending/close/{month_id}") == previous
+        with db.session_factory() as s:
+            assert s.get(MonthDiaryExpense, month_id).receipt_json == frozen
+            assert total_mandatory_expenses(s, month_id).kopecks == 0
+            assert review(s, True)["months"][0]["by_type"]["comfortable"] == "123.45"
+            upload(
+                s,
+                md_file(("", "123,48", "Ипотека", "Синтетика", "нал")),
+                source="manual_md",
+                confirm_disappearance=True,
+            )
+            assert diary_close.preview(s, month_id)["changed"]
+
+
+def test_mark_and_export_label_choices_are_in_openapi(db):
+    with TestClient(create_app(db)) as client:
+        schema = get(client, "/openapi.json")
+        models = schema["components"]["schemas"]
+        assert {"category", "expense_type", "payment_part"} <= models["AnalysisMark"][
+            "properties"
+        ].keys()
+        assert set(models["AnalysisLabel"]["required"]) == {"kind", "revision", "ref", "label"}
+        for path, action in (("", "put"), ("/preview", "post")):
+            route = schema["paths"][BASE + "{month}" + path][action]
+            body = route["requestBody"]["content"]["application/json"]["schema"]["anyOf"]
+            assert {"$ref": "#/components/schemas/AnalysisLabel"} in body
+
+
+def test_mortgage_parts_require_purpose_before_scenario_or_cadence(db):
+    with db.session_factory() as s:
+        month, _ = _house(s)
+        entry = create_expense_entry(
+            s,
+            reporting_month_id=month.id,
+            category="Ипотека",
+            amount="123",
+            expense_type="mandatory",
+            is_recurring=True,
+        )
+        named_upload(s, csv_file(bank_row(amount="90.21"), bank_row(amount="33.24")))
+        diary.create_link(s, entry.id, list(s.scalars(select(SpendingOperation.id))))
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        waiting = get(client)
+        assert waiting["life"]["unknown"] == "123.45"
+        assert waiting["mortgage"]["status"] == "review"
+        assert waiting["mortgage"]["payment"] is waiting["mortgage"]["estimate"] is None
+        first = save(client, ref="e1", payment_part=True)
+        assert first["mortgage"]["status"] == "review"
+        split = save(client, ref="e2", payment_part=True)
+        assert (
+            split["life"]["known"]
+            == split["life"]["ordinary"]
+            == split["mortgage"]["payment"]
+            == "123.45"
+        )
+        assert split["mortgage"]["replaced_report"] == "123.00"
+        assert split["mortgage"]["balance_change"] is split["mortgage"]["principal"] is None
+        with db.session_factory() as s:
+            assert review(s, True)["months"][0]["by_type"]["mandatory"] == "123.45"

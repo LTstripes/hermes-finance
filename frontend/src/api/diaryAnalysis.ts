@@ -1,4 +1,5 @@
 import { apiRequest } from "./client";
+import type { ExpenseType } from "./spending";
 
 type Period = { from: string; to: string };
 export type Amount = string | null;
@@ -76,7 +77,16 @@ export type Analysis = {
 type Source = "alfa_csv" | "sber_pdf" | "manual_md" | "expense_entries";
 type Cadence = "regular" | "subscription" | "one_off" | "unknown";
 type MortgageKind = "payment" | "principal" | "interest" | "early" | "other";
+export type ExportLabel = {
+  ref: string;
+  category: string;
+  label: string;
+  choice: string | null;
+};
 export type Mark = {
+  category: string | null;
+  expense_type: ExpenseType | null;
+  payment_part: boolean | null;
   cadence: Cadence | null;
   mortgage: MortgageKind | null;
   event: string | null;
@@ -89,6 +99,21 @@ export type DiaryLine = {
   amount: string;
   source: Source;
   category: string;
+  base_category: string;
+  expense_type: ExpenseType;
+  source_type: ExpenseType;
+  report_type: ExpenseType | null;
+  usual: string | null;
+  large: boolean;
+  payment: {
+    category: string;
+    count: number;
+    automatic: boolean;
+    recurring: boolean;
+    report: string;
+    paid: string;
+    difference: string;
+  } | null;
   original: string;
   alias_group: string | null;
   group: string;
@@ -114,6 +139,8 @@ export type DiaryLine = {
 };
 type Dimension = { name: string; count: number; amount: string; refunds: string };
 export type Life = {
+  classified_count: number;
+  unclassified_count: number;
   known: Amount;
   ordinary: Amount;
   events: Amount;
@@ -127,6 +154,7 @@ export type Life = {
   threshold: string;
   large: {
     ref: string;
+    category: string;
     date: string | null;
     source: Source;
     description: string;
@@ -141,6 +169,14 @@ export type FullAnalysis = Analysis & {
   editor: {
     revision: string;
     rows: DiaryLine[];
+    queue: string[];
+    safe_labels: string[];
+    labels: ExportLabel[];
+    mortgage_review: Array<
+      Pick<DiaryLine, "ref" | "amount" | "source_type" | "report_type" | "expense_type"> & {
+        month: string;
+      }
+    >;
     events: string[];
     groups: string[];
     purchases: {
@@ -153,8 +189,10 @@ export type FullAnalysis = Analysis & {
   };
 };
 export type AliasChange = { kind: "alias"; ref: string; group_name: string | null };
+export type LabelChange = { kind: "label"; ref: string; label: string | null };
 export type AnalysisChange =
   | AliasChange
+  | LabelChange
   | { kind: "threshold"; amount: string }
   | ({ kind: "mark"; ref: string } & Mark);
 export type GroupPreview = {
@@ -166,6 +204,12 @@ export type GroupPreview = {
   before: string;
   after: string;
 };
+export function previewLabels(data: FullAnalysis, change: LabelChange) {
+  return apiRequest<{ labels: ExportLabel[] }>(`/api/spending/analysis/${data.month}/preview`, {
+    method: "POST",
+    body: { revision: data.editor.revision, ...change },
+  });
+}
 export function previewGroup(data: FullAnalysis, change: AliasChange) {
   return apiRequest<GroupPreview>(`/api/spending/analysis/${data.month}/preview`, {
     method: "POST",

@@ -31,11 +31,21 @@ class DiaryMark(Base):
         ForeignKey("expense_entries.id", ondelete="CASCADE")
     )
     cadence: Mapped[str | None] = mapped_column(String(20))
+    category: Mapped[str | None] = mapped_column(String(128))
+    expense_type: Mapped[str | None] = mapped_column(String(16))
+    payment_part: Mapped[bool | None] = mapped_column()
+    payment_receipt: Mapped[str | None] = mapped_column(String(64))
     mortgage: Mapped[str | None] = mapped_column(String(20))
     event: Mapped[str | None] = mapped_column(String(80))
     group_name: Mapped[str | None] = mapped_column(String(64))
     refund_of: Mapped[str | None] = mapped_column(String(64))
     __table_args__ = (CheckConstraint("(operation_id IS NULL) <> (entry_id IS NULL)"),)
+
+
+class DiaryExportLabel(Base):
+    __tablename__ = "diary_export_labels"
+    alias: Mapped[str] = mapped_column(String(64), primary_key=True)
+    label: Mapped[str] = mapped_column(String(64))
 
 
 class DiaryGroup(Base):

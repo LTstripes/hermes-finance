@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
+from functools import cached_property
 from types import SimpleNamespace
 
 from sqlalchemy import select
@@ -14,6 +15,7 @@ from sqlalchemy.orm import Session
 from hermes_finance.persistence import (
     ExpenseEntry,
     LegacyDiaryEntry,
+    MonthDiaryExpense,
     ReportingMonth,
     SpendingCategory,
     SpendingExpenseLink,
@@ -470,6 +472,8 @@ class HistoryWindow:
     """Inputs shared by all authoritative month projections in one history read."""
 
     def __init__(self, session: Session, first: str, last: str, months, uploads):
+        self._session = session
+        self.closed = {f"{m.year:04d}-{m.month:02d}" for m in months if m.status == "closed"}
         self.categories = _categories(session)
         self.category_index = CategoryIndex(self.categories.values())
         self.rules = {(r.scope, r.key): r for r in _objects(session, SpendingRule)}
@@ -505,6 +509,34 @@ class HistoryWindow:
             .order_by(SpendingOperation.id)
         ):
             self.operations[operation.month].append(_row(operation))
+
+    @cached_property
+    def accepted_types(self):
+        return {
+            receipt["month"]: _receipt_types(receipt)
+            for saved in _objects(self._session, MonthDiaryExpense)
+            for receipt in (json.loads(saved.receipt_json),)
+        }
+
+
+def _receipt_types(receipt):
+    return {
+        (i["source"], i["id"], i["amount_kopecks"]): i["expense_type"] for i in receipt["items"]
+    }
+
+
+def _prior_types(session, month, window):
+    """A new mortgage default must not reclassify earlier approvals or closed planning."""
+    if window:
+        return window.accepted_types.get(month, {}), month in window.closed
+    year, number = map(int, month.split("-"))
+    row = session.execute(
+        select(ReportingMonth.status, MonthDiaryExpense.receipt_json)
+        .outerjoin(MonthDiaryExpense, MonthDiaryExpense.reporting_month_id == ReportingMonth.id)
+        .where(ReportingMonth.year == year, ReportingMonth.month == number)
+    ).one_or_none()
+    prior = _receipt_types(json.loads(row.receipt_json)) if row and row.receipt_json else {}
+    return prior, bool(row and row.status == "closed")
 
 
 def _link_views(session: Session, month: str, rows: list[dict], window=None) -> list[dict]:
@@ -624,6 +656,8 @@ def _read(
     link_choices: list[dict] | None = None,
     rule_overrides: dict | None = None,
 ) -> dict:
+    from hermes_finance.services.diary_analysis_mortgage import payment_kind, planned_type
+
     effective = _effective(session, rows, rule_overrides, window=window)
     links = _link_views(session, month, effective, window)
     for choice in link_choices or []:
@@ -667,6 +701,37 @@ def _read(
             diary_amount_kopecks=sum(row["amount_kopecks"] for row in chosen),
         )
     excluded = {link["expense_entry_id"] for link in links if link["confirmed"]}
+    expenses = window.expenses_by_month[month] if window else _expense_rows(session, month)
+    # Replacing an amount and identifying a payment are independent. A saved
+    # merchant rule or a set of payments cannot establish an individual purpose.
+    direct = {
+        link["operation_ids"][0]: expense
+        for link, expense in zip(links, expenses, strict=True)
+        if link["confirmed"] and not link["remembered"] and len(link["operation_ids"]) == 1
+    }
+    categories = window.categories if window else _categories(session)
+    proposed = []
+    for row in effective:
+        if not row["included"] or row["status"] == "В обработке":
+            continue
+        linked = direct.get(row["id"])
+        kind = payment_kind(row, row, linked)
+        if kind:
+            category = categories.get(row["category_id"])
+            default_type = planned_type(
+                kind,
+                row["expense_type"],
+                explicit=category and category.type_selected,
+                linked=linked,
+            )
+            if default_type != row["expense_type"]:
+                proposed.append((row, default_type))
+    if proposed:
+        prior, closed = _prior_types(session, month, window)
+        for row, default_type in proposed:
+            key = (row["source"], row["id"], row["amount_kopecks"])
+            if prior.get(key) == default_type or (not closed and key not in prior):
+                row["expense_type"] = default_type
     contributions = [
         dict(
             id=r.get("id"),
@@ -681,7 +746,6 @@ def _read(
         for r in effective
         if r["included"]
     ]
-    expenses = window.expenses_by_month[month] if window else _expense_rows(session, month)
     contributions += [
         dict(
             id=e.id,
@@ -696,9 +760,7 @@ def _read(
         for e in expenses
         if e.id not in excluded
     ]
-    category_index = (
-        window.category_index if window else CategoryIndex(_categories(session).values())
-    )
+    category_index = window.category_index if window else CategoryIndex(categories.values())
     days, sources = defaultdict(int), defaultdict(int)
     day_sources = defaultdict(lambda: defaultdict(int))
     origins = defaultdict(int)

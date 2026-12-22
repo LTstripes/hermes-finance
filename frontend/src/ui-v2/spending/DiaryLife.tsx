@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
+import { Link } from "react-router";
 import type { DiaryLine, FullAnalysis } from "../../api/diaryAnalysis";
 import { Button, Select, Table, Td } from "../../components/ui";
 import { formatMoney, formatMonthKey } from "../../lib/format";
 import { sumMoneyAmounts } from "../../lib/money";
 import sheet from "../ReportSheet.module.css";
-import { Section, shortDate } from "./common";
+import { Section, shortDate, spendingPath, typeLabels } from "./common";
 import { DiaryEditDialog, type EditTarget } from "./DiaryEditDialog";
 import styles from "./DiaryLife.module.css";
 
@@ -15,6 +16,7 @@ const buckets = {
   one_off: "Разовые",
   unknown: "Не разобрано",
   subscriptions: "Подписки",
+  queue: "Крупные и неразобранные",
 };
 type Filter = keyof typeof buckets;
 const sources = {
@@ -53,15 +55,42 @@ function Line({ row, edit }: { row: DiaryLine; edit: (row: DiaryLine) => void })
       </Td>
       <Td>
         {row.category}
-        <small>{row.group}</small>
+        <small>
+          {typeLabels[row.expense_type]}
+          {row.group !== "Без группы" && ` · ${row.group}`}
+        </small>
+        {row.payment && (
+          <small>
+            {row.payment.automatic ? "По получателю" : "Связь подтверждена"} ·{" "}
+            {row.payment.category} · {formatMoney(row.payment.report)}
+            <br />
+            Списаний {row.payment.count} на {formatMoney(row.payment.paid)} · разница{" "}
+            {formatMoney(row.payment.difference)}
+          </small>
+        )}
       </Td>
       <Td>
         {labels[row.cadence]}
         <small>{row.recurring_hint ? "Есть похожие платежи" : reasons[row.reason]}</small>
+        {row.payment &&
+          (row.payment.count > 1 || row.payment.automatic || row.edit.payment_part !== null) && (
+            <small>
+              {row.edit.payment_part === true
+                ? "Часть платежа"
+                : row.edit.payment_part === false
+                  ? "Самостоятельная покупка"
+                  : "Проверь назначение"}
+            </small>
+          )}
       </Td>
       <Td>{row.event || "—"}</Td>
       <Td numeric>
         {formatMoney(row.amount)}
+        {row.usual ? (
+          <small>Обычно {formatMoney(row.usual)}</small>
+        ) : (
+          row.large && <small>Крупная покупка</small>
+        )}
         {row.pending && <small>В обработке</small>}
       </Td>
       <Td>
@@ -83,13 +112,19 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
   const [filter, choose] = useState<Filter>("known");
   const [group, setGroup] = useState("");
   const [event, setEvent] = useState("");
+  const [search, setSearch] = useState("");
   const [limit, setLimit] = useState(25);
   const [editorState, open] = useState<{ target: EditTarget; initial: FullAnalysis } | null>(null);
   const [status, setStatus] = useState("");
+  const trigger = useRef<HTMLElement | null>(null);
   const hasSubscriptions = editor.rows.some((r) => r.cadence === "subscription");
-  const selected = editor.rows.filter(
+  const rowsByRef = new Map(editor.rows.map((r) => [r.ref, r]));
+  const rows =
+    filter === "queue" ? editor.queue.flatMap((ref) => rowsByRef.get(ref) ?? []) : editor.rows;
+  const selected = rows.filter(
     (r) =>
       (filter === "known" ||
+        filter === "queue" ||
         filter === r.bucket ||
         (filter === "subscriptions" && r.cadence === "subscription")) &&
       (!group || group === r.group) &&
@@ -97,6 +132,7 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
   );
   function edit(target: EditTarget) {
     setStatus("");
+    trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     open({ target, initial: data });
   }
   function reset() {
@@ -108,6 +144,7 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
   function pick(key: Filter) {
     reset();
     choose(key);
+    if (key === "queue") setLimit(8);
     document.getElementById("analysis-lines")?.scrollIntoView({ block: "start" });
   }
   return (
@@ -129,6 +166,19 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
             </button>
           ))}
         </div>
+        {editor.rows.length > 0 && (
+          <div className={styles.filters}>
+            <strong>
+              Разобрано {life.classified_count} из {editor.rows.length}
+            </strong>
+            {editor.queue.length > 0 && (
+              <Button variant="secondary" type="button" onClick={() => pick("queue")}>
+                Крупные и неразобранные · {editor.queue.length}
+              </Button>
+            )}
+            {editor.labels.length > 0 && <a href="#diary-export-labels">Названия в выгрузке</a>}
+          </div>
+        )}
         <div className={styles.filters}>
           <span className={sheet.muted}>
             В обычные входят только регулярные расходы вне событий. Возвраты уменьшают расходы в
@@ -174,6 +224,56 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
             ))}
           </div>
         )}
+        {editor.mortgage_review.length > 0 && (
+          <details className={styles.disclosure}>
+            <summary>
+              Сверить тип ипотечных платежей · {editor.mortgage_review.length} за всю историю
+            </summary>
+            <p>
+              Плановые платежи обычно обязательные. Выбор для разбора сохраняет прежние типы и суммы
+              в отчёте.
+            </p>
+            <Table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>Месяц</th>
+                  <th>Дневник</th>
+                  <th>Отчёт</th>
+                  <th>В разборе</th>
+                  <th className="num">Платёж</th>
+                </tr>
+              </thead>
+              <tbody>
+                {editor.mortgage_review.map((r) => (
+                  <tr key={r.month + r.ref}>
+                    <Td>
+                      {r.month === data.month ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          onClick={() => {
+                            const entry = rowsByRef.get(r.ref);
+                            if (entry) edit(entry);
+                          }}
+                        >
+                          Изменить № {r.ref.slice(1)}
+                        </Button>
+                      ) : (
+                        <Link to={`${spendingPath}/analysis?month=${r.month}`}>
+                          {formatMonthKey(r.month)} · № {r.ref.slice(1)}
+                        </Link>
+                      )}
+                    </Td>
+                    <Td>{typeLabels[r.source_type]}</Td>
+                    <Td>{r.report_type ? typeLabels[r.report_type] : "—"}</Td>
+                    <Td>{typeLabels[r.expense_type]}</Td>
+                    <Td numeric>{formatMoney(r.amount)}</Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          </details>
+        )}
       </Section>
       <Section
         title="Крупные покупки"
@@ -188,7 +288,7 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
             <thead>
               <tr>
                 <th>Дата и источник</th>
-                <th>Группа</th>
+                <th>Категория и группа</th>
                 <th>Покупка</th>
                 <th className="num">Сумма</th>
                 <th>Возвраты</th>
@@ -202,7 +302,10 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
                     {shortDate(row.date)}
                     <small>{sources[row.source]}</small>
                   </Td>
-                  <Td>{row.group}</Td>
+                  <Td>
+                    {row.category}
+                    <small>{row.group}</small>
+                  </Td>
                   <Td>
                     <Button
                       variant="ghost"
@@ -247,13 +350,23 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
             </Button>
           }
         >
+          <p className={sheet.muted}>
+            Категория и пометки меняют разбор и выгрузку дневника. Суммы и записи отчёта остаются
+            прежними, даже за закрытые месяцы.
+          </p>
+          {filter === "queue" && (
+            <p className={styles.note}>
+              Сначала неразобранные расходы. Включены покупки от {formatMoney(life.threshold)} и
+              заметные отклонения от повторявшейся суммы. Размер покупки не определяет регулярность.
+            </p>
+          )}
           <div className={styles.filters}>
             <Select
               aria-label="Какие расходы показать"
               value={filter}
               onChange={(e) => {
                 choose(e.target.value as Filter);
-                setLimit(25);
+                setLimit(e.target.value === "queue" ? 8 : 25);
               }}
             >
               {Object.entries(buckets).map(([key, title]) => (
@@ -306,7 +419,7 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
               <thead>
                 <tr>
                   <th>Дата и источник</th>
-                  <th>Категория и группа</th>
+                  <th>Категория и тип</th>
                   <th>Регулярность</th>
                   <th>Событие</th>
                   <th className="num">Сумма</th>
@@ -329,15 +442,71 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
           )}
         </Section>
       )}
+      {editor.labels.length > 0 && (
+        <Section title="Названия в выгрузке" id="diary-export-labels">
+          <p className={sheet.muted}>
+            Для всех месяцев. У неизвестных категорий останется номер в пределах файла. Можно
+            выбрать нейтральное название из списка или отменить выбор.
+          </p>
+          <details className={styles.disclosure}>
+            <summary>Проверить названия · {editor.labels.length}</summary>
+            <input
+              type="search"
+              placeholder="Найти категорию"
+              aria-label="Найти категорию"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <Table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>В разборе</th>
+                  <th>В выгрузке</th>
+                  <th>Выбор</th>
+                </tr>
+              </thead>
+              <tbody>
+                {editor.labels
+                  .filter((item) =>
+                    [item.category, item.label].some((name) =>
+                      name.toLowerCase().includes(search.trim().toLowerCase()),
+                    ),
+                  )
+                  .map((entry) => (
+                    <tr key={entry.ref}>
+                      <Td>{entry.category}</Td>
+                      <Td>{entry.label}</Td>
+                      <Td>
+                        <Button type="button" variant="ghost" onClick={() => edit(entry)}>
+                          {entry.choice ? "Изменить выбор" : "Выбрать название"}
+                        </Button>
+                      </Td>
+                    </tr>
+                  ))}
+              </tbody>
+            </Table>
+          </details>
+        </Section>
+      )}
       {editorState && (
         <DiaryEditDialog
           {...editorState}
           previous={previous}
           onClose={(saved) => {
             open(null);
+            const origin = trigger.current;
+            requestAnimationFrame(() => {
+              if (origin?.isConnected) origin.focus();
+              else
+                document
+                  .querySelector<HTMLElement>(
+                    "#analysis-lines tbody button, #analysis-lines select",
+                  )
+                  ?.focus();
+            });
             if (saved) {
               setStatus("Изменения сохранены");
-              reset();
+              if (filter !== "queue") reset();
             }
           }}
         />

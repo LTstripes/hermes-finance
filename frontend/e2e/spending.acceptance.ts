@@ -643,6 +643,117 @@ month: 2022-02
   await expect(residual).toHaveAccessibleDescription(/С дневником остаток составил бы −374,50\s₽/);
 });
 
+test("diary analysis keeps accepted amounts and previews safe labels", async ({ page }) => {
+  test.setTimeout(75_000);
+  await page.setViewportSize({ width: 1280, height: 820 });
+  const api = page.request;
+  const report = await api.post("/api/months", {
+    data: { year: 2019, month: 10, snapshot_date: "2019-10-31" },
+  });
+  expect(report.ok()).toBe(true);
+  const { id } = await report.json();
+  const entry = await api.post("/api/expenses", {
+    data: {
+      reporting_month_id: id,
+      category: "Жильё",
+      expense_type: "mandatory",
+      is_recurring: true,
+      amount: { amount: "500.00", currency: "RUB" },
+    },
+  });
+  expect(entry.ok()).toBe(true);
+  const selected = "2019-10";
+  const preview = await api.post("/api/spending/preview", {
+    multipart: {
+      month: selected,
+      statement: {
+        name: "Statement 01.10.2019 - 31.10.2019.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(
+          [
+            header.join(","),
+            bankRow("03.10.2019", "Учебная покупка", "500"),
+            bankRow("04.10.2019", "Учебная покупка", "31000.53"),
+          ].join("\n"),
+        ),
+      },
+    },
+  });
+  const applied = await api.post(
+    `/api/spending/preview/${(await preview.json()).preview_id}/apply`,
+    { data: {} },
+  );
+  expect(applied.ok()).toBe(true);
+  const operations: { id: number }[] = (await applied.json()).month.operations;
+  const link = await api.post("/api/spending/links", {
+    data: {
+      expense_entry_id: (await entry.json()).id,
+      operation_ids: operations.map((op) => op.id),
+    },
+  });
+  expect(link.ok()).toBe(true);
+  const before = await (await api.get(`/api/spending/close/${id}`)).json();
+  expect(
+    (
+      await api.post(`/api/spending/close/${id}`, { data: { basis: "diary", token: before.token } })
+    ).ok(),
+  ).toBe(true);
+  const path = `/v2/spending/analysis?month=${selected}`;
+  await page.goto(path);
+  const queue = page.getByRole("button", { name: /Крупные и неразобранные/ });
+  await queue.click();
+  const large = page.getByRole("button", { name: "Разобрать операцию 2" });
+  await large.focus();
+  await large.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Настройки разбора" });
+  await expect(dialog).toContainText(/разница 31\s000,53/);
+  await dialog.getByLabel("Запись отчёта «Жильё»").selectOption("false");
+  await dialog.getByLabel("Категория для разбора").fill("Личная покупка");
+  await dialog.getByLabel("Тип для разбора").selectOption("comfortable");
+  await dialog.getByLabel("Регулярность").selectOption("one_off");
+  await dialog.getByLabel("Событие").fill("Тестовая поездка");
+  await page.route(
+    "**/api/spending/analysis/2019-10",
+    async (route) => {
+      if (route.request().method() === "PUT") await route.continue();
+      else await route.abort();
+    },
+    { times: 2 },
+  );
+  await dialog.getByRole("button", { name: "Сохранить" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("не удалось проверить результат");
+  await dialog.getByRole("button", { name: "Проверить сохранение" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(large).toBeFocused();
+  await page.reload();
+  await expect(page.locator("#analysis-lines")).toContainText("Самостоятельная покупка");
+  await expect(page.locator("#analysis-lines")).toContainText("Тестовая поездка");
+  const labels = page.locator("#diary-export-labels");
+  await labels.locator("summary").click();
+  const privateCategory = labels.getByRole("row").filter({ hasText: "Личная покупка" });
+  await privateCategory.getByRole("button", { name: "Выбрать название" }).click();
+  await dialog.getByLabel("Безопасное название").selectOption("Спорт");
+  await dialog.getByRole("button", { name: "Показать изменения" }).click();
+  await expect(dialog).toContainText("Личная покупка → Спорт");
+  await dialog.getByRole("button", { name: "Сохранить" }).click();
+  await expect(privateCategory).toContainText("Спорт");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("link", { name: "К операциям" }).click();
+  await page.goBack();
+  await expect(page).toHaveURL(/analysis\?month=2019-10/);
+  await expect(page.locator("#analysis-lines")).toContainText("Личная покупка");
+  const after = await (await api.get(`/api/spending/close/${id}`)).json();
+  expect(after).toMatchObject({
+    basis: "diary",
+    changed: false,
+    report_kopecks: 3150053,
+    diary_kopecks: 3150053,
+  });
+});
+
 test("Sber PDF to a reviewed draft, then download both reports", async ({ page }) => {
   test.setTimeout(90_000);
   page.setDefaultTimeout(9500);

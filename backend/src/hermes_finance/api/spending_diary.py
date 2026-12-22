@@ -79,20 +79,31 @@ class AnalysisGroup(AnalysisChange):
 
 class AnalysisMark(AnalysisGroup):
     kind: Literal["mark"]
+    category: str | None = Field(default=None, max_length=128)
+    expense_type: Literal["mandatory", "comfortable", "other"] | None = None
+    payment_part: bool | None = None
     cadence: Literal["regular", "subscription", "one_off", "unknown"] | None = None
     mortgage: Literal["payment", "principal", "interest", "early", "other"] | None = None
     event: str | None = Field(default=None, max_length=80)
     refund_of: str | None = Field(default=None, pattern=r"^[0-9]{4}-[0-9]{2}:e[1-9][0-9]*$")
 
 
+class AnalysisLabel(AnalysisChange):
+    kind: Literal["label"]
+    ref: str = Field(pattern=r"^c[1-9][0-9]{0,8}$")
+    label: str | None = Field(max_length=64)
+
+
 @router.post("/analysis/{month}/preview")
-def preview_analysis_group(session: SessionDep, month: str, body: AnalysisGroup):
+def preview_analysis_group(session: SessionDep, month: str, body: AnalysisGroup | AnalysisLabel):
     return _call(session, lambda: edit_analysis(session, month, body.model_dump(), preview=True))
 
 
 @router.put("/analysis/{month}")
 def save_analysis(
-    session: SessionDep, month: str, body: AnalysisThreshold | AnalysisMark | AnalysisGroup
+    session: SessionDep,
+    month: str,
+    body: AnalysisThreshold | AnalysisMark | AnalysisGroup | AnalysisLabel,
 ):
     return _call(session, lambda: edit_analysis(session, month, body.model_dump()), write=True)
 
@@ -618,6 +629,8 @@ def category(category_id: int, request: CategoryRequest, session: SessionDep):
                 "Категория с таким именем уже существует; используйте соответствие категорий"
             )
         obj.name, obj.expense_type = request.name.strip(), request.expense_type
+        if "expense_type" in request.model_fields_set:
+            obj.type_selected = True
         # name_key is the immutable source alias; rename retains original bank/manual matching.
         return {"id": obj.id, "name": obj.name, "expense_type": obj.expense_type}
 
@@ -639,6 +652,7 @@ def patch_category(category_id: int, request: CategoryPatch, session: SessionDep
         obj.name = name
         if request.expense_type is not None:
             obj.expense_type = request.expense_type
+            obj.type_selected = True
         session.flush()
         return dict(id=obj.id, name=obj.name, expense_type=obj.expense_type)
 

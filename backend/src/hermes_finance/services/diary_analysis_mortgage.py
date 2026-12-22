@@ -16,7 +16,7 @@ def _manual_mortgage(value):
 
 def payment_kind(item, op, linked, mark=None):
     """An owner-classified purchase or a confirmed report link, never merchant guessing."""
-    if item["amount_kopecks"] <= 0:
+    if item["amount_kopecks"] <= 0 or item.get("pending"):
         return None
     if mark and mark.mortgage:
         return None if mark.mortgage == "other" else mark.mortgage
@@ -26,6 +26,15 @@ def payment_kind(item, op, linked, mark=None):
         if _manual_mortgage(item["category"]):
             return "payment"
     return None
+
+
+def planned_type(kind, source_type, *, explicit=False, linked=None):
+    """A positive scheduled payment is mandatory unless the owner decided otherwise."""
+    if kind not in {"payment", "principal", "interest"} or explicit or source_type != "other":
+        return source_type
+    if linked and _manual_mortgage(linked.category):
+        return linked.expense_type
+    return "mandatory"
 
 
 class Mortgages:
@@ -99,6 +108,16 @@ class Mortgages:
             kind = item["mortgage"]
             value = item["value"]
             if not kind:
+                # Several debits can replace a single rounded report entry.
+                # Until the owner identifies their roles, neither declare the
+                # whole set paid nor add a second payment in the scenario.
+                if (
+                    entry
+                    and _manual_mortgage(entry.category)
+                    and item["edit"]["payment_part"] is None
+                    and item["edit"]["mortgage"] != "other"
+                ):
+                    candidate = True
                 if (
                     contract
                     and value > 0
@@ -116,7 +135,7 @@ class Mortgages:
             source = "bank" if item["source"] in diary.BANK_SOURCES else "manual"
             items[source].append(value)
             items[kind].append(value)
-        if not properties and not refs and not previous:
+        if not properties and not refs and not previous and not candidate:
             return None
         if any(op["effective_reason"] == "loan_payment" for op in result["exceptions"]):
             candidate = True

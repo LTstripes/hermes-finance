@@ -1,25 +1,31 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useState, useEffect, useRef } from "react";
+import { useState, useLayoutEffect, useRef } from "react";
 import { formatApiError } from "../../api/client";
 import {
   type AliasChange,
   type AnalysisChange,
   type FullAnalysis,
   type DiaryLine,
+  type ExportLabel,
+  type LabelChange,
   type GroupPreview,
   type Mark,
   previewGroup,
+  previewLabels,
   readAnalysis,
   saveAnalysis,
 } from "../../api/diaryAnalysis";
 import { Button, ConfirmDialog, Field, Input, Select } from "../../components/ui";
 import { formatMoney, formatMonthKey } from "../../lib/format";
 import { MonthNavigationGuard } from "../MonthNavigationGuard";
-import { shortDate } from "./common";
+import { shortDate, typeLabels, types } from "./common";
 import styles from "./Spending.module.css";
 
-export type EditTarget = DiaryLine | "threshold";
+export type EditTarget = DiaryLine | ExportLabel | "threshold";
 const clear: Mark = {
+  category: null,
+  expense_type: null,
+  payment_part: null,
   cadence: null,
   event: null,
   group_name: null,
@@ -54,7 +60,10 @@ export function DiaryEditDialog({
   const cache = useQueryClient();
   const dialog = useRef<HTMLDialogElement>(null);
   const [discard, askDiscard] = useState(false);
-  const row = target === "threshold" ? null : target;
+  const row = target !== "threshold" && "edit" in target ? target : null;
+  const label = target !== "threshold" && "choice" in target ? target : null;
+  const [choice, setChoice] = useState(label?.choice ?? "");
+  const [labels, setLabels] = useState<ExportLabel[] | null>(null);
   const [draft, setDraft] = useState<Mark>(row?.edit ?? clear);
   const [removeLink, setRemoveLink] = useState(false);
   const disputed = row?.reason === "lost_link" || row?.reason.startsWith("refund_");
@@ -66,16 +75,19 @@ export function DiaryEditDialog({
   const [error, setError] = useState("");
   const [accepted, setAccepted] = useState<string | null>(null);
   const [started, setStarted] = useState(false);
-  const dirty = row
-    ? alias
-      ? group !== (row.alias_group ?? "")
-      : removeLink || JSON.stringify(row.edit) !== JSON.stringify(draft)
-    : threshold !== initial.life.threshold;
+  const dirty = label
+    ? choice !== (label.choice ?? "")
+    : row
+      ? alias
+        ? group !== (row.alias_group ?? "")
+        : removeLink ||
+          (Object.keys(clear) as (keyof Mark)[]).some((key) => row.edit[key] !== draft[key])
+      : threshold !== initial.life.threshold;
   const hasRefund = Boolean(draft.refund_of);
   const isNegative = row?.amount.startsWith("-");
   const { editor, month } = initial;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = dialog.current;
     node?.showModal();
     return () => node?.close();
@@ -98,7 +110,11 @@ export function DiaryEditDialog({
   function aliasInput(): AliasChange {
     return { kind: "alias", ref: row?.ref ?? "", group_name: group.trim() || null };
   }
+  function labelInput(): LabelChange {
+    return { kind: "label", ref: label?.ref ?? "", label: choice || null };
+  }
   function change(): AnalysisChange {
+    if (label) return labelInput();
     if (!row)
       return {
         kind: "threshold",
@@ -113,6 +129,10 @@ export function DiaryEditDialog({
     busy(true);
     let revision = accepted;
     try {
+      if (label && !labels) {
+        setLabels((await previewLabels(initial, labelInput())).labels);
+        return;
+      }
       if (alias && !preview) {
         setPreview(await previewGroup(initial, aliasInput()));
         return;
@@ -160,7 +180,11 @@ export function DiaryEditDialog({
         <header className={styles.paymentHeader}>
           <div>
             <h2>
-              {row ? `${row.category} · ${formatMoney(row.amount)}` : "Порог крупных покупок"}
+              {label
+                ? "Название в выгрузке"
+                : row
+                  ? `${row.category} · ${formatMoney(row.amount)}`
+                  : "Порог крупных покупок"}
             </h2>
             {row && (
               <p>
@@ -180,7 +204,58 @@ export function DiaryEditDialog({
           </Button>
         </header>
         <fieldset disabled={pending || Boolean(accepted)}>
-          {!row ? (
+          {label ? (
+            <>
+              <p>
+                В дневнике «{label.category}». Сейчас в файле «{label.label}».
+              </p>
+              <Field label="Безопасное название" htmlFor="diary-safe-label">
+                <Select
+                  id="diary-safe-label"
+                  value={choice}
+                  onChange={(e) => {
+                    setLabels(null);
+                    setChoice(e.target.value);
+                    setError("");
+                  }}
+                >
+                  <option value="">По умолчанию</option>
+                  {editor.safe_labels.map((name) => (
+                    <option key={name}>{name}</option>
+                  ))}
+                </Select>
+                <small>
+                  Для этой категории во всех месяцах. Без выбора незнакомое название скрыто.
+                </small>
+              </Field>
+              {label.choice && choice && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setChoice("");
+                    setLabels(null);
+                    setError("");
+                  }}
+                >
+                  Отменить свой выбор
+                </Button>
+              )}
+              {labels && (
+                <div role="status">
+                  <strong>В следующей выгрузке</strong>
+                  {labels.map((entry, index) =>
+                    entry.ref === label.ref || entry.label !== editor.labels[index].label ? (
+                      <div key={entry.ref}>
+                        {entry.category} → {entry.label}
+                      </div>
+                    ) : null,
+                  )}
+                  <small>Совпавшие названия различаются по номеру только в этом файле.</small>
+                </div>
+              )}
+            </>
+          ) : !row ? (
             <Field label="Сумма от, ₽" htmlFor="diary-limit">
               <Input
                 id="diary-limit"
@@ -245,8 +320,73 @@ export function DiaryEditDialog({
               )}
               {!hasRefund && (
                 <>
+                  {!alias && row.payment && !isNegative && (
+                    <Field htmlFor="diary-part" label={`Запись отчёта «${row.payment.category}»`}>
+                      <small>
+                        {row.payment.automatic
+                          ? "По запомненному получателю"
+                          : "По подтверждённой связи"}{" "}
+                        · в отчёте {formatMoney(row.payment.report)} · списаний {row.payment.count}{" "}
+                        на {formatMoney(row.payment.paid)} · разница{" "}
+                        {formatMoney(row.payment.difference)}.
+                      </small>
+                      <Select
+                        id="diary-part"
+                        value={draft.payment_part === null ? "" : String(draft.payment_part)}
+                        onChange={(e) =>
+                          edit({ payment_part: e.target.value ? e.target.value === "true" : null })
+                        }
+                      >
+                        <option value="">
+                          {row.payment.count > 1 || row.payment.automatic
+                            ? "Назначение не подтверждено"
+                            : "По подтверждённой записи"}
+                        </option>
+                        <option value="true">Часть этого платежа</option>
+                        <option value="false">Самостоятельная покупка</option>
+                      </Select>
+                      <small>
+                        Меняется только разбор. Сумма отчёта уже заменена списаниями один раз.
+                      </small>
+                    </Field>
+                  )}
                   {!alias && (
                     <div className={styles.scheduleFields}>
+                      <Field htmlFor="diary-category" label="Категория для разбора">
+                        <Input
+                          id="diary-category"
+                          list="diary-category-names"
+                          maxLength={128}
+                          value={draft.category ?? ""}
+                          placeholder={row.base_category}
+                          onChange={(e) => edit({ category: e.target.value || null })}
+                        />
+                        <datalist id="diary-category-names">
+                          {editor.labels.map((entry) => (
+                            <option key={entry.ref} value={entry.category} />
+                          ))}
+                        </datalist>
+                      </Field>
+                      <Field htmlFor="diary-class" label="Тип для разбора">
+                        <Select
+                          id="diary-class"
+                          value={draft.expense_type ?? ""}
+                          onChange={(e) =>
+                            edit({ expense_type: (e.target.value || null) as Mark["expense_type"] })
+                          }
+                        >
+                          <option value="">По текущим правилам</option>
+                          {types.map((value) => (
+                            <option key={value} value={value}>
+                              {typeLabels[value]}
+                            </option>
+                          ))}
+                        </Select>
+                        <small>
+                          В дневнике · {typeLabels[row.source_type]}
+                          {row.report_type && ` · в отчёте · ${typeLabels[row.report_type]}`}
+                        </small>
+                      </Field>
                       <Field htmlFor="diary-cadence" label="Регулярность">
                         <Select
                           id="diary-cadence"
@@ -342,7 +482,7 @@ export function DiaryEditDialog({
                   )}
                 </>
               )}
-              {!alias && Object.values(row.edit).some(Boolean) && (
+              {!alias && Object.values(row.edit).some((value) => value !== null) && (
                 <Button type="button" variant="ghost" onClick={() => setDraft(clear)}>
                   Убрать личные пометки
                 </Button>
@@ -372,7 +512,7 @@ export function DiaryEditDialog({
               ? "Проверить сохранение"
               : pending
                 ? "Проверяем…"
-                : alias && !preview
+                : (alias && !preview) || (label && !labels)
                   ? "Показать изменения"
                   : started && error
                     ? "Повторить"
