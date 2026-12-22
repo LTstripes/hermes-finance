@@ -200,9 +200,38 @@ def _quote(session, position, month, instrument):
     }
 
 
-def _derived_stock_price(session, snap, month):
+def _delivered_stock_matches(snap, month, holding):
+    """Require the linked month-end evidence for this stock, including PDF controls."""
+    if (
+        not holding
+        or holding.key != (snap.account_id, snap.instrument_id)
+        or holding.reasons
+        or holding.result_gaps
+        or holding.snapshot_conflict
+        or not holding.reconciliation
+        or holding.reconciliation["quantity_matches"] is not True
+        or month.snapshot_date != month.period_end
+        or snap.bond_nkd_basis != "not_applicable"
+        or not snap.market_value_kopecks
+        or snap.market_value_kopecks < 0
+    ):
+        return False
+    analysis = holding.month_analysis
+    return bool(
+        analysis
+        and analysis.closing_date == month.period_end
+        and analysis.coverage["quantity"].complete
+        and not analysis.closing.reason_codes
+        and analysis.closing.date == month.period_end
+        and analysis.closing.quantity == snap.quantity
+        and analysis.closing.reported_value_kopecks == snap.market_value_kopecks
+        and analysis.closing.economic_value_kopecks == snap.market_value_kopecks
+    )
+
+
+def _derived_stock_price(session, snap, month, holding=None):
     """A display ratio over the confirmed statement, never an input to quote comparisons."""
-    from hermes_finance.services.flow_values import position_value
+    from hermes_finance.services.flow_values import position_value, stock_display_statement_matches
 
     if (
         snap.price_source != "broker_statement_native"
@@ -214,7 +243,13 @@ def _derived_stock_price(session, snap, month):
         or snap.quantity <= 0
     ):
         return None
-    full, _ = position_value(session, snap, month)
+    full, reason = position_value(session, snap, month)
+    if (
+        reason == "statement_unconfirmed"
+        and _delivered_stock_matches(snap, month, holding)
+        and stock_display_statement_matches(session, month, snap.account_id)
+    ):
+        full = snap.market_value_kopecks
     if not full:
         return None
     with localcontext() as ctx:
@@ -417,7 +452,7 @@ def _portfolio(session, sections, review, accounts, instruments, summarized):
             and item["market_value"]["value"] is not None
         ):
             item["position_basis"]["derived_unit_price"] = _derived_stock_price(
-                session, snap, review.month
+                session, snap, review.month, holding
             )
         if not snap.quantity:
             continue

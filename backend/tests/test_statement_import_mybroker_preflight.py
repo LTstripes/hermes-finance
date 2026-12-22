@@ -2659,6 +2659,200 @@ def test_investment_persistent_replacement_requires_explicit_preview_confirmatio
     )
 
 
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "price",
+        "quantity",
+        "precision",
+        "no_plan",
+        "duplicated",
+        "debit",
+        "conflicting_debit",
+        "cash_date",
+        "delivery_date",
+        "no_date",
+        "different_account",
+        "other_isin",
+        "opening",
+        "repo",
+        "observed_cash",
+        "pdf_date",
+    ],
+)
+def test_pdf_forward_valuation_matches_only_exact_future_delivery(fault):
+    from dataclasses import replace
+
+    service, doc, raw, report, money = investment_case()
+    p = doc["positions"][0]
+    p["forward_quantity"] = "12"
+    account = doc["filename_account"]
+    key = (account, p["isin"])
+    t = doc["trades"][0]
+    pending = {
+        **t,
+        "section": "pending",
+        "state": "pending",
+        "identity": "future",
+        "ids": ["9000011", "9000022"],
+        "cash_legs": [],
+        "cash_available": False,
+        "settlement_date": "2030-02-01",
+        "depo_settlement_date": "2030-02-02",
+        "core": {**t["core"], "quantity": "2"},
+    }
+    if fault != "no_plan":
+        doc["trades"].append(pending)
+    observed = ("13" if fault == "quantity" else "12", 132001 if fault == "price" else 132000)
+    if fault == "different_account":
+        key = ("9876543", p["isin"])
+    if fault == "precision":
+        t["core"]["quantity"] = "10.00000000000000000000000000001"
+    if fault == "duplicated":
+        pending["ids"] = t["ids"]
+    if fault == "other_isin":
+        pending["core"]["isin"] = "RU000A000001"
+    if fault in {"debit", "conflicting_debit"}:
+        money[0]["operation"] = "Расчеты по сделке 9000011"
+        money[0]["native_token"] = None if fault == "debit" else "9022211"
+    if fault == "observed_cash":
+        pending["cash_available"] = True
+    if fault == "cash_date":
+        pending["settlement_date"] = "2030-01-31"
+    if fault == "delivery_date":
+        pending["depo_settlement_date"] = "2030-01-31"
+    if fault == "no_date":
+        pending["depo_settlement_date"] = None
+    if fault == "repo":
+        pending["repo_observed"] = True
+    if fault == "opening":
+        p["beginning_actual_quantity"] = "1"
+    if fault == "pdf_date":
+        report = replace(report, end=date(2030, 2, 1))
+    report = replace(report, positions={key: observed})
+    analyses = {}
+    service._interval(doc, raw, report, money, {}, {}, False, analyses=analyses)
+    a = analyses[p["isin"]]
+    assert ("pdf_xml_position_mismatch" in a.reason_codes) == (fault is not None)
+    assert a.closing.quantity == 10 and a.closing.reported_value_kopecks == 110000
+    assert not any(leg.date > a.closing_date for e in a.events for leg in e.cash_legs)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "absent",
+        "nonzero",
+        "different_account",
+        "no_sale",
+        "incomplete",
+        "pending",
+        "no_value",
+        "no_forward",
+    ],
+)
+def test_closed_pdf_sale_only_confirms_an_explicit_reconciled_zero(fault):
+    from dataclasses import replace
+
+    service, doc, raw, report, money = investment_case()
+    p = doc["positions"][0]
+    p.update(
+        beginning_actual_quantity="10",
+        beginning_value="1000",
+        actual_quantity="0",
+        forward_quantity="0",
+        ending_value="0",
+    )
+    doc["trades"][0]["core"]["quantity"] = "-10"
+    key = (doc["filename_account"], p["isin"])
+    closed = (
+        set()
+        if fault == "absent"
+        else {("9876543", p["isin"]) if fault == "different_account" else key}
+    )
+    if fault == "no_sale":
+        doc["trades"][0]["core"]["quantity"] = "10"
+    if fault == "incomplete":
+        p["beginning_actual_quantity"] = "11"
+    if fault == "pending":
+        doc["trades"].append(dict(doc["trades"][0], section="pending", state="pending"))
+    if fault == "no_value":
+        p["ending_value"] = None
+    if fault == "no_forward":
+        p["forward_quantity"] = None
+    report = replace(
+        report,
+        positions={key: ("1", 100)} if fault == "nonzero" else {},
+        closed_isins=frozenset(closed),
+    )
+    analyses = {}
+    service._interval(doc, raw, report, money, {}, {}, False, analyses=analyses)
+    a = analyses[p["isin"]]
+    assert ("pdf_xml_position_mismatch" in a.reason_codes) == (fault is not None)
+    assert a.closing.quantity == 0 and a.closing.reported_value_kopecks == 0
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_repeated_settled_identity_cannot_explain_a_pdf_position(closed):
+    from dataclasses import replace
+
+    service, doc, raw, report, money = investment_case()
+    pos = doc["positions"][0]
+    key = (doc["filename_account"], pos["isin"])
+    recorded = doc["trades"][0]
+    recorded["core"]["quantity"] = "-5" if closed else "5"
+    doc["trades"].append(deepcopy(recorded))
+    if closed:
+        pos.update(
+            beginning_actual_quantity="10",
+            beginning_value="1000",
+            actual_quantity="0",
+            forward_quantity="0",
+            ending_value="0",
+        )
+        report = replace(report, positions={}, closed_isins=frozenset({key}))
+    else:
+        pos["forward_quantity"] = "12"
+        report = replace(report, positions={key: ("12", 132000)})
+        doc["trades"].append(
+            {
+                **recorded,
+                "section": "pending",
+                "state": "pending",
+                "identity": "future",
+                "ids": ["9000011", "9000022"],
+                "cash_legs": [],
+                "cash_available": False,
+                "settlement_date": "2030-02-01",
+                "depo_settlement_date": "2030-02-02",
+                "core": {**recorded["core"], "quantity": "2"},
+            }
+        )
+    assert not service._explained_position_difference(
+        doc,
+        report,
+        pos,
+        report.positions.get(key),
+        start=date(2029, 12, 31),
+        end=date(2030, 1, 31),
+        issues=set(),
+        money=money,
+    )
+    doc["trades"][1].update(identity="independent", ids=["9090011", "9090022"])
+    assert service._explained_position_difference(
+        doc,
+        report,
+        pos,
+        report.positions.get(key),
+        start=date(2029, 12, 31),
+        end=date(2030, 1, 31),
+        issues=set(),
+        money=money,
+    )
+
+
 def test_investment_same_native_id_in_pending_section_is_not_material_execution_conflict():
     from hermes_finance.services.source_report_preview import _trade_comparison_key
 
@@ -3389,6 +3583,37 @@ def test_investment_redemption_is_principal_with_exact_cancellation(monkeypatch)
     assert s["components"]["coupons"]["value"] == "1000"
     assert not s["reason_codes"]
 
+    # A complete quantity bridge through redemption is not a sale, even if
+    # the same issue appears in the PDF's closed transactions.
+    doc["positions"][0].update(
+        beginning_actual_quantity="10", beginning_value="1000", forward_quantity="0"
+    )
+    doc["trades"] = []
+    doc["rub_money"][0]["ending_amount"] = "1010"
+    monkeypatch.setattr(
+        service,
+        "_native",
+        lambda *_, **__: ([], names, {}, [(ACCOUNT, "RU000A000000", day, Decimal(-10))]),
+    )
+    closed_report = replace(
+        report,
+        positions={},
+        closed_isins=frozenset({("1234567", "RU000A000000")}),
+        closing={"1234567": 101000},
+    )
+    only_redemption = service._interval(
+        doc,
+        raw,
+        closed_report,
+        [coupon, redemption],
+        {"coupon": ("RU000A000000", security.reg_number)},
+        {},
+        False,
+    )
+    reasons = only_redemption["instruments"][0]["reason_codes"]
+    assert "quantity_bridge_mismatch" not in reasons
+    assert "pdf_xml_position_mismatch" in reasons
+
 
 @pytest.mark.parametrize(
     "change,reason",
@@ -3806,6 +4031,7 @@ def test_disclosure_preserves_decimal_lexemes_and_missing_costs():
 @pytest.mark.parametrize(
     "revision",
     [
+        "source_investment_semantics_v37",
         "source_investment_semantics_v33",
         "source_investment_semantics_v26",
         "source_investment_semantics_v25",
@@ -3853,6 +4079,7 @@ def test_reviewed_legacy_proof_read_transition_preserves_economics_and_evidence(
 @pytest.mark.parametrize(
     "revision",
     [
+        "source_investment_semantics_v37",
         "source_investment_semantics_v33",
         "source_investment_semantics_v26",
         "source_investment_semantics_v25",

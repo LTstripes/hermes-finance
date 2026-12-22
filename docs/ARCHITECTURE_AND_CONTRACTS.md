@@ -7881,7 +7881,28 @@ events even when a proof covers the same interval. Analytical coupon mappings
 are not added to legacy AI `source_returns` or `returns_overall` details. A
 current proof's instrument-specific PDF position conflict remains effective
 when its closing boundary lies within or at the boundary of the selected
-period, including a period spanning multiple originals. A proven zero position
+period, including a period spanning multiple originals.
+
+Revision v38 compares the current MyBroker XML and investment PDF at the
+same account, ISIN and closing date. Two differences in presentation have
+narrow exceptions. Both require an exact XML quantity bridge from
+uniquely identified ordinary executions. REPO and redemption cannot
+stand in for sale evidence.
+
+- An explicitly closed PDF trade can explain an omitted position when the
+  XML has a positive opening quantity, zero actual and forward units, an
+  explicit zero value and no pending trade for that security.
+- A PDF forward balance above a positive delivered balance must agree with
+  the XML forward quantity and have exactly the same value per unit. Only
+  uniquely identified pending RUB purchases with both planned dates after
+  the cutoff and no posted cash can explain the entire difference.
+  Only the actual XML quantity and valuation enter the current position.
+
+All independent cash, income, source and account controls remain in effect.
+Prior v37 proofs require unchanged dependencies. Reading an existing receipt
+does not modify its evidence or confirm a settlement.
+
+A proven zero position
 may fill a missing source value at the same boundary only when the current
 proof independently establishes that zero without a conflict. A current PDF
 payout contradiction also remains effective on every intersecting payout interval,
@@ -15469,7 +15490,17 @@ MyBroker bond trade includes accrued interest in T and carries its fee
 separately. No trade implies the price basis of a closing position.
 
 `derived_unit_price` identifies the eligible stock ratio of reported value
-to positive quantity and carries its date and scale. Gold history currentness
+to positive quantity and carries its date and scale. An unsettled account
+may expose this display ratio when a single verified monthly statement
+has only future purchases pending with reconciled forward quantities.
+Delivered trades must have their own dated settlement posting. Uncertain
+allocation of a separate commission cannot change the closing mark.
+The linked stock needs a separately reconciled delivered quantity and
+value at month end. Account
+valuation, return eligibility, bond prices and quote comparisons retain
+their regular requirements.
+
+Gold history currentness
 checks the dependencies of the FIFO calculation. `valuation_coverage` gives
 its confirmation horizon and the latest snapshot and price dates. The saved
 average-cost result stays separate. A carry reason requires explicit evidence.

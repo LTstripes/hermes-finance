@@ -9,6 +9,7 @@ from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, localcontext
+from fractions import Fraction
 from xml.etree import ElementTree as ET
 
 from hermes_finance.domain.instrument_return import (
@@ -652,6 +653,121 @@ def parse_source_blockers(root):
     )
 
 
+def _explained_position_difference(
+    document, report, position, observed, *, start, end, issues, money
+):
+    """Check two different report presentations against the delivered XML balance.
+
+    A PDF sale alone does not close a position. A planned quantity alone
+    does not prove a valuation. In either case retain the XML endpoints,
+    cash legs, account controls and all unrelated proof restrictions.
+    """
+    if (
+        document.get("parser") != "mybroker-s1-v2"
+        or report.end != end
+        or report.start > start + timedelta(days=1)
+        or document.get("endpoint_blockers")
+        or document.get("endpoint_conflicts")
+        or issues
+        & {
+            "pdf_position_date_invalid",
+            "pdf_position_date_missing",
+            "pdf_position_invalid",
+            "pdf_account_period_invalid",
+            "native_account_conflict",
+            "native_settlement_unavailable",
+            "native_settlement_outside_period",
+            "repo_position_open_at_boundary",
+            "unresolved_native_security_movement",
+        }
+        or any(
+            position.get(key) is None
+            for key in (
+                "actual_quantity",
+                "forward_quantity",
+                "beginning_actual_quantity",
+                "ending_value",
+            )
+        )
+    ):
+        return False
+    isin = position["isin"]
+    opening = Decimal(position["beginning_actual_quantity"])
+    actual = Decimal(position["actual_quantity"])
+    forward = Decimal(position["forward_quantity"])
+    value = _minor(position["ending_value"])
+    if opening < 0 or actual < 0:
+        return False
+
+    # Sum the original signed quantities before any Decimal rounding.
+    # Only ordinary deliveries can establish this particular bridge.
+    ids = Counter(i for t in document["trades"] for i in t.get("ids", ()))
+    delivered = Fraction(opening)
+    pending = []
+    for trade in document["trades"]:
+        core = trade["core"]
+        if core["isin"] != isin:
+            continue
+        if (
+            trade.get("repo_observed")
+            or not trade.get("identity")
+            or len(trade.get("ids", ())) != 2
+            or any(not i or ids[i] != 1 for i in trade["ids"])
+            or core["currency"] != "RUB"
+            or not start < date.fromisoformat(core["trade_time"][:10]) <= end
+        ):
+            return False
+        if trade["section"] == "completed":
+            # _interval has already rejected missing or out-of-period dates.
+            delivered += Fraction(Decimal(core["quantity"]))
+        else:
+            pending.append(trade)
+    if delivered != actual:
+        return False
+    if observed is None:
+        return (
+            (document["filename_account"], isin) in report.closed_isins
+            and opening > 0
+            and actual == forward == value == 0
+            and not pending
+        )
+    if (
+        actual <= 0
+        or value <= 0
+        or not pending
+        or forward <= actual
+        or Decimal(observed[0]) != forward
+        or value * Fraction(forward) != observed[1] * Fraction(actual)
+    ):
+        return False
+
+    # A future delivery must not claim any posted cash or share
+    # identifiers with another execution, including a different security.
+    posted = {row.get("primary_id") for row in document["money"]}
+    for row in money:
+        posted.add(_money_trade_token(row))
+        posted.add(_money_trade_token({"operation": row["operation"]}))
+    expected = Fraction(actual)
+    for trade in pending:
+        core = trade["core"]
+        quantity = Decimal(core["quantity"])
+        if (
+            trade["section"] != "pending"
+            or trade["state"] != "pending"
+            or any(i in posted for i in trade["ids"])
+            or trade.get("cash_legs")
+            or trade.get("cash_available")
+            or quantity <= 0
+            or any(
+                not trade.get(key) or date.fromisoformat(trade[key]) <= end
+                for key in ("settlement_date", "depo_settlement_date")
+            )
+        ):
+            return False
+        expected += Fraction(quantity)
+    return expected == forward
+
+
 def _interval(
     document,
     payload,
@@ -1109,7 +1225,17 @@ def _interval(
                 why.add("zero_quantity_value_conflict")
             observed = report.positions.get((account, isin))
             if observed is None or Decimal(observed[0]) != q1 or observed[1] != v1:
-                why.add("pdf_xml_position_mismatch")
+                if redemptions[isin] or not _explained_position_difference(
+                    document,
+                    report,
+                    p,
+                    observed,
+                    start=start,
+                    end=end,
+                    issues=why,
+                    money=money,
+                ):
+                    why.add("pdf_xml_position_mismatch")
         elif inception and (account, isin) in report.closed_isins:
             q0 = Decimal(0)
             q1 = qdelta[isin] + redemptions[isin]

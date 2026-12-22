@@ -45,7 +45,8 @@ _SCOPED_PAYOUTS_REVISION = "source_investment_semantics_v34"
 _FLOW_REVIEW_REVISION = "source_investment_semantics_v35"
 _REVIEWED_FEE_REVISION = "source_investment_semantics_v36"
 _SETTLEMENT_REVISION = "source_investment_semantics_v37"
-SEMANTICS_REVISION = _SETTLEMENT_REVISION
+_PDF_BOUNDARY_REVISION = "source_investment_semantics_v38"
+SEMANTICS_REVISION = _PDF_BOUNDARY_REVISION
 _V29_COMPAT_CODE = _ACCOUNT_ADJUSTMENTS_REVISION
 _V30_COMPAT_CODE = _PAYOUT_RECONCILIATION_REVISION
 _V28_COMPAT_CODE = "source_investment_semantics_v28"
@@ -72,6 +73,7 @@ def uses_statement_account_adjustments(*, preview: bool) -> bool:
         _FLOW_REVIEW_REVISION,
         _REVIEWED_FEE_REVISION,
         _SETTLEMENT_REVISION,
+        _PDF_BOUNDARY_REVISION,
     }
 
 
@@ -459,6 +461,7 @@ def _snapshot(
             _FLOW_REVIEW_REVISION,
             _REVIEWED_FEE_REVISION,
             _SETTLEMENT_REVISION,
+            _PDF_BOUNDARY_REVISION,
         }
     ):
         # V9 retains additional uncounted native Money observations and marks
@@ -542,7 +545,10 @@ def _snapshot(
         # V37 separates unsettled and closed instrument projections and
         # allocates fees using matched executions. All V36 account operands
         # must still match the current dependency calculation byte for byte.
+        # V38 compares the delivered XML balance to the same PDF basis.
+        # Recompute the projection only over unchanged accepted operands.
         compatible_codes = (
+            _SETTLEMENT_REVISION,
             _REVIEWED_FEE_REVISION,
             _FLOW_REVIEW_REVISION,
             _SCOPED_PAYOUTS_REVISION,
