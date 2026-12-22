@@ -16,8 +16,18 @@ const reason = (codes: string[]) => {
   if (codes.includes("source_execution_not_accepted"))
     return "в выписке есть неподтверждённые исполнения";
   if (codes.includes("execution_not_current")) return "изменилось подтверждение исполнения";
-  if (codes.includes("settlement_date_unknown"))
-    return "нет подтверждённых дат расчётов и поставки";
+  if (codes.includes("position_closure_unconfirmed"))
+    return "полное закрытие позиции не подтверждено";
+  if (codes.includes("closing_position_snapshot_missing")) return "нет остатка на дату оценки";
+  if (codes.includes("cross_boundary_settlement"))
+    return "оплата и поставка попали в разные периоды";
+  if (codes.includes("accepted_execution_pending_unconfirmed"))
+    return "плановая дата прошла, подтверждения расчётов нет";
+  if (codes.includes("settlement_date_unknown")) return "не подтверждена дата оплаты или поставки";
+  if (codes.includes("execution_commission_basis_unknown"))
+    return "не удалось установить, входит ли комиссия в сумму сделки";
+  if (codes.includes("trade_nkd_basis_unknown"))
+    return "не удалось установить, входит ли НКД в сумму сделки";
   if (codes.includes("settlement_outside_return_period")) return "расчёты вышли за пределы истории";
   if (codes.includes("snapshot_return_quantity_conflict"))
     return "разные остатки в снимке и выписке";
@@ -93,7 +103,13 @@ function executionLabel(
   row: HoldingReconciliation["executions"][number],
   data: HoldingReconciliation,
 ) {
-  if (row.return_status === "pending") return "Ожидает расчётов";
+  if (row.reason_codes.includes("execution_retracted")) return "Подтверждение отозвано";
+  if (row.reason_codes.includes("cross_boundary_settlement"))
+    return "Оплата и поставка в разных периодах";
+  if (row.return_status === "pending")
+    return row.reason_codes.some((code) => code !== "awaiting_settlement")
+      ? `Ожидает расчётов — ${reason(row.reason_codes)}`
+      : "Ожидает расчётов, в остаток и результат не входит";
   if (row.return_status === "outside_period") return "Расчёты за пределами периода";
   if (row.return_status === "unavailable") return `Не учтено — ${reason(row.reason_codes)}`;
   if (row.delivery_date && row.delivery_date > data.snapshot_date) return "Поставка после снимка";
@@ -153,6 +169,7 @@ export function ExecutionCheck({ account }: { account: InstrumentCard["accounts"
           "in_kind_value_unverified",
           "return_endpoint_unavailable",
           "instrument_currency_or_type_conflict",
+          "position_closure_unconfirmed",
         ].includes(code),
       ) && <p className={styles.caveat}>Ограничение расчёта — {reason(data.reason_codes)}.</p>}
       <p>
@@ -160,6 +177,8 @@ export function ExecutionCheck({ account }: { account: InstrumentCard["accounts"
         {money(data.recorded_value_kopecks)}. Для расчёта доходности
         {data.return_value_date && ` на ${dateLabel(data.return_value_date)}`} —{" "}
         {money(data.return_value_kopecks)}.
+        {data.closing_basis === "proved_closed" &&
+          " На конец периода выписка подтверждает нулевой остаток."}
       </p>
       {data.executions.length > 0 && (
         <div className={styles.scroll}>

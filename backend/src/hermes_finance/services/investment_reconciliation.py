@@ -19,6 +19,7 @@ from hermes_finance.services.ai_analysis_bundle import _select_current
 from hermes_finance.services.ai_review_clean_returns import _account_details, _payments
 from hermes_finance.services.ai_review_monthly import monthly_executions
 from hermes_finance.services.ai_source_returns import decimal_quantity
+from hermes_finance.services.clean_instrument_return import proved_empty
 from hermes_finance.services.clean_purchase_returns import purchase_identity
 from hermes_finance.services.instruments import list_instruments
 from hermes_finance.services.investment_executions import match_event, trade_events
@@ -212,7 +213,7 @@ def _holdings(session, overview, sources, exact, months, month, *, isin=None, co
     return rows
 
 
-def _trace(trade, holding, execution_ref, instrument):
+def _trace(trade, holding, execution_ref, instrument, cutoff):
     evidence, core = trade["evidence"], trade["core"]
     active = trade["acceptance_state"] == "active" and not trade["conflicts"]
     event = holding.trade_events.get(trade["source_identity"]) if holding else None
@@ -221,11 +222,20 @@ def _trace(trade, holding, execution_ref, instrument):
     cash = evidence.get("settlement_date") if active else None
     delivery = evidence.get("depo_settlement_date") if active else None
     status = "unavailable"
-    if not active:
+    if trade["acceptance_state"] == "retracted":
+        issues.add("execution_retracted")
+    elif not active:
         issues.add("execution_not_current")
     elif evidence["lifecycle"] == "pending":
         status = "pending"
         issues.add("awaiting_settlement")
+        plans = evidence.get("planned_dates") or {}
+        if not all(plans.get(key) for key in ("settlement_date", "depo_settlement_date")):
+            issues.add("settlement_date_unknown")
+        elif min(plans["settlement_date"], plans["depo_settlement_date"]) <= cutoff.isoformat():
+            issues.add("accepted_execution_pending_unconfirmed")
+        if event and any(leg.date <= cutoff for leg in event.cash_legs):
+            issues.add("cross_boundary_settlement")
     elif not cash or not delivery:
         issues.add("settlement_date_unknown")
     elif not instrument or not instrument.isin or instrument.isin != core["isin"]:
@@ -239,6 +249,8 @@ def _trace(trade, holding, execution_ref, instrument):
     ):
         status = "outside_period"
         issues.add("settlement_outside_return_period")
+        if any(str(holding.period[0]) < day <= str(holding.period[1]) for day in (cash, delivery)):
+            issues.add("cross_boundary_settlement")
     elif reason := match_event(event, core, evidence):
         issues.add(reason)
         if event:
@@ -305,7 +317,7 @@ def _reconcile(row, month, prior, movements):
         if source.closing_date == cutoff and source.closing.quantity is not None:
             if closing is None:
                 closing = source.closing.quantity
-                basis = "proved_closed" if closing == 0 else "statement"
+                basis = "statement"
             elif closing != source.closing.quantity:
                 reasons.add("snapshot_return_quantity_conflict")
         if (
@@ -326,9 +338,18 @@ def _reconcile(row, month, prior, movements):
     unknown = False
     for trace in row.executions:
         delivery = trace["delivery_date"]
-        if trace["return_status"] == "pending":
-            reasons.add("awaiting_settlement")
+        if "execution_retracted" in trace["reason_codes"]:
+            reasons.add("execution_retracted")
             continue
+        if trace["return_status"] == "pending":
+            reasons.update(trace["reason_codes"])
+            if set(trace["reason_codes"]) - {"awaiting_settlement"}:
+                row.result_gaps.update(trace["reason_codes"])
+                unknown = True
+            continue
+        if "cross_boundary_settlement" in trace["reason_codes"]:
+            reasons.add("cross_boundary_settlement")
+            row.result_gaps.add("cross_boundary_settlement")
         if delivery and delivery > end:
             reasons.add(
                 "settlement_after_period"
@@ -387,10 +408,35 @@ def _reconcile(row, month, prior, movements):
     matches = expected == closing if expected is not None and closing is not None else None
     if matches is False:
         reasons.add("accepted_quantity_mismatch")
+        row.result_gaps.add("accepted_quantity_mismatch")
     if "snapshot_return_quantity_conflict" in reasons:
         row.result_gaps.add("snapshot_return_quantity_conflict")
     if unknown and "source_execution_not_accepted" not in reasons:
         reasons.add("delivery_date_unknown")
+    if basis == "statement" and closing == 0:
+        if (
+            linked
+            and not row.snapshot_conflict
+            and not row.reasons
+            and matches is not False
+            and "awaiting_settlement" not in reasons
+            and not (
+                reasons
+                & {
+                    "execution_not_current",
+                    "cross_boundary_settlement",
+                    "settlement_date_unknown",
+                    "accepted_execution_missing_from_source",
+                    "accepted_execution_conflict",
+                    "non_trade_quantity_unknown",
+                }
+            )
+            and proved_empty(source, row.isin)
+        ):
+            basis = "proved_closed"
+        else:
+            reasons.add("position_closure_unconfirmed")
+            row.result_gaps.add("position_closure_unconfirmed")
     lots = row.item.get("purchases") or []
     for key in ("pnl", "buys", "sells"):
         reasons.update(row.item.get(key, {}).get("reason_codes", ()))
@@ -433,8 +479,27 @@ def _part(rows, key, *, valuation_date, same_period):
                     reasons.add("future_dated_price")
                 else:
                     value = snap.market_value_kopecks
+            elif (
+                row.reconciliation
+                and "position_closure_unconfirmed" in row.reconciliation["reason_codes"]
+            ):
+                reasons.add("position_closure_unconfirmed")
+            elif (
+                row.reconciliation
+                and row.reconciliation["closing_basis"] == "proved_closed"
+                and (row.month_analysis or row.analysis).closing_date == valuation_date
+            ):
+                # Independently confirmed month-end quantity and value. Never
+                # turn the missing snapshot itself into an observed position.
+                value = 0
             elif row.period[1] == valuation_date:
                 value = item.get("closing_value", {}).get("value")
+                if value == "0" and (
+                    not row.analysis
+                    or row.account_id is None
+                    or not proved_empty(row.analysis, row.isin)
+                ):
+                    reasons.add("position_closure_unconfirmed")
             else:
                 reasons.add("valuation_dates_differ")
         elif not same_period:
@@ -582,14 +647,16 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
         }
         extra = {
             identity: f"snapshot-account-{i}"
-            for i, identity in enumerate(sorted({a for a, _ in snapshots}), 1)
+            for i, identity in enumerate(sorted({a for a, _ in snapshots.keys() | prior.keys()}), 1)
         }
-        for key, snap in snapshots.items():
+        for key, snap in (prior | snapshots).items():
             instrument = catalogue[snap.instrument_id]
             issue = instrument.isin
             if not _compatible(instrument, snap.historical_instrument_type):
                 rejected_snapshots.add(key)
             if not issue or issue not in exact or (isin and issue != isin):
+                continue
+            if key not in snapshots and (key in linked or not snap.quantity):
                 continue
             if key not in linked:
                 if (
@@ -602,7 +669,9 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
                 ref = extra[snap.account_id]
                 holding = Holding(ref, *key, issue, {}, None)
                 holdings[ref, issue] = linked[key] = holding
-            if key in rejected_snapshots:
+            if key not in snapshots:
+                linked[key].reasons.add("closing_position_snapshot_missing")
+            elif key in rejected_snapshots:
                 linked[key].snapshot_conflict = True
             else:
                 linked[key].snapshot = snap
@@ -614,7 +683,9 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
             if instrument and instrument.id != key[1]:
                 instrument = None
             holding = linked.get(key)
-            trace, event = _trace(trade, holding, f"execution-{i}", instrument)
+            trace, event = _trace(
+                trade, holding, f"execution-{i}", instrument, _quantity_cutoff(month)
+            )
             trades.append((trade, trace, event, holding))
         movements = _non_trade_changes(session, month)
         with localcontext() as ctx:

@@ -10,9 +10,11 @@ import re
 from collections import defaultdict
 from dataclasses import replace
 from datetime import date, timedelta
-from decimal import Decimal, localcontext
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 from hermes_finance.domain.instrument_return import (
+    FEE_IN_AMOUNT,
+    FEE_OUTSIDE_AMOUNT,
     AccountReconciliation,
     CashLeg,
     Coverage,
@@ -33,6 +35,7 @@ from hermes_finance.services.source_money_classifications import (
 )
 from hermes_finance.services.source_monthly_returns import _money
 from hermes_finance.services.source_trade_identity import (
+    deferred_trade,
     repo_return_identities,
     trade_observation_conflict,
 )
@@ -521,6 +524,49 @@ def _reviewed_trade_commission(money, trade, proof, fee, settlement):
     )
 
 
+def _cash_balanced(document, account):
+    from hermes_finance.services.flow_partition import statement_balance
+
+    try:
+        return statement_balance(document, {account}) is True
+    except (MyBrokerError, ArithmeticError, KeyError, ValueError, TypeError):
+        return False
+
+
+def _stock_fee_split(trade, groups, principal, fee, cash_date, sign):
+    """Compare the exact execution price with independently posted cash.
+
+    A single net debit/credit can hold a fee even when the *printed trade
+    amount* excludes it. The original rows and S2 cash authority never change.
+    """
+    settlements, charges = groups.get("principal", ()), groups.get("commission", ())
+    if len(settlements) != 1 or len(charges) > 1 or groups.get("nkd"):
+        return False
+    core = trade["core"]
+    for role, rows in (("settlement", settlements), ("commission", charges)):
+        for row in rows:
+            raw = row["raw"]
+            if (
+                raw["kind"] != role
+                or raw["source_account"] != core["source_account"]
+                or raw["primary_id"] != trade["ids"][0]
+                or normalize_currency(raw["currency"]) != "RUB"
+                or row["flow"].event_date != cash_date
+                or row["trade_keys"] != {trade["identity"]}
+                or row["isin"] not in (None, core["isin"])
+                or not row["cash_balanced"]
+                or (role == "settlement" and row["flow"].classification != "trade_settlement")
+                or (
+                    role == "commission"
+                    and row["flow"].classification not in {"fee", "broker_fee_excluded"}
+                )
+            ):
+                return False
+    if charges and charges[0]["flow"].amount_kopecks != -fee:
+        return False
+    return settlements[0]["flow"].amount_kopecks == sign * principal - (0 if charges else fee)
+
+
 def read_events(
     session,
     views,
@@ -681,6 +727,11 @@ def read_events(
                 )
             )
 
+    cash_balanced = {
+        v["id"]: _cash_balanced(v["document"], native_account)
+        for v in views
+        if v["document"].get("money")
+    }
     money = []
     for key, observations in occurrences.items():
         confirmed = [o for o in observations if o[1].status == "confirmed"]
@@ -727,6 +778,7 @@ def read_events(
                 basis=basis,
                 reasons=reasons,
                 refs=refs,
+                cash_balanced=all(cash_balanced.get(v) for v in present),
                 owned=False,
                 account_only=all(
                     _account_cost_scope(o[2], o[1].classification, o[4]) for o in observations
@@ -961,12 +1013,50 @@ def read_events(
                 role == "commission" and _reviewed_trade_commission(m, trade, proof, fee, cash_date)
             ):
                 reasons.add("trade_money_classification_conflict")
-        if total is not None and cash_date:
+        attribution = "matched_money" if linked else "native_trade_settlement"
+        if not settled:
+            attribution = "pending_trade_plan"
+        if settled and total is not None and cash_date:
             # Money's native role/date replaces its corresponding cash component.
             expected = {
                 "principal": sign * (amount + (nkd if basis == "excludes_paid_nkd" else 0)),
                 "commission": -fee,
             }
+            split = False
+            price = _decimal(core.get("price"))
+            if (
+                kind == "stock"
+                and nkd == 0
+                and fee > 0
+                and price is not None
+                and price > 0
+                and all(
+                    v["document"].get("provider") == PROVIDER
+                    and v["document"].get("parser") == "mybroker-s1-v2"
+                    for v, _ in observations
+                )
+            ):
+                with localcontext() as context:
+                    context.prec = 200
+                    principal = int(
+                        (price * abs(qty) * 100).to_integral_value(rounding=ROUND_HALF_UP)
+                    )
+                net = principal - sign * fee
+                split = (
+                    not reasons
+                    and principal > 0
+                    and net > 0
+                    and amount in (principal, net)
+                    and execution <= min(cash_date, depo_date)
+                    and _stock_fee_split(trade, groups, principal, fee, cash_date, sign)
+                )
+                if split:
+                    attribution = FEE_OUTSIDE_AMOUNT if amount == principal else FEE_IN_AMOUNT
+                    expected["principal"] = sign * principal
+                elif amount == net:
+                    # A price difference alone cannot prove an embedded
+                    # charge. Applying a second fee may double count it.
+                    reasons.add("execution_commission_basis_unknown")
             # MyBroker bond BUY principal Money excludes NKD. Retain the trade's
             # native NKD at settlement unless an independently linked Money row
             # replaces it; this split creates no owner for anonymous NKD Money.
@@ -980,7 +1070,12 @@ def read_events(
                 expected["nkd"] = sign * nkd
             for role, value in expected.items():
                 rows = groups.get(role, [])
-                if rows:
+                if split and role == "principal" and not groups.get("commission"):
+                    # Split the verified net posting only here. Its fee is
+                    # represented by the single commission leg below.
+                    m = rows[0]
+                    legs.append(CashLeg(role, cash_date, value, -value, m["refs"], m["key"]))
+                elif rows:
                     if sum(m["flow"].amount_kopecks for m in rows) != value:
                         reasons.add("trade_money_cash_conflict")
                     for m in rows:
@@ -1046,7 +1141,7 @@ def read_events(
                 else "UNKNOWN",
                 face_value=_decimal(trade.get("face_value")),
                 face_value_date=execution if trade.get("face_value") else None,
-                attribution_basis="matched_money" if linked else "native_trade_settlement",
+                attribution_basis=attribution,
                 native_trade_amount_kopecks=amount,
                 native_total_basis=basis,
                 proof_dependency=_fingerprint(proof) if proof else None,
@@ -1293,11 +1388,15 @@ def endpoint(views, isin, day, kind, *, reviewed_basis=None):
 def analyse(views, isin, kind, start, end, events, references, gaps, *, reviewed_basis=None):
     opening = endpoint(views, isin, start, kind, reviewed_basis=reviewed_basis)
     closing = endpoint(views, isin, end, kind, reviewed_basis=reviewed_basis)
+    # Exclude a plan before deriving any coverage, cash or lot allocations.
+    # The normal quantity check still has to prove the delivered inventory.
+    observed_balance = closing.quantity is not None and closing.quantity > 0
     selected = tuple(
         e
         for e in events
         if e.isin in (isin, None)
         and e.attribution_basis != "account_only"
+        and not (observed_balance and deferred_trade(e, end))
         and (
             (e.event_date and start < e.event_date <= end)
             or (e.depository_settlement_date and start < e.depository_settlement_date <= end)

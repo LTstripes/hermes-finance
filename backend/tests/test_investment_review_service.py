@@ -10,7 +10,11 @@ import pytest
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator, FormatChecker
 from test_source_monthly_returns_service import snapshot
-from test_statement_import_broker_statement_provisional import FILENAME_APRIL, provisional_xml
+from test_statement_import_broker_statement_provisional import (
+    FILENAME_APRIL,
+    _add_money,
+    provisional_xml,
+)
 from test_statement_import_executed_trades import accept_source, promote
 from test_statement_import_mybroker import ACCOUNT, ISIN
 from test_statement_import_mybroker import database as database
@@ -835,3 +839,413 @@ def test_conflicting_second_snapshot_is_excluded_without_losing_first_account(da
     with database.session_factory() as session:
         sections = _report(session, april, purchases=False)
         assert sections["clean_returns"]["data"]["isin_summary"][0]["current_value"] == value
+
+
+def _dated_purchase(*, bond=False, settled=False, marker=None):
+    """The second execution on April 30 settles and delivers in May."""
+    amount = "102" if bond else "100"
+    if settled:
+        root = ET.fromstring(
+            _xml([(10, "1", amount)], beginning=("1", "120"), closing=("2", "260"), marker=marker)
+        )
+    else:
+        root = ET.fromstring(_xml([(9, "1", amount)], closing=("1", "120")))
+    position = root.find(".//m:Details[@ISIN1]", NS)
+    row = root.find(".//m:Details[@trade_no]", NS)
+    row.attrib.update(Price="100", bank_tax="1.25", summ_nkd="2" if bond else "0")
+    if bond:
+        position.attrib.update(active_type="Облигации", nominal="100")
+        row.set("nominal", "100")
+    ids = "10000000002\n2000000002"
+    if settled:
+        row.attrib.update(
+            trade_no=ids,
+            db_time="30.04.2030 10:00:00",
+            save_settlement_date="02.05.2030",
+            save_depo_settlement_date="03.05.2030",
+            settlement_time="02.05.2030 10:00:00",
+        )
+    else:
+        position.set("forward_rest", "2")
+        pending = ET.fromstring(provisional_xml(candidate_count=0, pending=True)).find(
+            "m:Trades/m:Report/m:Tablix3", NS
+        )
+        plan = pending.find(".//m:Details2", NS)
+        plan.attrib.update(
+            trade_no1=ids,
+            db_time2="30.04.2030 10:00:00",
+            summ_trade2=amount,
+            summ_nkd2="2" if bond else "0",
+            bank_tax2="1.25",
+            save_settlement_date3="02.05.2030",
+            save_depo_settlement_date3="03.05.2030",
+            settlement_time2="02.05.2030 10:00:00",
+        )
+        root.find("m:Trades/m:Report", NS).append(pending)
+    return ET.tostring(root, encoding="utf-8")
+
+
+@pytest.mark.parametrize("bond", [False, True])
+def test_pending_does_not_displace_delivered_position_and_settles_once(database, bond):
+    from hermes_finance.services.instruments import update_instrument
+    from hermes_finance.services.source_instrument_returns import read_instrument_returns
+
+    with database.session_factory() as session:
+        if bond:
+            update_instrument(session, 1, instrument_type="bond")
+        _accept(session, _dated_purchase(bond=bond))
+        april = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        _position(session, april, quantity="1")
+        result = read_instrument_returns(session, source_account=ACCOUNT).instruments[0]
+        assert result.months[0].buys_cost_kopecks == (10325 if bond else 10125)
+        sections = _report(session, april, purchases=True)
+        item = sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]
+        assert item["buys"]["value"] == ("10200" if bond else "10000")
+        assert item["pnl"]["value"] == ("1800" if bond else "2000")
+        assert item["purchases"][0]["remaining_quantity"] == "1"
+        assert len(item["purchases"]) == 1
+        pending = sections["trades_in_period"]["data"]["items"][1]
+        assert pending["return_status"] == "pending"
+        assert (
+            pending["settlement_date"]
+            is pending["delivery_date"]
+            is pending["purchase_ref"]
+            is None
+        )
+        assert pending["planned_delivery_date"] == "2030-05-03"
+    card = _card(database)["accounts"][0]
+    assert card["clean"]["pnl"] == item["pnl"]
+    assert card["reconciliation"] == item["reconciliation"]
+    assert card["reconciliation"]["quantity_matches"] is True
+    with database.session_factory() as session:
+        may = create_reporting_month(session, year=2030, month=5, snapshot_date=date(2030, 5, 31))
+        _position(session, may, price="130")
+        for marker in ("first", "overlap"):
+            _accept(
+                session,
+                _dated_purchase(bond=bond, settled=True, marker=marker),
+                filename="Брокерский 1234567 (01.05.30-31.05.30).xml",
+                request_id=marker,
+            )
+            sections = _report(session, may, purchases=True)
+            (settled,) = sections["trades_in_period"]["data"]["settlements_from_prior_period"]
+            assert settled["return_status"] == "included"
+            assert settled["settlement_date"] == "2030-05-02"
+            assert settled["delivery_date"] == "2030-05-03"
+            item = sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]
+            assert item["buys"]["value"] == ("20400" if bond else "20000")
+            assert item["pnl"]["value"] == ("5600" if bond else "6000")
+            assert item["reconciliation"]["quantity_matches"] is True
+            assert len(item["purchases"]) == 2
+    assert _card(database)["accounts"][0]["clean"]["pnl"] == item["pnl"]
+
+
+@pytest.mark.parametrize("inside,net_posting", [(False, False), (False, True), (True, True)])
+def test_execution_charge_once_inside_or_outside_trade_amount(database, inside, net_posting):
+    from hermes_finance.services.source_instrument_returns import read_instrument_returns
+
+    # Three executions. The first two have equal amounts and must retain distinct owners.
+    root = ET.fromstring(
+        _xml([(9, "1", "100"), (10, "1", "100"), (11, "-1", "120")], closing=("1", "130"))
+    )
+    for index, row in enumerate(root.findall(".//m:Details[@trade_no]", NS)):
+        primary = row.get("trade_no").splitlines()[0]
+        signed = Decimal("-100.01" if index != 2 else "120.01")
+        fee = Decimal("1.23")
+        row.attrib.update(
+            Price="100.005" if index != 2 else "120.005",
+            bank_tax=str(fee),
+            summ_trade=str(abs(signed - fee if inside else signed)),
+        )
+        _add_money(
+            root,
+            f"Расчеты по сделке {primary}",
+            "Principal",
+            str(signed - fee if net_posting else signed),
+            day="2030-04-17",
+        )
+        if not net_posting:
+            _add_money(root, f"Комиссия по сделке {primary}", "Fee", "-1.23", day="2030-04-17")
+    _add_money(root, "Комиссия", "Ведение счёта", "-9.50", day="2030-04-17")
+    root.find(".//m:Details[@active_name='RUB']", NS).set("real_rest", "906.80")
+    with database.session_factory() as session:
+        _accept(session, ET.tostring(root, encoding="utf-8"))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        source = read_instrument_returns(session, source_account=ACCOUNT)
+        assert source.reconciliation.residual.value == 0
+        assert source.reconciliation.account_only_result.value == -950
+        raw = source.instruments[0]
+        assert raw.analysis.pnl.value == raw.months[0].total_kopecks == 4630
+        assert (
+            sum(leg.account_cash_kopecks for e in raw.analysis.events for leg in e.cash_legs)
+            == -8370
+        )
+        sections = _report(session, month, purchases=True)
+        trades = sections["trades_in_period"]["data"]["items"]
+        assert len(trades) == 3
+        for trade in trades:
+            assert trade["commission"]["value"] == "1.23"
+            assert trade["commission"]["included_in_amount"] is inside
+        item = sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]
+        assert item["buys"]["value"] == "20002"
+        assert item["sells"]["value"] == "12001"
+        assert item["pnl"]["value"] == "4999"
+        assert item["purchases"][0]["cost_kopecks"] == "10001"
+        assert item["purchases"][0]["sale_proceeds_kopecks"] == "12001"
+    assert _card(database)["accounts"][0]["clean"]["pnl"] == item["pnl"]
+
+
+@pytest.mark.parametrize(
+    "cash,depo,closing,delivered",
+    [
+        ("17.04.2030", "03.05.2030", "1", "1"),
+        ("02.05.2030", "17.04.2030", "2", "2"),
+        ("17.04.2030", "", "1", None),
+        ("", "17.04.2030", "2", "2"),
+    ],
+)
+def test_incomplete_settlement_limits_dependent_figures(database, cash, depo, closing, delivered):
+    from hermes_finance.services.source_instrument_returns import read_instrument_returns
+
+    root = ET.fromstring(_xml([(9, "1", "100"), (10, "1", "100")], closing=(closing, "150")))
+    row = root.findall(".//m:Details[@trade_no]", NS)[1]
+    row.attrib.update(save_settlement_date=cash, save_depo_settlement_date=depo)
+    with database.session_factory() as session:
+        _accept(session, ET.tostring(root, encoding="utf-8"))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        data = _report(session, month, purchases=True)["clean_returns"]["data"]
+        item = data["accounts"][0]["instruments"][0]
+        assert item["reconciliation"]["purchases_quantity"] == delivered
+        reason = "cross_boundary_settlement" if cash and depo else "settlement_date_unknown"
+        assert reason in item["reconciliation"]["reason_codes"]
+        source = read_instrument_returns(session, source_account=ACCOUNT)
+        monthly = source.instruments[0].months[0]
+        assert reason in monthly.flags and monthly.total_kopecks is None
+        assert item["pnl"]["value"] is item["xirr"]["value"] is None
+        assert item["unrealized_result"]["value"] is None
+        assert item["current_value"]["value"] == "15000"
+        assert item["buys"]["value"] == "10000"
+        assert item["purchases"][0]["cost_kopecks"] == "10000"
+        assert item["purchases"][0]["remaining_quantity"] is None
+
+
+def test_cancelled_execution_does_not_consume_inventory_or_hide_settled_result(database):
+    from hermes_finance.services.executed_trades import (
+        read_executed_trades,
+        stage_source_trade_retraction,
+    )
+
+    with database.session_factory() as session:
+        xml = _dated_purchase()
+        _accept(session, xml, intake=False)
+        pending = next(
+            t
+            for t in read_executed_trades(session)["trades"]
+            if t["evidence"]["lifecycle"] == "pending"
+        )
+        # Corrected source history retains only the first, delivered trade.
+        stage_source_trade_retraction(session, pending["trade_id"], request_id="withdraw-plan")
+        session.commit()
+        save_intake(
+            session,
+            document=_xml([(9, "1", "100")], closing=("1", "120")),
+            filename=FILENAME_APRIL,
+            request_id="corrected",
+        )
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        data = _report(session, month, purchases=True)["clean_returns"]["data"]
+        item = data["accounts"][0]["instruments"][0]
+        assert item["pnl"]["value"] == data["isin_summary"][0]["total_result"]["value"] == "2000"
+        balance = item["reconciliation"]
+        assert "execution_retracted" in balance["reason_codes"]
+        assert balance["quantity_matches"] is True
+        assert balance["purchases_quantity"] == "1"
+
+
+@pytest.mark.parametrize("case", ["closed", "conflict", "pending", "reopened", "money_gap"])
+def test_isin_zero_needs_a_proved_empty_balance_but_not_known_sale_proceeds(database, case):
+    terms = [(9, "1", "100"), (10, "-1", "120")]
+    closing = ("0", "100" if case == "conflict" else "0")
+    if case == "reopened":
+        terms.append((11, "1", "123"))
+        closing = ("1", "130")
+    root = ET.fromstring(_xml(terms, closing=closing))
+    if case == "pending":
+        pending = ET.fromstring(_dated_purchase()).find("m:Trades/m:Report/m:Tablix3", NS)
+        pending.find(".//m:Details2", NS).set("trade_no1", "10000000003\n2000000003")
+        root.find("m:Trades/m:Report", NS).append(pending)
+    if case == "money_gap":
+        _add_money(root, "Расчеты по сделке 10000000002", "Wrong proceeds", "119", day="2030-04-17")
+    with database.session_factory() as session:
+        _second_account(session)
+        _accept(session, ET.tostring(root, encoding="utf-8"))
+        _other_statement(session, _xml([(9, "1", "100"), (10, "-1", "110")], closing=("0", "0")))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        data = _report(session, month, purchases=True)["clean_returns"]["data"]
+        first, second = [a["instruments"][0] for a in data["accounts"]]
+        assert second["reconciliation"]["closing_basis"] == "proved_closed"
+        assert second["current_value"]["value"] == "0"
+        assert first["reconciliation"]["recorded_value_kopecks"] is None
+        total = data["isin_summary"][0]["current_value"]
+        if case in ("conflict", "pending"):
+            assert first["current_value"]["value"] is total["value"] is None
+            assert total["known_kopecks"] == "0"
+            assert "position_closure_unconfirmed" in total["reason_codes"]
+        else:
+            assert (
+                first["current_value"]["value"]
+                == total["value"]
+                == ("13000" if case == "reopened" else "0")
+            )
+            assert total["excluded_accounts"] == []
+        if case == "money_gap":
+            assert first["pnl"]["value"] is first["sells"]["value"] is None
+            assert data["isin_summary"][0]["total_result"]["value"] is None
+    assert _card(database)["isin_summary"]["current_value"] == total
+
+
+def test_selected_month_proved_zero_survives_later_reopening(database):
+    with database.session_factory() as session:
+        _accept(session, _xml([(9, "1", "100"), (10, "-1", "110")], closing=("0", "0")))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        month.status = "closed"
+        session.commit()
+        later = (
+            _xml([(11, "1", "120")], closing=("1", "130"))
+            .replace(b"10000000001", b"10000000003")
+            .replace(b"2000000001", b"2000000003")
+        )
+        _accept(
+            session,
+            later.replace(b".04.2030", b".05.2030").replace(b"2030-04-", b"2030-05-"),
+            filename="Брокерский 1234567 (01.05.30-31.05.30).xml",
+            request_id="later",
+        )
+        data = _report(session, month, purchases=False)["clean_returns"]["data"]
+        item = data["accounts"][0]["instruments"][0]
+        assert item["reconciliation"]["closing_basis"] == "proved_closed"
+        assert item["reconciliation"]["recorded_value_kopecks"] is None
+        assert item["current_value"]["value"] == "13000"  # available history ends in May
+        assert data["isin_summary"][0]["current_value"]["value"] == "0"
+        assert data["isin_summary"][0]["valuation_date"] == "2030-04-30"
+
+
+def test_disappeared_snapshot_only_account_never_becomes_zero(database):
+    with database.session_factory() as session:
+        other = _second_account(session)
+        march = create_reporting_month(session, year=2030, month=3, snapshot_date=date(2030, 3, 31))
+        _position(session, march, account_id=other, quantity="3", price="100")
+        _accept(session, _xml([(9, "1", "100")], closing=("1", "120")))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        data = _report(session, month, purchases=False)["clean_returns"]["data"]
+        value = data["isin_summary"][0]["current_value"]
+        assert value["value"] is None and value["known_kopecks"] == "12000"
+        assert "closing_position_snapshot_missing" in value["reason_codes"]
+    assert _card(database)["isin_summary"]["current_value"] == value
+
+
+@pytest.mark.parametrize("fault", ["account_fee", "balance", "no_posting", "wrong_day"])
+def test_fee_inclusion_is_not_guessed_from_price_alone_or_account_level_fee(database, fault):
+    root = ET.fromstring(_xml([(9, "1", "101")], closing=("1", "110")))
+    root.find(".//m:Details[@trade_no]", NS).attrib.update(Price="100", bank_tax="1")
+    opening = root.find(".//m:Details[@active_name='RUB']", NS)
+    if fault != "no_posting":
+        _add_money(
+            root,
+            "Расчеты по сделке 10000000001",
+            "Principal",
+            "-100" if fault == "account_fee" else "-101",
+            day="2030-04-16" if fault == "wrong_day" else "2030-04-17",
+        )
+        if fault == "account_fee":
+            _add_money(root, "Комиссия", "Ведение счёта", "-1", day="2030-04-17")
+        opening.set("real_rest", "898.99" if fault == "balance" else "899")
+    with database.session_factory() as session:
+        _accept(session, ET.tostring(root, encoding="utf-8"))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        sections = _report(session, month, purchases=True)
+        row = sections["trades_in_period"]["data"]["items"][0]
+        assert row["amount"]["value"] == "101"
+        assert row["commission"]["value"] == "1"
+        assert row["commission"]["included_in_amount"] is None
+        assert "execution_commission_basis_unknown" in row["return_reason_codes"]
+        item = sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]
+        assert item["pnl"]["value"] is item["buys"]["value"] is None
+        assert item["current_value"]["value"] == "11000"
+
+
+def test_pending_delivery_cannot_hide_conflicting_inventory(database):
+    from hermes_finance.services.source_instrument_returns import read_instrument_returns
+
+    root = ET.fromstring(_dated_purchase())
+    root.find(".//m:Details[@ISIN1]", NS).set("real_rest", "2")
+    with database.session_factory() as session:
+        _accept(session, ET.tostring(root, encoding="utf-8"))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        sections = _report(session, month, purchases=True)
+        item = sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]
+        assert item["pnl"]["value"] is item["xirr"]["value"] is None
+        assert item["reconciliation"]["quantity_matches"] is False
+        assert item["buys"]["value"] == "10000"
+        raw = read_instrument_returns(session, source_account=ACCOUNT).instruments[0]
+        assert raw.months[0].total_kopecks is None
+
+
+def test_changed_embedded_commission_cannot_supply_accepted_principal(database):
+    source = ET.fromstring(_xml([(9, "1", "101")], closing=("1", "110")))
+    trade = source.find(".//m:Details[@trade_no]", NS)
+    trade.attrib.update(Price="100", bank_tax="2")
+    with database.session_factory() as session:
+        _accept(session, ET.tostring(source, encoding="utf-8"), intake=False)
+        trade.set("bank_tax", "1")
+        _add_money(source, "Расчеты по сделке 10000000001", "Principal", "-101", day="2030-04-17")
+        source.find(".//m:Details[@active_name='RUB']", NS).set("real_rest", "899")
+        save_intake(
+            session,
+            document=ET.tostring(source, encoding="utf-8"),
+            filename=FILENAME_APRIL,
+            request_id="changed-fee",
+        )
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        data = _report(session, month, purchases=True)
+        row = data["trades_in_period"]["data"]["items"][0]
+        assert "accepted_execution_conflict" in row["return_reason_codes"]
+        assert row["commission"]["included_in_amount"] is None
+        item = data["clean_returns"]["data"]["accounts"][0]["instruments"][0]
+        assert item["pnl"]["value"] is None
+
+
+def test_bond_trade_basis_is_independent_of_snapshot_and_keeps_net_cash_once(database):
+    from hermes_finance.services.instruments import update_instrument
+    from hermes_finance.services.source_instrument_returns import read_instrument_returns
+
+    # Buy principal and NKD post separately. The sale posts one dirty receipt.
+    root = ET.fromstring(_xml([(9, "1", "102"), (10, "-1", "114")], closing=("0", "0")))
+    root.find(".//m:Details[@ISIN1]", NS).attrib.update(active_type="Облигации", nominal="100")
+    buy, sale = root.findall(".//m:Details[@trade_no]", NS)
+    buy.attrib.update(Price="100", nominal="100", bank_tax="1", summ_nkd="2")
+    sale.attrib.update(Price="110", nominal="100", bank_tax="1.50", summ_nkd="4")
+    for operation, description, amount in (
+        ("Расчеты по сделке 10000000001", "Principal", "-100"),
+        ("Перевод", "НКД по сделке 10000000001", "-2"),
+        ("Комиссия по сделке 10000000001", "Fee", "-1"),
+        ("Расчеты по сделке 10000000002", "Principal", "114"),
+        ("Комиссия по сделке 10000000002", "Fee", "-1.50"),
+    ):
+        _add_money(root, operation, description, amount, day="2030-04-17")
+    root.find(".//m:Details[@active_name='RUB']", NS).set("real_rest", "1009.50")
+    with database.session_factory() as session:
+        update_instrument(session, 1, instrument_type="bond")
+        _accept(session, ET.tostring(root, encoding="utf-8"))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        raw = read_instrument_returns(session, source_account=ACCOUNT).instruments[0]
+        assert raw.analysis.statement_estimate.pnl.value == raw.months[0].total_kopecks == 950
+        for full in (False, True):
+            sections = _report(session, month, purchases=full)
+            rows = sections["trades_in_period"]["data"]["items"]
+            assert all(r["commission"]["included_in_amount"] is False for r in rows)
+            assert all(r["accrued_interest"]["included_in_amount"] is True for r in rows)
+            item = sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]
+            assert item["pnl"]["value"] == "1200"
+            assert item["reconciliation"]["recorded_value_kopecks"] is None
+            assert item["current_value"]["value"] == "0"

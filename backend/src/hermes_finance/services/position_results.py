@@ -45,6 +45,8 @@ def position_results(analysis, clean, isin, instrument_type):
     is_open = (
         quantity > 0 if quantity is not None and quantity.is_finite() and quantity >= 0 else None
     )
+    if is_open is False and clean.closing_value.value != 0:
+        is_open = None
     fifo = _fifo_purchase_price_contributions(
         analysis, clean, isin, instrument_type=instrument_type, include_redemptions=True
     )

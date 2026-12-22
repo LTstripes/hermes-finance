@@ -29,6 +29,8 @@ def _unknown(reason):
 def _split(item, detail, *, conflicted):
     # A proved empty endpoint makes the entire supported result realized.
     quantity = detail.get("closing_quantity") if detail else None
+    if quantity is not None and Decimal(quantity) == 0 and item["closing_value"]["value"] != "0":
+        quantity = None
     closed = quantity is not None and Decimal(quantity) == 0
     if not conflicted and all(key in item for key in ("realized_result", "unrealized_result")):
         return {

@@ -14,6 +14,7 @@ from hermes_finance.domain.clean_instrument_return import (
     cost_only_trade,
     trade_amount_with_nkd,
 )
+from hermes_finance.domain.instrument_return import FEE_IN_AMOUNT
 from hermes_finance.persistence import ExecutedTrade, ExecutedTradeRevision
 from hermes_finance.services.broker_statement_provisional import _minor
 
@@ -71,6 +72,12 @@ def match_event(event, core, evidence):
         or event.quantity_delta != Decimal(core["quantity"])
         or event.unit_price != Decimal(core["price"])
         or event.trade_time != core["trade_time"]
+        # An embedded fee changes the clean principal. An unrelated
+        # disagreement over a separate fee does not change that principal.
+        or (
+            event.attribution_basis == FEE_IN_AMOUNT
+            and event.commission_kopecks != evidence.get("bank_commission_minor")
+        )
         or (
             evidence.get("accrued_interest") is not None
             and event.accrued_interest_kopecks != _minor(evidence["accrued_interest"])
@@ -99,9 +106,24 @@ def guard_execution_coverage(analysis, isin, accepted):
     start, end = analysis.opening_date.isoformat(), analysis.closing_date.isoformat()
     reasons = set()
     for identity, core, evidence in accepted:
+        executed = core["trade_time"][:10]
         if evidence["lifecycle"] != "settled":
+            # An overdue or undated accepted plan does not prove inactivity.
+            # A later completed observation needs the accepted revision too.
+            plans = evidence.get("planned_dates") or {}
+            if executed <= end and (
+                identity in events
+                or any(
+                    (plans.get(key) or "") <= end
+                    for key in ("settlement_date", "depo_settlement_date")
+                )
+            ):
+                reasons.add("accepted_execution_pending_unconfirmed")
             continue
         cash, delivery = evidence["settlement_date"], evidence["depo_settlement_date"]
+        if (not cash or not delivery) and executed <= end:
+            reasons.add("settlement_date_unknown")
+            continue
         if not any(day and start < day <= end for day in (cash, delivery)):
             continue
         if not all(day and start < day <= end for day in (cash, delivery)):
