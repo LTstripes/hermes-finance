@@ -2734,6 +2734,53 @@ def test_bond_buy_money_does_not_fill_missing_native_components(db, missing):
     assert snapshot(db) == before
 
 
+def test_only_reviewed_separate_fee_of_the_exact_trade_can_replace_its_leg():
+    from hermes_finance.services.source_instrument_events import _reviewed_trade_commission
+    from hermes_finance.services.source_monthly_returns import SourceReturnFlow
+
+    day = date(2030, 1, 15)
+    flow = SourceReturnFlow(day, -245, "confirmed", False, ("source:1",), "broker_fee_excluded")
+    raw = {"kind": "commission", "source_account": ACCOUNT, "primary_id": "10001"}
+    money = {
+        "flow": flow,
+        "saved": {"classification": "fee"},
+        "raw": raw,
+        "trade_keys": {"trade-a"},
+    }
+    trade = {
+        "identity": "trade-a",
+        "state": "settled",
+        "core": {"source_account": ACCOUNT},
+        "ids": ["10001", "20001"],
+    }
+    proof = {"native_ids": trade["ids"], "source_identity": trade["identity"]}
+
+    def agrees(row=money, execution=trade, receipt=proof):
+        return _reviewed_trade_commission(row, execution, receipt, 245, day)
+
+    assert agrees()
+    assert not agrees(receipt=None)
+    assert not agrees(receipt=dict(proof, native_ids=["10001", "20002"]))
+    assert not agrees(receipt=dict(proof, source_identity="trade-b"))
+    assert not agrees(execution=dict(trade, state="pending"))
+    assert not agrees(dict(money, trade_keys={"trade-a", "trade-b"}))
+    assert not agrees(dict(money, saved={"classification": "external_withdrawal"}))
+    for mismatch in (
+        {"kind": "unsupported"},
+        {"source_account": "other"},
+        {"primary_id": "10002"},
+    ):
+        assert not agrees(dict(money, raw=raw | mismatch))
+    for mismatch in (
+        {"status": "assumed"},
+        {"included": True},
+        {"event_date": date(2030, 1, 16)},
+        {"amount_kopecks": -246},
+        {"classification": "external_withdrawal"},
+    ):
+        assert not agrees(dict(money, flow=replace(flow, **mismatch)))
+
+
 def test_bond_buy_mixed_legs_replay_overlap_and_current_classification(db):
     money = (
         ("Расчеты по сделке 10000000001", "Principal", "-1000", 15),
