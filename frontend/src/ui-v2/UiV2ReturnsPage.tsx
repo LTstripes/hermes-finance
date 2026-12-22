@@ -1020,7 +1020,10 @@ export default function UiV2ReturnsPage() {
                         )}
                         {history?.total_result.value != null ? (
                           <div>
-                            <dt>Общий результат</dt>
+                            <dt>
+                              Общий результат
+                              {history.valuation_date && ` на ${dateLabel(history.valuation_date)}`}
+                            </dt>
                             <dd>{displayMetric(history.total_result, true)}</dd>
                           </div>
                         ) : (
@@ -1039,6 +1042,21 @@ export default function UiV2ReturnsPage() {
                           </div>
                         )}
                       </dl>
+                      {snapshot &&
+                        history?.confirmed_through &&
+                        history.confirmed_through < snapshot.date && (
+                          <p className={layout.note}>
+                            Операции подтверждены по {dateLabel(history.confirmed_through)}. Чтобы
+                            учесть новую оценку, продли историю и сверь остаток в граммах.
+                          </p>
+                        )}
+                      {snapshot && snapshot.date < snapshot.snapshot_date && (
+                        <p className={layout.note}>
+                          В снимке на {dateLabel(snapshot.snapshot_date)} сохранена более ранняя
+                          цена
+                          {snapshot.price_carry_reason === "frozen" ? " · заморозка" : ""}.
+                        </p>
+                      )}
                       {!history && (
                         <p className={layout.note}>
                           Для результата с учётом продаж нужна история операций. Оценка остатка

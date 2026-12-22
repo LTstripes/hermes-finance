@@ -28,6 +28,15 @@ def payment_kind(item, op, linked, mark=None):
     return None
 
 
+def planned_type(kind, source_type, *, explicit=False, linked=None):
+    """A positive scheduled payment is mandatory unless the owner decided otherwise."""
+    if kind not in {"payment", "principal", "interest"} or explicit or source_type != "other":
+        return source_type
+    if linked and _manual_mortgage(linked.category):
+        return linked.expense_type
+    return "mandatory"
+
+
 class Mortgages:
     def __init__(self, history):
         self.history = history
@@ -96,9 +105,24 @@ class Mortgages:
         rows = self.history.life.rows[key]
         for item in rows:
             entry = item["linked_entry"]
+            # A pending payment can be in the known subtotal already. Its
+            # purpose is a review signal, never proof of a second payment.
+            if item["pending_mortgage"]:
+                candidate = True
+                continue
             kind = item["mortgage"]
             value = item["value"]
             if not kind:
+                # Several debits can replace a single rounded report entry.
+                # Until the owner identifies their roles, neither declare the
+                # whole set paid nor add a second payment in the scenario.
+                if (
+                    entry
+                    and _manual_mortgage(entry.category)
+                    and item["edit"]["payment_part"] is None
+                    and item["edit"]["mortgage"] != "other"
+                ):
+                    candidate = True
                 if (
                     contract
                     and value > 0
@@ -107,16 +131,13 @@ class Mortgages:
                 ):
                     candidate = True
                 continue
-            if item["pending"]:
-                candidate = True
-                continue
             refs.append(item["ref"])
             if entry:
                 replaced[entry.id] = entry.amount_kopecks
             source = "bank" if item["source"] in diary.BANK_SOURCES else "manual"
             items[source].append(value)
             items[kind].append(value)
-        if not properties and not refs and not previous:
+        if not properties and not refs and not previous and not candidate:
             return None
         if any(op["effective_reason"] == "loan_payment" for op in result["exceptions"]):
             candidate = True

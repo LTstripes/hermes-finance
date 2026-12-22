@@ -49,8 +49,15 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
         return financial, spending
 
     with TestClient(create_app(db)) as client:
-        _seed_history(client)
+        from hermes_finance.persistence import Debt, DepositSnapshot
+
+        month_id = _seed_history(client)["latest_closed"]
         with db.session_factory() as session:
+            for snapshot in (Debt, DepositSnapshot):
+                target = session.scalar(
+                    select(snapshot).where(snapshot.reporting_month_id == month_id)
+                )
+                target.notes = "REVIEW-PRIVATE-MARKER"
             upload(
                 session,
                 csv_file(
@@ -68,6 +75,49 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
         with _forbid_sql_writes(db.engine):
             first, expenses = read_pair(client)
             second, other_expenses = read_pair(client)
+            compact, brief = _read_zip(
+                client.get("/api/export/ai-reviews/zip?overview=true&include_purchases=true")
+            )
+        assert first["pair_scope"]["mode"] == "full"
+        assert compact["pair_scope"]["mode"] == "overview"
+        from hermes_finance.services.ai_financial_review import (
+            AiFinancialReviewValidationError,
+            validate_ai_financial_review,
+        )
+
+        with pytest.raises(AiFinancialReviewValidationError):
+            validate_ai_financial_review(
+                first | {"pair_scope": first["pair_scope"] | {"mode": "standard"}}
+            )
+        assert compact["reading_notes"]["detail"] == "overview"
+        assert "REVIEW-PRIVATE-MARKER" in str(first)
+        assert "REVIEW-PRIVATE-MARKER" not in str(compact)
+        assert "Проверьте совпадение" in brief["pair_scope"]["guide"]
+        assert compact["export_pair_id"] != first["export_pair_id"]
+        assert paired_months(compact, brief) == paired_months(first, expenses)
+        with pytest.raises(ValueError):
+            paired_months(first, brief)
+        assert compact["expense_reconciliation"] == first["expense_reconciliation"]
+        assert compact["warnings"] == first["warnings"]
+        assert compact["sections"]["current_capital"] == first["sections"]["current_capital"]
+        assert "trades_in_period" not in compact["sections"]
+        assert "accounts" not in compact["sections"]["clean_returns"]["data"]
+        assert "payments" not in compact["flow_review"]["income_routes"]
+        assert len(json.dumps(compact)) < len(json.dumps(first))
+        for full, short in zip(expenses["months"], brief["months"], strict=True):
+            assert (short["total"], short["known_subtotal"]) == (
+                full["total"],
+                full["known_subtotal"],
+            )
+            assert short["ledger"] is None
+            assert short["analysis"]["life"]["large"] == full["analysis"]["life"]["large"]
+            assert short["analysis"]["life"]["detail"] == "threshold"
+            assert "lines" not in full["analysis"]["life"]
+        row = next(m for m in expenses["months"] if m["month"] == "2026-04")
+        paid = next(r for r in row["ledger"]["contributions"] if r["amount"] == "24.37")
+        assert paid["date"] == "2026-04-13" and paid["posting_date"] == "2026-04-14"
+        assert {"bucket", "cadence", "refund_of", "group", "event"} <= paid.keys()
+        with _forbid_sql_writes(db.engine):
             single = client.get("/api/export/ai-financial-review/json").json()
         assert single["export_pair_id"] is None and single["pair_scope"] is None
         assert "TWRR" in single["reading_notes"]["guide"]
@@ -173,7 +223,7 @@ def test_sparse_history_in_one_read_snapshot_preserves_unknown_zero_and_full_sta
     assert report["export_pair_id"] is report["pair_scope"] is None
     assert any("analysis.life.lines" in note and "ref" in note for note in report["notes"])
     assert report["schema_name"] == "hermes.finance.ai_spending_review"
-    assert report["schema_version"] == "1.3.0"
+    assert report["schema_version"] == "1.4.0"
     assert report["currency"] == "RUB"
     assert report["gaps"] == [{"from": "1901-01", "to": "2030-08"}]
     empty, entries, bank = report["months"]
@@ -206,6 +256,7 @@ def test_sparse_history_in_one_read_snapshot_preserves_unknown_zero_and_full_sta
             }
         ],
         "statement_income": None,
+        "bank_credits": [],
         "ledger": None,
         "processing": {"count": 0, "amount": "0.00"},
         "by_source": {"alfa_csv": "0.01"},
@@ -443,8 +494,8 @@ def _read_zip(response):
         financial, spending = [json.loads(bundle.read(name)) for name in bundle.namelist()]
     schemas = Path(__file__).resolve().parents[2] / "docs" / "schemas"
     for data, schema in (
-        (financial, "ai_financial_review.v3_10"),
-        (spending, "ai_spending_review.v1_3"),
+        (financial, "ai_financial_review.v3_12"),
+        (spending, "ai_spending_review.v1_4"),
     ):
         spec = json.loads((schemas / (schema + ".schema.json")).read_text(encoding="utf-8"))
         Draft202012Validator(spec, format_checker=FormatChecker()).validate(data)
@@ -590,6 +641,13 @@ def test_pair_approved_sber_split_payments_and_manual_expense_match_month_and_le
         ) == Decimal("97.90")
         current = second["months"][0]
         assert current["statement_income"] == {"vacation": "1000.00"}
+        receipts = current["bank_credits"]
+        assert receipts[0]["kind"] == "vacation" and receipts[0]["posting_date"].startswith(period)
+        metrics = report["analysis"]["financial"]
+        assert metrics["bank_credits"] == receipts
+        assert metrics["cash_flow"]["income"]["salary"]["used"] == "1000.00"
+        assert metrics["cash_flow"]["income"]["cashback"]["amount"] is None
+        assert metrics["cash_flow"]["before_allocations"] == "902.10"
         assert {row["source"] for row in current["statement_coverage"]} == {"sber_pdf", "alfa_csv"}
         assert all(
             x not in str(second)
@@ -606,3 +664,281 @@ def test_pair_approved_sber_split_payments_and_manual_expense_match_month_and_le
         (link,) = ledger["replaced_report_entries"]
         assert sum(totals[key] for key in link["payment_refs"]) == Decimal("75.40")
         assert client.get(URL).json()["months"][0]["ledger"] is None
+
+
+def test_monthly_income_details_distinguish_inclusion_posting_and_cashback_candidates(db):
+    from hermes_finance.services.incomes import create_income_entry
+
+    with db.session_factory() as session:
+        month = create_reporting_month(session, year=2030, month=1, snapshot_date=date(2030, 1, 31))
+        for kind, net, include in [
+            ("salary", "700", True),
+            ("bonus", "18", True),
+            ("cashback", "9.50", True),
+            ("side_income", "4", True),
+            ("other", "16", True),
+            ("cashback", "12", False),
+        ]:
+            create_income_entry(
+                session,
+                reporting_month_id=month.id,
+                income_type=kind,
+                name="PRIVATE PAYOR",
+                gross_amount=net,
+                tax_amount="0",
+                net_amount=net,
+                include_in_cash_flow=include,
+                received_at=date(2030, 1, 4) if kind == "salary" else None,
+            )
+        create_expense_entry(
+            session,
+            reporting_month_id=month.id,
+            category="Food",
+            expense_type="mandatory",
+            amount="17",
+        )
+        create_expense_entry(
+            session,
+            reporting_month_id=month.id,
+            category="Books",
+            expense_type="other",
+            amount="20",
+        )
+        named_upload(
+            session,
+            csv_file(
+                bank_row(
+                    type="Пополнение",
+                    category="Кэшбэк",
+                    amount="9.50",
+                    operationDate="03.01.2030",
+                    transactionDate="04.01.2030",
+                ),
+                bank_row(
+                    type="Пополнение",
+                    category="Прочие доходы",
+                    amount="7.60",
+                    operationDate="03.01.2030",
+                    transactionDate="04.01.2030",
+                ),
+                bank_row(
+                    type="Пополнение",
+                    category="Между своими счетами",
+                    amount="9.50",
+                    operationDate="03.01.2030",
+                    transactionDate="04.01.2030",
+                ),
+            ),
+            month="2030-01",
+            filename="Statement 01.01.2030 - 31.01.2030.CSV",
+        )
+        session.commit()
+    with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
+        first, diary = _read_zip(client.get("/api/export/ai-reviews/zip"))
+        facts = first["expense_reconciliation"]["months"][0]["analysis"]["financial"]
+        assert "PRIVATE PAYOR" not in str(facts)
+        assert facts["cash_flow"]["income"]["salary"]["records"] == [
+            {"net": "700.00", "received_on": "2030-01-04"}
+        ]
+        cash = facts["cash_flow"]
+        assert cash["income"]["cashback"]["used"] == "9.50"
+        assert cash["income"]["cashback"]["records"] == [{"net": "9.50", "received_on": None}]
+        assert cash["before_allocations"] == "710.50"
+        assert cash["scenario_status"] == "provisional"
+        assert "draft" in cash["limits"]
+        (reward,) = facts["bank_credits"]
+        assert reward["amount"] == "9.50" and reward["check"] == "review"
+        assert reward["report_month_candidates"] == ["2030-01"]
+        assert len(diary["months"][0]["bank_credits"]) == 1
+
+
+def test_rewards_and_multiple_payroll_credits_respect_source_and_scope():
+    import json
+
+    from hermes_finance.services.ai_cash_review import _candidates, bank_receipts
+    from hermes_finance.services.spending_insights import income_by_kind
+
+    day = date(2030, 3, 1)
+    reward = dict(
+        source="alfa_csv",
+        currency="RUR",
+        direction="Пополнение",
+        amount_kopecks=-310,
+        kind="exception",
+        status="",
+        category="Прочие доходы",
+        operation_date=date(2030, 2, 28),
+        transaction_date=day,
+        decision="not_spending",
+        description="Выплата за операции покупок в рамках программы банка",
+    )
+    assert not bank_receipts(
+        [
+            reward | {key: value}
+            for key, value in (
+                ("kind", "transfer"),
+                ("decision", "refund"),
+                ("status", "В обработке"),
+                ("duplicate_of_id", 1),
+                ("needs_review", True),
+                ("amount_kopecks", 310),
+                ("currency", "EUR"),
+                ("description", "Возврат расходов"),
+            )
+        ]
+    )
+    payroll = [
+        reward
+        | dict(
+            source="sber_pdf",
+            kind="income",
+            status="Выполнен",
+            raw_json=json.dumps(dict(accountName="Сбер", income_kind=kind)),
+        )
+        for kind in (
+            "salary",
+            "advance",
+            "bonus",
+            "annual_bonus",
+            "travel_reimbursement",
+            "vacation",
+        )
+    ]
+    assert {v["kind"] for v in bank_receipts(payroll)} == set(income_by_kind(payroll))
+    assert len(bank_receipts(payroll)) == 6
+    assert not bank_receipts(
+        [reward | dict(id=1, decision=None)],
+        [dict(id=1, effective_action="refund", included=True)],
+    )
+    credits = {"2030-03": bank_receipts([reward])}
+    _candidates(credits, {"3.10": [("2030-02", None), ("2029-12", None)]})
+    notice = credits["2030-03"][0]
+    assert notice["report_month_candidates"] == ["2030-02"] and notice["check"] == "review"
+    assert notice["operation_date"] == "2030-02-28" and notice["posting_date"] == "2030-03-01"
+    _candidates(credits, {})
+    assert notice["check"] == "unmatched"
+    _candidates(credits, {"3.10": [("2030-02", "2030-03-01")]})
+    assert notice["check"] == "same_date_and_amount"
+    _candidates(credits, {"3.10": [("2030-02", "2030-03-01"), ("2030-03", "2030-03-01")]})
+    assert notice["check"] == "review"
+
+
+def test_offsetting_residuals_are_not_revaluation_or_confirmed_bank_transfers():
+    from types import SimpleNamespace
+
+    from hermes_finance.services.ai_capital_evidence import explain_capital, split_residual
+
+    period = "2030-02"
+    day = date(2030, 2, 2)
+    latest = dict(
+        to="2030-02-28",
+        partial=False,
+        capital_delta_kopecks=30,
+        investment_accounts=[dict(account_ref="a", delta_kopecks=-325)],
+        report=dict(monthly_flow_kopecks=40, unexplained_kopecks=-13),
+        steps=[dict(code="flow", report_kopecks=40), dict(code="market", report_kopecks=3)],
+    )
+    part = dict(amount=None, items=[])
+    basis = dict(
+        investment_market_change=part
+        | dict(items=[dict(account_ref="a", amount={"amount": "0.03", "currency": "RUB"})]),
+        investment_valuation_difference=part,
+        physical_gold_revaluation=part,
+    )
+    sections = dict(
+        monthly_capital_bridge=dict(
+            data=dict(flow_breakdown=basis, period_start="2030-02-01", period_end=latest["to"])
+        ),
+        trades_in_period=dict(
+            data=dict(
+                period_start="2030-02-01",
+                period_end=latest["to"],
+                settlements_from_prior_period=[],
+                items=[
+                    dict(
+                        state="settled",
+                        currency="RUB",
+                        account_ref="a",
+                        settlement_date="2030-02-07",
+                        commission={"value": "0.08", "included_in_amount": None},
+                    )
+                ],
+            )
+        ),
+    )
+    crossing = dict(
+        bank_matched=False,
+        day=day.isoformat(),
+        direction="contribution",
+        account_amount_kopecks="60",
+    )
+    flows = dict(
+        months=[
+            dict(
+                period=period,
+                closed=True,
+                accounts=[
+                    dict(account_ref="a", cash="unknown", in_kind="zero", crossings=[crossing])
+                ],
+            )
+        ],
+        income_routes=dict(
+            period=period,
+            balanced=True,
+            payments=[
+                dict(kind="coupon", account_ref="a", received_kopecks="8", payment_basis="manual")
+            ],
+        ),
+    )
+    op = dict(
+        transaction_date=day,
+        source="alfa_csv",
+        kind="transfer",
+        amount_kopecks=60,
+        direction="Списание",
+        currency="RUR",
+        status="Выполнен",
+        decision=None,
+        needs_review=False,
+    )
+    split = split_residual(latest, sections, flows, [op])
+    assert split["investment_residual_kopecks"] == -396
+    assert split["remaining_residual_kopecks"] == 383
+    assert split["trade_fees_reference_only"] == dict(
+        known=1, settlements=1, inclusion_unknown=1, known_kopecks=8
+    )
+    assert "investment_market_change_partial" in split["limits"]
+    assert split["transfers"]["possible"] == 1 and split["transfers"]["confirmed"] == 0
+    assert split_residual(latest, sections, flows, [op, op])["transfers"]["ambiguous"] == 1
+    assert (
+        split_residual(latest, sections, flows, [op | dict(needs_review=True)])["transfers"][
+            "unmatched"
+        ]
+        == 1
+    )
+    # Original statement is keyed by operation month, matching uses posting day.
+    earlier = op | dict(operation_date=date(2030, 1, 31))
+    loaded = {"2030-01": [earlier], period: []}
+    history = SimpleNamespace(window=SimpleNamespace(operations=loaded))
+    report = dict(
+        expense_reconciliation=dict(latest_capital_change=latest, guide=""),
+        sections=sections,
+        flow_review=flows,
+    )
+    explain_capital(history, report)
+    assert latest["residual_split"]["transfers"]["possible"] == 1
+    loaded[period].append(op)
+    explain_capital(history, report)
+    assert latest["residual_split"]["transfers"]["ambiguous"] == 1
+
+    payment = flows["income_routes"]["payments"][0]
+    for kind in ("interest", "other"):
+        payment["kind"] = kind
+        assert split_residual(latest, sections, flows, [op]) == split
+    payment.update(kind="coupon", payment_basis="unresolved")
+    partial = split_residual(latest, sections, flows, [op])
+    assert "payments_incomplete" in partial["limits"]
+    assert partial["known_investment_income_kopecks"] == 0
+    assert partial["investment_residual_kopecks"] + partial["remaining_residual_kopecks"] == -13
+    latest["investment_accounts"][0]["delta_kopecks"] = None
+    assert split_residual(latest, sections, flows, [op]) is None

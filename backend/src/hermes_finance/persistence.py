@@ -58,6 +58,7 @@ class SpendingCategory(Base):
     name: Mapped[str] = mapped_column(String(128))
     name_key: Mapped[str] = mapped_column(String(128), unique=True)
     expense_type: Mapped[str] = mapped_column(String(32), default="other")
+    type_selected: Mapped[bool | None] = mapped_column(Boolean)
 
 
 class SpendingPaymentRule(Base):

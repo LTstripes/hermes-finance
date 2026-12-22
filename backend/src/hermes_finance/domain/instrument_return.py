@@ -9,6 +9,10 @@ from typing import Literal
 
 from hermes_finance.domain.monthly_return_chain import calculate_interval_return
 
+# Analytical classification of the printed amount, never a broker receipt.
+FEE_IN_AMOUNT = "matched_money_fee_in_amount"
+FEE_OUTSIDE_AMOUNT = "matched_money_fee_outside_amount"
+
 
 @dataclass(frozen=True)
 class Metric:

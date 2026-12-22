@@ -2,7 +2,9 @@
 
 from sqlalchemy.orm import Session
 
-from hermes_finance.services.diary_analysis import DiaryHistory
+from hermes_finance.domain import ExpenseType
+from hermes_finance.services.diary_analysis import DiaryHistory, rub
+from hermes_finance.services.diary_analysis_life import LifeLedger
 from hermes_finance.services.spending_diary import HistoryWindow
 
 GUIDE = (
@@ -28,13 +30,30 @@ def enrich_spending_review(
     for row in report["months"]:
         key = row["month"]
         row["analysis"] = history.analysis(key, ledger=row["ledger"] is not None)
-        for category in row["by_category"]:
-            category["name"] = history.life.category(category["name"])
+        # Classification follows the same signed contributions as the local
+        # analysis. The frozen report (including its types) remains separate.
+        items = history.life.rows[key]
+        by_type = {kind.value: 0 for kind in ExpenseType}
+        categories = {}
+        for item in items:
+            by_type[item["expense_type"]] += item["value"]
+            label = history.life.category(item["category"])
+            totals = categories.setdefault(label, [0, 0])
+            totals[0] += item["value"]
+            totals[1] += min(0, item["value"])
+        row["by_category"] = [
+            dict(name=name, amount=rub(amount), refunds=rub(refunds))
+            for name, (amount, refunds) in sorted(categories.items())
+        ]
+        row["by_type"] = {name: rub(value) for name, value in by_type.items()}
         if row["ledger"]:
-            for entry, item in zip(
-                row["ledger"]["contributions"], history.life.rows[key], strict=True
-            ):
+            for entry, item in zip(row["ledger"]["contributions"], items, strict=True):
                 entry["category"] = history.life.category(item["category"])
+                entry["expense_type"] = item["expense_type"]
+                if item["edit"]["payment_part"] is not None:
+                    entry["payment_part"] = item["edit"]["payment_part"]
+                if role := item["edit"]["mortgage"] or item["mortgage"]:
+                    entry["mortgage"] = role
     report["notes"].append(GUIDE)
 
 
@@ -70,7 +89,7 @@ def _cash(metric, facts):
         _qualify(metric, fact, reason)
 
 
-def enrich_diary_financial(session: Session, report: dict) -> None:
+def enrich_diary_financial(session: Session, report: dict, *, cash_results: dict) -> None:
     history = DiaryHistory(session)
     reconciliation = report["expense_reconciliation"]
     reconciliation["guide"] += (
@@ -105,14 +124,14 @@ def enrich_diary_financial(session: Session, report: dict) -> None:
     ]
     budget = sections["budget_and_saving"]["data"]
     plans = budget["planned_budget"]
+    labels = history.life or LifeLedger(history)
     for prefix, items in (
         ("expense", budget["actual_expenses"]),
         ("planned-budget", plans["lines"]),
         ("", plans["plan_vs_actual"]),
     ):
         for index, item in enumerate(items, 1):
-            if history.life is not None:
-                item["category"] = history.life.category(item["category"])
+            item["category"] = labels.category(item["category"])
             if prefix:
                 item.update(ref=f"{prefix}-row-{index}", notes=None)
     points = sections["historical_dynamics"]["data"]["history"]
@@ -132,6 +151,11 @@ def enrich_diary_financial(session: Session, report: dict) -> None:
             _qualify(point["mandatory_expenses"], facts["report"], "report_coverage_incomplete")
             _qualify(point["saving_allocations"], facts["savings"], "saving_coverage_incomplete")
             _cash(point["cash_flow_after_allocations"], facts)
+    from hermes_finance.services.ai_capital_evidence import explain_capital
+    from hermes_finance.services.ai_cash_review import explain_cash_flows
+
+    explain_cash_flows(history, report, cash_results)
+    explain_capital(history, report)
     if not any("salary_net_mismatch" in p["warning_codes"] for p in points):
         report["warnings"] = [w for w in report["warnings"] if w["code"] != "salary_net_mismatch"]
     capital = sections["current_capital"]["data"]

@@ -243,6 +243,18 @@ test("ISIN totals preserve selected scope and show a monthly execution gap", asy
         remaining_quantity: null,
         reason_codes: ["accepted_execution_missing_from_source"],
       },
+      {
+        execution_ref: "execution-2",
+        execution_date: "2030-05-31",
+        settlement_date: null,
+        delivery_date: null,
+        side: "buy",
+        quantity: "3",
+        return_status: "pending",
+        purchase_ref: null,
+        remaining_quantity: null,
+        reason_codes: ["awaiting_settlement"],
+      },
     ],
   };
   vi.stubGlobal(
@@ -275,6 +287,7 @@ test("ISIN totals preserve selected scope and show a monthly execution gap", asy
   expect(table).toHaveTextContent("Остаток покупки на 31.05.2030");
   expect(screen.getByText(/в истории выписок есть пропуски/)).toBeVisible();
   expect(table).toHaveTextContent("нет в выписке для расчёта");
+  expect(table).toHaveTextContent("Ожидает расчётов, в остаток и результат не входит");
   expect(table).not.toHaveTextContent("accepted_execution_missing_from_source");
   expect(screen.getByText(/Последняя учтённая покупка 04.05.2030/)).toBeVisible();
 });

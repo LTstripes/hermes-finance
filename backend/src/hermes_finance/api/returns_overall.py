@@ -187,6 +187,9 @@ class GoldSnapshot(DTO):
     instrument_id: int
     label: str
     date: date
+    snapshot_date: date
+    price_source: str
+    price_carry_reason: str | None
     quantity: str
     market_value: Metric
     cost_basis: Metric
@@ -205,6 +208,10 @@ class GoldHistory(DTO):
     period: Period | None
     valuation_date: date | None
     valuation_status: Literal["draft", "closed"] | None
+    price_date: date | None
+    snapshot_date: date | None
+    price_carry_reason: str | None
+    confirmed_through: date | None
     amount_basis: Literal["actual", "derived"]
     tax_treatment: Literal["not_provided"]
     total_result: Metric

@@ -21,6 +21,13 @@ afterEach(() => vi.unstubAllGlobals());
 const row: DiaryLine = {
   ref: "e1",
   category: "Телефон",
+  base_category: "Телефон",
+  expense_type: "other",
+  source_type: "other",
+  report_type: null,
+  payment: null,
+  large: true,
+  usual: null,
   original: "Телефон",
   amount: "25000.01",
   source: "alfa_csv",
@@ -35,14 +42,25 @@ const row: DiaryLine = {
   bucket: "unknown",
   recurring_hint: true,
   suggestions: ["Техника", "Связь"],
-  edit: { cadence: null, event: null, group_name: null, refund_of: null, mortgage: null },
+  edit: {
+    cadence: null,
+    event: null,
+    group_name: null,
+    refund_of: null,
+    mortgage: null,
+    category: null,
+    expense_type: null,
+    payment_part: null,
+  },
 };
-function setup(line: DiaryLine = row) {
+function setup(line: DiaryLine = row, safeName: string | null = null) {
   const data = {
     month: "2026-01",
     limits: [],
     comparison: { comparable: false },
     life: {
+      classified_count: 0,
+      unclassified_count: 1,
       known: row.amount,
       ordinary: "0.00",
       unknown: row.amount,
@@ -64,6 +82,12 @@ function setup(line: DiaryLine = row) {
     editor: {
       revision: "before",
       rows: [line],
+      labels: [
+        { ref: "c1", category: line.category, label: safeName ?? "Категория 1", choice: safeName },
+      ],
+      safe_labels: ["Спорт", "Здоровье"],
+      queue: ["e1"],
+      mortgage_review: [],
       events: [],
       groups: ["Техника", "Связь"],
       purchases: [],
@@ -77,6 +101,10 @@ function setup(line: DiaryLine = row) {
       method: init.method ?? "GET",
       payload: init.body ? JSON.parse(String(init.body)) : null,
     });
+    if (path.endsWith("preview") && calls.at(-1)?.payload.kind === "label")
+      return Response.json({
+        labels: [{ ...data.editor.labels[0], label: calls.at(-1)?.payload.label ?? "Категория 1" }],
+      });
     if (path.endsWith("preview"))
       return Response.json({
         target: "Техника",
@@ -164,4 +192,53 @@ it("explains a disputed refund and lets the owner remove the suspended link", as
     method: "PUT",
     payload: { kind: "mark", ref: "e1", revision: "before", ...row.edit },
   });
+});
+
+it("keeps a choice about the payment separate from a personal type and occasion", async () => {
+  const { user, calls } = setup({
+    ...row,
+    usual: "130.01",
+    payment: {
+      category: "Связь",
+      report: "500.00",
+      paid: "25500.01",
+      count: 2,
+      difference: "25000.01",
+      recurring: true,
+      automatic: true,
+    },
+  });
+  expect(screen.getByText(/Обычно 130,01/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Разобрать операцию 1" }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByText(/По запомненному получателю/)).toHaveTextContent(/разница 25\s000,01/);
+  await user.selectOptions(dialog.getByLabelText("Запись отчёта «Связь»"), "false");
+  await user.selectOptions(dialog.getByLabelText("Регулярность"), "one_off");
+  await user.selectOptions(dialog.getByLabelText("Тип для разбора"), "comfortable");
+  await user.type(dialog.getByLabelText("Категория для разбора"), "Техника");
+  await user.type(dialog.getByLabelText("Событие"), "День рождения");
+  await user.click(dialog.getByRole("button", { name: "Сохранить" }));
+  expect(calls[0].payload).toMatchObject({
+    payment_part: false,
+    cadence: "one_off",
+    expense_type: "comfortable",
+    category: "Техника",
+    event: "День рождения",
+  });
+});
+
+it("previews removing the approved name without sending the original category", async () => {
+  const { user, calls } = setup({ ...row, category: "Личное название" }, "Здоровье");
+  await user.click(screen.getByText(/Проверить названия/));
+  await user.click(screen.getByRole("button", { name: "Изменить выбор" }));
+  const dialog = within(screen.getByRole("dialog"));
+  await user.click(dialog.getByRole("button", { name: "Отменить свой выбор" }));
+  await user.click(dialog.getByRole("button", { name: "Показать изменения" }));
+  expect(await dialog.findByRole("status")).toHaveTextContent("Личное название → Категория 1");
+  expect(calls).toEqual([
+    { method: "POST", payload: { kind: "label", label: null, ref: "c1", revision: "before" } },
+  ]);
+  await user.selectOptions(dialog.getByLabelText("Безопасное название"), "Спорт");
+  expect(dialog.queryByRole("status")).not.toBeInTheDocument();
+  expect(dialog.getByRole("button", { name: "Показать изменения" })).toBeEnabled();
 });

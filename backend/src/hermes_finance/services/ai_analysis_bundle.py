@@ -638,6 +638,7 @@ def assemble_ai_analysis_bundle(
     *,
     generated_at: datetime | None = None,
     forecast_version: str = DEFAULT_FORECAST_VERSION,
+    _cash_results: dict | None = None,
 ) -> dict[str, object]:
     # Export reads must reflect committed lifecycle changes even when a caller
     # reuses a Session whose identity map contains an earlier month state.
@@ -794,6 +795,9 @@ def assemble_ai_analysis_bundle(
         capital = liquid_capital_for_month(session, month.id)
         passive = passive_income_for_month(session, month.id)
         cash = cash_balance_for_month(session, month.id)
+        if _cash_results is not None:
+            # Pass through these already computed operands within this snapshot only.
+            _cash_results[f"{month.year:04d}-{month.month:02d}"] = cash
         equity = property_equity(session, month.id)
         point_warnings: list[str] = []
         coverage_reasons: list[str] = []

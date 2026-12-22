@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from hermes_finance.database import coherent_read_operation
 from hermes_finance.domain.instrument_return import (
+    FEE_IN_AMOUNT,
     AccountReconciliation,
     Coverage,
     InstrumentAnalysis,
@@ -614,7 +615,7 @@ def _trade_cash_total(amount, nkd, fee, quantity, basis):
     return total + fee if quantity > 0 else total - fee
 
 
-def _trades(session, views, isin, month, instrument_type, flags):
+def _trades(session, views, isin, month, instrument_type, flags, *, deferred, trades_by_id):
     from hermes_finance.services.source_trade_identity import (
         repo_return_identities,
         trade_observation_conflict,
@@ -651,6 +652,8 @@ def _trades(session, views, isin, month, instrument_type, flags):
     quantity = Decimal(0)
     invalid = False
     for key, observations in groups.items():
+        if key in deferred:
+            continue
         settled = [trade for trade in observations if trade["state"] == "settled"]
         selected = settled or observations
         try:
@@ -672,6 +675,28 @@ def _trades(session, views, isin, month, instrument_type, flags):
                 )
             ]
             if not relevant:
+                continue
+            event = trades_by_id.get(key)
+            # The source rows are grouped per ISIN, whereas a collision owns
+            # no single ISIN. Reject it for every affected instrument.
+            if event and event.collision_isins:
+                flags.add("overlapping_trade_conflict")
+                if "accepted_execution_conflict" in event.reason_codes:
+                    flags.add("accepted_execution_conflict")
+                invalid = True
+                continue
+            if event and (
+                cost_gaps := {
+                    "accepted_execution_conflict",
+                    "trade_money_cash_conflict",
+                    "execution_commission_basis_unknown",
+                    "overlap_trade_commission_only",
+                }.intersection(event.reason_codes)
+            ):
+                flags.update(cost_gaps)
+                if "overlap_trade_commission_only" in cost_gaps:
+                    flags.add("overlapping_trade_conflict")
+                invalid = True
                 continue
             if any(
                 not t.get("return_identity")
@@ -741,7 +766,11 @@ def _trades(session, views, isin, month, instrument_type, flags):
                 basis = _bond_total_basis(session, trade, flags, documents=documents[key])
             else:
                 basis = _native_total_basis(session, trade)
-            cash_total = _trade_cash_total(amount, nkd, fee, qty, basis)
+            cash_total = (
+                amount
+                if event and event.counted and event.attribution_basis == FEE_IN_AMOUNT
+                else _trade_cash_total(amount, nkd, fee, qty, basis)
+            )
             if cash_total is None:
                 flags.add("trade_nkd_basis_unknown")
                 invalid = True
@@ -842,7 +871,36 @@ def _month(
             flags.add(gap.code)
     q0, v0 = _endpoint(relevant, isin, month, closing=False, flags=flags)
     q1, v1 = _endpoint(relevant, isin, month, closing=True, flags=flags)
-    buys, sells, traded_quantity = _trades(session, views, isin, month, instrument_type, flags)
+    from hermes_finance.services.source_trade_identity import deferred_trade, trade_settlement_gap
+
+    deferred = {
+        e.native_identity
+        for e in events
+        if e.isin == isin and q1 is not None and q1 > 0 and deferred_trade(e, end)
+    }
+    trades_by_id = {
+        e.native_identity: e
+        for e in events
+        if (e.isin == isin or isin in e.collision_isins)
+        and e.native_identity
+        and e.kind in {"BUY", "SELL"}
+    }
+    buys, sells, traded_quantity = _trades(
+        session,
+        views,
+        isin,
+        month,
+        instrument_type,
+        flags,
+        deferred=deferred,
+        trades_by_id=trades_by_id,
+    )
+    for event in events:
+        if event.isin != isin or event.kind not in {"BUY", "SELL"}:
+            continue
+        if gap := trade_settlement_gap(event, month - timedelta(days=1), end):
+            flags.add(gap)
+            buys = sells = None
     redemptions = [
         e
         for e in events
@@ -895,6 +953,9 @@ def _month(
             and q1 - q0 != traded_quantity
         ):
             flags.add("seam_mismatch")
+            if deferred:
+                # Deferring the plan is only safe for reconciled inventory.
+                buys = sells = None
     paid = [row for row in income if row.isin == isin and row.event_date.replace(day=1) == month]
     income_complete = bool(relevant) and not (
         flags & _INCOME_GAPS or any(_source_gap(flag) for flag in flags)

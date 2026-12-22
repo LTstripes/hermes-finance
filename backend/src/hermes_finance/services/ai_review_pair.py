@@ -94,6 +94,12 @@ def _pair_guide(context: dict, *, include_purchases: bool) -> str:
         if include_purchases
         else "История партий не запрошена. Отсутствие списка покупок не означает нулевых покупок."
     )
+    if context["mode"] == "overview":
+        purchases = (
+            "Краткая пара. Список операций, исполнения, партии покупок и подробный справочник "
+            "исключены по выбору пользователя. Это не пробел в данных. "
+            "Для проверки отдельных строк сформируйте полную пару."
+        )
     return (
         "Проверьте совпадение export_pair_id, pair_scope и времени формирования "
         "(финансы metadata.generated_at, расходы generated_at). При различии не объединяйте файлы. "
@@ -118,7 +124,10 @@ def assemble_review_pair(
     include_purchases: bool = False,
     detailed_reference: bool = False,
     benchmark_selection: ExportInput | None = None,
+    overview: bool = False,
 ) -> tuple[str, bytes]:
+    if overview:
+        include_purchases = detailed_reference = False
     financial = assemble_ai_financial_review(
         session,
         evaluated_on=evaluated_on,
@@ -133,12 +142,18 @@ def assemble_review_pair(
         raise NoSpendingHistory
     token = str(uuid4())
     financial["export_pair_id"] = spending["export_pair_id"] = token
+    mode = "overview" if overview else "full" if include_purchases else "standard"
     context = {
+        "mode": mode,
         **_boundaries(financial, spending),
         "comparable_months": _common_months(financial, spending),
     }
     context["guide"] = _pair_guide(context, include_purchases=include_purchases)
     financial["pair_scope"] = spending["pair_scope"] = context
+    if overview:
+        from hermes_finance.services.ai_review_overview import reduce_pair
+
+        reduce_pair(financial, spending)
     paired_months(financial, spending)
     validate_ai_financial_review(financial)
     as_of = financial["metadata"]["as_of_date"]
@@ -146,4 +161,4 @@ def assemble_review_pair(
     with ZipFile(archive, "w", compression=ZIP_DEFLATED) as bundle:
         bundle.writestr(f"hermes-ai-financial-review-{as_of}.json", canonical_json(financial))
         bundle.writestr("hermes-ai-spending-review.json", canonical_json(spending))
-    return f"hermes-ai-reviews-{as_of}-{token[:8]}.zip", archive.getvalue()
+    return f"hermes-ai-reviews-{mode}-{as_of}-{token[:8]}.zip", archive.getvalue()

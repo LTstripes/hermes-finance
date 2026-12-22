@@ -29,6 +29,8 @@ def _unknown(reason):
 def _split(item, detail, *, conflicted):
     # A proved empty endpoint makes the entire supported result realized.
     quantity = detail.get("closing_quantity") if detail else None
+    if quantity is not None and Decimal(quantity) == 0 and item["closing_value"]["value"] != "0":
+        quantity = None
     closed = quantity is not None and Decimal(quantity) == 0
     if not conflicted and all(key in item for key in ("realized_result", "unrealized_result")):
         return {
@@ -422,7 +424,19 @@ def review_clean_returns(
             }
         )
     data["isin_summary"] = summaries
+    from hermes_finance.services.valuation_review import gold_coverage, safe_carry_reason
+
+    latest = {
+        (row["account_id"], row["instrument_id"]): row for row in overall["gold"]["snapshots"]
+    }
+    data["reading_guide"]["gold_decomposition"] += (
+        " Currentness checks history dependencies only. Compare price_date, snapshot_date and "
+        "confirmed_through. A newer saved average cost is not the FIFO cost of dated purchases."
+    )
     for row, original in zip(data["gold"], overall["gold"]["histories"], strict=True):
+        row["valuation_coverage"] = gold_coverage(
+            original, latest.get((original["account_id"], original["instrument_id"]))
+        )
         row["name"] = instrument_names.get(original["instrument_id"], "Золото")
         row["account_name"] = account_names.get(original["account_id"], "Счёт золота")
         row["split_status"] = "unknown"  # Retain the historical export field.
@@ -434,6 +448,11 @@ def review_clean_returns(
             "name": instrument_names.get(row["instrument_id"], "Золото"),
             "account_name": account_names.get(row["account_id"], "Счёт золота"),
             "valuation_date": row["date"],
+            "price_date": row["date"],
+            "snapshot_date": row["snapshot_date"],
+            "price_source": row["price_source"],
+            "price_carry_reason": safe_carry_reason(row["price_carry_reason"]),
+            "cost_method": "saved_average_cost",
             "quantity": row["quantity"],
             "current_value": deepcopy(row["market_value"]),
             "cost_basis": deepcopy(row["cost_basis"]),

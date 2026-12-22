@@ -301,6 +301,100 @@ def test_ai_gold_snapshot_is_present_without_dated_history(source):
     assert economic_rows(database) == before
 
 
+@pytest.mark.parametrize("carry", ["frozen", "last_known", "verified_date", None, "private-text"])
+def test_export_gold_coverage_and_carry_reason_are_not_inferred(source, carry):
+    from hermes_finance.services.ai_financial_review import assemble_ai_financial_review
+
+    database, session, _, _, position = source
+    # Synthetic legacy row can contain an unrecognised string. Never send it to the AI file.
+    session.get(PositionSnapshot, position).price_carry_reason = carry
+    session.commit()
+    confirm(session, intent(source))
+    before = economic_rows(database)
+    report = assemble_ai_financial_review(session)
+    clean = report["sections"]["clean_returns"]["data"]
+    history = clean["gold"][0]
+    snapshot = clean["gold_snapshots"][0]
+    position = report["sections"]["current_portfolio"]["data"]["positions"][0]
+    coverage = history["valuation_coverage"]
+    assert history["currentness"] == "current"
+    assert coverage["currentness_scope"] == "history_dependencies"
+    assert coverage["confirmed_through"] == "2033-03-31"
+    assert coverage["price_date"] == snapshot["price_date"] == "2033-03-29"
+    assert coverage["snapshot_date"] == snapshot["snapshot_date"] == "2033-03-31"
+    assert coverage["days_to_latest_snapshot"] == 2
+    assert coverage["reason_codes"] == ["gold_latest_snapshot_uses_earlier_price"]
+    for row in (position, coverage, snapshot):
+        assert row["price_carry_reason"] == (None if carry == "private-text" else carry)
+    assert "private-text" not in str(report)
+    assert economic_rows(database) == before
+
+
+def test_new_gold_snapshot_needs_confirmed_history_not_average_cost(source):
+    from hermes_finance.services.ai_financial_review import assemble_ai_financial_review
+
+    database, session, a, i, _ = source
+    confirm(session, intent(source))
+    month = create_reporting_month(session, year=2033, month=4, snapshot_date=date(2033, 4, 30))
+    create_position_snapshot(
+        session,
+        reporting_month_id=month.id,
+        account_id=a,
+        instrument_id=i,
+        quantity="9",
+        average_cost_per_unit="3900.00",
+        market_price_per_unit="4000.00",
+        price_date=date(2033, 4, 30),
+    )
+    close_reporting_month(session, month.id)
+    before = economic_rows(database)
+
+    def read():
+        data = assemble_ai_financial_review(session)["sections"]["clean_returns"]["data"]
+        return data["gold"][0], data["gold_snapshots"][0]
+
+    history, snapshot = read()
+    coverage = history["valuation_coverage"]
+    assert coverage["latest_closed_price_date"] == snapshot["price_date"] == "2033-04-30"
+    assert coverage["days_to_latest_snapshot"] == 32
+    assert coverage["reason_codes"] == ["gold_price_after_confirmed_history"]
+    assert history["valuation_date"] == "2033-03-29"
+    assert history["total_result"]["value"] == "950000"
+    assert snapshot["cost_method"] == "saved_average_cost"
+    assert snapshot["cost_basis"]["value"] == "3510000"
+    assert coverage["cost_method"] == "clean_gold_fifo"
+    confirm(
+        session,
+        intent(
+            source,
+            expected_revision=1,
+            change_reason="Confirm later inventory",
+            covered_to="2033-04-30",
+            current_quantity_date="2033-04-30",
+        ),
+        "continued",
+    )
+    updated, _ = read()
+    assert updated["valuation_coverage"]["reason_codes"] == []
+    assert updated["valuation_coverage"]["days_to_latest_snapshot"] == 0
+    assert updated["total_result"]["value"] == "1400000"
+    assert updated["clean_decomposition"]["unrealized_result"]["value"] == "1200000"
+    assert economic_rows(database) == before
+
+
+def test_gold_snapshot_outside_declaration_does_not_supply_price(source):
+    from hermes_finance.services.ai_financial_review import assemble_ai_financial_review
+
+    _, session, *_ = source
+    confirm(session, intent(source, covered_to="2033-03-20", current_quantity_date="2033-03-20"))
+    row = assemble_ai_financial_review(session)["sections"]["clean_returns"]["data"]["gold"][0]
+    evidence = row["valuation_coverage"]
+    assert row["total_result"]["value"] is None
+    assert evidence["price_date"] is evidence["snapshot_date"] is None
+    assert evidence["latest_closed_price_date"] == "2033-03-29"
+    assert "gold_valuation_unavailable" in evidence["reason_codes"]
+
+
 def test_idempotency_revision_noop_and_original_receipt_replay(source):
     _, session, *_ = source
     initial, request = confirm(session, intent(source))

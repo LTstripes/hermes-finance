@@ -10,6 +10,7 @@ from hermes_finance.domain.clean_instrument_return import (
     cost_only_trade,
     trade_amount_with_nkd,
 )
+from hermes_finance.services.source_trade_identity import trade_settlement_gap
 
 # Account-level gaps that statement quantities and an instrument's own trades
 # outweigh. Anything else, such as an unknown structure or a PDF conflict, stays.
@@ -176,6 +177,82 @@ def _has_unattributed_amortization(analysis, isin, instrument_type):
     )
 
 
+def proved_empty(analysis, isin):
+    """A dated empty balance is independent of the money paid for each lot."""
+    end = analysis.closing
+    if (
+        end.quantity != 0
+        or end.date != analysis.closing_date
+        or end.reported_value_kopecks not in (None, 0)
+        or end.economic_value_kopecks not in (None, 0)
+        or set(end.reason_codes) - {"bond_valuation_basis_unknown", "missing_endpoint"}
+    ):
+        return False
+    issues = {
+        reason for name in ("quantity", "events") for reason in analysis.coverage[name].reason_codes
+    }
+    if issues & {
+        "accepted_execution_conflict",
+        "accepted_execution_crosses_boundary",
+        "accepted_execution_missing_from_source",
+        "accepted_execution_pending_unconfirmed",
+        "settlement_date_unknown",
+        "incomplete_source_coverage",
+        "source_reader_unavailable",
+        "source_sections_not_financially_accepted",
+        "seam_mismatch",
+        "negative_observed_holding",
+    }:
+        return False
+    movements = [
+        event
+        for event in analysis.events
+        if event.isin == isin and event.kind in {"BUY", "SELL", "REDEMPTION"}
+    ]
+    for event in movements:
+        cash = clean_trade_date(event) if event.kind != "REDEMPTION" else event.event_date
+        if (
+            not event.current
+            or (event.quantity_delta is None and event.kind != "REDEMPTION")
+            or not cash
+            or not event.depository_settlement_date
+            or not analysis.opening_date < cash <= analysis.closing_date
+            or not analysis.opening_date < event.depository_settlement_date <= analysis.closing_date
+            or (
+                event.kind in {"BUY", "SELL"}
+                and trade_settlement_gap(event, analysis.opening_date, analysis.closing_date)
+            )
+            or ("overlapping_trade_conflict" in event.reason_codes and not cost_only_trade(event))
+            or set(event.reason_codes)
+            & {
+                "trade_identity_unresolved",
+                "trade_missing_settlement",
+                "repo_trade_unsupported",
+            }
+        ):
+            return False
+    # An unresolved amortization still blocks the return, but cannot erase
+    # a directly observed empty position at this date.
+    if any(e.quantity_delta is None for e in movements):
+        return end.reported_value_kopecks == end.economic_value_kopecks == 0
+    if analysis.opening.quantity is not None:
+        from decimal import localcontext
+
+        with localcontext() as context:
+            context.prec = 200
+            if sum((e.quantity_delta for e in movements), analysis.opening.quantity) != 0:
+                return False
+    return (
+        end.reported_value_kopecks == 0
+        or end.economic_value_kopecks == 0
+        or (
+            bool(end.source_references)
+            and analysis.opening.quantity is not None
+            and any(e.kind in {"SELL", "REDEMPTION"} for e in movements)
+        )
+    )
+
+
 def _clean_endpoint(endpoint, instrument_type):
     """Return the position value on the same NKD-inclusive basis as trades."""
     # A proved zero quantity is worth nothing, whether or not a value was printed.
@@ -248,12 +325,25 @@ def project_clean_analysis(
 
     opening = _clean_endpoint(analysis.opening, instrument_type)
     closing = _clean_endpoint(analysis.closing, instrument_type)
+    if analysis.closing.quantity == 0 and not proved_empty(analysis, isin):
+        closing = None
     events = []
+    settlement_gap = False
     for event in analysis.events:
         if event.isin != isin:
             continue
         if _dividend_identified_by_registration(event):
             event = replace(event, counted=True, current=True, reason_codes=())
+        if event.kind in {"BUY", "SELL"} and trade_settlement_gap(
+            event,
+            analysis.opening_date,
+            analysis.closing_date,
+            quantity_proved=analysis.coverage["quantity"].complete,
+        ):
+            # The amount of an execution awaiting delivery remains visible
+            # in the source. It cannot enter delivered purchases or FIFO yet.
+            settlement_gap = True
+            continue
         # The investment-report adapter records the native amount only for a
         # unique, fully identified ordinary trade. Stocks have no NKD; do not
         # extend this inference to bonds, anonymous Money or REPO.
@@ -267,7 +357,7 @@ def project_clean_analysis(
         ):
             event = replace(event, native_total_basis="excludes_paid_nkd")
         events.append(event)
-    quantity_reconciled = _clean_quantity_reconciled(analysis, events, isin)
+    quantity_reconciled = not settlement_gap and _clean_quantity_reconciled(analysis, events, isin)
     conflicts = [event for event in events if "trade_money_cash_conflict" in event.reason_codes]
     fee_conflicts_only = bool(conflicts) and all(cost_only_trade(event) for event in conflicts)
     recoverable_trade_reasons = {
@@ -323,7 +413,9 @@ def project_clean_analysis(
         opening,
         closing,
         tuple(events),
-        trades_complete=clean_complete("events") and clean_complete("quantity"),
+        trades_complete=not settlement_gap
+        and clean_complete("events")
+        and clean_complete("quantity"),
         payouts_complete=payouts_known or (quantity_reconciled and not own_payout_reasons),
         redemptions_complete=clean_complete("quantity")
         and not _has_unattributed_amortization(analysis, isin, instrument_type),
@@ -337,7 +429,7 @@ def project_clean_analysis(
             analysis, operands, isin, instrument_type=instrument_type, include_redemptions=True
         ),
         inception_proven=opening == 0 and analysis.opening.quantity == 0,
-        position_closed=analysis.closing.quantity == 0,
+        position_closed=analysis.closing.quantity == closing == 0,
         result_assumptions=("account_money_unattributed",)
         if _has_unattributed_payout_gap(analysis, payout_reasons - own_payout_reasons)
         or has_unidentified_trade_money(analysis)
@@ -425,7 +517,11 @@ def _clean_quantity_reconciled(analysis, events, isin):
                 return False
             if event.kind in {"BUY", "SELL"}:
                 principal_day = clean_trade_date(event)
-                if principal_day is None or trade_amount_with_nkd(event) is None:
+                if (
+                    principal_day is None
+                    or trade_amount_with_nkd(event) is None
+                    or trade_settlement_gap(event, analysis.opening_date, analysis.closing_date)
+                ):
                     return False
                 cash_inside = analysis.opening_date < principal_day <= analysis.closing_date
             else:

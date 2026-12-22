@@ -1,4 +1,4 @@
-import { queryOptions, type QueryClient } from "@tanstack/react-query";
+import { queryOptions } from "@tanstack/react-query";
 import { apiRequest } from "../../api/client";
 import type { InstrumentAggregate, PositionRate } from "./cards";
 import type { AccountLink, Metric, Period, Result } from "./model";
@@ -110,6 +110,10 @@ export type GoldHistorySummary = {
   valuation_date: string | null;
   total_result: Metric;
   valuation_status: "draft" | "closed" | null;
+  price_date: string | null;
+  snapshot_date: string | null;
+  price_carry_reason: string | null;
+  confirmed_through: string | null;
   realized_result: Metric;
   unrealized_result: Metric;
   buy_amount: Metric;
@@ -153,6 +157,9 @@ export type Overall = {
       instrument_id: number;
       label: string;
       date: string;
+      snapshot_date: string;
+      price_source: string;
+      price_carry_reason: string | null;
       quantity: string;
       market_value: Metric;
       cost_basis: Metric;

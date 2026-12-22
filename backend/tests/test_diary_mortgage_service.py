@@ -178,3 +178,43 @@ def test_additive_upgrade_preserves_old_month_and_refuses_discard(tmp_path):
         conn.execute("insert into diary_analysis_preferences values(1,2500000)")
     db = run_alembic(path, "downgrade", "-1")
     assert db.returncode != 0 and "cannot discard saved diary" in db.stderr
+
+
+@pytest.mark.migration
+def test_diary_labels_preserve_closed_receipts_and_existing_annotations(tmp_path):
+    path = tmp_path / "labels.db"
+    db = run_alembic(path, "upgrade", "0089_owner_reference")
+    assert db.returncode == 0, db.stderr
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "INSERT INTO reporting_months (id,year,month,period_start,period_end,snapshot_date,status,source,created_at,updated_at) VALUES(1,2030,10,'2030-10-01','2030-10-31','2030-10-31','closed','manual','2030-10-01','2030-10-01')"
+        )
+        conn.execute(
+            "INSERT INTO expense_entries (id, reporting_month_id, category, amount_kopecks, expense_type, is_recurring) VALUES(1,1,'Жильё',23456,'mandatory',1)"
+        )
+        conn.execute("INSERT INTO spending_categories VALUES(1,'Жильё','ЖИЛЬЁ','other')")
+        conn.execute(
+            "INSERT INTO diary_analysis_marks(receipt, entry_id, cadence, event) VALUES('sample',1,'regular','holiday')"
+        )
+        conn.execute("INSERT INTO month_diary_expenses VALUES(1,?)", ('{"items":[]}',))
+    db = run_alembic(path, "upgrade", "0090_diary_labels")
+    assert db.returncode == 0, db.stderr
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert conn.execute("SELECT status FROM reporting_months").fetchone() == ("closed",)
+        assert conn.execute("SELECT * FROM month_diary_expenses").fetchone() == (1, '{"items":[]}')
+        assert conn.execute(
+            "SELECT amount_kopecks,expense_type FROM expense_entries"
+        ).fetchone() == (23456, "mandatory")
+        assert conn.execute(
+            "SELECT cadence,event,category,expense_type,payment_part,payment_receipt FROM diary_analysis_marks"
+        ).fetchone() == ("regular", "holiday", None, None, None, None)
+        assert conn.execute("SELECT type_selected FROM spending_categories").fetchone() == (None,)
+        assert not conn.execute("SELECT * FROM diary_export_labels").fetchall()
+    db = run_alembic(path, "downgrade", "-1")
+    assert db.returncode == 0, db.stderr
+    assert run_alembic(path, "upgrade", "0090_diary_labels").returncode == 0
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE diary_analysis_marks SET payment_part = 0")
+    db = run_alembic(path, "downgrade", "-1")
+    assert db.returncode != 0 and "cannot discard saved diary classifications" in db.stderr

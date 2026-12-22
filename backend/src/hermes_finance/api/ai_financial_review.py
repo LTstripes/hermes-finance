@@ -77,9 +77,10 @@ def download_review_pair(
     request: Request,
     include_purchases: bool = Query(default=False),
     detailed_reference: bool = Query(default=False),
+    overview: bool = Query(default=False),
     session: Session = Depends(session_for_request),
 ) -> Response:
-    return _pair_response(request, session, include_purchases, None, detailed_reference)
+    return _pair_response(request, session, include_purchases, None, detailed_reference, overview)
 
 
 @router.post("/ai-reviews/zip")
@@ -88,15 +89,19 @@ def download_comparison_pair(
     selection: ExportInput,
     include_purchases: bool = Query(default=False),
     detailed_reference: bool = Query(default=False),
+    overview: bool = Query(default=False),
     session: Session = Depends(session_for_request),
 ) -> Response:
-    return _pair_response(request, session, include_purchases, selection, detailed_reference)
+    return _pair_response(
+        request, session, include_purchases, selection, detailed_reference, overview
+    )
 
 
-def _pair_response(request, session, include_purchases, selection, detailed_reference):
+def _pair_response(request, session, include_purchases, selection, detailed_reference, overview):
     try:
         filename, content = assemble_review_pair(
             session,
+            overview=overview,
             evaluated_on=moscow_today(request),
             include_purchases=include_purchases,
             benchmark_selection=selection,

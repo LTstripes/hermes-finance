@@ -91,8 +91,8 @@ from hermes_finance.services.risk_allocation import DEFAULT_TOP_N
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-COMPARISON_VERSION = "3.11.0"
-SCHEMA_VERSION = "3.10.0"
+COMPARISON_VERSION = "3.13.0"
+SCHEMA_VERSION = "3.12.0"
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -164,10 +164,14 @@ class AiFinancialReviewValidationError(RuntimeError):
 
 def _schema_path(version: str = SCHEMA_VERSION) -> Path:
     filename = (
-        "ai_financial_review.v3_11.schema.json"
+        "ai_financial_review.v3_13.schema.json"
         if version == COMPARISON_VERSION
-        else "ai_financial_review.v3_10.schema.json"
+        else "ai_financial_review.v3_12.schema.json"
         if version == SCHEMA_VERSION
+        else "ai_financial_review.v3_11.schema.json"
+        if version == "3.11.0"
+        else "ai_financial_review.v3_10.schema.json"
+        if version == "3.10.0"
         else "ai_financial_review.v3_9.schema.json"
         if version == "3.9.0"
         else "ai_financial_review.v3_8.schema.json"
@@ -210,7 +214,9 @@ def validate_ai_financial_review(report: dict[str, object]) -> None:
         Draft202012Validator(_schema(version), format_checker=FormatChecker()).validate(report)
         if version in ai_review_payloads.VERSIONS:
             ai_review_payloads.validate_source_payload_refs(report)
-        elif version in (SCHEMA_VERSION, COMPARISON_VERSION):
+        elif version in (SCHEMA_VERSION, COMPARISON_VERSION, "3.10.0", "3.11.0") and (
+            report["reading_notes"]["detail"] != "overview"
+        ):
             from hermes_finance.services.ai_compact_review import validate_freshness_refs
 
             validate_freshness_refs(report)
@@ -2048,8 +2054,10 @@ def assemble_ai_financial_review(
     if not version:
         raise ValueError("forecast_version must not be empty")
 
+    cash_results = {}
     bundle = assemble_ai_analysis_bundle(
         session,
+        _cash_results=cash_results,
         generated_at=generated_at,
         forecast_version=version,
     )
@@ -2577,7 +2585,15 @@ def assemble_ai_financial_review(
     report["export_pair_id"] = None
     report["pair_scope"] = None
     report["expense_reconciliation"] = expense_reconciliation(
-        session, [m for m in months if m.id in report_month_ids]
+        session,
+        [m for m in months if m.id in report_month_ids],
+        investment_refs={
+            str(a.id): account_ref_by_id[a.id]
+            for a in account_rows
+            if a.id in account_ref_by_id
+            and a.include_in_capital
+            and a.account_type in {"brokerage", "iis"}
+        },
     )
     report["statement_top_ups"] = bundle["statement_top_ups"]
     report["sections"]["clean_returns"] = _section(
@@ -2671,7 +2687,7 @@ def assemble_ai_financial_review(
             session, report, **context, overview=clean_overview, overall=clean_overall
         )
         enrich_flow_review(session, report, **context)
-    enrich_diary_financial(session, report)
+    enrich_diary_financial(session, report, cash_results=cash_results)
     report["bond_review"] = bond_report(
         session, **context, today=evaluated_on or current_month.snapshot_date
     )

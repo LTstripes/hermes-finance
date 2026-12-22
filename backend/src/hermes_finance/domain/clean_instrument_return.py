@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
-from hermes_finance.domain.instrument_return import InstrumentEvent, Metric
+from hermes_finance.domain.instrument_return import FEE_IN_AMOUNT, InstrumentEvent, Metric
 from hermes_finance.domain.monthly_return_chain import calculate_interval_return
 from hermes_finance.domain.xirr import XirrCashFlow, calculate_xirr
 
@@ -188,6 +188,13 @@ def clean_trade_amount(event: InstrumentEvent) -> int | None:
     amount = event.native_trade_amount_kopecks
     if amount is None or amount < 0:
         return None
+    if event.attribution_basis == FEE_IN_AMOUNT:
+        fee = event.commission_kopecks
+        if fee is None or fee <= 0 or event.price_unit != "RUB_PER_UNIT":
+            return None
+        amount += -fee if event.kind == "BUY" else fee
+        if amount <= 0:
+            return None
     if event.native_total_basis == "excludes_paid_nkd":
         return amount
     if event.native_total_basis == "includes_paid_nkd":

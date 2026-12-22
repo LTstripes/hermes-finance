@@ -61,10 +61,12 @@ export function downloadAiReviewsZip(
   signal?: AbortSignal,
   comparison?: BenchmarkExport,
   detailedReference = false,
+  overview = false,
 ): Promise<ApiDownload> {
   const params = new URLSearchParams();
-  if (includePurchases) params.set("include_purchases", "true");
-  if (detailedReference) params.set("detailed_reference", "true");
+  if (overview) params.set("overview", "true");
+  if (includePurchases && !overview) params.set("include_purchases", "true");
+  if (detailedReference && !overview) params.set("detailed_reference", "true");
   const query = params.size ? `?${params}` : "";
   return apiDownload(`/api/export/ai-reviews/zip${query}`, {
     method: comparison ? "POST" : "GET",

@@ -369,3 +369,423 @@ def test_private_evidence_host_is_local_only(host):
     assert evidence(row, False)["source"] is None
     row.source = "https://issuer.example.org/source?id=12"
     assert evidence(row, False)["source"] == "issuer.example.org"
+
+
+def _save(client, *, checked="2030-02-01", **terms):
+    item = dict(isin=ISIN, terms_source="https://issuer.example.org/document?id=private", **terms)
+    batch = dict(schema="manual_bond_reference", version=1, checked_on=checked, instruments=[item])
+    preview = client.post(PREFIX + "/bonds/preview", json=batch)
+    assert preview.is_success, preview.text
+    saved = client.post(
+        PREFIX + "/bonds/apply", json=dict(batch=batch, token=preview.json()["token"])
+    )
+    assert saved.is_success, saved.text
+    return saved.json()
+
+
+def _record(client, **params):
+    response = client.get(PREFIX + "/bonds", params=params)
+    assert response.is_success, response.text
+    return response.json()["records"][0]
+
+
+def _fixed(**changes):
+    return (
+        dict(
+            terms_published_on="2030-01-05",
+            currency="RUB",
+            nominal_kopecks=100000,
+            amortization=False,
+            coupon_type="fixed",
+            perpetual=False,
+            offer_status="none",
+            maturity_date="2031-01-31",
+            schedule=dict(
+                complete=True,
+                settlement_date=str(DAY),
+                payments=[
+                    dict(date="2031-01-31", coupon_kopecks=10000, principal_kopecks=100000),
+                ],
+            ),
+        )
+        | changes
+    )
+
+
+@pytest.mark.parametrize(
+    ("dates", "gap"),
+    [
+        (dict(terms_effective_on="2030-02-01"), "outside_effective_dates"),
+        (dict(terms_effective_until="2030-01-30"), "outside_effective_dates"),
+        (dict(terms_published_on="2030-02-01"), "published_after_snapshot"),
+        (dict(terms_published_on=None), "publication_date_unverified"),
+    ],
+)
+def test_yield_does_not_use_later_unpublished_or_inactive_terms(client, dates, gap):
+    _save(client, **_fixed(**dates))
+    if dates.get("terms_effective_on") or dates.get("terms_effective_until"):
+        # Existing templates omit validity. Rechecking a publication keeps its original dates.
+        _save(client, checked="2030-02-02", **_fixed())
+    row = _record(client)
+    assert row["known_at_snapshot"]["values"] == {}
+    assert row["subsequent_observations"]["values"]["nominal_kopecks"] == 100000
+    position = row["positions"][0]
+    assert position["basis"]["nominal_kopecks"] is None
+    for result in position["yields"]:
+        assert result["percent"] is None
+        assert {
+            gap,
+            "dated_nominal_missing",
+            "schedule_incomplete",
+            "amortization_unverified",
+        }.issubset(result["reason_codes"])
+
+
+def test_historical_publication_can_be_added_late_without_changing_new_terms(client):
+    from hermes_finance.services.ai_financial_review import assemble_ai_financial_review
+
+    _save(client, terms_published_on="2030-02-01", coupon_type="floating", nominal_kopecks=80000)
+    original = _fixed(terms_effective_on="2030-01-05", terms_effective_until=str(DAY))
+    _save(client, **original)
+    assert _save(client, **original)["write_count"] == 0
+    row = _record(client)
+    ytm, offer = row["positions"][0]["yields"]
+    assert ytm["percent"] == "10.0000"  # 1100 / 1000 - 1 over exactly 365 days
+    assert ytm["evidence_basis"] == "retrospective_published"
+    assert "coupon_type" in ytm["retrospective_fields"]
+    assert offer["reason_codes"] == ["offer_not_applicable"]
+    assert row["current"]["nominal_kopecks"] == 80000
+    assert row["known_at_snapshot"]["values"]["nominal_kopecks"] == 100000
+    assert row["subsequent_observations"]["values"]["coupon_type"] == "floating"
+    with client.app.state.database.session_factory() as session:
+        for full in (False, True):
+            report = assemble_ai_financial_review(session, detailed_reference=full)
+            exported = report["bond_review"]["records"][0]
+            assert exported["positions"][0]["yields"] == [ytm, offer]
+            assert exported["known_at_snapshot"]["sources"][0]["effective_on"] == "2030-01-05"
+            assert "document?id=private" not in str(report)
+
+
+def test_early_put_yield_independent_of_maturity_and_unconfirmed_future_changes(client):
+    data = _fixed(
+        maturity_date="2032-01-31",
+        offer_status="put",
+        offer_date="2031-01-31",
+        offer_window_start="2031-01-01",
+        offer_window_end="2031-01-15",
+    )
+    schedule = data.pop("schedule")
+    data["offer_schedule"] = schedule | {"redemption_kopecks": 102000}
+    _save(client, **data)
+    ytm, offer = _record(client)["positions"][0]["yields"]
+    assert ytm["percent"] is None
+    assert {"schedule_incomplete", "offer_absence_unconfirmed"}.issubset(ytm["reason_codes"])
+    # The put premium replaces principal. Coupon 100 + redemption 1020 over 365 days.
+    assert offer["percent"] == "12.0000"
+    assert offer["reason_codes"] == []
+    _save(
+        client,
+        checked="2030-02-02",
+        terms_published_on="2030-02-02",
+        offer_status="none",
+        quote=dict(
+            price_date=str(DAY),
+            published_on="2030-02-02",
+            source="https://market.example/",
+            basis="dirty",
+            value="1",
+            unit="rub",
+        ),
+    )
+    after = _record(client)
+    assert after["positions"][0]["confirmed_quote"] is None
+    assert after["positions"][0]["yields"][1] == offer
+    assert after["current"]["offer_status"] == "none"
+
+
+def test_price_and_accrual_gaps_are_reported_separately_from_coupon_path(client):
+    _save(
+        client,
+        **_fixed(
+            coupon_type="floating",
+            quote=dict(
+                price_date=str(DAY),
+                source="https://bond.example/",
+                basis="clean",
+                unit="rub",
+                value="990",
+            ),
+        ),
+    )
+    with client.app.state.database.session_factory() as session:
+        p = session.get(PositionSnapshot, 1)
+        p.accrued_interest_kopecks = None
+        session.commit()
+    result = _record(client)["positions"][0]["yields"][0]
+    assert result["percent"] is None
+    assert {
+        "full_unit_price_missing",
+        "accrued_interest_missing",
+        "variable_coupon_path_unknown",
+    }.issubset(result["reason_codes"])
+
+
+@pytest.mark.parametrize(
+    ("unit", "value", "conflict"),
+    [
+        ("rub", "100", True),
+        ("percent", "10", True),
+        ("rub", "990.003", True),  # The rounded unit agrees, but the two-unit total differs.
+        ("rub", "990", False),
+        ("percent", "99", False),
+    ],
+)
+def test_partial_clean_quote_still_checks_comparable_snapshot_price(client, unit, value, conflict):
+    quote = dict(
+        price_date=str(DAY),
+        source="https://market.example/",
+        unit=unit,
+        basis="clean",
+        value=value,
+    )
+    _save(client, **_fixed(quote=quote))
+    for position in _record(client)["positions"]:
+        assert position["confirmed_quote"] is None
+        assert position["basis"]["clean_unit_kopecks"] == 99000
+        assert ("quote_conflict" in position["basis"]["reason_codes"]) is conflict
+        ytm = position["yields"][0]
+        assert ("quote_conflict" in ytm["reason_codes"]) is conflict
+        assert ytm["percent"] == (None if conflict else "10.0000")
+
+
+@pytest.mark.parametrize(
+    "price_basis,value,conflict",
+    [
+        ("clean", "100", True),
+        ("clean", "990.003", True),
+        ("clean", "990", False),
+        ("dirty", "1000.003", True),
+        ("dirty", "1000", False),
+    ],
+)
+def test_complete_quote_checks_known_clean_price_when_snapshot_accrual_missing(
+    client, price_basis, value, conflict
+):
+    with client.app.state.database.session_factory() as session:
+        position = session.get(PositionSnapshot, 1)
+        position.accrued_interest_kopecks = None
+        position.market_value_kopecks = 198000
+        position.unrealized_result_kopecks = 8000
+        session.commit()
+    quote = dict(
+        price_date=str(DAY),
+        source="https://market.example/",
+        unit="rub",
+        basis=price_basis,
+        value=value,
+        accrued_unit_kopecks=1000,
+    )
+    _save(client, **_fixed(quote=quote))
+    row = _record(client)["positions"][0]
+    assert row["basis"]["accrued_unit_kopecks"] is None
+    assert ("quote_conflict" in row["basis"]["reason_codes"]) is conflict
+    assert row["yields"][0]["percent"] == (None if conflict else "10.0000")
+
+
+def test_ratings_stay_separate_and_provider_is_only_a_prompt(client):
+    from test_instrument_mappings import SyntheticReferenceClient
+
+    from hermes_finance.services.ai_financial_review import assemble_ai_financial_review
+    from hermes_finance.services.instrument_reference import (
+        confirm_reference_mapping,
+        refresh_instrument_reference,
+    )
+
+    source = "https://agency.example/rating"
+    issue = dict(
+        agency="Example",
+        value="A",
+        scale="Local",
+        outlook="Stable",
+        date="2030-01-15",
+        source=source,
+    )
+    issuer = issue | dict(value="B", outlook="Negative")
+    _save(
+        client,
+        issue_ratings=[issue, issue | dict(scale="Global", value="CCC")],
+        issuer_ratings=[issuer],
+    )
+    observed = dict(agency="Example", rating="B", object="issue", scale="local")
+
+    class Provider(SyntheticReferenceClient):
+        isin = ISIN
+
+        def reference_asset_by_uid(self, uid):
+            return super().reference_asset_by_uid(uid) | {"ratings": [observed.copy()]}
+
+    provider = Provider()
+    with client.app.state.database.session_factory() as session:
+        confirm_reference_mapping(session, instrument_id=1, uid=provider.uid, client=provider)
+
+    # Exercise the normal offline provider, normalizer and save, not a handcrafted database row.
+    def save_observed():
+        with client.app.state.database.session_factory() as session:
+            refresh_instrument_reference(session, instrument_id=1, client=provider, today=DAY)
+
+    save_observed()
+    row = _record(client)
+    assert observed in row["provider_ratings"]
+    with client.app.state.database.session_factory() as session:
+        report = assemble_ai_financial_review(session)
+        [instrument] = report["sections"]["instrument_reference_data"]["data"]["instruments"]
+        assert observed.items() <= instrument["reference_data"]["ratings"][0].items()
+        assert report["bond_review"]["records"][0]["rating_source_check"] == "verify_primary_source"
+    assert row["next_rating_check"] == "2030-05-01"
+    assert row["rating_source_check"] == "verify_primary_source"
+    assert {
+        (v["object"], v["scale"], v["value"], v["outlook"]) for v in row["current"].values()
+    } == {
+        ("issuer", "Local", "B", "Negative"),
+        ("issue", "Local", "A", "Stable"),
+        ("issue", "Global", "CCC", "Stable"),
+    }
+    observed.pop("object")
+    save_observed()
+    assert _record(client)["rating_source_check"] == "verify_rating_scope"
+    observed.update(object="issuer", scale="Local")
+    save_observed()
+    assert _record(client)["rating_source_check"] is None
+
+
+@pytest.mark.parametrize("obj,scale", [(None, " "), ("corporation", "a" * 161), (["issue"], 1)])
+def test_provider_does_not_guess_rating_object_or_scale(obj, scale):
+    [rating] = _issuer_data(
+        [{"ratings": [{"agency": "Example", "object": obj, "scale": scale, "rating": "A"}]}]
+    )["ratings"]
+    assert "object" not in rating and "scale" not in rating
+
+
+@pytest.mark.parametrize(
+    "problem", [None, "frozen", "carry", "source", "nominal", "amortization", "stale", "rechecked"]
+)
+def test_early_rating_prompt_only_at_an_exact_comparable_clean_price_drop(client, problem):
+    start = date(2029, 12, 31)
+    with client.app.state.database.session_factory() as session:
+        session.add(
+            ReportingMonth(
+                id=2,
+                year=2029,
+                month=12,
+                status="closed",
+                period_start=start.replace(day=1),
+                period_end=start,
+                snapshot_date=start,
+            )
+        )
+        session.flush()
+        session.add(
+            PositionSnapshot(
+                reporting_month_id=2,
+                account_id=1,
+                instrument_id=1,
+                historical_instrument_type="bond",
+                quantity=1,
+                average_cost_per_unit_kopecks=100000,
+                market_price_per_unit_kopecks=110000,
+                accrued_interest_kopecks=3000,
+                market_value_kopecks=113000,
+                cost_basis_kopecks=100000,
+                unrealized_result_kopecks=13000,
+                price_date=start.replace(day=30) if problem == "carry" else start,
+                price_carry_reason="frozen" if problem == "frozen" else None,
+                price_source="moex" if problem == "source" else "manual",
+            )
+        )
+        session.commit()
+    _save(
+        client,
+        checked=str(start),
+        terms_published_on=str(start),
+        currency="RUB",
+        nominal_kopecks=100000,
+        amortization=problem == "amortization",
+        issuer_ratings=[
+            dict(agency="Agency", value="BBB", date=str(start), source="https://agency.example/")
+        ],
+    )
+    if problem in ("nominal", "amortization"):
+        _save(client, terms_published_on=str(DAY), nominal_kopecks=99000)
+    if problem == "rechecked":
+        _save(
+            client,
+            issuer_ratings=[
+                dict(
+                    agency="Agency", value="BBB", date=str(start), source="https://agency.example/"
+                )
+            ],
+        )
+    if problem == "stale":
+        client.app.state.quote_preview_clock = lambda: date(2030, 3, 1)
+
+    def signal(**params):
+        return _record(client, **params)["positions"][0]["price_signal"]
+
+    assert not signal()["early_rating_check"]
+    assert not signal(drop_threshold_percent=11)["early_rating_check"]
+    result = signal(drop_threshold_percent=10)
+    assert result["early_rating_check"] is (problem is None)
+    if problem in (None, "stale", "rechecked"):
+        assert result["clean_price_drop_percent"] == "10.0000"
+    else:
+        assert result["clean_price_drop_percent"] is None
+    assert client.get(PREFIX + "/bonds?drop_threshold_percent=0").status_code == 422
+
+
+def test_calculated_stock_price_requires_confirmed_native_amount_and_is_not_a_quote(database):
+    from sqlalchemy import select
+    from test_statement_import_mybroker_endpoints import (
+        _broker_month_apply,
+        _broker_month_preview,
+        _broker_month_setup,
+        broker_month_xml,
+    )
+
+    from hermes_finance.services.ai_financial_review import assemble_ai_financial_review
+    from hermes_finance.services.investment_review import _derived_stock_price
+
+    intent = _broker_month_setup(database, bond=True)
+    with TestClient(create_app(database)) as http:
+        xml = broker_month_xml(bond=True).replace(
+            b'real_volume="1000.00"', b'real_volume="1000.01"'
+        )
+        plan = _broker_month_preview(http, intent, xml)
+        assert _broker_month_apply(http, intent, plan, xml).is_success
+    with database.session_factory() as session:
+        month = session.get(ReportingMonth, intent["reporting_month_id"])
+        positions = assemble_ai_financial_review(session)["sections"]["current_portfolio"]["data"][
+            "positions"
+        ]
+        stock = next(r for r in positions if r["position_basis"]["derived_unit_price"])
+        assert stock["market_price_per_unit"]["value"] is None
+        assert stock["position_basis"]["clean_unit_kopecks"] is None
+        assert stock["position_basis"]["derived_unit_price"] == {
+            "value_rub": "100.001000",
+            "price_date": str(DAY),
+            "source": "broker_statement_native",
+            "method": "full_value_divided_by_quantity",
+            "decimal_places": 6,
+            "rounding": "ROUND_HALF_UP",
+        }
+        assert (
+            next(r for r in positions if r is not stock)["position_basis"]["derived_unit_price"]
+            is None
+        )
+        p = session.scalar(
+            select(PositionSnapshot).where(PositionSnapshot.historical_instrument_type == "stock")
+        )
+        p.market_value_kopecks += 1
+        session.commit()
+        assert _derived_stock_price(session, p, month) is None
+        p.quantity = Decimal(0)
+        assert _derived_stock_price(session, p, month) is None

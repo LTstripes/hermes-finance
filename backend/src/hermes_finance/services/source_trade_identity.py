@@ -7,8 +7,56 @@ financial receipts and REPO cash/quantity authority remain unchanged.
 import re
 from collections import Counter
 
+from hermes_finance.domain.clean_instrument_return import clean_trade_date
 from hermes_finance.statement_import.mybroker import NS, PROVIDER, digest
 from hermes_finance.statement_import.mybroker_return_structure import _inventory_tree
+
+
+def deferred_trade(event, cutoff):
+    """Nothing has reached cash or inventory yet, even in the matched Money rows.
+
+    A pending date is a plan. It can put both legs outside this interval,
+    but it can never bring either of them into a later interval as an actual.
+    """
+    return (
+        event.kind in {"BUY", "SELL"}
+        and event.current
+        and event.isin
+        and event.native_identity
+        and len(event.native_ids) == 2
+        and event.execution_date is not None
+        and event.execution_date <= cutoff
+        and event.cash_settlement_date is not None
+        and event.depository_settlement_date is not None
+        and min(event.cash_settlement_date, event.depository_settlement_date) > cutoff
+        and all(leg.date > cutoff for leg in event.cash_legs)
+        and set(event.reason_codes)
+        <= {"trade_missing_settlement", "trade_components_missing", "trade_nkd_basis_unknown"}
+    )
+
+
+def trade_settlement_dates(event):
+    """Contractual settlement, observed principal posting, delivery."""
+    return event.cash_settlement_date, clean_trade_date(event), event.depository_settlement_date
+
+
+def trade_settlement_gap(event, start, end, *, quantity_proved=False):
+    """Scope a trade to (start, end] using both settlement and actual principal."""
+    dates = trade_settlement_dates(event)
+    # An independently reconciled quantity can support a simple result
+    # without an exact delivery day. FIFO and holding time still require it.
+    if not event.depository_settlement_date and quantity_proved:
+        dates = dates[:2]
+    inside = [bool(day and start < day <= end) for day in dates]
+    if None in dates and (
+        any(inside) or (event.execution_date and start < event.execution_date <= end)
+    ):
+        # Execution is not a settlement. An undated leg, however, cannot
+        # be assumed to follow the other leg into a later month.
+        return "settlement_date_unknown"
+    if any(inside) and not all(inside):
+        return "cross_boundary_settlement"
+    return None
 
 
 def trade_observation_conflict(observations):

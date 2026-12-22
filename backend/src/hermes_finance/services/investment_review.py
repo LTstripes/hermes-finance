@@ -5,6 +5,7 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 from fastapi.encoders import jsonable_encoder
 
+from hermes_finance.domain.instrument_return import FEE_IN_AMOUNT, FEE_OUTSIDE_AMOUNT
 from hermes_finance.services.ai_review_clean_returns import _unknown
 from hermes_finance.services.ai_review_monthly import (
     _money,
@@ -23,6 +24,7 @@ from hermes_finance.services.investment_types import (
     PositionComparison,
 )
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
+from hermes_finance.services.valuation_review import safe_carry_reason
 
 
 def extend_investment_schema(schema: dict) -> None:
@@ -107,9 +109,22 @@ def _execution(trade, trace, event, holding, accounts, instruments, catalogue):
         and event.unit_price == Decimal(core["price"])
     )
     stock = current and kind == "stock"
-    basis = event.native_total_basis if event and trace["return_status"] == "included" else None
+    matched = event is not None and trace["return_status"] == "included"
+    basis = event.native_total_basis if matched else None
     included = {"includes_paid_nkd": True, "excludes_paid_nkd": False}.get(basis)
     fee = {"separate": False, "embedded": True, "zero": False}.get(evidence.get("fee_basis"))
+    if matched and event.commission_kopecks == evidence.get("bank_commission_minor"):
+        if event.counted and event.attribution_basis in (FEE_IN_AMOUNT, FEE_OUTSIDE_AMOUNT):
+            fee = event.attribution_basis == FEE_IN_AMOUNT
+        elif bond_price and included is True and event.counted:
+            # Completed MyBroker v2 bonds include NKD and exclude commission.
+            # This field convention says nothing about snapshot valuation.
+            fee = False
+    component_gaps = set()
+    if current and fee is None:
+        component_gaps.add("execution_commission_basis_unknown")
+    if current and not stock and included is None:
+        component_gaps.add("execution_nkd_basis_unknown")
     face = (
         event.face_value if bond_price and event.face_value_date == event.execution_date else None
     )
@@ -144,7 +159,7 @@ def _execution(trade, trace, event, holding, accounts, instruments, catalogue):
         return_account_ref=holding.ref if holding and holding.item else None,
         return_status=trace["return_status"],
         purchase_ref=trace["purchase_ref"],
-        return_reason_codes=trace["reason_codes"],
+        return_reason_codes=sorted(component_gaps.union(trace["reason_codes"])),
     )
     return item
 
@@ -185,6 +200,38 @@ def _quote(session, position, month, instrument):
     }
 
 
+def _derived_stock_price(session, snap, month):
+    """A display ratio over the confirmed statement, never an input to quote comparisons."""
+    from hermes_finance.services.flow_values import position_value
+
+    if (
+        snap.price_source != "broker_statement_native"
+        or snap.historical_instrument_type != "stock"
+        or snap.market_price_per_unit_kopecks is not None
+        or snap.accrued_interest_kopecks not in (None, 0)
+        or snap.price_date != month.snapshot_date
+        or snap.price_carry_reason not in (None, "verified_date")
+        or snap.quantity <= 0
+    ):
+        return None
+    full, _ = position_value(session, snap, month)
+    if not full:
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 80
+        value = (Decimal(full) / (snap.quantity * 100)).quantize(
+            Decimal("0.000001"), rounding=ROUND_HALF_UP
+        )
+    return {
+        "value_rub": str(value),
+        "price_date": str(snap.price_date),
+        "source": snap.price_source,
+        "method": "full_value_divided_by_quantity",
+        "decimal_places": 6,
+        "rounding": "ROUND_HALF_UP",
+    }
+
+
 def _project_position(item, holding, snap, kind, quote, month):
     from hermes_finance.services.ai_financial_review import (
         _available_money_metric,
@@ -197,6 +244,7 @@ def _project_position(item, holding, snap, kind, quote, month):
         return _available_money_metric(value, source=source)
 
     basis = {
+        "derived_unit_price": None,
         "quote_date": quote["price_date"],
         "source": quote.get("source") or snap.price_source,
         "currency": quote["currency"],
@@ -362,6 +410,15 @@ def _portfolio(session, sections, review, accounts, instruments, summarized):
         holding = review.linked.get(key) if key not in review.rejected_snapshots else None
         quote = quotes[key] = _quote(session, snap, review.month, instrument)
         _project_position(item, holding, snap, instrument.instrument_type, quote, review.month)
+        item["price_carry_reason"] = safe_carry_reason(snap.price_carry_reason)
+        if (
+            instrument.instrument_type == "stock"
+            and key not in review.rejected_snapshots
+            and item["market_value"]["value"] is not None
+        ):
+            item["position_basis"]["derived_unit_price"] = _derived_stock_price(
+                session, snap, review.month
+            )
         if not snap.quantity:
             continue
         active.add(instruments[key[1]])
@@ -478,7 +535,10 @@ def enrich_investment_review(
             " Join source-account refs through portfolio_account_ref; null links are unconfirmed."
             " Snapshot-only account refs join via investment_coverage.snapshot_account_links."
             " Execution price and components are decimal source units in the execution currency"
-            " except percent_of_face. Delivery determines inventory, not cash settlement."
+            " except percent_of_face. included_in_amount refers only to the printed trade amount,"
+            " never the position value. Null means unverified. Clean costs and proceeds include"
+            " accrued interest once and exclude commission. Pending plans create no settled flow."
+            " Delivery determines inventory, not cash settlement."
             " Quantities stop at the earlier of period_end and snapshot_date. A later recorded"
             " valuation is retained separately and cannot prove the closing balance."
             " purchase_ref is local to the account and issue and remains a trace in compact mode."

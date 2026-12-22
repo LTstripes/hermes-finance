@@ -47,3 +47,20 @@
 .note a {
   color: var(--accent);
 }
+.filters a,
+.disclosure summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+.disclosure summary {
+  margin-block: 8px;
+  font-weight: var(--w-medium);
+}
+.disclosure input {
+  margin-block: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  background: var(--surface);
+}

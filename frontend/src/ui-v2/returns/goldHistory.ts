@@ -43,6 +43,7 @@ export type GoldValuation = {
   quantity: string;
   market_value_kopecks: string;
   price_source: string;
+  price_carry_reason?: string | null;
   month_status?: string;
   provisional?: boolean;
 };

@@ -237,6 +237,7 @@ def _valuation(declaration, rows):
         quantity=_decimal(position.quantity),
         market_value_kopecks=str(position.market_value_kopecks),
         price_source=position.price_source,
+        price_carry_reason=position.price_carry_reason,
     )
 
 

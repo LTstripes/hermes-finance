@@ -116,6 +116,9 @@ def _gold(session, months, *, histories=None):
                 "instrument_id": instrument.id,
                 "label": instrument.name,
                 "date": position.price_date,
+                "snapshot_date": month.snapshot_date,
+                "price_source": position.price_source,
+                "price_carry_reason": position.price_carry_reason,
                 "quantity": str(position.quantity),
                 "market_value": returns_view.metric(value, reasons=reasons, estimate=False),
                 "cost_basis": returns_view.metric(cost, reasons=reasons, estimate=False),
@@ -170,6 +173,16 @@ def _gold(session, months, *, histories=None):
 
         interval = observed.get("period") or {}
         opening, closing = interval.get("covered_from"), interval.get("covered_to")
+        quote = row["valuation"] if observed["valuation_basis"] == "saved_snapshot_quote" else None
+        declared = row["declaration"]
+        confirmed = (
+            row["currentness"] == "current"
+            and declared["complete"]
+            and declared["zero_start"]
+            and not {"gold_quantity_mismatch", "gold_negative_running_quantity"}.intersection(
+                row["reason_codes"]
+            )
+        )
         projected_histories.append(
             {
                 "account_id": row["account_id"],
@@ -187,7 +200,11 @@ def _gold(session, months, *, histories=None):
                 "valuation_date": observed.get("valuation_date")
                 if observed.get("valuation_kopecks") is not None
                 else None,
-                "valuation_status": (row.get("valuation") or {}).get("month_status"),
+                "valuation_status": quote.get("month_status") if quote else None,
+                "price_date": quote["price_date"] if quote else None,
+                "snapshot_date": quote["snapshot_date"] if quote else None,
+                "price_carry_reason": quote.get("price_carry_reason") if quote else None,
+                "confirmed_through": declared["covered_to"] if confirmed else None,
                 "amount_basis": observed["amount_basis"],
                 "tax_treatment": observed["tax_treatment"],
                 "total_result": amount("total_result_kopecks", "total"),

@@ -13,6 +13,13 @@ from hermes_finance.services import source_investment_proofs as proofs
 SEMANTIC_MODULES = (
     "services/bond_valuation.py",
     "services/bond_facts.py",
+    "services/bond_terms.py",
+    "services/bond_ratings.py",
+    "services/instrument_reference.py",
+    "services/valuation_review.py",
+    "services/investment_types.py",
+    "services/ai_review_clean_returns.py",
+    "services/ai_capital_evidence.py",
     "services/investment_reconciliation.py",
     "services/investment_executions.py",
     "services/investment_review.py",
@@ -119,9 +126,11 @@ SEMANTIC_MODULES = (
 # requires independent review and unchanged account-proof dependencies.
 # V35 adds scoped membership and review of statement executions and valuations.
 # V36 retains the exact reviewed trade commission once in instrument cash legs.
+# V37 reconciles settlement boundaries, closed positions and execution fees.
+# Reviewed instrument projections leave source account operands unchanged.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v36",
-    "928061bdfad6004b15613f75fdbcac2e5c5adf14cad109749271fa9c69cf84bb",
+    "source_investment_semantics_v37",
+    "8fde3695e9c42aec0891ce996f6945aba22c496d26962211dc38ef6028eec2b0",
 )
 
 

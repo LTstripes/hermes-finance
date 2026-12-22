@@ -109,6 +109,15 @@ class IsinTotals(_Review):
     reason_codes: list[str]
 
 
+class DerivedStockPrice(_Review):
+    value_rub: Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]{6}$")]
+    source: Literal["broker_statement_native"]
+    method: Literal["full_value_divided_by_quantity"]
+    price_date: date
+    decimal_places: Literal[6]
+    rounding: Literal["ROUND_HALF_UP"]
+
+
 class PositionBasis(_Review):
     quote_date: date | None
     source: str
@@ -116,6 +125,7 @@ class PositionBasis(_Review):
     unit: Literal["kopecks_per_unit"]
     basis: Literal["stock", "clean", "dirty", "unknown"]
     clean_unit_kopecks: Amount | None
+    derived_unit_price: DerivedStockPrice | None
     dirty_unit_kopecks: Amount | None
     accrued_unit_kopecks: Amount | None
     nominal_kopecks: Amount | None
