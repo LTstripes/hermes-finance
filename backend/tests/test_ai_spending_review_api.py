@@ -42,6 +42,10 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
         assert datetime.fromisoformat(spending["generated_at"]).tzinfo is not None
         assert financial["pair_scope"] == spending["pair_scope"]
         assert "HIDDEN-CARD" not in str(spending)
+        guide = financial["pair_scope"]["guide"]
+        assert "Запрошена история покупок" in guide
+        assert "analysis.comparison.comparable" in guide and "export_pair_id" in guide
+        assert "HIDDEN-CARD" not in guide and "24.37" not in guide
         return financial, spending
 
     with TestClient(create_app(db)) as client:
@@ -66,6 +70,8 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
             second, other_expenses = read_pair(client)
             single = client.get("/api/export/ai-financial-review/json").json()
         assert single["export_pair_id"] is None and single["pair_scope"] is None
+        assert "TWRR" in single["reading_notes"]["guide"]
+        assert "payout_reconciliation" in single["reading_notes"]["guide"]
         assert first["export_pair_id"] != second["export_pair_id"]
         assert first["pair_scope"]["last_closed_month"] == "2026-04"
         assert first["pair_scope"]["spending_to"] == MONTH
@@ -75,6 +81,7 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
             {},
             {"generated_at": expenses["generated_at"]},
             {**expenses, "pair_scope": None},
+            {**expenses, "pair_scope": {**expenses["pair_scope"], "guide": "changed"}},
             {**expenses, "months": expenses["months"][:-1]},
             {**expenses, "pair_scope": {**expenses["pair_scope"], "spending_to": "1999-01"}},
         ):
@@ -164,6 +171,7 @@ def test_sparse_history_in_one_read_snapshot_preserves_unknown_zero_and_full_sta
 
     assert datetime.fromisoformat(report["generated_at"]).tzinfo
     assert report["export_pair_id"] is report["pair_scope"] is None
+    assert any("analysis.life.lines" in note and "ref" in note for note in report["notes"])
     assert report["schema_name"] == "hermes.finance.ai_spending_review"
     assert report["schema_version"] == "1.3.0"
     assert report["currency"] == "RUB"
@@ -469,6 +477,8 @@ def test_pair_interleaved_write_and_failed_second_assembly(db, monkeypatch):
         first, second = _read_zip(client.get(path))
         assert first["expense_reconciliation"]["months"][0]["diary_kopecks"] == 1000
         assert second["months"][0]["total"] == "10.00"
+        assert first["pair_scope"]["comparable_months"] == []
+        assert "Сопоставимых месяцев нет" in second["pair_scope"]["guide"]
         assert client.get(URL).json()["months"][0]["total"] == "11.00"
 
         def failed(*args, **kwargs):
@@ -552,6 +562,19 @@ def test_pair_approved_sber_split_payments_and_manual_expense_match_month_and_le
     with TestClient(create_app(db)) as client:
         first, second = _read_zip(client.get("/api/export/ai-reviews/zip"))
         assert first["pair_scope"]["comparable_months"] == [period]
+        guide = second["pair_scope"]["guide"]
+        assert "Сопоставимых месяцев по двум файлам — 1." in guide
+        assert "История партий не запрошена" in guide
+        assert "Остаток сверки" in guide and "1000.00" not in guide
+        with _forbid_sql_writes(db.engine):
+            full, full_diary = _read_zip(
+                client.get("/api/export/ai-reviews/zip?detailed_reference=true")
+            )
+        assert full_diary["pair_scope"] == full["pair_scope"] == second["pair_scope"]
+        assert full["reading_notes"]["detail"] == "full"
+        assert full["reading_notes"]["guide"] == first["reading_notes"]["guide"]
+        assert full_diary["notes"] == second["notes"]
+        assert full_diary["months"] == second["months"]
         report = next(
             row for row in first["expense_reconciliation"]["months"] if row["month"] == period
         )
