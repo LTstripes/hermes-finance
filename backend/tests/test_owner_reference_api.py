@@ -244,7 +244,7 @@ def test_bond_statement_quote_requires_exact_document_date_price_and_convention(
         plan = _broker_month_preview(http, intent, xml)
         assert _broker_month_apply(http, intent, plan, xml).is_success
 
-        def evaluate(**updates):
+        def evaluate(*, terms=None, **updates):
             quote = (
                 dict(
                     price_date=str(DAY),
@@ -260,7 +260,7 @@ def test_bond_statement_quote_requires_exact_document_date_price_and_convention(
                 schema="manual_bond_reference",
                 version=1,
                 checked_on="2030-02-01",
-                instruments=[{"isin": "RU000A000001", "quote": quote}],
+                instruments=[{"isin": "RU000A000001", "quote": quote, **(terms or {})}],
             )
             preview = http.post(PREFIX + "/bonds/preview", json=bundle)
             assert preview.is_success
@@ -300,6 +300,18 @@ def test_bond_statement_quote_requires_exact_document_date_price_and_convention(
             100001,
             None,
         )
+        terms = _fixed(terms_source="https://issuer.example/bond", nominal_kopecks=10000)
+        terms["schedule"]["payments"][0].update(coupon_kopecks=1000, principal_kopecks=10000)
+        assert evaluate(terms=terms, value="100.001") == unknown
+        month_id = intent["reporting_month_id"]
+        position = _record(http, month_id=month_id)["positions"][0]
+        assert position["basis"]["full_value_kopecks"] is None
+        assert position["basis"]["reason_codes"] == ["bond_valuation_basis_unknown"]
+        # Exact independent price (100.001 + 1.25) and a single 110 RUB payment in 365 days.
+        assert position["yields"][0]["percent"] == "8.6409"
+        assert evaluate(statement_basis="included", value="100.001") == unknown
+        blocked = _record(http, month_id=month_id)["positions"][0]["yields"][0]
+        assert blocked["percent"] is None and "quote_conflict" in blocked["reason_codes"]
 
 
 def test_explicit_offer_cancellation_keeps_previous_observation_for_earlier_dates(client):
@@ -439,6 +451,92 @@ def test_yield_does_not_use_later_unpublished_or_inactive_terms(client, dates, g
             "schedule_incomplete",
             "amortization_unverified",
         }.issubset(result["reason_codes"])
+
+
+@pytest.mark.parametrize(("unit", "value"), [("percent", "98"), ("rub", "980")])
+def test_independent_dated_quote_does_not_revalue_a_carried_position(client, unit, value):
+    from hermes_finance.services.ai_financial_review import assemble_ai_financial_review
+    from hermes_finance.services.flow_values import position_value
+
+    with client.app.state.database.session_factory() as session:
+        position = session.get(PositionSnapshot, 1)
+        position.price_date = DAY.replace(day=30)
+        position.price_carry_reason = "last_known"
+        session.commit()
+    _save(client, **_fixed())
+    carried = _record(client)["positions"][0]
+    assert carried["basis"]["full_value_kopecks"] is None
+    assert carried["yields"][0]["percent"] is None
+    quote = dict(
+        price_date=str(DAY),
+        published_on=str(DAY),
+        source="https://market.example/quote",
+        unit=unit,
+        basis="clean",
+        value=value,
+        accrued_unit_kopecks=1000,
+    )
+    _save(client, **_fixed(quote=quote))
+    dated, other = _record(client)["positions"]
+    assert dated["basis"] == carried["basis"]
+    assert dated["confirmed_quote"]["dirty_unit_kopecks"] == 99000
+    # 1100 RUB over 365 days at the confirmed 990 RUB, never the carried 1000 RUB.
+    assert dated["yields"][0]["percent"] == "11.1111"
+    assert dated["yields"][0]["price_source"] == "confirmed_quote"
+    assert other["yields"][0]["percent"] is None
+    assert "quote_conflict" in other["yields"][0]["reason_codes"]
+    with client.app.state.database.session_factory() as session:
+        position = session.get(PositionSnapshot, 1)
+        assert position_value(session, position, session.get(ReportingMonth, 1)) == (
+            None,
+            "stale_manual",
+        )
+        report = assemble_ai_financial_review(session)
+        [record] = report["bond_review"]["records"]
+        assert record["positions"][0]["yields"] == dated["yields"]
+
+
+@pytest.mark.parametrize(
+    ("terms", "quote", "expected"),
+    [
+        ({}, {}, "13.1313"),
+        ({"amortization": True}, {}, None),  # Last known nominal predates the snapshot.
+        ({"terms_published_on": "2030-02-01"}, {}, None),
+        ({"coupon_type": "variable"}, {}, None),
+        ({}, {"published_on": "2030-02-01"}, None),
+        ({}, {"price_date": "2030-01-30"}, None),
+        ({}, {"accrued_unit_kopecks": None}, None),
+    ],
+)
+def test_offer_yield_with_carried_price_requires_independent_evidence(
+    client, terms, quote, expected
+):
+    with client.app.state.database.session_factory() as session:
+        session.get(PositionSnapshot, 1).price_date = DAY.replace(day=30)
+        session.commit()
+    data = _fixed(
+        maturity_date="2032-01-31",
+        offer_status="call",
+        offer_date="2031-01-31",
+        quote=dict(
+            price_date=str(DAY),
+            published_on=str(DAY),
+            source="https://market.example/quote",
+            unit="rub",
+            basis="clean",
+            value="980",
+            accrued_unit_kopecks=1000,
+        )
+        | quote,
+        **terms,
+    )
+    data["offer_schedule"] = data.pop("schedule") | {"redemption_kopecks": 102000}
+    _save(client, **data)
+    position = _record(client)["positions"][0]
+    assert position["basis"]["dirty_unit_kopecks"] is None
+    ytm, yto = position["yields"]
+    assert ytm["percent"] is None
+    assert yto["percent"] == expected  # (1020 + 100) / 990 - 1 over exactly 365 days.
 
 
 def test_historical_publication_can_be_added_late_without_changing_new_terms(client):
