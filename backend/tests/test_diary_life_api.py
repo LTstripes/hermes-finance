@@ -510,6 +510,8 @@ def test_neutral_category_preview_rejects_free_text_and_distinguishes_collisions
         "Фастфуд",
         private,
         "Спорт · PRIVATE",
+        "Ноутбук",
+        "Медицинские услуги",
     ]
     with db.session_factory() as s:
         named_upload(s, csv_file(*(bank_row(category=c, amount="26000.03") for c in categories)))
@@ -526,6 +528,8 @@ def test_neutral_category_preview_rejects_free_text_and_distinguishes_collisions
             "Фастфуд",
             "Категория 1",
             "Категория 2",
+            "Техника",
+            "Здоровье",
         ]
         choice = dict(kind="label", revision=first["editor"]["revision"], ref="c8", label="Спорт")
         with _forbid_sql_writes(db.engine):

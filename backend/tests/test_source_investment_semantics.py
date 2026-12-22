@@ -15,6 +15,7 @@ SEMANTIC_MODULES = (
     "services/bond_facts.py",
     "services/bond_terms.py",
     "services/bond_ratings.py",
+    "services/instrument_reference.py",
     "services/valuation_review.py",
     "services/investment_types.py",
     "services/ai_review_clean_returns.py",
@@ -129,7 +130,7 @@ SEMANTIC_MODULES = (
 # Reviewed instrument projections leave source account operands unchanged.
 SEMANTICS_PIN = (
     "source_investment_semantics_v37",
-    "c97c3937c5e43875933e4a0b764bfd6ba2614761ecf842429785c413cdbf2bcd",
+    "e88854632af2453fa81f2025f304d3d97ad490ea3783f23bc70c2ff86a0d64af",
 )
 
 
