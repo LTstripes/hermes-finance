@@ -23,6 +23,7 @@ from hermes_finance.services.investment_types import (
     PositionComparison,
 )
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
+from hermes_finance.services.valuation_review import safe_carry_reason
 
 
 def extend_investment_schema(schema: dict) -> None:
@@ -185,6 +186,38 @@ def _quote(session, position, month, instrument):
     }
 
 
+def _derived_stock_price(session, snap, month):
+    """A display ratio over the confirmed statement, never an input to quote comparisons."""
+    from hermes_finance.services.flow_values import position_value
+
+    if (
+        snap.price_source != "broker_statement_native"
+        or snap.historical_instrument_type != "stock"
+        or snap.market_price_per_unit_kopecks is not None
+        or snap.accrued_interest_kopecks not in (None, 0)
+        or snap.price_date != month.snapshot_date
+        or snap.price_carry_reason not in (None, "verified_date")
+        or snap.quantity <= 0
+    ):
+        return None
+    full, _ = position_value(session, snap, month)
+    if not full:
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 80
+        value = (Decimal(full) / (snap.quantity * 100)).quantize(
+            Decimal("0.000001"), rounding=ROUND_HALF_UP
+        )
+    return {
+        "value_rub": str(value),
+        "price_date": str(snap.price_date),
+        "source": snap.price_source,
+        "method": "full_value_divided_by_quantity",
+        "decimal_places": 6,
+        "rounding": "ROUND_HALF_UP",
+    }
+
+
 def _project_position(item, holding, snap, kind, quote, month):
     from hermes_finance.services.ai_financial_review import (
         _available_money_metric,
@@ -197,6 +230,7 @@ def _project_position(item, holding, snap, kind, quote, month):
         return _available_money_metric(value, source=source)
 
     basis = {
+        "derived_unit_price": None,
         "quote_date": quote["price_date"],
         "source": quote.get("source") or snap.price_source,
         "currency": quote["currency"],
@@ -362,6 +396,15 @@ def _portfolio(session, sections, review, accounts, instruments, summarized):
         holding = review.linked.get(key) if key not in review.rejected_snapshots else None
         quote = quotes[key] = _quote(session, snap, review.month, instrument)
         _project_position(item, holding, snap, instrument.instrument_type, quote, review.month)
+        item["price_carry_reason"] = safe_carry_reason(snap.price_carry_reason)
+        if (
+            instrument.instrument_type == "stock"
+            and key not in review.rejected_snapshots
+            and item["market_value"]["value"] is not None
+        ):
+            item["position_basis"]["derived_unit_price"] = _derived_stock_price(
+                session, snap, review.month
+            )
         if not snap.quantity:
             continue
         active.add(instruments[key[1]])

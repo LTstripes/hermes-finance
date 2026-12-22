@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from hermes_finance.database import snapshot_read_result
 from hermes_finance.domain.xirr import XirrCashFlow, calculate_xirr
 from hermes_finance.persistence import BondFact, Instrument
+from hermes_finance.services.bond_terms import applicable, fact_value, validity
 
 
 def _nominals(session, day):
@@ -25,20 +26,17 @@ def _nominals(session, day):
         )
         known = {}
         for row in session.scalars(stmt):
-            known.setdefault(row.isin, {})[row.field] = row
+            known.setdefault(row.isin, []).append(row)
         result = {}
-        for isin, fields in known.items():
+        for isin, rows in known.items():
+            fields = applicable(rows, day)
             nominal = fields.get("nominal_kopecks")
-            if (
-                not nominal
-                or "currency" not in fields
-                or json.loads(fields["currency"].value_json) != "RUB"
-            ):
+            if not nominal or "currency" not in fields or fact_value(fields["currency"]) != "RUB":
                 continue
-            if (
-                "amortization" in fields and json.loads(fields["amortization"].value_json) is False
-            ) or (nominal.published_on or nominal.checked_on) == day:
-                result[isin] = json.loads(nominal.value_json)
+            if ("amortization" in fields and fact_value(fields["amortization"]) is False) or (
+                validity(nominal)[0] or str(nominal.published_on or nominal.checked_on)
+            ) == str(day):
+                result[isin] = fact_value(nominal)
         return result
 
     return snapshot_read_result(session, "bond_nominals", day, read)
@@ -120,6 +118,12 @@ def bond_price_basis(session, position, month, *, instrument=None):
     unit = p.market_price_per_unit_kopecks
     nkd = p.accrued_interest_kopecks
     native = p.price_source == "broker_statement_native"
+    if native:
+        from hermes_finance.services.flow_values import statement_confirmed
+
+        if not statement_confirmed(session, month, p.account_id):
+            reasons.append("statement_unconfirmed")
+            return result
     if native and p.bond_nkd_basis not in ("included", "excluded"):
         if inst.isin and p.bond_nkd_basis == "unknown" and unit is None and nkd is None:
             confirmed = _statement_quote(
@@ -215,7 +219,7 @@ def dated_quote(quote, day, nominal):
     )
 
 
-def redemption_yield(facts, basis, day, *, offer=False):
+def redemption_yield(facts, basis, day, *, offer=False, retrospective=(), excluded=()):
     """All flows per one bond. A schedule is a single confirmed, dated remaining leg."""
     reasons = []
     output = {
@@ -223,10 +227,18 @@ def redemption_yield(facts, basis, day, *, offer=False):
         "percent": None,
         "settlement_date": day.isoformat(),
         "method": "effective_annual_actual_365_gross",
+        "price_source": basis.get("source"),
+        "evidence_basis": "retrospective_published" if retrospective else "as_of_snapshot",
+        "retrospective_fields": sorted(retrospective),
         "reason_codes": reasons,
     }
     if not basis.get("dirty_unit_kopecks"):
         reasons.append("full_unit_price_missing")
+        reasons.extend(basis.get("reason_codes", ()))
+    if not facts.get("nominal_kopecks"):
+        reasons.append("dated_nominal_missing")
+    if facts.get("amortization") is None:
+        reasons.append("amortization_unverified")
     if (
         basis.get("price_date") != day.isoformat()
         or basis.get("currency") != "RUB"
@@ -234,13 +246,23 @@ def redemption_yield(facts, basis, day, *, offer=False):
     ):
         reasons.append("date_or_currency_unverified")
     if facts.get("coupon_type") not in ("fixed", "zero"):
-        reasons.append("coupon_path_unknown")
-    if not offer and (facts.get("perpetual") is not False or facts.get("offer_status") != "none"):
-        reasons.append("redemption_terms_unconfirmed")
+        reasons.append(
+            "variable_coupon_path_unknown"
+            if facts.get("coupon_type") in ("floating", "variable")
+            else "coupon_path_unknown"
+        )
+    if not offer:
+        if facts.get("perpetual") is not False:
+            reasons.append("maturity_unconfirmed")
+        if facts.get("offer_status") != "none":
+            reasons.append("offer_absence_unconfirmed")
     if facts.get("offer_status") == "none" and any(
         facts.get(k) for k in ("offer_date", "offer_window_start", "offer_window_end")
     ):
         reasons.append("offer_conflict")
+    if offer and facts.get("offer_status") == "none" and "offer_conflict" not in reasons:
+        output["reason_codes"] = ["offer_not_applicable"]
+        return output
     if offer and facts.get("offer_status") not in ("put", "call"):
         reasons.append("offer_not_confirmed")
     if offer and facts.get("offer_status") == "put":
@@ -257,15 +279,18 @@ def redemption_yield(facts, basis, day, *, offer=False):
     if offer and end and facts.get("maturity_date") and end > facts["maturity_date"]:
         reasons.append("offer_conflict")
     if not end or end <= day.isoformat():
-        reasons.append("redemption_date_missing")
+        reasons.append("offer_date_missing" if offer else "redemption_date_missing")
     schedule = facts.get("offer_schedule" if offer else "schedule")
     if not schedule or schedule["settlement_date"] != day.isoformat() or not schedule["complete"]:
         reasons.append("schedule_incomplete")
     elif (
-        schedule["payments"][-1]["date"] != end
+        (end and schedule["payments"][-1]["date"] != end)
         or any(item["date"] <= day.isoformat() for item in schedule["payments"])
-        or not facts.get("nominal_kopecks")
-        or sum(i["principal_kopecks"] for i in schedule["payments"]) != facts["nominal_kopecks"]
+        or (
+            facts.get("nominal_kopecks")
+            and sum(i["principal_kopecks"] for i in schedule["payments"])
+            != facts["nominal_kopecks"]
+        )
         or (
             facts.get("coupon_type") == "zero"
             and any(p["coupon_kopecks"] for p in schedule["payments"])
@@ -275,14 +300,17 @@ def redemption_yield(facts, basis, day, *, offer=False):
             and not any(p["coupon_kopecks"] for p in schedule["payments"])
         )
         or (
-            facts.get("amortization") is not True
+            facts.get("amortization") is False
             and any(p["principal_kopecks"] for p in schedule["payments"][:-1])
         )
-        or (offer and not schedule.get("redemption_kopecks"))
         or (not offer and schedule.get("redemption_kopecks") is not None)
     ):
         reasons.append("cash_flow_conflict")
+    if offer and schedule and not schedule.get("redemption_kopecks"):
+        reasons.append("offer_price_missing")
     if reasons:
+        reasons.extend(sorted(set(excluded)))
+        output["reason_codes"] = list(dict.fromkeys(reasons))
         return output
     # A common integer multiplier preserves the rate for sub-kopeck quotes.
     price, scale = Decimal(basis.get("exact_dirty", basis["dirty_unit_kopecks"])).as_integer_ratio()

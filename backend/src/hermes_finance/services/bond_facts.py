@@ -15,12 +15,25 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 
+from hermes_finance.database import coherent_read_operation
 from hermes_finance.persistence import (
     BondFact,
     Instrument,
     InstrumentMarketMapping,
     InstrumentReferenceData,
     PositionSnapshot,
+)
+from hermes_finance.services.bond_ratings import (
+    preceding_positions,
+    price_signal,
+    rating_discrepancy,
+)
+from hermes_finance.services.bond_terms import (
+    applicable,
+    fact_value,
+    rating_field,
+    validity,
+    yield_evidence,
 )
 from hermes_finance.services.bond_valuation import (
     bond_price_basis,
@@ -53,6 +66,7 @@ class Rating(Record):
     agency: Annotated[str, Field(min_length=1, max_length=60)]
     value: Text | None = None
     date: date
+    published_on: date | None = None
     source: Source
     scale: Text | None = None
     outlook: Text | None = None
@@ -87,6 +101,7 @@ class Schedule(Record):
 
 class Quote(Record):
     price_date: date
+    published_on: date | None = None
     unit: Literal["rub", "percent"]
     basis: Literal["clean", "dirty"]
     value: str = Field(pattern=r"^[0-9]{1,10}(\.[0-9]{1,8})?$")
@@ -107,6 +122,8 @@ class Bond(Record):
     coupons_per_year: int | None = Field(default=None, ge=0, le=366, strict=True)
     terms_source: Source | None = None
     terms_published_on: date | None = None
+    terms_effective_on: date | None = None
+    terms_effective_until: date | None = None
     group_published_on: date | None = None
     currency: str | None = Field(default=None, pattern="^[A-Z]{3}$")
     nominal_kopecks: Kop | None = None
@@ -131,6 +148,18 @@ class Bond(Record):
 
     @model_validator(mode="after")
     def related(self):
+        if (
+            self.terms_effective_until
+            and self.terms_effective_on
+            and (self.terms_effective_until < self.terms_effective_on)
+        ):
+            raise ValueError("Проверь срок действия условий")
+        if (
+            self.quote
+            and self.quote.published_on
+            and self.quote.published_on < self.quote.price_date
+        ):
+            raise ValueError("Публикация цены раньше даты котировки")
         if self.group and not self.group_source:
             raise ValueError("Укажи источник связи с группой")
         if self.offer_status == "none" and (
@@ -177,6 +206,8 @@ def observations(bond):
         "isin",
         "terms_source",
         "terms_published_on",
+        "terms_effective_on",
+        "terms_effective_until",
         "group_source",
         "group_published_on",
         "issuer_ratings",
@@ -196,7 +227,8 @@ def observations(bond):
             key += "." + value["settlement_date"]
         if key == "quote":
             source = value.pop("source")
-            published = bond.quote.price_date
+            value.pop("published_on", None)
+            published = bond.quote.published_on or bond.quote.price_date
             key = "quote." + value["price_date"]
         if value in ("unknown", "date_not_shown_by_moex"):
             continue
@@ -207,15 +239,16 @@ def observations(bond):
         for r in sorted(ratings, key=lambda r: r.date):
             if r.value or r.withdrawn is True:
                 yield (
-                    "rating." + obj + "." + r.agency.casefold(),
+                    rating_field(obj, r.agency, r.scale),
                     {
                         "object": obj,
                         **r.model_dump(
-                            mode="json", exclude={"note", "source", "after_report_date"}
+                            mode="json",
+                            exclude={"note", "source", "after_report_date", "published_on"},
                         ),
                     },
                     r.source,
-                    r.date,
+                    r.published_on or (None if r.after_report_date else r.date),
                 )
 
 
@@ -234,18 +267,7 @@ def _serial(obj):
 
 
 def _latest(rows):
-    current = {}
-    for row in rows:
-        if row.field == "offer_status" and json.loads(row.value_json) == "none":
-            for field in tuple(current):
-                if field in (
-                    "offer_date",
-                    "offer_window_start",
-                    "offer_window_end",
-                ) or field.startswith("offer_schedule."):
-                    del current[field]
-        current[row.field] = row
-    return current
+    return applicable(rows, None)
 
 
 def review_batch(session, batch, today, *, confirm=None):
@@ -269,11 +291,7 @@ def review_batch(session, batch, today, *, confirm=None):
         earlier = by[bond.isin]
         current = _latest(earlier)
         cancelled = next(
-            (
-                r
-                for r in reversed(earlier)
-                if r.field == "offer_status" and json.loads(r.value_json) == "none"
-            ),
+            (r for r in reversed(earlier) if r.field == "offer_status" and fact_value(r) == "none"),
             None,
         )
         if known[bond.isin] != 1:
@@ -282,14 +300,37 @@ def review_batch(session, batch, today, *, confirm=None):
         changeset = sorted(observations(bond), key=lambda r: r[0] != "offer_status")
         status_rejected = False
         for field, value, source, pub in changeset:
-            if pub and pub > batch.checked_on:
+            if (
+                pub
+                and pub > batch.checked_on
+                or (
+                    field.startswith("rating.")
+                    and date.fromisoformat(value["date"]) > batch.checked_on
+                )
+            ):
                 raise ValueError("Публикация позже даты проверки")
             old = current.get(field)
             if old and field.startswith("rating.") and old.published_on == pub:
                 # Optional omissions within the same publication are not revisions.
-                previous = json.loads(old.value_json)
+                previous = fact_value(old)
                 value = previous | {k: v for k, v in value.items() if v is not None}
-            data = _serial(value)
+            validity_fields = {}
+            if field != "group" and not field.startswith(("rating.", "quote.")):
+                start = str(bond.terms_effective_on) if bond.terms_effective_on else None
+                end = str(bond.terms_effective_until) if bond.terms_effective_until else None
+                if (
+                    not start
+                    and not end
+                    and old
+                    and old.source == source
+                    and old.published_on == pub
+                    and fact_value(old) == value
+                ):
+                    # A recheck from a v1 template must not erase an established validity window.
+                    start, end = validity(old)
+                if start or end:
+                    validity_fields = {"effective_on": start, "effective_until": end}
+            data = _serial({"value": value, **validity_fields} if validity_fields else value)
             cancelled_term = (
                 field.startswith("offer_")
                 and field != "offer_status"
@@ -321,15 +362,40 @@ def review_batch(session, batch, today, *, confirm=None):
                 status = "unchanged" if old.checked_on == batch.checked_on else "rechecked"
             else:
                 status = "change" if old else "add"
+            # A bounded earlier publication may fill a historical gap. It cannot supersede
+            # the current observation or bring back a cancelled offer.
+            if (
+                status == "older"
+                and old
+                and not cancelled_term
+                and validity_fields
+                and pub
+                and old.published_on
+                and pub < old.published_on
+                and bond.terms_effective_until
+                and bond.terms_effective_until
+                < date.fromisoformat(validity(old)[0] or str(old.published_on))
+                and old.checked_on <= batch.checked_on
+                and not any(
+                    r.field == field
+                    and r.published_on == pub
+                    and r.value_json == data
+                    and r.source == source
+                    for r in earlier
+                )
+            ):
+                status = "historical"
             if field == "offer_status" and status == "older":
                 status_rejected = True
             changes.append(
                 dict(
                     field=field,
-                    before=json.loads(old.value_json) if old else None,
+                    before=fact_value(old) if old else None,
                     after=value,
                     source=source,
                     status=status,
+                    published_on=str(pub) if pub else None,
+                    **validity_fields,
                 )
             )
             if status not in ("unchanged", "older"):
@@ -348,9 +414,7 @@ def review_batch(session, batch, today, *, confirm=None):
                 "isin": bond.isin,
                 "status": "known",
                 "changes": changes,
-                "missing": missing_fields(
-                    {key: json.loads(item.value_json) for key, item in current.items()}
-                ),
+                "missing": missing_fields({key: fact_value(item) for key, item in current.items()}),
             }
         )
     key = hashlib.sha256(
@@ -422,10 +486,13 @@ def _export_host(source):
 
 
 def evidence(row, private):
+    start, end = validity(row) if hasattr(row, "field") else (None, None)
     return {
         "source": row.source if private else _export_host(row.source),
         "checked_on": str(row.checked_on),
         "published_on": str(row.published_on) if row.published_on else None,
+        "effective_on": start,
+        "effective_until": end,
     }
 
 
@@ -451,7 +518,7 @@ def _saved_values(provider, mapping, isin):
         or data.get("provider_instrument_type") not in ("bond", "INSTRUMENT_TYPE_BOND", "Bond")
     ):
         return {}
-    return {
+    result = {
         k: data[k]
         for k in (
             "currency",
@@ -465,6 +532,22 @@ def _saved_values(provider, mapping, isin):
         )
         if data.get(k) not in (None, "", [], {})
     }
+    if "ratings" in result:
+        observations = result.pop("ratings")
+        if isinstance(observations, list):
+            ratings = [
+                {
+                    k: v
+                    for k, v in item.items()
+                    if k in ("agency", "rating", "object", "scale", "date", "outlook")
+                    and isinstance(v, str)
+                }
+                for item in observations
+                if isinstance(item, dict)
+            ]
+            if ratings:
+                result["ratings"] = ratings
+    return result
 
 
 def provider_values(observed):
@@ -496,11 +579,21 @@ def _facts(rows, private):
         if source not in sources:
             sources.append(source)
         result["origins"][k] = sources.index(source)
-        result["values"][k] = json.loads(row.value_json)
+        result["values"][k] = fact_value(row)
     return result | {"sources": sources}
 
 
-def bond_report(session, month, *, today, accounts=None, instruments=None, only_isin=None):
+@coherent_read_operation
+def bond_report(
+    session,
+    month,
+    *,
+    today,
+    accounts=None,
+    instruments=None,
+    only_isin=None,
+    drop_threshold_percent=None,
+):
     private = accounts is None
     day = month.snapshot_date
     groups = defaultdict(list)
@@ -548,6 +641,7 @@ def bond_report(session, month, *, today, accounts=None, instruments=None, only_
         else {}
     )
     timelines = history(session, [k for k in groups if isinstance(k, str)])
+    previous, prior = preceding_positions(session, month, ids) if ids else (None, {})
     records = []
     counts = dict(current=0, partial=0, stale=0, missing=0)
     for key, pairs in groups.items():
@@ -557,12 +651,11 @@ def bond_report(session, month, *, today, accounts=None, instruments=None, only_
         latest = _latest(rows)
         # Keep the original publication date on a recheck of unchanged evidence.
         dated = ("quote.", "schedule.", "offer_schedule.")
-        as_of = _latest(
-            r
-            for r in rows
-            if (r.published_on or r.checked_on) <= day
-            and (not r.field.startswith(dated) or r.field.endswith("." + str(day)))
-        )
+        as_of = {
+            k: r
+            for k, r in applicable(rows, day).items()
+            if not k.startswith(dated) or k.endswith("." + str(day))
+        }
         latest = {
             k: r for k, r in latest.items() if not k.startswith(dated) or k.endswith("." + str(day))
         }
@@ -586,16 +679,23 @@ def bond_report(session, month, *, today, accounts=None, instruments=None, only_
             for item in observed.get("ratings", [])
         ):
             missing.append("provider_rating_without_value")
-        checks = [r.checked_on for r in latest.values() if r.field.startswith("rating.")]
+        rating_check = rating_discrepancy(values, observed.get("ratings", []))
+        if rating_check:
+            missing.append(rating_check)
+        checks = [
+            r.checked_on
+            for k, r in latest.items()
+            if k.startswith("rating.") and not values[k].get("withdrawn") and values[k].get("value")
+        ]
         checked = max((r.checked_on for r in latest.values()), default=None)
         if observed:
             checked = max(checked or date.min, provider.last_success_at.date())
-        due = quarterly(min(checks) if checks else checked) if checked else None
+        due = quarterly(min(checks)) if checks else None
         status = (
             "missing"
             if not checked
             else "stale"
-            if due <= today
+            if due and due <= today
             else "partial"
             if missing
             else "current"
@@ -610,24 +710,76 @@ def bond_report(session, month, *, today, accounts=None, instruments=None, only_
             exact = exact_dirty_price(raw, price_facts["nominal_kopecks"]) if quote else None
             for_yield = (quote | {"exact_dirty": exact}) if quote else basis
             if quote and (
-                "quote_conflict" in basis["reason_codes"]
+                {
+                    "quote_conflict",
+                    "position_value_conflict",
+                    "identity_or_currency_unknown",
+                }.intersection(basis["reason_codes"])
                 or (
                     basis["dirty_unit_kopecks"] is not None
                     and quote["dirty_unit_kopecks"] != basis["dirty_unit_kopecks"]
+                )
+                or any(
+                    basis[k] is not None and quote[k] is not None and basis[k] != quote[k]
+                    for k in ("clean_unit_kopecks", "accrued_unit_kopecks")
                 )
                 or (
                     basis["full_value_kopecks"] is not None
                     and quote_total(exact, p.quantity) != basis["full_value_kopecks"]
                 )
             ):
-                for_yield = {"price_date": str(day), "currency": "RUB"}
                 if "quote_conflict" not in basis["reason_codes"]:
                     basis["reason_codes"].append("quote_conflict")
+                for_yield = {
+                    "price_date": str(day),
+                    "currency": "RUB",
+                    "reason_codes": basis["reason_codes"],
+                }
+            if not for_yield.get("dirty_unit_kopecks"):
+                gaps = list(for_yield.get("reason_codes", []))
+                if (
+                    raw and raw["basis"] == "clean" and raw.get("accrued_unit_kopecks") is None
+                ) or (
+                    not raw
+                    and p.accrued_interest_kopecks is None
+                    and p.bond_nkd_basis != "included"
+                ):
+                    gaps.append("accrued_interest_missing")
+                if not raw and p.market_price_per_unit_kopecks is None:
+                    gaps.append("unit_price_missing")
+                for_yield = {**for_yield, "reason_codes": gaps}
             position = {
                 "basis": basis,
                 "confirmed_quote": quote,
+                "price_signal": price_signal(
+                    session,
+                    p,
+                    i,
+                    month,
+                    basis,
+                    previous,
+                    prior.get((p.account_id, i.id)),
+                    rows,
+                    as_of,
+                    today=today,
+                    checked=min(checks, default=None),
+                    due=due,
+                    threshold=drop_threshold_percent,
+                ),
                 "yields": [
-                    redemption_yield(price_facts, for_yield, day, offer=option)
+                    redemption_yield(
+                        price_facts,
+                        for_yield,
+                        day,
+                        offer=option,
+                        **yield_evidence(
+                            as_of,
+                            latest,
+                            day,
+                            offer=option,
+                            use_quote=bool(quote) or not for_yield.get("dirty_unit_kopecks"),
+                        ),
+                    )
                     for option in (False, True)
                 ],
             }
@@ -638,7 +790,13 @@ def bond_report(session, month, *, today, accounts=None, instruments=None, only_
                     account_ref=accounts.get(p.account_id), instrument_ref=instruments.get(i.id)
                 )
             positions.append(position)
-        later = {k: r for k, r in latest.items() if as_of.get(k) is not r}
+        later = {
+            k: r
+            for k, r in latest.items()
+            if not (old := as_of.get(k))
+            or (r.source, r.published_on, r.value_json)
+            != (old.source, old.published_on, old.value_json)
+        }
         record = {
             "isin": isin,
             "status": status,
@@ -646,6 +804,8 @@ def bond_report(session, month, *, today, accounts=None, instruments=None, only_
             "positions": positions,
             "checked_on": str(checked) if checked else None,
             "next_rating_check": str(due) if due else None,
+            "rating_source_check": rating_check,
+            "drop_threshold_percent": drop_threshold_percent,
             "known_at_snapshot": past,
             "subsequent_observations": _facts(later, private),
             "provider_checked_on": str(provider.last_success_at.date()) if observed else None,
@@ -654,13 +814,14 @@ def bond_report(session, month, *, today, accounts=None, instruments=None, only_
         if private:
             record.update(
                 name=inst.name,
+                provider_ratings=observed.get("ratings", []),
                 provider={k: v for k, v in reference.items() if k not in values or k in conflicts},
                 current=values,
                 history=[
                     {
                         "revision": r.id,
                         "field": r.field,
-                        "value": json.loads(r.value_json),
+                        "value": fact_value(r),
                         **evidence(r, True),
                     }
                     for r in rows

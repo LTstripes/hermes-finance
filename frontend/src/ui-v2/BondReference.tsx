@@ -1,9 +1,21 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { apiRequest, formatApiError } from "../api/client";
+import { pluralRu } from "../lib/format";
+import { fromKopecks } from "../lib/money";
 import styles from "./OwnerReference.module.css";
 
 const url = "/api/owner-reference/bonds";
+const thresholdKey = "hermes.bonds.ratingCheckDrop";
+const thresholds = ["3", "5", "10", "15", "20"];
+function savedThreshold() {
+  try {
+    const saved = localStorage.getItem(thresholdKey);
+    return saved && thresholds.includes(saved) ? saved : "";
+  } catch {
+    return "";
+  }
+}
 const fields: Record<string, string> = {
   reference_conflict: "Расхождение с поставщиком",
   issuer: "Эмитент",
@@ -24,6 +36,8 @@ const fields: Record<string, string> = {
   issuer_rating: "Рейтинг эмитента",
   issue_rating: "Рейтинг выпуска",
   provider_rating_without_value: "Значение рейтинга поставщика",
+  verify_primary_source: "Рейтинги расходятся, сверь публикацию агентства",
+  verify_rating_scope: "Сверь объект и шкалу рейтинга у агентства, данные поставщика отличаются",
   schedule: "График",
   offer_schedule: "График до оферты",
   isin: "ISIN",
@@ -32,7 +46,32 @@ const reasons: Record<string, string> = {
   full_unit_price_missing: "нет полной цены одной бумаги",
   date_or_currency_unverified: "нужно сверить дату и валюту",
   coupon_path_unknown: "неизвестны будущие купоны",
-  redemption_terms_unconfirmed: "нужно сверить условия выкупа",
+  variable_coupon_path_unknown: "будущие переменные купоны не подтверждены",
+  maturity_unconfirmed: "не подтверждено обязательное погашение",
+  offer_absence_unconfirmed: "для расчёта нужна бумага без оферты",
+  amortization_unverified: "не проверена амортизация",
+  dated_nominal_missing: "нет остаточного номинала на дату",
+  accrued_interest_missing: "нет НКД",
+  unit_price_missing: "нет цены за штуку",
+  clean_unit_missing: "нет цены без НКД",
+  dirty_unit_unconfirmed: "не подтверждена цена с НКД",
+  clean_price_or_accrual_missing: "не хватает цены без НКД или самого НКД",
+  unit_accrual_inexact: "не подтверждён НКД на одну бумагу",
+  bond_valuation_basis_unknown: "неизвестно, включает ли итог выписки НКД",
+  statement_unconfirmed: "не подтверждена связь с выпиской",
+  offer_not_applicable: "оферты нет",
+  price_date_or_quantity_unverified: "нет цены или количества на дату снимка",
+  identity_or_currency_unknown: "нужно сверить бумагу и валюту",
+  quote_conflict: "котировка расходится со снимком",
+  position_value_conflict: "сумма позиции не сходится с ценой",
+  source_unverified: "нет подтверждённого источника",
+  publication_date_unverified: "неизвестна дата публикации",
+  published_after_snapshot: "часть условий опубликована позднее",
+  outside_effective_dates: "условия не действовали на дату снимка",
+  offer_price_missing: "нет цены выкупа",
+  offer_date_missing: "нет будущей даты оферты",
+  offer_conflict: "даты оферты расходятся с условиями",
+  offer_window_unverified: "не подтверждено окно предъявления",
   schedule_incomplete: "неполный график",
   cash_flow_conflict: "график расходится с условиями",
   offer_not_confirmed: "нет подтверждённой оферты",
@@ -45,6 +84,7 @@ const statuses: Record<string, string> = {
   missing: "Нет данных",
   add: "Добавить",
   change: "Обновить",
+  historical: "Добавить за прошлый период",
   older: "Оставить более свежие данные",
   rechecked: "Сверено",
   unchanged: "Без изменений",
@@ -60,7 +100,17 @@ const values: Record<string, string> = {
   issue: "Выпуск",
   issuer: "Эмитент",
 };
-type Yield = { percent: string | null; type: string; reason_codes: string[] };
+type Yield = {
+  percent: string | null;
+  type: string;
+  reason_codes: string[];
+  evidence_basis: "retrospective_published" | "as_of_snapshot";
+};
+type TermDates = {
+  published_on: string | null;
+  effective_on?: string | null;
+  effective_until?: string | null;
+};
 type Card = {
   isin: string | null;
   name: string;
@@ -71,18 +121,25 @@ type Card = {
   positions: {
     holding: number;
     yields: Yield[];
-    basis: { dirty_unit_kopecks: number | null; price_date: string | null };
+    basis: { dirty_unit_kopecks: number | null; price_date: string | null; reason_codes: string[] };
     confirmed_quote: { dirty_unit_kopecks: number | null } | null;
+    price_signal: {
+      clean_price_drop_percent: string | null;
+      previous_price_date: string | null;
+      early_rating_check: boolean;
+    };
   }[];
+  provider_ratings: Record<string, string>[];
   provider: Record<string, unknown>;
   current: Record<string, unknown>;
-  history: {
+  subsequent_observations: { values: Record<string, unknown> };
+  history: (TermDates & {
     revision: number;
     field: string;
     value: unknown;
     source: string;
     checked_on: string;
-  }[];
+  })[];
 };
 type Coverage = { as_of: string; counts: Record<string, number>; records: Card[] };
 type Preview = {
@@ -92,7 +149,7 @@ type Preview = {
     isin: string;
     status: string;
     missing?: string[];
-    changes: { field: string; before: unknown; after: unknown; status: string }[];
+    changes: (TermDates & { field: string; before: unknown; after: unknown; status: string })[];
   }[];
 };
 function label(key: string) {
@@ -103,13 +160,33 @@ function label(key: string) {
     (key.startsWith("rating.") ? "Рейтинг" : key.startsWith("quote.") ? "Котировка" : "Условия")
   );
 }
+function rub(value: number | string) {
+  return `${fromKopecks(BigInt(value)).replace(".", ",")} ₽`;
+}
+function timing(fact: TermDates) {
+  return [
+    fact.published_on && ` · публикация ${fact.published_on}`,
+    fact.effective_on && ` · с ${fact.effective_on}`,
+    fact.effective_until && ` · по ${fact.effective_until}`,
+  ]
+    .filter(Boolean)
+    .join("");
+}
 function display(key: string, v: unknown): string {
   if (v == null) return "—";
   if (typeof v === "boolean") return v ? "Да" : "Нет";
   if (typeof v === "object") {
     const r = v as Record<string, string>;
     if (key.startsWith("rating."))
-      return [values[r.object], r.agency, r.value, r.date, r.outlook, r.withdrawn ? "отозван" : ""]
+      return [
+        values[r.object] ?? "Объект не указан",
+        r.agency,
+        r.value ?? r.rating,
+        r.scale ? `шкала ${r.scale}` : "шкала не указана",
+        r.date,
+        r.outlook && `прогноз ${r.outlook}`,
+        r.withdrawn ? "отозван" : "",
+      ]
         .filter(Boolean)
         .join(" · ");
     if (key.startsWith("quote."))
@@ -118,35 +195,37 @@ function display(key: string, v: unknown): string {
         r.value,
         r.unit === "percent" ? "%" : "₽",
         r.basis === "dirty" ? "с НКД" : "без НКД",
-        r.accrued_unit_kopecks == null
-          ? "НКД не указан"
-          : `НКД ${Number(r.accrued_unit_kopecks) / 100} ₽`,
+        r.accrued_unit_kopecks == null ? "НКД не указан" : `НКД ${rub(r.accrued_unit_kopecks)}`,
       ].join(" ");
     if (Array.isArray(r.payments))
       return [
         r.settlement_date,
         r.complete ? "полный" : "частичный",
-        r.redemption_kopecks ? `выкуп ${Number(r.redemption_kopecks) / 100} ₽` : "",
+        r.redemption_kopecks ? `выкуп ${rub(r.redemption_kopecks)}` : "",
         ...r.payments.map(
-          (p) => `${p.date} купон ${p.coupon_kopecks / 100} ₽, тело ${p.principal_kopecks / 100} ₽`,
+          (p) => `${p.date} купон ${rub(p.coupon_kopecks)}, тело ${rub(p.principal_kopecks)}`,
         ),
       ]
         .filter(Boolean)
         .join(" · ");
     return "—";
   }
-  return key === "nominal_kopecks" ? Number(v) / 100 + " ₽" : (values[String(v)] ?? String(v));
+  return key === "nominal_kopecks" ? rub(String(v)) : (values[String(v)] ?? String(v));
 }
-function facts(card: Card) {
+function gaps(codes: string[]) {
+  return [...new Set(codes.map((code) => reasons[code] ?? "нужна сверка"))].join(", ");
+}
+function facts(card: Card, ready: boolean) {
   return (
     <>
       <p>
-        {card.checked_on && "Сверено " + card.checked_on}
-        {card.next_rating_check && " · проверка рейтингов " + card.next_rating_check}
+        {card.checked_on && `Сверено ${card.checked_on}`}
+        {card.next_rating_check && ` · проверка рейтингов ${card.next_rating_check}`}
       </p>
       {Object.entries(card.current).map(([k, v]) => (
         <div key={k}>
           {label(k)} · {display(k, v)}
+          {Object.hasOwn(card.subsequent_observations.values, k) && " · вне расчёта на дату снимка"}
         </div>
       ))}
       {Object.entries(card.provider ?? {}).map(([k, v]) => (
@@ -154,21 +233,43 @@ function facts(card: Card) {
           По данным поставщика · {label(k)} · {display(k, v)}
         </div>
       ))}
+      {card.provider_ratings.map((rating) => (
+        <div key={JSON.stringify(rating)}>
+          По данным поставщика · Рейтинг · {display("rating.provider", rating)}
+        </div>
+      ))}
       {card.positions.map((position, index) => {
-        const unit =
-          position.confirmed_quote?.dirty_unit_kopecks ?? position.basis.dirty_unit_kopecks;
+        const unit = position.basis.reason_codes.includes("quote_conflict")
+          ? null
+          : (position.confirmed_quote?.dirty_unit_kopecks ?? position.basis.dirty_unit_kopecks);
+        const signal = position.price_signal;
+        const common = position.yields[0].reason_codes.filter((code) =>
+          position.yields.every((item) => item.reason_codes.includes(code)),
+        );
         return (
           <div key={position.holding}>
             {card.positions.length > 1 && <strong>Позиция {index + 1}</strong>}
-            {unit != null && <p>Полная цена за штуку · {unit / 100} ₽</p>}
+            {unit != null && <p>Полная цена за штуку · {rub(unit)}</p>}
+            {ready && signal.early_rating_check && (
+              <p className={styles.notice}>
+                Проверь рейтинг досрочно. Цена без НКД с {signal.previous_price_date} снизилась на{" "}
+                {signal.clean_price_drop_percent?.replace(".", ",")} %.
+              </p>
+            )}
+            {common.length > 0 && <p>Для обеих доходностей · {gaps(common)}</p>}
             {position.yields.map((r) => (
               <p key={r.type}>
                 {r.type === "offer" ? "К оферте" : "К погашению"} ·{" "}
                 {r.percent !== null
-                  ? r.percent + " % годовых до налогов и комиссий"
-                  : (reasons[r.reason_codes[0]] ?? "нужна сверка")}
+                  ? `${r.percent.replace(".", ",")} % годовых до налогов и комиссий`
+                  : gaps(r.reason_codes.filter((code) => !common.includes(code))) || "недоступна"}
               </p>
             ))}
+            {position.yields.some((y) => y.evidence_basis === "retrospective_published") && (
+              <p>
+                Ретроспективная оценка по опубликованным к дате снимка сведениям, внесённым позже.
+              </p>
+            )}
           </div>
         );
       })}
@@ -185,6 +286,7 @@ function facts(card: Card) {
                   {h.checked_on}
                 </a>{" "}
                 · {label(h.field)} · {display(h.field, h.value)}
+                {timing(h)}
               </div>
             ))}
         </details>
@@ -194,13 +296,18 @@ function facts(card: Card) {
 }
 export function BondReference({ monthId, isin }: { monthId?: number; isin?: string }) {
   const client = useQueryClient();
-  const query = useQuery({
-    queryKey: ["bond-reference", monthId, isin],
+  const [threshold, setThreshold] = useState(savedThreshold);
+  const [sessionOnly, setSessionOnly] = useState(false);
+  const params = new URLSearchParams();
+  if (monthId) params.set("month_id", String(monthId));
+  if (isin) params.set("isin", isin);
+  if (threshold) params.set("drop_threshold_percent", threshold);
+  const query = useQuery<Coverage>({
+    queryKey: ["bond-reference", monthId, isin, threshold],
+    placeholderData: (prior, old) =>
+      old?.queryKey[1] === monthId && old?.queryKey[2] === isin ? prior : undefined,
     queryFn: ({ signal }) =>
-      apiRequest<Coverage>(
-        url + (monthId ? "?month_id=" + monthId : isin ? "?isin=" + encodeURIComponent(isin) : ""),
-        { signal },
-      ),
+      apiRequest<Coverage>(url + (params.size ? `?${params.toString()}` : ""), { signal }),
     retry: false,
   });
   const [text, setText] = useState("");
@@ -209,8 +316,20 @@ export function BondReference({ monthId, isin }: { monthId?: number; isin?: stri
   const [message, setMessage] = useState("");
   const [selected, setSelected] = useState("");
   const data = query.data;
+  if (query.isError && !data)
+    return (
+      <p role="alert">
+        Не удалось проверить облигации.{" "}
+        <button type="button" onClick={() => void query.refetch()}>
+          Повторить
+        </button>
+      </p>
+    );
   if (!data?.records?.length) return null;
   const cards = selected ? data.records.filter((c) => c.isin === selected) : data.records;
+  const early = (card: Card) =>
+    !query.isPlaceholderData && card.positions.some((p) => p.price_signal.early_rating_check);
+  const reminders = data.records.filter(early).length;
   function edit(v: string) {
     setText(v);
     setPreview(null);
@@ -230,15 +349,15 @@ export function BondReference({ monthId, isin }: { monthId?: number; isin?: stri
         return;
       }
       if (apply && preview) {
-        const result = await apiRequest<Preview>(url + "/apply", {
+        const result = await apiRequest<Preview>(`${url}/apply`, {
           method: "POST",
           body: { batch, token: preview.token },
         });
         edit("");
-        setMessage("Сохранено полей · " + result.write_count);
+        setMessage(`Сохранено полей · ${result.write_count}`);
         await client.invalidateQueries({ queryKey: ["bond-reference"] });
       } else {
-        setPreview(await apiRequest<Preview>(url + "/preview", { method: "POST", body: batch }));
+        setPreview(await apiRequest<Preview>(`${url}/preview`, { method: "POST", body: batch }));
       }
     } catch (e) {
       setMessage(e instanceof SyntaxError ? "Проверь формат JSON" : formatApiError(e));
@@ -249,16 +368,46 @@ export function BondReference({ monthId, isin }: { monthId?: number; isin?: stri
   return (
     <details className={styles.compact}>
       <summary>
-        {isin ? "Карточка облигации" : "Облигации · " + data.records.length + " выпусков"} ·{" "}
+        {isin
+          ? "Карточка облигации"
+          : `Облигации · ${data.records.length} ${pluralRu(data.records.length, ["выпуск", "выпуска", "выпусков"])}`}{" "}
+        ·{" "}
         {Object.entries(data.counts)
           .filter(([, n]) => n)
-          .map(([s, n]) => statuses[s] + " " + n)
+          .map(([s, n]) => `${statuses[s]} ${n}`)
           .join(" · ")}
+        {reminders > 0 && ` · досрочная проверка рейтинга ${reminders}`}
       </summary>
       <div className={styles.content}>
+        <p>Позиции и доходности на {data.as_of}. Ниже последние сведения по каждому выпуску.</p>
+        <label>
+          Досрочно проверить рейтинг при снижении цены без НКД{" "}
+          <select
+            value={threshold}
+            disabled={busy}
+            onChange={(event) => {
+              const next = event.target.value;
+              setThreshold(next);
+              try {
+                localStorage.setItem(thresholdKey, next);
+                setSessionOnly(false);
+              } catch {
+                setSessionOnly(true);
+              }
+            }}
+          >
+            <option value="">Выключено</option>
+            {thresholds.map((value) => (
+              <option key={value} value={value}>
+                от {value} %
+              </option>
+            ))}
+          </select>
+        </label>
         <p>
-          Позиции на {data.as_of}. Ниже последние сведения. В файле поздние изменения показаны
-          отдельно.
+          {sessionOnly ? "Действует до перезагрузки." : "Порог хранится в этом браузере."}{" "}
+          Сравниваются два соседних закрытых месяца при одинаковой базе и без амортизации. Проверка
+          рейтинга остаётся ручной.
         </p>
         {!isin && (
           <label>
@@ -287,8 +436,9 @@ export function BondReference({ monthId, isin }: { monthId?: number; isin?: stri
           <details key={c.isin || c.name}>
             <summary>
               {c.name} · {statuses[c.status]}
+              {early(c) && " · проверить рейтинг досрочно"}
             </summary>
-            {facts(c)}
+            {facts(c, !query.isPlaceholderData)}
           </details>
         ))}
         <details>
@@ -367,6 +517,7 @@ export function BondReference({ monthId, isin }: { monthId?: number; isin?: stri
                           <p key={c.field + display(c.field, c.after)}>
                             {statuses[c.status]} · {label(c.field)} · {display(c.field, c.before)} →{" "}
                             {display(c.field, c.after)}
+                            {timing(c)}
                           </p>
                         ))}
                       {i.missing?.length ? (

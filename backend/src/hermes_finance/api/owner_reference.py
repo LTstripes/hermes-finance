@@ -1,6 +1,6 @@
 """Local read-only coverage, explicit owner confirmations, no market access."""
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -49,10 +49,15 @@ def read_bonds(
     request: Request,
     month_id: int | None = None,
     isin: str | None = None,
+    drop_threshold_percent: int | None = Query(default=None, ge=1, le=100),
     session: Session = Depends(session_for_request),
 ):
     return bond_report(
-        session, _month(session, month_id), today=moscow_today(request), only_isin=isin
+        session,
+        _month(session, month_id),
+        today=moscow_today(request),
+        only_isin=isin,
+        drop_threshold_percent=drop_threshold_percent,
     )
 
 
