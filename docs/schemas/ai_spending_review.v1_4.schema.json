@@ -443,6 +443,18 @@
                             "unknown",
                             "one_off"
                           ]
+                        },
+                        "payment_part": {
+                          "type": "boolean"
+                        },
+                        "mortgage": {
+                          "enum": [
+                            "payment",
+                            "interest",
+                            "principal",
+                            "early",
+                            "other"
+                          ]
                         }
                       }
                     }

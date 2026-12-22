@@ -187,7 +187,9 @@ def assemble_ai_spending_review(session: Session, *, generated_at: str | None = 
             "Только в паре ledger.contributions раскрывает состав known_subtotal в рублях. "
             "payment у manual_md обозначает лишь ручную пометку способа оплаты. "
             "replaced_report_entries показывает заменённые суммы отчёта, ссылки действуют внутри месяца. "
-            "paid уже входит в итог по payment_refs.",
+            "paid уже входит в итог по payment_refs. Необязательный признак payment_part "
+            "описывает решение о назначении расхода в группе и не меняет эту сумму. "
+            "mortgage обозначает роль платежа. При pending сумма ещё может измениться.",
             "by_source — суммы включённых строк выписок (alfa_csv, sber_pdf), ручного файла (manual_md) "
             "и записей отчёта без подтверждённой связи (expense_entries).",
             "processing — число и сумма уже включённых операций в обработке. "

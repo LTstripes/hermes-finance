@@ -15416,6 +15416,9 @@ and spending `notes` cover each report separately. These hints do not copy
 user text or interpret a missing value as zero. Structured fields remain
 authoritative for dates, amounts, eligibility and comparison limits.
 When the ledger is present, sum `ledger.contributions` once to `known_subtotal`.
+Optional `payment_part` qualifies an individual owner's decision about
+a payment in a group. Optional `mortgage` is a payment role. Neither field
+changes the signed amount, its pending status or its inclusion.
 `payment` is a manual payment method. The local `payment_refs` of
 `replaced_report_entries` explain the payment total already counted.
 

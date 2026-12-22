@@ -446,6 +446,11 @@ def test_mixed_and_compound_payment_keeps_replacement_on_replay_and_undo(db):
             assert report["by_type"]["comfortable"] == "33000.00"
             assert report["analysis"]["life"]["classified_count"] == 3
             assert report["analysis"]["life"]["unclassified_count"] == 0
+            assert [item["payment_part"] for item in report["ledger"]["contributions"]] == [
+                True,
+                True,
+                False,
+            ]
             assert report["analysis"]["life"]["large"][0]["category"] == "Подарки"
             assert report["ledger"]["contributions"][-1]["category"] == "Подарки"
             assert "PRIVATE" not in json.dumps(report)
@@ -592,7 +597,9 @@ def test_confirmed_mortgage_uses_same_type_for_new_receipt_and_analytics(db):
         assert current["mortgage"]["principal"] is current["mortgage"]["interest"] is None
         assert not current["editor"]["mortgage_review"]
         with db.session_factory() as s:
-            assert review(s, True)["months"][0]["by_type"]["mandatory"] == "123.45"
+            report = review(s, True)["months"][0]
+            assert report["by_type"]["mandatory"] == "123.45"
+            assert report["ledger"]["contributions"][0]["mortgage"] == "payment"
         changed = save(client, ref="e1", expense_type="other", category="Жильё")
         assert changed["editor"]["mortgage_review"][0]["report_type"] == "mandatory"
         with db.session_factory() as s:

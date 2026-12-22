@@ -50,6 +50,10 @@ def enrich_spending_review(
             for entry, item in zip(row["ledger"]["contributions"], items, strict=True):
                 entry["category"] = history.life.category(item["category"])
                 entry["expense_type"] = item["expense_type"]
+                if item["edit"]["payment_part"] is not None:
+                    entry["payment_part"] = item["edit"]["payment_part"]
+                if role := item["edit"]["mortgage"] or item["mortgage"]:
+                    entry["mortgage"] = role
     report["notes"].append(GUIDE)
 
 
