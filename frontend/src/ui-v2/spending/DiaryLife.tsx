@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useRef, useState } from "react";
 import { Link } from "react-router";
 import type { DiaryLine, FullAnalysis } from "../../api/diaryAnalysis";
 import { Button, Select, Table, Td } from "../../components/ui";
@@ -230,8 +230,8 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
               Сверить тип ипотечных платежей · {editor.mortgage_review.length} за всю историю
             </summary>
             <p>
-              Плановые платежи обычно обязательные. Выбор для разбора сохраняет прежние типы и суммы
-              в отчёте.
+              Плановые платежи обычно обязательные. Принятый отчёт сохранится. Если снова примешь
+              дневник в черновике, Finance учтёт выбранный тип ипотечного платежа.
             </p>
             <Table className={styles.table}>
               <thead>

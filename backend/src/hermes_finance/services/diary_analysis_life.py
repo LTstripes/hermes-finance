@@ -175,7 +175,7 @@ def _classification(item, op, source, purpose, mark):
 
 
 def mortgage_types_at_approval(session, month):
-    """Only a current, explicitly marked mortgage can override the base diary type."""
+    """Apply current owner decisions and direct links without changing frozen sources."""
     marks = {
         mark.receipt: (mark, decision)
         for mark, decision in session.execute(
@@ -189,24 +189,27 @@ def mortgage_types_at_approval(session, month):
             )
         )
     }
-    if not marks:
-        return {}
-    ops = {op["id"]: op for op in month["operations"]}
-    frequencies = Counter((op["source"], op["fingerprint"]) for op in ops.values())
     linked = {
         i: link for link in month["links"] if link["confirmed"] for i in link["operation_ids"]
     }
+    if not marks and not linked:
+        return {}
+    ops = {op["id"]: op for op in month["operations"]}
+    frequencies = Counter((op["source"], op["fingerprint"]) for op in ops.values())
     selected = {}
     for item in month["contributions"]:
         if item["source"] == "expense_entries" or item["pending"] or item["amount_kopecks"] <= 0:
             continue
         op = ops[item["id"]]
-        key = _receipt(month["month"], item, op, frequencies)
-        if key not in marks:
-            continue
-        mark, decision = marks[key]
-        op = {**op, "decision": decision}
         link = linked.get(item["id"])
+        manual_link = item["source"] == "manual_md" and diary.direct_payment(link)
+        if not marks and not manual_link:
+            continue
+        key = _receipt(month["month"], item, op, frequencies)
+        if key not in marks and not manual_link:
+            continue
+        mark, decision = marks.get(key, (None, None))
+        op = {**op, "decision": decision}
         entry = session.get(ExpenseEntry, link["expense_entry_id"]) if link else None
         _, evidence = _payment_evidence(link, entry)
         purpose = entry if _linked_purpose(link, _edit(mark, evidence)) else None

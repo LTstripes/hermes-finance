@@ -701,6 +701,23 @@ def test_legacy_linked_bank_mortgage_uses_paid_amount_once_across_report_and_his
         assert s.get(MonthDiaryExpense, mid).receipt_json == frozen
 
 
+def test_v1_direct_mortgage_preserves_explicit_source_type_for_comparison(db):
+    with db.session_factory() as s:
+        month, _ = _linked_mortgage(s)
+        category = s.scalar(select(SpendingCategory).where(SpendingCategory.name == "Ипотека"))
+        category.type_selected = True
+        category.expense_type = "other"
+        s.flush()
+        frozen = _legacy_approval(s, month)
+        assert not diary_close.preview(s, month.id)["changed"]
+        assert not diary_close.expense_comparisons(s, [month])[MONTH]["changed"]
+        assert total_mandatory_expenses(s, month.id).kopecks == 12304
+        category.expense_type = "comfortable"
+        s.commit()
+        assert diary_close.preview(s, month.id)["changed"]
+        assert s.get(MonthDiaryExpense, month.id).receipt_json == frozen
+
+
 def test_legacy_other_needs_a_direct_paid_bank_row_and_same_locked_mandatory_mortgage(db):
     from copy import deepcopy
 
@@ -819,7 +836,8 @@ def test_new_approval_preserves_explicit_other_category_even_if_changed_later(db
         assert total_mandatory_expenses(s, month.id).kopecks == 0
 
 
-def test_new_approval_uses_new_direct_link_even_if_previous_choice_was_other(db):
+@pytest.mark.parametrize("manual", [False, True])
+def test_new_approval_uses_new_direct_link_even_if_previous_choice_was_other(db, manual):
     with db.session_factory() as s:
         month, _ = _house(s)
         entry = create_expense_entry(
@@ -829,8 +847,13 @@ def test_new_approval_uses_new_direct_link_even_if_previous_choice_was_other(db)
             amount="123",
             expense_type="mandatory",
         )
-        named_upload(s, csv_file(bank_row(category="Финансы", amount="128.05")))
+        if manual:
+            upload(s, md_file(("", "128,05", "Финансы", "Синтетика", "нал")), source="manual_md")
+        else:
+            named_upload(s, csv_file(bank_row(category="Финансы", amount="128.05")))
         op = s.scalar(select(SpendingOperation))
+        if manual:
+            diary.decide_operation(s, op.id, action="expense", category="Финансы")
         diary_close.approve(s, month.id, "diary", diary_close.preview(s, month.id)["token"])
         assert total_mandatory_expenses(s, month.id).kopecks == 12300
         diary.create_link(s, entry.id, [op.id])

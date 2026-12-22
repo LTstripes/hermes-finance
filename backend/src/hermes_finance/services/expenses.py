@@ -106,7 +106,10 @@ def receipt_view(
             and entry.expense_type == "mandatory"
         ):
             kind = payment_kind(item, None, entry)
-            item["expense_type"] = planned_type(kind, item["expense_type"], linked=entry)
+            proposed = planned_type(kind, item["expense_type"], linked=entry)
+            if proposed != item["expense_type"]:
+                item["legacy_expense_type"] = item["expense_type"]
+                item["expense_type"] = proposed
     return receipt
 
 

@@ -1,14 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useState, useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { formatApiError } from "../../api/client";
 import {
   type AliasChange,
   type AnalysisChange,
-  type FullAnalysis,
   type DiaryLine,
   type ExportLabel,
-  type LabelChange,
+  type FullAnalysis,
   type GroupPreview,
+  type LabelChange,
   type Mark,
   previewGroup,
   previewLabels,
@@ -346,7 +346,7 @@ export function DiaryEditDialog({
                         <option value="false">Самостоятельная покупка</option>
                       </Select>
                       <small>
-                        Меняется только разбор. Сумма отчёта уже заменена списаниями один раз.
+                        Списания уже учтены один раз. Выбор уточняет назначение платежа.
                       </small>
                     </Field>
                   )}

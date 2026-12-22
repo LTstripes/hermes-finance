@@ -85,11 +85,19 @@ def _approval_receipt(session: Session, diary: dict) -> dict:
     return receipt
 
 
-def _source_receipt(receipt: dict) -> dict:
+def _source_receipt(receipt: dict, diary: dict) -> dict:
     """Compare only diary facts. Later analytical edits cannot invalidate a choice."""
-    if receipt["version"] != "diary_close_v2":
-        return receipt
     items = [dict(item) for item in receipt["items"]]
+    if receipt["version"] == "diary_close_v1":
+        # A v1 payment may still have its original explicit category type. Accept
+        # that or the recovered default for this payment, preserving all other facts.
+        current = {(i["source"], i["id"]): i["expense_type"] for i in diary["contributions"]}
+        for item in items:
+            if "legacy_expense_type" in item:
+                original = item.pop("legacy_expense_type")
+                if current.get((item["source"], item["id"])) == original:
+                    item["expense_type"] = original
+        return {**receipt, "items": items}
     for item in items:
         if "source_expense_type" in item:
             item["expense_type"] = item.pop("source_expense_type")
@@ -148,7 +156,8 @@ def _compare(diary: dict, saved: dict | None, manual: list[ExpenseEntry]) -> dic
         rounding_delta_kopecks=paid - linked_report,
         expense_delta_kopecks=total - recorded if status == "available" else None,
         partial=diary["partial"],
-        changed=saved is not None and digest(_source_receipt(saved)) != digest(_receipt(diary)),
+        changed=saved is not None
+        and digest(_source_receipt(saved, diary)) != digest(_receipt(diary)),
         status=status,
     )
 
