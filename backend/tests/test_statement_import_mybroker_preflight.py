@@ -1638,6 +1638,9 @@ def test_closed_history_never_falls_back_to_stale_or_conflicting_evidence(
         replace(proof, events=tuple(e for e in proof.events if e.kind != "COUPON")),
     ):
         assert closed_cash_history(analysis, [changed], ISIN, ACCOUNT) is None
+    for conflict in ("seam_mismatch", "source_intake_currency_conflict"):
+        changed = replace(analysis, reason_codes=(*analysis.reason_codes, conflict))
+        assert closed_cash_history(changed, [proof], ISIN, ACCOUNT) is None
     assert closed_cash_history(analysis, [proof], ISIN, "other") is None
     trade = next(e for e in analysis.events if e.kind == "BUY")
     reopened = replace(analysis, events=(*analysis.events, replace(trade, native_identity="new")))

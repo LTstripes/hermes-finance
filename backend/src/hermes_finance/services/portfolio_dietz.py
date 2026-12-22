@@ -74,6 +74,15 @@ def _check_transfers(session, plans, flows, warnings):
     for row in rows:
         own = accounts[row.intake_id]
         key = own, row.date, row.amount_kopecks
+        if (
+            remaining[key] > 0
+            and row.classification in {"external_deposit", "external_withdrawal", "external_gift"}
+            and (
+                not row.amount_kopecks
+                or (row.classification == "external_withdrawal") != (row.amount_kopecks < 0)
+            )
+        ):
+            raise _Incomplete("unknown_flow")
         if row.classification != "internal_transfer" and not is_broker_transfer(
             row.operation, row.narrative
         ):
@@ -108,6 +117,9 @@ def _check_transfers(session, plans, flows, warnings):
         raise _Incomplete("overall_internal_transfer_unproven")
     if any(remaining[key] for key in assumed):
         warnings.add("assumed_flow")
+    # Same-day opposing external transfers still need observed boundaries
+    # for exact TWRR even though they net to zero in the estimate.
+    return sorted({day for (_, day, _), count in remaining.items() if count > 0})
 
 
 def _account(interval, start, end, warnings):
@@ -126,6 +138,7 @@ def _account(interval, start, end, warnings):
             not start < day <= end
             or flow["status"] not in {"confirmed", "assumed"}
             or flow["amount_kopecks"] is None
+            or int(flow["amount_kopecks"]) == 0
         ):
             raise _Incomplete("unknown_flow")
         if flow["status"] == "assumed":
@@ -204,7 +217,7 @@ def build_portfolio_dietz(session, *, month_end: date) -> dict:
                 for day, amount in schedule:
                     movements.append((by_name[report["source_account"]], day, amount))
                     daily[day] += amount
-            _check_transfers(session, plans, movements, warnings)
+            external_dates = _check_transfers(session, plans, movements, warnings)
         except _Incomplete as error:
             return {**result, "reason_codes": [str(error)]}
 
@@ -226,7 +239,7 @@ def build_portfolio_dietz(session, *, month_end: date) -> dict:
             "closing_kopecks": str(closing),
             "analytical_closing_adjustment_kopecks": str(adjustment),
             "net_flow_kopecks": str(sum(daily.values())),
-            "flow_dates": [str(day) for day, _, _ in flows],
+            "flow_dates": [str(day) for day in external_dates],
             "pnl_kopecks": str(month.growth_kopecks),
             "modified_dietz_return": _rate(month.modified_dietz_return),
             "xirr_period_return": _rate(period.xirr_period_return),

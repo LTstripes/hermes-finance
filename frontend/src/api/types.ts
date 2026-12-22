@@ -761,6 +761,7 @@ export type ClosedReportComparison = {
   /** Only alongside a monthly flow bridge. Its existing component gaps still apply. */
   growth_sources?: {
     personal_savings: MoneyValue;
+    passive_income_in_flow?: MoneyValue;
     investment_and_passive_income_known_subtotal: MoneyValue;
   };
   spending_context?: {

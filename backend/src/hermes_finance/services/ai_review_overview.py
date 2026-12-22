@@ -47,6 +47,11 @@ def _position_result(account_ref, position):
         "pnl_kopecks": pnl["value"],
         "pnl_status": pnl["status"],
         "known_result_kopecks": known["value"],
+        **(
+            {"historical_result": position["historical_result"]}
+            if position.get("historical_result")
+            else {}
+        ),
         "reason_codes": sorted(
             set(position["reconciliation"]["reason_codes"])
             | set(position.get("position_reason_codes", ()))

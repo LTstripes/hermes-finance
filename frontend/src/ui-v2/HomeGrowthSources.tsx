@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useDiaryBasis } from "./DiaryBasis";
 import { goldGaps } from "./capitalPerformanceCopy";
@@ -93,6 +93,10 @@ function InvestmentDetails({
           <Link to={monthReturnsPath(month)} className={styles.link}>
             Доходность за этот месяц →
           </Link>
+          {" · "}
+          <Link to={monthReturnsPath(month, true)} className={styles.link}>
+            Брокерские счета по выпискам →
+          </Link>
         </>
       )}
     </details>
@@ -165,6 +169,10 @@ export function HomeGrowthSources({
     (basis.items.some((item) => item.amount !== null) ? basis.known_subtotal : null);
   const savings = adjusted?.adjusted_personal_savings ?? sources.personal_savings;
   const residual = adjusted?.adjusted_unexplained ?? flow.unexplained;
+  const passive = sources.passive_income_in_flow;
+  const valuation = (component: CapitalChangeComponent) =>
+    component.amount ??
+    (component.items.some((item) => item.amount !== null) ? component.known_subtotal : null);
   const investments = sources.investment_and_passive_income_known_subtotal;
   const missing = [
     market.amount === null &&
@@ -194,14 +202,40 @@ export function HomeGrowthSources({
           Накопления{" "}
           <HelpTip label="Как разделены накопления и инвестиции">
             Накопления — доходы без пассивных выплат минус внесённые расходы. Переводы между своими
-            счетами не влияют на итог. Инвестиции включают учтённый пассивный доход, в том числе
-            проценты по вкладам, изменение стоимости брокерских счетов без повторного учёта выплат и
-            переоценку золота.
+            счетами не влияют на итог. Пассивный доход в расчёте включает проценты, дивиденды и
+            купоны. Изменение стоимости брокерских счетов рассчитано без повторного учёта этих
+            выплат. Прочерк означает, что оценка пока неизвестна.
           </HelpTip>
         </dt>
         <dd data-tone={moneyTone(savings)}>{delta(savings)}</dd>
-        <dt>Инвестиции и пассивный доход</dt>
-        <dd data-tone={moneyTone(investments)}>{unknown ? "—" : delta(investments)}</dd>
+        {passive ? (
+          <>
+            <dt>Учтённый пассивный доход</dt>
+            <dd data-tone={moneyTone(passive)}>{delta(passive)}</dd>
+            {[
+              { label: "Переоценка золота", component: gold },
+              { label: "Брокерские счета без выплат", component: market },
+            ].map(({ label, component }) => {
+              const value = valuation(component);
+              if (component.amount && !component.items.length && moneyTone(value) === "neutral")
+                return null;
+              return (
+                <Fragment key={label}>
+                  <dt>
+                    {label}
+                    {!component.amount && value && " · известная часть"}
+                  </dt>
+                  <dd data-tone={moneyTone(value)}>{delta(value, "—")}</dd>
+                </Fragment>
+              );
+            })}
+          </>
+        ) : (
+          <>
+            <dt>Инвестиции и пассивный доход</dt>
+            <dd data-tone={moneyTone(investments)}>{unknown ? "—" : delta(investments)}</dd>
+          </>
+        )}
         {basis.amount === null || moneyTone(basis.amount) !== "neutral" ? (
           <>
             <dt>
@@ -234,13 +268,19 @@ export function HomeGrowthSources({
       ) : null}
       {partial || estimate ? (
         <p className={styles.note}>
-          {unknown
-            ? "Результат инвестиций неизвестен"
-            : partial
-              ? "Известная часть результата инвестиций"
-              : "Инвестиции по оценке из выписок"}
-          {partial && estimate ? " · по оценке" : ""}.
-          {missing.length ? ` Нет переоценки ${missing.join(" и ")}.` : ""}
+          {passive && missing.length ? (
+            `Переоценка ${missing.join(" и ")} учтена не полностью. Остаток может включать эту разницу.`
+          ) : (
+            <>
+              {unknown
+                ? "Результат инвестиций неизвестен"
+                : partial
+                  ? "Известная часть результата инвестиций"
+                  : "Инвестиции по оценке из выписок"}
+              {partial && estimate ? " · по оценке" : ""}.
+              {missing.length ? ` Нет переоценки ${missing.join(" и ")}.` : ""}
+            </>
+          )}
         </p>
       ) : null}
       {rows.length > 0 && full.current && (partial || estimate || !basis.amount) && (

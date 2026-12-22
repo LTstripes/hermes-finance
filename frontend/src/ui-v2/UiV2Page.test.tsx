@@ -357,6 +357,32 @@ function growthSetup() {
   return { ...app, sources: basic.growth_sources, change: basic.capital_change, rub };
 }
 
+it("separates positive payouts from negative gold and an unknown broker revaluation", async () => {
+  const { sources, change, mount, rub } = growthSetup();
+  sources.passive_income_in_flow = rub("4000.00");
+  sources.investment_and_passive_income_known_subtotal = rub("-6000.00");
+  const flow = change.flow_breakdown!;
+  flow.monthly_flow = rub("54000.00");
+  flow.investment_market_change = {
+    ...flow.investment_market_change,
+    amount: null,
+    known_subtotal: rub("0.00"),
+  };
+  flow.physical_gold_revaluation = {
+    ...flow.physical_gold_revaluation,
+    amount: rub("-10000.00"),
+    known_subtotal: rub("-10000.00"),
+  };
+  flow.unexplained = rub("-4000.00");
+  mount();
+  expect(
+    (await screen.findByText("Учтённый пассивный доход")).nextElementSibling,
+  ).toHaveTextContent("+4 000 ₽");
+  expect(screen.getByText("Переоценка золота").nextElementSibling).toHaveTextContent("−10 000 ₽");
+  expect(screen.getByText("Брокерские счета без выплат").nextElementSibling).toHaveTextContent("—");
+  expect(screen.queryByText(investmentLabel)).toBeNull();
+});
+
 const investmentLabel = "Инвестиции и пассивный доход";
 const fullRead = "GET /api/analytics/closed-report-comparison";
 

@@ -20,7 +20,7 @@ START, END = date(2029, 12, 31), date(2030, 1, 31)
 NAMES = ["1234567", "7654321"]
 
 
-def test_saved_joint_month_is_rederived_without_writes_or_private_labels(database, monkeypatch):
+def save_joint_month(database, monkeypatch):
     # As in a monthly save, the two XML statements have different native accounts
     # and one common PDF. Only the extraction of the synthetic PDF is stubbed.
     report = InvestmentReport(
@@ -56,10 +56,28 @@ def test_saved_joint_month_is_rederived_without_writes_or_private_labels(databas
             preview_digest=preview["preview_digest"],
             request_id="joint-month",
         )
+    return report
+
+
+def test_saved_joint_month_is_rederived_without_writes_or_private_labels(database, monkeypatch):
+    report = save_joint_month(database, monkeypatch)
     before = snapshot(database)
     with database.session_factory() as session:
         result = service.build_portfolio_dietz(session, month_end=END)
         other = service.build_portfolio_dietz(session, month_end=date(2030, 2, 28))
+    from fastapi.testclient import TestClient
+
+    from hermes_finance.main import create_app
+
+    with TestClient(create_app(database)) as client:
+        endpoint = "/api/returns/asset-result"
+        period = {"start": START.isoformat(), "end": END.isoformat()}
+        shown = client.get(endpoint, params={**period, "mode": "broker"})
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["statement_month"] == result
+        assert client.get(endpoint, params=period).json()["statement_month"] is None
+        other_period = {**period, "mode": "broker", "start": "2029-12-30"}
+        assert client.get(endpoint, params=other_period).json()["statement_month"] is None
     assert snapshot(database) == before
     assert other["reason_codes"] == ["statement_month_missing"]
     assert result["account_count"] == 2
@@ -266,3 +284,27 @@ def test_only_reciprocal_identified_transfer_legs_can_cancel(calculate):
     ]
     transfer[1].narrative = "со счета 3333333-000"
     assert calculate(reports, transfers=transfer)["status"] == "unavailable"
+
+
+def test_opposing_external_flows_keep_their_date_and_reject_contradictory_direction(calculate):
+    reports = [_proof(0, 100, 80, (31, -30)), _proof(1, 200, 230, (31, 30))]
+    rows = [
+        SimpleNamespace(
+            intake_id=i,
+            date=END,
+            classification=kind,
+            amount_kopecks=amount,
+            status="assumed",
+            operation="external",
+            narrative="",
+        )
+        for i, (kind, amount) in enumerate([("external_withdrawal", -30), ("external_deposit", 30)])
+    ]
+    result = calculate(reports, transfers=rows)
+    assert result["flow_dates"] == [str(END)] and result["net_flow_kopecks"] == "0"
+    assert result["pnl_kopecks"] == "10" and "assumed_flow" in result["reason_codes"]
+    rows[0].classification = "external_deposit"
+    result = calculate(reports, transfers=rows)
+    assert result["reason_codes"] == ["unknown_flow"] and result["modified_dietz_return"] is None
+    rows[0].amount_kopecks = -50
+    assert calculate(reports, transfers=rows)["pnl_kopecks"] == "10"

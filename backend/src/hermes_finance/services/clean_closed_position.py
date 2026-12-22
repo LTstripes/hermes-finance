@@ -101,6 +101,8 @@ def closed_cash_history(analysis, proofs, isin, native_account):
                 "investment_proof_stale",
                 "source_payout_evidence_conflict",
                 "overlapping_endpoint_conflict",
+                "source_intake_currency_conflict",
+                "seam_mismatch",
                 "duplicate_position",
                 "incomplete_source_coverage",
             }

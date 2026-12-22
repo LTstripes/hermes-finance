@@ -1165,7 +1165,9 @@ amount is relabelled as a known component.
 
 Only the full closed-report comparison with a flow bridge supplies `growth_sources`.
 `personal_savings` is `monthly_flow` less the passive income included in that
-flow. `investment_and_passive_income_known_subtotal` combines that same income
+flow. Its `passive_income_in_flow` exposes the actual included amount for Home.
+Render it separately from the same bridge’s gold and market components.
+`investment_and_passive_income_known_subtotal` combines that same income
 (including deposit interest and cash-flow-enabled passive OTHER) with the known
 market and physical gold changes. It preserves the flow's income perimeter,
 which can include payouts outside the capital roster. The component gaps and
@@ -15567,9 +15569,9 @@ is local to the browser. No rating is written by the calculation.
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.14.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.16.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.15.0`](schemas/ai_financial_review.v3_15.schema.json) with
+[`3.17.0`](schemas/ai_financial_review.v3_17.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -15595,7 +15597,33 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.14.0`](schemas/ai_financial_review.v3_14.schema.json).
+**Ordinary download schema** [`3.16.0`](schemas/ai_financial_review.v3_16.schema.json).
+Saved [3.14.0](schemas/ai_financial_review.v3_14.schema.json) and
+[3.15.0](schemas/ai_financial_review.v3_15.schema.json) retain their original contracts.
+
+- `sections.returns_summary.data.statement_month` in both pairs and
+  `GET /api/returns/asset-result?mode=broker` share a separate calendar-month estimate.
+  Use all accounts in one current joint XML/PDF proof batch (at least two). Never infer
+  the portfolio membership history from that batch. The API accepts consecutive
+  month-end dates or uses the last closed month on the lifetime screen. The export
+  uses its own closed snapshot. Other selections have no substituted month.
+- Sum supported opening RUB balances, adjusted closing balances and dated cash flows
+  before computing the rates. Paired in-scope transfers cancel. Unknown movements,
+  conflicting batches or missing endpoints withhold this separate estimate.
+  `flow_dates` includes every external
+  flow day, even when opposing external flows have equal amounts. End-of-day Modified Dietz, monthly
+  XIRR and its annual equivalent are fractions, displayed in JSON at six decimal
+  places or fewer. Each unavailable rate stays null. Use status and reasons for
+  partial estimates. This never confirms precise TWRR, historical membership or flows.
+- Optional `historical_result` on an account position in full and overview files
+  discloses a current, reconciled, zero-to-zero historical interval. The partial
+  subtotal is integer kopecks inclusive of linked payments, NKD and attributed
+  commissions. Leave unassigned taxes and fees at account level. Exclude stale,
+  conflicting and reopened positions. This figure is separate from clean P&L,
+  ISIN totals, cash entries and percentages. A redeemed position must also match
+  the independent nominal, settlement and receipt checks, counting the cash once.
+
+
 Saved [3.12.0](schemas/ai_financial_review.v3_12.schema.json) and
 [3.13.0](schemas/ai_financial_review.v3_13.schema.json) retain their strict
 schemas and freshness checks. The new fields are additive and optional.

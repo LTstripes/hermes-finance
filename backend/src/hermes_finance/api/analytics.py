@@ -254,6 +254,7 @@ class CapitalGrowthSourcesOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     personal_savings: MoneyValue
+    passive_income_in_flow: MoneyValue
     investment_and_passive_income_known_subtotal: MoneyValue
 
 
@@ -558,6 +559,7 @@ def get_closed_report_comparison(
         growth_sources=(
             CapitalGrowthSourcesOut(
                 personal_savings=_money(flow.personal_savings),
+                passive_income_in_flow=_money(flow.passive_income_in_flow),
                 investment_and_passive_income_known_subtotal=_money(
                     flow.investment_and_passive_income_known_subtotal
                 ),

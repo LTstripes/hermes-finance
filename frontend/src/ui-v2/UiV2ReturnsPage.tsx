@@ -213,6 +213,7 @@ export default function UiV2ReturnsPage() {
         ...row,
         name: row.short_name === undefined ? row.name : (row.short_name ?? "Без названия"),
         account,
+        history: account.resultAvailable ? account.historical_result : null,
         pnl: account.resultAvailable ? account.pnl : unavailable,
         simple:
           account.resultAvailable && account.simple_return
@@ -239,6 +240,7 @@ export default function UiV2ReturnsPage() {
         ...row,
         name: row.short_name === undefined ? row.name : (row.short_name ?? "Без названия"),
         accountRows,
+        history: accountRows.length === 1 ? representative.history : null,
         ...(aggregate
           ? {
               simple: positionRateMetric(aggregate.simple_return),
@@ -878,7 +880,16 @@ export default function UiV2ReturnsPage() {
                                   ].join(". ")}
                                   data-tone={tone(row.pnl)}
                                 >
-                                  {displayWhole(row.pnl, true)}
+                                  {row.pnl.value == null && row.history ? (
+                                    <span
+                                      title={`Сверка с ${dateLabel(row.history.opening_date)} по ${dateLabel(row.history.closing_date)} с привязанными комиссиями, без общих расходов счёта`}
+                                    >
+                                      {displayMetric(cleanMetric(row.history.known_subtotal), true)}
+                                      <small className={layout.muted}>по сверке · частично</small>
+                                    </span>
+                                  ) : (
+                                    displayWhole(row.pnl, true)
+                                  )}
                                   {showSplit && (
                                     <small className={layout.resultSplit}>
                                       <span

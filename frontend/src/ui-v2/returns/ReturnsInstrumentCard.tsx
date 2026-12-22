@@ -262,6 +262,9 @@ export function ReturnsInstrumentCard({
           code,
         ),
     ) ?? [];
+  const singleClean = data?.accounts.length === 1 ? data.accounts[0].clean : null;
+  const history = singleClean?.historical_result;
+  const historyLead = history && singleClean.pnl.value === null ? history : null;
   const Heading = standalone ? "h1" : "h2";
   return (
     <section className={styles.page} aria-label={`Карточка инструмента ${isin}`}>
@@ -324,10 +327,31 @@ export function ReturnsInstrumentCard({
             <section className={styles.summary} aria-label="Разложение результата">
               <div className={styles.lead}>
                 <section className={styles.total}>
-                  <h2 className={sheet.eyebrow}>Результат за всю историю</h2>
-                  <strong className={sheet.hero} title={displayMetric(data.summary.pnl, true)}>
-                    {displayWhole(data.summary.pnl, true)}
-                  </strong>
+                  <h2 className={sheet.eyebrow}>
+                    {historyLead
+                      ? "Закрытая позиция · известный результат"
+                      : "Результат за всю историю"}
+                  </h2>
+                  {historyLead ? (
+                    <strong className={sheet.hero}>
+                      {displayMetric(cleanMetric(historyLead.known_subtotal), true)}
+                    </strong>
+                  ) : (
+                    <strong className={sheet.hero} title={displayMetric(data.summary.pnl, true)}>
+                      {displayWhole(data.summary.pnl, true)}
+                    </strong>
+                  )}
+                  {history && (
+                    <p className={styles.notice}>
+                      По сверке {dateLabel(history.opening_date)} —{" "}
+                      {dateLabel(history.closing_date)}
+                      {!historyLead && (
+                        <> · {displayMetric(cleanMetric(history.known_subtotal), true)}</>
+                      )}
+                      . Включены выплаты, НКД и привязанные комиссии. Расходы всего счёта остались
+                      отдельно. Это частичный результат за указанные даты.
+                    </p>
+                  )}
                   {data.aggregate && (
                     <dl className={styles.resultSplit}>
                       {(
@@ -551,8 +575,12 @@ export function ReturnsInstrumentCard({
                   <tbody>
                     {data.accounts.map((account) => {
                       const clean = account.clean;
+                      const historyRow = clean?.pnl.value === null ? clean.historical_result : null;
                       const pnl = clean
-                        ? cleanMetric(clean.pnl.value !== null ? clean.pnl : clean.known_result)
+                        ? cleanMetric(
+                            historyRow?.known_subtotal ??
+                              (clean.pnl.value !== null ? clean.pnl : clean.known_result),
+                          )
                         : unavailable;
                       const simple = clean?.simple_return
                         ? positionRateMetric(clean.simple_return)
@@ -587,10 +615,17 @@ export function ReturnsInstrumentCard({
                             {clean ? displayWhole(cleanMetric(clean.closing_value)) : "—"}
                           </td>
                           <td data-tone={tone(pnl)} title={displayMetric(pnl, true)}>
-                            {displayWhole(pnl, true)}
-                            {clean &&
+                            {historyRow ? displayMetric(pnl, true) : displayWhole(pnl, true)}
+                            {historyRow ? (
+                              <small>
+                                По сверке с {dateLabel(historyRow.opening_date)} по{" "}
+                                {dateLabel(historyRow.closing_date)} · частично с комиссиями
+                              </small>
+                            ) : (
+                              clean &&
                               clean.pnl.value === null &&
-                              clean.known_result.value !== null && <small>Известная часть</small>}
+                              clean.known_result.value !== null && <small>Известная часть</small>
+                            )}
                           </td>
                           <td data-tone={tone(simple)}>{displayCompactRate(simple)}</td>
                           {showAnnual && (

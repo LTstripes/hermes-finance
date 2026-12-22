@@ -24,7 +24,15 @@ export type InstrumentAggregate = PositionResults & {
   xirr: PositionRate;
 };
 
+export type HistoricalResult = {
+  opening_date: string;
+  closing_date: string;
+  basis: "closed_from_zero_linked_cash_including_nkd_and_fees";
+  known_subtotal: InstrumentMetric<string>;
+};
+
 export type CleanInstrument = Partial<PositionResults> & {
+  historical_result?: HistoricalResult | null;
   isin: string;
   opening_date: string;
   closing_date: string;

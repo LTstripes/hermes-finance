@@ -223,6 +223,24 @@ def _gold_items(session, selected, accounts, start, end, securities, mappings):
     return items
 
 
+def _statement_month(session, start, end):
+    """An explicitly separate report, never a fallback rate for a different selection."""
+    from hermes_finance.services.portfolio_dietz import build_portfolio_dietz
+
+    if start is None:
+        end = session.scalar(
+            select(ReportingMonth.snapshot_date)
+            .where(ReportingMonth.status == "closed", ReportingMonth.snapshot_date.is_not(None))
+            .order_by(ReportingMonth.snapshot_date.desc())
+            .limit(1)
+        )
+    if end is None or end.day != monthrange(end.year, end.month)[1]:
+        return None
+    if start is not None and start != end.replace(day=1) - timedelta(days=1):
+        return None
+    return build_portfolio_dietz(session, month_end=end)
+
+
 def read_asset_result(
     session, *, asset_classes, selected_scopes, start=None, end=None, broker=False
 ):
@@ -319,6 +337,7 @@ def read_asset_result(
         ]
         return dict(
             period=requested,
+            statement_month=_statement_month(session, start, end) if broker else None,
             performance=selected_rates(
                 session,
                 classes=classes,

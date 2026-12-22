@@ -40,6 +40,7 @@ SEMANTIC_MODULES = (
     "services/returns_overall.py",
     "services/returns_view.py",
     "services/portfolio_annual_return.py",
+    "services/portfolio_dietz.py",
     "services/portfolio_annual_evidence.py",
     "services/benchmark.py",
     "services/benchmark_evidence.py",
@@ -131,9 +132,11 @@ SEMANTIC_MODULES = (
 # Reviewed instrument projections leave source account operands unchanged.
 # A dated quote in bond_report affects redemption yields only, outside investment proofs.
 # AI account references, units, closure and gold coverage project existing proof results.
+# Joint statement rates and historical subtotals only project previously verified evidence.
+# Neither the original XML/PDF proof derivation nor its persisted operands changed.
 SEMANTICS_PIN = (
     "source_investment_semantics_v38",
-    "20083b06bef65a88ff56dbdd9912e5a2c483d0863503978bf6cc8591caed5c86",
+    "acd339888f143d921674ab6108bac7edbd7a901e7363895562cf6eaa1a4927a2",
 )
 
 

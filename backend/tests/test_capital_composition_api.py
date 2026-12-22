@@ -964,6 +964,7 @@ def test_monthly_capital_bridge_api_keeps_unexplained_separate(client, end, resi
     assert flow["monthly_flow"] == _rub("0.00")
     assert comparison["growth_sources"] == {
         "personal_savings": _rub("0.00"),
+        "passive_income_in_flow": _rub("0.00"),
         "investment_and_passive_income_known_subtotal": _rub("0.00"),
     }
     assert flow["unexplained"] == _rub(residual)
