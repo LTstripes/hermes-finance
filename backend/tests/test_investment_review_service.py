@@ -1261,6 +1261,35 @@ def test_pending_delivery_cannot_hide_conflicting_inventory(database):
         assert raw.months[0].total_kopecks is None
 
 
+@pytest.mark.parametrize("accepted", [True, False])
+def test_same_ids_across_two_source_issues_cannot_supply_either_monthly_buy(database, accepted):
+    from hermes_finance.services.source_instrument_returns import read_instrument_returns
+
+    source = ET.fromstring(_xml([(9, "1", "100")], closing=("1", "110")))
+    source.find(".//m:Details[@trade_no]", NS).attrib.update(Price="100", bank_tax="2")
+    _add_money(source, "Расчеты по сделке 10000000001", "Principal", "-100", day="2030-04-17")
+    source.find(".//m:Details[@active_name='RUB']", NS).set("real_rest", "900")
+    document = ET.tostring(source, encoding="utf-8")
+    with database.session_factory() as session:
+        if accepted:
+            _accept(session, document)
+        else:
+            save_intake(session, document=document, filename=FILENAME_APRIL, request_id="first")
+        save_intake(
+            session,
+            document=document.replace(ISIN.encode(), b"RU000A000001"),
+            filename=FILENAME_APRIL,
+            request_id="second",
+        )
+        instruments = read_instrument_returns(session, source_account=ACCOUNT).instruments
+        assert len(instruments) == 2
+        for raw in instruments:
+            assert raw.analysis.pnl.value is raw.months[0].total_kopecks is None
+            assert raw.months[0].buys_cost_kopecks is None
+            assert "overlapping_trade_conflict" in raw.months[0].flags
+            assert ("accepted_execution_conflict" in raw.months[0].flags) is accepted
+
+
 def test_zero_fee_cannot_hide_inconsistent_settlement_in_monthly_return(database):
     from hermes_finance.services.source_instrument_returns import read_instrument_returns
 

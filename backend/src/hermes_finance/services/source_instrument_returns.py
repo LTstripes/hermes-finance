@@ -677,6 +677,14 @@ def _trades(session, views, isin, month, instrument_type, flags, *, deferred, tr
             if not relevant:
                 continue
             event = trades_by_id.get(key)
+            # The source rows are grouped per ISIN, whereas a collision owns
+            # no single ISIN. Reject it for every affected instrument.
+            if event and event.collision_isins:
+                flags.add("overlapping_trade_conflict")
+                if "accepted_execution_conflict" in event.reason_codes:
+                    flags.add("accepted_execution_conflict")
+                invalid = True
+                continue
             if event and (
                 cost_gaps := {
                     "accepted_execution_conflict",
@@ -873,7 +881,9 @@ def _month(
     trades_by_id = {
         e.native_identity: e
         for e in events
-        if e.isin == isin and e.native_identity and e.kind in {"BUY", "SELL"}
+        if (e.isin == isin or isin in e.collision_isins)
+        and e.native_identity
+        and e.kind in {"BUY", "SELL"}
     }
     buys, sells, traded_quantity = _trades(
         session,
