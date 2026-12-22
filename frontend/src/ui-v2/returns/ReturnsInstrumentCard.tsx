@@ -343,6 +343,7 @@ export function ReturnsInstrumentCard({
                   )}
                   {history && (
                     <p className={styles.notice}>
+                      {!historyLead && "Основной итог показан без комиссий. "}
                       По сверке {dateLabel(history.opening_date)} —{" "}
                       {dateLabel(history.closing_date)}
                       {!historyLead && (
@@ -672,6 +673,14 @@ export function ReturnsInstrumentCard({
                       }
                     />
                     {!account.included && <small>Не включён в общий результат</small>}
+                    {account.clean?.pnl.value === null && account.clean.historical_result && (
+                      <p>
+                        Известная часть по сверке с{" "}
+                        {dateLabel(account.clean.historical_result.opening_date)} по{" "}
+                        {dateLabel(account.clean.historical_result.closing_date)}. Включены только
+                        привязанные комиссии.
+                      </p>
+                    )}
                     <ReturnsInstrumentResult
                       result={
                         account.clean
@@ -679,7 +688,8 @@ export function ReturnsInstrumentCard({
                               pnl: cleanMetric(
                                 account.clean.pnl.value !== null
                                   ? account.clean.pnl
-                                  : account.clean.known_result,
+                                  : (account.clean.historical_result?.known_subtotal ??
+                                      account.clean.known_result),
                               ),
                               rate: cleanMetric(account.clean.modified_dietz, true),
                             }

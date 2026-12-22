@@ -756,6 +756,38 @@ test("different account periods stay separate and preserve the instrument list",
   expect(screen.queryByRole("region", { name: "Доходность периода" })).toBeNull();
 });
 
+test.each(["all", "source:SYNTH-A"])(
+  "prefers a dated closed subtotal to a dividend-only fallback in %s",
+  async (scope) => {
+    const data = overallFixture();
+    const account = { ...data.instruments[0].accounts[0] };
+    data.instruments[0].accounts[0] = account;
+    account.pnl = { ...account.pnl, value: "12500", reason_codes: ["clean_partial_result"] };
+    account.pnl_basis = "known_result";
+    account.historical_result = {
+      opening_date: "2030-04-30",
+      closing_date: "2030-05-31",
+      basis: "closed_from_zero_linked_cash_including_nkd_and_fees",
+      known_subtotal: {
+        value: "-3456",
+        status: "partial",
+        reason_codes: ["unallocated_instrument_cost"],
+        assumptions: [],
+      },
+    };
+    install(data);
+    const position = scope === "all" ? "all" : "sold";
+    setup(`/v2/returns?accounts=${scope}&position=${position}`);
+    const table = await screen.findByRole("table", { name: "Все бумаги" });
+    const cell = within(table)
+      .getByText(/по сверке до 31.05.2030/)
+      .closest("td");
+    expect(cell).toHaveTextContent("−34,56 ₽");
+    expect(cell).not.toHaveTextContent("+125 ₽");
+    expect(cell).toHaveAttribute("data-tone", "negative");
+    expect(account.pnl.value).toBe("12500");
+  },
+);
 test("separate account rows identify a partial result without a disclosure or a false total", async () => {
   const data = overallFixture();
   data.instruments[0].accounts[0].pnl = {

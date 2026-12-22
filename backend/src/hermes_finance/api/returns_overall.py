@@ -133,6 +133,9 @@ class InstrumentAccount(Result):
 
 
 class CleanInstrumentAccount(InstrumentAccount):
+    pnl_basis: Literal["clean_pnl", "known_result"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     historical_result: ClosedHistoryResult | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

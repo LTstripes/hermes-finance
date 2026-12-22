@@ -1584,6 +1584,7 @@ def test_closed_cash_history_stays_bounded_after_following_reports(current_bond_
     assert full["pnl"]["value"] == "4000"  # Independent clean result excludes fees.
     assert "unallocated_instrument_cost" in item["known_subtotal"]["reason_codes"]
     overview = next(i for i in overall.instruments if i.isin == ISIN)
+    assert overview.accounts[0].pnl_basis == "clean_pnl"
     assert overview.accounts[0].historical_result == card.accounts[0].clean.historical_result
     assert card.accounts[0].clean.historical_result.known_subtotal.value == "3000"
     assert "historical_result" not in after

@@ -136,7 +136,7 @@ SEMANTIC_MODULES = (
 # Neither the original XML/PDF proof derivation nor its persisted operands changed.
 SEMANTICS_PIN = (
     "source_investment_semantics_v38",
-    "acd339888f143d921674ab6108bac7edbd7a901e7363895562cf6eaa1a4927a2",
+    "4676933055c0aed79eb9f360dcae1f2385e39971e27f948179f491af6800b2ac",
 )
 
 

@@ -15620,7 +15620,11 @@ Saved [3.14.0](schemas/ai_financial_review.v3_14.schema.json) and
   subtotal is integer kopecks inclusive of linked payments, NKD and attributed
   commissions. Leave unassigned taxes and fees at account level. Exclude stale,
   conflicting and reopened positions. This figure is separate from clean P&L,
-  ISIN totals, cash entries and percentages. A redeemed position must also match
+  ISIN totals, cash entries and percentages. Where present, `pnl_basis` in
+  the overall table distinguishes an available clean result from a fallback
+  component. Show the historical amount ahead of a lone fallback component
+  in the account row without using it for cross-account ranking or aggregation.
+  A redeemed position must also match
   the independent nominal, settlement and receipt checks, counting the cash once.
 
 

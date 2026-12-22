@@ -28,6 +28,7 @@ export type OverallInstrumentAccount = Pick<
   canonical_account_id?: number | null;
   details_loaded: boolean;
   historical_result?: HistoricalResult | null;
+  pnl_basis?: "clean_pnl" | "known_result" | null;
   simple_return?: PositionRate;
   realized_result?: Metric;
   unrealized_result?: Metric;
