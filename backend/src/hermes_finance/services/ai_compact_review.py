@@ -9,6 +9,19 @@ from decimal import ROUND_HALF_UP, Decimal
 
 _PERSONAL_NUMBER = re.compile(r"\d(?:[\s_()/\.\-]*\d){6,}")
 
+FINANCIAL_GUIDE = (
+    "Суммы *_kopecks и pnl в копейках, *_bps в базисных пунктах. У annual_xirr единица fraction "
+    "относится к rate. Не складывайте итоги с расшифровками. "
+    "В monthly_capital_bridge основной остаток — flow_breakdown.unexplained в рублях. "
+    "Ему соответствует report.unexplained_kopecks в latest_capital_change за тот же период. "
+    "breakdown.unexplained рассчитан по прежней методике. Не заменяйте им пропуск и не складывайте остатки. "
+    "Для связи доходности со счетами портфеля используйте returns_summary.data.account_links. "
+    "При portfolio_account_ref=null связь не подтверждена. Не складывайте и не усредняйте проценты разных счетов. "
+    "Сверьте выплаты по payout_reconciliation. Правило реинвестирования не доказывает покупку. "
+    "Последняя закрытая оценка золота — gold_snapshots на дату цены. История FIFO в gold ограничена "
+    "confirmed_through, даже если currentness=current. Поздний снимок её не продлевает. "
+)
+
 
 def scrub_label(value):
     """Keep real dates readable, remove long numbers before slug or label generation."""
@@ -146,17 +159,17 @@ def finish_review(report, *, detailed):
         "detail": "full" if detailed else "compact",
         "freshness_profiles": profiles,
         "portfolio": by_state,
-        "guide": "Суммы *_kopecks в копейках, *_bps в базисных пунктах. Остальные суммы читаются по валюте и единицам раздела. "
-        "freshness_ref — индекс от нуля в freshness_profiles. field_freshness дополняет общие даты. "
-        "Не складывайте итоги и расшифровки. Отсутствие в снимке само по себе не доказывает продажу. "
+        "guide": FINANCIAL_GUIDE
+        + "freshness_ref — индекс от нуля в freshness_profiles. field_freshness дополняет общие даты. "
+        "В position_changes proved_closed подтверждает закрытие по сверке. Поля отсутствующего снимка "
+        "остаются null. Само отсутствие позиции в снимке не доказывает продажу. "
         "В subsequent_observations входят поздние сведения и условия, не действовавшие на дату снимка. "
         "Границы поиска не являются датами владения. "
         "Доходность к погашению или оферте берите из bond_review, фактический результат из clean_returns. "
         "На пробелы указывают missing и reason_codes. Дополнительные области одного предупреждения указаны в additional_scopes. "
-        "Сверьте чистые выплаты по бумагам с payout_reconciliation. Правило реинвестирования не доказывает покупку. "
         "Разделяйте исполнение и расчёты. Проверьте даты, статусы, НКД и комиссию до суммирования. "
         "Сопоставьте стоимость и дату оценки по каждому счёту, затем сводку по ISIN. "
-        "known_result может быть неполным. Сверяйте дату результата золота с последним снимком. "
+        "known_result может быть неполным. "
         "Различайте рейтинг выпуска и эмитента. Не выводите базу оценки облигации из условий сделки. "
         "Для TWRR проверьте состав портфеля, внешние потоки и оценки на их границах. "
         "XIRR и TWRR показывайте отдельно с периодом, составом и ограничениями.",

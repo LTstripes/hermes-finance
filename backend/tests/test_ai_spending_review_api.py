@@ -2,6 +2,7 @@
 
 from datetime import date
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
 from test_ai_analysis_bundle_export import _forbid_sql_writes
@@ -99,6 +100,19 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
             paired_months(first, brief)
         assert compact["expense_reconciliation"] == first["expense_reconciliation"]
         assert compact["warnings"] == first["warnings"]
+        assert compact["coverage"] == {
+            "domains": first["coverage"]["domains"],
+            "domains_scope": "full_report",
+            "omitted_sections": sorted(first["sections"].keys() - compact["sections"].keys()),
+        }
+        assert "trades_in_period" in compact["coverage"]["omitted_sections"]
+        assert compact["coverage"]["domains"]["trades_in_period"]["status"] == "partial"
+        assert "omitted_sections" in compact["reading_notes"]["guide"]
+        assert "flow_breakdown.unexplained" in compact["reading_notes"]["guide"]
+        with pytest.raises(AiFinancialReviewValidationError):
+            validate_ai_financial_review(
+                compact | {"coverage": compact["coverage"] | {"omitted_sections": []}}
+            )
         assert compact["sections"]["current_capital"] == first["sections"]["current_capital"]
         assert "trades_in_period" not in compact["sections"]
         assert "accounts" not in compact["sections"]["clean_returns"]["data"]
@@ -494,7 +508,7 @@ def _read_zip(response):
         financial, spending = [json.loads(bundle.read(name)) for name in bundle.namelist()]
     schemas = Path(__file__).resolve().parents[2] / "docs" / "schemas"
     for data, schema in (
-        (financial, "ai_financial_review.v3_12"),
+        (financial, "ai_financial_review.v3_14"),
         (spending, "ai_spending_review.v1_4"),
     ):
         spec = json.loads((schemas / (schema + ".schema.json")).read_text(encoding="utf-8"))
@@ -666,6 +680,29 @@ def test_pair_approved_sber_split_payments_and_manual_expense_match_month_and_le
         assert client.get(URL).json()["months"][0]["ledger"] is None
 
 
+@pytest.mark.parametrize(
+    ("net", "tax", "tax_state", "bank", "expected"),
+    [
+        ("91.25", "8.75", "recorded", "91.25", ("bank_total_matches", "aligned")),
+        ("91.25", "8.76", "recorded", "91.25", ("bank_total_matches", "components_conflict")),
+        ("91.25", "8.75", "recorded", "91.26", ("bank_differs", "aligned")),
+        ("91.25", "108.75", "recorded", None, ("report_only", "withheld_exceeds_gross")),
+        ("91.25", "0.00", "ambiguous_zero", None, ("report_only", "unverified")),
+        (None, "10.00", "recorded", "90.00", ("unavailable", "unavailable")),
+    ],
+)
+def test_salary_sources_distinguish_payroll_from_bank(net, tax, tax_state, bank, expected):
+    from hermes_finance.services.ai_cash_review import _payroll_basis
+
+    facts = {
+        "net": {"amount": net, "state": "recorded" if net else "missing"},
+        "gross": {"amount": "100.00", "state": "recorded"},
+        "withheld": {"amount": tax, "state": tax_state},
+        "bank_salary": {"amount": bank, "state": "partial" if bank else "missing"},
+    }
+    assert _payroll_basis(facts) == expected
+
+
 def test_monthly_income_details_distinguish_inclusion_posting_and_cashback_candidates(db):
     from hermes_finance.services.incomes import create_income_entry
 
@@ -736,6 +773,11 @@ def test_monthly_income_details_distinguish_inclusion_posting_and_cashback_candi
     with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
         first, diary = _read_zip(client.get("/api/export/ai-reviews/zip"))
         facts = first["expense_reconciliation"]["months"][0]["analysis"]["financial"]
+        (point,) = first["sections"]["historical_dynamics"]["data"]["history"]
+        assert point["expense_basis"] == "manual"
+        assert point["salary_net_basis"] == "report_only"
+        assert point["cash_flow_comparability"] == "provisional"
+        assert point["payroll_check"] == "aligned"
         assert "PRIVATE PAYOR" not in str(facts)
         assert facts["cash_flow"]["income"]["salary"]["records"] == [
             {"net": "700.00", "received_on": "2030-01-04"}

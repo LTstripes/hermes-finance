@@ -103,8 +103,10 @@ Reporting month and snapshot date are separate identities. A month may contain a
 и правила» можно менять тип и название, объединять категории, удалять правила
 продавцов и отменять связи с записями месяца.
 
-Для Сбера нужен исходный PDF с текстовым слоем за один месяц или часть месяца.
-Предпросмотр сверяет остатки на начало и конец, поступления и списания.
+Для Сбера подходит исходный PDF с текстовым слоем за один или несколько месяцев.
+Предпросмотр проверяет весь документ, показывает остатки и обороты выбранного
+месяца и учитывает только его операции. Для следующего месяца подходит тот же PDF.
+Неполный первый или последний месяц сохраняет фактические границы.
 Если строка не прочитана или контрольные суммы расходятся, приложение показывает
 ошибку, сохраняет прежнюю выписку и позволяет применить исправный ручной файл.
 Зарплата, аванс, отпускные, годовая и прочие премии показаны отдельно.
@@ -1359,7 +1361,7 @@ months without changing either download.
 оферте. Досрочное напоминание о проверке рейтинга при снижении сопоставимой
 цены можно включить по выбранному порогу. Справочник обновляет владелец.
 
-The recommended portfolio JSON is a full-history financial review in format `3.12.0`,
+The recommended portfolio JSON is a full-history financial review in format `3.14.0`,
 served by `GET /api/export/ai-financial-review/json`. The default keeps every
 account and instrument with the same finance totals, dates, units and coverage,
 without the FIFO purchase rows. Select «Включить историю покупок» for the same

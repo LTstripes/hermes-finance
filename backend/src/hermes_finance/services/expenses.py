@@ -1,5 +1,6 @@
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Callable
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -59,9 +60,68 @@ def get_expense_entry(session: Session, entry_id: int) -> ExpenseEntry:
     return entry
 
 
+def receipt_view(
+    saved: MonthDiaryExpense, find_entry: Callable[[int], ExpenseEntry | None]
+) -> dict:
+    """Resolve legacy payment types only from the approval and its locked report rows."""
+    receipt = json.loads(saved.receipt_json)
+    if receipt.get("version") != "diary_close_v1":
+        return receipt
+
+    from hermes_finance.services.diary_analysis_mortgage import payment_kind, planned_type
+    from hermes_finance.services.spending_diary import BANK_SOURCES, direct_payment
+
+    # A confirmed replacement is evidence of purpose only for a single direct payment.
+    # The bank and report amounts must each match their own evidence, not each other.
+    links = [link for link in receipt["links"] if link["confirmed"]]
+    claims = Counter(i for link in links for i in link["operation_ids"])
+    direct = {
+        link["operation_ids"][0]: link
+        for link in links
+        if direct_payment(link) and link["link_id"] is not None
+    }
+    if not direct:
+        return receipt
+    included = {
+        op["id"] for op in receipt["operations"] if op["included"] and not op["effective_reason"]
+    }
+    for item in receipt["items"]:
+        link = direct.get(item["id"])
+        if (
+            not link
+            or claims[item["id"]] != 1
+            or item["id"] not in included
+            or item["source"] not in BANK_SOURCES
+            or item["expense_type"] != "other"
+            or item["pending"] is not False
+            or item["amount_kopecks"] <= 0
+            or item["amount_kopecks"] != link["diary_amount_kopecks"]
+        ):
+            continue
+        entry = find_entry(link["expense_entry_id"])
+        if (
+            entry
+            and entry.reporting_month_id == saved.reporting_month_id
+            and entry.amount_kopecks == link["month_amount_kopecks"]
+            and entry.expense_type == "mandatory"
+        ):
+            kind = payment_kind(item, None, entry)
+            proposed = planned_type(kind, item["expense_type"], linked=entry)
+            if proposed != item["expense_type"]:
+                item["legacy_expense_type"] = item["expense_type"]
+                item["expense_type"] = proposed
+    return receipt
+
+
 def diary_receipt(session: Session, month_id: int) -> dict | None:
-    receipt = session.get(MonthDiaryExpense, month_id)
-    return json.loads(receipt.receipt_json) if receipt else None
+    """Literal evidence for stale-preview checks, separate from report interpretation."""
+    saved = session.get(MonthDiaryExpense, month_id)
+    return json.loads(saved.receipt_json) if saved else None
+
+
+def _report_receipt(session: Session, month_id: int) -> dict | None:
+    saved = session.get(MonthDiaryExpense, month_id)
+    return receipt_view(saved, lambda i: session.get(ExpenseEntry, i)) if saved else None
 
 
 def _require_manual_expenses(session: Session, month_id: int):
@@ -72,7 +132,7 @@ def _require_manual_expenses(session: Session, month_id: int):
 
 
 def expense_row_count(session: Session, month_id: int, expense_type: str | None = None) -> int:
-    receipt = diary_receipt(session, month_id)
+    receipt = _report_receipt(session, month_id)
     if receipt is not None:
         return sum(
             1
@@ -88,7 +148,7 @@ def expense_row_count(session: Session, month_id: int, expense_type: str | None 
 
 
 def actuals_by_key(session: Session, month_id: int) -> dict[tuple[str, str], int]:
-    receipt = diary_receipt(session, month_id)
+    receipt = _report_receipt(session, month_id)
     if receipt is not None:
         totals = defaultdict(int)
         for item in receipt["items"]:

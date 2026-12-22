@@ -48,6 +48,10 @@ def capital_bridge(session, month, account_refs, instrument_refs, passive_income
         mode="json", exclude={"reporting_month_id", "previous_reporting_month_id"}
     )
     flow = data["flow_breakdown"]
+    data["residual_paths"] = {
+        "primary": "flow_breakdown.unexplained",
+        "legacy": "breakdown.unexplained",
+    }
     reasons = set(data.pop("reason_codes"))
     if flow is not None:
         for key in (

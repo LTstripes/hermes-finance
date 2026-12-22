@@ -6,6 +6,7 @@ import io
 import json
 import re
 from datetime import date, datetime
+from itertools import pairwise
 
 from pypdf import PdfReader
 
@@ -104,7 +105,9 @@ def _parse_pages(pages: list[str], month: str) -> dict:
         raise _error()
     bounds = _single(rf"^За период ({_DATE}) [—–-] ({_DATE})$", first)
     start, end = map(_date, bounds)
-    if start > end or not (month_bounds(month)[0] <= start <= end <= month_bounds(month)[1]):
+    first_day, last_day = month_bounds(month)
+    selected = (max(start, first_day), min(end, last_day))
+    if selected[0] > selected[1]:
         raise FileProblem("sber_period", "Выбери месяц из выписки Сбера", month=month)
     digits = _single(r"^Номер сч[её]та ([\d ]+)$", first).replace(" ", "")
     if len(digits) != 20:
@@ -137,8 +140,17 @@ def _parse_pages(pages: list[str], month: str) -> dict:
             row = _HEAD.fullmatch(line)
             if not row or idx == len(lines):
                 raise _error(**location)
-            detail = _DETAIL.fullmatch(lines[idx])
+            detail_line = lines[idx]
             idx += 1
+            # A long recipient name may put the account/card suffix on its own line.
+            if (
+                detail_line.endswith(" Операция по")
+                and idx < len(lines)
+                and re.fullmatch(r"(?:сч[её]ту|карте)(?: \*{4}\d{4})?", lines[idx])
+            ):
+                detail_line += " " + lines[idx]
+                idx += 1
+            detail = _DETAIL.fullmatch(detail_line)
             if not detail:
                 raise _error(**location)
             when, clock, category, money, after = row.groups()
@@ -193,14 +205,32 @@ def _parse_pages(pages: list[str], month: str) -> dict:
         or sum(max(0, -r["amount_kopecks"]) for r in rows) != incoming
     ):
         raise _error("sber_balance")
+    # Only split a fully reconciled original. A monthly balance is meaningful only
+    # when the month boundaries are contiguous in the bank's reverse ledger.
+    if selected != (start, end):
+        if any(
+            r["operation_date"].replace(day=1) < s["operation_date"].replace(day=1)
+            for r, s in pairwise(rows)
+        ):
+            raise _error("sber_balance")
+        opening -= sum(r["amount_kopecks"] for r in rows if r["operation_date"] < selected[0])
+        closing += sum(r["amount_kopecks"] for r in rows if r["operation_date"] > selected[1])
+    outside = [
+        r["operation_date"] for r in rows if not selected[0] <= r["operation_date"] <= selected[1]
+    ]
+    rows = [r for r in rows if selected[0] <= r["operation_date"] <= selected[1]]
+    incoming = sum(max(0, -r["amount_kopecks"]) for r in rows)
+    outgoing = sum(max(0, r["amount_kopecks"]) for r in rows)
+    if opening + incoming - outgoing != closing:
+        raise _error("sber_balance")
     return dict(
         rows=_ordinals(rows),
         account=account,
-        period=(start, end),
+        period=selected,
         errors=[],
-        outside_month=0,
-        outside_from=None,
-        outside_to=None,
+        outside_month=len(outside),
+        outside_from=min(outside, default=None),
+        outside_to=max(outside, default=None),
         control=dict(
             opening_kopecks=opening,
             closing_kopecks=closing,

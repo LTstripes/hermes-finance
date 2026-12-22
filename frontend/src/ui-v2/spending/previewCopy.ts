@@ -25,7 +25,7 @@ export function previewProblem(problem: FileProblem, month: string, count = 1) {
     if (problem.code === "sber_period")
       return {
         title: "Проверь период выписки Сбера",
-        text: "Выбери месяц, указанный в PDF. Если выписка охватывает несколько месяцев, выгрузи каждый отдельно.",
+        text: "Выбери месяц из периода выписки. Для каждого месяца можно загрузить тот же PDF.",
       };
     if (problem.line !== undefined)
       return {

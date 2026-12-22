@@ -28,6 +28,7 @@ from hermes_finance.persistence import (
     SpendingUpload,
 )
 from hermes_finance.sber_statement import sber_operations
+from hermes_finance.services.expenses import receipt_view
 from hermes_finance.spending_files import (
     UNCATEGORIZED,
     VERSION,
@@ -43,6 +44,16 @@ from hermes_finance.spending_files import (
 
 BANK_SOURCES = frozenset({"alfa_csv", "sber_pdf"})
 MANUAL_BANKS = {"": BANK_SOURCES, "альфа": {"alfa_csv"}, "сбер": {"sber_pdf"}}
+
+
+def direct_payment(link: dict | None) -> bool:
+    """A single confirmed payment can establish purpose, a remembered link cannot."""
+    return bool(
+        link
+        and link["confirmed"]
+        and not (link["remembered"] or link["separate"] or link["needs_review"])
+        and len(link["operation_ids"]) == 1
+    )
 
 
 def _can_remember(row: dict) -> bool:
@@ -511,31 +522,44 @@ class HistoryWindow:
             self.operations[operation.month].append(_row(operation))
 
     @cached_property
-    def accepted_types(self):
+    def receipts(self):
         return {
-            receipt["month"]: _receipt_types(receipt)
+            saved.reporting_month_id: receipt_view(saved, self.expenses.get)
             for saved in _objects(self._session, MonthDiaryExpense)
-            for receipt in (json.loads(saved.receipt_json),)
         }
 
+    @cached_property
+    def accepted_types(self):
+        return {r["month"]: _receipt_types(r) for r in self.receipts.values()}
 
-def _receipt_types(receipt):
+    @cached_property
+    def source_types(self):
+        return {r["month"]: _receipt_types(r, source=True) for r in self.receipts.values()}
+
+
+def _receipt_types(receipt, *, source=False):
     return {
-        (i["source"], i["id"], i["amount_kopecks"]): i["expense_type"] for i in receipt["items"]
+        (i["source"], i["id"], i["amount_kopecks"]): (
+            i.get("source_expense_type", i["expense_type"]) if source else i["expense_type"]
+        )
+        for i in receipt["items"]
     }
 
 
-def _prior_types(session, month, window):
-    """A new mortgage default must not reclassify earlier approvals or closed planning."""
+def _prior_types(session, month, window, expenses):
+    """Compare the original source independently of optional choices at approval."""
     if window:
-        return window.accepted_types.get(month, {}), month in window.closed
+        return window.source_types.get(month, {}), month in window.closed
     year, number = map(int, month.split("-"))
     row = session.execute(
-        select(ReportingMonth.status, MonthDiaryExpense.receipt_json)
+        select(ReportingMonth.status, MonthDiaryExpense)
         .outerjoin(MonthDiaryExpense, MonthDiaryExpense.reporting_month_id == ReportingMonth.id)
         .where(ReportingMonth.year == year, ReportingMonth.month == number)
     ).one_or_none()
-    prior = _receipt_types(json.loads(row.receipt_json)) if row and row.receipt_json else {}
+    prior = {}
+    if row and row[1]:
+        receipt = receipt_view(row[1], {e.id: e for e in expenses}.get)
+        prior = _receipt_types(receipt, source=True)
     return prior, bool(row and row.status == "closed")
 
 
@@ -707,7 +731,7 @@ def _read(
     direct = {
         link["operation_ids"][0]: expense
         for link, expense in zip(links, expenses, strict=True)
-        if link["confirmed"] and not link["remembered"] and len(link["operation_ids"]) == 1
+        if direct_payment(link)
     }
     categories = window.categories if window else _categories(session)
     proposed = []
@@ -727,10 +751,13 @@ def _read(
             if default_type != row["expense_type"]:
                 proposed.append((row, default_type))
     if proposed:
-        prior, closed = _prior_types(session, month, window)
+        prior, closed = _prior_types(session, month, window, expenses)
         for row, default_type in proposed:
             key = (row["source"], row["id"], row["amount_kopecks"])
-            if prior.get(key) == default_type or (not closed and key not in prior):
+            # A new bank decision or payment link in a draft can supersede an old choice.
+            if prior.get(key) == default_type or (
+                not closed and (key not in prior or row["source"] in BANK_SOURCES)
+            ):
                 row["expense_type"] = default_type
     contributions = [
         dict(

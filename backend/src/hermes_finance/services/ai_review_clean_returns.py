@@ -61,6 +61,15 @@ def _split(item, detail, *, conflicted):
     }
 
 
+def source_account_refs(overview, annual):
+    """Reserve the clean account numbers first, including scopes missing from XIRR."""
+    refs = {row["scope"]: f"source-account-{i}" for i, row in enumerate(overview["accounts"], 1)}
+    for row in annual.get("accounts", ()):
+        if row["scope"] not in refs:
+            refs[row["scope"]] = f"source-account-{len(refs) + 1}"
+    return refs
+
+
 def _annual_returns(annual, sources, account_refs):
     """Copy B9 metrics, replacing native scope identities with file-local refs."""
 
@@ -68,6 +77,7 @@ def _annual_returns(annual, sources, account_refs):
         return {
             "rate": value["rate"]["value"],
             "pnl": value["pnl"]["value"],
+            "pnl_unit": "integer_kopecks",
             "estimate": value["rate"]["estimate"],
             "reason_codes": list(value["rate"]["reason_codes"]),
             **{
@@ -258,18 +268,14 @@ def review_clean_returns(
         "counting": "ISIN summaries, account rows, purchases and payments explain the same result; do not add them together. Redemption is principal, not coupon/dividend income.",
         "rates": "Purchase return_fraction is simple price result on purchase cost, excludes payouts and is not annualized. Fractions use 1 = 100%, 0.1 = 10%. Position Modified Dietz is omitted; only account calendar-month totals may use it. Position simple_return is the whole position result on invested purchases, not annualized; position xirr is annualized and published only when the capital-weighted holding period is at least 365 days, otherwise null with a reason.",
         "split": "Realized/unrealized values copy the backend FIFO decomposition, including received payouts; retain each unknown component and never infer missing cost or valuation.",
-        "gold": "Gold histories and saved snapshots can overlap; snapshots are not extra profit. Clean gold split remains unknown.",
-        "gold_decomposition": "The legacy gold guide and split_status describe the retained legacy split. Each gold history now adds clean_decomposition with backend FIFO realized_result and unrealized_result, in kopecks. When both are known they sum to clean total. Missing valuation withholds only unrealized_result; unknown separate fees remain an estimate. Do not add snapshots to this result.",
+        "gold": "gold_snapshots shows the latest closed valuation at its price_date and saved average cost. history_link identifies the matching gold row by both refs. A later snapshot cannot extend the confirmed FIFO period.",
+        "gold_decomposition": "Use clean_decomposition for realized and unrealized FIFO results in kopecks. split_status is a legacy field. Missing valuation can leave realized profit known. Unknown fees retain an estimate. Never add snapshot amounts to FIFO profit.",
     }
     sources = {row["scope"]: row for row in overall["source_accounts"]}
     if annual := overall.get("annual_return"):
-        refs = {
-            row["scope"]: f"source-account-{i}" for i, row in enumerate(overview["accounts"], 1)
-        }
-        for row in annual["accounts"]:
-            if row["scope"] not in refs:
-                refs[row["scope"]] = f"source-account-{len(refs) + 1}"
-        data["annual_return"] = _annual_returns(annual, sources, refs)
+        data["annual_return"] = _annual_returns(
+            annual, sources, source_account_refs(overview, annual)
+        )
         data["reading_guide"]["annual_return"] = (
             "Portfolio/account annual XIRR uses dated external flows (retained redemptions and coupons are internal), rate fractions and P&L in integer kopecks; it is provisional at 90–<365 capital-weighted days, unknown below 90 days, and ordinary from 365 days."
         )
@@ -429,14 +435,25 @@ def review_clean_returns(
     latest = {
         (row["account_id"], row["instrument_id"]): row for row in overall["gold"]["snapshots"]
     }
+    history_links = {}
     data["reading_guide"]["gold_decomposition"] += (
         " Currentness checks history dependencies only. Compare price_date, snapshot_date and "
         "confirmed_through. A newer saved average cost is not the FIFO cost of dated purchases."
     )
     for row, original in zip(data["gold"], overall["gold"]["histories"], strict=True):
-        row["valuation_coverage"] = gold_coverage(
-            original, latest.get((original["account_id"], original["instrument_id"]))
-        )
+        key = original["account_id"], original["instrument_id"]
+        snapshot = latest.get(key)
+        row["valuation_coverage"] = gold_coverage(original, snapshot)
+        if snapshot:
+            through = original["confirmed_through"]
+            history_links[key] = {
+                "account_ref": row["account_ref"],
+                "instrument_ref": row["instrument_ref"],
+                "confirmed_through": through,
+                "snapshot_after_confirmed_history": snapshot["snapshot_date"].isoformat() > through
+                if through is not None
+                else None,
+            }
         row["name"] = instrument_names.get(original["instrument_id"], "Золото")
         row["account_name"] = account_names.get(original["account_id"], "Счёт золота")
         row["split_status"] = "unknown"  # Retain the historical export field.
@@ -458,6 +475,7 @@ def review_clean_returns(
             "cost_basis": deepcopy(row["cost_basis"]),
             "split_status": "unknown",
             "source": "saved_snapshot",
+            "history_link": history_links.get((row["account_id"], row["instrument_id"])),
         }
         for row in overall["gold"]["snapshots"]
     ]

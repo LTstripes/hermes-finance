@@ -14,6 +14,7 @@ from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 from hermes_finance.services import ai_review_payloads as payloads
 from hermes_finance.services.ai_financial_review import (
     AiFinancialReviewValidationError,
+    _schema,
     canonical_json,
     validate_ai_financial_review,
 )
@@ -44,6 +45,12 @@ def _at(document: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any]:
         value = value[int(key)] if isinstance(value, list) else value[key]
     assert isinstance(value, dict)
     return value
+
+
+def test_every_v3_download_selects_its_original_schema():
+    for minor in range(16):
+        version = f"3.{minor}.0"
+        assert _schema(version)["properties"]["schema_version"] == {"const": version}
 
 
 def test_current_compact_example_validates_and_keeps_new_sections_strict():

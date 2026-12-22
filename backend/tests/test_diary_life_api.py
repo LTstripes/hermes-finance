@@ -4,26 +4,37 @@ import json
 from datetime import date
 from decimal import Decimal
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from test_ai_analysis_bundle_export import _forbid_sql_writes
+from test_ai_spending_review_api import _read_zip
 from test_diary_mortgage_service import _house
 from test_spending_diary import MONTH, bank_row, csv_file, md_file, named_upload, upload
 from test_spending_diary import db as db
 
 from hermes_finance.main import create_app
-from hermes_finance.persistence import MonthDiaryExpense, SpendingOperation, SpendingPaymentRule
+from hermes_finance.persistence import (
+    MonthDiaryExpense,
+    SpendingCategory,
+    SpendingOperation,
+    SpendingPaymentRule,
+)
 from hermes_finance.services import diary_close
 from hermes_finance.services import spending_diary as diary
 from hermes_finance.services.ai_spending_review import assemble_ai_spending_review
+from hermes_finance.services.cash_balance import cash_balance_for_month
+from hermes_finance.services.coverage_goals import coverage_and_goals
 from hermes_finance.services.diary_analysis_life import _refund_problem
 from hermes_finance.services.diary_analysis_review import enrich_spending_review
 from hermes_finance.services.expenses import (
     create_expense_entry,
     diary_receipt,
+    expense_row_count,
     total_mandatory_expenses,
 )
-from hermes_finance.services.reporting_months import create_reporting_month
+from hermes_finance.services.planned_budget import plan_vs_actual
+from hermes_finance.services.reporting_months import close_reporting_month, create_reporting_month
 
 BASE = "/api/spending/analysis/"
 URL = BASE + MONTH
@@ -610,6 +621,266 @@ def test_confirmed_mortgage_uses_same_type_for_new_receipt_and_analytics(db):
         assert save(client, ref="e1")["editor"]["rows"][0]["expense_type"] == "mandatory"
 
 
+def _linked_mortgage(s):
+    month, _ = _house(s)
+    entry = create_expense_entry(
+        s,
+        reporting_month_id=month.id,
+        category="Ипотека",
+        amount="123",
+        expense_type="mandatory",
+    )
+    named_upload(s, csv_file(bank_row(category="Финансы", amount="123.04")))
+    op = s.scalar(select(SpendingOperation))
+    diary.decide_operation(s, op.id, action="expense", category="Ипотека")
+    link_id = diary.create_link(s, entry.id, [op.id])
+    return month, link_id
+
+
+def _legacy_approval(s, month):
+    receipt = diary_close._receipt(diary.read_month_base(s, MONTH))
+    assert receipt["version"] == "diary_close_v1"
+    receipt["items"][0]["expense_type"] = "other"
+    frozen = json.dumps(receipt, default=str)
+    s.add(MonthDiaryExpense(reporting_month_id=month.id, receipt_json=frozen))
+    month.status = "closed"
+    s.commit()
+    return frozen
+
+
+def test_legacy_linked_bank_mortgage_uses_paid_amount_once_across_report_and_history(db):
+    with db.session_factory() as s:
+        month, link_id = _linked_mortgage(s)
+        mid = month.id
+        frozen = _legacy_approval(s, month)
+        with _forbid_sql_writes(db.engine):
+            cash = cash_balance_for_month(s, mid)
+            assert cash.breakdown.mandatory_expenses.kopecks == 12304
+            assert cash.breakdown.other_expenses.kopecks == 0 and cash.total.kopecks == -12304
+            assert expense_row_count(s, mid, "mandatory") == 1
+            assert expense_row_count(s, mid, "other") == 0
+            (line,) = plan_vs_actual(s, mid)
+            assert line.expense_type == "mandatory" and line.actual.kopecks == 12304
+            assert line.planned is None
+            coverage = coverage_and_goals(s, mid, "v1")
+            assert coverage.mandatory_expenses.kopecks == 12304 and coverage.coverage_pct == 0
+            assert not diary_close.preview(s, mid)["changed"]
+            assert not diary_close.expense_comparisons(s, [month])[MONTH]["changed"]
+    with TestClient(create_app(db)) as client:
+        with _forbid_sql_writes(db.engine):
+            editor = get(client)["editor"]
+            assert not editor["mortgage_review"]
+            assert editor["rows"][0]["report_type"] == "mandatory"
+            chart = get(
+                client, f"/api/spending/months?until={MONTH}&count=1&expense_type=mandatory"
+            )
+            assert chart["items"][0]["total_kopecks"] == 12304
+            dashboard = get(client, f"/api/months/{mid}/dashboard")
+            assert dashboard["kpis"]["mandatory_expenses"]["amount"] == "123.04"
+            first, second = _read_zip(client.get("/api/export/ai-reviews/zip"))
+            assert first["pair_scope"]["comparable_months"] == [MONTH]
+            (point,) = first["sections"]["historical_dynamics"]["data"]["history"]
+            assert point["mandatory_expenses"]["value"]["amount"] == "123.04"
+            (reconciliation,) = first["expense_reconciliation"]["months"]
+            assert (
+                reconciliation["analysis"]["financial"]["cash_flow"]["mandatory_used"] == "123.04"
+            )
+            assert second["months"][0]["by_type"]["mandatory"] == "123.04"
+            result = client.post(f"/api/months/{mid}/export/json")
+            assert result.status_code == 200
+            (cost,) = result.json()["derived"]["report"]["expense_rows"]
+            assert cost["expense_type"] == "mandatory" and cost["amount"]["amount"] == "123.04"
+        saved = get(client, f"/api/spending/close/{mid}")
+        save(client, ref="e1", expense_type="other", mortgage="early")
+        assert get(client, f"/api/spending/close/{mid}") == saved
+    with db.session_factory() as s:
+        diary.delete_link(s, link_id)
+        s.commit()
+        assert diary_close.preview(s, mid)["changed"]
+        assert total_mandatory_expenses(s, mid).kopecks == 12304
+        assert s.get(MonthDiaryExpense, mid).receipt_json == frozen
+
+
+def test_v1_direct_mortgage_preserves_explicit_source_type_for_comparison(db):
+    with db.session_factory() as s:
+        month, _ = _linked_mortgage(s)
+        category = s.scalar(select(SpendingCategory).where(SpendingCategory.name == "Ипотека"))
+        category.type_selected = True
+        category.expense_type = "other"
+        s.flush()
+        frozen = _legacy_approval(s, month)
+        assert not diary_close.preview(s, month.id)["changed"]
+        assert not diary_close.expense_comparisons(s, [month])[MONTH]["changed"]
+        assert total_mandatory_expenses(s, month.id).kopecks == 12304
+        category.expense_type = "comfortable"
+        s.commit()
+        assert diary_close.preview(s, month.id)["changed"]
+        assert s.get(MonthDiaryExpense, month.id).receipt_json == frozen
+
+
+def test_legacy_other_needs_a_direct_paid_bank_row_and_same_locked_mandatory_mortgage(db):
+    from copy import deepcopy
+
+    from hermes_finance.persistence import ExpenseEntry
+    from hermes_finance.services.expenses import receipt_view
+
+    with db.session_factory() as s:
+        month, _ = _linked_mortgage(s)
+        receipt = json.loads(_legacy_approval(s, month))
+        entry = ExpenseEntry(
+            id=receipt["links"][0]["expense_entry_id"],
+            reporting_month_id=month.id,
+            category="Ипотека",
+            expense_type="mandatory",
+            amount_kopecks=12300,
+        )
+
+        def projected(**changes):
+            value = deepcopy(receipt)
+            for key, fields in changes.items():
+                value[key][0].update(fields)
+            saved = MonthDiaryExpense(reporting_month_id=month.id, receipt_json=json.dumps(value))
+            return receipt_view(saved, {entry.id: entry}.get)["items"][0]["expense_type"]
+
+        assert projected(items=dict(source="sber_pdf")) == "mandatory"
+        assert projected(items=dict(expense_type="comfortable")) == "comfortable"
+        for fields in (
+            dict(confirmed=False),
+            dict(remembered=True),
+            dict(needs_review=True),
+            dict(separate=True),
+            dict(operation_ids=[1, 2]),
+            dict(diary_amount_kopecks=12305),
+            dict(month_amount_kopecks=12301),
+            dict(expense_entry_id=entry.id + 1),
+        ):
+            assert projected(links=fields) == "other"
+        assert projected(operations=dict(included=False)) == "other"
+        assert projected(items=dict(source="manual_md")) == "other"
+        assert projected(items=dict(pending=True)) == "other"
+        for amount in (0, -12304):
+            assert (
+                projected(
+                    items=dict(amount_kopecks=amount), links=dict(diary_amount_kopecks=amount)
+                )
+                == "other"
+            )
+        entry.expense_type = "other"
+        assert projected() == "other"
+        entry.expense_type = "mandatory"
+        entry.category = "Кредит"
+        assert projected() == "other"
+        entry.category = "Ипотека"
+        entry.reporting_month_id += 1
+        assert projected() == "other"
+
+
+@pytest.mark.parametrize(
+    "selection, expected",
+    [
+        ({"expense_type": "other"}, "other"),
+        ({"expense_type": "comfortable"}, "comfortable"),
+        ({"mortgage": "early"}, "other"),
+        ({"mortgage": "other"}, "other"),
+        ({"mortgage": "interest"}, "mandatory"),
+    ],
+)
+def test_new_approval_freezes_selected_mortgage_type_and_ignores_later_marks(
+    db, selection, expected
+):
+    with db.session_factory() as s:
+        month, _ = _linked_mortgage(s)
+        mid = month.id
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        path = f"/api/spending/close/{mid}"
+        old = get(client, path)
+        save(client, ref="e1", **selection)
+        before = get(client, path)
+        if expected != "mandatory":
+            assert (
+                client.post(path, json={"basis": "diary", "token": old["token"]}).status_code == 409
+            )
+        choice = dict(basis="diary", token=before["token"])
+        assert client.post(path, json=choice).status_code == 200
+        with db.session_factory() as s:
+            assert diary_receipt(s, mid)["items"][0]["expense_type"] == expected
+            frozen = s.get(MonthDiaryExpense, mid).receipt_json
+            close_reporting_month(s, mid)
+        saved = get(client, path)
+        assert not saved["changed"]
+        save(client, ref="e1", expense_type="mandatory" if expected == "other" else "other")
+        assert get(client, path) == saved
+        assert get(client)["editor"]["rows"][0]["report_type"] == expected
+        with db.session_factory() as s:
+            assert s.get(MonthDiaryExpense, mid).receipt_json == frozen
+            assert total_mandatory_expenses(s, mid).kopecks == (
+                12304 if expected == "mandatory" else 0
+            )
+
+
+def test_new_approval_preserves_explicit_other_category_even_if_changed_later(db):
+    with db.session_factory() as s:
+        month, _ = _linked_mortgage(s)
+        category = s.scalar(select(SpendingCategory).where(SpendingCategory.name == "Ипотека"))
+        category.type_selected = True
+        s.commit()
+        diary_close.approve(s, month.id, "diary", diary_close.preview(s, month.id)["token"])
+        month.status = "closed"
+        s.commit()
+        assert not diary_close.preview(s, month.id)["changed"]
+        assert total_mandatory_expenses(s, month.id).kopecks == 0
+        category.expense_type = "mandatory"
+        s.commit()
+        assert diary_close.preview(s, month.id)["changed"]
+        assert total_mandatory_expenses(s, month.id).kopecks == 0
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_new_approval_uses_new_direct_link_even_if_previous_choice_was_other(db, manual):
+    with db.session_factory() as s:
+        month, _ = _house(s)
+        entry = create_expense_entry(
+            s,
+            reporting_month_id=month.id,
+            category="Ипотека",
+            amount="123",
+            expense_type="mandatory",
+        )
+        if manual:
+            upload(s, md_file(("", "128,05", "Финансы", "Синтетика", "нал")), source="manual_md")
+        else:
+            named_upload(s, csv_file(bank_row(category="Финансы", amount="128.05")))
+        op = s.scalar(select(SpendingOperation))
+        if manual:
+            diary.decide_operation(s, op.id, action="expense", category="Финансы")
+        diary_close.approve(s, month.id, "diary", diary_close.preview(s, month.id)["token"])
+        assert total_mandatory_expenses(s, month.id).kopecks == 12300
+        diary.create_link(s, entry.id, [op.id])
+        new = diary_close.preview(s, month.id)
+        assert new["changed"]
+        assert total_mandatory_expenses(s, month.id).kopecks == 12300
+        diary_close.approve(s, month.id, "diary", new["token"])
+        assert total_mandatory_expenses(s, month.id).kopecks == 12805
+        assert not diary_close.preview(s, month.id)["changed"]
+
+
+def test_approval_uses_new_manual_mortgage_category_without_a_link(db):
+    with db.session_factory() as s:
+        month, _ = _house(s)
+        upload(s, md_file(("", "128,05", "Финансы", "Синтетика", "нал")), source="manual_md")
+        op = s.scalar(select(SpendingOperation))
+        diary.decide_operation(s, op.id, action="expense", category="Финансы")
+        diary_close.approve(s, month.id, "diary", diary_close.preview(s, month.id)["token"])
+        diary.decide_operation(s, op.id, action="expense", category="Ипотека")
+        current = diary_close.preview(s, month.id)
+        assert current["changed"]
+        assert total_mandatory_expenses(s, month.id).kopecks == 0
+        diary_close.approve(s, month.id, "diary", current["token"])
+        assert total_mandatory_expenses(s, month.id).kopecks == 12805
+        assert not diary_close.preview(s, month.id)["changed"]
+
+
 def test_manual_mortgage_and_explicit_other_type_survive_reimport(db):
     content = md_file(("", "123,45", "Ипотека", "PRIVATE", "нал"))
     with db.session_factory() as s:
@@ -685,6 +956,7 @@ def test_mark_and_export_label_choices_are_in_openapi(db):
 def test_mortgage_parts_require_purpose_before_scenario_or_cadence(db):
     with db.session_factory() as s:
         month, _ = _house(s)
+        mid = month.id
         entry = create_expense_entry(
             s,
             reporting_month_id=month.id,
@@ -714,3 +986,6 @@ def test_mortgage_parts_require_purpose_before_scenario_or_cadence(db):
         assert split["mortgage"]["balance_change"] is split["mortgage"]["principal"] is None
         with db.session_factory() as s:
             assert review(s, True)["months"][0]["by_type"]["mandatory"] == "123.45"
+            diary_close.approve(s, mid, "diary", diary_close.preview(s, mid)["token"])
+            assert total_mandatory_expenses(s, mid).kopecks == 12345
+            assert not diary_close.preview(s, mid)["changed"]

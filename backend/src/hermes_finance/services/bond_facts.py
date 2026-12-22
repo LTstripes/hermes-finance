@@ -36,6 +36,7 @@ from hermes_finance.services.bond_terms import (
     yield_evidence,
 )
 from hermes_finance.services.bond_valuation import (
+    _nominals,
     bond_price_basis,
     dated_quote,
     exact_dirty_price,
@@ -705,10 +706,21 @@ def bond_report(
         positions = []
         for p, i in pairs:
             basis = bond_price_basis(session, p, month, instrument=i)
-            price_facts = historical | {"nominal_kopecks": basis.get("nominal_kopecks")}
             raw = historical.get("quote." + str(day))
-            quote = dated_quote(raw, day, price_facts["nominal_kopecks"])
-            exact = exact_dirty_price(raw, price_facts["nominal_kopecks"]) if quote else None
+            nominal = basis["nominal_kopecks"]
+            if (
+                raw
+                and p.price_source != "broker_statement_native"
+                and p.price_date is not None
+                and p.price_date < day
+                and "price_date_or_quantity_unverified" in basis["reason_codes"]
+            ):
+                # A carried mark has no usable basis. Resolve the snapshot day's nominal for
+                # the independent dated quote, without revaluing the saved position.
+                nominal = _nominals(session, day).get(isin)
+            price_facts = historical | {"nominal_kopecks": nominal}
+            quote = dated_quote(raw, day, nominal)
+            exact = exact_dirty_price(raw, nominal) if quote else None
             for_yield = (quote | {"exact_dirty": exact}) if quote else basis
             price_conflict = quote and (
                 {

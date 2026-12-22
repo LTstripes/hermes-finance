@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 
+from hermes_finance.domain import RubleAmount
 from hermes_finance.services.diary_analysis import _fact, rub
 from hermes_finance.services.spending_insights import statement_credits
 
@@ -187,6 +188,37 @@ def _cash_report(cash, groups, entry, point):
     }
 
 
+def _payroll_basis(facts):
+    """Reconcile recorded salary against bank deposits and payroll independently."""
+
+    def kopecks(key):
+        fact = facts[key]
+        if fact["state"] in {"recorded", "zero"} and fact["amount"] is not None:
+            return RubleAmount.from_api(fact["amount"]).kopecks
+        return None
+
+    gross, withheld, net = (kopecks(k) for k in ("gross", "withheld", "net"))
+    bank = facts["bank_salary"]["amount"]
+    if net is None:
+        basis = "unavailable"
+    elif bank is None:
+        basis = "report_only"
+    else:
+        # A matching subtotal cannot prove payroll dates, completeness or tax.
+        basis = "bank_total_matches" if rub(net) == bank else "bank_differs"
+    if gross is not None and withheld is not None and withheld > gross:
+        check = "withheld_exceeds_gross"
+    elif net is None:
+        check = "unavailable"
+    elif gross is None or withheld is None:
+        check = "unverified"
+    elif gross - withheld != net:
+        check = "components_conflict"
+    else:
+        check = "aligned"
+    return basis, check
+
+
 def explain_cash_flows(history, report, results):
     reconciliation = report["expense_reconciliation"]
     points = {
@@ -207,11 +239,33 @@ def explain_cash_flows(history, report, results):
         facts = row["analysis"]["financial"]
         facts["bank_credits"] = credits[key]
         facts["cash_flow"] = _cash_report(results[key], groups, row, points[key])
+        salary_basis, payroll_check = _payroll_basis(facts)
+        points[key].update(
+            expense_basis=row["basis"],
+            salary_net_basis=salary_basis,
+            payroll_check=payroll_check,
+            cash_flow_comparability=facts["cash_flow"]["scenario_status"],
+        )
         facts["open_matches"] = len(history.month(key)["month_link_candidates"]) + sum(
             link["needs_review"] for link in history.month(key)["links"]
         )
     _candidates(credits, saved)
+    for warning in report["warnings"]:
+        if warning["code"] == "salary_net_mismatch":
+            warning["message"] = (
+                "Сумма на руки отличается от расчёта по начислению и расчётному налогу. "
+                "Для денежного потока берите учтённый net один раз. Сверьте salary_net_basis, "
+                "payroll_check и даты зачислений. Расчёт не подтверждает удержание."
+            )
     reconciliation["guide"] += (
+        " В истории expense_basis отличает принятый дневник (diary) от ручных расходов (manual). "
+        "Для динамики потока сверяйте cash_flow_comparability и охват источников. "
+        "salary_net_basis сравнивает net с суммой зарплаты, аванса и отпускных в банке. "
+        "bank_total_matches означает только совпадение сумм, report_only — нет банковской суммы для сверки. "
+        "Отпускные учитываются в месяце поступления, период заработка может отличаться. "
+        "payroll_check сверяет сохранённые gross, withheld и net арифметически. "
+        "При withheld_exceeds_gross удержание больше начисления, при components_conflict "
+        "начисление за вычетом удержания отличается от net. Не восстанавливайте налог по зачислениям. "
         " В analysis.financial.cash_flow рубли. income содержит учтённые строки по видам. "
         "Для арифметики сложите их used и passive_used, вычтите mandatory_used и other_expenses_used. "
         "Получится before_allocations. Для after_allocations вычтите также allocations_used. "

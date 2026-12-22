@@ -980,6 +980,10 @@ def test_monthly_capital_bridge_api_keeps_unexplained_separate(client, end, resi
     bridge = export.json()["sections"]["monthly_capital_bridge"]["data"]
     assert bridge["breakdown"] == amounts
     assert bridge["flow_breakdown"] == flow
+    assert bridge["residual_paths"] == {
+        "primary": "flow_breakdown.unexplained",
+        "legacy": "breakdown.unexplained",
+    }
     assert "reporting_month_id" not in bridge
     dashboard = client.get(f"/api/months/{feb}/dashboard")
     assert dashboard.status_code == 200, dashboard.text
@@ -1063,7 +1067,14 @@ def test_capital_spending_reconciles_only_confirmed_links_without_changing_repor
     assert "spending_context" not in dashboard["summary"]
     export = client.get("/api/export/ai-financial-review/json")
     assert export.status_code == 200 and "spending_context" not in export.text
-    assert export.json()["sections"]["monthly_capital_bridge"]["data"]["flow_breakdown"] == flow
+    report = export.json()
+    bridge = report["sections"]["monthly_capital_bridge"]["data"]
+    assert bridge["flow_breakdown"] == flow
+    assert bridge["breakdown"]["unexplained"] == _rub("-400.00")
+    assert bridge["flow_breakdown"]["unexplained"] == _rub("-249.99")
+    change = report["expense_reconciliation"]["latest_capital_change"]
+    assert change["report"]["unexplained_kopecks"] == -24999
+    assert change["with_diary"]["unexplained_kopecks"] == 0
 
 
 def test_capital_spending_pending_then_replaced_with_signed_difference(client, closed_october):

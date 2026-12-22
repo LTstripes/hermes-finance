@@ -2498,6 +2498,73 @@ def test_sber_original_controls_and_redaction():
         sber_operations(b"%PDF-broken", "2030-10")
 
 
+def test_sber_shared_original_validates_all_pages_before_month_selection(session):
+    from hermes_finance.sber_statement import FileProblem, sber_operations
+
+    changes = [
+        ("01.10.2030", "10.09.2030"),
+        ("10.10.2030", "30.09.2030"),
+        ("11.10.2030", "01.10.2030"),
+    ]
+    original = sber_pdf(changes=changes)
+    sep = sber_operations(original, "2030-09")
+    oct_ = sber_operations(original, "2030-10")
+    assert sep["period"] == (date(2030, 9, 10), date(2030, 9, 30))
+    assert oct_["period"] == (date(2030, 10, 1), date(2030, 10, 31))
+    assert (sep["outside_month"], oct_["outside_month"]) == (2, 1)
+    assert sep["control"] == dict(
+        opening_kopecks=10000, credits_kopecks=100000, debits_kopecks=0, closing_kopecks=110000
+    )
+    assert oct_["control"] == dict(
+        opening_kopecks=110000, credits_kopecks=0, debits_kopecks=7540, closing_kopecks=102460
+    )
+    assert len(sep["rows"]) == 1 and len(oct_["rows"]) == 2
+    assert (
+        oct_["rows"][0]["fingerprint"]
+        == sber_operations(sber_pdf(), MONTH)["rows"][0]["fingerprint"]
+    )
+    for key in ("2030-10", "2030-09"):
+        upload(session, original, source="sber_pdf", month=key)
+    assert not upload(session, original, source="sber_pdf", month=MONTH)["changed"]
+    assert len(diary.read_month_base(session, "2030-09")["operations"]) == 1
+    assert len(diary.read_month_base(session, MONTH)["operations"]) == 2
+    with pytest.raises(FileProblem):
+        sber_operations(sber_pdf(changes=changes + [("1 100,00", "1 100,01")]), MONTH)
+    with pytest.raises(FileProblem):
+        sber_operations(original, "2030-11")
+    with pytest.raises(FileProblem):
+        sber_operations(sber_pdf(changes=changes + [("14.10.2030", "29.09.2030")]), MONTH)
+
+
+def test_sber_split_account_suffix_is_narrow_and_preserves_occurrence():
+    from hermes_finance.sber_statement import FileProblem, _parse_pages
+
+    lines = [
+        "СберБанк Онлайн",
+        "Выписка по платёжному счёту",
+        "Валюта Российский рубль",
+        "За период 01.01.2030 — 28.02.2030",
+        "Номер счёта 00000 000 0 0000 0000000",
+        "Остаток на 01.01.2030 0,00",
+        "Пополнение 10,00",
+        "Списание 0,00",
+        "Остаток на 28.02.2030 10,00",
+        "В валюте счёта",
+        "31.01.2030 21:55 Прочие операции +10,00 10,00",
+        "01.02.2030 123000 Зарплата. Операция по",
+        "счету ****0000",
+        "Дата формирования документа 01.03.2030",
+    ]
+    text = "\n".join(lines)
+    jan = _parse_pages([text], "2030-01")
+    assert jan == _parse_pages([text.replace("по\nсчету", "по счету")], "2030-01")
+    assert jan["rows"][0]["transaction_date"] == date(2030, 2, 1)
+    feb = _parse_pages([text], "2030-02")
+    assert feb["rows"] == [] and feb["control"]["opening_kopecks"] == 1000
+    with pytest.raises(FileProblem):
+        _parse_pages([text.replace("счету", "неизвестной строке")], "2030-02")
+
+
 def test_sber_pdf_with_manual_combined_decisions_round_trip(db):
     with TestClient(create_app(db)) as client:
         response = client.post(

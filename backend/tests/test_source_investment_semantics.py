@@ -129,9 +129,11 @@ SEMANTIC_MODULES = (
 # V37 reconciles settlement boundaries, closed positions and execution fees.
 # V38 verifies explicit PDF closures and forward marks against delivered XML units.
 # Reviewed instrument projections leave source account operands unchanged.
+# A dated quote in bond_report affects redemption yields only, outside investment proofs.
+# AI account references, units, closure and gold coverage project existing proof results.
 SEMANTICS_PIN = (
     "source_investment_semantics_v38",
-    "4eee4ee6de72ad86a6be69c34011fcb87c6570f3e0eb01836a79bf9bc195fb08",
+    "20083b06bef65a88ff56dbdd9912e5a2c483d0863503978bf6cc8591caed5c86",
 )
 
 
