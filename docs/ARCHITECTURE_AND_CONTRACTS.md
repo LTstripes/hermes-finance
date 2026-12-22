@@ -7881,7 +7881,26 @@ events even when a proof covers the same interval. Analytical coupon mappings
 are not added to legacy AI `source_returns` or `returns_overall` details. A
 current proof's instrument-specific PDF position conflict remains effective
 when its closing boundary lies within or at the boundary of the selected
-period, including a period spanning multiple originals. A proven zero position
+period, including a period spanning multiple originals.
+
+Revision v38 compares the current MyBroker XML and investment PDF at the
+same account, ISIN and closing date. Two differences in presentation have
+narrow exceptions. Both require a reconciled XML quantity bridge.
+
+- An explicitly closed PDF trade can explain an omitted position when the
+  XML has a positive opening quantity, zero actual and forward units, an
+  explicit zero value and no pending trade for that security.
+- A PDF forward balance above a positive delivered balance must agree with
+  the XML forward quantity and have exactly the same value per unit. Only
+  uniquely identified pending RUB purchases with both planned dates after
+  the cutoff and no posted cash can explain the entire difference.
+  Only the actual XML quantity and valuation enter the current position.
+
+All independent cash, income, source and account controls remain in effect.
+Prior v37 proofs require unchanged dependencies. Reading an existing receipt
+does not modify its evidence or confirm a settlement.
+
+A proven zero position
 may fill a missing source value at the same boundary only when the current
 proof independently establishes that zero without a conflict. A current PDF
 payout contradiction also remains effective on every intersecting payout interval,

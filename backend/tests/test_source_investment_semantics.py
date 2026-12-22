@@ -127,10 +127,11 @@ SEMANTIC_MODULES = (
 # V35 adds scoped membership and review of statement executions and valuations.
 # V36 retains the exact reviewed trade commission once in instrument cash legs.
 # V37 reconciles settlement boundaries, closed positions and execution fees.
+# V38 verifies explicit PDF closures and forward marks against delivered XML units.
 # Reviewed instrument projections leave source account operands unchanged.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v37",
-    "8fde3695e9c42aec0891ce996f6945aba22c496d26962211dc38ef6028eec2b0",
+    "source_investment_semantics_v38",
+    "16bef54af6ed95b2e1fc8488cb12746ed1039735db96348801fbe600a2e9101a",
 )
 
 
