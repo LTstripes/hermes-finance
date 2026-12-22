@@ -530,11 +530,42 @@ def test_price_and_accrual_gaps_are_reported_separately_from_coupon_path(client)
     }.issubset(result["reason_codes"])
 
 
-def test_ratings_stay_separate_and_provider_is_only_a_prompt(client):
-    import json
-    from datetime import datetime
+@pytest.mark.parametrize(
+    ("unit", "value", "conflict"),
+    [
+        ("rub", "100", True),
+        ("percent", "10", True),
+        ("rub", "990.003", True),  # The rounded unit agrees, but the two-unit total differs.
+        ("rub", "990", False),
+        ("percent", "99", False),
+    ],
+)
+def test_partial_clean_quote_still_checks_comparable_snapshot_price(client, unit, value, conflict):
+    quote = dict(
+        price_date=str(DAY),
+        source="https://market.example/",
+        unit=unit,
+        basis="clean",
+        value=value,
+    )
+    _save(client, **_fixed(quote=quote))
+    for position in _record(client)["positions"]:
+        assert position["confirmed_quote"] is None
+        assert position["basis"]["clean_unit_kopecks"] == 99000
+        assert ("quote_conflict" in position["basis"]["reason_codes"]) is conflict
+        ytm = position["yields"][0]
+        assert ("quote_conflict" in ytm["reason_codes"]) is conflict
+        assert ytm["percent"] == (None if conflict else "10.0000")
 
-    from hermes_finance.persistence import InstrumentMarketMapping, InstrumentReferenceData
+
+def test_ratings_stay_separate_and_provider_is_only_a_prompt(client):
+    from test_instrument_mappings import SyntheticReferenceClient
+
+    from hermes_finance.services.ai_financial_review import assemble_ai_financial_review
+    from hermes_finance.services.instrument_reference import (
+        confirm_reference_mapping,
+        refresh_instrument_reference,
+    )
 
     source = "https://agency.example/rating"
     issue = dict(
@@ -553,29 +584,29 @@ def test_ratings_stay_separate_and_provider_is_only_a_prompt(client):
     )
     observed = dict(agency="Example", rating="B", object="issue", scale="Local")
 
-    # Saved provider evidence cannot change either manual rating.
+    class Provider(SyntheticReferenceClient):
+        isin = ISIN
+
+        def reference_asset_by_uid(self, uid):
+            return super().reference_asset_by_uid(uid) | {"ratings": [observed.copy()]}
+
+    provider = Provider()
+    with client.app.state.database.session_factory() as session:
+        confirm_reference_mapping(session, instrument_id=1, uid=provider.uid, client=provider)
+
+    # Exercise the normal offline provider, normalizer and save, not a handcrafted database row.
     def save_observed():
         with client.app.state.database.session_factory() as session:
-            session.merge(
-                InstrumentMarketMapping(
-                    instrument_id=1, provider="T-Invest", provider_instrument_id="test"
-                )
-            )
-            session.merge(
-                InstrumentReferenceData(
-                    instrument_id=1,
-                    provider="T-Invest",
-                    provider_uid="test",
-                    last_success_at=datetime(2030, 2, 1),
-                    data_json=json.dumps(
-                        dict(isin=ISIN, provider_instrument_type="bond", ratings=[observed])
-                    ),
-                )
-            )
-            session.commit()
+            refresh_instrument_reference(session, instrument_id=1, client=provider, today=DAY)
 
     save_observed()
     row = _record(client)
+    assert observed in row["provider_ratings"]
+    with client.app.state.database.session_factory() as session:
+        report = assemble_ai_financial_review(session)
+        [instrument] = report["sections"]["instrument_reference_data"]["data"]["instruments"]
+        assert observed.items() <= instrument["reference_data"]["ratings"][0].items()
+        assert report["bond_review"]["records"][0]["rating_source_check"] == "verify_primary_source"
     assert row["next_rating_check"] == "2030-05-01"
     assert row["rating_source_check"] == "verify_primary_source"
     assert {
@@ -591,6 +622,14 @@ def test_ratings_stay_separate_and_provider_is_only_a_prompt(client):
     observed.update(object="issuer", scale="Local")
     save_observed()
     assert _record(client)["rating_source_check"] is None
+
+
+@pytest.mark.parametrize("obj,scale", [(None, " "), ("corporation", "a" * 161), (["issue"], 1)])
+def test_provider_does_not_guess_rating_object_or_scale(obj, scale):
+    [rating] = _issuer_data(
+        [{"ratings": [{"agency": "Example", "object": obj, "scale": scale, "rating": "A"}]}]
+    )["ratings"]
+    assert "object" not in rating and "scale" not in rating
 
 
 @pytest.mark.parametrize(

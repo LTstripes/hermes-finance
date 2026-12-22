@@ -181,17 +181,40 @@ def quote_total(value, qty):
         return rounded(value * qty)
 
 
-def exact_dirty_price(quote, nominal):
-    """Use the original unrounded currency or percent quote for all arithmetic."""
+def _quoted_kopecks(quote, nominal):
+    """Preserve the original basis and sub-kopeck precision, even without an accrual."""
     with localcontext() as ctx:
         ctx.prec = 80
         value = Decimal(quote["value"])
         if quote["unit"] == "percent":
-            if not nominal:
-                return None
-            value = value * nominal / 100
-        else:
-            value *= 100
+            return value * nominal / 100 if nominal else None
+        return value * 100
+
+
+def partial_quote_conflict(raw, basis, quantity):
+    """Compare independently known components. Never borrow an accrual to fill the quote."""
+    accrued = raw.get("accrued_unit_kopecks")
+    if accrued is not None and basis["accrued_unit_kopecks"] not in (None, accrued):
+        return True
+    amount = _quoted_kopecks(raw, basis["nominal_kopecks"])
+    saved = basis[raw["basis"] + "_unit_kopecks"]
+    return (
+        amount is not None
+        and saved is not None
+        and (
+            rounded(amount) != saved
+            or quote_total(amount, quantity) != quote_total(saved, quantity)
+        )
+    )
+
+
+def exact_dirty_price(quote, nominal):
+    """Use the original unrounded currency or percent quote for all arithmetic."""
+    value = _quoted_kopecks(quote, nominal)
+    if value is None:
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 80
         nkd = quote.get("accrued_unit_kopecks")
         if quote["basis"] == "clean":
             return value + nkd if nkd is not None else None

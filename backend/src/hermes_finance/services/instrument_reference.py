@@ -503,6 +503,18 @@ def _collect_terms(
     return result
 
 
+def _rating_scope(row: dict[str, object]) -> dict[str, str]:
+    """Keep only explicit scope evidence, independent of which provider endpoint replied."""
+    result = {}
+    subject = _field(row, "object", "ratingObject", "rating_object")
+    if isinstance(subject, str) and subject.strip().casefold() in ("issuer", "issue"):
+        result["object"] = subject.strip().casefold()
+    scale = _field(row, "scale", "ratingScale", "rating_scale")
+    if isinstance(scale, str) and 0 < len(scale.strip()) <= 160:
+        result["scale"] = scale.strip()
+    return result
+
+
 def _issuer_data(objects: list[dict[str, object]]) -> dict[str, object]:
     ratings = _pick(objects, "ratings")
     result: dict[str, object] = {}
@@ -511,6 +523,7 @@ def _issuer_data(objects: list[dict[str, object]]) -> dict[str, object]:
             {
                 key: value
                 for key, value in {
+                    **_rating_scope(row),
                     "agency": _scalar(
                         _field(
                             row,

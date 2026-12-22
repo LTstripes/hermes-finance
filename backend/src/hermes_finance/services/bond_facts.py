@@ -39,6 +39,7 @@ from hermes_finance.services.bond_valuation import (
     bond_price_basis,
     dated_quote,
     exact_dirty_price,
+    partial_quote_conflict,
     quote_total,
     redemption_yield,
 )
@@ -709,7 +710,7 @@ def bond_report(
             quote = dated_quote(raw, day, price_facts["nominal_kopecks"])
             exact = exact_dirty_price(raw, price_facts["nominal_kopecks"]) if quote else None
             for_yield = (quote | {"exact_dirty": exact}) if quote else basis
-            if quote and (
+            price_conflict = quote and (
                 {
                     "quote_conflict",
                     "position_value_conflict",
@@ -727,6 +728,9 @@ def bond_report(
                     basis["full_value_kopecks"] is not None
                     and quote_total(exact, p.quantity) != basis["full_value_kopecks"]
                 )
+            )
+            if price_conflict or (
+                raw and not quote and partial_quote_conflict(raw, basis, p.quantity)
             ):
                 if "quote_conflict" not in basis["reason_codes"]:
                     basis["reason_codes"].append("quote_conflict")
