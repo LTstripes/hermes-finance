@@ -1466,9 +1466,13 @@ def current_bond_receipt(database, monkeypatch, request):
         _add_money(root, "Перевод", COUPON_SECURITY, "30", day="2030-01-20")
         if variant == "duplicate_payout":
             _add_money(root, "Перевод", COUPON_SECURITY, "30", day="2030-01-20")
-    root.find(".//{MyBroker}Details[@active_name='RUB']").set(
-        "real_rest", "2000" if variant == "zero_value_missing" else "2030"
-    )
+    cash = root.find(".//{MyBroker}Details[@active_name='RUB']")
+    cash.set("real_rest", "2000" if variant == "zero_value_missing" else "2030")
+    if variant == "closed_history":
+        root.find(".//{MyBroker}Details_Collection").remove(position)
+        _add_money(root, "Комиссия", "тариф", "-5", day="2030-01-22")
+        _add_money(root, "Перевод", "НДФЛ", "-2", day="2030-01-23")
+        cash.set("real_rest", "2023")
     raw = ET.tostring(root, encoding="utf-8")
     doc = parse_mybroker(raw, FILENAME)
     report = replace(
@@ -1477,6 +1481,19 @@ def current_bond_receipt(database, monkeypatch, request):
         closing={"1234567": 200000 if variant == "zero_value_missing" else 203000},
         reported_pnl={"1234567": 0 if variant == "zero_value_missing" else 3000},
     )
+    if variant == "closed_history":
+        from hermes_finance.statement_import.investment_report import InvestmentPayout
+
+        report = replace(
+            report,
+            closed_isins=frozenset({("1234567", ISIN)}),
+            positions={},
+            payouts=(
+                InvestmentPayout("1234567", ISIN, "COUPON", date(2030, 1, 20), "RUB", 3000, "one"),
+            ),
+            closing={"1234567": 202300},
+            reported_pnl={"1234567": 2300},
+        )
     if variant == "duplicate_payout":
         from hermes_finance.statement_import.investment_report import InvestmentPayout
 
@@ -1529,6 +1546,108 @@ def current_bond_receipt(database, monkeypatch, request):
             security_reg_isin_mappings.set_mapping(session, "4B02-09-99999-Z-001P", ISIN)
         assert source_investment_proofs.read_reports(session)[0]["status"] == "current"
     return database
+
+
+@pytest.mark.parametrize("current_bond_receipt", ["closed_history"], indirect=True)
+def test_closed_cash_history_stays_bounded_after_following_reports(current_bond_receipt):
+    from test_statement_import_mybroker import ISIN
+
+    from hermes_finance.api.returns_overall import InstrumentCard, Overall
+    from hermes_finance.services import returns_overall, source_investment_proofs
+    from hermes_finance.services.clean_instrument_return import read_clean_account
+    from hermes_finance.services.source_instrument_returns import read_instrument_returns
+
+    database = current_bond_receipt
+    save_source(database, month=2, stock=None, bond=None, trades=())
+    save_source(database, month=3, stock=None, bond=None, trades=())
+    before = snapshot(database)
+    start, boundary, end = date(2029, 12, 31), date(2030, 1, 31), date(2030, 3, 31)
+    with database.session_factory() as session:
+        report = source_investment_proofs.read_reports(session)[0]
+        assert report["status"] == "current"
+        assert report["interval"]["pnl"]["value"] == "2300"
+        expected = report["interval"]["instruments"][0]["known_subtotal"]
+        # Sale + coupon - purchase - linked fee. Tax and the general fee
+        # remain on the account. The following months are not addends.
+        assert expected["value"] == "3000"
+        overall = Overall.model_validate(returns_overall.read_clean_overall(session))
+        card = InstrumentCard.model_validate(
+            returns_overall.read_clean_instrument_card(session, ISIN)
+        )
+        full = read_clean_account(session, ACCOUNT, start, end, isin=ISIN)["instruments"][0]
+        after = read_clean_account(session, ACCOUNT, boundary, end, isin=ISIN)["instruments"][0]
+        legacy = read_instrument_returns(session, source_account=ACCOUNT, isin=ISIN)
+    item = full["historical_result"]
+    assert (item["opening_date"], item["closing_date"]) == (start, boundary)
+    assert item["known_subtotal"]["value"] == "3000"
+    assert item["known_subtotal"]["status"] == "partial"
+    assert full["pnl"]["value"] == "4000"  # Independent clean result excludes fees.
+    assert "unallocated_instrument_cost" in item["known_subtotal"]["reason_codes"]
+    overview = next(i for i in overall.instruments if i.isin == ISIN)
+    assert overview.accounts[0].historical_result == card.accounts[0].clean.historical_result
+    assert card.accounts[0].clean.historical_result.known_subtotal.value == "3000"
+    assert "historical_result" not in after
+    assert "historical_results" not in legacy.to_dict()
+    assert "historical_result" not in legacy.to_dict()["instruments"][0]
+    assert snapshot(database) == before
+
+
+@pytest.mark.parametrize("current_bond_receipt", ["closed_history"], indirect=True)
+def test_closed_history_never_falls_back_to_stale_or_conflicting_evidence(
+    current_bond_receipt, monkeypatch
+):
+    from dataclasses import replace
+
+    from test_statement_import_mybroker import ISIN
+
+    from hermes_finance.services import source_investment_proofs as proofs
+    from hermes_finance.services.clean_closed_position import closed_cash_history
+    from hermes_finance.services.clean_instrument_return import read_clean_account
+    from hermes_finance.services.source_instrument_returns import read_instrument_returns
+
+    database = current_bond_receipt
+    before = snapshot(database)
+    start, end = date(2029, 12, 31), date(2030, 1, 31)
+    with database.session_factory() as session:
+        analyses = {}
+        report = proofs.read_reports(session, source_account=ACCOUNT, analyses=analyses)[0]
+        proof = analyses[report["proof_id"]][ISIN]
+        analysis = (
+            read_instrument_returns(
+                session,
+                source_account=ACCOUNT,
+                opening_date=start,
+                closing_date=end,
+                isin=ISIN,
+                include_monthly_history=False,
+                available_period=True,
+                clean_projection=True,
+            )
+            .instruments[0]
+            .analysis
+        )
+    assert (
+        closed_cash_history(analysis, [proof, proof], ISIN, ACCOUNT)["known_subtotal"]["value"]
+        == "3000"
+    )
+    for changed in (
+        replace(proof, history_complete_since_acquisition=False),
+        replace(proof, closing=replace(proof.closing, quantity=Decimal(1))),
+        replace(proof, reason_codes=("pdf_xml_position_mismatch",)),
+        replace(proof, known_subtotal=replace(proof.known_subtotal, value=None)),
+        replace(proof, events=tuple(e for e in proof.events if e.kind != "COUPON")),
+    ):
+        assert closed_cash_history(analysis, [changed], ISIN, ACCOUNT) is None
+    assert closed_cash_history(analysis, [proof], ISIN, "other") is None
+    trade = next(e for e in analysis.events if e.kind == "BUY")
+    reopened = replace(analysis, events=(*analysis.events, replace(trade, native_identity="new")))
+    assert closed_cash_history(reopened, [proof], ISIN, ACCOUNT) is None
+    monkeypatch.setattr(proofs, "SEMANTICS_REVISION", "changed")
+    with database.session_factory() as session:
+        assert proofs.read_reports(session)[0]["status"] == "stale"
+        item = read_clean_account(session, ACCOUNT, start, end, isin=ISIN)["instruments"][0]
+        assert "historical_result" not in item
+    assert snapshot(database) == before
 
 
 def test_current_receipt_allows_clean_trade_and_coupon_without_changing_receipt(
@@ -3272,6 +3391,7 @@ def test_saved_proof_repo_custody_readback(database, monkeypatch, safe, card_fir
     if safe:
         assert rows and rows[0]["price_result_kopecks"] == "8000"
     else:
+        assert "historical_result" not in result["instruments"][0]
         assert rows is None or all(row["price_result_kopecks"] is None for row in rows)
     assert card["accounts"][0]["purchases"] == rows
     exported = ai["sections"]["clean_returns"]["data"]["accounts"][0]

@@ -1256,6 +1256,32 @@ def redeemed_analysis(days=400, *, late_coupon=True):
     )
 
 
+def test_confirmed_redemption_needs_the_same_independent_face_and_cash_check():
+    from hermes_finance.services.clean_redemption import reconcile_redemption_evidence
+
+    buy, redemption, coupon = redeemed_analysis().events
+    receipt = replace(
+        redemption,
+        attribution_basis="current_historical_redemption_proof",
+        classification_status="confirmed",
+    )
+    verified = (buy, receipt, coupon)
+    keys = {receipt.event_key}
+    result = reconcile_redemption_evidence(verified, (buy, redemption, coupon), keys)
+    assert result == (buy, replace(receipt, attribution_basis="analytical_full_redemption"), coupon)
+    for change in (
+        {"isin": "ZZ0000000022"},
+        {"native_source_account": "different"},
+        {"current": False},
+        {"attribution_basis": None},
+        {"quantity_delta": Decimal("-2")},
+        {"depository_settlement_date": DAY},
+        {"cash_legs": ()},
+    ):
+        changed = replace(redemption, **change)
+        assert reconcile_redemption_evidence(verified, (buy, changed, coupon), keys) == verified
+
+
 @pytest.mark.parametrize("days", [100, 364, 365, 400])
 def test_redeemed_bond_annual_return_uses_fifo_duration_and_actual_cash_npv(days):
     analysis = redeemed_analysis(days)

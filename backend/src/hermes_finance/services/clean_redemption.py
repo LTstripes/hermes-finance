@@ -201,6 +201,38 @@ def _scope_redemption_gaps(events, choices, identities, resolver):
     return tuple(result)
 
 
+def reconcile_redemption_evidence(verified, analytical, verified_keys):
+    """Retain each receipt exactly once and require the independent face check.
+
+    A current historical confirmation must not hide the raw cash occurrence
+    from the stricter full-redemption check. Only equivalent results from the
+    two readers can give a confirmed receipt the analytical closure basis.
+    """
+    if not verified_keys:
+        return analytical
+    result = []
+    for receipt, candidate in zip(verified, analytical, strict=True):
+        if receipt.event_key not in verified_keys:
+            result.append(candidate)
+            continue
+        if (
+            candidate.attribution_basis == "analytical_full_redemption"
+            and candidate.kind == receipt.kind == "REDEMPTION"
+            and candidate.current
+            and candidate.counted
+            and not candidate.reason_codes
+            and candidate.event_key == receipt.event_key
+            and candidate.native_source_account == receipt.native_source_account
+            and candidate.isin == receipt.isin
+            and candidate.quantity_delta == receipt.quantity_delta
+            and candidate.depository_settlement_date == receipt.depository_settlement_date
+            and candidate.cash_legs == receipt.cash_legs
+        ):
+            receipt = replace(receipt, attribution_basis=candidate.attribution_basis)
+        result.append(receipt)
+    return tuple(result)
+
+
 def apply_clean_redemptions(session, events, views, cancellation_dates):
     """Reuse the cash occurrence once after issue, cancellation, face and sum agree."""
 

@@ -7,6 +7,7 @@ import json
 import re
 from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
+from dataclasses import field as dataclass_field
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
@@ -138,9 +139,12 @@ class SourceInstrumentReturns:
     currency: str = "RUB"
     breakdown: ReturnBreakdown | None = None
     account_link: dict | None = None
+    historical_results: dict[str, dict] = dataclass_field(default_factory=dict)
 
     def to_dict(self):
         result = asdict(self)
+        # The bounded XML/PDF disclosure belongs only to the clean reader.
+        result.pop("historical_results")
         # The native source API keeps its existing component names; its new root
         # breakdown is the presentation bridge. Returns detail uses the service DTO.
         for instrument in result["instruments"]:
@@ -1580,13 +1584,18 @@ def _prepare_instrument_inputs(
     )
     from hermes_finance.services.source_redemption_evidence import apply_verified_redemptions
 
-    events, resolved_redemptions = apply_verified_redemptions(events, redemption_evidence)
+    original_events = events
+    events, resolved_redemptions = apply_verified_redemptions(original_events, redemption_evidence)
     if clean_projection:
-        from hermes_finance.services.clean_redemption import apply_clean_redemptions
-
-        events, analytical_redemptions = apply_clean_redemptions(
-            session, events, views, cancellation_dates
+        from hermes_finance.services.clean_redemption import (
+            apply_clean_redemptions,
+            reconcile_redemption_evidence,
         )
+
+        analytical, analytical_redemptions = apply_clean_redemptions(
+            session, original_events, views, cancellation_dates
+        )
+        events = reconcile_redemption_evidence(events, analytical, resolved_redemptions)
         resolved_redemptions |= analytical_redemptions
         from hermes_finance.services.clean_sale_nkd import reconcile_sale_nkd
 
@@ -1814,6 +1823,7 @@ def read_instrument_returns(
         identities,
     ) = prepared
     instruments = []
+    historical_results = {}
     account_analyses = []
     reconciliation = None
     if sources:
@@ -1991,6 +2001,14 @@ def read_instrument_returns(
                     analysis.closing_date,
                 ),
             )
+            if retained_proofs and isin in retained_proofs and link["status"] == "linked":
+                from hermes_finance.services.clean_closed_position import closed_cash_history
+
+                historical = closed_cash_history(
+                    analysis, retained_proofs[isin], isin, native_account
+                )
+                if historical:
+                    historical_results[isin] = historical
             instruments.append(
                 SourceInstrumentReturn(isin, name, kind, tuple(rows), _all_time(rows), analysis)
             )
@@ -2034,6 +2052,7 @@ def read_instrument_returns(
         tuple(gaps),
         native_source_account=native_account,
         account_link=link,
+        historical_results=historical_results,
         reconciliation=reconciliation,
         unresolved_events=tuple(
             e for e in events if e.isin is None and e.attribution_basis != "account_only"

@@ -1,12 +1,182 @@
 """Narrow, read-only inference for a disposed security's clean return."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, localcontext
 
 from hermes_finance.domain.clean_instrument_return import clean_trade_date
 from hermes_finance.domain.instrument_return import Coverage
+
+
+def _cash_identities(events):
+    """Compare actual executions and receipts, including their multiplicity.
+
+    Separate NKD and fee Money rows are already in the proof cash bridge.
+    They are not additional native executions. Paired REPO belongs to the
+    account and has already been checked by that bridge.
+    """
+    return Counter(
+        (
+            e.kind,
+            e.native_identity,
+            e.trade_time,
+            e.event_date,
+            e.depository_settlement_date,
+            e.quantity_delta,
+            e.native_trade_amount_kopecks,
+            e.commission_kopecks,
+        )
+        if e.kind in {"BUY", "SELL"}
+        else (
+            e.kind,
+            e.event_date,
+            e.quantity_delta,
+            tuple(leg.account_cash_kopecks for leg in e.cash_legs),
+        )
+        for e in events
+        if e.kind in {"COUPON", "DIVIDEND", "REDEMPTION"}
+        or (
+            e.kind in {"BUY", "SELL"}
+            and e.native_identity
+            and "repo_trade_unsupported" not in e.reason_codes
+        )
+    )
+
+
+def _closed_inventory(trades, redemptions, *, by_delivery=False):
+    """Require a dated round trip without a negative or ambiguous holding."""
+    with localcontext() as context:
+        context.prec = 200
+        moments = defaultdict(list)
+        for trade in trades:
+            try:
+                instant = datetime.fromisoformat(trade.trade_time)
+            except (TypeError, ValueError):
+                return False
+            if instant.tzinfo is not None or instant.date() != trade.execution_date:
+                return False
+            day = trade.depository_settlement_date if by_delivery else instant.date()
+            moments[day, instant].append(trade)
+        for redemption in redemptions:
+            # A cancellation cannot consume a purchase made later that day.
+            instant = datetime.combine(redemption.depository_settlement_date, datetime.min.time())
+            moments[instant.date(), instant].append(redemption)
+        held = Decimal(0)
+        for instant in sorted(moments):
+            group = moments[instant]
+            # If trades share an instant, every possible ordering must be safe.
+            held += sum(
+                (e.quantity_delta for e in group if e.kind in {"SELL", "REDEMPTION"}), Decimal(0)
+            )
+            if held < 0 or (any(e.kind == "REDEMPTION" for e in group) and held != 0):
+                return False
+            held += sum((e.quantity_delta for e in group if e.kind == "BUY"), Decimal(0))
+        return held == 0
+
+
+def closed_cash_history(analysis, proofs, isin, native_account):
+    """Disclose one current XML/PDF cash subtotal within its own boundaries.
+
+    Never infer new endpoint values or add this cash to clean totals. The
+    caller supplies only current analyses from the same source snapshot.
+    """
+    eligible = [
+        p
+        for p in proofs
+        if p.history_complete_since_acquisition
+        and analysis.opening_date <= p.opening_date < p.closing_date <= analysis.closing_date
+    ]
+    if not eligible or not native_account:
+        return None
+    proof = max(eligible, key=lambda p: p.closing_date)
+    permitted = {"unallocated_instrument_cost", "source_sections_not_financially_accepted"}
+    if (
+        proof.known_subtotal.value is None
+        or any(
+            code.startswith("pdf_")
+            or code
+            in {
+                "payout_identity_ambiguous",
+                "investment_proof_stale",
+                "source_payout_evidence_conflict",
+                "overlapping_endpoint_conflict",
+                "duplicate_position",
+                "incomplete_source_coverage",
+            }
+            for code in analysis.reason_codes
+        )
+        or any(
+            endpoint.quantity != 0 or endpoint.economic_value_kopecks != 0
+            for endpoint in (proof.opening, proof.closing)
+        )
+        or any(
+            endpoint.quantity not in (None, 0)
+            or endpoint.reported_value_kopecks not in (None, 0)
+            or endpoint.economic_value_kopecks not in (None, 0)
+            for endpoint in (analysis.opening, analysis.closing)
+        )
+        or any(
+            p.known_subtotal.value != proof.known_subtotal.value or set(p.reason_codes) - permitted
+            for p in eligible
+        )
+        or any(
+            e.isin != isin
+            or e.native_source_account != native_account
+            or not e.current
+            or not e.counted
+            or e.reason_codes
+            for e in proof.events
+        )
+    ):
+        return None
+    events = [
+        e
+        for e in analysis.events
+        if e.isin == isin and e.kind in {"BUY", "SELL", "COUPON", "DIVIDEND", "REDEMPTION"}
+    ]
+    deliveries = [e for e in events if e.kind in {"BUY", "SELL"}]
+    trades = [e for e in deliveries if "repo_trade_unsupported" not in e.reason_codes]
+    redemptions = [e for e in events if e.kind == "REDEMPTION"]
+    if (
+        not trades
+        or any(
+            not e.current
+            or e.native_source_account != native_account
+            or e.event_date is None
+            or not proof.opening_date < e.event_date <= proof.closing_date
+            for e in events
+        )
+        or any(
+            not e.native_identity
+            or set(e.reason_codes)
+            - {"trade_components_missing", "trade_nkd_basis_unknown", "repo_trade_unsupported"}
+            for e in deliveries
+        )
+        or any(not e.counted or e.reason_codes for e in events if e.kind not in {"BUY", "SELL"})
+        or any(e.attribution_basis != "analytical_full_redemption" for e in redemptions)
+        or any(
+            e.quantity_delta is None or e.depository_settlement_date is None
+            for e in (*deliveries, *redemptions)
+        )
+        or _cash_identities(events) != _cash_identities(proof.events)
+        or not _closed_inventory(trades, redemptions)
+        # The proof already checks pair identities and numbers. A closing REPO
+        # leg still cannot lend inventory to an earlier delivery.
+        or not _closed_inventory(deliveries, redemptions, by_delivery=True)
+    ):
+        return None
+    return {
+        "opening_date": proof.opening_date,
+        "closing_date": proof.closing_date,
+        "basis": "closed_from_zero_linked_cash_including_nkd_and_fees",
+        "known_subtotal": {
+            "value": str(proof.known_subtotal.value),
+            "status": "partial",
+            "reason_codes": proof.reason_codes,
+            "assumptions": proof.assumptions,
+        },
+    }
 
 
 def infer_closed_position(analysis, views, isin, kind):
@@ -138,37 +308,15 @@ def infer_closed_position(analysis, views, isin, kind):
     )
     candidate = replace(analysis, opening=opening, closing=closing)
     own_events = [event for event in analysis.events if event.isin == isin]
-    if not _clean_quantity_reconciled(candidate, own_events, isin):
+    if not _clean_quantity_reconciled(candidate, own_events, isin) or not _closed_inventory(
+        trades, redemptions
+    ):
         return analysis
 
     # Every explicit intermediate quantity must match the same dated inventory,
     # including redemption, even when the outer quantities net to 0.
     with localcontext() as context:
         context.prec = 200
-        moments = defaultdict(list)
-        for trade in trades:
-            try:
-                instant = datetime.fromisoformat(trade.trade_time)
-            except (TypeError, ValueError):
-                return analysis
-            if instant.tzinfo is not None or instant.date() != trade.execution_date:
-                return analysis
-            moments[instant].append(trade)
-        for redemption in redemptions:
-            # Cancellation has a date, not an established intraday order. It
-            # cannot consume a purchase made later that day.
-            instant = datetime.combine(redemption.depository_settlement_date, datetime.min.time())
-            moments[instant].append(redemption)
-        held = Decimal(0)
-        for instant in sorted(moments):
-            group = moments[instant]
-            # If trades share an instant, every possible ordering must be safe.
-            held += sum(
-                (e.quantity_delta for e in group if e.kind in {"SELL", "REDEMPTION"}), Decimal(0)
-            )
-            if held < 0 or (any(e.kind == "REDEMPTION" for e in group) and held != 0):
-                return analysis
-            held += sum((e.quantity_delta for e in group if e.kind == "BUY"), Decimal(0))
         for view in views:
             rows = [r for r in view["document"].get("positions", ()) if r["isin"] == isin]
             if len(rows) > 1:

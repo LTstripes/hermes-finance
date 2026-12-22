@@ -631,6 +631,13 @@ def _read_clean_account(
         analysis = purchase_analysis = guard_execution_coverage(
             row.analysis, row.isin, accepted.get(row.isin)
         )
+        # An accepted execution missing from, or contradicting, the native
+        # facts must also veto an independently calculated cash subtotal.
+        historical = (
+            getattr(source, "historical_results", {}).get(row.isin)
+            if analysis is row.analysis
+            else None
+        )
         if views is not None:
             from functools import partial
 
@@ -650,6 +657,8 @@ def _read_clean_account(
                 row.isin,
                 identity_reader=identity_reader,
             )
+            if not allow_pair:
+                historical = None
             analysis, purchase_analysis = clean_and_purchase_repo_projections(
                 analysis, views, row.isin, allow_pair=allow_pair, identity_reader=identity_reader
             )
@@ -697,6 +706,8 @@ def _read_clean_account(
             "closing_date": row.analysis.closing_date,
             **metrics,
         }
+        if historical is not None:
+            item["historical_result"] = historical
         if include_position_results:
             from hermes_finance.services.position_results import position_results
 
@@ -785,6 +796,8 @@ def clean_export_data(overview, *, gold=None, include_purchases=False, purchase_
 
     def exported_instrument(instrument, scope):
         result = {**instrument, "name": None}
+        # The standalone v1.0/v1.1 contracts predate the bounded cash summary.
+        result.pop("historical_result", None)
         if include_purchases:
             purchases = None if scope in purchase_conflicts else result.get("purchases")
             result["purchases"] = (
