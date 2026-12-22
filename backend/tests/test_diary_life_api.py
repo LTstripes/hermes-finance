@@ -865,6 +865,22 @@ def test_new_approval_uses_new_direct_link_even_if_previous_choice_was_other(db,
         assert not diary_close.preview(s, month.id)["changed"]
 
 
+def test_approval_uses_new_manual_mortgage_category_without_a_link(db):
+    with db.session_factory() as s:
+        month, _ = _house(s)
+        upload(s, md_file(("", "128,05", "Финансы", "Синтетика", "нал")), source="manual_md")
+        op = s.scalar(select(SpendingOperation))
+        diary.decide_operation(s, op.id, action="expense", category="Финансы")
+        diary_close.approve(s, month.id, "diary", diary_close.preview(s, month.id)["token"])
+        diary.decide_operation(s, op.id, action="expense", category="Ипотека")
+        current = diary_close.preview(s, month.id)
+        assert current["changed"]
+        assert total_mandatory_expenses(s, month.id).kopecks == 0
+        diary_close.approve(s, month.id, "diary", current["token"])
+        assert total_mandatory_expenses(s, month.id).kopecks == 12805
+        assert not diary_close.preview(s, month.id)["changed"]
+
+
 def test_manual_mortgage_and_explicit_other_type_survive_reimport(db):
     content = md_file(("", "123,45", "Ипотека", "PRIVATE", "нал"))
     with db.session_factory() as s:

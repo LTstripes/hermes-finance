@@ -192,8 +192,6 @@ def mortgage_types_at_approval(session, month):
     linked = {
         i: link for link in month["links"] if link["confirmed"] for i in link["operation_ids"]
     }
-    if not marks and not linked:
-        return {}
     ops = {op["id"]: op for op in month["operations"]}
     frequencies = Counter((op["source"], op["fingerprint"]) for op in ops.values())
     selected = {}
@@ -202,15 +200,17 @@ def mortgage_types_at_approval(session, month):
             continue
         op = ops[item["id"]]
         link = linked.get(item["id"])
-        manual_link = item["source"] == "manual_md" and diary.direct_payment(link)
-        if not marks and not manual_link:
+        manual = item["source"] == "manual_md"
+        if not marks and not manual:
             continue
         key = _receipt(month["month"], item, op, frequencies)
-        if key not in marks and not manual_link:
+        if key not in marks and not manual:
             continue
         mark, decision = marks.get(key, (None, None))
         op = {**op, "decision": decision}
         entry = session.get(ExpenseEntry, link["expense_entry_id"]) if link else None
+        if not mark and not payment_kind(item, op, entry if diary.direct_payment(link) else None):
+            continue
         _, evidence = _payment_evidence(link, entry)
         purpose = entry if _linked_purpose(link, _edit(mark, evidence)) else None
         source = session.get(SpendingCategory, item["category_id"])
