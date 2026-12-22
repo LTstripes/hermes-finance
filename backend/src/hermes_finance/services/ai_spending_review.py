@@ -9,6 +9,7 @@ from hermes_finance.database import coherent_read_operation
 from hermes_finance.domain import ExpenseType, RubleAmount
 from hermes_finance.persistence import ReportingMonth, SpendingUpload
 from hermes_finance.services import spending_diary as diary
+from hermes_finance.services.ai_cash_review import bank_receipts
 from hermes_finance.services.spending_insights import (
     income_by_kind,
     shift_month,
@@ -20,17 +21,22 @@ def _rub(kopecks: int) -> str:
     return RubleAmount(kopecks).to_api()
 
 
-def _ledger(result: dict) -> dict:
+def _ledger(result: dict, operations: list[dict]) -> dict:
     # Month-local references only. A payment contributes once, even for a
     # rounded or multi-payment manual entry. Never include merchant or memo.
     entries, refs = [], {}
+    bookings = {op["id"]: op["transaction_date"] for op in operations}
     for n, item in enumerate(result["contributions"], 1):
         ref = f"e{n}"
+        posted = None
         if item["source"] != "expense_entries":
             refs[item["id"]] = ref
+            posted = bookings.get(item["id"])
         entries.append(
             {
                 "ref": ref,
+                "date": item["date"].isoformat() if item["date"] else None,
+                "posting_date": posted.isoformat() if posted else None,
                 "source": item["source"],
                 "amount": _rub(item["amount_kopecks"]),
                 "payment": {"альфа": "alfa", "сбер": "sber", "нал": "cash"}.get(
@@ -90,7 +96,8 @@ def _month_summary(
         }
         if any(item["source"] == "sber_pdf" for item in result["statement_coverage"])
         else None,
-        "ledger": _ledger(result) if paired else None,
+        "bank_credits": bank_receipts(operations),
+        "ledger": _ledger(result, operations) if paired else None,
         "has_month_entries": bool(result["links"]),
         "open_questions": (
             len(result["exceptions"])
@@ -151,7 +158,7 @@ def assemble_ai_spending_review(session: Session, *, generated_at: str | None = 
             gaps.append({"from": first_missing, "to": shift_month(current, -1)})
     report = {
         "schema_name": "hermes.finance.ai_spending_review",
-        "schema_version": "1.3.0",
+        "schema_version": "1.4.0",
         "generated_at": generated_at or datetime.now(UTC).isoformat(),
         "export_pair_id": None,
         "pair_scope": None,
@@ -174,7 +181,9 @@ def assemble_ai_spending_review(session: Session, *, generated_at: str | None = 
             "Полный месяц одного банка не доказывает наличие остальных выписок.",
             "statement_income — сверка фактических зачислений Сбера, рубли после налога. "
             "Сопоставьте зарплату, аванс, отпускные и премии с отчётом. Не прибавляйте их повторно. "
-            "Командировочные travel_reimbursement показаны отдельно. null означает отсутствие выписки.",
+            "Командировочные travel_reimbursement показаны отдельно. null означает отсутствие выписки. "
+            "В bank_credits даты операций и проводок. reward_candidate — повод сверить кэшбэк, "
+            "не подтверждение дохода. Не добавляйте расшифровку к уже учтённым суммам.",
             "Только в паре ledger.contributions раскрывает состав known_subtotal в рублях. "
             "payment у manual_md обозначает лишь ручную пометку способа оплаты. "
             "replaced_report_entries показывает заменённые суммы отчёта, ссылки действуют внутри месяца. "
@@ -187,8 +196,9 @@ def assemble_ai_spending_review(session: Session, *, generated_at: str | None = 
             "отчёта не подтверждено, одна трата может учитываться дважды.",
             "Для сравнения по годам берите одни и те же месяцы с сопоставимой полнотой. "
             "Не заменяйте пропуски нулями.",
-            "В паре сопоставляйте ledger.contributions и analysis.life.lines по месяцу и ref. "
-            "Это одна операция с разными признаками. Не суммируйте её дважды.",
+            "С версии 1.4 признаки analysis.life.lines уже входят в ledger.contributions. "
+            "Для ссылки используйте месяц и ref. date — день операции, posting_date — день проводки. "
+            "null означает, что точная дата неизвестна. Подборка крупных трат уже входит в итог.",
             "Не угадывайте назначение скрытых категорий. Разделите регулярные, разовые, "
             "событийные и неразмеченные расходы. При неполной разметке покажите долю неизвестных. "
             "Не считайте весь ипотечный платёж погашением основного долга.",
@@ -198,4 +208,16 @@ def assemble_ai_spending_review(session: Session, *, generated_at: str | None = 
     from hermes_finance.services.diary_analysis_review import enrich_spending_review
 
     enrich_spending_review(session, report, window=window)
+    for month in report["months"]:
+        if month["ledger"] is None:
+            continue
+        rows = month["ledger"]["contributions"]
+        labels = month["analysis"]["life"].pop("lines")
+        for row, label in zip(rows, labels, strict=True):
+            if (
+                row["ref"] != label["ref"]
+                or label.get("category", row["category"]) != row["category"]
+            ):
+                raise ValueError("inconsistent spending references")
+            row.update(label)
     return report

@@ -723,14 +723,21 @@ test("Sber PDF to a reviewed draft, then download both reports", async ({ page }
   await layout();
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/v2/data/files");
-  const button = page.getByRole("button", { name: "Выгрузить оба (ZIP)" });
-  await expect(button).toBeEnabled();
-  await layout();
-  const pending = page.waitForEvent("download");
-  await button.click();
-  const download = await pending;
-  expect(download.suggestedFilename()).toMatch(/^hermes-ai-reviews-.*\.zip$/);
-  expect((await readFile(await download.path())).subarray(0, 2).toString()).toBe("PK");
+  for (const [name, mode] of [
+    ["Краткая пара", "overview"],
+    ["Полная пара", "full"],
+  ]) {
+    const button = page.getByRole("button", { name, exact: true });
+    await expect(button).toBeEnabled();
+    await layout();
+    const pending = page.waitForEvent("download");
+    await button.click();
+    const download = await pending;
+    expect(download.suggestedFilename()).toMatch(
+      new RegExp("^hermes-ai-reviews-" + mode + "-.*\\.zip$"),
+    );
+    expect((await readFile(await download.path())).subarray(0, 2).toString()).toBe("PK");
+  }
   await page.goBack();
   await expect(manual).toBeEnabled();
 });

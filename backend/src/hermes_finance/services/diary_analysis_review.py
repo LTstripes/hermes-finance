@@ -70,7 +70,7 @@ def _cash(metric, facts):
         _qualify(metric, fact, reason)
 
 
-def enrich_diary_financial(session: Session, report: dict) -> None:
+def enrich_diary_financial(session: Session, report: dict, *, cash_results: dict) -> None:
     history = DiaryHistory(session)
     reconciliation = report["expense_reconciliation"]
     reconciliation["guide"] += (
@@ -132,6 +132,11 @@ def enrich_diary_financial(session: Session, report: dict) -> None:
             _qualify(point["mandatory_expenses"], facts["report"], "report_coverage_incomplete")
             _qualify(point["saving_allocations"], facts["savings"], "saving_coverage_incomplete")
             _cash(point["cash_flow_after_allocations"], facts)
+    from hermes_finance.services.ai_capital_evidence import explain_capital
+    from hermes_finance.services.ai_cash_review import explain_cash_flows
+
+    explain_cash_flows(history, report, cash_results)
+    explain_capital(history, report)
     if not any("salary_net_mismatch" in p["warning_codes"] for p in points):
         report["warnings"] = [w for w in report["warnings"] if w["code"] != "salary_net_mismatch"]
     capital = sections["current_capital"]["data"]

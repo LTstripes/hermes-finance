@@ -40,9 +40,8 @@ def delta(current: int, average: Decimal) -> str | None:
     )
 
 
-def income_by_kind(rows: list[dict]) -> dict[str, dict]:
-    """Recognized Sber credits for reconciliation only, independent of month facts."""
-    totals = defaultdict(int)
+def statement_credits(rows: list[dict]):
+    """One source of the supported payroll codes for dates and monthly totals."""
     for row in rows:
         if (
             row["source"] == "sber_pdf"
@@ -69,7 +68,14 @@ def income_by_kind(rows: list[dict]) -> dict[str, dict]:
                 "annual_bonus",
                 "travel_reimbursement",
             }:
-                totals[kind] -= row["amount_kopecks"]
+                yield kind, row
+
+
+def income_by_kind(rows: list[dict]) -> dict[str, dict]:
+    """Recognized Sber credits for reconciliation only, independent of month facts."""
+    totals = defaultdict(int)
+    for kind, row in statement_credits(rows):
+        totals[kind] -= row["amount_kopecks"]
     return {kind: money(amount) for kind, amount in sorted(totals.items())}
 
 

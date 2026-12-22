@@ -491,7 +491,7 @@ describe("UI v2 Data files", () => {
     expect(calls.some(({ method }) => method !== "GET")).toBe(false);
   });
 
-  it("saves a paired review as one archive preserving the financial options", async () => {
+  it("downloads distinct full and overview pairs without requiring purchase settings", async () => {
     const user = userEvent.setup();
     const anchor = vi
       .spyOn(HTMLAnchorElement.prototype, "click")
@@ -503,13 +503,21 @@ describe("UI v2 Data files", () => {
     });
     const { fetchMock, mount } = setup({});
     mount();
-    await user.click(await screen.findByLabelText("Включить историю покупок бумаг"));
-    await user.click(screen.getByRole("button", { name: "Выгрузить оба (ZIP)" }));
+    await user.click(await screen.findByRole("button", { name: "Полная пара" }));
     expect(await screen.findByText(/hermes-pair.zip/)).toBeInTheDocument();
     expect(anchor).toHaveBeenCalledTimes(1);
     expect(anchor.mock.instances[0]).toHaveAttribute("download", "hermes-pair.zip");
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/export/ai-reviews/zip?include_purchases=true",
+      expect.objectContaining({ method: "GET" }),
+    );
+    await user.click(screen.getByLabelText(/Включить историю покупок бумаг/));
+    await user.click(screen.getByLabelText(/Подробный справочник/));
+    await user.click(screen.getByRole("button", { name: "Краткая пара" }));
+    expect(await screen.findByText(/hermes-pair.zip/)).toBeInTheDocument();
+    expect(anchor).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/export/ai-reviews/zip?overview=true",
       expect.objectContaining({ method: "GET" }),
     );
   });

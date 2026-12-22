@@ -15363,7 +15363,7 @@ Read-only `GET /api/export/ai-spending-review/period` returns `first`, `last`
 and the distinct count `months` across uploads and report expenses. An empty
 history has null endpoints and zero months.
 
-[Spending schema 1.3.0](schemas/ai_spending_review.v1_3.schema.json) uses RUB decimal
+[Spending schema 1.4.0](schemas/ai_spending_review.v1_4.schema.json) uses RUB decimal
 strings and an offset-aware `generated_at`. Each `statement_coverage` item describes
 one uploaded bank account with its own date intervals and completeness. Sber PDF
 credits are grouped by kind in `statement_income`. Compare them with monthly
@@ -15387,13 +15387,19 @@ An empty history returns 404 with `no_spending_history`.
   already reduce these amounts. Confirmed links count once. Adding the
   financial review’s budget to these amounts would double-count expenses.
 - Standard category labels are retained. Personal categories receive file-local aliases.
-  The separate download includes large purchases. Only the pair includes the full contribution ledger. Both modes omit
+  The separate download includes large purchases. Only a standard or full pair contains the contribution ledger. Both modes omit
   counterparties, notes, account details, source files and internal identifiers.
 
 ### Paired financial and spending reviews
 
-`GET /api/export/ai-reviews/zip` accepts the same purchase option as the
-financial review. POST adds the same reviewed comparison selection and revision.
+For `GET /api/export/ai-reviews/zip`, the default pair (`mode=standard`)
+keeps spending lines with no purchase lots. `include_purchases=true` selects
+`full`. The explicit `overview=true` option takes precedence over purchase
+and reference options. It selects `overview`, reducing the same validated
+snapshot to headline sections, amounts, coverage, limits and large purchases.
+It omits the expense ledger, trade and lot history, individual return records
+and detailed catalogue. Missing detail by request implies no zero or data gap.
+POST adds the same reviewed comparison selection and revision.
 One read transaction builds both JSON files. Only the complete archive is
 returned. No spending history returns 404 and a changed comparison returns 409.
 A single export has null `export_pair_id` and `pair_scope`. Earlier files may
@@ -15409,7 +15415,7 @@ months and the requested purchase detail. The financial `reading_notes.guide`
 and spending `notes` cover each report separately. These hints do not copy
 user text or interpret a missing value as zero. Structured fields remain
 authoritative for dates, amounts, eligibility and comparison limits.
-Within a paired month, sum `ledger.contributions` once to `known_subtotal`.
+When the ledger is present, sum `ledger.contributions` once to `known_subtotal`.
 `payment` is a manual payment method. The local `payment_refs` of
 `replaced_report_entries` explain the payment total already counted.
 
@@ -15421,13 +15427,34 @@ the same delta. The budget and monthly JSON/Markdown report use the frozen
 category/type sums when a receipt was accepted. Recurrence of an aggregate
 is unknown. Raw expense entries retain their manual origin.
 
+For each month, `analysis.financial.cash_flow` reuses the cash-balance operands
+computed while building the report. Income rows retain their reporting month,
+cash inclusion, payment dates when known, and uncertainty about placeholders.
+The report adds the included net income groups and passive cash once, deducts
+mandatory and remaining spending, then saving allocations. The separate diary
+scenario replaces expenses with the signed known subtotal before allocations.
+Unresolved matches, coverage, differing expense bases and unknown inputs
+limit comparability. `bank_credits` carries dated Sber payroll components
+and possible bank rewards. Only a matching posting date and unique amount
+can yield a date-and-amount match. Adjacent months are suggestions. No
+classification, income, transfer binding or approval changes during export.
+
+`flow_breakdown` is primary and `breakdown` retains the former calculation.
+The known residual is split across investment accounts and the rest of
+capital using the same endpoints, known signed transfers, payments and
+already attributed valuation components. Charges are disclosed separately
+without subtracting them again. A same-day own transfer is only a candidate
+unless the authoritative records establish the link. The residual split
+is unavailable without suitable endpoints. It never establishes market
+performance, exact TWRR coverage or a missing cash transaction.
+
 <a id="c10-ai_financial_review-1"></a>
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.10.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.12.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.11.0`](schemas/ai_financial_review.v3_11.schema.json) with
+[`3.13.0`](schemas/ai_financial_review.v3_13.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -15453,7 +15480,9 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.10.0`](schemas/ai_financial_review.v3_10.schema.json).
+**Ordinary download schema** [`3.12.0`](schemas/ai_financial_review.v3_12.schema.json).
+Saved [3.10.0](schemas/ai_financial_review.v3_10.schema.json), [3.11.0](schemas/ai_financial_review.v3_11.schema.json)
+and [spending 1.3.0](schemas/ai_spending_review.v1_3.schema.json) keep their original schemas.
 Saved [3.8.0](schemas/ai_financial_review.v3_8.schema.json), [3.9.0](schemas/ai_financial_review.v3_9.schema.json) and [spending 1.2.0](schemas/ai_spending_review.v1_2.schema.json) files retain their original contracts.
 Previous [3.6.0](schemas/ai_financial_review.v3_6.schema.json) and [3.7.0](schemas/ai_financial_review.v3_7.schema.json) schemas remain unchanged.
 The [synthetic 3.6.0 report](schemas/ai_financial_review.v3_6.synthetic.json) uses
@@ -16352,12 +16381,27 @@ reads a proposed grouping. `PUT /api/spending/analysis/{month}` requires
 the current revision under a SQLite writer reservation. Neither endpoint
 changes month facts, schedules, import choices or Close eligibility.
 
+Version 0090 extends the analysis layer with optional category, type and
+payment role, an explicit category-type selection flag, and a controlled
+export-label catalogue. No historical receipt is rebuilt on upgrade.
+Analysis can annotate a counted purchase even after Close. A link or a
+remembered recipient alone does not make every related purchase regular.
+A scheduled mortgage payment defaults to mandatory for analysis with
+explicit decisions taking precedence. Repayments, account transfers
+and balance observations remain distinct. Type mismatches with the
+accepted report are reviewable. A label preview is read-only. Updating
+a label uses `kind=label` and the current revision, and `label=null`
+removes that choice. Unreviewed names outside the neutral vocabulary
+stay masked. Multiple categories sharing a label remain distinguishable.
+
 The signed `life.known` subtotal partitions into `events`, `ordinary`
 (regular or subscription outside events), `one_off` and `unknown`.
 Large purchases, groups and subscriptions overlap these totals. Linked
-refunds reduce the disclosed net cost across months. In paired spending
-exports `life.lines[].ref` matches `ledger.contributions[].ref` within the
-month. Other files disclose individual large purchases only. Safe labels
+refunds reduce the disclosed net cost across months. In spending 1.4
+`ledger.contributions` carries the date of operation, posting date, breakdown
+and classification under a month-local `ref`. A missing date stays null.
+In 1.3 pairs `life.lines[].ref` joined the corresponding ledger row.
+Overviews and separate spending files disclose large expenses only. Safe labels
 come from a closed vocabulary. Other categories, groups and event names
 use file-local aliases. Expense and plan notes stay local.
 

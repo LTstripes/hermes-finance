@@ -101,9 +101,9 @@ def test_groups_effect_preview_undo_per_purchase_and_large_repeats(db):
                     )
                     assert summary["threshold"] == "24999.99"
                     if paired:
-                        assert [e["ref"] for e in summary["lines"]] == [
-                            e["ref"] for e in month["ledger"]["contributions"]
-                        ]
+                        assert "lines" not in summary and summary["detail"] == "ledger"
+                        for entry in month["ledger"]["contributions"]:
+                            assert {"ref", "bucket", "cadence", "group", "reason"} <= entry.keys()
                     else:
                         assert "lines" not in summary and month["ledger"] is None
             named_upload(s, csv_file(row, small), confirm_disappearance=True)
@@ -171,8 +171,12 @@ def test_account_numbers_are_local_only_in_categories_aliases_events_and_large_p
             if paired:
                 for row in month["ledger"]["contributions"]:
                     assert row["category"] == labels[row["amount"]]
-                assert {r["ref"]: r["group"] for r in life["lines"]} == groups
-                assert [r["event"] for r in life["lines"]] == ["Событие 1", "Событие 1", None]
+                assert {r["ref"]: r["group"] for r in month["ledger"]["contributions"]} == groups
+                assert [r["event"] for r in month["ledger"]["contributions"]] == [
+                    "Событие 1",
+                    "Событие 1",
+                    None,
+                ]
 
 
 def test_events_are_distinct_from_cadence_and_refunds_cross_months(db):
@@ -232,7 +236,7 @@ def test_events_are_distinct_from_cadence_and_refunds_cross_months(db):
                 first["analysis"]["life"]["event_totals"][0]["name"]
                 == second["analysis"]["life"]["event_totals"][0]["name"]
             )
-            assert second["analysis"]["life"]["lines"][0]["refund_of"] == MONTH + ":e1"
+            assert second["ledger"]["contributions"][0]["refund_of"] == MONTH + ":e1"
         save(client, url=next_url, ref="e1", refund_of=None)
         assert get(client)["life"]["large"][0]["net"] == "29000.00"
 
@@ -280,7 +284,7 @@ def test_reinstated_refund_disputes_the_entire_group_until_one_link_is_removed(d
             purchase, refunds = review(s, True)["months"]
             large = purchase["analysis"]["life"]["large"][0]
             assert large["refunds"] == [] and large["net"] == "100.00"
-            for line in refunds["analysis"]["life"]["lines"]:
+            for line in refunds["ledger"]["contributions"]:
                 assert line["refund_of"] is None and line["reason"] == "refund_excess"
         change = dict(kind="mark", ref="e1", revision=data["editor"]["revision"], refund_of=pair)
         assert client.put(next_url, json=change).status_code == 422

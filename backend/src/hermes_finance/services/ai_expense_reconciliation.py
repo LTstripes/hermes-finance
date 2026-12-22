@@ -13,7 +13,9 @@ from hermes_finance.services.capital_reconciliation import reconcile
 from hermes_finance.services.diary_close import expense_comparisons
 
 
-def expense_reconciliation(session: Session, months: list[ReportingMonth]) -> dict:
+def expense_reconciliation(
+    session: Session, months: list[ReportingMonth], *, investment_refs: dict[str, str]
+) -> dict:
     comparison = closed_report_comparison(session)
     checked = expense_comparisons(session, months)
     rows = []
@@ -33,6 +35,26 @@ def expense_reconciliation(session: Session, months: list[ReportingMonth]) -> di
         bridge = reconcile(session, closing, checked[last]) if closing is not None else None
         result = {
             "steps": bridge["steps"] if bridge is not None else None,
+            "investment_accounts": sorted(
+                [
+                    {
+                        "account_ref": investment_refs[item["row_key"]],
+                        **{
+                            part: item[part]
+                            for part in (
+                                "start_kopecks",
+                                "end_kopecks",
+                                "delta_kopecks",
+                                "market_kopecks",
+                                "valuation_kopecks",
+                            )
+                        },
+                    }
+                    for item in (bridge["accounts"] if bridge else ())
+                    if item["row_key"] in investment_refs
+                ],
+                key=lambda r: r["account_ref"],
+            ),
             "asset_class_changes_kopecks": dict(bridge["classes"]) if bridge is not None else None,
             "partial": bridge["partial"] if bridge is not None else None,
             "from": comparison.previous.snapshot_date.isoformat(),

@@ -83,6 +83,21 @@
   background: var(--neg-soft);
   color: var(--neg);
 }
+.pairs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 32px;
+  margin: 18px 0 8px;
+}
+.pairs p {
+  margin-top: 8px;
+}
+.pairHint {
+  padding: 10px 0 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+
 .reviews {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));

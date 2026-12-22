@@ -45,6 +45,7 @@ type ExportMonthResolution = DataMonthResolution | { kind: "no-closed" };
 type MonthExportFormat = "markdown" | "json";
 type DownloadKind =
   | "ai-review"
+  | "ai-overview"
   | "ai-pair"
   | "ai-spending"
   | "month-markdown"
@@ -373,7 +374,7 @@ export default function UiV2DataFilesPage() {
     } catch (error) {
       if (controller.signal.aborted) return;
       if (
-        (kind === "ai-spending" || kind === "ai-pair") &&
+        (kind === "ai-spending" || kind === "ai-pair" || kind === "ai-overview") &&
         error instanceof ApiClientError &&
         error.status === 404 &&
         error.code === "not_found" &&
@@ -406,20 +407,28 @@ export default function UiV2DataFilesPage() {
     return download(`month-${format}`, (signal) => request(selectedMonth.id, signal));
   }
 
-  async function requestAiReview(signal: AbortSignal, paired = false) {
-    const requestReport = paired ? downloadAiReviewsZip : downloadAiFinancialReviewJson;
+  async function requestAiReview(
+    signal: AbortSignal,
+    mode: "single" | "overview" | "full" = "single",
+  ) {
+    const paired = mode !== "single";
+    const requestReport = (selection?: Parameters<typeof downloadAiReviewsZip>[2]) =>
+      paired
+        ? downloadAiReviewsZip(
+            mode === "full",
+            signal,
+            selection,
+            detailedReference,
+            mode === "overview",
+          )
+        : downloadAiFinancialReviewJson(includeAiPurchases, signal, selection, detailedReference);
     if (comparison) setComparisonWarning("");
     const requested = includeComparison ? comparison : null;
     let file: ApiDownload | undefined;
     let stale = false;
     if (requested && requested === selectedComparison()) {
       try {
-        file = await requestReport(
-          includeAiPurchases,
-          signal,
-          requested.selection,
-          detailedReference,
-        );
+        file = await requestReport(requested.selection);
       } catch (error) {
         if (
           signal.aborted ||
@@ -444,7 +453,7 @@ export default function UiV2DataFilesPage() {
       file = undefined;
     }
     if (!file) {
-      file = await requestReport(includeAiPurchases, signal, undefined, detailedReference);
+      file = await requestReport();
       if (requested) {
         setComparisonWarning(
           selectedComparison()
@@ -729,21 +738,40 @@ export default function UiV2DataFilesPage() {
                 Оба файла содержат финансовые данные. Приложение создаёт их локально и никуда не
                 отправляет.
               </div>
-              <div className={styles.buttonRow}>
-                <Button
-                  variant="primary"
-                  disabled={downloadsDisabled}
-                  onClick={() =>
-                    void download("ai-pair", (signal) => requestAiReview(signal, true))
-                  }
-                >
-                  {downloadKind === "ai-pair" ? "Готовим оба отчёта…" : "Выгрузить оба (ZIP)"}
-                </Button>
-                <span>
-                  Два JSON с общим номером и временем. В архиве есть суммы отдельных расходов и
-                  связи с отчётом без описаний операций. Настройки обзора применяются к паре.
-                </span>
+              <div className={styles.pairs}>
+                <div>
+                  <Button
+                    variant="primary"
+                    disabled={downloadsDisabled}
+                    onClick={() =>
+                      void download("ai-overview", (signal) => requestAiReview(signal, "overview"))
+                    }
+                  >
+                    {downloadKind === "ai-overview" ? "Готовим обзор…" : "Краткая пара"}
+                  </Button>
+                  <p>Итоги по месяцам, капитал, доходность, крупные траты и пробелы в данных.</p>
+                </div>
+                <div>
+                  <Button
+                    variant="secondary"
+                    disabled={downloadsDisabled}
+                    onClick={() =>
+                      void download("ai-pair", (signal) => requestAiReview(signal, "full"))
+                    }
+                  >
+                    {downloadKind === "ai-pair" ? "Готовим полную пару…" : "Полная пара"}
+                  </Button>
+                  <p>
+                    Для сверки до операций. Включает дневник расходов, сделки и историю покупок
+                    бумаг.
+                  </p>
+                </div>
               </div>
+              <p className={styles.pairHint}>
+                В каждом ZIP два JSON с общей датой, номером пары и инструкциями. Для анализа возьми
+                оба файла из одного архива.
+              </p>
+              {downloadNotice("ai-overview")}
               {downloadNotice("ai-pair")}
               <div className={styles.reviews}>
                 <section aria-labelledby="financial-review-title">
