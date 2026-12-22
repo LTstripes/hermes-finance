@@ -1077,7 +1077,7 @@ UI v1 was removed in #905. `/v1` and the former legacy paths redirect to their n
 
 In the DRAFT month editor, Assets → Deposits accepts a monthly Alfa savings-account CSV. The owner maps each statement account locally, checks period coverage, compares the calculated closing balance and observed interest with the existing snapshot, and confirms each account separately. The editor reads back the saved deposit before reporting success. The spending diary and income entries are separate.
 
-The optional local [Finance statements skill](../skills/finance-statements/SKILL.md) reviews one all-account Alfa CSV alongside saved spending, deposit snapshots and accepted broker evidence. The owner opens the month, supplies the files and reviews one proposal. The review itself is read-only. It flags possible duplicate expenses, distinguishes returned capital and interest from additional funding, and keeps ambiguous transfers open. Only confirmed changes go through the existing application paths. Broker documents still use their own import. Closed reports stay unchanged.
+The optional local [Finance statements skill](../skills/finance-statements/SKILL.md) reviews the available all-account Alfa CSV and monthly Sber payment-account PDF alongside saved spending, deposit snapshots and accepted broker evidence. The owner opens the month, supplies the files and reviews one proposal. The review itself is read-only. It flags possible duplicate expenses, distinguishes returned capital and interest from additional funding, and keeps ambiguous transfers open. Only confirmed changes go through the existing application paths. Broker documents still use their own import. Closed reports stay unchanged.
 
 Current [Close action map](../frontend/src/components/month-close/navigation.ts) defines native paths for every guided action with `monthly-close-v2` origin: editor/general/positions under `/v2/data/months/:monthId`, native payout/freshness tools (retired broker tools follow [C4](ARCHITECTURE_AND_CONTRACTS.md#c4-0016-owner-approved-alfa-baseline-and-broker-mappings-19)), final review/close at `/v2/close`, and next-month management under `/v2/data/months`. [Final-review Edit links](../frontend/src/components/month-close/FinalMonthReview.tsx) use the exact native month/section and return to the same Close step; CLOSED v2 review hides mutation links. [Editor](../frontend/src/ui-v2/UiV2MonthEditorPage.tsx) and [month management](../frontend/src/ui-v2/UiV2MonthsPage.tsx) retain return context, and [v2 Close](../frontend/src/ui-v2/UiV2ClosePage.tsx) validates workflow/final-review/outlook month identity while reusing the backend-owned lifecycle/readiness reads.
 
@@ -1329,7 +1329,7 @@ months without changing either download.
 
 «Выгрузить оба (ZIP)» сохраняет финансовый обзор и расходы за одно чтение.
 Проверь одинаковые номер пары и время. Сравнивай только месяцы из
-`pair_scope.comparable_months`, отдельно учитывая охват счетов. В архиве
+`pair_scope.comparable_months`, отдельно учитывая охват счетов. В каждом JSON архива есть общая памятка в `pair_scope.guide`. Она указывает число сопоставимых месяцев и выбранный режим истории покупок. Правила чтения финансов находятся в `reading_notes.guide`, а расходов в `notes`. В архиве
 дневник раскрывает суммы, категории и способ оплаты по каждой учтённой
 строке и показывает, какие суммы отчёта заменены платежами. Отдельная
 выгрузка дневника содержит помесячные итоги и перечень крупных покупок.

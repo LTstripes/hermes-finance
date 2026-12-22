@@ -15404,6 +15404,11 @@ Check the same opaque UUID v4, financial `metadata.generated_at` against spendin
 A shared name, date or period is insufficient. Compare only `comparable_months`
 with a closed report, full uploaded statement periods, matching totals, no
 pending decisions or changed receipt. Missing banks remain a coverage limit.
+The common `pair_scope.guide` explains this comparison, the number of eligible
+months and the requested purchase detail. The financial `reading_notes.guide`
+and spending `notes` cover each report separately. These hints do not copy
+user text or interpret a missing value as zero. Structured fields remain
+authoritative for dates, amounts, eligibility and comparison limits.
 Within a paired month, sum `ledger.contributions` once to `known_subtotal`.
 `payment` is a manual payment method. The local `payment_refs` of
 `replaced_report_entries` explain the payment total already counted.
