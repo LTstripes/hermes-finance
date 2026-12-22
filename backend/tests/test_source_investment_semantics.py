@@ -131,7 +131,7 @@ SEMANTIC_MODULES = (
 # Reviewed instrument projections leave source account operands unchanged.
 SEMANTICS_PIN = (
     "source_investment_semantics_v38",
-    "16bef54af6ed95b2e1fc8488cb12746ed1039735db96348801fbe600a2e9101a",
+    "bb66eb7bdef9504949c776f987c6f5b6877de35beb590a159f40276f99326206",
 )
 
 

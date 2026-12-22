@@ -7885,7 +7885,9 @@ period, including a period spanning multiple originals.
 
 Revision v38 compares the current MyBroker XML and investment PDF at the
 same account, ISIN and closing date. Two differences in presentation have
-narrow exceptions. Both require a reconciled XML quantity bridge.
+narrow exceptions. Both require an exact XML quantity bridge from
+uniquely identified ordinary executions. REPO and redemption cannot
+stand in for sale evidence.
 
 - An explicitly closed PDF trade can explain an omitted position when the
   XML has a positive opening quantity, zero actual and forward units, an

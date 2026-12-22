@@ -654,7 +654,7 @@ def parse_source_blockers(root):
 
 
 def _explained_position_difference(
-    document, report, position, observed, *, start, end, settled_change, issues, money
+    document, report, position, observed, *, start, end, issues, money
 ):
     """Check two different report presentations against the delivered XML balance.
 
@@ -696,11 +696,34 @@ def _explained_position_difference(
     actual = Decimal(position["actual_quantity"])
     forward = Decimal(position["forward_quantity"])
     value = _minor(position["ending_value"])
-    if opening < 0 or actual < 0 or Fraction(opening) + Fraction(settled_change) != actual:
+    if opening < 0 or actual < 0:
         return False
-    pending = [
-        t for t in document["trades"] if t["core"]["isin"] == isin and t["section"] != "completed"
-    ]
+
+    # Sum the original signed quantities before any Decimal rounding.
+    # Only ordinary deliveries can establish this particular bridge.
+    ids = Counter(i for t in document["trades"] for i in t.get("ids", ()))
+    delivered = Fraction(opening)
+    pending = []
+    for trade in document["trades"]:
+        core = trade["core"]
+        if core["isin"] != isin:
+            continue
+        if (
+            trade.get("repo_observed")
+            or not trade.get("identity")
+            or len(trade.get("ids", ())) != 2
+            or any(not i or ids[i] != 1 for i in trade["ids"])
+            or core["currency"] != "RUB"
+            or not start < date.fromisoformat(core["trade_time"][:10]) <= end
+        ):
+            return False
+        if trade["section"] == "completed":
+            # _interval has already rejected missing or out-of-period dates.
+            delivered += Fraction(Decimal(core["quantity"]))
+        else:
+            pending.append(trade)
+    if delivered != actual:
+        return False
     if observed is None:
         return (
             (document["filename_account"], isin) in report.closed_isins
@@ -720,7 +743,6 @@ def _explained_position_difference(
 
     # A future delivery must not claim any posted cash or share
     # identifiers with another execution, including a different security.
-    ids = Counter(i for t in document["trades"] for i in t.get("ids", ()))
     posted = {row.get("primary_id") for row in document["money"]}
     for row in money:
         posted.add(_money_trade_token(row))
@@ -732,15 +754,10 @@ def _explained_position_difference(
         if (
             trade["section"] != "pending"
             or trade["state"] != "pending"
-            or trade.get("repo_observed")
-            or not trade.get("identity")
-            or len(trade.get("ids", ())) != 2
-            or any(not i or ids[i] != 1 or i in posted for i in trade["ids"])
+            or any(i in posted for i in trade["ids"])
             or trade.get("cash_legs")
             or trade.get("cash_available")
-            or core["currency"] != "RUB"
             or quantity <= 0
-            or not start < date.fromisoformat(core["trade_time"][:10]) <= end
             or any(
                 not trade.get(key) or date.fromisoformat(trade[key]) <= end
                 for key in ("settlement_date", "depo_settlement_date")
@@ -1208,14 +1225,13 @@ def _interval(
                 why.add("zero_quantity_value_conflict")
             observed = report.positions.get((account, isin))
             if observed is None or Decimal(observed[0]) != q1 or observed[1] != v1:
-                if not _explained_position_difference(
+                if redemptions[isin] or not _explained_position_difference(
                     document,
                     report,
                     p,
                     observed,
                     start=start,
                     end=end,
-                    settled_change=qdelta[isin] + redemptions[isin],
                     issues=why,
                     money=money,
                 ):
