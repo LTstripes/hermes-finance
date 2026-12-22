@@ -55,7 +55,7 @@ def _bond_value(session, position, month, instrument):
     return proof["full_value_kopecks"]
 
 
-def _confirmed_statement(session, month, account_id):
+def _statement_matches(session, month, account_id, *, stock_display=False):
     from hermes_finance.services import broker_months
     from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
 
@@ -103,8 +103,24 @@ def _confirmed_statement(session, month, account_id):
         .limit(1)
     ):
         return False
-    if broker_months._account_readiness(session, month.id, account_id):
-        return False
+    readiness = set(broker_months._account_readiness(session, month.id, account_id))
+    if readiness:
+        # Only the display ratio can rely on a separately reconciled delivered
+        # balance while the account has pending settlement. Keep every source,
+        # identity, position and cash readback below, including other holdings.
+        if (
+            not stock_display
+            or not {"endpoint_unsettled", "pending_not_cash"} <= readiness
+            or readiness
+            - {
+                "endpoint_unsettled",
+                "pending_not_cash",
+                "actual_settlement_missing",
+                "commission_basis_unresolved",
+                "settlement_cash_missing_or_ambiguous",
+            }
+        ):
+            return False
     for receipt in receipts:
         accepted = journal.payload(receipt)
         source = session.get(MyBrokerImport, receipt.import_id)
@@ -153,13 +169,26 @@ def _confirmed_statement(session, month, account_id):
     return True
 
 
+def stock_display_statement_matches(session, month, account_id):
+    """Display evidence only. Never use this for account valuation or performance."""
+    try:
+        return snapshot_read_result(
+            session,
+            "stock_display_statement",
+            (month.id, account_id),
+            lambda: _statement_matches(session, month, account_id, stock_display=True),
+        )
+    except (KeyError, TypeError, ValueError, MyBrokerError, DecimalException):
+        return False
+
+
 def statement_confirmed(session, month, account_id):
     try:
         return snapshot_read_result(
             session,
             "performance_statement",
             (month.id, account_id),
-            lambda: _confirmed_statement(session, month, account_id),
+            lambda: _statement_matches(session, month, account_id),
         )
     except (KeyError, TypeError, ValueError, MyBrokerError, DecimalException):
         return False

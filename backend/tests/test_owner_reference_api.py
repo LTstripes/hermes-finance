@@ -742,6 +742,92 @@ def test_early_rating_prompt_only_at_an_exact_comparable_clean_price_drop(client
     assert client.get(PREFIX + "/bonds?drop_threshold_percent=0").status_code == 422
 
 
+def test_pending_account_validates_delivered_stock_for_display_only(database, monkeypatch):
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+    from test_statement_import_mybroker_endpoints import (
+        _broker_month_apply,
+        _broker_month_preview,
+        _broker_month_setup,
+        broker_month_xml,
+    )
+
+    from hermes_finance.services import broker_months, flow_values
+    from hermes_finance.services.investment_review import _derived_stock_price
+
+    intent = _broker_month_setup(database)
+    with TestClient(create_app(database)) as http:
+        xml = broker_month_xml()
+        plan = _broker_month_preview(http, intent, xml)
+        assert _broker_month_apply(http, intent, plan, xml).is_success
+    pending = {
+        "pending_not_cash",
+        "endpoint_unsettled",
+        "commission_basis_unresolved",
+        "actual_settlement_missing",
+        "settlement_cash_missing_or_ambiguous",
+    }
+    monkeypatch.setattr(broker_months, "_account_readiness", lambda *args: sorted(pending))
+    with database.session_factory() as session:
+        month = session.get(ReportingMonth, intent["reporting_month_id"])
+        p = session.scalar(select(PositionSnapshot))
+        closing = SimpleNamespace(
+            date=DAY,
+            reason_codes=(),
+            quantity=p.quantity,
+            reported_value_kopecks=p.market_value_kopecks,
+            economic_value_kopecks=p.market_value_kopecks,
+        )
+        quantity = SimpleNamespace(complete=True)
+        holding = SimpleNamespace(
+            key=(p.account_id, p.instrument_id),
+            reasons=set(),
+            result_gaps=set(),
+            snapshot_conflict=False,
+            reconciliation={"quantity_matches": True},
+            month_analysis=SimpleNamespace(
+                closing_date=DAY, closing=closing, coverage={"quantity": quantity}
+            ),
+        )
+
+        def projected():
+            return _derived_stock_price(session, p, month, holding)
+
+        assert not flow_values.statement_confirmed(session, month, p.account_id)
+        assert _derived_stock_price(session, p, month) is None
+        assert projected()["value_rub"] == "100.000000"
+        assert flow_values.position_value(session, p, month) == (None, "statement_unconfirmed")
+        for obj, field, changed in (
+            (closing, "reason_codes", ("pdf_xml_position_mismatch",)),
+            (closing, "date", date(2030, 1, 30)),
+            (closing, "quantity", p.quantity + 1),
+            (closing, "reported_value_kopecks", p.market_value_kopecks + 1),
+            (closing, "economic_value_kopecks", None),
+            (quantity, "complete", False),
+            (holding, "result_gaps", {"snapshot_return_quantity_conflict"}),
+            (holding, "key", (p.account_id + 1, p.instrument_id)),
+            (holding, "reconciliation", {"quantity_matches": None}),
+        ):
+            old = getattr(obj, field)
+            setattr(obj, field, changed)
+            assert projected() is None
+            setattr(obj, field, old)
+        pending.add("unparsed_source_rows")
+        assert projected() is None
+        pending.remove("unparsed_source_rows")
+        pending.remove("pending_not_cash")
+        assert projected() is None
+        pending.add("pending_not_cash")
+        assert projected()["value_rub"] == "100.000000"
+        # Even a matching secondary endpoint cannot override the saved XML.
+        p.market_value_kopecks += 1
+        closing.reported_value_kopecks = closing.economic_value_kopecks = p.market_value_kopecks
+        session.commit()
+        assert projected() is None
+        assert not flow_values.statement_confirmed(session, month, p.account_id)
+
+
 def test_calculated_stock_price_requires_confirmed_native_amount_and_is_not_a_quote(database):
     from sqlalchemy import select
     from test_statement_import_mybroker_endpoints import (

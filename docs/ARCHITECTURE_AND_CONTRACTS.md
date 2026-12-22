@@ -15490,7 +15490,14 @@ MyBroker bond trade includes accrued interest in T and carries its fee
 separately. No trade implies the price basis of a closing position.
 
 `derived_unit_price` identifies the eligible stock ratio of reported value
-to positive quantity and carries its date and scale. Gold history currentness
+to positive quantity and carries its date and scale. An unsettled account
+may expose this display ratio when only pending settlement checks remain,
+all native statement receipts still match, and the linked stock has a
+separately reconciled delivered quantity and value at month end. Account
+valuation, return eligibility, bond prices and quote comparisons retain
+their regular requirements.
+
+Gold history currentness
 checks the dependencies of the FIFO calculation. `valuation_coverage` gives
 its confirmation horizon and the latest snapshot and price dates. The saved
 average-cost result stays separate. A carry reason requires explicit evidence.
