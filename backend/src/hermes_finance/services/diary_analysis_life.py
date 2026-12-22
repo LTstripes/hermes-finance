@@ -2,8 +2,13 @@
 
 from collections import Counter, defaultdict
 
+from sqlalchemy import select
+
 from hermes_finance.domain import RubleAmount
 from hermes_finance.persistence import (
+    ExpenseEntry,
+    SpendingCategory,
+    SpendingOperation,
     SpendingPaymentOccurrence,
     SpendingPaymentRule,
 )
@@ -146,7 +151,71 @@ def _payment_evidence(link, entry):
 def _linked_purpose(link, edit):
     if edit["payment_part"] is not None:
         return edit["payment_part"]
-    return bool(link and not link["remembered"] and len(link["operation_ids"]) == 1)
+    return diary.direct_payment(link)
+
+
+def _edit(mark, payment_receipt):
+    edit = {name: getattr(mark, name, None) for name in EMPTY}
+    if not payment_receipt or not mark or mark.payment_receipt != payment_receipt:
+        edit["payment_part"] = None
+    return edit
+
+
+def _classification(item, op, source, purpose, mark):
+    role = payment_kind(item, op, purpose, mark)
+    report = item["source"] == "expense_entries"
+    base_type = item["expense_type"] if report or not source else source.expense_type
+    expense_type = (mark and mark.expense_type) or planned_type(
+        None if item["pending"] else role,
+        base_type,
+        explicit=report or (source and source.type_selected),
+        linked=purpose,
+    )
+    return role, expense_type
+
+
+def mortgage_types_at_approval(session, month):
+    """Only a current, explicitly marked mortgage can override the base diary type."""
+    marks = {
+        mark.receipt: (mark, decision)
+        for mark, decision in session.execute(
+            select(DiaryMark, SpendingOperation.decision)
+            .join(SpendingOperation, SpendingOperation.id == DiaryMark.operation_id)
+            .where(
+                SpendingOperation.month == month["month"],
+                DiaryMark.mortgage.is_not(None)
+                | DiaryMark.expense_type.is_not(None)
+                | DiaryMark.payment_part.is_not(None),
+            )
+        )
+    }
+    if not marks:
+        return {}
+    ops = {op["id"]: op for op in month["operations"]}
+    frequencies = Counter((op["source"], op["fingerprint"]) for op in ops.values())
+    linked = {
+        i: link for link in month["links"] if link["confirmed"] for i in link["operation_ids"]
+    }
+    selected = {}
+    for item in month["contributions"]:
+        if item["source"] == "expense_entries" or item["pending"] or item["amount_kopecks"] <= 0:
+            continue
+        op = ops[item["id"]]
+        key = _receipt(month["month"], item, op, frequencies)
+        if key not in marks:
+            continue
+        mark, decision = marks[key]
+        op = {**op, "decision": decision}
+        link = linked.get(item["id"])
+        entry = session.get(ExpenseEntry, link["expense_entry_id"]) if link else None
+        _, evidence = _payment_evidence(link, entry)
+        purpose = entry if _linked_purpose(link, _edit(mark, evidence)) else None
+        source = session.get(SpendingCategory, item["category_id"])
+        role, kind = _classification(item, op, source, purpose, mark)
+        direct = entry if diary.direct_payment(link) else None
+        if kind != item["expense_type"] and (role or payment_kind(item, op, direct)):
+            selected[item["id"]] = kind
+    return selected
 
 
 class LifeLedger:
@@ -231,9 +300,7 @@ class LifeLedger:
             payment, payment_receipt = _payment_evidence(link, entry)
             receipt = _receipt(key, item, op, frequencies)
             mark = self.marks.get(receipt)
-            edit = {name: getattr(mark, name, None) for name in EMPTY}
-            if not payment_receipt or not mark or mark.payment_receipt != payment_receipt:
-                edit["payment_part"] = None
+            edit = _edit(mark, payment_receipt)
             purpose = (
                 expenses[item["id"]]
                 if report
@@ -244,16 +311,9 @@ class LifeLedger:
             alias = digest([item["source"], normalize(original), normalize(category)])
             title = op["description"] if op else item["category"]
             target = (_source(item), item["id"])
-            payment_role = payment_kind(item, op, purpose, mark)
-            mortgage = None if item["pending"] else payment_role
             source = self.history.window.categories.get(item["category_id"])
-            base_type = item["expense_type"] if report or not source else source.expense_type
-            expense_type = edit["expense_type"] or planned_type(
-                mortgage,
-                base_type,
-                explicit=report or (source and source.type_selected),
-                linked=purpose,
-            )
+            payment_role, expense_type = _classification(item, op, source, purpose, mark)
+            mortgage = None if item["pending"] else payment_role
             accepted = self.accepted.get(key)
             report_type = (
                 accepted.get((item["source"], item["id"], value))

@@ -15,7 +15,7 @@ from hermes_finance.persistence import (
 from hermes_finance.services import spending_diary
 from hermes_finance.services._guard import require_editable_reporting_month
 from hermes_finance.services.cash_balance import cash_balance_for_month
-from hermes_finance.services.expenses import diary_receipt
+from hermes_finance.services.expenses import diary_receipt, receipt_view
 from hermes_finance.services.reporting_months import get_reporting_month
 from hermes_finance.spending_files import digest
 
@@ -72,6 +72,30 @@ def _receipt(diary: dict) -> dict:
     )
 
 
+def _approval_receipt(session: Session, diary: dict) -> dict:
+    from hermes_finance.services.diary_analysis_life import mortgage_types_at_approval
+
+    receipt = _receipt(diary)
+    receipt["version"] = "diary_close_v2"
+    selected = mortgage_types_at_approval(session, diary)
+    for item in receipt["items"]:
+        if item["source"] != "expense_entries" and item["id"] in selected:
+            item["source_expense_type"] = item["expense_type"]
+            item["expense_type"] = selected[item["id"]]
+    return receipt
+
+
+def _source_receipt(receipt: dict) -> dict:
+    """Compare only diary facts. Later analytical edits cannot invalidate a choice."""
+    if receipt["version"] != "diary_close_v2":
+        return receipt
+    items = [dict(item) for item in receipt["items"]]
+    for item in items:
+        if "source_expense_type" in item:
+            item["expense_type"] = item.pop("source_expense_type")
+    return {**receipt, "version": "diary_close_v1", "items": items}
+
+
 def _compare(diary: dict, saved: dict | None, manual: list[ExpenseEntry]) -> dict:
     participating = {link["expense_entry_id"] for link in diary["links"]}
     linked = [link for link in diary["links"] if link["confirmed"]]
@@ -124,7 +148,7 @@ def _compare(diary: dict, saved: dict | None, manual: list[ExpenseEntry]) -> dic
         rounding_delta_kopecks=paid - linked_report,
         expense_delta_kopecks=total - recorded if status == "available" else None,
         partial=diary["partial"],
-        changed=saved is not None and digest(saved) != digest(_receipt(diary)),
+        changed=saved is not None and digest(_source_receipt(saved)) != digest(_receipt(diary)),
         status=status,
     )
 
@@ -138,7 +162,9 @@ def expense_comparison(session: Session, month: ReportingMonth, diary: dict | No
     manual = list(
         session.scalars(select(ExpenseEntry).where(ExpenseEntry.reporting_month_id == month.id))
     )
-    return _compare(diary, diary_receipt(session, month.id), manual)
+    saved = session.get(MonthDiaryExpense, month.id)
+    receipt = receipt_view(saved, {e.id: e for e in manual}.get) if saved else None
+    return _compare(diary, receipt, manual)
 
 
 def expense_comparisons(
@@ -155,16 +181,14 @@ def expense_comparisons(
             spending_diary._objects(session, ReportingMonth),
             spending_diary._objects(session, SpendingUpload),
         )
-    saved = {
-        r.reporting_month_id: json.loads(r.receipt_json)
-        for r in session.scalars(select(MonthDiaryExpense))
-    }
     manual = defaultdict(list)
     for item in window.expenses.values():
         manual[item.reporting_month_id].append(item)
     return {
         _key(m): _compare(
-            spending_diary.read_month_base(session, _key(m), window), saved.get(m.id), manual[m.id]
+            spending_diary.read_month_base(session, _key(m), window),
+            window.receipts.get(m.id),
+            manual[m.id],
         )
         for m in months
     }
@@ -172,7 +196,7 @@ def expense_comparisons(
 
 def _preview(session: Session, month: ReportingMonth) -> tuple[dict, dict]:
     diary = spending_diary.read_month_base(session, _key(month))
-    receipt = _receipt(diary)
+    receipt = _receipt(diary) if month.status == "closed" else _approval_receipt(session, diary)
     comparison = expense_comparison(session, month, diary)
     cash = cash_balance_for_month(session, month.id)
     savings = cash.breakdown.saving_allocations.kopecks
