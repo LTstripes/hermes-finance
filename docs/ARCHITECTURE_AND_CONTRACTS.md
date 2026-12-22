@@ -446,7 +446,7 @@ are eligible, unresolved questions or processing payments remain provisional.
 `POST /api/spending/close/{month_id}` requires the matching preview token
 and `basis=diary|manual` under the DRAFT writer reservation. A stale choice
 returns 409. The response is followed by an independent GET. Migration
-`0083_month_diary_expenses` adds one optional `diary_close_v1` receipt per
+`0083_month_diary_expenses` adds one optional versioned diary receipt per
 report with signed contributions by category/type, source identities, links,
 operation decisions and coverage. Existing reports have no receipt or backfill.
 Imports never update receipts. With a receipt, the month detail exposes
@@ -455,6 +455,20 @@ its amounts. Original entries remain separate. A manual selection removes
 the receipt and restores editing of those entries. Saving allocations, plans
 and Close remain separate commands. Cloning never copies the receipt.
 Reopen preserves the selection until an explicit DRAFT change.
+
+New `diary_close_v2` approvals freeze the scheduled mortgage type at explicit
+DRAFT approval. A current individual type or payment-role decision and an
+explicit category type take precedence over the default, including `other`
+and early repayment. Where the approved type differs from the diary source,
+`source_expense_type` preserves the source for comparison. Later analysis
+marks do not invalidate or reclassify an approval.
+
+For `diary_close_v1` only, a positive posted bank item saved as `other`
+inherits `mandatory` from the same report's locked mandatory mortgage entry
+only through its frozen direct, confirmed, one-operation link. Match each
+amount to its own side of the link and count the bank amount once. Remembered,
+grouped, unresolved and unlinked payments retain their frozen types. Neither
+reading nor upgrading rewrites a receipt.
 
 API v1 (all under `/api/spending`, local only):
 
