@@ -6,7 +6,7 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 from fastapi.encoders import jsonable_encoder
 
 from hermes_finance.domain.instrument_return import FEE_IN_AMOUNT, FEE_OUTSIDE_AMOUNT
-from hermes_finance.services.ai_review_clean_returns import _unknown
+from hermes_finance.services.ai_review_clean_returns import _unknown, source_account_refs
 from hermes_finance.services.ai_review_monthly import (
     _money,
     execution_item,
@@ -428,6 +428,30 @@ def _identity_pairs(catalogue, instruments, mapping_pairs):
     return list(pairs.values())
 
 
+def _proved_closure(review, key, opening):
+    """Keep reported quantities nullable even when a statement proves an empty balance."""
+    holding = review.linked.get(key)
+    if (
+        not holding
+        or key in review.rejected_snapshots
+        or holding.reasons
+        or holding.result_gaps
+        or not holding.reconciliation
+        or holding.reconciliation["closing_basis"] != "proved_closed"
+        or holding.reconciliation["quantity_matches"] is not True
+    ):
+        return False
+    source = holding.month_analysis
+    return bool(
+        source
+        and source.opening_date == source.opening.date == review.previous.snapshot_date
+        and source.opening.quantity == opening.quantity > 0
+        and source.closing_date == source.closing.date == review.month.snapshot_date
+        and source.closing.quantity == 0
+        and all(source.coverage[k].complete for k in ("quantity", "events", "endpoints"))
+    )
+
+
 def _portfolio(session, sections, review, accounts, instruments, summarized):
     portfolio = sections["current_portfolio"]["data"]
     by_ref = {
@@ -515,6 +539,12 @@ def _portfolio(session, sections, review, accounts, instruments, summarized):
             quotes.get(key),
             instrument.instrument_type,
         )
+        if key not in review.snapshots and opening and _proved_closure(review, key, opening):
+            row.update(
+                closing_basis="proved_closed",
+                reconciled_closing_quantity="0",
+                reason_codes=["position_closed_no_comparable_price"],
+            )
         reasons.update(row["reason_codes"])
     section.update(status="partial" if reasons else "included", reason_codes=sorted(reasons))
     sections_coverage = {
@@ -543,14 +573,26 @@ def enrich_investment_review(
             source["scope"]: source.get("account_link") or {}
             for source in overall["source_accounts"]
         }
-        refs = {}
-        for source, account in zip(overview["accounts"], clean["accounts"], strict=True):
-            link = links.get(source["scope"], {})
-            account["portfolio_account_ref"] = (
+        source_refs = source_account_refs(overview, overall.get("annual_return", {}))
+        account_links = {}
+        for scope, ref in source_refs.items():
+            link = links.get(scope, {})
+            portfolio_ref = (
                 accounts.get(link.get("financial_account_id"))
-                if link.get("status") == "linked" and source["scope"] not in conflicts
+                if link.get("status") == "linked" and scope not in conflicts
                 else None
             )
+            account_links[ref] = {
+                "account_ref": ref,
+                "portfolio_account_ref": portfolio_ref,
+                "account_type": link.get("account_type") if portfolio_ref else None,
+            }
+        sections["returns_summary"]["data"]["account_links"] = list(account_links.values())
+        refs = {}
+        for account in clean["accounts"]:
+            account["portfolio_account_ref"] = account_links[account["account_ref"]][
+                "portfolio_account_ref"
+            ]
             for item in account["instruments"]:
                 holding = review.holdings[account["account_ref"], item["isin"]]
                 item["instrument_ref"] = instruments.get(holding.instrument_id)

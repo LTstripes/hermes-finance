@@ -23,6 +23,7 @@ from hermes_finance.main import create_app
 from hermes_finance.services import ai_financial_review as financial
 from hermes_finance.services import investment_review as review
 from hermes_finance.services.accounts import list_accounts
+from hermes_finance.services.ai_review_overview import _pending_deliveries, _position_result
 from hermes_finance.services.clean_instrument_return import read_clean_overview
 from hermes_finance.services.instruments import list_instruments
 from hermes_finance.services.portfolio_review_package import _export_ref_maps
@@ -245,6 +246,17 @@ def test_isin_totals_keep_booked_net_and_do_not_double_count_revisions(
                 if all(results):
                     assert summary["total_result"]["value"] == str(sum(map(int, results)))
                 assert len(summary["account_refs"]) == 2
+                links = sections["returns_summary"]["data"]["account_links"]
+                assert {r["account_ref"]: r["portfolio_account_ref"] for r in links} == {
+                    a["account_ref"]: a["portfolio_account_ref"] for a in data["accounts"]
+                }
+                # The fixture also includes an unlinked source. Only the two
+                # mapped accounts can explain this ISIN across the portfolio.
+                linked = [r for r in links if r["portfolio_account_ref"] is not None]
+                assert len({r["portfolio_account_ref"] for r in linked}) == 2
+                assert {r["account_type"] for r in linked} == {"brokerage", "iis"}
+                assert {r["account_ref"] for r in linked} == set(summary["account_refs"])
+                assert any(r["portfolio_account_ref"] is None for r in links)
         assert snapshot(db) == before
     finally:
         db.engine.dispose()
@@ -271,6 +283,37 @@ def test_complete_sale_keeps_result_after_snapshot_disappears(database):
             assert data["isin_summary"][0]["current_value"]["value"] == "0"
 
 
+@pytest.mark.parametrize(
+    "opening,closing_value,proved", [("2", "0", True), ("3", "0", False), ("2", "10", False)]
+)
+def test_position_comparison_needs_matching_statement_to_explain_absence(
+    database, opening, closing_value, proved
+):
+    with database.session_factory() as session:
+        march = create_reporting_month(session, year=2030, month=3, snapshot_date=date(2030, 3, 31))
+        _position(session, march, quantity=opening)
+        _accept(
+            session, _xml([(9, "-2", "250")], beginning=("2", "240"), closing=("0", closing_value))
+        )
+        create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        report = financial.assemble_ai_financial_review(session)
+    changes = report["sections"]["position_changes"]
+    (row,) = changes["data"]["items"]
+    assert row["closing_quantity"] is row["quantity_change"] is None
+    assert row["closing_unit_price"] is row["unit_price_change"] is None
+    if proved:
+        assert row["closing_basis"] == "proved_closed"
+        assert row["reconciled_closing_quantity"] == "0"
+        assert row["reason_codes"] == ["position_closed_no_comparable_price"]
+    else:
+        assert "closing_basis" not in row and "reconciled_closing_quantity" not in row
+        assert row["reason_codes"] == ["closing_position_snapshot_missing"]
+    assert report["coverage"]["domains"]["position_changes"] == {
+        "status": "partial",
+        "reason_codes": row["reason_codes"],
+    }
+
+
 def test_delivery_next_month_and_prior_trade_keep_one_inventory_effect(database):
     xml = _xml([(9, "2", "200")], closing=("0", "0")).replace(b"17.04.2030", b"03.05.2030")
     with database.session_factory() as session:
@@ -283,6 +326,9 @@ def test_delivery_next_month_and_prior_trade_keep_one_inventory_effect(database)
         row = sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]["reconciliation"]
         assert row["purchases_quantity"] == "0"
         assert "settlement_after_snapshot" in row["reason_codes"]
+        (later,) = _pending_deliveries(sections)["items"]
+        assert later["basis"] == "delivered_later"
+        assert later["delivery_date"] == "2030-05-03"
         may = create_reporting_month(session, year=2030, month=5, snapshot_date=date(2030, 5, 31))
         _position(session, may)
         sections = _report(session, may, purchases=False)
@@ -291,6 +337,7 @@ def test_delivery_next_month_and_prior_trade_keep_one_inventory_effect(database)
         assert len(block["settlements_from_prior_period"]) == 1
         row = sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]["reconciliation"]
         assert row["purchases_quantity"] == "2"
+        assert _pending_deliveries(sections)["items"] == []
         assert "return_endpoint_unavailable" in row["reason_codes"]
         assert sections["clean_returns"]["data"]["isin_summary"][0]["total_result"]["value"] is None
 
@@ -585,8 +632,11 @@ def test_pending_time_and_unknown_commission_never_become_cash(database):
         _accept(session, fixture(qty="10", pending=True), intake=False, filename=FILENAME)
         month = create_reporting_month(session, year=2030, month=1, snapshot_date=date(2030, 1, 31))
         for mode in (False, True):
-            item = _report(session, month, purchases=mode)["trades_in_period"]["data"]["items"][0]
+            sections = _report(session, month, purchases=mode)
+            item = sections["trades_in_period"]["data"]["items"][0]
             assert item["state"] == item["return_status"] == "pending"
+            (unverified,) = _pending_deliveries(sections)["items"]
+            assert unverified["basis"] == "unconfirmed"
             assert item["settlement_date"] is item["delivery_date"] is None
             assert item["planned_delivery_date"] == item["planned_settlement_date"] == "2030-01-17"
             assert item["commission"] == {
@@ -883,6 +933,52 @@ def _dated_purchase(*, bond=False, settled=False, marker=None):
         )
         root.find("m:Trades/m:Report", NS).append(pending)
     return ET.tostring(root, encoding="utf-8")
+
+
+def test_brief_pair_keeps_position_result_and_pending_plan_without_execution_history(database):
+    from test_ai_spending_review_api import _read_zip
+    from test_spending_diary import bank_row, csv_file, named_upload
+
+    with database.session_factory() as session:
+        _accept(session, _dated_purchase())
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        _position(session, month, quantity="1")
+        named_upload(session, csv_file(bank_row()))
+        session.commit()
+    before = snapshot(database)
+    with TestClient(create_app(database)) as client:
+        full, _ = _read_zip(client.get("/api/export/ai-reviews/zip?include_purchases=true"))
+        overview, _ = _read_zip(client.get("/api/export/ai-reviews/zip?overview=true"))
+    assert snapshot(database) == before
+    detailed = full["sections"]
+    brief = overview["sections"]
+    summary = brief["returns_summary"]["data"]
+    assert summary == detailed["returns_summary"]["data"]
+    (source,) = detailed["clean_returns"]["data"]["accounts"]
+    (instrument,) = source["instruments"]
+    (link,) = summary["account_links"]
+    assert link == {k: source[k] for k in ("account_ref", "portfolio_account_ref", "account_type")}
+    assert link["portfolio_account_ref"] == brief["current_portfolio"]["data"]["accounts"][0]["ref"]
+    data = brief["clean_returns"]["data"]
+    (position,) = data["position_results"]
+    assert position["account_ref"] == link["account_ref"]
+    assert position["isin"] == instrument["isin"]
+    assert position["instrument_ref"] == instrument["instrument_ref"]
+    assert position["pnl_kopecks"] == instrument["pnl"]["value"] == "2000"
+    assert position["known_result_kopecks"] == instrument["known_result"]["value"]
+    assert position["current_value_kopecks"] == instrument["current_value"]["value"]
+    assert position["closing_date"] == data["pending_deliveries"]["as_of"] == "2030-04-30"
+    (plan,) = data["pending_deliveries"]["items"]
+    assert plan["portfolio_account_ref"] == source["portfolio_account_ref"]
+    assert plan["instrument_ref"] == instrument["instrument_ref"]
+    assert plan["side"] == "buy" and Decimal(plan["quantity"]) == 1
+    assert plan["delivery_date"] == "2030-05-03" and plan["basis"] == "planned"
+    assert "awaiting_settlement" in plan["reason_codes"]
+    assert "trades_in_period" not in brief
+    for field in ("accounts", "purchases", "executions", "actual_payments", "execution_ref"):
+        assert field not in data and field not in position and field not in plan
+    assert ACCOUNT not in json.dumps(data)
+    assert len(json.dumps(data)) < len(json.dumps(detailed["clean_returns"]["data"]))
 
 
 @pytest.mark.parametrize("bond", [False, True])
@@ -1256,6 +1352,11 @@ def test_pending_delivery_cannot_hide_conflicting_inventory(database):
         item = sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]
         assert item["pnl"]["value"] is item["xirr"]["value"] is None
         assert item["reconciliation"]["quantity_matches"] is False
+        brief = _position_result(
+            sections["clean_returns"]["data"]["accounts"][0]["account_ref"], item
+        )
+        assert brief["pnl_kopecks"] is None
+        assert "accepted_quantity_mismatch" in brief["reason_codes"]
         assert item["buys"]["value"] == "10000"
         raw = read_instrument_returns(session, source_account=ACCOUNT).instruments[0]
         assert raw.months[0].total_kopecks is None

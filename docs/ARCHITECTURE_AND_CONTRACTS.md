@@ -15448,7 +15448,23 @@ keeps spending lines with no purchase lots. `include_purchases=true` selects
 and reference options. It selects `overview`, reducing the same validated
 snapshot to headline sections, amounts, coverage, limits and large purchases.
 It omits free-form snapshot notes, the expense ledger, trade and lot history,
-individual return records and the detailed catalogue. Missing detail by request implies no zero or data gap.
+full return records and the detailed catalogue. In the overview,
+`coverage.domains_scope=full_report` means that `coverage.domains`, warnings and
+field states describe the source report. `coverage.omitted_sections` names the
+sections removed by selection. Omission alone implies no zero or data gap.
+
+The overview keeps two projections in `sections.clean_returns.data`.
+`position_results` retains the source account, exact ISIN, dates, whether
+the position remained open at `closing_date`, valuation, P&L and its limits.
+`known_result_kopecks` can be partial and overlaps `pnl_kopecks`.
+`pending_deliveries` covers observed executions and prior-period settlements
+in the monthly trade section, through the earlier of snapshot and month end.
+Read `basis` with `delivery_date` to distinguish a future plan (`planned`),
+an unconfirmed delivery (`unconfirmed`) and a recorded delivery after that
+cutoff (`delivered_later`). Quantities on these
+rows do not increase or reduce the settled inventory at `as_of`. An empty
+list retains the trade coverage limits.
+
 POST adds the same reviewed comparison selection and revision.
 One read transaction builds both JSON files. Only the complete archive is
 returned. No spending history returns 404 and a changed comparison returns 409.
@@ -15529,10 +15545,14 @@ value at month end. Account
 valuation, return eligibility, bond prices and quote comparisons retain
 their regular requirements.
 
-Gold history currentness
-checks the dependencies of the FIFO calculation. `valuation_coverage` gives
-its confirmation horizon and the latest snapshot and price dates. The saved
-average-cost result stays separate. A carry reason requires explicit evidence.
+Gold history currentness checks the dependencies of the FIFO calculation.
+`valuation_coverage` gives its confirmation horizon and the latest snapshot
+and price dates. Each `gold_snapshots` row shows the latest closed valuation
+and saved average cost. Its `history_link` uses both file-local gold refs,
+or is null without a matching history. `snapshot_after_confirmed_history`
+compares the snapshot date to `confirmed_through` independently of the price
+date. An unconfirmed horizon leaves the comparison null. A newer valuation
+cannot extend FIFO history. A carry reason requires explicit evidence.
 
 Bond terms are evaluated by publication, effective dates and source.
 `retrospective_published` identifies any relevant facts checked later but
@@ -15547,9 +15567,9 @@ is local to the browser. No rating is written by the calculation.
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.12.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.14.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.13.0`](schemas/ai_financial_review.v3_13.schema.json) with
+[`3.15.0`](schemas/ai_financial_review.v3_15.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -15575,7 +15595,10 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.12.0`](schemas/ai_financial_review.v3_12.schema.json).
+**Ordinary download schema** [`3.14.0`](schemas/ai_financial_review.v3_14.schema.json).
+Saved [3.12.0](schemas/ai_financial_review.v3_12.schema.json) and
+[3.13.0](schemas/ai_financial_review.v3_13.schema.json) retain their strict
+schemas and freshness checks. The new fields are additive and optional.
 Saved [3.10.0](schemas/ai_financial_review.v3_10.schema.json), [3.11.0](schemas/ai_financial_review.v3_11.schema.json)
 and [spending 1.3.0](schemas/ai_spending_review.v1_3.schema.json) keep their original schemas.
 Saved [3.8.0](schemas/ai_financial_review.v3_8.schema.json), [3.9.0](schemas/ai_financial_review.v3_9.schema.json) and [spending 1.2.0](schemas/ai_spending_review.v1_2.schema.json) files retain their original contracts.
@@ -15590,17 +15613,24 @@ remain unchanged for reading and validating previously saved files. They do not
 advertise generation support. [C7](#c7) owns the current clean-return meaning.
 
 `monthly_capital_bridge` projects the Capital page's closed-report comparison.
-Its two breakdowns explain the same change on different bases. In the first,
-`other_changes` is the contribution of included debt movement. In the second,
-monthly flow, known market/valuation subtotals, physical gold and the residual
-reconcile to the same endpoints. Use each breakdown independently and read
-`passive_income_reference_only` alongside them. The reader supplies no separate
-stock/bond contribution split.
+Its two breakdowns explain the same change on different bases. Relative to
+the section data, `residual_paths.primary` points to `flow_breakdown.unexplained`
+after monthly flow, known market/valuation subtotals and physical gold.
+Converted from rubles to kopecks it matches `expense_reconciliation.latest_capital_change.report.unexplained_kopecks`
+for the same endpoints. `residual_paths.legacy` points to `breakdown.unexplained`
+after external flows, investment result and included debt movement. Keep both
+residuals separate. A missing primary value stays unknown. The diary scenario
+and `passive_income_reference_only` contribute no additional amounts here.
 
 `returns_summary` copies the Returns reader's per-account known clean-instrument
 result, portfolio inception annual XIRR (fraction), and the R08-03 selected closed
 window TWRR (percentage points). A null carries the applicable reason and each
 metric keeps its own dates. The clean subtotal is provisional and account-scoped.
+`returns_summary.data.account_links` maps each local source `account_ref`,
+including annual-only scopes, to the same `portfolio_account_ref` as the full
+clean account where present. A null link precludes a join by label or account
+type. For annual XIRR, `pnl_unit=integer_kopecks` applies to `pnl` and the
+fraction applies to `rate`. Never add or average percentages across accounts.
 
 `trades_in_period` selects canonical MyBroker executions by inclusive execution
 date. The amount is the observed trade amount in RUB, with the actual settlement
@@ -15610,6 +15640,14 @@ consecutive month ends. It compares only same-source RUB stock/fund unit prices
 on the snapshot dates. Missing endpoints and unproved bond nominal or price
 bases leave the comparison null. Native position valuations may have neither a
 saved unit quote nor a proven FIFO basis for the exact closing quantity.
+If a positive opening snapshot agrees with a complete monthly statement and
+reconciled deliveries prove a zero balance at month end without a closing
+snapshot, the comparison carries `closing_basis=proved_closed` and
+`reconciled_closing_quantity="0"`.
+The snapshot fields, quantity change and price comparison remain null.
+`position_closed_no_comparable_price` distinguishes this case from
+`closing_position_snapshot_missing`. Unresolved or conflicting evidence
+retains the missing-snapshot warning.
 
 `cross_account_concentration` groups by the canonical instrument identity using
 the eligible position inputs and gross liquid-assets denominator of the existing
@@ -15935,8 +15973,9 @@ field_states
 warnings
 ```
 
-`sections` always contains the same named sections. A section has
-`status`, sorted `reason_codes`, and `data`:
+The schema fixes the section set for each mode. The paired overview
+identifies omitted sections in `coverage`. Each section has a `status`,
+sorted `reason_codes` and `data`.
 
 - `included` means the authoritative source is available;
 - `partial` means the source is present but has explicit gaps or approximate
@@ -15947,7 +15986,7 @@ warnings
 An empty array inside an `included` section means that the available source has
 no persisted rows. It is not a synonym for an unavailable section.
 
-The required sections are:
+The main sections of the full report are listed below.
 
 1. `current_capital` — selected-period liquid assets, included debt, liquid
    capital net, month-local linked asset/debt pairs with current-snapshot debt
@@ -16116,8 +16155,9 @@ arrays. The saved canonical v1.3 instance continues to validate strictly.
 Version `2.0.0` changed only the source-analysis representation. By the Owner
 decision of 2026-11-08, generation of `1.5.0`, `1.6.0`, `2.0.0`, `2.1.0` and
 `3.0.0` is removed. Generation of `3.1.0` is superseded by `3.2.0` while its
-saved-file schema stays unchanged. Only `3.3.0` is generated through the single JSON download
-above; there is no version negotiation or fallback. Bundle/package formats
+saved-file schema stays unchanged. Version `3.3.0` is also a saved-file
+format. Current downloads use the versions specified above without version
+negotiation. Bundle/package formats
 are unchanged. The following v2 rules remain the saved-file reading contract.
 
 `source_payloads` stores exact already-allowlisted instrument metadata, endpoints,

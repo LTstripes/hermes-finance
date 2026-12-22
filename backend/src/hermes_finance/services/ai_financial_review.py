@@ -91,8 +91,10 @@ from hermes_finance.services.risk_allocation import DEFAULT_TOP_N
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-COMPARISON_VERSION = "3.13.0"
-SCHEMA_VERSION = "3.12.0"
+COMPARISON_VERSION = "3.15.0"
+SCHEMA_VERSION = "3.14.0"
+# Only known version strings can select a file under docs/schemas.
+_V3_MINORS = {f"3.{minor}.0": minor for minor in range(16)}
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -163,39 +165,14 @@ class AiFinancialReviewValidationError(RuntimeError):
 
 
 def _schema_path(version: str = SCHEMA_VERSION) -> Path:
-    filename = (
-        "ai_financial_review.v3_13.schema.json"
-        if version == COMPARISON_VERSION
-        else "ai_financial_review.v3_12.schema.json"
-        if version == SCHEMA_VERSION
-        else "ai_financial_review.v3_11.schema.json"
-        if version == "3.11.0"
-        else "ai_financial_review.v3_10.schema.json"
-        if version == "3.10.0"
-        else "ai_financial_review.v3_9.schema.json"
-        if version == "3.9.0"
-        else "ai_financial_review.v3_8.schema.json"
-        if version == "3.8.0"
-        else "ai_financial_review.v3_7.schema.json"
-        if version == "3.7.0"
-        else "ai_financial_review.v3_6.schema.json"
-        if version == "3.6.0"
-        else "ai_financial_review.v3_5.schema.json"
-        if version == "3.5.0"
-        else "ai_financial_review.v3_4.schema.json"
-        if version == "3.4.0"
-        else "ai_financial_review.v3_3.schema.json"
-        if version == "3.3.0"
-        else "ai_financial_review.v3_2.schema.json"
-        if version == "3.2.0"
-        else "ai_financial_review.v3_1.schema.json"
-        if version == "3.1.0"
-        else "ai_financial_review.v3.schema.json"
-        if version == "3.0.0"
-        else "ai_financial_review.v2.schema.json"
-        if version in ai_review_payloads.VERSIONS
-        else "ai_financial_review.schema.json"
-    )
+    if version in _V3_MINORS:
+        minor = _V3_MINORS[version]
+        suffix = f"_{minor}" if minor else ""
+        filename = f"ai_financial_review.v3{suffix}.schema.json"
+    elif version in ai_review_payloads.VERSIONS:
+        filename = "ai_financial_review.v2.schema.json"
+    else:
+        filename = "ai_financial_review.schema.json"
     for parent in Path(__file__).resolve().parents:
         candidate = parent / "docs" / "schemas" / filename
         if candidate.is_file():
@@ -214,9 +191,7 @@ def validate_ai_financial_review(report: dict[str, object]) -> None:
         Draft202012Validator(_schema(version), format_checker=FormatChecker()).validate(report)
         if version in ai_review_payloads.VERSIONS:
             ai_review_payloads.validate_source_payload_refs(report)
-        elif version in (SCHEMA_VERSION, COMPARISON_VERSION, "3.10.0", "3.11.0") and (
-            report["reading_notes"]["detail"] != "overview"
-        ):
+        elif _V3_MINORS.get(version, 0) >= 10 and report["reading_notes"]["detail"] != "overview":
             from hermes_finance.services.ai_compact_review import validate_freshness_refs
 
             validate_freshness_refs(report)

@@ -381,7 +381,7 @@ def test_closed_account_api_and_ai_share_values_and_guard_against_stale_selectio
             exported = client.post(EXPORT, json=selection)
             assert exported.status_code == 200, exported.text
             report = exported.json()
-            assert report["schema_version"] == "3.13.0"
+            assert report["schema_version"] == "3.15.0"
             item = report["sections"]["returns_summary"]["data"]["benchmark"]
             assert item.pop("account_ref").startswith("acct-")
             assert item == r
@@ -391,7 +391,7 @@ def test_closed_account_api_and_ai_share_values_and_guard_against_stale_selectio
                 ).status_code
                 == 409
             )
-            assert client.get(EXPORT).json()["schema_version"] == "3.12.0"
+            assert client.get(EXPORT).json()["schema_version"] == "3.14.0"
             gross = body | {"csv": CSV.replace(";net;", ";gross;")}
             refusal = client.post(API, json=gross).json()
             exported = client.post(
@@ -485,13 +485,13 @@ def closed_with_reference(tmp_path, monkeypatch):
         db.engine.dispose()
 
 
-@pytest.mark.parametrize("version", ["3.13.0", "3.12.0"])
+@pytest.mark.parametrize("version", ["3.15.0", "3.14.0"])
 def test_export_keeps_partial_reference_clocks_and_hides_private_fields(
     closed_with_reference, version
 ):
     db, key, now, earlier, uid = closed_with_reference
     with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
-        if version == "3.13.0":
+        if version == "3.15.0":
             body = dict(account_id=key, start=str(START), end=str(END), csv=CSV)
             revision = client.post(API, json=body).json()["revision"]
             response = client.post(EXPORT, json=body | {"revision": revision})
@@ -535,6 +535,35 @@ def test_export_keeps_partial_reference_clocks_and_hides_private_fields(
         target[field] = "2031-02-01"
         with pytest.raises(AiFinancialReviewValidationError):
             validate_ai_financial_review(malformed)
+
+    # Recreate the previous saved format with its own strict field set and
+    # freshness checks. Neither the benchmark nor the ordinary schema changes.
+    saved = "3.13.0" if version == "3.15.0" else "3.12.0"
+    report["schema_version"] = saved
+    report["$schema"] = report["$schema"].replace(version, saved)
+    with pytest.raises(AiFinancialReviewValidationError):
+        validate_ai_financial_review(report)
+    sections = report["sections"]
+    for point in sections["historical_dynamics"]["data"]["history"]:
+        for key in (
+            "expense_basis",
+            "salary_net_basis",
+            "payroll_check",
+            "cash_flow_comparability",
+        ):
+            point.pop(key, None)
+    summary = sections["returns_summary"]["data"]
+    summary.pop("account_links")
+    summary["annual_xirr"].pop("pnl_unit")
+    annual = sections["clean_returns"]["data"]["annual_return"]
+    for row in (annual["portfolio"], *annual["accounts"]):
+        row.pop("pnl_unit")
+    if bridge := sections["monthly_capital_bridge"]["data"]:
+        bridge.pop("residual_paths")
+    validate_ai_financial_review(report)
+    record["freshness_ref"] = len(report["reading_notes"]["freshness_profiles"])
+    with pytest.raises(AiFinancialReviewValidationError):
+        validate_ai_financial_review(report)
 
 
 def test_recurring_units_round_once_and_allow_exact_full_withdrawal():

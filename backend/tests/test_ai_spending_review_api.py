@@ -100,6 +100,19 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
             paired_months(first, brief)
         assert compact["expense_reconciliation"] == first["expense_reconciliation"]
         assert compact["warnings"] == first["warnings"]
+        assert compact["coverage"] == {
+            "domains": first["coverage"]["domains"],
+            "domains_scope": "full_report",
+            "omitted_sections": sorted(first["sections"].keys() - compact["sections"].keys()),
+        }
+        assert "trades_in_period" in compact["coverage"]["omitted_sections"]
+        assert compact["coverage"]["domains"]["trades_in_period"]["status"] == "partial"
+        assert "omitted_sections" in compact["reading_notes"]["guide"]
+        assert "flow_breakdown.unexplained" in compact["reading_notes"]["guide"]
+        with pytest.raises(AiFinancialReviewValidationError):
+            validate_ai_financial_review(
+                compact | {"coverage": compact["coverage"] | {"omitted_sections": []}}
+            )
         assert compact["sections"]["current_capital"] == first["sections"]["current_capital"]
         assert "trades_in_period" not in compact["sections"]
         assert "accounts" not in compact["sections"]["clean_returns"]["data"]
@@ -495,7 +508,7 @@ def _read_zip(response):
         financial, spending = [json.loads(bundle.read(name)) for name in bundle.namelist()]
     schemas = Path(__file__).resolve().parents[2] / "docs" / "schemas"
     for data, schema in (
-        (financial, "ai_financial_review.v3_12"),
+        (financial, "ai_financial_review.v3_14"),
         (spending, "ai_spending_review.v1_4"),
     ):
         spec = json.loads((schemas / (schema + ".schema.json")).read_text(encoding="utf-8"))

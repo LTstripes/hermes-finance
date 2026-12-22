@@ -296,6 +296,7 @@ def test_ai_gold_snapshot_is_present_without_dated_history(source):
     assert len(data["gold_snapshots"]) == 1
     row = data["gold_snapshots"][0]
     assert row["name"] == "Synthetic gold" and row["account_name"] == "Synthetic vault"
+    assert row["history_link"] is None
     assert row["cost_basis"]["value"] == "2700000"
     assert row["split_status"] == "unknown"
     assert economic_rows(database) == before
@@ -323,6 +324,7 @@ def test_export_gold_coverage_and_carry_reason_are_not_inferred(source, carry):
     assert coverage["price_date"] == snapshot["price_date"] == "2033-03-29"
     assert coverage["snapshot_date"] == snapshot["snapshot_date"] == "2033-03-31"
     assert coverage["days_to_latest_snapshot"] == 2
+    assert snapshot["history_link"]["snapshot_after_confirmed_history"] is False
     assert coverage["reason_codes"] == ["gold_latest_snapshot_uses_earlier_price"]
     for row in (position, coverage, snapshot):
         assert row["price_carry_reason"] == (None if carry == "private-text" else carry)
@@ -360,6 +362,13 @@ def test_new_gold_snapshot_needs_confirmed_history_not_average_cost(source):
     assert coverage["reason_codes"] == ["gold_price_after_confirmed_history"]
     assert history["valuation_date"] == "2033-03-29"
     assert history["total_result"]["value"] == "950000"
+    assert snapshot["history_link"] == {
+        "account_ref": history["account_ref"],
+        "instrument_ref": history["instrument_ref"],
+        "confirmed_through": "2033-03-31",
+        "snapshot_after_confirmed_history": True,
+    }
+    assert snapshot["current_value"]["value"] == "3600000"
     assert snapshot["cost_method"] == "saved_average_cost"
     assert snapshot["cost_basis"]["value"] == "3510000"
     assert coverage["cost_method"] == "clean_gold_fifo"
@@ -374,7 +383,8 @@ def test_new_gold_snapshot_needs_confirmed_history_not_average_cost(source):
         ),
         "continued",
     )
-    updated, _ = read()
+    updated, latest = read()
+    assert latest["history_link"]["snapshot_after_confirmed_history"] is False
     assert updated["valuation_coverage"]["reason_codes"] == []
     assert updated["valuation_coverage"]["days_to_latest_snapshot"] == 0
     assert updated["total_result"]["value"] == "1400000"
