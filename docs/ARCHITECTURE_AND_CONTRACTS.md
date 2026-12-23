@@ -15565,8 +15565,9 @@ fresh clean prices with a stable basis and no amortization may trigger an
 early rating reminder at an explicitly selected percentage. The preference
 is local to the browser. No rating is written by the calculation.
 The card and both export routes accept the same optional `drop_threshold_percent`
-query value. Omission means unavailable, `off` an explicit opt-out. Only
-3, 5, 10, 15 and 20 are supported. Read `price_signal.status`, `evaluated_on`
+query value. Omission means unavailable, `off` an explicit opt-out. The API
+accepts integer percentages from 1 to 100. The browser offers 3, 5, 10, 15
+and 20. Read `price_signal.status`, `evaluated_on`
 and the comparison gaps together. An unperformed check leaves
 `early_rating_check` null. A comparable drop equal to the threshold qualifies.
 Keep the outlook and its date on the rated object. `agency_review_due_on`

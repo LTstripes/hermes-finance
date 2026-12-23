@@ -542,6 +542,15 @@ def test_export_keeps_partial_reference_clocks_and_hides_private_fields(
     month = summary["statement_month"]
     assert month is not None
     month.pop("cash_reconciliation")
+    expenses = report["expense_reconciliation"]
+    for entry in expenses["months"]:
+        financial = entry["analysis"]["financial"]
+        financial.pop("cashback_checks")
+        for credit in financial.get("bank_credits", []):
+            credit.pop("reward_status", None)
+    if change := expenses["latest_capital_change"]:
+        change.pop("snapshot_coverage")
+        change.pop("statement_comparison")
     original = "3.17.0" if version == "3.19.0" else "3.16.0"
     report["schema_version"] = original
     report["$schema"] = report["$schema"].replace(version, original)
