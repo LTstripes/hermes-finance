@@ -968,7 +968,8 @@ def test_owner_recheck_keeps_outlook_and_resolves_only_the_agency_deadline(clien
 
 
 @pytest.mark.parametrize("replacement", [{"value": "C"}, {"source": "https://agency.example/new"}])
-def test_rating_outlook_stays_with_its_publication(client, replacement):
+@pytest.mark.parametrize("legacy", [{}, {"outlook": "Stable"}])
+def test_rating_outlook_stays_with_its_publication(client, replacement, legacy):
     client.app.state.quote_preview_clock = lambda: date(2030, 2, 20)
     rating = dict(agency="Agency", value="BBB", date="2030-01-08", source="https://agency.example/")
     original = rating | dict(
@@ -976,7 +977,7 @@ def test_rating_outlook_stays_with_its_publication(client, replacement):
     )
     _save(client, checked="2030-01-11", issuer_ratings=[original])
     assert _record(client)["agency_review_due_on"] == "2030-02-06"
-    _save(client, checked="2030-02-07", issuer_ratings=[rating])
+    _save(client, checked="2030-02-07", issuer_ratings=[rating | legacy])
     rechecked = _record(client)
     assert rechecked["current"]["rating.issuer.agency"]["outlook_date"] == "2030-01-10"
     assert rechecked["agency_review_due_on"] is None

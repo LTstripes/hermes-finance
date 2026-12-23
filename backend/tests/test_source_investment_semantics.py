@@ -140,7 +140,7 @@ SEMANTIC_MODULES = (
 # The stored proof operands, source classifications and rates remain unchanged.
 SEMANTICS_PIN = (
     "source_investment_semantics_v38",
-    "fff4a258f4396d60ea1f0913e3a421035960499cc3cad23c8caaa024c4955e0f",
+    "1ddb0c33817cf21487c01bb11eca822a1aec23bf1640f66481fa89e504612215",
 )
 
 

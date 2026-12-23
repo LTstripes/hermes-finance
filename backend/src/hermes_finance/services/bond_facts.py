@@ -229,8 +229,7 @@ def _rating_publication(rating, previous):
         previous
         and previous.source == rating.source
         and not rating.withdrawn
-        and not rating.outlook
-        and not rating.review_due_on
+        and not rating.outlook_date
     ):
         saved = fact_value(previous)
         # Rechecking the same rating without its optional later outlook must
@@ -238,6 +237,11 @@ def _rating_publication(rating, previous):
         if (
             not saved.get("withdrawn")
             and saved.get("value") == rating.value
+            and (rating.outlook is None or rating.outlook == saved.get("outlook"))
+            and (
+                rating.review_due_on is None
+                or str(rating.review_due_on) == saved.get("review_due_on")
+            )
             and saved["date"] == str(rating.date)
             and previous.published_on
             and saved.get("outlook_date") == str(previous.published_on)
