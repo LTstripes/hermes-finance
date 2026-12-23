@@ -167,6 +167,7 @@ function setup({
 
 afterEach(() => {
   cleanup();
+  localStorage.removeItem("hermes.bonds.ratingCheckDrop");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -503,21 +504,29 @@ describe("UI v2 Data files", () => {
     });
     const { fetchMock, mount } = setup({});
     mount();
+    localStorage.setItem("hermes.bonds.ratingCheckDrop", "5");
     await user.click(await screen.findByRole("button", { name: "Полная пара" }));
     expect(await screen.findByText(/hermes-pair.zip/)).toBeInTheDocument();
     expect(anchor).toHaveBeenCalledTimes(1);
     expect(anchor.mock.instances[0]).toHaveAttribute("download", "hermes-pair.zip");
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/export/ai-reviews/zip?include_purchases=true",
+      "/api/export/ai-reviews/zip?include_purchases=true&drop_threshold_percent=5",
       expect.objectContaining({ method: "GET" }),
     );
     await user.click(screen.getByLabelText(/Включить историю покупок бумаг/));
     await user.click(screen.getByLabelText(/Подробный справочник/));
+    localStorage.setItem("hermes.bonds.ratingCheckDrop", "10");
     await user.click(screen.getByRole("button", { name: "Краткая пара" }));
     expect(await screen.findByText(/hermes-pair.zip/)).toBeInTheDocument();
     expect(anchor).toHaveBeenCalledTimes(2);
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/export/ai-reviews/zip?overview=true",
+      "/api/export/ai-reviews/zip?overview=true&drop_threshold_percent=10",
+      expect.objectContaining({ method: "GET" }),
+    );
+    localStorage.setItem("hermes.bonds.ratingCheckDrop", "");
+    await user.click(screen.getByRole("button", { name: "Выгрузить отчёт для AI" }));
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("drop_threshold_percent=off"),
       expect.objectContaining({ method: "GET" }),
     );
   });

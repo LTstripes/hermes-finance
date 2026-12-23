@@ -18,6 +18,7 @@ from hermes_finance.services.ai_financial_review import (
 )
 from hermes_finance.services.ai_spending_review import assemble_ai_spending_review
 from hermes_finance.services.benchmark import ExportInput
+from hermes_finance.services.bond_ratings import DropThreshold
 
 
 class NoSpendingHistory(LookupError):
@@ -126,6 +127,7 @@ def assemble_review_pair(
     detailed_reference: bool = False,
     benchmark_selection: ExportInput | None = None,
     overview: bool = False,
+    drop_threshold_percent: DropThreshold = None,
 ) -> tuple[str, bytes]:
     if overview:
         include_purchases = detailed_reference = False
@@ -135,6 +137,7 @@ def assemble_review_pair(
         include_purchases=include_purchases,
         detailed_reference=detailed_reference,
         benchmark_selection=benchmark_selection,
+        drop_threshold_percent=drop_threshold_percent,
     )
     spending = assemble_ai_spending_review(
         session, generated_at=financial["metadata"]["generated_at"]

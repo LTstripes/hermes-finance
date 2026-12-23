@@ -20,7 +20,7 @@ START, END = date(2029, 12, 31), date(2030, 1, 31)
 NAMES = ["1234567", "7654321"]
 
 
-def save_joint_month(database, monkeypatch):
+def save_joint_month(database, monkeypatch, *, postings=None):
     # As in a monthly save, the two XML statements have different native accounts
     # and one common PDF. Only the extraction of the synthetic PDF is stubbed.
     report = InvestmentReport(
@@ -38,10 +38,12 @@ def save_joint_month(database, monkeypatch):
     monkeypatch.setattr(source_report_preview, "extract_pdf_text_layer", lambda _: None)
     monkeypatch.setattr(source_report_preview, "parse_investment_report", lambda *_: report)
     xml = investment_original()
-    originals = [
-        (FILENAME.replace(NAMES[0], name), xml.replace(NAMES[0].encode(), name.encode()))
-        for name in NAMES
-    ]
+    originals = []
+    for name in NAMES:
+        document = xml.replace(NAMES[0].encode(), name.encode())
+        originals.append(
+            (FILENAME.replace(NAMES[0], name), postings(document, name) if postings else document)
+        )
     for index, (filename, raw) in enumerate(originals):
         with database.session_factory() as session:
             source_intake.save_intake(
@@ -114,6 +116,96 @@ def _proof(i, opening, closing, *flows):
             "pnl": {"value": str(closing - opening - positive + negative)},
         },
     }
+
+
+@pytest.mark.parametrize("missing_opening", [False, True])
+def test_both_pairs_compare_only_identical_statement_accounts(
+    database, monkeypatch, missing_opening
+):
+    from fastapi.testclient import TestClient
+    from test_ai_analysis_bundle_export import _forbid_sql_writes
+    from test_ai_spending_review_api import _read_zip
+    from test_investment_review_service import _position, _second_account
+    from test_spending_diary import md_file, upload
+
+    from hermes_finance.main import create_app
+    from hermes_finance.services.cash import create_cash_balance
+    from hermes_finance.services.reporting_months import create_reporting_month
+
+    with database.session_factory() as session:
+        second = _second_account(session)
+        upload(session, md_file(month="2030-01"), month="2030-01", source="manual_md")
+        session.commit()
+    source = save_joint_month(database, monkeypatch)
+    with database.session_factory() as session:
+        for day in (START, END):
+            month = create_reporting_month(
+                session, year=day.year, month=day.month, snapshot_date=day
+            )
+            for account_id in (1, second):
+                if day == START and missing_opening and account_id == second:
+                    continue
+                create_cash_balance(
+                    session,
+                    reporting_month_id=month.id,
+                    account_id=account_id,
+                    name="Synthetic",
+                    amount="0" if day == START else "990",
+                )
+                if day == END:
+                    _position(session, month, account_id=account_id, quantity="10", price="110")
+            month.status = "closed"
+            session.commit()
+    with TestClient(create_app(database)) as client, _forbid_sql_writes(database.engine):
+        url = "/api/export/ai-reviews/zip"
+        full, _ = _read_zip(client.get(url, params={"include_purchases": True}))
+        overview, _ = _read_zip(client.get(url, params={"overview": True}))
+    for report in (full, overview):
+        statement = report["sections"]["returns_summary"]["data"]["statement_month"]
+        assert statement["pnl_kopecks"] == "18000", statement
+        assert statement["modified_dietz_return"] and statement["xirr_period_return"]
+        cash = statement["cash_reconciliation"]
+        assert cash["total"]["closing_kopecks"] == 198000
+        assert cash["total"]["difference_kopecks"] == 0
+        assert cash["total"]["net_flow_kopecks"] == int(statement["net_flow_kopecks"]) == 400000
+        assert not any(
+            v in json.dumps(cash) for v in (*NAMES, source.sha256, "joint-month", FILENAME)
+        )
+        for row in cash["accounts"]:
+            assert row["balance"]["trade_settlement_kopecks"] == -100000
+            assert row["balance"]["trade_commission_kopecks"] == -1000
+            assert row["balance"]["difference_kopecks"] == 0
+            assert row["movements"] == [
+                dict(
+                    date="2030-01-17",
+                    kind="other_deposit",
+                    amount_kopecks=200000,
+                    status="assumed",
+                    basis="default_rule",
+                )
+            ]
+        latest = report["expense_reconciliation"]["latest_capital_change"]
+        assert len(report["sections"]["historical_dynamics"]["data"]["history"]) == 2
+        assert latest["snapshot_coverage"] == dict(
+            opening="partial" if missing_opening else "complete",
+            closing="complete",
+            missing_accounts_changed=missing_opening,
+        )
+        check = latest["statement_comparison"]
+        assert check["market_change_status"] == "unavailable"
+        assert (
+            report["sections"]["monthly_capital_bridge"]["data"]["flow_breakdown"][
+                "investment_market_change"
+            ]["amount"]
+            is None
+        )
+        if missing_opening:
+            assert "snapshot_coverage_changed" in check["reason_codes"]
+            assert check["bridge"] is latest["residual_split"] is None
+        else:
+            assert check["bridge"]["investment_residual_kopecks"] == 418000
+            assert check["bridge"]["external_less_known_transfers_kopecks"] == 400000
+            assert "capital_investment_flows_unproven" in check["market_reason_codes"]
 
 
 @pytest.fixture
@@ -191,6 +283,285 @@ def test_no_flows_and_single_analytical_adjustment(calculate):
     assert result["closing_kopecks"] == "21000"
     assert result["pnl_kopecks"] == "900"
     assert Decimal(result["modified_dietz_return"]) == Decimal("0.045")
+
+
+def test_statement_explains_residual_without_reclassifying_it(calculate):
+    from hermes_finance.services.ai_capital_evidence import _statement_comparison, split_residual
+
+    reports = [_proof(0, 40000, 52000, (10, 10000), (12, 500)), _proof(1, 60000, 60000)]
+    reports[0]["interval"]["external_flows"][1]["status"] = "assumed"
+    statement = calculate(reports)
+    assert statement["pnl_kopecks"] == "1500" and "assumed_flow" in statement["reason_codes"]
+    positions = [
+        dict(account_ref=ref, start_kopecks=a, end_kopecks=b, delta_kopecks=b - a)
+        for ref, a, b in [("a", 40000, 52000), ("b", 60000, 60000)]
+    ]
+    accounts = [
+        dict(
+            portfolio_account_ref=p["account_ref"],
+            opening_value_kopecks=p["start_kopecks"],
+            closing_value_kopecks=p["end_kopecks"],
+        )
+        for p in positions
+    ]
+    latest = {
+        "from": str(START),
+        "to": str(END),
+        "partial": False,
+        "snapshot_coverage": dict(
+            opening="complete", closing="complete", missing_accounts_changed=False
+        ),
+        "investment_accounts": positions,
+        "capital_delta_kopecks": 12000,
+        "report": dict(monthly_flow_kopecks=1000, unexplained_kopecks=11000),
+        "steps": [dict(code="flow", report_kopecks=1000)],
+    }
+    part = dict(amount=None, items=[], reason_codes=["capital_investment_flows_unproven"])
+    sections = dict(
+        monthly_capital_bridge=dict(
+            data=dict(
+                period_start="2030-01-01",
+                period_end=str(END),
+                flow_breakdown=dict(
+                    investment_market_change=part,
+                    investment_valuation_difference=part,
+                    physical_gold_revaluation=part,
+                ),
+            )
+        ),
+        trades_in_period=dict(data=None),
+    )
+    crossing = dict(
+        day="2030-01-10",
+        direction="contribution",
+        account_amount_kopecks="10000",
+        bank_matched=True,
+    )
+    flow = dict(
+        months=[
+            dict(
+                period="2030-01",
+                closed=True,
+                accounts=[
+                    dict(account_ref="a", cash="unknown", in_kind="zero", crossings=[crossing]),
+                    dict(account_ref="b", cash="zero", in_kind="zero", crossings=[]),
+                ],
+            )
+        ],
+        income_routes=dict(
+            period="2030-01",
+            balanced=True,
+            payments=[dict(account_ref="a", received_kopecks="1000", payment_basis="broker_money")],
+        ),
+    )
+    split = latest["residual_split"] = split_residual(latest, sections, flow, [])
+    result = _statement_comparison(latest, sections, statement, accounts)
+    assert result["market_change_status"] == "unavailable"
+    assert result["bridge"] == dict(
+        statement_delta_kopecks=12000,
+        pnl_after_known_payouts_kopecks=500,
+        external_less_known_transfers_kopecks=500,
+        analytical_adjustment_kopecks=0,
+        assigned_revaluation_kopecks=0,
+        investment_residual_kopecks=1000,
+    )
+    assert split["investment_residual_kopecks"] + split["remaining_residual_kopecks"] == 11000
+    assert _statement_comparison(latest, sections, statement, [accounts[0]] * 2)["bridge"] is None
+    mismatch = statement | dict(opening_date="2029-11-30")
+    assert _statement_comparison(latest, sections, mismatch, accounts)["bridge"] is None
+    accounts[0]["opening_value_kopecks"] += 1
+    accounts[1]["opening_value_kopecks"] -= 1
+    assert _statement_comparison(latest, sections, statement, accounts)["bridge"] is None
+
+
+def test_confirmed_gift_and_separate_charges_use_only_bound_postings(database):
+    from test_broker_statement_evidence import accept_bookkeeping, existing_statement
+    from test_october_returns_service import _accept_money
+
+    from hermes_finance.services import ai_statement_cash as cash
+    from hermes_finance.services.source_monthly_returns import source_read_snapshot
+
+    client, scope, raw, source = existing_statement(database, gift=True, gift_amount="30")
+    with database.session_factory() as session:
+        saved = source_intake.save_intake(
+            session, document=raw, filename=FILENAME, request_id="gift"
+        )
+        view = source_intake.read_intake(session, saved["intake_id"])
+    accept_bookkeeping(client, scope, raw, source)
+    _accept_money(client, source, raw, confirmed=True)
+    before = snapshot(database)
+    plan = dict(
+        source_account=NAMES[0], source_sha256=view["document_sha256"], intake_id=view["id"]
+    )
+    interval = _proof(0, 100000, 103000, (23, 3000))["interval"]
+    with database.session_factory() as session, source_read_snapshot(session):
+        row = cash._account_cash(session, plan, interval, "source-account-1", {})
+        assert row["movements"] == [
+            dict(
+                date="2030-01-23",
+                amount_kopecks=3000,
+                kind="broker_bonus",
+                basis="broker_bonus_receipt",
+                status="confirmed",
+            )
+        ]
+        amounts = row["balance"]
+        assert amounts["difference_kopecks"] == 0
+        assert amounts["trade_settlement_kopecks"] == 199300
+        assert amounts["accrued_interest_kopecks"] == 700
+        assert amounts["coupon_kopecks"] == 1000
+        assert amounts["dividend_kopecks"] == 0
+        assert amounts["trade_commission_kopecks"] == -490
+        assert amounts["settlement_fee_kopecks"] == -125
+        assert amounts["personal_deposit_kopecks"] == 0
+        interval["external_flows"] *= 2
+        assert cash._account_cash(session, plan, interval, "source-account-1", {}) is None
+    assert snapshot(database) == before
+
+
+def test_two_account_cash_difference_is_bonus_less_settlement_charge(database, monkeypatch):
+    from xml.etree import ElementTree as ET
+
+    from test_broker_statement_evidence import add_synthetic_posting
+
+    from hermes_finance.services import ai_statement_cash as cash
+    from hermes_finance.services import source_return_evidence
+
+    def postings(xml, name):
+        if name == NAMES[0]:
+            return add_synthetic_posting(xml, "Перевод", "Подарок по акции", "30", "2030-01-23")
+        # This account had opening cash instead of a personal deposit.
+        root = ET.fromstring(xml)
+        root.find(".//{MyBroker}Details[@active_name='RUB']").set("income_rest", "2000")
+        rows = root.find(".//{MyBroker}rn_Collection")
+        rows.remove(rows[-1])
+        return add_synthetic_posting(
+            ET.tostring(root),
+            "Комиссия",
+            "Банка по исполнению расчетов на ФР (МБ и СПБ) за 22.01.2030 (ставка по тарифу 0,02%).",
+            "-4",
+            "2030-01-22",
+        )
+
+    # Simulate only the external receipt checks. The previous test uses the
+    # real archived bonus receipt. The statements and all cash reads are real.
+    monkeypatch.setattr(
+        source_return_evidence, "effective_bonus", lambda s, source, r: r["amount"] == "30"
+    )
+    monkeypatch.setattr(
+        cash, "_owner_deposits", lambda s, v, f: {2} if len(v["document"]["money"]) == 4 else set()
+    )
+    save_joint_month(database, monkeypatch, postings=postings)
+    with database.session_factory() as session:
+        statement = service.build_portfolio_dietz(
+            session,
+            month_end=END,
+            statement_refs={
+                "source:" + name + "-000": f"source-account-{i}" for i, name in enumerate(NAMES, 1)
+            },
+        )
+    assert statement["net_flow_kopecks"] == "203000", statement
+    reconciliation = statement["cash_reconciliation"]
+    first, second = reconciliation["accounts"]
+    assert [m["kind"] for m in first["movements"]] == ["personal_deposit", "broker_bonus"]
+    assert not second["movements"]
+    a, b, total = first["balance"], second["balance"], reconciliation["total"]
+    assert a["broker_bonus_kopecks"] == 3000 and b["settlement_fee_kopecks"] == -400
+    assert total["net_flow_kopecks"] - total["personal_deposit_kopecks"] == 3000
+    for balance, omitted in ((a, 3000), (b, -400), (total, 2600)):
+        incomplete = (
+            balance["closing_kopecks"]
+            - balance["opening_kopecks"]
+            - balance["personal_deposit_kopecks"]
+            - balance["trade_commission_kopecks"]
+            - balance["trade_settlement_kopecks"]
+        )
+        assert incomplete == omitted
+        assert balance["difference_kopecks"] == 0
+
+
+def test_execution_components_do_not_create_additional_cash_legs():
+    from hermes_finance.services.ai_capital_evidence import _execution_basis
+
+    trades = dict(
+        period_start="2030-01-01",
+        period_end=str(END),
+        settlements_from_prior_period=[],
+        items=[
+            dict(
+                state="settled",
+                account_ref="a",
+                currency="RUB",
+                settlement_date=str(END),
+                commission=dict(value=amount, included_in_amount=included),
+            )
+            for amount, included in [("2.00", True), ("1.15", False), ("0.35", None), (None, None)]
+        ],
+    )
+    assert _execution_basis(trades, "2030-01-01", str(END), "a") == dict(
+        included_kopecks=200, separate_kopecks=115, unknown_basis_kopecks=35, missing_amounts=1
+    )
+    assert _execution_basis(trades, "2030-01-01", str(END), "b") is None
+
+
+def test_personal_deposit_requires_the_bound_owner_receipt(database):
+    from test_historical_source_xirr import accept_inputs, prepare, source_document
+
+    from hermes_finance.services import ai_statement_cash as cash
+    from hermes_finance.services.source_monthly_returns import source_read_snapshot
+
+    amounts = ("100.00",)
+    with database.session_factory() as session:
+        prepared = prepare(session, amounts=amounts)
+        accept_inputs(session, prepared, endpoints=False, coverage=False)
+        raw = source_document(value="1100.00", amounts=amounts)
+        result = source_intake.save_intake(
+            session, document=raw, filename=FILENAME, request_id="personal"
+        )
+    with database.session_factory() as session, source_read_snapshot(session):
+        view = source_intake.read_intake(session, result["intake_id"])
+        (event,) = cash.flow_authority.history(session, START, END)
+        assert not event["reasons"]
+        funding = {event["flow_id"]: event}
+        assert cash._owner_deposits(session, view, funding) == {0}
+        assert not cash._owner_deposits(session, view, {})
+        assert not cash._owner_deposits(session, view | dict(document_sha256="0" * 64), funding)
+
+
+def test_internal_transfers_cancel_without_changing_external_inputs(database, monkeypatch):
+    from test_broker_statement_evidence import add_synthetic_posting
+
+    def postings(xml, name):
+        return add_synthetic_posting(
+            xml,
+            "Внутренний перевод",
+            "со счета 1234567-000 на счет 7654321-000",
+            "-10" if name == NAMES[0] else "10",
+            "2030-01-19",
+        )
+
+    save_joint_month(database, monkeypatch, postings=postings)
+    with database.session_factory() as session:
+        result = service.build_portfolio_dietz(
+            session,
+            month_end=END,
+            statement_refs={
+                "source:" + name + "-000": f"source-account-{i}" for i, name in enumerate(NAMES, 1)
+            },
+        )
+    assert result["flow_dates"] == ["2030-01-17"]
+    cash = result["cash_reconciliation"]
+    assert cash["total"]["net_flow_kopecks"] == 400000
+    assert cash["total"]["internal_transfer_kopecks"] == 0
+    for row, signed in zip(cash["accounts"], [-1000, 1000], strict=True):
+        assert row["balance"]["internal_transfer_kopecks"] == signed
+        assert row["movements"][-1] == dict(
+            date="2030-01-19",
+            amount_kopecks=signed,
+            status="confirmed",
+            kind="internal_transfer",
+            basis="reciprocal_postings",
+        )
 
 
 @pytest.mark.parametrize(

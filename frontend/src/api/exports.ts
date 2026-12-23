@@ -1,3 +1,4 @@
+import { addThreshold } from "../lib/bondThreshold";
 import type { BenchmarkExport } from "./benchmark";
 import { type ApiDownload, apiDownload, apiRequest } from "./client";
 
@@ -48,6 +49,7 @@ export function downloadAiFinancialReviewJson(
   const params = new URLSearchParams();
   if (includePurchases) params.set("include_purchases", "true");
   if (detailedReference) params.set("detailed_reference", "true");
+  addThreshold(params);
   const query = params.size ? `?${params}` : "";
   return apiDownload(`/api/export/ai-financial-review/json${query}`, {
     method: comparison ? "POST" : "GET",
@@ -67,6 +69,7 @@ export function downloadAiReviewsZip(
   if (overview) params.set("overview", "true");
   if (includePurchases && !overview) params.set("include_purchases", "true");
   if (detailedReference && !overview) params.set("detailed_reference", "true");
+  addThreshold(params);
   const query = params.size ? `?${params}` : "";
   return apiDownload(`/api/export/ai-reviews/zip${query}`, {
     method: comparison ? "POST" : "GET",

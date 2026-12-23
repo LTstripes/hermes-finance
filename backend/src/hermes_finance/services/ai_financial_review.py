@@ -48,6 +48,7 @@ from hermes_finance.services.ai_source_returns import (
     canonical_reason_code,
     decimal_quantity,
 )
+from hermes_finance.services.bond_ratings import DropThreshold
 from hermes_finance.services.cash import list_cash_balances
 from hermes_finance.services.comments import list_monthly_comments
 from hermes_finance.services.debts import list_debts
@@ -91,10 +92,10 @@ from hermes_finance.services.risk_allocation import DEFAULT_TOP_N
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-COMPARISON_VERSION = "3.17.0"
-SCHEMA_VERSION = "3.16.0"
+COMPARISON_VERSION = "3.19.0"
+SCHEMA_VERSION = "3.18.0"
 # Only known version strings can select a file under docs/schemas.
-_V3_MINORS = {f"3.{minor}.0": minor for minor in range(18)}
+_V3_MINORS = {f"3.{minor}.0": minor for minor in range(20)}
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -2022,6 +2023,7 @@ def assemble_ai_financial_review(
     include_purchases: bool = False,
     benchmark_selection=None,
     detailed_reference: bool = False,
+    drop_threshold_percent: DropThreshold = None,
 ) -> dict[str, object]:
     """Compose the canonical AI financial review from accepted read models."""
 
@@ -2314,7 +2316,10 @@ def assemble_ai_financial_review(
     }
 
     with source_read_snapshot(session):
-        from hermes_finance.services.ai_review_clean_returns import review_clean_returns
+        from hermes_finance.services.ai_review_clean_returns import (
+            review_clean_returns,
+            source_account_refs,
+        )
         from hermes_finance.services.clean_instrument_return import read_clean_overview
         from hermes_finance.services.portfolio_annual_return import read_annual_return
         from hermes_finance.services.returns_overall import read_clean_overall
@@ -2632,7 +2637,11 @@ def assemble_ai_financial_review(
     )
     statement_month = None
     if current_month.status == "closed" and current_month.snapshot_date is not None:
-        statement_month = build_portfolio_dietz(session, month_end=current_month.snapshot_date)
+        statement_month = build_portfolio_dietz(
+            session,
+            month_end=current_month.snapshot_date,
+            statement_refs=source_account_refs(clean_overview, clean_overall["annual_return"]),
+        )
         for key in ("modified_dietz_return", "xirr_period_return", "xirr_annualized_return"):
             statement_month[key] = display_fraction(statement_month[key])
     sections["returns_summary"]["data"]["statement_month"] = statement_month
@@ -2674,7 +2683,10 @@ def assemble_ai_financial_review(
         enrich_flow_review(session, report, **context)
     enrich_diary_financial(session, report, cash_results=cash_results)
     report["bond_review"] = bond_report(
-        session, **context, today=evaluated_on or current_month.snapshot_date
+        session,
+        **context,
+        today=evaluated_on or current_month.snapshot_date,
+        drop_threshold_percent=drop_threshold_percent,
     )
     report["savings"] = savings_report(session, current_month, account_ref_by_id)
     report = with_short_names(session, report)

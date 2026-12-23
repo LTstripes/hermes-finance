@@ -1,6 +1,7 @@
 """Explain offsetting movements without inventing a market result or altering a close."""
 
 from collections import Counter
+from datetime import date, timedelta
 
 from hermes_finance.domain import RubleAmount
 
@@ -30,7 +31,7 @@ def _transfer_counts(operations):
     )
 
 
-def _trade_fees(trades, start, end, refs):
+def _settled_fees(trades, start, end, refs):
     fees = []
     if trades and trades["period_start"] == start and trades["period_end"] == end:
         fees = [
@@ -42,12 +43,38 @@ def _trade_fees(trades, start, end, refs):
             and t["settlement_date"]
             and start <= t["settlement_date"] <= end
         ]
+    return fees
+
+
+def _trade_fees(trades, start, end, refs):
+    fees = _settled_fees(trades, start, end, refs)
     known = [RubleAmount.from_api(f["value"]).kopecks for f in fees if f["value"] is not None]
     return dict(
         settlements=len(fees),
         known=len(known),
         inclusion_unknown=sum(f["included_in_amount"] is None for f in fees),
         known_kopecks=sum(known) if known else None,
+    )
+
+
+def _execution_basis(trades, start, end, ref):
+    # Inclusion refers to the printed trade amount. Money postings already
+    # account for all debits independently of this execution evidence.
+    if ref is None:
+        return None
+    fees = _settled_fees(trades, start, end, {ref})
+    if not fees:
+        return None
+    amounts = Counter()
+    for fee in fees:
+        if fee["value"] is not None:
+            key = {True: "included", False: "separate", None: "unknown"}[fee["included_in_amount"]]
+            amounts[key] += RubleAmount.from_api(fee["value"]).kopecks
+    return dict(
+        included_kopecks=amounts.get("included"),
+        separate_kopecks=amounts.get("separate"),
+        unknown_basis_kopecks=amounts.get("unknown"),
+        missing_amounts=sum(f["value"] is None for f in fees),
     )
 
 
@@ -172,6 +199,96 @@ def split_residual(latest, sections, flow, operations):
     )
 
 
+def _statement_accounts(sections, summary):
+    statement = summary["statement_month"]
+    cash = statement and statement["cash_reconciliation"]
+    if not cash:
+        return []
+    links = {r["account_ref"]: r["portfolio_account_ref"] for r in summary["account_links"]}
+    first = date.fromisoformat(statement["opening_date"]) + timedelta(days=1)
+    for account in cash["accounts"]:
+        ref = links.get(account["account_ref"])
+        account["portfolio_account_ref"] = ref
+        account["execution_fees_reference_only"] = _execution_basis(
+            sections["trades_in_period"]["data"], str(first), statement["closing_date"], ref
+        )
+    return cash["accounts"]
+
+
+def _statement_comparison(latest, sections, statement, accounts):
+    """A signed identity on one interval, never an alternative market estimate."""
+    coverage = latest["snapshot_coverage"]
+    split = latest["residual_split"]
+    positions = {p["account_ref"]: p for p in latest["investment_accounts"]}
+    bridge = sections["monthly_capital_bridge"]["data"]
+    flow = bridge and bridge["flow_breakdown"]
+    market = flow and flow["investment_market_change"]
+    reasons = []
+    if coverage["opening"] != "complete" or coverage["closing"] != "complete":
+        reasons.append("incomplete_snapshots")
+    if coverage["missing_accounts_changed"]:
+        reasons.append("snapshot_coverage_changed")
+    if statement is None or statement["pnl_kopecks"] is None:
+        reasons.append("statement_result_unavailable")
+    elif (
+        not flow
+        or statement["opening_date"] != latest["from"]
+        or statement["closing_date"] != latest["to"]
+        or bridge["period_end"] != latest["to"]
+        or date.fromisoformat(bridge["period_start"])
+        != date.fromisoformat(latest["from"]) + timedelta(days=1)
+    ):
+        reasons.append("period_mismatch")
+    elif not accounts:
+        reasons.append("statement_cash_unverified")
+    elif Counter(a["portfolio_account_ref"] for a in accounts) != Counter(positions.keys()):
+        reasons.append("investment_accounts_mismatch")
+    if split is None:
+        reasons.append("residual_split_unavailable")
+    result = dict(
+        market_change_status="available"
+        if market and market["amount"] is not None
+        else "partial"
+        if market and any(r["amount"] is not None for r in market["items"])
+        else "unavailable",
+        market_reason_codes=market["reason_codes"] if market else [],
+        reason_codes=reasons,
+        bridge=None,
+    )
+    if reasons:
+        return result
+    # Never offset conflicting opening/closing valuations across accounts.
+    if any(
+        (a["opening_value_kopecks"], a["closing_value_kopecks"])
+        != (
+            positions[a["portfolio_account_ref"]]["start_kopecks"],
+            positions[a["portfolio_account_ref"]]["end_kopecks"],
+        )
+        for a in accounts
+    ):
+        reasons.append("investment_endpoints_differ")
+        return result
+    payouts = split["known_investment_income_kopecks"]
+    after_payouts = int(statement["pnl_kopecks"]) - payouts
+    flow_gap = int(statement["net_flow_kopecks"]) - split["transfers"]["known_net_kopecks"]
+    adjustment = int(statement["analytical_closing_adjustment_kopecks"])
+    attributed = split["assigned_revaluation_kopecks"]
+    residual = after_payouts + flow_gap - adjustment - attributed
+    if residual != split["investment_residual_kopecks"]:
+        reasons.append("statement_residual_mismatch")
+        return result
+    result["bridge"] = dict(
+        statement_delta_kopecks=int(statement["closing_kopecks"])
+        - int(statement["opening_kopecks"]),
+        pnl_after_known_payouts_kopecks=after_payouts,
+        external_less_known_transfers_kopecks=flow_gap,
+        analytical_adjustment_kopecks=adjustment,
+        assigned_revaluation_kopecks=attributed,
+        investment_residual_kopecks=residual,
+    )
+    return result
+
+
 def explain_capital(history, report):
     exp = report["expense_reconciliation"]
     exp["guide"] += (
@@ -184,8 +301,28 @@ def explain_capital(history, report):
         "Комиссии по расчётам приведены справочно, их нельзя вычитать повторно. "
         "possible означает совпадение даты, суммы и направления перевода без доказанной связи. "
         "В steps при partial показана лишь известная часть. null в residual_split означает, "
-        "что корректно разделить итог на сопоставимые группы пока нельзя."
+        "что корректно разделить итог на сопоставимые группы пока нельзя. "
+        "snapshot_coverage показывает наличие счетов на каждую дату. Изменение охвата "
+        "мешает сравнивать рост капитала. Полные снимки не гарантируют объяснения роста. "
+        "В statement_month результат с выплатами равен изменению стоимости счетов плюс "
+        "аналитическая поправка минус net_flow_kopecks. В statement_comparison.bridge "
+        "из результата вычтены выплаты, уже вошедшие в поток. Прибавьте разницу между "
+        "внешним потоком выписок и известными переводами, вычтите поправку и уже "
+        "выделенную переоценку. Получится остаток сверки инвестиций. При null в "
+        "investment_market_change.amount проверьте market_reason_codes. "
+        "В cash_reconciliation стоимость счёта включает бумаги и деньги. balance сверяет "
+        "только деньги по проводкам со знаком. Внутренние переводы в movements взаимно "
+        "погашаются. Остальные строки раскрывают net_flow_kopecks, не прибавляйте этот итог "
+        "к его частям. personal_deposit подтверждён по конкретной строке. У other_deposit "
+        "личный вклад не доказан. assumed относится к классификации. broker_bonus подтверждён "
+        "отдельно. excluded_promo входит в деньги, но исключён из результата поправкой. "
+        "execution_fees_reference_only показывает включение комиссии в сумму сделки. "
+        "Проводки trade_commission, отдельные сборы settlement_fee и НКД accrued_interest "
+        "уже учтены в деньгах. Нулевая разница денег не доказывает переоценку."
     )
+    sections = report["sections"]
+    summary = sections.get("returns_summary", {}).get("data")
+    accounts = _statement_accounts(sections, summary) if summary else []
     latest = exp["latest_capital_change"]
     if latest:
         latest["residual_split"] = split_residual(
@@ -196,3 +333,7 @@ def explain_capital(history, report):
             # posting matching a cash flow can belong to a different month.
             (op for rows in history.window.operations.values() for op in rows),
         )
+        if summary:
+            latest["statement_comparison"] = _statement_comparison(
+                latest, sections, summary["statement_month"], accounts
+            )

@@ -714,7 +714,15 @@ def test_ratings_stay_separate_and_provider_is_only_a_prompt(client):
         issue_ratings=[issue, issue | dict(scale="Global", value="CCC")],
         issuer_ratings=[issuer],
     )
-    observed = dict(agency="Example", rating="B", object="issue", scale="local")
+    observed = dict(
+        agency="Example",
+        rating="B",
+        object="issue",
+        scale="local",
+        outlook="Positive",
+        date="2030-01-15",
+        outlook_date="2030-01-23",
+    )
 
     class Provider(SyntheticReferenceClient):
         isin = ISIN
@@ -739,6 +747,7 @@ def test_ratings_stay_separate_and_provider_is_only_a_prompt(client):
         [instrument] = report["sections"]["instrument_reference_data"]["data"]["instruments"]
         assert observed.items() <= instrument["reference_data"]["ratings"][0].items()
         assert report["bond_review"]["records"][0]["rating_source_check"] == "verify_primary_source"
+        assert observed in report["bond_review"]["records"][0]["provider_ratings"]
     assert row["next_rating_check"] == "2030-05-01"
     assert row["rating_source_check"] == "verify_primary_source"
     assert {
@@ -751,7 +760,7 @@ def test_ratings_stay_separate_and_provider_is_only_a_prompt(client):
     observed.pop("object")
     save_observed()
     assert _record(client)["rating_source_check"] == "verify_rating_scope"
-    observed.update(object="issuer", scale="Local")
+    observed.update(object="issuer", scale="Local", outlook="Negative")
     save_observed()
     assert _record(client)["rating_source_check"] is None
 
@@ -764,10 +773,7 @@ def test_provider_does_not_guess_rating_object_or_scale(obj, scale):
     assert "object" not in rating and "scale" not in rating
 
 
-@pytest.mark.parametrize(
-    "problem", [None, "frozen", "carry", "source", "nominal", "amortization", "stale", "rechecked"]
-)
-def test_early_rating_prompt_only_at_an_exact_comparable_clean_price_drop(client, problem):
+def _clean_drop_scenario(client, problem=None):
     start = date(2029, 12, 31)
     with client.app.state.database.session_factory() as session:
         session.add(
@@ -808,8 +814,18 @@ def test_early_rating_prompt_only_at_an_exact_comparable_clean_price_drop(client
         currency="RUB",
         nominal_kopecks=100000,
         amortization=problem == "amortization",
-        issuer_ratings=[
-            dict(agency="Agency", value="BBB", date=str(start), source="https://agency.example/")
+        issuer_ratings=[]
+        if problem == "missing_rating"
+        else [
+            dict(
+                agency="Agency",
+                value="BBB",
+                date=str(start),
+                source="https://agency.example/",
+                outlook="Stable",
+                outlook_date="2029-12-30",
+                review_due_on=None if problem == "stale" else "2030-02-20",
+            )
         ],
     )
     if problem in ("nominal", "amortization"):
@@ -825,19 +841,185 @@ def test_early_rating_prompt_only_at_an_exact_comparable_clean_price_drop(client
         )
     if problem == "stale":
         client.app.state.quote_preview_clock = lambda: date(2030, 3, 1)
+    if problem == "due":
+        client.app.state.quote_preview_clock = lambda: date(2030, 2, 20)
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        None,
+        "frozen",
+        "carry",
+        "source",
+        "nominal",
+        "amortization",
+        "stale",
+        "rechecked",
+        "missing_rating",
+        "due",
+    ],
+)
+def test_early_rating_prompt_only_at_an_exact_comparable_clean_price_drop(client, problem):
+    _clean_drop_scenario(client, problem)
 
     def signal(**params):
         return _record(client, **params)["positions"][0]["price_signal"]
 
-    assert not signal()["early_rating_check"]
-    assert not signal(drop_threshold_percent=11)["early_rating_check"]
+    unavailable = signal()
+    assert unavailable["status"] == "threshold_unavailable"
+    assert unavailable["early_rating_check"] is None
+    disabled = signal(drop_threshold_percent="off")
+    assert disabled["status"] == "disabled"
+    assert disabled["early_rating_check"] is None
     result = signal(drop_threshold_percent=10)
-    assert result["early_rating_check"] is (problem is None)
-    if problem in (None, "stale", "rechecked"):
+    expected = {
+        None: ("early_check_due", True),
+        "stale": ("outside_window", None),
+        "due": ("scheduled_check_due", False),
+        "rechecked": ("already_checked", False),
+        "missing_rating": ("rating_unavailable", None),
+    }
+    status, flag = expected.get(problem, ("not_comparable", None))
+    assert result["status"] == status
+    assert result["early_rating_check"] is flag
+    if problem in expected:
+        # Quantity doubles. Dirty value per bond changes from 1130 to 1000, not by 10%.
+        # Only the clean move from 1100 to 990 meets the threshold exactly.
         assert result["clean_price_drop_percent"] == "10.0000"
+        below = signal(drop_threshold_percent=11)
+        assert below["status"] == "below_threshold"
+        assert below["early_rating_check"] is False
+        assert result["previous_price_date"] == "2029-12-31"
     else:
         assert result["clean_price_drop_percent"] is None
-    assert client.get(PREFIX + "/bonds?drop_threshold_percent=0").status_code == 422
+        assert result["reason_codes"] == [
+            "amortization_or_missing_terms"
+            if problem == "amortization"
+            else "prices_not_comparable"
+        ]
+
+
+def test_bond_signal_and_outlook_match_the_card_in_both_pairs_and_download(client):
+    from test_ai_analysis_bundle_export import _forbid_sql_writes
+    from test_ai_spending_review_api import _read_zip
+    from test_spending_diary import md_file, upload
+
+    _clean_drop_scenario(client)
+    database = client.app.state.database
+    with database.session_factory() as session:
+        upload(session, md_file(("01.10", "100", "Книги", "Synthetic", "нал")), source="manual_md")
+        session.commit()
+    with _forbid_sql_writes(database.engine):
+        card = _record(client, drop_threshold_percent=10)
+        first, other = [p["price_signal"] for p in card["positions"]]
+        assert first["status"] == "early_check_due"
+        assert first["evaluated_on"] == "2030-02-02"
+        assert first["rating_checked_on"] == "2029-12-31"
+        assert other["status"] == "not_comparable" and other["early_rating_check"] is None
+        assert other["reason_codes"] == ["previous_snapshot_missing"]
+        single = "/api/export/ai-financial-review/json"
+        zip_path = "/api/export/ai-reviews/zip"
+        params = dict(drop_threshold_percent=10)
+        for report in (
+            client.get(single, params=params).json(),
+            _read_zip(client.get(zip_path, params=params | {"include_purchases": True}))[0],
+            _read_zip(client.get(zip_path, params=params | {"overview": True}))[0],
+        ):
+            [row] = report["bond_review"]["records"]
+            assert row["drop_threshold_percent"] == card["drop_threshold_percent"] == 10
+            assert [p["price_signal"] for p in row["positions"]] == [first, other]
+            assert row["next_rating_check"] == card["next_rating_check"] == "2030-03-31"
+            assert row["agency_review_due_on"] == card["agency_review_due_on"] == "2030-02-20"
+            key = "rating.issuer.agency"
+            rating = row["known_at_snapshot"]["values"][key]
+            assert rating == card["current"][key]
+            assert rating["outlook"] == "Stable" and rating["outlook_date"] == "2029-12-30"
+            assert rating["object"] == "issuer" and "issue_rating" in row["missing"]
+        for params, status in (
+            ({}, "threshold_unavailable"),
+            ({"drop_threshold_percent": "off"}, "disabled"),
+        ):
+            [row] = client.get(single, params=params).json()["bond_review"]["records"]
+            assert row["drop_threshold_percent"] is None
+            assert row["positions"][0]["price_signal"]["status"] == status
+            assert row["positions"][0]["price_signal"]["early_rating_check"] is None
+
+
+def test_owner_recheck_keeps_outlook_and_resolves_only_the_agency_deadline(client):
+    _clean_drop_scenario(client)
+    client.app.state.quote_preview_clock = lambda: date(2030, 2, 20)
+    before = _record(client)
+    assert before["status"] == "stale" and before["next_rating_check"] == "2030-03-31"
+    rating = dict(agency="Agency", value="BBB", date="2029-12-31", source="https://agency.example/")
+    _save(client, checked="2030-02-20", issuer_ratings=[rating])
+    after = _record(client, drop_threshold_percent=10)
+    assert after["status"] == "partial"
+    assert after["current"] == before["current"]
+    assert after["agency_review_due_on"] is None
+    assert after["next_rating_check"] == "2030-05-20"
+    assert after["positions"][0]["price_signal"]["status"] == "already_checked"
+    assert after["positions"][0]["price_signal"]["rating_checked_on"] == "2030-02-20"
+    _save(
+        client, checked="2030-02-20", issuer_ratings=[rating | dict(date="2030-02-18", value="A")]
+    )
+    revised = _record(client)["current"]["rating.issuer.agency"]
+    assert revised["outlook"] is None and not revised.get("review_due_on")
+
+
+def test_comparison_download_validates_signal_and_preserves_the_selected_threshold(client):
+    from hermes_finance.services.ai_financial_review import (
+        AiFinancialReviewValidationError,
+        validate_ai_financial_review,
+    )
+
+    _clean_drop_scenario(client)
+    request = dict(
+        account_id=1,
+        start="2029-12-31",
+        end="2030-01-31",
+        csv="SYNTH;Fixture;v1;RUB;total_return;net;after_costs\ndate;level\n2029-12-31;100\n2030-01-31;101",
+    )
+    request["revision"] = client.post("/api/returns/benchmark", json=request).json()["revision"]
+    url = "/api/export/ai-financial-review/json"
+    report = client.post(url, params={"drop_threshold_percent": 10}, json=request).json()
+    [record] = report["bond_review"]["records"]
+    assert record["drop_threshold_percent"] == 10
+    signal = record["positions"][0]["price_signal"]
+    assert signal["status"] == "early_check_due"
+    signal["early_rating_check"] = False
+    with pytest.raises(AiFinancialReviewValidationError):
+        validate_ai_financial_review(report)
+    for path in (url, "/api/export/ai-reviews/zip"):
+        assert (
+            client.post(path, params={"drop_threshold_percent": 0}, json=request).status_code == 422
+        )
+
+
+def test_invalid_threshold_and_agency_dates_are_rejected(client):
+    for path in (
+        PREFIX + "/bonds",
+        "/api/export/ai-financial-review/json",
+        "/api/export/ai-reviews/zip",
+    ):
+        for invalid in ("0", "101", "7.5", "bad", ""):
+            assert client.get(path, params={"drop_threshold_percent": invalid}).status_code == 422
+    rating = dict(agency="Agency", value="BBB", date="2030-01-10", source="https://agency.example/")
+    for bad in (
+        dict(review_due_on="2030-01-10"),
+        dict(review_due_on="2030-01-09"),
+        dict(outlook_date="2030-01-12"),
+        dict(outlook="Stable", outlook_date="2030-02-02"),
+        dict(withdrawn=True, review_due_on="2030-02-20"),
+    ):
+        batch = dict(
+            schema="manual_bond_reference",
+            version=1,
+            checked_on="2030-02-01",
+            instruments=[dict(isin=ISIN, issue_ratings=[rating | bad])],
+        )
+        assert client.post(PREFIX + "/bonds/preview", json=batch).status_code == 422
+    assert _record(client)["history"] == []
 
 
 @pytest.mark.parametrize("overdue", [None, "cash", "delivery"])

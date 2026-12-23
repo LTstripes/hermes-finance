@@ -15564,14 +15564,22 @@ provider data calls for primary-source verification. Only like-for-like,
 fresh clean prices with a stable basis and no amortization may trigger an
 early rating reminder at an explicitly selected percentage. The preference
 is local to the browser. No rating is written by the calculation.
+The card and both export routes accept the same optional `drop_threshold_percent`
+query value. Omission means unavailable, `off` an explicit opt-out. Only
+3, 5, 10, 15 and 20 are supported. Read `price_signal.status`, `evaluated_on`
+and the comparison gaps together. An unperformed check leaves
+`early_rating_check` null. A comparable drop equal to the threshold qualifies.
+Keep the outlook and its date on the rated object. `agency_review_due_on`
+is the earliest outstanding published deadline. It does not replace the
+owner's quarterly `next_rating_check`.
 
 <a id="c10-ai_financial_review-1"></a>
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.16.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.18.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.17.0`](schemas/ai_financial_review.v3_17.schema.json) with
+[`3.19.0`](schemas/ai_financial_review.v3_19.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -15597,9 +15605,44 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.16.0`](schemas/ai_financial_review.v3_16.schema.json).
-Saved [3.14.0](schemas/ai_financial_review.v3_14.schema.json) and
+**Ordinary download schema** [`3.18.0`](schemas/ai_financial_review.v3_18.schema.json).
+Saved [3.16.0](schemas/ai_financial_review.v3_16.schema.json),
+[3.17.0](schemas/ai_financial_review.v3_17.schema.json),
+[3.14.0](schemas/ai_financial_review.v3_14.schema.json) and
 [3.15.0](schemas/ai_financial_review.v3_15.schema.json) retain their original contracts.
+
+- Project the same verified monthly account inputs in both pairs.
+  `statement_month.cash_reconciliation` ties signed external postings to
+  each bound statement and the joint total. Reciprocal transfers net out.
+  Personal deposits and broker bonuses require matching receipts. An assumed
+  inflow keeps its origin and status. Settlement, accrued interest, trade
+  commissions and other fees use the cash ledger once. Execution fee references
+  are informational. Retain the original monthly estimate when a breakdown
+  cannot be verified.
+- `expense_reconciliation.latest_capital_change.snapshot_coverage` separates
+  missing balances from incomplete attribution. Require matching dates, linked
+  accounts and both endpoint values for `statement_comparison.bridge`.
+  Remove known payouts from the statement result once, add the difference
+  between the external flow and known net transfers, then remove analytical
+  adjustments and assigned revaluation. Check the signed identity against
+  the existing investment residual. Never fill a missing market change with it.
+- In each covered month's financial analysis, `cashback_checks` points to
+  recorded cashback by zero-based record index. `bank_credits` uses posting
+  dates and keeps operation dates. Refunds are excluded from reward candidates.
+  Repeated amounts, missing dates and neighbouring months can prompt review.
+  Only the accepted entry contributes to income. Neither matching direction
+  updates the diary or establishes the accrual month.
+- In the brief pair, `clean_returns.data.monthly_activity` groups current
+  executions and deliveries through the snapshot by portfolio account and
+  instrument. Use `account_links` to join to historical results. Deliveries
+  include prior-period executions. Pending plans never increase delivered
+  units. Only the monthly position comparison can prove a closure. Distinguish
+  sales and redemptions using its reconciled quantities. Missing rows do not
+  establish inactivity. Position result dates describe calculation windows.
+- Keep a shared warning instruction per unambiguously identified account
+  and date. Preserve causes and link only evidenced executions or zero-based
+  pending delivery indices. Build the concentration text from the masked
+  leading label and its structured share, including partial coverage.
 
 - `sections.returns_summary.data.statement_month` in both pairs and
   `GET /api/returns/asset-result?mode=broker` share a separate calendar-month estimate.

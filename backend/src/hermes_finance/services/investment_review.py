@@ -6,6 +6,7 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 from fastapi.encoders import jsonable_encoder
 
 from hermes_finance.domain.instrument_return import FEE_IN_AMOUNT, FEE_OUTSIDE_AMOUNT
+from hermes_finance.services.ai_compact_review import group_broker_warnings
 from hermes_finance.services.ai_review_clean_returns import _unknown, source_account_refs
 from hermes_finance.services.ai_review_monthly import (
     _money,
@@ -632,6 +633,7 @@ def enrich_investment_review(
             items=sorted(current, key=execution_order),
             settlements_from_prior_period=sorted(earlier, key=execution_order),
         )
+        group_broker_warnings(sections, review.trades, accounts)
         coverage = _portfolio(session, sections, review, accounts, instruments, refs)
         if coverage:
             report["coverage"]["domains"]["position_changes"] = coverage
