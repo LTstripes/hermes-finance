@@ -3226,7 +3226,7 @@ def test_openapi_exposes_only_current_ai_export_routes_and_parameters(app_contex
     ]:
         expected = {"forecast_version", "generated_at"}
         if path == "/api/export/ai-financial-review/json":
-            expected.update(("include_purchases", "detailed_reference"))
+            expected.update(("include_purchases", "detailed_reference", "drop_threshold_percent"))
         assert {p["name"] for p in paths[path][method].get("parameters", [])} == expected
     assert client.get("/api/export/ai-financial-review").status_code == 404
     assert client.post("/api/export/ai-analysis-bundle/json").status_code == 404

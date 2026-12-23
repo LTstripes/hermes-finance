@@ -105,18 +105,20 @@ def _pending_deliveries(sections, indices=None):
     return {"period_start": trades["period_start"], "as_of": cutoff, "items": items}
 
 
-def _closing_events(sections):
-    """Only the stronger position comparison proof excludes unverified non-trade moves."""
+def _closing_events(sections, totals, gaps, start, end):
+    """Require the comparison proof for any holding present at the opening."""
     links = {
         (account["portfolio_account_ref"], item["instrument_ref"]): item["reconciliation"]
         for account in sections["clean_returns"]["data"]["accounts"]
         for item in account["instruments"]
     }
     changes = sections["position_changes"]["data"] or {}
+    compared = set()
     for row in changes.get("items", []):
+        key = row["account_ref"], row["instrument_ref"]
+        compared.add(key)
         if row.get("closing_basis") != "proved_closed":
             continue
-        key = row["account_ref"], row["instrument_ref"]
         proof = links.get(key) or {}
         sale = Decimal(proof.get("sales_quantity") or "0") > 0
         redemption = Decimal(proof.get("non_trade_change") or "0") < 0
@@ -128,6 +130,27 @@ def _closing_events(sections):
             yield key, "sale"
         else:
             yield key, "unknown"
+
+    # A round trip can be absent at both month ends. Require positive
+    # delivered purchases and matching sales, never just an old zero balance.
+    for key, quantities in totals.items():
+        proof = links.get(key)
+        if not proof or key in compared or gaps.get(key):
+            continue
+        bought = quantities.get("buy_delivered")
+        if (
+            bought
+            and bought == quantities.get("sell_delivered")
+            and proof["closing_basis"] == "proved_closed"
+            and proof["quantity_matches"] is True
+            and not proof["reason_codes"]
+            and proof["period_start"] == start
+            and proof["period_end"] == proof["snapshot_date"] == end
+            and proof["opening_quantity"] == proof["closing_quantity"] == "0"
+            and proof["non_trade_change"] == "0"
+            and Decimal(proof["purchases_quantity"]) == Decimal(proof["sales_quantity"]) == bought
+        ):
+            yield key, "sale"
 
 
 def _monthly_activity(sections):
@@ -165,7 +188,7 @@ def _monthly_activity(sections):
 
     # A reconciled disappearance includes redemptions. The existing proof excludes
     # unverified in-kind movements, mismatched quantities and missing coverage.
-    closed = dict(_closing_events(sections))
+    closed = dict(_closing_events(sections, totals, gaps, start, end))
     held = set()
     for row in changes.get("items", []):
         key = row["account_ref"], row["instrument_ref"]

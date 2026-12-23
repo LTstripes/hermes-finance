@@ -222,7 +222,31 @@ def quarterly(day):
     return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
 
 
-def observations(bond):
+def _rating_publication(rating, previous):
+    if rating.published_on or rating.after_report_date:
+        return rating.published_on
+    if (
+        previous
+        and previous.source == rating.source
+        and not rating.withdrawn
+        and not rating.outlook
+        and not rating.review_due_on
+    ):
+        saved = fact_value(previous)
+        # Rechecking the same rating without its optional later outlook must
+        # not backdate the publication to the original rating date.
+        if (
+            not saved.get("withdrawn")
+            and saved.get("value") == rating.value
+            and saved["date"] == str(rating.date)
+            and previous.published_on
+            and saved.get("outlook_date") == str(previous.published_on)
+        ):
+            return previous.published_on
+    return max(rating.date, rating.outlook_date or rating.date)
+
+
+def observations(bond, current=None):
     skip = {
         "isin",
         "terms_source",
@@ -259,8 +283,9 @@ def observations(bond):
     for obj, ratings in (("issue", bond.issue_ratings), ("issuer", bond.issuer_ratings)):
         for r in sorted(ratings, key=lambda r: r.date):
             if r.value or r.withdrawn is True:
+                field = rating_field(obj, r.agency, r.scale)
                 yield (
-                    rating_field(obj, r.agency, r.scale),
+                    field,
                     {
                         "object": obj,
                         **r.model_dump(
@@ -269,8 +294,7 @@ def observations(bond):
                         ),
                     },
                     r.source,
-                    r.published_on
-                    or (None if r.after_report_date else max(r.date, r.outlook_date or r.date)),
+                    _rating_publication(r, (current or {}).get(field)),
                 )
 
 
@@ -319,7 +343,7 @@ def review_batch(session, batch, today, *, confirm=None):
         if known[bond.isin] != 1:
             preview.append({"isin": bond.isin, "status": "unknown", "changes": []})
             continue
-        changeset = sorted(observations(bond), key=lambda r: r[0] != "offer_status")
+        changeset = sorted(observations(bond, current), key=lambda r: r[0] != "offer_status")
         status_rejected = False
         for field, value, source, pub in changeset:
             if (
@@ -335,8 +359,11 @@ def review_batch(session, batch, today, *, confirm=None):
             if (
                 old
                 and field.startswith("rating.")
+                and old.source == source
                 and old.published_on == pub
                 and not value.get("withdrawn")
+                and not fact_value(old).get("withdrawn")
+                and fact_value(old).get("value") == value.get("value")
                 and fact_value(old)["date"] == value["date"]
             ):
                 # Optional omissions within the same publication are not revisions.

@@ -15455,7 +15455,8 @@ full return records and the detailed catalogue. In the overview,
 field states describe the source report. `coverage.omitted_sections` names the
 sections removed by selection. Omission alone implies no zero or data gap.
 
-The overview keeps two projections in `sections.clean_returns.data`.
+The overview keeps three projections in `sections.clean_returns.data`.
+`monthly_activity` summarizes executions, deliveries and proven closures by account and instrument.
 `position_results` retains the source account, exact ISIN, dates, whether
 the position remained open at `closing_date`, valuation, P&L and its limits.
 `known_result_kopecks` can be partial and overlaps `pnl_kopecks`.
@@ -15637,8 +15638,10 @@ Saved [3.16.0](schemas/ai_financial_review.v3_16.schema.json),
   executions and deliveries through the snapshot by portfolio account and
   instrument. Use `account_links` to join to historical results. Deliveries
   include prior-period executions. Pending plans never increase delivered
-  units. Only the monthly position comparison can prove a closure. Distinguish
-  sales and redemptions using its reconciled quantities. Missing rows do not
+  units. Require a monthly position comparison proof for prior holdings.
+  For trades absent at both month ends, accept a verified zero-to-zero
+  reconciliation with positive, matching delivered purchases and sales.
+  Distinguish sales and redemptions using reconciled quantities. Missing rows do not
   establish inactivity. Position result dates describe calculation windows.
 - Keep a shared warning instruction per unambiguously identified account
   and date. Preserve causes and link only evidenced executions or zero-based

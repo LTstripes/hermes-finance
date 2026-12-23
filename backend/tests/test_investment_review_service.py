@@ -268,6 +268,7 @@ def test_isin_totals_keep_booked_net_and_do_not_double_count_revisions(
 
 def test_complete_sale_keeps_result_after_snapshot_disappears(database):
     with database.session_factory() as session:
+        create_reporting_month(session, year=2030, month=3, snapshot_date=date(2030, 3, 31))
         _accept(
             session,
             _xml([(9, "3", "300"), (10, "-1", "120"), (11, "-2", "210")], closing=("0", "0")),
@@ -276,7 +277,13 @@ def test_complete_sale_keeps_result_after_snapshot_disappears(database):
     card = _card(database)
     with database.session_factory() as session:
         for detailed in (False, True):
-            data = _report(session, month, purchases=detailed)["clean_returns"]["data"]
+            sections = _report(session, month, purchases=detailed)
+            data = sections["clean_returns"]["data"]
+            assert sections["position_changes"]["data"]["items"] == []
+            (activity,) = _monthly_activity(sections)["items"]
+            assert activity["closing_event"] == "sale"
+            assert activity["closing_status"] == "proved_closed"
+            assert activity["buy_delivered"] == activity["sell_delivered"] == "3"
             item = data["accounts"][0]["instruments"][0]
             assert item["reconciliation"] == card["accounts"][0]["reconciliation"]
             assert item["reconciliation"]["closing_basis"] == "proved_closed"

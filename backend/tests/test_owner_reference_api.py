@@ -967,6 +967,27 @@ def test_owner_recheck_keeps_outlook_and_resolves_only_the_agency_deadline(clien
     assert revised["outlook"] is None and not revised.get("review_due_on")
 
 
+@pytest.mark.parametrize("replacement", [{"value": "C"}, {"source": "https://agency.example/new"}])
+def test_rating_outlook_stays_with_its_publication(client, replacement):
+    client.app.state.quote_preview_clock = lambda: date(2030, 2, 20)
+    rating = dict(agency="Agency", value="BBB", date="2030-01-08", source="https://agency.example/")
+    original = rating | dict(
+        outlook="Stable", outlook_date="2030-01-10", review_due_on="2030-02-06"
+    )
+    _save(client, checked="2030-01-11", issuer_ratings=[original])
+    assert _record(client)["agency_review_due_on"] == "2030-02-06"
+    _save(client, checked="2030-02-07", issuer_ratings=[rating])
+    rechecked = _record(client)
+    assert rechecked["current"]["rating.issuer.agency"]["outlook_date"] == "2030-01-10"
+    assert rechecked["agency_review_due_on"] is None
+    assert rechecked["next_rating_check"] == "2030-05-07"
+    revised = rating | replacement | dict(published_on="2030-01-10")
+    _save(client, checked="2030-02-08", issuer_ratings=[revised])
+    latest = _record(client)["current"]["rating.issuer.agency"]
+    assert latest["outlook"] is None
+    assert not latest.get("outlook_date") and not latest.get("review_due_on")
+
+
 def test_comparison_download_validates_signal_and_preserves_the_selected_threshold(client):
     from hermes_finance.services.ai_financial_review import (
         AiFinancialReviewValidationError,

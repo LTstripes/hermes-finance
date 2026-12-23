@@ -75,14 +75,14 @@ def _flow(row, saved, personal):
     return kind, "promo_rule" if promo else "default_rule", "assumed"
 
 
-def _posting_kind(row):
+def _posting_kind(row, repo_refs):
     kind = row["classification"]
     if kind == "trade_settlement":
         if row["operation"].casefold().strip() == "нкд по сделке":
             return "accrued_interest"
         return "trade_settlement"
     if kind == "fee":
-        if row["kind"] == "commission":
+        if row["kind"] == "commission" or row["ref"] in repo_refs:
             return "trade_commission"
         match = _FEE.fullmatch(_text(row["narrative"]))
         if (
@@ -116,6 +116,14 @@ def _account_cash(session, plan, interval, ref, funding):
     money = proofs._captured_money(session, document, view)
     personal = _owner_deposits(session, view, funding)
     adjustments = plan.get("account_adjustments", {})
+    # A confirmed REPO can have non-numeric trade identifiers. Use the
+    # statement's exact financing group instead of parsing the memo again.
+    repo_refs = {
+        ref
+        for group in interval.get("account_only", ())
+        if group["kind"] == "repo_financing"
+        for ref in group["references"]
+    }
     movements, parts = [], Counter()
     for row, saved in zip(money, view["money_classifications"], strict=True):
         if adjustments.get(row["ref"]) == "broker_promo_gift_excluded":
@@ -132,7 +140,7 @@ def _account_cash(session, plan, interval, ref, funding):
                 )
             )
         else:
-            kind = _posting_kind(row)
+            kind = _posting_kind(row, repo_refs)
         parts[kind] += row["minor"]
 
     # Check multiplicity too. An equal net is not evidence for individual rows.

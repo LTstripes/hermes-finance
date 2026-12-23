@@ -528,6 +528,63 @@ def test_personal_deposit_requires_the_bound_owner_receipt(database):
         assert not cash._owner_deposits(session, view | dict(document_sha256="0" * 64), funding)
 
 
+def test_repo_commission_uses_confirmed_trade_references(database, monkeypatch):
+    from xml.etree import ElementTree as ET
+
+    from test_broker_statement_evidence import add_synthetic_posting
+
+    def postings(xml, name):
+        if name != NAMES[0]:
+            return xml
+        root = ET.fromstring(xml)
+        original = root.find(".//{MyBroker}Details[@trade_no]")
+        collection = root.find(
+            ".//{MyBroker}Trades/{MyBroker}Report/{MyBroker}Tablix2/{MyBroker}Details_Collection"
+        )
+        extra = []
+        for day, qty, amount, token, partner, leg, value in (
+            (20, "1", "100", "B1", "B2", "репо ч.1", "-100"),
+            (21, "-1", "101", "B2", "B1", "репо ч.2", "101"),
+        ):
+            trade = deepcopy(original)
+            stamp = f"{day:02}.01.2030"
+            trade.attrib.update(
+                trade_no=token,
+                db_time=f"{stamp} 09:00:00\n{stamp} 09:00:00",
+                save_settlement_date=stamp,
+                save_depo_settlement_date=stamp,
+                settlement_time=f"{stamp} 10:00:00",
+                qty=qty,
+                summ_trade=amount,
+                bank_tax="1" if day == 20 else "0",
+                summ_nkd="0",
+                repo_no=partner,
+                comment=leg,
+            )
+            collection.append(trade)
+            extra.append((f"Расчеты по сделке {token}", leg, value, f"2030-01-{day}"))
+            if day == 20:
+                extra.append((f"Комиссия по сделке {token}", leg, "-1", f"2030-01-{day}"))
+        raw = ET.tostring(root, encoding="utf-8")
+        for posting in extra:
+            raw = add_synthetic_posting(raw, *posting)
+        return raw
+
+    save_joint_month(database, monkeypatch, postings=postings)
+    with database.session_factory() as session:
+        result = service.build_portfolio_dietz(
+            session,
+            month_end=END,
+            statement_refs={
+                "source:" + name + "-000": f"source-account-{i}" for i, name in enumerate(NAMES, 1)
+            },
+        )
+    balance = result["cash_reconciliation"]["accounts"][0]["balance"]
+    assert balance["trade_settlement_kopecks"] == -99900
+    assert balance["trade_commission_kopecks"] == -1100
+    assert balance["difference_kopecks"] == balance["other_fee_kopecks"] == 0
+
+
 def test_internal_transfers_cancel_without_changing_external_inputs(database, monkeypatch):
     from test_broker_statement_evidence import add_synthetic_posting
 

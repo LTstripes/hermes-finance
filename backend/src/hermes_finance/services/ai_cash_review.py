@@ -304,6 +304,13 @@ def explain_cash_flows(history, report, results):
         facts["open_matches"] = len(history.month(key)["month_link_candidates"]) + sum(
             link["needs_review"] for link in history.month(key)["links"]
         )
+    # A month in the spending file can precede the first financial report.
+    # Its last operation can settle on the first day of a covered month.
+    for key in history.months:
+        if key not in credits:
+            credits[key] = bank_receipts(
+                history.window.operations[key], history.month(key)["operations"]
+            )
     checks = _candidates(credits, saved)
     for row in reconciliation["months"]:
         facts = row["analysis"]["financial"]
@@ -339,8 +346,8 @@ def explain_cash_flows(history, report, results):
         "Выплаты работодателя разделены по назначению, travel_reimbursement отдельно. "
         "В поток уже входит income.cashback.used. reward_candidate — только повод для сверки. "
         "reward_status=credit_only означает зачисление без найденной записи, status=record_only в cashback_checks "
-        "означает запись без найденного зачисления в доступных выписках. Сверка ограничена месяцами "
-        "финансового отчёта и охватом accounts. Пропуск выписки не доказывает отсутствие выплаты. "
+        "означает запись без найденного зачисления в доступных выписках. Для сверки записей "
+        "используются и выписки из месяцев, доступных только в дневнике. Пропуск выписки не доказывает отсутствие выплаты. "
         "record_index отсчитывается от нуля в income.cashback.records этого месяца, "
         "statement_month_candidates указывает месяцы bank_credits по дате операции. "
         "adjacent_month — возможное совпадение в соседнем месяце, ambiguous — повтор сумм. "

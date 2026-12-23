@@ -102,6 +102,42 @@ def test_cashback_boundary_and_explicit_refund_survive_reexport(db):
         assert diary.read_month_base(session, "2030-10")["operations"] == before["operations"]
 
 
+def test_cashback_can_settle_after_the_last_diary_only_month(db):
+    with db.session_factory() as session:
+        period = create_reporting_month(
+            session, year=2030, month=11, snapshot_date=date(2030, 11, 30)
+        )
+        create_income_entry(
+            session,
+            reporting_month_id=period.id,
+            income_type="cashback",
+            name="Reward",
+            gross_amount="15",
+            net_amount="15",
+            tax_amount="0",
+            received_at=date(2030, 11, 1),
+        )
+        credit = bank_row(
+            type="Пополнение",
+            category="Кэшбэк",
+            amount="15",
+            operationDate="31.10.2030",
+            transactionDate="01.11.2030",
+            merchant="Выплата за операции покупок в рамках программы банка",
+        )
+        rows = named_upload(session, csv_file(credit))
+        diary.decide_operation(session, rows["operations"][0]["id"], action="not_spending")
+        session.commit()
+    with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
+        for financial, spending in _pairs(client):
+            (month,) = financial["expense_reconciliation"]["months"]
+            assert month["month"] == "2030-11"
+            (check,) = month["analysis"]["financial"]["cashback_checks"]
+            assert check["status"] == "same_date_and_amount"
+            assert check["statement_month_candidates"] == ["2030-10"]
+            assert spending["months"][0]["bank_credits"][0]["posting_date"] == "2030-11-01"
+
+
 def test_duplicate_credits_or_records_do_not_prove_any_match():
     period, day = "2030-12", "2031-01-01"
     row = dict(kind="reward_candidate", posting_date=day, amount="5.00")
