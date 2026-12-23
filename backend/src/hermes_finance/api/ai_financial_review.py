@@ -19,6 +19,7 @@ from hermes_finance.services.ai_financial_review import (
 )
 from hermes_finance.services.ai_review_pair import NoSpendingHistory, assemble_review_pair
 from hermes_finance.services.benchmark import ExportInput
+from hermes_finance.services.bond_ratings import DropThreshold
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
 
 router = APIRouter(prefix="/api/export", tags=["ai-financial-review"])
@@ -38,6 +39,7 @@ def download_ai_financial_review_json(
     generated_at: datetime | None = Query(default=None),
     include_purchases: bool = Query(default=False),
     detailed_reference: bool = Query(default=False),
+    drop_threshold_percent: DropThreshold = None,
     session: Session = Depends(session_for_request),
 ) -> Response:
     return _download(
@@ -48,6 +50,7 @@ def download_ai_financial_review_json(
         session,
         None,
         detailed_reference,
+        drop_threshold_percent,
     )
 
 
@@ -59,6 +62,7 @@ def download_with_comparison(
     generated_at: datetime | None = Query(default=None),
     include_purchases: bool = Query(default=False),
     detailed_reference: bool = Query(default=False),
+    drop_threshold_percent: DropThreshold = None,
     session: Session = Depends(session_for_request),
 ) -> Response:
     return _download(
@@ -69,6 +73,7 @@ def download_with_comparison(
         session,
         selection,
         detailed_reference,
+        drop_threshold_percent,
     )
 
 
@@ -78,9 +83,18 @@ def download_review_pair(
     include_purchases: bool = Query(default=False),
     detailed_reference: bool = Query(default=False),
     overview: bool = Query(default=False),
+    drop_threshold_percent: DropThreshold = None,
     session: Session = Depends(session_for_request),
 ) -> Response:
-    return _pair_response(request, session, include_purchases, None, detailed_reference, overview)
+    return _pair_response(
+        request,
+        session,
+        include_purchases,
+        None,
+        detailed_reference,
+        overview,
+        drop_threshold_percent,
+    )
 
 
 @router.post("/ai-reviews/zip")
@@ -90,14 +104,29 @@ def download_comparison_pair(
     include_purchases: bool = Query(default=False),
     detailed_reference: bool = Query(default=False),
     overview: bool = Query(default=False),
+    drop_threshold_percent: DropThreshold = None,
     session: Session = Depends(session_for_request),
 ) -> Response:
     return _pair_response(
-        request, session, include_purchases, selection, detailed_reference, overview
+        request,
+        session,
+        include_purchases,
+        selection,
+        detailed_reference,
+        overview,
+        drop_threshold_percent,
     )
 
 
-def _pair_response(request, session, include_purchases, selection, detailed_reference, overview):
+def _pair_response(
+    request,
+    session,
+    include_purchases,
+    selection,
+    detailed_reference,
+    overview,
+    drop_threshold_percent,
+):
     try:
         filename, content = assemble_review_pair(
             session,
@@ -106,6 +135,7 @@ def _pair_response(request, session, include_purchases, selection, detailed_refe
             include_purchases=include_purchases,
             benchmark_selection=selection,
             detailed_reference=detailed_reference,
+            drop_threshold_percent=drop_threshold_percent,
         )
     except StaleComparison:
         raise HTTPException(409, "benchmark_changed") from None
@@ -130,6 +160,7 @@ def _download(
     session,
     selection,
     detailed_reference,
+    drop_threshold_percent,
 ):
     try:
         version = COMPARISON_VERSION if selection else SCHEMA_VERSION
@@ -143,6 +174,7 @@ def _download(
             generated_at=generated_at,
             benchmark_selection=selection,
             detailed_reference=detailed_reference,
+            drop_threshold_percent=drop_threshold_percent,
             include_purchases=include_purchases,
             evaluated_on=moscow_today(request),
         )

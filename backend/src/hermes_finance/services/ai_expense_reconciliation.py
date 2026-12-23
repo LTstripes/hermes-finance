@@ -33,7 +33,15 @@ def expense_reconciliation(
     if flow and current and comparison.previous and growth is not None:
         closing = next((m for m in months if m.id == current.reporting_month_id), None)
         bridge = reconcile(session, closing, checked[last]) if closing is not None else None
+        opening = comparison.previous.portfolio_source_coverage
+        ending = current.portfolio_source_coverage
         result = {
+            "snapshot_coverage": {
+                "opening": opening.status,
+                "closing": ending.status,
+                "missing_accounts_changed": set(opening.missing_account_ids)
+                != set(ending.missing_account_ids),
+            },
             "steps": bridge["steps"] if bridge is not None else None,
             "investment_accounts": sorted(
                 [

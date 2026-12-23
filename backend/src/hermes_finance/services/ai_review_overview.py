@@ -1,5 +1,8 @@
 """Reduce an already validated read snapshot. No alternate financial calculations."""
 
+from collections import defaultdict
+from decimal import Decimal, localcontext
+
 from hermes_finance.services.ai_compact_review import FINANCIAL_GUIDE
 
 # Include the current snapshot and the coverage behind the numbers. Never project
@@ -61,7 +64,7 @@ def _position_result(account_ref, position):
     }
 
 
-def _pending_deliveries(sections):
+def _pending_deliveries(sections, indices=None):
     """Only observed trades through the inventory cutoff. Never infer a settled cash leg."""
     trades = sections["trades_in_period"]["data"]
     cutoff = min(trades["period_end"], sections["current_portfolio"]["data"]["snapshot_date"])
@@ -86,6 +89,8 @@ def _pending_deliveries(sections):
             basis = "planned" if delivery and delivery > cutoff and not gaps else "unconfirmed"
         else:
             continue
+        if indices is not None:
+            indices[trade["execution_ref"]] = len(items)
         items.append(
             {
                 "portfolio_account_ref": trade["account_ref"],
@@ -98,6 +103,129 @@ def _pending_deliveries(sections):
             }
         )
     return {"period_start": trades["period_start"], "as_of": cutoff, "items": items}
+
+
+def _closing_events(sections, totals, gaps, start, end):
+    """Require the comparison proof for any holding present at the opening."""
+    links = {
+        (account["portfolio_account_ref"], item["instrument_ref"]): item["reconciliation"]
+        for account in sections["clean_returns"]["data"]["accounts"]
+        for item in account["instruments"]
+    }
+    changes = sections["position_changes"]["data"] or {}
+    compared = set()
+    for row in changes.get("items", []):
+        key = row["account_ref"], row["instrument_ref"]
+        compared.add(key)
+        if row.get("closing_basis") != "proved_closed":
+            continue
+        proof = links.get(key) or {}
+        sale = Decimal(proof.get("sales_quantity") or "0") > 0
+        redemption = Decimal(proof.get("non_trade_change") or "0") < 0
+        if sale and redemption:
+            yield key, "sale_and_redemption"
+        elif redemption:
+            yield key, "redemption"
+        elif sale:
+            yield key, "sale"
+        else:
+            yield key, "unknown"
+
+    # A round trip can be absent at both month ends. Require positive
+    # delivered purchases and matching sales, never just an old zero balance.
+    for key, quantities in totals.items():
+        proof = links.get(key)
+        if not proof or key in compared or gaps.get(key):
+            continue
+        bought = quantities.get("buy_delivered")
+        if (
+            bought
+            and bought == quantities.get("sell_delivered")
+            and proof["closing_basis"] == "proved_closed"
+            and proof["quantity_matches"] is True
+            and not proof["reason_codes"]
+            and proof["period_start"] == start
+            and proof["period_end"] == proof["snapshot_date"] == end
+            and proof["opening_quantity"] == proof["closing_quantity"] == "0"
+            and proof["non_trade_change"] == "0"
+            and Decimal(proof["purchases_quantity"]) == Decimal(proof["sales_quantity"]) == bought
+        ):
+            yield key, "sale"
+
+
+def _monthly_activity(sections):
+    """Aggregate observed executions and deliveries separately, never infer a sale from a gap."""
+    trades = sections["trades_in_period"]["data"]
+    start = trades["period_start"]
+    end = min(trades["period_end"], sections["current_portfolio"]["data"]["snapshot_date"])
+    changes = sections["position_changes"]["data"] or {}
+    totals = defaultdict(lambda: defaultdict(Decimal))
+    gaps = defaultdict(set)
+    with localcontext() as ctx:
+        ctx.prec = 80
+        for trade in (*trades["items"], *trades["settlements_from_prior_period"]):
+            executed = trade["execution_date"]
+            if executed > end:
+                continue
+            key = trade["account_ref"], trade["instrument_ref"]
+            delivery = trade["delivery_date"]
+            if trade["state"] == "unavailable":
+                gaps[key].add("execution_unavailable")
+                continue
+            side, quantity = trade["side"], Decimal(trade["quantity"])
+            if executed >= start:
+                totals[key][side + "_executed"] += quantity
+            if delivery and start <= delivery <= end:
+                totals[key][side + "_delivered"] += quantity
+            elif delivery and delivery > end:
+                gaps[key].add("settlement_after_snapshot")
+            elif not delivery:
+                gaps[key].add(
+                    "awaiting_settlement"
+                    if trade["state"] == "pending"
+                    else "delivery_date_unknown"
+                )
+
+    # A reconciled disappearance includes redemptions. The existing proof excludes
+    # unverified in-kind movements, mismatched quantities and missing coverage.
+    closed = dict(_closing_events(sections, totals, gaps, start, end))
+    held = set()
+    for row in changes.get("items", []):
+        key = row["account_ref"], row["instrument_ref"]
+        if key in closed:
+            continue
+        if row["closing_quantity"] is not None and Decimal(row["closing_quantity"]) > 0:
+            held.add(key)
+        elif row["opening_quantity"] is not None and Decimal(row["opening_quantity"]) > 0:
+            gaps[key].add("position_closure_unconfirmed")
+
+    items = []
+    for account, instrument in sorted(totals.keys() | gaps.keys() | closed.keys()):
+        key = account, instrument
+        quantities = {k: format(v, "f") for k, v in totals[key].items()}
+        items.append(
+            {
+                "portfolio_account_ref": account,
+                "instrument_ref": instrument,
+                **quantities,
+                "closing_status": "proved_closed"
+                if key in closed
+                else "held"
+                if key in held
+                else "unknown",
+                **({"closing_event": closed[key]} if key in closed else {}),
+                "reason_codes": sorted(gaps[key]),
+            }
+        )
+    return {
+        "period_start": start,
+        "as_of": end,
+        "reason_codes": sorted(
+            set(sections["trades_in_period"]["reason_codes"])
+            | set(sections["position_changes"]["reason_codes"])
+        ),
+        "items": items,
+    }
 
 
 def reduce_pair(finance, spending):
@@ -128,6 +256,7 @@ def reduce_pair(finance, spending):
             for entry in data.get(source, []):
                 entry["notes"] = None
     clean = sections["clean_returns"]
+    indices = {}
     if clean["data"] is not None:
         data = clean["data"]
         clean["data"] = {
@@ -137,8 +266,14 @@ def reduce_pair(finance, spending):
                 for account in data["accounts"]
                 for row in account["instruments"]
             ],
-            "pending_deliveries": _pending_deliveries(sections),
+            "monthly_activity": _monthly_activity(sections),
+            "pending_deliveries": _pending_deliveries(sections, indices),
         }
+    quality = sections["data_quality"]["data"] or {}
+    for item in quality.get("deterministic_insights", []):
+        refs = item.pop("execution_refs", ())
+        if links := sorted(indices[ref] for ref in refs if ref in indices):
+            item["delivery_indices"] = links
     flow = finance["flow_review"]
     del flow["months"]
     del flow["income_routes"]["payments"]
@@ -147,7 +282,12 @@ def reduce_pair(finance, spending):
         "guide": FINANCIAL_GUIDE
         + "coverage.domains и предупреждения относятся к исходному отчёту. В coverage.omitted_sections "
         "перечислены разделы, исключённые из обзора по выбору пользователя. "
-        "В clean_returns.data.position_results указаны итоги по счёту и ISIN на closing_date. "
+        "В clean_returns.data.position_results даты ограничивают расчёт по счёту и ISIN. "
+        "Они не датируют покупку или продажу. Итог за историю нельзя приписывать месяцу. "
+        "В monthly_activity указаны известные количества за месяц по счёту и бумаге. "
+        "Свяжите portfolio_account_ref через account_links. *_executed относится к сделкам, "
+        "*_delivered к поставкам, включая сделки прошлых месяцев. Не складывайте их. "
+        "Пропуск не доказывает отсутствия сделок. proved_closed подтверждает закрытие по сверке. "
         "known_result_kopecks может быть частичным. В pending_deliveries отражены только известные "
         "сделки на дату as_of. Отличайте план от позднее подтверждённой поставки. "
         "Не прибавляйте их к остатку на эту дату. Проверяйте периоды XIRR и TWRR отдельно. "

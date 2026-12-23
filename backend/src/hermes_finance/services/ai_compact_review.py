@@ -3,11 +3,26 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 _PERSONAL_NUMBER = re.compile(r"\d(?:[\s_()/\.\-]*\d){6,}")
+
+_LIMITS = {
+    "mapped_quote_not_applied": "Источник цены привязан, но котировка не применена. Актуальная цена не подтверждена.",
+    "passive_income_history_before_configured_start": "Часть периода раньше начала учёта пассивного дохода. Пропуск не означает нулевой доход.",
+    "portfolio_snapshot_missing": "Нет снимка портфеля за месяц. Полную стоимость капитала подтвердить нельзя.",
+    "stale_valuation": "Цена устарела. Сохранённая оценка может отличаться от стоимости на дату снимка.",
+}
+_BROKER_NOTE = "Проверь подробности в разделе «Месяц → Брокерские выписки»."
+_BROKER_REASONS = {
+    "pending_not_cash": "Ожидаемая сделка не подтверждает движение денег.",
+    "actual_settlement_missing": "Не подтверждены фактические даты оплаты или поставки.",
+    "cash_leg_multiplicity_unresolved": "Нет однозначной связи денежной операции со сделкой.",
+    "trade_cash_direction_conflict": "Направление платежа расходится с направлением сделки.",
+    "settlement_cash_conflict": "Дата или валюта платежа расходится с расчётами по сделке.",
+}
 
 FINANCIAL_GUIDE = (
     "Суммы *_kopecks и pnl в копейках, *_bps в базисных пунктах. У annual_xirr единица fraction "
@@ -28,6 +43,14 @@ FINANCIAL_GUIDE = (
     "Сверьте выплаты по payout_reconciliation. Правило реинвестирования не доказывает покупку. "
     "Последняя закрытая оценка золота — gold_snapshots на дату цены. История FIFO в gold ограничена "
     "confirmed_through, даже если currentness=current. Поздний снимок её не продлевает. "
+    "В deterministic_insights инструкция по выписке общая для одного account_ref и as_of. "
+    "execution_refs указывает на исполнения в trades_in_period, delivery_indices — индексы с нуля "
+    "в pending_deliveries.items краткой пары. Без ссылки сверяйте причину на уровне счёта. "
+    "В bond_review смотрите price_signal.status на evaluated_on. threshold_unavailable означает, "
+    "что порог не передан, disabled — явное отключение. Сравниваются чистые цены без НКД, "
+    "стоимость позиции на штуку их не заменяет. next_rating_check — квартальная сверка владельца, "
+    "agency_review_due_on — ближайший ещё не сверенный срок агентства. Прогноз относится только "
+    "к указанному объекту рейтинга. "
 )
 
 
@@ -135,8 +158,89 @@ def _round_derived(node):
             _round_derived(value)
 
 
+def group_broker_warnings(sections, trades, accounts):
+    """The package retains the close message, not its internal account ID.
+
+    Resolve only the exact, unique heading of a broker message before masking.
+    An execution also needs its own current evidence for this very reason.
+    """
+    quality = sections["data_quality"]["data"] or {}
+    portfolio = sections["current_portfolio"]["data"]
+    refs = defaultdict(list)
+    for account in portfolio["accounts"]:
+        refs[account["name"]].append(account["ref"])
+    evidence = defaultdict(set)
+    for trade, trace, _, _ in trades:
+        if trade["acceptance_state"] != "active" or trade["conflicts"]:
+            continue
+        readiness = trade["evidence"].get("readiness", {})
+        for kind in ("settlement", "commission", "unsupported", "cash_ownership"):
+            for code in readiness.get(kind, ()):
+                evidence[accounts[trade["account_id"]], code].add(trace["execution_ref"])
+
+    seen = set()
+    for item in quality.get("deterministic_insights", []):
+        if (
+            item["type"] != "close_guard"
+            or item["source"] != "close_readiness"
+            or not item["message"].endswith(" " + _BROKER_NOTE)
+        ):
+            continue
+        name, _, reason = item["message"].removesuffix(" " + _BROKER_NOTE).rpartition(": ")
+        if not reason or len(refs[name]) != 1:
+            continue
+        ref = refs[name][0]
+        item.update(
+            account_ref=ref,
+            message=_BROKER_REASONS.get(item["code"], reason[0].upper() + reason[1:]),
+        )
+        key = ref, item["as_of"]
+        if key not in seen:
+            item["instruction"] = _BROKER_NOTE
+            seen.add(key)
+        if item["as_of"] == portfolio["snapshot_date"] and (
+            links := evidence.get((ref, item["code"]))
+        ):
+            item["execution_refs"] = sorted(links)
+
+
+def _explain_limits(report):
+    for warning in report["warnings"]:
+        if warning["code"] in _LIMITS:
+            warning["message"] = _LIMITS[warning["code"]]
+    sections = report["sections"]
+    quality = sections.get("data_quality", {}).get("data") or {}
+    allocation = sections.get("allocation_and_concentration", {}).get("data") or {}
+    for item in quality.get("deterministic_insights", []):
+        if item["code"] in _LIMITS:
+            item["message"] = _LIMITS[item["code"]]
+        if item["code"] not in ("redemption_concentration", "upcoming_payout_concentration"):
+            continue
+        metric = allocation.get(item["code"].removeprefix("upcoming_"))
+        if not metric or not metric["items"]:
+            continue
+        # The first issue's share is distinct from the sum of the top N.
+        # Both its label and the rest of the report have already been masked.
+        top = metric["items"][0]
+        value = top["share_pct"]["value_pct"]
+        if value is None:
+            continue
+        share = Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        partial = (
+            metric["support"]["status"] != "complete"
+            or metric["is_approximate"]
+            or top["is_approximate"]
+            or metric["excluded_reason_codes"]
+        )
+        what = "погашений" if item["code"] == "redemption_concentration" else "выплат"
+        item["message"] = f"На {top['label']} приходится {share}% ожидаемых {what}." + (
+            " Доля по доступным данным, охват или оценка ограничены." if partial else ""
+        )
+
+
 def finish_review(report, *, detailed):
     _deidentify(report)
+    _explain_limits(report)
     profiles = []
     portfolio = report["sections"]["current_portfolio"]["data"] or {}
     active = {

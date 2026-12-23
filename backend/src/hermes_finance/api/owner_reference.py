@@ -1,6 +1,6 @@
 """Local read-only coverage, explicit owner confirmations, no market access."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -9,6 +9,7 @@ from hermes_finance.api.market_data import moscow_today
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.persistence import ReportingMonth
 from hermes_finance.services.bond_facts import BondBatch, Record, bond_report, review_batch
+from hermes_finance.services.bond_ratings import DropThreshold
 from hermes_finance.services.saving_contracts import SavingChange, save_contract, savings_report
 
 router = APIRouter(prefix="/api/owner-reference", tags=["owner-reference"])
@@ -49,7 +50,7 @@ def read_bonds(
     request: Request,
     month_id: int | None = None,
     isin: str | None = None,
-    drop_threshold_percent: int | None = Query(default=None, ge=1, le=100),
+    drop_threshold_percent: DropThreshold = None,
     session: Session = Depends(session_for_request),
 ):
     return bond_report(

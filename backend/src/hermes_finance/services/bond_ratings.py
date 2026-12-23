@@ -2,12 +2,17 @@
 
 from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
+from typing import Annotated, Literal
 
+from pydantic import Field
 from sqlalchemy import select
 
 from hermes_finance.persistence import PositionSnapshot, ReportingMonth
 from hermes_finance.services.bond_terms import applicable, fact_value
 from hermes_finance.services.bond_valuation import bond_price_basis, exact_dirty_price, quote_total
+
+# Omitted by older clients and headless exports. Only an explicit choice means off.
+DropThreshold = Annotated[int, Field(ge=1, le=100)] | Literal["off"] | None
 
 
 def rating_discrepancy(values, observations):
@@ -95,6 +100,47 @@ def _clean(pos, month, basis, terms):
     return source, Decimal(basis["clean_unit_kopecks"])
 
 
+def _clean_drop(session, pos, inst, month, basis, previous, opening, rows, as_of):
+    if not opening:
+        return None, "previous_snapshot_missing"
+    first = applicable(rows, previous.snapshot_date)
+    if any(
+        "amortization" not in facts or fact_value(facts["amortization"]) is not False
+        for facts in (first, as_of)
+    ):
+        return None, "amortization_or_missing_terms"
+    start = bond_price_basis(session, opening, previous, instrument=inst)
+    before = _clean(opening, previous, start, first)
+    after = _clean(pos, month, basis, as_of)
+    if not before or not after or before[0] != after[0]:
+        return None, "prices_not_comparable"
+    with localcontext() as ctx:
+        ctx.prec = 80
+        return max(Decimal(0), (before[1] - after[1]) * 100 / before[1]), None
+
+
+def _signal_status(threshold, drop, month, today, checked, due):
+    if threshold is None:
+        return "threshold_unavailable", None
+    if threshold == "off":
+        return "disabled", None
+    if drop is None:
+        return "not_comparable", None
+    if drop < threshold:
+        return "below_threshold", False
+    if not checked or not due:
+        return "rating_unavailable", None
+    if checked >= month.snapshot_date:
+        return "already_checked", False
+    if today >= due:
+        return "scheduled_check_due", False
+    # A reminder only applies through the next reporting month.
+    elapsed_months = (today.year - month.year) * 12 + today.month - month.month
+    if month.snapshot_date > today or elapsed_months not in (0, 1):
+        return "outside_window", None
+    return "early_check_due", True
+
+
 def price_signal(
     session,
     pos,
@@ -109,46 +155,20 @@ def price_signal(
     today,
     checked,
     due,
-    threshold,
+    threshold: DropThreshold,
 ):
-    result = {
-        "previous_price_date": None,
-        "clean_price_drop_percent": None,
-        "early_rating_check": False,
-        "reason_codes": [],
+    drop, gap = _clean_drop(session, pos, inst, month, basis, previous, opening, rows, as_of)
+    status, early = _signal_status(threshold, drop, month, today, checked, due)
+    return {
+        "status": status,
+        "evaluated_on": str(today),
+        "rating_checked_on": str(checked) if checked else None,
+        "previous_price_date": str(opening.price_date) if drop is not None else None,
+        "clean_price_drop_percent": (
+            str(drop.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+            if drop is not None
+            else None
+        ),
+        "early_rating_check": early,
+        "reason_codes": [gap] if gap else [],
     }
-    if not opening:
-        result["reason_codes"].append("previous_snapshot_missing")
-        return result
-    first = applicable(rows, previous.snapshot_date)
-    if any(
-        "amortization" not in facts or fact_value(facts["amortization"]) is not False
-        for facts in (first, as_of)
-    ):
-        result["reason_codes"].append("amortization_or_missing_terms")
-        return result
-    start = bond_price_basis(session, opening, previous, instrument=inst)
-    before = _clean(opening, previous, start, first)
-    after = _clean(pos, month, basis, as_of)
-    if not before or not after or before[0] != after[0]:
-        result["reason_codes"].append("prices_not_comparable")
-        return result
-    result["previous_price_date"] = str(opening.price_date)
-    with localcontext() as ctx:
-        ctx.prec = 80
-        drop = max(Decimal(0), (before[1] - after[1]) * 100 / before[1])
-        result["clean_price_drop_percent"] = str(
-            drop.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-        )
-    # A reminder only applies through the next reporting month and before the scheduled check.
-    elapsed_months = (today.year - month.year) * 12 + today.month - month.month
-    if (
-        checked
-        and due
-        and checked < month.snapshot_date <= today < due
-        and elapsed_months in (0, 1)
-        and threshold is not None
-        and drop >= threshold
-    ):
-        result["early_rating_check"] = True
-    return result

@@ -24,6 +24,7 @@ from hermes_finance.persistence import (
     PositionSnapshot,
 )
 from hermes_finance.services.bond_ratings import (
+    DropThreshold,
     preceding_positions,
     price_signal,
     rating_discrepancy,
@@ -72,9 +73,27 @@ class Rating(Record):
     source: Source
     scale: Text | None = None
     outlook: Text | None = None
+    outlook_date: date | None = Field(default=None, exclude_if=lambda v: v is None)
+    review_due_on: date | None = Field(default=None, exclude_if=lambda v: v is None)
     withdrawn: bool | None = None
     note: Text | None = None
     after_report_date: bool | None = None
+
+    @model_validator(mode="after")
+    def check_outlook(self):
+        if self.outlook_date and not self.outlook:
+            raise ValueError("Укажи прогноз агентства вместе с его датой")
+        if (self.outlook or self.review_due_on) and not (self.value or self.withdrawn):
+            raise ValueError("Укажи рейтинг, к которому относится прогноз или срок пересмотра")
+        if self.published_on and self.outlook_date and self.outlook_date > self.published_on:
+            raise ValueError("Прогноз датирован позже публикации")
+        if self.review_due_on and (
+            self.withdrawn
+            or self.review_due_on
+            <= max(self.date, self.published_on or self.date, self.outlook_date or self.date)
+        ):
+            raise ValueError("Проверь срок следующего пересмотра действующего рейтинга")
+        return self
 
 
 class Payment(Record):
@@ -203,7 +222,35 @@ def quarterly(day):
     return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
 
 
-def observations(bond):
+def _rating_publication(rating, previous):
+    if rating.published_on or rating.after_report_date:
+        return rating.published_on
+    if (
+        previous
+        and previous.source == rating.source
+        and not rating.withdrawn
+        and not rating.outlook_date
+    ):
+        saved = fact_value(previous)
+        # Rechecking the same rating without its optional later outlook must
+        # not backdate the publication to the original rating date.
+        if (
+            not saved.get("withdrawn")
+            and saved.get("value") == rating.value
+            and (rating.outlook is None or rating.outlook == saved.get("outlook"))
+            and (
+                rating.review_due_on is None
+                or str(rating.review_due_on) == saved.get("review_due_on")
+            )
+            and saved["date"] == str(rating.date)
+            and previous.published_on
+            and saved.get("outlook_date") == str(previous.published_on)
+        ):
+            return previous.published_on
+    return max(rating.date, rating.outlook_date or rating.date)
+
+
+def observations(bond, current=None):
     skip = {
         "isin",
         "terms_source",
@@ -240,8 +287,9 @@ def observations(bond):
     for obj, ratings in (("issue", bond.issue_ratings), ("issuer", bond.issuer_ratings)):
         for r in sorted(ratings, key=lambda r: r.date):
             if r.value or r.withdrawn is True:
+                field = rating_field(obj, r.agency, r.scale)
                 yield (
-                    rating_field(obj, r.agency, r.scale),
+                    field,
                     {
                         "object": obj,
                         **r.model_dump(
@@ -250,7 +298,7 @@ def observations(bond):
                         ),
                     },
                     r.source,
-                    r.published_on or (None if r.after_report_date else r.date),
+                    _rating_publication(r, (current or {}).get(field)),
                 )
 
 
@@ -299,7 +347,7 @@ def review_batch(session, batch, today, *, confirm=None):
         if known[bond.isin] != 1:
             preview.append({"isin": bond.isin, "status": "unknown", "changes": []})
             continue
-        changeset = sorted(observations(bond), key=lambda r: r[0] != "offer_status")
+        changeset = sorted(observations(bond, current), key=lambda r: r[0] != "offer_status")
         status_rejected = False
         for field, value, source, pub in changeset:
             if (
@@ -307,14 +355,25 @@ def review_batch(session, batch, today, *, confirm=None):
                 and pub > batch.checked_on
                 or (
                     field.startswith("rating.")
-                    and date.fromisoformat(value["date"]) > batch.checked_on
+                    and max(value["date"], value.get("outlook_date", "")) > str(batch.checked_on)
                 )
             ):
                 raise ValueError("Публикация позже даты проверки")
             old = current.get(field)
-            if old and field.startswith("rating.") and old.published_on == pub:
+            if (
+                old
+                and field.startswith("rating.")
+                and old.source == source
+                and old.published_on == pub
+                and not value.get("withdrawn")
+                and not fact_value(old).get("withdrawn")
+                and fact_value(old).get("value") == value.get("value")
+                and fact_value(old)["date"] == value["date"]
+            ):
                 # Optional omissions within the same publication are not revisions.
                 previous = fact_value(old)
+                if value.get("outlook") and value["outlook"] != previous.get("outlook"):
+                    previous.pop("outlook_date", None)
                 value = previous | {k: v for k, v in value.items() if v is not None}
             validity_fields = {}
             if field != "group" and not field.startswith(("rating.", "quote.")):
@@ -541,7 +600,8 @@ def _saved_values(provider, mapping, isin):
                 {
                     k: v
                     for k, v in item.items()
-                    if k in ("agency", "rating", "object", "scale", "date", "outlook")
+                    if k
+                    in ("agency", "rating", "object", "scale", "date", "outlook", "outlook_date")
                     and isinstance(v, str)
                 }
                 for item in observations
@@ -594,8 +654,12 @@ def bond_report(
     accounts=None,
     instruments=None,
     only_isin=None,
-    drop_threshold_percent=None,
+    drop_threshold_percent: DropThreshold = None,
 ):
+    if drop_threshold_percent not in (None, "off") and (
+        type(drop_threshold_percent) is not int or not 1 <= drop_threshold_percent <= 100
+    ):
+        raise ValueError("Порог снижения должен быть целым числом от 1 до 100")
     private = accounts is None
     day = month.snapshot_date
     groups = defaultdict(list)
@@ -684,15 +748,25 @@ def bond_report(
         rating_check = rating_discrepancy(values, observed.get("ratings", []))
         if rating_check:
             missing.append(rating_check)
-        checks = [
-            r.checked_on
+        ratings = {
+            k: r.checked_on
             for k, r in latest.items()
             if k.startswith("rating.") and not values[k].get("withdrawn") and values[k].get("value")
-        ]
+        }
+        rating_checked = min(ratings.values(), default=None)
+        quarterly_due = quarterly(rating_checked) if rating_checked else None
+        agency_due = min(
+            (
+                date.fromisoformat(deadline)
+                for k, check in ratings.items()
+                if (deadline := values[k].get("review_due_on")) and deadline > str(check)
+            ),
+            default=None,
+        )
+        due = min(quarterly_due, agency_due) if agency_due else quarterly_due
         checked = max((r.checked_on for r in latest.values()), default=None)
         if observed:
             checked = max(checked or date.min, provider.last_success_at.date())
-        due = quarterly(min(checks)) if checks else None
         status = (
             "missing"
             if not checked
@@ -780,7 +854,7 @@ def bond_report(
                     rows,
                     as_of,
                     today=today,
-                    checked=min(checks, default=None),
+                    checked=rating_checked,
                     due=due,
                     threshold=drop_threshold_percent,
                 ),
@@ -821,18 +895,21 @@ def bond_report(
             "missing": missing,
             "positions": positions,
             "checked_on": str(checked) if checked else None,
-            "next_rating_check": str(due) if due else None,
+            "next_rating_check": str(quarterly_due) if quarterly_due else None,
+            "agency_review_due_on": str(agency_due) if agency_due else None,
             "rating_source_check": rating_check,
-            "drop_threshold_percent": drop_threshold_percent,
+            "drop_threshold_percent": None
+            if drop_threshold_percent == "off"
+            else drop_threshold_percent,
             "known_at_snapshot": past,
             "subsequent_observations": _facts(later, private),
             "provider_checked_on": str(provider.last_success_at.date()) if observed else None,
             "provider_available": bool(observed),
+            "provider_ratings": observed.get("ratings", []),
         }
         if private:
             record.update(
                 name=inst.name,
-                provider_ratings=observed.get("ratings", []),
                 provider={k: v for k, v in reference.items() if k not in values or k in conflicts},
                 current=values,
                 history=[

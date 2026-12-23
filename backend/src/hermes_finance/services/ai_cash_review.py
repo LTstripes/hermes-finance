@@ -1,6 +1,8 @@
 """Read-only monthly arithmetic and dated bank evidence. No inferred journal entries."""
 
-from collections import Counter, defaultdict
+import json
+import re
+from collections import defaultdict
 
 from hermes_finance.domain import RubleAmount
 from hermes_finance.services.diary_analysis import _fact, rub
@@ -19,6 +21,31 @@ def _credit(kind, row):
         "posting_date": _day(row["transaction_date"]),
         "amount": rub(-row["amount_kopecks"]),
     }
+
+
+_REFUND = re.compile(
+    r"\b(?:возврат\w*|возвращ\w*|отмен\w*|сторно|сторнир\w*|refund|reversal)\b", re.I
+)
+
+
+def _possible_reward(row):
+    if row["category"] not in {"Кэшбэк", "Прочие доходы"}:
+        return False
+    # Alfa can supply the purpose separately from the merchant. Neither
+    # the memo nor any other private statement field belongs in the export.
+    try:
+        fields = json.loads(row.get("raw_json") or "{}")
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(fields, dict):
+        return False
+    texts = (row.get("description"), fields.get("merchant"), fields.get("comment"))
+    purposes = [" ".join(t.casefold().split()) for t in texts if isinstance(t, str)]
+    if any(_REFUND.search(t) for t in purposes):
+        return False
+    return row["category"] == "Кэшбэк" or any(
+        t.startswith("выплата за операции покупок в рамках программы") for t in purposes
+    )
 
 
 def bank_receipts(rows, operations=()):
@@ -44,15 +71,7 @@ def bank_receipts(rows, operations=()):
             and not row.get("needs_review")
             and row.get("decision") in (None, "not_spending")
             and row.get("kind") not in ("transfer", "refund", "duplicate")
-            and (
-                row["category"] == "Кэшбэк"
-                or (
-                    row["category"] == "Прочие доходы"
-                    and (row["description"] or "")
-                    .casefold()
-                    .startswith("выплата за операции покупок в рамках программы")
-                )
-            )
+            and _possible_reward(row)
         ):
             result.append(_credit("reward_candidate", row))
     return sorted(
@@ -66,31 +85,67 @@ def _period_index(month):
 
 
 def _candidates(receipts, recorded):
-    """A dated amount can be reconciled, never added to the recorded flow automatically."""
-    bank_counts = Counter(
-        (r["posting_date"], r["amount"])
-        for group in receipts.values()
-        for r in group
-        if r["kind"] == "reward_candidate"
-    )
+    """Compare both directions, retaining multiplicity even for identical rows."""
+    by_amount = defaultdict(list)
     for key, group in receipts.items():
         for row in group:
-            if row["kind"] != "reward_candidate":
-                continue
+            if row["kind"] == "reward_candidate":
+                by_amount[row["amount"]].append((key, row))
+    checks = {}
+    for amount in recorded.keys() | by_amount.keys():
+        banks, records = by_amount[amount], recorded.get(amount, ())
+        forward, reverse = defaultdict(list), defaultdict(list)
+        exact_days = {r["posting_date"] for _, r in banks} & {day for _, day in records}
+        for i, (key, row) in enumerate(banks):
             posted = row["posting_date"]
-            month = posted[:7] if posted else key
-            possible = [
-                (m, day)
-                for m, day in recorded.get(row["amount"], ())
-                if (day and posted and day == posted)
-                or abs(_period_index(month) - _period_index(m)) <= 1
-            ]
-            same_day = [m for m, day in possible if posted and day == posted]
-            row["report_month_candidates"] = sorted({m for m, _ in possible})
-            if len(same_day) == 1 and bank_counts[posted, row["amount"]] == 1:
-                row["check"] = "same_date_and_amount"
-            else:
-                row["check"] = "review" if possible else "unmatched"
+            month = (posted or key)[:7]
+            for j, (period, day) in enumerate(records):
+                # A conflicting date cannot make two independent dated
+                # matches ambiguous. Undated alternatives still compete.
+                if posted and day and day != posted and (posted in exact_days or day in exact_days):
+                    continue
+                if (posted and posted == day) or abs(
+                    _period_index(month) - _period_index(period)
+                ) <= 1:
+                    forward[i].append(j)
+                    reverse[j].append(i)
+
+        def status(i, j):
+            _, bank = banks[i]
+            period, day = records[j]
+            posted = bank["posting_date"]
+            if len(forward[i]) > 1 or len(reverse[j]) > 1:
+                return "ambiguous"
+            if not posted:
+                return "posting_date_unknown"
+            if day and posted != day:
+                return "date_mismatch"
+            if posted[:7] != period:
+                return (
+                    "adjacent_month"
+                    if abs(_period_index(posted[:7]) - _period_index(period)) == 1
+                    else "different_month"
+                )
+            return "same_date_and_amount" if day else "same_month"
+
+        for i, (_, row) in enumerate(banks):
+            matches = forward[i]
+            row["report_month_candidates"] = sorted({records[j][0] for j in matches})
+            row["reward_status"] = status(i, matches[0]) if matches else "credit_only"
+            exact = (
+                len(matches) == 1
+                and len(reverse[matches[0]]) == 1
+                and row["posting_date"]
+                and row["posting_date"] == records[matches[0]][1]
+            )
+            row["check"] = "same_date_and_amount" if exact else "review" if matches else "unmatched"
+        for j, (period, day) in enumerate(records):
+            matches = reverse[j]
+            checks[period, amount, day] = {
+                "status": status(matches[0], j) if matches else "record_only",
+                "statement_month_candidates": sorted({banks[i][0] for i in matches}),
+            }
+    return checks
 
 
 def _income_rows(entries):
@@ -249,7 +304,22 @@ def explain_cash_flows(history, report, results):
         facts["open_matches"] = len(history.month(key)["month_link_candidates"]) + sum(
             link["needs_review"] for link in history.month(key)["links"]
         )
-    _candidates(credits, saved)
+    # A month in the spending file can precede the first financial report.
+    # Its last operation can settle on the first day of a covered month.
+    for key in history.months:
+        if key not in credits:
+            credits[key] = bank_receipts(
+                history.window.operations[key], history.month(key)["operations"]
+            )
+    checks = _candidates(credits, saved)
+    for row in reconciliation["months"]:
+        facts = row["analysis"]["financial"]
+        records = facts["cash_flow"]["income"]["cashback"]["records"]
+        facts["cashback_checks"] = [
+            {"record_index": index, **check}
+            for index, record in enumerate(records)
+            if (check := checks.get((row["month"], record["net"], record["received_on"])))
+        ]
     for warning in report["warnings"]:
         if warning["code"] == "salary_net_mismatch":
             warning["message"] = (
@@ -274,6 +344,15 @@ def explain_cash_flows(history, report, results):
         "При provisional возможны пропуски и повторы, open_matches показывает нерешённые совпадения. "
         "bank_credits — сверка, не дополнительный доход. Сравните месяц записи, received_on и posting_date. "
         "Выплаты работодателя разделены по назначению, travel_reimbursement отдельно. "
-        "reward_candidate — возможное вознаграждение банка. Даже совпадение даты и суммы "
-        "само не доказывает связь и не переносит доход между месяцами."
+        "В поток уже входит income.cashback.used. reward_candidate — только повод для сверки. "
+        "reward_status=credit_only означает зачисление без найденной записи, status=record_only в cashback_checks "
+        "означает запись без найденного зачисления в доступных выписках. Для сверки записей "
+        "используются и выписки из месяцев, доступных только в дневнике. Пропуск выписки не доказывает отсутствие выплаты. "
+        "record_index отсчитывается от нуля в income.cashback.records этого месяца, "
+        "statement_month_candidates указывает месяцы bank_credits по дате операции. "
+        "adjacent_month — возможное совпадение в соседнем месяце, ambiguous — повтор сумм. "
+        "При date_mismatch даты расходятся, при posting_date_unknown дата проводки неизвестна. "
+        "Месяц записи не подтверждает месяц начисления. Для нового подтверждённого поступления "
+        "ориентируйтесь на дату фактического зачисления posting_date. Даже совпадение даты и суммы "
+        "не подтверждает связь. Не добавляйте и не переносите доход автоматически."
     )

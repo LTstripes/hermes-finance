@@ -174,7 +174,9 @@ def _rate(value):
     return format(value, "f") if value is not None else None
 
 
-def build_portfolio_dietz(session, *, month_end: date) -> dict:
+def build_portfolio_dietz(
+    session, *, month_end: date, statement_refs: dict[str, str] | None = None
+) -> dict:
     """Estimate one calendar month in RUB, with contributions on the day end."""
     start = month_end.replace(day=1) - timedelta(days=1)
     result = {
@@ -196,6 +198,8 @@ def build_portfolio_dietz(session, *, month_end: date) -> dict:
         "xirr_annualized_return": None,
         "xirr_reason_codes": [],
     }
+    if statement_refs is not None:
+        result["cash_reconciliation"] = None
     if month_end.day != monthrange(month_end.year, month_end.month)[1]:
         return {**result, "reason_codes": ["statement_month_missing"]}
 
@@ -231,6 +235,12 @@ def build_portfolio_dietz(session, *, month_end: date) -> dict:
         )
         month, period = chain.months[0], chain.period
         warnings.update(month.reason_codes)
+        if statement_refs is not None:
+            from hermes_finance.services.ai_statement_cash import statement_cash
+
+            result["cash_reconciliation"] = statement_cash(
+                session, reports, plans, statement_refs, start, month_end
+            )
         return {
             **result,
             "status": "partial" if warnings else "estimated",

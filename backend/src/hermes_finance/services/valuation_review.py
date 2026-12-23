@@ -92,20 +92,60 @@ def extend_valuation_schema(schema):
         record,
         rating_source_check={"enum": ["verify_primary_source", "verify_rating_scope", None]},
         drop_threshold_percent={"type": ["integer", "null"], "minimum": 1, "maximum": 100},
+        agency_review_due_on=nullable_day,
+        provider_ratings={
+            "type": "array",
+            "items": {"$ref": "#/$defs/instrument_reference_rating"},
+        },
     )
     for field in ("known_at_snapshot", "subsequent_observations"):
         source = record["properties"][field]["properties"]["sources"]["items"]
         add(source, effective_on=nullable_day, effective_until=nullable_day)
+        values = record["properties"][field]["properties"]["values"]
+        values["patternProperties"] = {
+            r"^rating\.": {
+                "type": "object",
+                "required": ["object", "agency", "date"],
+                "properties": {
+                    "object": {"enum": ["issue", "issuer"]},
+                    "agency": {"type": "string"},
+                    "date": day,
+                    "outlook": {"type": ["string", "null"]},
+                    "outlook_date": nullable_day,
+                    "review_due_on": nullable_day,
+                },
+            },
+        }
     holding = record["properties"]["positions"]["items"]
     add(
         holding,
         price_signal=obj(
+            status={"type": "string"},
+            evaluated_on=day,
+            rating_checked_on=nullable_day,
             previous_price_date=nullable_day,
             clean_price_drop_percent={"type": ["string", "null"], "pattern": r"^[0-9]+\.[0-9]{4}$"},
-            early_rating_check={"type": "boolean"},
+            early_rating_check={"type": ["boolean", "null"]},
             reason_codes=reasons,
         ),
     )
+    holding["properties"]["price_signal"]["oneOf"] = [
+        {"properties": {"status": {"enum": statuses}, "early_rating_check": {"const": flag}}}
+        for flag, statuses in (
+            (True, ["early_check_due"]),
+            (False, ["below_threshold", "already_checked", "scheduled_check_due"]),
+            (
+                None,
+                [
+                    "threshold_unavailable",
+                    "disabled",
+                    "not_comparable",
+                    "rating_unavailable",
+                    "outside_window",
+                ],
+            ),
+        )
+    ]
     add(
         holding["properties"]["yields"]["items"],
         price_source={"type": ["string", "null"]},

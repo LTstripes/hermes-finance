@@ -23,7 +23,11 @@ from hermes_finance.main import create_app
 from hermes_finance.services import ai_financial_review as financial
 from hermes_finance.services import investment_review as review
 from hermes_finance.services.accounts import list_accounts
-from hermes_finance.services.ai_review_overview import _pending_deliveries, _position_result
+from hermes_finance.services.ai_review_overview import (
+    _monthly_activity,
+    _pending_deliveries,
+    _position_result,
+)
 from hermes_finance.services.clean_instrument_return import read_clean_overview
 from hermes_finance.services.instruments import list_instruments
 from hermes_finance.services.portfolio_review_package import _export_ref_maps
@@ -264,6 +268,7 @@ def test_isin_totals_keep_booked_net_and_do_not_double_count_revisions(
 
 def test_complete_sale_keeps_result_after_snapshot_disappears(database):
     with database.session_factory() as session:
+        create_reporting_month(session, year=2030, month=3, snapshot_date=date(2030, 3, 31))
         _accept(
             session,
             _xml([(9, "3", "300"), (10, "-1", "120"), (11, "-2", "210")], closing=("0", "0")),
@@ -272,7 +277,13 @@ def test_complete_sale_keeps_result_after_snapshot_disappears(database):
     card = _card(database)
     with database.session_factory() as session:
         for detailed in (False, True):
-            data = _report(session, month, purchases=detailed)["clean_returns"]["data"]
+            sections = _report(session, month, purchases=detailed)
+            data = sections["clean_returns"]["data"]
+            assert sections["position_changes"]["data"]["items"] == []
+            (activity,) = _monthly_activity(sections)["items"]
+            assert activity["closing_event"] == "sale"
+            assert activity["closing_status"] == "proved_closed"
+            assert activity["buy_delivered"] == activity["sell_delivered"] == "3"
             item = data["accounts"][0]["instruments"][0]
             assert item["reconciliation"] == card["accounts"][0]["reconciliation"]
             assert item["reconciliation"]["closing_basis"] == "proved_closed"
@@ -299,6 +310,13 @@ def test_position_comparison_needs_matching_statement_to_explain_absence(
         report = financial.assemble_ai_financial_review(session)
     changes = report["sections"]["position_changes"]
     (row,) = changes["data"]["items"]
+    (activity,) = _monthly_activity(report["sections"])["items"]
+    assert activity["sell_executed"] == activity["sell_delivered"] == "2"
+    if proved:
+        assert activity["closing_status"] == "proved_closed"
+        assert activity["closing_event"] == "sale"
+    else:
+        assert activity["closing_status"] == "unknown" and "closing_event" not in activity
     assert row["closing_quantity"] is row["quantity_change"] is None
     assert row["closing_unit_price"] is row["unit_price_change"] is None
     if proved:
@@ -314,6 +332,87 @@ def test_position_comparison_needs_matching_statement_to_explain_absence(
     }
 
 
+def test_activity_keeps_sales_repurchase_and_redemption_separate_by_account():
+    def execution(account, side, qty):
+        return dict(
+            account_ref=account,
+            instrument_ref="inst-1",
+            side=side,
+            quantity=qty,
+            execution_date="2030-04-17",
+            delivery_date="2030-04-18",
+            state="settled",
+        )
+
+    def movement(account, qty):
+        return dict(
+            account_ref=account,
+            instrument_ref="inst-1",
+            opening_quantity="2",
+            closing_quantity=qty,
+            **({"closing_basis": "proved_closed"} if qty is None else {}),
+        )
+
+    def proof(account, sold, other):
+        return dict(
+            portfolio_account_ref=account,
+            instruments=[
+                dict(
+                    instrument_ref="inst-1",
+                    reconciliation=dict(sales_quantity=sold, non_trade_change=other),
+                ),
+            ],
+        )
+
+    sections = {
+        "current_portfolio": {"data": {"snapshot_date": "2030-04-30"}},
+        "trades_in_period": {
+            "data": {
+                "period_start": "2030-04-01",
+                "period_end": "2030-04-30",
+                "settlements_from_prior_period": [],
+                "items": [
+                    execution("acct-a", "sell", "0.75"),
+                    execution("acct-a", "sell", "1.25"),
+                    execution("acct-b", "sell", "2"),
+                    execution("acct-b", "buy", "1"),
+                    execution("acct-c", "sell", "1"),
+                ],
+            },
+            "reason_codes": ["trade_history_completeness_unknown"],
+        },
+        "position_changes": {
+            "data": {
+                "items": [
+                    movement("acct-a", None),
+                    movement("acct-b", "1"),
+                    movement("acct-c", "1"),
+                    movement("acct-d", None),
+                ]
+            },
+            "reason_codes": [],
+        },
+        "clean_returns": {
+            "data": {
+                "accounts": [
+                    proof("acct-a", "2", "0"),
+                    proof("acct-d", "0", "-2"),
+                    proof("acct-e", "0", "0"),
+                ]
+            }
+        },
+    }
+    activity = _monthly_activity(sections)
+    assert "trade_history_completeness_unknown" in activity["reason_codes"]
+    sale, repurchase, partial, redemption = activity["items"]
+    assert sale["closing_event"] == "sale" and Decimal(sale["sell_executed"]) == 2
+    assert repurchase["closing_status"] == partial["closing_status"] == "held"
+    assert repurchase["buy_executed"] == partial["sell_executed"] == "1"
+    assert "buy_executed" not in partial and "closing_event" not in repurchase
+    assert redemption["closing_event"] == "redemption" and "sell_executed" not in redemption
+    assert redemption["portfolio_account_ref"] == "acct-d"
+
+
 def test_delivery_next_month_and_prior_trade_keep_one_inventory_effect(database):
     xml = _xml([(9, "2", "200")], closing=("0", "0")).replace(b"17.04.2030", b"03.05.2030")
     with database.session_factory() as session:
@@ -327,6 +426,8 @@ def test_delivery_next_month_and_prior_trade_keep_one_inventory_effect(database)
         assert row["purchases_quantity"] == "0"
         assert "settlement_after_snapshot" in row["reason_codes"]
         (later,) = _pending_deliveries(sections)["items"]
+        (executed,) = _monthly_activity(sections)["items"]
+        assert executed["buy_executed"] == "2" and "buy_delivered" not in executed
         assert later["basis"] == "delivered_later"
         assert later["delivery_date"] == "2030-05-03"
         may = create_reporting_month(session, year=2030, month=5, snapshot_date=date(2030, 5, 31))
@@ -335,6 +436,8 @@ def test_delivery_next_month_and_prior_trade_keep_one_inventory_effect(database)
         block = sections["trades_in_period"]["data"]
         assert not block["items"]
         assert len(block["settlements_from_prior_period"]) == 1
+        (delivered,) = _monthly_activity(sections)["items"]
+        assert delivered["buy_delivered"] == "2" and "buy_executed" not in delivered
         row = sections["clean_returns"]["data"]["accounts"][0]["instruments"][0]["reconciliation"]
         assert row["purchases_quantity"] == "2"
         assert _pending_deliveries(sections)["items"] == []
@@ -969,6 +1072,10 @@ def test_brief_pair_keeps_position_result_and_pending_plan_without_execution_his
     assert position["current_value_kopecks"] == instrument["current_value"]["value"]
     assert position["closing_date"] == data["pending_deliveries"]["as_of"] == "2030-04-30"
     (plan,) = data["pending_deliveries"]["items"]
+    assert data["monthly_activity"] == _monthly_activity(detailed)
+    (activity,) = data["monthly_activity"]["items"]
+    assert activity["portfolio_account_ref"] == source["portfolio_account_ref"]
+    assert Decimal(activity["buy_executed"]) == 2 and Decimal(activity["buy_delivered"]) == 1
     assert plan["portfolio_account_ref"] == source["portfolio_account_ref"]
     assert plan["instrument_ref"] == instrument["instrument_ref"]
     assert plan["side"] == "buy" and Decimal(plan["quantity"]) == 1

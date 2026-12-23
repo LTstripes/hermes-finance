@@ -1,21 +1,19 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { apiRequest, formatApiError } from "../api/client";
+import {
+  addThreshold,
+  saveThreshold,
+  savedThreshold,
+  subscribeThreshold,
+  temporaryThreshold,
+  thresholds,
+} from "../lib/bondThreshold";
 import { pluralRu } from "../lib/format";
 import { fromKopecks } from "../lib/money";
 import styles from "./OwnerReference.module.css";
 
 const url = "/api/owner-reference/bonds";
-const thresholdKey = "hermes.bonds.ratingCheckDrop";
-const thresholds = ["3", "5", "10", "15", "20"];
-function savedThreshold() {
-  try {
-    const saved = localStorage.getItem(thresholdKey);
-    return saved && thresholds.includes(saved) ? saved : "";
-  } catch {
-    return "";
-  }
-}
 const fields: Record<string, string> = {
   reference_conflict: "Расхождение с поставщиком",
   issuer: "Эмитент",
@@ -43,6 +41,9 @@ const fields: Record<string, string> = {
   isin: "ISIN",
 };
 const reasons: Record<string, string> = {
+  previous_snapshot_missing: "нет позиции в соседних закрытых месяцах",
+  amortization_or_missing_terms: "есть амортизация или не подтверждено её отсутствие",
+  prices_not_comparable: "нет сопоставимых цен без НКД",
   full_unit_price_missing: "нет полной цены одной бумаги",
   date_or_currency_unverified: "нужно сверить дату и валюту",
   coupon_path_unknown: "неизвестны будущие купоны",
@@ -117,6 +118,8 @@ type Card = {
   status: string;
   checked_on: string | null;
   next_rating_check: string | null;
+  agency_review_due_on: string | null;
+  drop_threshold_percent: number | null;
   missing: string[];
   positions: {
     holding: number;
@@ -126,7 +129,11 @@ type Card = {
     price_signal: {
       clean_price_drop_percent: string | null;
       previous_price_date: string | null;
-      early_rating_check: boolean;
+      status: string;
+      evaluated_on: string;
+      rating_checked_on: string | null;
+      early_rating_check: boolean | null;
+      reason_codes: string[];
     };
   }[];
   provider_ratings: Record<string, string>[];
@@ -185,6 +192,8 @@ function display(key: string, v: unknown): string {
         r.scale ? `шкала ${r.scale}` : "шкала не указана",
         r.date,
         r.outlook && `прогноз ${r.outlook}`,
+        r.outlook_date && `от ${r.outlook_date}`,
+        r.review_due_on && `срок пересмотра агентством ${r.review_due_on}`,
         r.withdrawn ? "отозван" : "",
       ]
         .filter(Boolean)
@@ -215,12 +224,42 @@ function display(key: string, v: unknown): string {
 function gaps(codes: string[]) {
   return [...new Set(codes.map((code) => reasons[code] ?? "нужна сверка"))].join(", ");
 }
+function priceNotice(signal: Card["positions"][number]["price_signal"], threshold: number | null) {
+  const messages: Record<string, string> = {
+    early_check_due: "Проверь рейтинг досрочно",
+    below_threshold: "Снижение ниже порога",
+    already_checked: `Рейтинг уже проверен ${signal.rating_checked_on}`,
+    scheduled_check_due: "Пора сверить рейтинг по сроку",
+    rating_unavailable: "Для напоминания нужен действующий рейтинг",
+    outside_window: "Снимок вне срока досрочной проверки",
+    not_comparable: "Сравнение недоступно",
+  };
+  if (threshold == null) return null;
+  return (
+    <p className={signal.early_rating_check ? styles.notice : undefined}>
+      {[
+        messages[signal.status],
+        signal.evaluated_on && `оценка на ${signal.evaluated_on}`,
+        signal.clean_price_drop_percent != null &&
+          `снижение цены без НКД с ${signal.previous_price_date} на ${signal.clean_price_drop_percent.replace(".", ",")} %`,
+        `порог ${threshold} %`,
+        gaps(signal.reason_codes),
+      ]
+        .filter(Boolean)
+        .join(" · ")}
+    </p>
+  );
+}
 function facts(card: Card, ready: boolean) {
   return (
     <>
       <p>
         {card.checked_on && `Сверено ${card.checked_on}`}
-        {card.next_rating_check && ` · проверка рейтингов ${card.next_rating_check}`}
+        {card.next_rating_check && ` · квартальная сверка рейтингов ${card.next_rating_check}`}
+        {card.agency_review_due_on &&
+          card.next_rating_check &&
+          card.agency_review_due_on < card.next_rating_check &&
+          ` · сверь раньше по сроку агентства ${card.agency_review_due_on}`}
       </p>
       {Object.entries(card.current).map(([k, v]) => (
         <div key={k}>
@@ -250,12 +289,7 @@ function facts(card: Card, ready: boolean) {
           <div key={position.holding}>
             {card.positions.length > 1 && <strong>Позиция {index + 1}</strong>}
             {unit != null && <p>Полная цена за штуку · {rub(unit)}</p>}
-            {ready && signal.early_rating_check && (
-              <p className={styles.notice}>
-                Проверь рейтинг досрочно. Цена без НКД с {signal.previous_price_date} снизилась на{" "}
-                {signal.clean_price_drop_percent?.replace(".", ",")} %.
-              </p>
-            )}
+            {ready && priceNotice(signal, card.drop_threshold_percent)}
             {common.length > 0 && <p>Для обеих доходностей · {gaps(common)}</p>}
             {position.yields.map((r) => (
               <p key={r.type}>
@@ -296,12 +330,11 @@ function facts(card: Card, ready: boolean) {
 }
 export function BondReference({ monthId, isin }: { monthId?: number; isin?: string }) {
   const client = useQueryClient();
-  const [threshold, setThreshold] = useState(savedThreshold);
-  const [sessionOnly, setSessionOnly] = useState(false);
+  const threshold = useSyncExternalStore(subscribeThreshold, savedThreshold);
   const params = new URLSearchParams();
   if (monthId) params.set("month_id", String(monthId));
   if (isin) params.set("isin", isin);
-  if (threshold) params.set("drop_threshold_percent", threshold);
+  addThreshold(params, threshold);
   const query = useQuery<Coverage>({
     queryKey: ["bond-reference", monthId, isin, threshold],
     placeholderData: (prior, old) =>
@@ -385,18 +418,12 @@ export function BondReference({ monthId, isin }: { monthId?: number; isin?: stri
           <select
             value={threshold}
             disabled={busy}
-            onChange={(event) => {
-              const next = event.target.value;
-              setThreshold(next);
-              try {
-                localStorage.setItem(thresholdKey, next);
-                setSessionOnly(false);
-              } catch {
-                setSessionOnly(true);
-              }
-            }}
+            onChange={(event) => saveThreshold(event.target.value)}
           >
-            <option value="">Выключено</option>
+            <option value="" disabled>
+              Порог не задан или недоступен
+            </option>
+            <option value="off">Выключено</option>
             {thresholds.map((value) => (
               <option key={value} value={value}>
                 от {value} %
@@ -405,9 +432,12 @@ export function BondReference({ monthId, isin }: { monthId?: number; isin?: stri
           </select>
         </label>
         <p>
-          {sessionOnly ? "Действует до перезагрузки." : "Порог хранится в этом браузере."}{" "}
-          Сравниваются два соседних закрытых месяца при одинаковой базе и без амортизации. Проверка
-          рейтинга остаётся ручной.
+          {temporaryThreshold()
+            ? "Выбор действует до перезагрузки."
+            : "Выбор хранится в этом браузере."}{" "}
+          Он применяется и при выгрузке. Сравниваются цены без НКД за одну облигацию в соседних
+          закрытых месяцах при одинаковой базе и без амортизации. Стоимость позиции на штуку для
+          этого не используется. Рейтинг проверяется вручную.
         </p>
         {!isin && (
           <label>

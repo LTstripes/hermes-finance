@@ -20,6 +20,8 @@ SEMANTIC_MODULES = (
     "services/investment_types.py",
     "services/ai_review_clean_returns.py",
     "services/ai_capital_evidence.py",
+    "services/ai_statement_cash.py",
+    "services/ai_review_overview.py",
     "services/investment_reconciliation.py",
     "services/investment_executions.py",
     "services/investment_review.py",
@@ -134,9 +136,11 @@ SEMANTIC_MODULES = (
 # AI account references, units, closure and gold coverage project existing proof results.
 # Joint statement rates and historical subtotals only project previously verified evidence.
 # Neither the original XML/PDF proof derivation nor its persisted operands changed.
+# Statement cash, coverage, activity and bond signals project verified data only.
+# The stored proof operands, source classifications and rates remain unchanged.
 SEMANTICS_PIN = (
     "source_investment_semantics_v38",
-    "4676933055c0aed79eb9f360dcae1f2385e39971e27f948179f491af6800b2ac",
+    "1ddb0c33817cf21487c01bb11eca822a1aec23bf1640f66481fa89e504612215",
 )
 
 
