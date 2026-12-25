@@ -33,6 +33,7 @@ from hermes_finance.services import source_intake
 from hermes_finance.services.source_money_classifications import (
     is_broker_transfer,
     is_contract_cash_return,
+    money_reference_scope,
     source_reference,
     transfer_classification,
 )
@@ -265,7 +266,8 @@ def source_read_snapshot(session):
         session.info[_SOURCE_INVESTMENT_READS] = {}
         session.info[_SOURCE_SCOPE_READS] = {}
         try:
-            yield
+            with money_reference_scope():
+                yield
         finally:
             session.info.pop(_SOURCE_READ_VIEWS, None)
             session.info.pop(_SOURCE_INVESTMENT_READS, None)

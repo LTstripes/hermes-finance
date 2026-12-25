@@ -340,7 +340,7 @@ def statement_proof_blockers(session, receipt, proof):
     return snapshot_read_result(
         session,
         "broker_statement_proof_blockers",
-        (receipt.request_id, digest(proof)),
+        money.proof_scope(session, receipt, proof),
         lambda: _statement_proof_blockers(session, receipt, proof),
     )
 

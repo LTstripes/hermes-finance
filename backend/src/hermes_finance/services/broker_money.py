@@ -1075,18 +1075,35 @@ def effective_occurrence(session, source_id, row):
     return latest is not None and not proof_blockers(session, latest[0], latest[1], latest[2])
 
 
-def proof_blockers(session, receipt, proof, target):
-    from hermes_finance.database import snapshot_read_result
-
-    return snapshot_read_result(
-        session,
-        "broker_money_proof_blockers",
-        (receipt.request_id, digest([proof, target])),
-        lambda: _proof_blockers(session, receipt, proof, target),
+def proof_scope(session, receipt, proof):
+    # A receipt may own many targets. Bind the common source checks to the
+    # complete supplied proof and effective import scope, never an object id.
+    return (
+        receipt.request_id,
+        receipt.reporting_month_id,
+        receipt.account_id,
+        receipt.import_id,
+        digest(proof),
+        frozenset(session.info.get("mybroker_excluded_import_ids", ())),
+        bool(session.info.get("skip_broker_source_retirements")),
     )
 
 
-def _proof_blockers(session, receipt, proof, target):
+def proof_blockers(session, receipt, proof, target):
+    from hermes_finance.database import snapshot_read_result
+
+    proof_key = proof_scope(session, receipt, proof)
+    return snapshot_read_result(
+        session,
+        "broker_money_proof_blockers",
+        (proof_key, digest(target)),
+        lambda: _proof_blockers(session, receipt, proof, target, proof_key),
+    )
+
+
+def _proof_blockers(session, receipt, proof, target, proof_key):
+    from hermes_finance.database import snapshot_read_result
+
     blockers = set()
     if proof["contract_version"] in {CONTRACT_V2, CONTRACT_V3}:
         from hermes_finance.services.actual_payouts import _physical
@@ -1123,6 +1140,19 @@ def _proof_blockers(session, receipt, proof, target):
         or current["h2"]["evidence"]["contract_version"] not in SOURCE_CASH_FLOW_CONTRACTS
     ):
         blockers.add("h2_authority_unavailable")
+    blockers.update(
+        snapshot_read_result(
+            session,
+            "broker_money_proof_sources",
+            proof_key,
+            lambda: _proof_source_blockers(session, receipt, proof),
+        )
+    )
+    return sorted(blockers)
+
+
+def _proof_source_blockers(session, receipt, proof):
+    blockers = set()
     for source_snapshot in proof["sources"]:
         source = session.get(MyBrokerImport, source_snapshot["import_id"], populate_existing=True)
         if material(source) != source_snapshot["source"]:
@@ -1141,15 +1171,15 @@ def _proof_blockers(session, receipt, proof, target):
     }
     if source_ids != {s["import_id"] for s in proof["sources"]}:
         blockers.add("money_source_union_changed")
+    documents = {}
     for occurrence in proof["occurrences"]:
         source = session.get(MyBrokerImport, occurrence["import_id"])
+        if source and source.normalized_json not in documents:
+            documents[source.normalized_json] = json.loads(source.normalized_json)
+        document = documents[source.normalized_json] if source else None
         row = (
             next(
-                (
-                    r
-                    for r in json.loads(source.normalized_json)["money"]
-                    if r["ordinal"] == occurrence["ordinal"]
-                ),
+                (r for r in document["money"] if r["ordinal"] == occurrence["ordinal"]),
                 None,
             )
             if source
@@ -1172,7 +1202,7 @@ def _proof_blockers(session, receipt, proof, target):
             accepted_account_binding(session, source, alias) is None
             or accepted_account_binding(session, source, alias)["hermes_id"] != receipt.account_id
             for alias in (
-                json.loads(source.normalized_json)["filename_account"],
+                document["filename_account"],
                 row["source_account"] if row else "",
             )
         ):
