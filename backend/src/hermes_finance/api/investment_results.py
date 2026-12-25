@@ -1,0 +1,148 @@
+"""Comparable, read-only investment amounts for Home and Portfolio."""
+
+from datetime import date
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from sqlalchemy.orm import Session
+
+from hermes_finance.api.asset_result import AssetClass
+from hermes_finance.api.read_cache import cached_read_endpoint
+from hermes_finance.api.returns_view import DTO, Period, no_store
+from hermes_finance.api.settings import session_for_request
+from hermes_finance.services.investment_results import (
+    InvestmentSelectionError,
+    read_investment_results,
+)
+from hermes_finance.services.reporting_months import ReportingMonthNotFoundError
+
+router = APIRouter(prefix="/api/returns", tags=["returns"])
+
+
+class Amount(DTO):
+    known_kopecks: str | None
+    coverage: Literal["complete", "partial", "unavailable", "not_applicable"]
+    estimate: bool
+    reason_codes: list[str]
+
+
+class Totals(DTO):
+    result: Amount
+    payouts: Amount
+    price_change: Amount
+
+
+class ExcludedResult(DTO):
+    amount_kopecks: str
+    included: Literal[False]
+    reason_codes: list[str]
+
+
+class Position(DTO):
+    id: str
+    label: str
+    asset_class: AssetClass
+    account: str
+    scope: str
+    account_id: int | None
+    instrument_id: int | None
+    snapshot_id: int | None
+    isin: str | None
+    period: Period | None
+    valuation_date: date | None
+    price_date: date | None
+    method: Literal["clean_instrument_return_v1", "deposit_received_interest", "clean_gold_history"]
+    totals: Totals
+    excluded_result: ExcludedResult | None = None
+    components: dict[
+        Literal[
+            "observed_coupons",
+            "observed_dividends",
+            "booked_coupons",
+            "booked_dividends",
+            "interest",
+            "realized",
+            "unrealized",
+        ],
+        str | None,
+    ]
+
+
+class Breakdown(DTO):
+    id: str
+    label: str
+    position_ids: list[str]
+    totals: Totals
+
+
+class Contribution(DTO):
+    id: str
+    label: str
+    amount_kopecks: str
+
+
+class Remainder(DTO):
+    amount_kopecks: str | None
+    count: int
+    unranked_count: int
+
+
+class Window(DTO):
+    months: Literal[1, 3, 12]
+    period: Period
+    missing_closed_months: list[str]
+    reason_codes: list[str]
+    totals: Totals
+    leaders: list[Contribution]
+    others: Remainder
+    positions: list[Position] | None = None
+    classes: list[Breakdown] | None = None
+    accounts: list[Breakdown] | None = None
+    instruments: list[Breakdown] | None = None
+
+
+class InvestmentResults(DTO):
+    contract_version: Literal["investment_results_v1"]
+    reporting_month_id: int
+    snapshot_date: date
+    currency: Literal["RUB"]
+    unit: Literal["integer_kopecks"]
+    windows: list[Window]
+
+
+@router.get(
+    "/investment-results", response_model=InvestmentResults, response_model_exclude_unset=True
+)
+@cached_read_endpoint
+def investment_results(
+    request: Request,
+    response: Response,
+    reporting_month_id: Annotated[int, Query(gt=0, le=2**63 - 1)],
+    months: Annotated[list[Literal["1", "3", "12"]] | None, Query()] = None,
+    view: Literal["detail", "summary"] = "detail",
+    asset_class: Annotated[list[AssetClass] | None, Query()] = None,
+    scope: Annotated[list[str] | None, Query()] = None,
+    session: Session = Depends(session_for_request),
+):
+    no_store(response)
+    headers = {"Cache-Control": "no-store"}
+    params = request.query_params
+    if (
+        set(params) - {"reporting_month_id", "months", "view", "asset_class", "scope"}
+        or any(len(params.getlist(k)) > 1 for k in ("reporting_month_id", "view"))
+        or any(v and len(set(v)) != len(v) for v in (months, asset_class, scope))
+    ):
+        raise HTTPException(422, "returns_selection_invalid", headers=headers)
+    try:
+        return read_investment_results(
+            session,
+            reporting_month_id=reporting_month_id,
+            months=tuple(map(int, months)) if months else (1, 12),
+            summary=view == "summary",
+            asset_classes=asset_class,
+            scopes=scope,
+        )
+    except ReportingMonthNotFoundError:
+        raise HTTPException(404, "reporting_month_not_found", headers=headers) from None
+    except InvestmentSelectionError as exc:
+        raise HTTPException(422, str(exc), headers=headers) from None

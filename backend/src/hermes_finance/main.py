@@ -70,6 +70,7 @@ from hermes_finance.api.instrument_trades import router as instrument_trades_rou
 from hermes_finance.api.instrument_what_if import router as instrument_what_if_router
 from hermes_finance.api.instruments import router as instruments_router
 from hermes_finance.api.investment_flows import router as investment_flows_router
+from hermes_finance.api.investment_results import router as investment_results_router
 from hermes_finance.api.month_close_workflow import router as month_close_workflow_router
 from hermes_finance.api.months import router as months_router
 from hermes_finance.api.mybroker_import import router as mybroker_import_router
@@ -225,6 +226,7 @@ def create_app(
     application.include_router(returns_view_router)
     application.include_router(returns_overall_router)
     application.include_router(asset_result_router)
+    application.include_router(investment_results_router)
     application.include_router(source_money_classifications_router)
     application.include_router(broker_statement_return_router)
     application.include_router(broker_statement_what_if_router)
