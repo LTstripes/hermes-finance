@@ -863,6 +863,8 @@ export type DashboardSlice = {
   month?: DashboardMonthRef;
   kpis?: DashboardKpis;
   summary?: {
+    month?: DashboardMonthRef;
+    coverage?: MonthSummary["coverage"];
     forecast: DashboardForecast;
     liquid_capital?: DashboardLiquidCapital;
     capital_change?: MonthlyCapitalChange | null;

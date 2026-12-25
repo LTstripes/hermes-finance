@@ -283,9 +283,19 @@ export function UiV2MonthLiabilities({ context }: { context: MonthEditorContext 
     queryFn: ({ signal }) => getDashboard(monthId, signal, false),
     retry: false,
   });
+  // Dashboard already carries the same MonthlySummaryOut. A null percentage
+  // is a valid answer. Fall back only when the matching summary is missing.
+  const dashboard = dashboardQuery.data;
+  const dashboardForeign = dashboard !== undefined && dashboard.month?.id !== monthId;
+  const embedded =
+    !dashboardQuery.isError && !dashboardForeign && dashboard?.summary?.month?.id === monthId
+      ? dashboard.summary.coverage
+      : undefined;
+  const needSummary = !dashboardQuery.isPending && embedded === undefined;
   const summaryQuery = useQuery({
     queryKey: keys.summary,
     queryFn: ({ signal }) => getMonthSummary(monthId, signal, false),
+    enabled: needSummary,
     retry: false,
   });
 
@@ -360,12 +370,11 @@ export function UiV2MonthLiabilities({ context }: { context: MonthEditorContext 
       propertiesQuery.refetch(),
       accountsQuery.refetch(),
       dashboardQuery.refetch(),
-      summaryQuery.refetch(),
+      ...(needSummary ? [summaryQuery.refetch()] : []),
     ]);
   }
 
   const accounts = accountsQuery.data ?? [];
-  const dashboard = dashboardQuery.data;
   const summaryRead = summaryQuery.data;
 
   // Month identity is checked before anything is rendered, totals are derived
@@ -376,9 +385,7 @@ export function UiV2MonthLiabilities({ context }: { context: MonthEditorContext 
   const debts = debtsUnavailable === null ? (debtsQuery.data ?? []) : [];
   const properties = propertiesUnavailable === null ? (propertiesQuery.data ?? []) : [];
 
-  // Month-scoped dashboard/summary context keeps the same identity gate.
-  const dashboardForeign = dashboard !== undefined && dashboard.month?.id !== monthId;
-  const summaryForeign = summaryRead !== undefined && summaryRead.month?.id !== monthId;
+  const coverage = embedded ?? (summaryRead?.month?.id === monthId ? summaryRead.coverage : null);
   const linkedPairs = dashboardForeign
     ? null
     : dashboard
@@ -387,7 +394,7 @@ export function UiV2MonthLiabilities({ context }: { context: MonthEditorContext 
   const mortgage: DashboardMortgage | null = dashboardForeign
     ? null
     : (dashboard?.mortgage ?? null);
-  const coveragePct = summaryForeign ? null : (summaryRead?.coverage?.coverage_pct ?? null);
+  const coveragePct = coverage?.coverage_pct ?? null;
   let linkedPairError: string | null = null;
   if (dashboardQuery.isError) {
     linkedPairError = formatApiError(dashboardQuery.error);
@@ -402,14 +409,16 @@ export function UiV2MonthLiabilities({ context }: { context: MonthEditorContext 
     propertiesQuery.isPending ||
     accountsQuery.isPending ||
     dashboardQuery.isPending ||
-    summaryQuery.isPending
+    (needSummary && summaryQuery.isPending)
   ) {
     return <UiV2Loading label="Загружаем долги и недвижимость…" />;
   }
 
-  const paused = [debtsQuery, propertiesQuery, accountsQuery, dashboardQuery, summaryQuery].some(
-    (query) => query.fetchStatus === "paused",
-  );
+  const paused =
+    [debtsQuery, propertiesQuery, accountsQuery, dashboardQuery].some(
+      (query) => query.fetchStatus === "paused",
+    ) ||
+    (needSummary && summaryQuery.fetchStatus === "paused");
   if (paused) {
     return (
       <UiV2Notice title="Не удалось подтвердить долги и недвижимость" retry={retryAll}>
