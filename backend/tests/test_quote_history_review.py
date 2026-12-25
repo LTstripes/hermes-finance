@@ -212,9 +212,16 @@ def test_display_group_does_not_replace_forward_units_or_change_source_id():
     prior = month()
     prior.snapshot_date = OLD
     pos[2].append((prior, position(2)))
-    group = review._display_groups(pos, [dict(state=status, instrument_id=1, target_id=2)])
+    group = review._display_groups(
+        pos,
+        [dict(state=status, instrument_id=1, target_id=2)],
+        points,
+        {1: "in_scope", 2: "in_scope"},
+        {1: a, 2: b},
+    )
     assert len(group) == 1 and group[0]["instrument_id"] == 2
     assert [p["original_instrument_id"] for p in group[0]["snapshots"]] == [2, 1]
+    assert [p["quantity_basis"] for p in group[0]["snapshots"]] == ["unverified", "preview_only"]
     assert pos[1][0][1].quantity == 3 and pos[1][0][1].instrument_id == 1
     pos[2].append((month(), position(2)))
     assert review._legacy_preview(a, b, pos, points) == ("overlapping_positions", [])
@@ -230,7 +237,45 @@ def test_multiple_targets_never_disappear(db):
         possible = [card(2, isin="TEST00000002"), card(3, isin="TEST00000003")]
         candidates = review._cards(session, {1: source}, pos, {}, {1: possible}, {1: "in_scope"})
         assert candidates[0]["state"] == "ambiguous"
-        assert review._display_groups(pos, candidates)[0]["instrument_id"] == source.id
+        assert (
+            review._display_groups(pos, candidates, {}, {1: "in_scope"}, {1: source})[0][
+                "instrument_id"
+            ]
+            == source.id
+        )
+
+
+def test_fresh_price_does_not_hide_wrong_quantity_or_turn_a_pending_trade_into_delivery(
+    db, monkeypatch
+):
+    database = create_database(db)
+    with database.session_factory() as s:
+        for index in (2, 3, 6):
+            s.get(Instrument, index).isin = f"TEST{index:08d}"
+        s.commit()
+    database.engine.dispose()
+
+    def observations(_session, _assets, needed):
+        assert (DAY, 6) in needed[1]
+        return {
+            (1, DAY, 6): review._Observation(Decimal(2), Decimal(2), 600, ()),
+            (1, DAY, 2): review._Observation(
+                Decimal(2), Decimal(3), None, ("bond_valuation_basis_unknown",)
+            ),
+            (1, DAY, 3): review._Observation(Decimal(2), Decimal(2), None, ("account_conflict",)),
+        }
+
+    monkeypatch.setattr(review, "_observations", observations)
+    with statement_snapshot(db) as session:
+        result = review.portfolio_diagnostics(session)
+    rows = {g["instrument_id"]: g["snapshots"][0] for g in result["display_preview"]}
+    assert (
+        rows[6]["quantity_basis"] == "delivery_difference" and rows[6]["delivered_quantity"] == "2"
+    )
+    assert all(row["instrument_id"] != 6 for row in result["price_review"])
+    assert rows[2]["quantity_basis"] == "forward_only" and rows[2]["forward_quantity"] == "3"
+    assert rows[3]["quantity_basis"] == "unverified" and "delivered_quantity" not in rows[3]
+    assert "quantity_basis" not in rows[4]
 
 
 def test_local_history_cli_one_read_no_raw_files_or_database_creation(db, tmp_path, capsys):

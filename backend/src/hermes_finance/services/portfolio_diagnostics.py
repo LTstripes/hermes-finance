@@ -145,6 +145,18 @@ def _key(asset):
     return "".join(asset.name.casefold().replace("р", "p").split())
 
 
+def _quantity_basis(p, proof):
+    if (
+        not proof
+        or proof.delivered is None
+        or set(proof.reasons) - {"bond_valuation_basis_unknown"}
+    ):
+        return "unverified"
+    if p.quantity == proof.delivered:
+        return "delivered"
+    return "forward_only" if p.quantity == proof.forward else "delivery_difference"
+
+
 def _legacy_preview(old, target, positions, points):
     """Propose a single display group. Never move a holding or rewrite IDs."""
     if (
@@ -169,18 +181,10 @@ def _legacy_preview(old, target, positions, points):
         ):
             return "history_conflict", []
         proof = points.get((p.account_id, day, target.id))
-        if (
-            not proof
-            or set(proof.reasons) - {"bond_valuation_basis_unknown"}
-            or p.quantity <= 0
-            or proof.delivered is None
-        ):
+        basis = _quantity_basis(p, proof)
+        if basis == "unverified" or p.quantity <= 0:
             return "unverified_history", []
-        if p.quantity == proof.delivered:
-            basis = "delivered"
-        elif p.quantity == proof.forward:
-            basis = "forward_only"
-        else:
+        if basis == "delivery_difference":
             return "quantity_mismatch", []
         rows.append(
             dict(
@@ -227,21 +231,37 @@ def _cards(session, assets, positions, points, candidates, scopes):
     return result
 
 
-def _display_groups(positions, cards):
+def _display_groups(positions, cards, observations, scopes, assets):
     """Exactly one reference to each original holding, even for undelivered trades."""
     aliases = {c["instrument_id"]: c["target_id"] for c in cards if c["state"] == "preview"}
     groups = defaultdict(list)
     for iid, history in positions.items():
         key = aliases.get(iid, iid)
         for month, p in history:
-            groups[key].append(
-                dict(
-                    as_of=month.snapshot_date.isoformat(),
-                    account_id=p.account_id,
-                    original_instrument_id=iid,
-                    snapshot_id=p.id,
-                )
+            row = dict(
+                as_of=month.snapshot_date.isoformat(),
+                account_id=p.account_id,
+                original_instrument_id=iid,
+                snapshot_id=p.id,
             )
+            groups[key].append(row)
+            if month.status != "closed" or scopes[p.id] != "in_scope":
+                continue
+            if iid in aliases:
+                # The proposed card link is not an accepted holding identity.
+                row["quantity_basis"] = "preview_only"
+                continue
+            proof = observations.get((p.account_id, month.snapshot_date, iid))
+            if p.historical_instrument_type not in (None, assets[iid].instrument_type):
+                proof = None
+            basis = _quantity_basis(p, proof)
+            row["quantity_basis"] = basis
+            if basis in {"delivery_difference", "forward_only"}:
+                row.update(
+                    stored_quantity=str(p.quantity),
+                    delivered_quantity=str(proof.delivered),
+                    forward_quantity=str(proof.forward) if proof.forward is not None else None,
+                )
     return [
         dict(instrument_id=iid, snapshots=sorted(rows, key=lambda r: (r["as_of"], r["account_id"])))
         for iid, rows in sorted(groups.items())
@@ -266,6 +286,8 @@ def portfolio_diagnostics(session: Session) -> dict:
         ):
             positions[p.instrument_id].append((m, p))
             scopes[p.id] = _scope(a, p)
+            if m.status == "closed" and scopes[p.id] == "in_scope" and assets[p.instrument_id].isin:
+                needed[a.id].add((m.snapshot_date, p.instrument_id))
             reason = _reason(m, p)
             if m.status != "closed" or not reason:
                 continue
@@ -282,8 +304,6 @@ def portfolio_diagnostics(session: Session) -> dict:
                 limitations=[],
             )
             prices.append((item, m, p))
-            if item["scope"] == "in_scope":
-                needed[a.id].add((m.snapshot_date, p.instrument_id))
         candidates = {}
         for iid, history in positions.items():
             old = assets[iid]
@@ -313,5 +333,5 @@ def portfolio_diagnostics(session: Session) -> dict:
             price_review=pending,
             retained_history=retained,
             cards=cards,
-            display_preview=_display_groups(positions, cards),
+            display_preview=_display_groups(positions, cards, observations, scopes, assets),
         )
