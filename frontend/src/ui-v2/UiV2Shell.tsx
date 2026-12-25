@@ -5,8 +5,8 @@ import {
   useIsFetching,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type MouseEvent, type ReactNode, useEffect, useRef } from "react";
-import { Link, useLocation } from "react-router";
+import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import { Link, useLocation, useNavigationType } from "react-router";
 import { subscribeApiWrites } from "../api/client";
 import { investmentResultsKey } from "../api/investmentResults";
 import type { MonthWorkingStatus } from "../api/types";
@@ -16,6 +16,7 @@ import { queryKeys } from "../queryClient";
 import { headlineKey, isUnfilteredOverviewParams, overviewQuery } from "./returns/overall";
 
 import { screenTitle } from "./screenTitle";
+import { isSectionEntry, sectionEntry } from "./sectionEntry";
 import { rememberInstrumentScroll, restoreInstrumentScroll } from "./instrumentScroll";
 import { UiV2BackToTop } from "./UiV2BackToTop";
 import { UiV2MonthPlate } from "./UiV2MonthPlate";
@@ -117,7 +118,12 @@ function PortfolioTabs({ onNavigate }: { onNavigate?: GuardLink }) {
           to: returns ? pathname + search + hash : `/v2/returns?${results}`,
           active: returns,
         },
-        { label: "Изменение", to: `${capital}#capital-change-title`, active: change },
+        {
+          label: "Изменение",
+          to: `${capital}#capital-change-title`,
+          active: change,
+          startAtTop: true,
+        },
       ]}
     />
   );
@@ -152,15 +158,21 @@ export function UiV2Shell({
   monthPlate?: ReactNode;
   onNavigate?: GuardLink;
 }) {
-  const { pathname, search, hash } = useLocation();
+  const location = useLocation();
+  const { pathname, search, hash } = location;
+  const navigation = useNavigationType();
+  const entry = navigation !== "POP" && isSectionEntry(location) ? location.key : null;
   const main = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (entry) window.scrollTo({ top: 0, behavior: "instant" });
+  }, [entry]);
   useEffect(() => {
     document.title = `${screenTitle(pathname)} — Finance`;
   }, [pathname]);
   useEffect(() => {
-    if (main.current && !busy)
+    if (!entry && main.current && !busy)
       return restoreInstrumentScroll(pathname + search + hash, main.current);
-  }, [pathname, search, hash, busy]);
+  }, [pathname, search, hash, busy, entry]);
   const queryClient = useQueryClient();
   const fetching = useIsFetching();
   useEffect(
@@ -259,7 +271,12 @@ export function UiV2Shell({
         К содержанию
       </a>
       <aside className={styles.sidebar}>
-        <Link className={styles.brand} to="/v2" onClick={(e) => onNavigate?.(e, "/v2")}>
+        <Link
+          className={styles.brand}
+          to="/v2"
+          {...(current !== "home" && sectionEntry("/v2"))}
+          onClick={(e) => onNavigate?.(e, "/v2")}
+        >
           <span className={styles.brandMark} aria-hidden="true">
             H
           </span>
@@ -276,6 +293,7 @@ export function UiV2Shell({
               aria-current={current === section.id ? "page" : undefined}
               key={section.id}
               to={section.to}
+              {...(current !== section.id && sectionEntry(section.to))}
               onClick={(e) => onNavigate?.(e, section.to)}
             >
               <svg

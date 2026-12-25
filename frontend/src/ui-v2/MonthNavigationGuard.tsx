@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { ConfirmDialog } from "../components/ui";
+import { guardedDestination } from "./sectionEntry";
 
 /** One navigation guard for a mounted month form. Pending writes are never discarded. */
 export function MonthNavigationGuard({
@@ -20,7 +21,9 @@ export function MonthNavigationGuard({
 }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const [destination, setDestination] = useState<string | null>(null);
+  const [destination, setDestination] = useState<ReturnType<typeof guardedDestination> | null>(
+    null,
+  );
   const [popPending, setPopPending] = useState(false);
   const href = `${location.pathname}${location.search}${location.hash}`;
   const token = useId();
@@ -72,7 +75,7 @@ export function MonthNavigationGuard({
       event.preventDefault();
       event.stopPropagation();
       setPopPending(false);
-      setDestination(next);
+      setDestination(guardedDestination(next, anchor));
     };
     const guardUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
@@ -117,8 +120,8 @@ export function MonthNavigationGuard({
           const replace = window.history.state?.monthNavigationGuard === token;
           allowPop.current = true;
           historyGuard.current = false;
-          onDiscard?.(destination);
-          navigate(destination, { replace });
+          onDiscard?.(destination.to);
+          navigate(destination.to, { replace, state: destination.state });
         }
         setDestination(null);
       }}

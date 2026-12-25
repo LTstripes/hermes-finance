@@ -69,6 +69,14 @@ function setup(
         <Location />
         <Routes>
           <Route path="/v2/returns" element={page} />
+          <Route
+            path="/v2/income"
+            element={
+              <UiV2Shell loadMonthStatus={false} header={<h1>Доходы</h1>}>
+                Сводка
+              </UiV2Shell>
+            }
+          />
           <Route path="/v2/returns/instrument/:isin" element={<h1>Отдельная карточка</h1>} />
         </Routes>
       </MemoryRouter>
@@ -1092,6 +1100,24 @@ test("dirty gold form blocks instrument navigation and survives summary refresh"
     errors.mock.calls.some(([text]) => String(text).includes("Cannot update a component")),
   ).toBe(false);
   errors.mockRestore();
+});
+
+test("dirty gold preserves menu scroll intent only after confirming departure", async () => {
+  install();
+  setup("/v2/returns?capital_account=10&gold_instrument=20");
+  const quantity = await screen.findByLabelText("Заявленное количество на конец истории, г");
+  fireEvent.change(quantity, { target: { value: "3.25" } });
+  const scroll = vi.fn();
+  vi.stubGlobal("scrollTo", scroll);
+  const link = screen.getByRole("link", { name: "Доходы" });
+  fireEvent.click(link);
+  fireEvent.click(screen.getByRole("button", { name: "Остаться" }));
+  expect(quantity).toHaveValue("3.25");
+  expect(scroll).not.toHaveBeenCalled();
+  fireEvent.click(link);
+  fireEvent.click(screen.getByRole("button", { name: "Перейти без сохранения" }));
+  expect(await screen.findByRole("heading", { name: "Доходы" })).toBeVisible();
+  expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 0, behavior: "instant" });
 });
 
 test("instrument results retain each account's money, rate and own dates, including missing evidence", async () => {

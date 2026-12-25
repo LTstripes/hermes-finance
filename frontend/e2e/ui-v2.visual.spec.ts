@@ -2273,7 +2273,10 @@ test("ui-v2 Portfolio composition shows both periods, reserve, annual bridge and
   });
   await tabs.getByRole("link", { name: "Изменение" }).click();
   await expect(page.getByRole("combobox", { name: "Отчётный месяц" })).toHaveValue("91");
-  await expect(page.getByRole("button", { name: "6 мес.", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "6 мес.", exact: true })).toBeInViewport();
+  await expect(tabs).toBeInViewport();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  await page.screenshot({ path: info.outputPath("change-from-tab.png"), animations: "disabled" });
   await page.getByRole("button", { name: "12 мес.", exact: true }).click();
   const contribution = page.getByRole("group", { name: "Вклад по месяцам" });
   await expect(contribution.getByRole("button")).toHaveCount(12);
@@ -2720,6 +2723,41 @@ test.describe("ui-v2 shared desktop shell @viewport-owned", () => {
   });
 });
 
+test.describe("ui-v2 shared desktop shell with touch", () => {
+  test.use({ hasTouch: true, viewport: { width: 1280, height: 675 } });
+  test("menu and brand restart a cached section, Back restores its origin @viewport-owned", async ({
+    page,
+  }, info) => {
+    const home = await installApi(page);
+    await page.goto("/v2");
+    await expect(page.getByTestId("v2-capital")).toBeVisible();
+    const menu = page.getByRole("navigation", { name: "Основная навигация" });
+    const capital = await installCapitalApi(page);
+    await menu.getByRole("link", { name: "Портфель" }).tap();
+    await expect(page.getByTestId("capital-class-stock")).toBeVisible();
+    const y = () => page.evaluate(() => window.scrollY);
+    await page.evaluate(() => window.scrollTo({ top: 245, behavior: "instant" }));
+    await expect.poll(y).toBe(245);
+    const cached = await installApi(page);
+    await menu.getByRole("link", { name: "Обзор" }).tap();
+    await expect(page.getByTestId("v2-capital")).toBeInViewport();
+    await expect.poll(y).toBe(0);
+    await page.goBack();
+    await expect(page.getByTestId("capital-class-stock")).toBeVisible();
+    await expect.poll(y).toBe(245);
+    await page.getByRole("link", { name: /Finance/ }).click();
+    await expect(page.getByTestId("v2-capital")).toBeInViewport();
+    await expect.poll(y).toBe(0);
+    await page.screenshot({ path: info.outputPath("brand-home.png") });
+    expect([
+      ...home.errors,
+      ...home.unexpected,
+      ...capital.unexpected,
+      ...cached.unexpected,
+    ]).toEqual([]);
+  });
+});
+
 test("ui-v2 shared desktop shell preserves capital filters and scrolls to change and back @viewport-owned", async ({
   page,
 }, testInfo) => {
@@ -2733,6 +2771,9 @@ test("ui-v2 shared desktop shell preserves capital filters and scrolls to change
   await change.click();
   await expect(page).toHaveURL(`${selected}#capital-change-title`);
   await expect(page.locator("#capital-change-title")).toBeInViewport();
+  await expect(tabs).toBeInViewport();
+  await expect(page.getByRole("group", { name: "Период изменения" })).toBeInViewport();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
   await page.reload();
   await expect(page.locator("#capital-change-title")).toBeInViewport();
   await tabs.getByRole("link", { name: "Состав" }).click();
@@ -2746,6 +2787,20 @@ test("ui-v2 shared desktop shell preserves capital filters and scrolls to change
   await page.keyboard.press("Escape");
   await expect(chart.getByRole("button").last()).toBeFocused();
   await page.goBack();
+  await expect(page.locator("#capital-change-title")).toBeInViewport();
+  await tabs.getByRole("link", { name: "Доходность" }).click();
+  await expect(page).toHaveURL(/\/v2\/returns\?view=results&month=91/);
+  await expect(tabs.getByRole("link", { name: "Доходность" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await change.press("Enter");
+  await expect(page.locator("#capital-change-title")).toBeInViewport();
+  await expect(change).toBeFocused();
+  await expect(tabs).toBeInViewport();
+  await expect(page.getByRole("group", { name: "Период изменения" })).toBeInViewport();
+  await page.goto(`${selected}#capital-change-title`);
+  await expect(page.locator("#capital-change-title")).toBeFocused();
   await expect(page.locator("#capital-change-title")).toBeInViewport();
   expect(evidence.errors).toEqual([]);
   expect(evidence.unexpected).toEqual([]);

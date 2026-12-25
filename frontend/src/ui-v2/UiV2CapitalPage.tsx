@@ -59,6 +59,7 @@ import { monthPath, validMonth } from "./spending/common";
 import sheet from "./ReportSheet.module.css";
 import capitalStyles from "./UiV2Capital.module.css";
 import { UiV2Shell } from "./UiV2Shell";
+import { isSectionEntry } from "./sectionEntry";
 import { isQueryReady, UiV2Loading, UiV2Notice, UiV2WidgetState } from "./UiV2StateBlocks";
 import { moneyDeltaText, moneyText as money, moneyTone } from "./valueFormat";
 import { wholeMoneyText as whole, wholeMoneyDeltaText as wholeDelta } from "./wholeMoney";
@@ -550,8 +551,10 @@ export default function UiV2CapitalPage() {
     (m) => m.status === "closed" && month && reportIndex(m) < reportIndex(month),
   );
   const previousClosedId = previous?.id ?? null;
-  const { hash } = useLocation();
+  const location = useLocation();
+  const { hash } = location;
   const showChange = hash === "#capital-change-title";
+  const changeTab = showChange && isSectionEntry(location);
   const historicalChange = showChange && !latest;
   const comparisonQuery = useQuery({
     enabled: latest,
@@ -654,7 +657,7 @@ export default function UiV2CapitalPage() {
   const lastHash = useRef(hash);
   useEffect(() => {
     if (!monthsReady || (showChange && loadingChange)) return;
-    if (showChange) {
+    if (showChange && !changeTab) {
       const heading = document.getElementById("capital-change-title");
       if (heading) {
         heading.tabIndex = -1;
@@ -665,7 +668,7 @@ export default function UiV2CapitalPage() {
       document.getElementById("v2-main")?.scrollIntoView?.({ block: "start" });
     }
     lastHash.current = hash;
-  }, [showChange, loadingChange, hash, monthsReady]);
+  }, [showChange, changeTab, loadingChange, hash, monthsReady]);
 
   const cashReady = isQueryReady(cashQuery) && rowsMatchMonth(cashQuery.data, closedId);
   const depositsReady = isQueryReady(depositsQuery) && rowsMatchMonth(depositsQuery.data, closedId);
