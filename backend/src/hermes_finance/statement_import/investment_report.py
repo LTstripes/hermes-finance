@@ -7,6 +7,11 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
+from hermes_finance.statement_import.alfa_bond_prices import (
+    BondPriceTable,
+    current_percent,
+    unambiguous_prices,
+)
 from hermes_finance.statement_import.dto import ExtractedDocument, ExtractStatus
 from hermes_finance.statement_import.money import kopecks, parse_decimal
 from hermes_finance.statement_import.mybroker import MyBrokerError
@@ -37,6 +42,7 @@ class InvestmentReport:
     issues: tuple[tuple[str, str], ...]
     instrument_issues: tuple[tuple[str, str, str], ...] = ()
     display_names: tuple[tuple[str, str, str], ...] = ()
+    bond_prices: tuple[tuple[str, str, str], ...] = ()
 
 
 def _day(value):
@@ -61,6 +67,7 @@ def parse_investment_report(extracted: ExtractedDocument, accounts: set[str]) ->
 
     Foreign accounts are excluded before interpreting their financial cells.
     Future-flow tables and broker's simple headline percentage are never cash.
+    Optional bond quotes never affect position validation or issue collection.
     """
     if extracted.status != ExtractStatus.OK:
         raise MyBrokerError("investment_pdf_" + str(extracted.status))
@@ -77,6 +84,7 @@ def parse_investment_report(extracted: ExtractedDocument, accounts: set[str]) ->
     payouts, closing, pnl, positions, closed, seen, issues = [], {}, {}, {}, set(), set(), []
     instrument_issues = []
     display_names = set()
+    bond_prices = {}
     position_dates = set()
     account, section, kind, header = None, None, None, False
     isin_pattern = r"[A-Z]{2}[A-Z0-9]{9}[0-9]"
@@ -94,6 +102,8 @@ def parse_investment_report(extracted: ExtractedDocument, accounts: set[str]) ->
             display_names.add((account, match[1], label))
 
     for page_number, page in enumerate(extracted.pages, 1):
+        # Price evidence needs its own account and dated table on this page.
+        price_heading_ok, price_table = False, None
         lines = page.lines
         for line_number, original in enumerate(lines):
             line = original.replace("\xa0", " ").replace("\u202f", " ").strip()
@@ -106,6 +116,10 @@ def parse_investment_report(extracted: ExtractedDocument, accounts: set[str]) ->
                 if title[1] != account:
                     section, kind, header = None, None, False
                 account = title[1]
+                price_table = None
+                price_heading_ok = account in accounts and (
+                    title[2] == period[2] or (title[3], title[4]) == period.groups()
+                )
                 if account in accounts and title[3]:
                     try:
                         if (_day(title[3]), _day(title[4])) != (start, end):
@@ -133,6 +147,8 @@ def parse_investment_report(extracted: ExtractedDocument, accounts: set[str]) ->
                 continue
             if account not in accounts:
                 continue
+            if price_heading_ok and re.match(r"Сч[её]т\s+(?:№\s*)?[0-9]", folded, re.IGNORECASE):
+                price_heading_ok, price_table = False, None
             if folded in {
                 "Денежный поток",
                 "Оценка портфеля",
@@ -141,6 +157,11 @@ def parse_investment_report(extracted: ExtractedDocument, accounts: set[str]) ->
                 "Движение денег",
             }:
                 section, kind, header = folded, None, False
+                price_table = (
+                    BondPriceTable(period[2])
+                    if price_heading_ok and section == "Оценка портфеля"
+                    else None
+                )
                 if section == "Денежный поток":
                     seen.add(account)
                 continue
@@ -191,6 +212,11 @@ def parse_investment_report(extracted: ExtractedDocument, accounts: set[str]) ->
                         else:
                             issues.append((account, "pdf_payout_row_invalid"))
             elif section == "Оценка портфеля":
+                match = re.fullmatch(
+                    rf".*?\b({isin_pattern})\s+({account}-[0-9]{{3}})\s+.+?\s+([A-Z]{{3}})\s+(.+)",
+                    line,
+                )
+                bond_row = price_table and price_table.is_bond_row(folded, match is not None)
                 # The report also lists a typed RUB cash row, without an ISIN.
                 # Recognize only its exact grammar; an unidentified security
                 # row must still produce an account-wide issue.
@@ -218,10 +244,6 @@ def parse_investment_report(extracted: ExtractedDocument, accounts: set[str]) ->
                         position_dates.add(account)
                     except ValueError:
                         issues.append((account, "pdf_position_date_invalid"))
-                match = re.fullmatch(
-                    rf".*?\b({isin_pattern})\s+({account}-[0-9]{{3}})\s+.+?\s+([A-Z]{{3}})\s+(.+)",
-                    line,
-                )
                 if match:
                     try:
                         if len(set(re.findall(isin_pattern, line))) != 1:
@@ -241,6 +263,9 @@ def parse_investment_report(extracted: ExtractedDocument, accounts: set[str]) ->
                             instrument_issues.append((account, match[1], "pdf_position_invalid"))
                         else:
                             issues.append((account, "pdf_position_invalid"))
+                    else:
+                        if bond_row and (price := current_percent(match, cells)):
+                            bond_prices[key] = price
                 elif re.search(isin_pattern, line) or re.search(rf"\b{account}-[0-9]{{3}}\b", line):
                     identities = set(re.findall(isin_pattern, line))
                     if len(identities) == 1:
@@ -277,4 +302,5 @@ def parse_investment_report(extracted: ExtractedDocument, accounts: set[str]) ->
         ),
         tuple(sorted(set(instrument_issues))),
         tuple(sorted(display_names)),
+        unambiguous_prices(bond_prices, issues, instrument_issues),
     )
