@@ -7,6 +7,8 @@ export interface TotalIncomePoint {
   month: number;
   salary_net: MoneyValue;
   salary_is_estimate: boolean;
+  salary_actual: MoneyValue | null;
+  total_actual: MoneyValue | null;
   bonus_net: MoneyValue;
   passive_actual: MoneyValue | null;
   other_net: MoneyValue;

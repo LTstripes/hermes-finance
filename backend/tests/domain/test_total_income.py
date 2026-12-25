@@ -47,6 +47,20 @@ def test_estimate_only_leading_zero_and_leave_input_unchanged() -> None:
     assert not months[0].salary_is_estimate
 
 
+def test_cash_amount_uses_saved_zero_and_paid_bonus_even_when_salary_is_estimated() -> None:
+    result = calculate_total_income(
+        (
+            replace(point(2031, 1, salary=0, bonus=150, passive=20), salary_actual=RubleAmount(0)),
+            point(2031, 2, salary=0, bonus=200, passive=30),
+            replace(point(2031, 3, salary=100), salary_actual=RubleAmount(100)),
+        )
+    )
+    assert result.points[0].salary_is_estimate
+    assert result.points[0].total_actual == RubleAmount(170)
+    assert result.points[1].total_actual is None
+    assert result.points[2].total_actual == RubleAmount(100)
+
+
 def test_all_zero_salary_has_no_estimate_or_invented_bonus() -> None:
     result = calculate_total_income((point(2031, 2, salary=0),))
     assert not result.points[0].salary_is_estimate

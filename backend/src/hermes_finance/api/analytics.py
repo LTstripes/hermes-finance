@@ -748,6 +748,8 @@ class TotalIncomePointOut(BaseModel):
     month: int
     salary_net: MoneyValue
     salary_is_estimate: bool
+    salary_actual: MoneyValue | None
+    total_actual: MoneyValue | None
     bonus_net: MoneyValue
     passive_actual: MoneyValue | None
     other_net: MoneyValue
@@ -850,6 +852,8 @@ def get_total_income(
                 month=p.month,
                 salary_net=_money(p.salary_net),
                 salary_is_estimate=p.salary_is_estimate,
+                salary_actual=_optional_money(p.salary_actual),
+                total_actual=_optional_money(p.total_actual),
                 bonus_net=_money(p.bonus_net),
                 passive_actual=_optional_money(p.passive_actual),
                 other_net=_money(p.other_net),

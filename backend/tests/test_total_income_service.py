@@ -89,6 +89,9 @@ def test_seeded_closed_history_is_read_only_and_excludes_draft(tmp_path: Path) -
             assert model.latest_closed_report_id == ids[-1]
             assert [p.reporting_month_id for p in result.points] == ids
             assert result.points[0].salary_is_estimate
+            assert result.points[0].salary_actual == RubleAmount(0)
+            assert result.points[0].total_actual is None
+            assert result.points[1].total_actual == RubleAmount.from_api("10390.00")
             assert result.points[0].salary_net == RubleAmount.from_api("10000.00")
             assert result.points[0].passive_actual is None
             assert result.points[1].passive_actual == RubleAmount.from_api("30.00")

@@ -18,6 +18,16 @@ class TotalIncomePoint:
     passive_actual: RubleAmount | None
     other_net: RubleAmount
     salary_is_estimate: bool = False
+    salary_actual: RubleAmount | None = None
+
+    @property
+    def total_actual(self) -> RubleAmount | None:
+        """Saved net earnings in the payment month, with C02 included once."""
+        if self.salary_actual is None or self.passive_actual is None:
+            return None
+        return RubleAmount(
+            self.salary_actual.kopecks + self.bonus_net.kopecks + self.passive_actual.kopecks
+        )
 
     @property
     def key(self) -> str:
