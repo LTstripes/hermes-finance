@@ -46,7 +46,8 @@ _FLOW_REVIEW_REVISION = "source_investment_semantics_v35"
 _REVIEWED_FEE_REVISION = "source_investment_semantics_v36"
 _SETTLEMENT_REVISION = "source_investment_semantics_v37"
 _PDF_BOUNDARY_REVISION = "source_investment_semantics_v38"
-SEMANTICS_REVISION = _PDF_BOUNDARY_REVISION
+_PDF_PRICE_REVISION = "source_investment_semantics_v39"
+SEMANTICS_REVISION = _PDF_PRICE_REVISION
 _V29_COMPAT_CODE = _ACCOUNT_ADJUSTMENTS_REVISION
 _V30_COMPAT_CODE = _PAYOUT_RECONCILIATION_REVISION
 _V28_COMPAT_CODE = "source_investment_semantics_v28"
@@ -74,6 +75,7 @@ def uses_statement_account_adjustments(*, preview: bool) -> bool:
         _REVIEWED_FEE_REVISION,
         _SETTLEMENT_REVISION,
         _PDF_BOUNDARY_REVISION,
+        _PDF_PRICE_REVISION,
     }
 
 
@@ -129,7 +131,9 @@ def _report(report, account):
     for owner, isin, label in _report_name_entries(report.display_names):
         if owner == account:
             display_names.setdefault(isin, set()).add(label)
+    prices = [list(row) for row in report.bond_prices if row[0] == account]
     return {
+        **({"bond_prices": prices} if prices else {}),
         "sha256": report.sha256,
         "start": str(report.start),
         "end": str(report.end),
@@ -172,6 +176,7 @@ def _restore_report(data):
         tuple(tuple(p) for p in data["issues"]),
         tuple(tuple(p) for p in data.get("instrument_issues", ())),
         _report_name_entries(data.get("display_names", ())),
+        tuple(tuple(row) for row in data.get("bond_prices", ())),
     )
 
 
@@ -462,6 +467,7 @@ def _snapshot(
             _REVIEWED_FEE_REVISION,
             _SETTLEMENT_REVISION,
             _PDF_BOUNDARY_REVISION,
+            _PDF_PRICE_REVISION,
         }
     ):
         # V9 retains additional uncounted native Money observations and marks
@@ -547,6 +553,8 @@ def _snapshot(
         # must still match the current dependency calculation byte for byte.
         # V38 compares the delivered XML balance to the same PDF basis.
         # Recompute the projection only over unchanged accepted operands.
+        # V39 captures optional PDF price observations on new confirmations.
+        # A V38 receipt stays readable with no inferred prices.
         compatible_codes = (
             _SETTLEMENT_REVISION,
             _REVIEWED_FEE_REVISION,
@@ -567,6 +575,8 @@ def _snapshot(
             if unchanged_money_security_scope
             else ()
         )
+        if SEMANTICS_REVISION == _PDF_PRICE_REVISION:
+            compatible_codes += (_PDF_BOUNDARY_REVISION,)
         if unchanged_money_security_scope and legacy_id_scope:
             compatible_codes += codes + (older_codes if unchanged_scope else ())
         for code in compatible_codes:
@@ -712,15 +722,22 @@ def prepare(session, documents, payloads, filenames, report, intervals, comparis
                 )
                 if old_content == content:
                     already.append(previous.id)
-                else:
-                    replacements.append(
-                        {
-                            "source_account": account,
-                            "proof_id": previous.id,
-                            "covered_from": scope[1],
-                            "covered_to": scope[2],
-                        }
-                    )
+                # Saving a mixed batch supersedes every predecessor, even
+                # an unchanged member. Confirm requires that same consent.
+                replacements.append(
+                    {
+                        "source_account": account,
+                        "proof_id": previous.id,
+                        "covered_from": scope[1],
+                        "covered_to": scope[2],
+                        "same_source_evidence": (
+                            old.get("source_sha256") == plan["source_sha256"]
+                            and old.get("report", {}).get("sha256") == report.sha256
+                            and old.get("from_zero") == plan["from_zero"]
+                            and old.get("native_account") == native
+                        ),
+                    }
+                )
             plans.append(plan)
         except (ProofError, OSError, ProvisionalStaleError) as error:
             reasons.append(str(error))

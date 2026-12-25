@@ -963,7 +963,7 @@ def _price_quote(day, value, **changes):
 
 
 @pytest.fixture
-def statement_pair(database):
+def statement_pair(database, request):
     """Two native statement pairs, one ISIN. Neither report establishes the accrued basis."""
     from xml.etree import ElementTree as ET
 
@@ -978,15 +978,17 @@ def statement_pair(database):
     from hermes_finance.services.instruments import create_instrument
     from hermes_finance.services.reporting_months import create_reporting_month
 
+    previous, latest, quote_day = getattr(request, "param", (PREVIOUS, DAY, PREVIOUS))
     with database.session_factory() as session:
         create_instrument(session, name="Synthetic bond", instrument_type="bond", isin=ISIN)
         create_account(session, name="Second", account_type="iis")
     app = create_app(database)
     app.state.quote_preview_clock = lambda: date(2030, 2, 2)
+    app.state.originals = {}
     with TestClient(app) as client:
         for day, amounts in (
-            (PREVIOUS, [(1, "1000.00"), (2, "2050.00")]),
-            (DAY, [(2, "1700.00"), (3, "2580.00")]),
+            (previous, [(1, "1000.00"), (2, "2050.00")]),
+            (latest, [(2, "1700.00"), (3, "2580.00")]),
         ):
             with database.session_factory() as session:
                 month_id = create_reporting_month(
@@ -1008,6 +1010,7 @@ def statement_pair(database):
                     row.set("acc_code", code + "-000")
                 xml = ET.tostring(root, encoding="utf-8")
                 name = f"Брокерский {code} (01.{day:%m.%y}-{day:%d.%m.%y}).xml"
+                app.state.originals.setdefault(day, []).append((name, xml))
                 intent = dict(reporting_month_id=month_id, account_id=account)
                 plan = _broker_month_preview(client, intent, xml, name)
                 response = _broker_month_apply(
@@ -1023,17 +1026,17 @@ def statement_pair(database):
             assert closed.is_success, closed.text
         _save(
             client,
-            checked=str(PREVIOUS),
-            terms_published_on=str(PREVIOUS),
+            checked=str(previous),
+            terms_published_on=str(previous),
             currency="RUB",
             nominal_kopecks=100000,
             amortization=False,
             issuer_ratings=[
                 dict(
-                    agency="Agency", value="A", date=str(PREVIOUS), source="https://agency.example/"
+                    agency="Agency", value="A", date=str(previous), source="https://agency.example/"
                 )
             ],
-            quote=_price_quote(PREVIOUS, "100"),
+            quote=_price_quote(quote_day, "100"),
         )
         yield client
 

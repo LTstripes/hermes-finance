@@ -1689,6 +1689,7 @@ def preview_source_reports(session, entries, originals, income_report, *, histor
         "pdf_sha256": report.sha256,
         "pdf_period": {"covered_from": str(report.start), "covered_to": str(report.end)},
         "pdf_payout_rows": len(report.payouts),
+        "pdf_bond_price_rows": len(report.bond_prices),
         "pdf_linked_payout_rows": pdf_linked_payout_rows,
         "context_fingerprint": digest(
             [

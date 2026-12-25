@@ -15587,13 +15587,32 @@ change means appreciation. `clean_price_drop_percent` floors the decline at
 zero. The threshold uses the unrounded change. The signal cannot authorize
 valuation, returns, Close or a rating change.
 
+If a dated price is missing, `alfa_pdf_prices` can supply both observations.
+Use only the explicit clean percentage of par from «Текущая цена» under
+«Облигации» in each dated «Оценка портфеля». Match the current saved proof,
+the delivered XML snapshot, source account, financial account, ISIN, quantity
+and RUB valuation separately on each date. Quantities may differ across dates.
+Keep each document's own snapshot date, including weekends. Never combine a
+single PDF observation with an exchange quote. A known conflict prevents the
+fallback. An unavailable comparison has a null change and a reason.
+
+The preview field `pdf_bond_price_rows` counts parsed observations. Confirmation
+binds the optional normalized values to the original report and exact XML in
+the existing investment proof. Earlier receipts have no inferred prices.
+Owners can confirm a fresh check for a closed month without applying a new
+financial import. A mixed batch discloses all superseded confirmations.
+On the files page a replacement requires the same XML, PDF, source account
+and inception setting as the existing check (`same_source_evidence`).
+Neither PDF text nor account identifiers appear in the exported signal.
+Existing 3.20 and 3.21 files retain their original price-source enum.
+
 <a id="c10-ai_financial_review-1"></a>
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.20.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.22.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.21.0`](schemas/ai_financial_review.v3_21.schema.json) with
+[`3.23.0`](schemas/ai_financial_review.v3_23.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -15619,7 +15638,7 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.20.0`](schemas/ai_financial_review.v3_20.schema.json).
+**Ordinary download schema** [`3.22.0`](schemas/ai_financial_review.v3_22.schema.json).
 Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
 [3.19.0](schemas/ai_financial_review.v3_19.schema.json),
 [3.16.0](schemas/ai_financial_review.v3_16.schema.json),

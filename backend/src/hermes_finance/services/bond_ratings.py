@@ -157,25 +157,31 @@ def _clean_change(
     ):
         gap = "nominal_or_currency_mismatch" if earlier or later else "prices_not_comparable"
         return None, None, gap
-    if bool(earlier) != bool(later):
-        return None, None, "dated_quote_missing"
     old_quote = fact_value(earlier) if earlier else None
     new_quote = fact_value(later) if later else None
-    if earlier and (
-        earlier.source != later.source
-        or old_quote["unit"] != new_quote["unit"]
-        or old_quote["basis"] != new_quote["basis"]
+    if (
+        earlier
+        and later
+        and (
+            earlier.source != later.source
+            or old_quote["unit"] != new_quote["unit"]
+            or old_quote["basis"] != new_quote["basis"]
+        )
     ):
         return None, None, "quote_basis_mismatch"
     with localcontext() as ctx:
         ctx.prec = 80
-        before, gap = _clean(opening, start, old_quote)
-        if gap:
-            return None, None, gap
-        after, gap = _clean(pos, basis, new_quote)
-        if gap:
-            return None, None, gap
-        # A gap at either end can only be bridged by *two* comparable independent quotes.
+        before, old_gap = _clean(opening, start, old_quote)
+        after, new_gap = _clean(pos, basis, new_quote)
+        for gap in (old_gap, new_gap):
+            if gap and gap != "dated_quote_missing":
+                return None, None, gap
+        if old_gap or new_gap or bool(earlier) != bool(later):
+            from hermes_finance.services.bond_pdf_prices import pdf_change
+
+            pair = pdf_change(session, inst.isin, (previous, opening, start), (month, pos, basis))
+            return pair or (None, None, "dated_quote_missing")
+        # Never bridge a gap with a price from a different source.
         if start["reason_codes"] or basis["reason_codes"]:
             comparison = "independent_quotes"
         elif start["source"] != basis["source"] or start["basis"] != basis["basis"]:
