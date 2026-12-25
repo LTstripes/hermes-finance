@@ -264,7 +264,13 @@ def parse_investment_report(extracted: ExtractedDocument, accounts: set[str]) ->
                         else:
                             issues.append((account, "pdf_position_invalid"))
                     else:
-                        if bond_row and (price := current_percent(match, cells)):
+                        # The XML return reader recognizes the base account and
+                        # its -000 identity only. Other subaccounts are distinct.
+                        if (
+                            bond_row
+                            and match[2] == f"{account}-000"
+                            and (price := current_percent(match, cells))
+                        ):
                             bond_prices[key] = price
                 elif re.search(isin_pattern, line) or re.search(rf"\b{account}-[0-9]{{3}}\b", line):
                     identities = set(re.findall(isin_pattern, line))

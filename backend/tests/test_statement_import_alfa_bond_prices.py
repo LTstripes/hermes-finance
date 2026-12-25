@@ -86,6 +86,13 @@ def test_header_variants_wrapped_names_other_groups_and_separate_accounts():
     )
 
 
+def test_other_subaccount_never_supplies_a_price_for_the_primary_account():
+    base = _parse((*ACCOUNT_LINES, *TABLE, ROW))
+    other = _parse((*ACCOUNT_LINES, *TABLE, ROW.replace(f"{ACCOUNT}-000", f"{ACCOUNT}-001")))
+    assert base.bond_prices == ((ACCOUNT, ISIN, "89.2"),)
+    assert other == replace(base, bond_prices=())
+
+
 @pytest.mark.parametrize(
     "table",
     [
