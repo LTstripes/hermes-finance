@@ -48,6 +48,7 @@ function setup(path = "/v2") {
     growthError: false,
     growthWait: null as Promise<void> | null,
     history: null as CapitalGrowth | null,
+    historyReportId: 91,
     comparisonWait: null as Promise<void> | null,
     capitalError: false,
     passiveError: false,
@@ -91,7 +92,7 @@ function setup(path = "/v2") {
         if (!url.search) await state.growthWait;
         failed = state.comparisonError || (!url.search && state.growthError);
       } else if (url.pathname === "/api/analytics/capital-growth-history") {
-        expect(url.search).toBe("?reporting_month_id=91");
+        expect(url.search).toBe(`?reporting_month_id=${state.historyReportId}`);
         data = state.history;
         failed = !state.history;
       } else if (url.pathname === "/api/analytics/capital-composition") {
@@ -434,6 +435,55 @@ function growthHistory(): CapitalGrowth {
     boundary: "gap",
   };
 }
+
+it.each([
+  ["report_basis", "менялся способ учёта расходов"],
+  ["report_scope", "в закрытых отчётах изменился набор банковских выписок"],
+])(
+  "keeps historical expense and capital limitations on their own amounts and basis (%s)",
+  async (reason, explanation) => {
+    const { mount, state } = setup();
+    const history = growthHistory();
+    const may = history.points[1];
+    if (!may.diary) throw new Error("Missing synthetic diary");
+    may.start_date = "2031-04-30";
+    may.end_date = "2031-05-31";
+    state.capital.points[1].liquid_capital_net = may.start;
+    state.capital.points[2].liquid_capital_net = may.end;
+    may.report.amounts.market = rub("0");
+    may.diary.amounts.market = rub("0");
+    const common = ["partial_capital", "capital_scope"];
+    may.report.limitations = [...common, reason];
+    may.diary.limitations = [...common, "diary_scope", "expenses", "unexplained"];
+    state.historyReportId = 90;
+    state.history = { ...history, reporting_month_id: 90, points: [may], windows: [may] };
+    mount();
+
+    const chart = within(await screen.findByTestId("v2-capital-history"));
+    fireEvent.click(chart.getByRole("button", { name: /Май.*2031/ }));
+    const strip = await screen.findByText("Накопления", { selector: "span" });
+    expect(strip).toHaveTextContent("+100 ₽");
+    const panel = await breakdown();
+    expect(panel.getByRole("status")).toHaveTextContent(explanation);
+    expect(panel.getByRole("status")).toHaveTextContent("изменился состав счетов капитала");
+    expect(panel.getByText("Изменение капитала · известная часть")).toHaveTextContent("+220 ₽");
+    expect(panel.queryByText(/От активов · частично/)).toBeNull();
+
+    fireEvent.click(panel.getByRole("button", { name: "С дневником" }));
+    expect(strip).toHaveTextContent("Накопления · частично +80 ₽");
+    expect(panel.getByText("Накопления · частично")).toHaveTextContent("+79,99 ₽");
+    expect(panel.getByText("Не объяснено")).toHaveTextContent("+20,01 ₽");
+    expect(panel.getByRole("status")).toHaveTextContent("неполный период расходов");
+    expect(panel.getByRole("status")).toHaveTextContent(
+      "в дневнике изменился набор банковских выписок",
+    );
+    expect(panel.getByRole("status")).toHaveTextContent("есть пропуски в остатках");
+    expect(panel.getByRole("status")).not.toHaveTextContent(explanation);
+    fireEvent.click(panel.getByRole("button", { name: "По отчёту" }));
+    expect(strip).toHaveTextContent("Накопления +100 ₽");
+    expect(panel.getByRole("status")).not.toHaveTextContent("неполный период расходов");
+  },
+);
 
 it("loads growth on demand, reuses periods and keeps the diary independent of monthly capital", async () => {
   const { mount, reads, state } = growthSetup();

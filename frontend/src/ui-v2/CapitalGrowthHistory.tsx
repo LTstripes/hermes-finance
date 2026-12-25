@@ -41,7 +41,7 @@ export const reasons: Record<string, string> = {
   passive_history: "часть выплат до начала учёта",
 };
 
-const assetPartial = (g: Growth) =>
+export const assetPartial = (g: Growth) =>
   g.limitations.some((reason) => ["market", "gold", "passive_history"].includes(reason));
 const key = (p: GrowthPeriod) => p.end_date.slice(0, 7);
 function calendar(p: GrowthPeriod) {

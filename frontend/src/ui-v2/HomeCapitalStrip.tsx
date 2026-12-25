@@ -10,6 +10,7 @@ import { formatDate, formatMonth } from "../lib/format";
 import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { queryKeys } from "../queryClient";
 import { classMeta } from "./assetClasses";
+import { assetPartial, reasons } from "./CapitalGrowthHistory";
 import { Segmented } from "./SelectionIndicator";
 import styles from "./UiV2Home.module.css";
 import { isQueryReady, UiV2WidgetState } from "./UiV2StateBlocks";
@@ -98,6 +99,7 @@ export function HomeCapitalStrip({
   assets,
   residual,
   partial,
+  partialExpenses,
   estimate,
   diary,
   message,
@@ -110,6 +112,7 @@ export function HomeCapitalStrip({
   assets?: MoneyValue | null;
   residual?: MoneyValue | null;
   partial?: boolean;
+  partialExpenses?: boolean;
   estimate?: boolean;
   diary?: boolean;
   message?: ReactNode;
@@ -131,7 +134,7 @@ export function HomeCapitalStrip({
         {message ?? (
           <>
             <span>
-              Накопления{" "}
+              Накопления{partialExpenses && " · частично"}{" "}
               <b className="money" title={delta(savings)} data-tone={tone(savings)}>
                 {whole(savings, "—")}
               </b>
@@ -252,17 +255,23 @@ export function HistoricalCapitalStrip({
         }
       />
     );
-  const growth = diary && period.diary ? period.diary : period.report;
+  const diaryGrowth = diary ? period.diary : null;
+  const growth = diaryGrowth ?? period.report;
   const a = growth.amounts;
-  const partial = growth.limitations.some((reason) =>
-    ["market", "gold", "passive_history", "partial_capital"].includes(reason),
-  );
+  const partial = assetPartial(growth);
+  const partialExpenses = growth.limitations.includes("expenses");
+  const partialCapital = growth.limitations.includes("partial_capital");
+  const note = growth.limitations
+    .map((key) => reasons[key])
+    .filter(Boolean)
+    .join(", ");
   return (
     <HomeCapitalStrip
       current={current}
       previous={previous}
-      diary={diary}
+      diary={!!diaryGrowth}
       partial={partial}
+      partialExpenses={partialExpenses}
       estimate={growth.limitations.includes("market_estimate")}
       savings={a.personal_savings}
       assets={a.assets_known}
@@ -280,14 +289,17 @@ export function HistoricalCapitalStrip({
       )}
       {(
         [
-          ["Накопления", a.personal_savings],
-          ["От активов", a.assets_known],
+          [partialExpenses ? "Накопления · частично" : "Накопления", a.personal_savings],
+          [partial ? "От активов · частично" : "От активов", a.assets_known],
           ["Пассивный доход", a.passive_income],
           ["Брокерские счета без выплат", a.market],
           ["Переоценка золота", a.gold],
           ["Разница оценки", a.valuation_difference],
           ["Не объяснено", a.unexplained],
-          ["Изменение капитала", period.change],
+          [
+            partialCapital ? "Изменение капитала · известная часть" : "Изменение капитала",
+            period.change,
+          ],
         ] as const
       ).map(([label, value]) => (
         <div className={styles.pair} key={label}>
@@ -295,7 +307,7 @@ export function HistoricalCapitalStrip({
           <strong>{delta(value, "—")}</strong>
         </div>
       ))}
-      {partial && <p>Вклад активов известен частично.</p>}
+      {note && <p role="status">Ограничения расчёта — {note}.</p>}
     </HomeCapitalStrip>
   );
 }
