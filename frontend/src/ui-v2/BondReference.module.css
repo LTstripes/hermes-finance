@@ -1,0 +1,200 @@
+.panel {
+  min-width: 0;
+  color: var(--ink);
+  font-size: var(--t-sm);
+  font-variant-numeric: tabular-nums;
+}
+.panel > summary {
+  width: fit-content;
+  padding: 6px 0;
+  color: var(--accent);
+}
+.panel :is(button, select, summary, a):focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: 2px;
+}
+.filters,
+.head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.filters:empty {
+  display: none;
+}
+.filters label {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+.filters select {
+  min-width: 0;
+  max-width: 345px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--r-sm);
+  padding: 5px 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+.meta,
+.table small,
+.panel dt {
+  color: var(--muted);
+  font-size: var(--t-xs);
+  font-weight: var(--w-regular);
+}
+.summary,
+.terms,
+.metrics {
+  display: grid;
+  gap: 6px 12px;
+  margin: 0;
+}
+.summary {
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  padding: 9px 12px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+.summary dd,
+.terms dd,
+.metrics dd {
+  margin: 0;
+  font-weight: var(--w-semibold);
+}
+.table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  line-height: 1.35;
+}
+.table th,
+.table td {
+  padding: 8px 6px;
+  vertical-align: middle;
+  text-align: right;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.table :is(th, td):first-child,
+.table .ratingsCell {
+  text-align: left;
+}
+.table .ratingsCell {
+  font-size: var(--t-xs);
+}
+.table small {
+  display: block;
+}
+.table thead th {
+  font-size: var(--t-xs);
+  color: var(--muted);
+  font-weight: var(--w-semibold);
+  background: var(--surface-2);
+}
+.table button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: var(--action-target-min);
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  text-align: inherit;
+  background: none;
+  color: inherit;
+}
+.table button:hover {
+  text-decoration: underline;
+}
+.table [aria-sort="ascending"],
+.table [aria-sort="descending"],
+.table .issue {
+  color: var(--accent);
+}
+.table .issue {
+  max-width: 100%;
+  font-weight: var(--w-semibold);
+}
+.issue span:last-child {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.table .selected,
+.table tbody tr:has(.issue):hover {
+  background: var(--accent-soft);
+}
+.table .detail {
+  padding: 0;
+}
+.card,
+.account,
+.ratings {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink);
+  line-height: 1.45;
+  font-size: var(--t-sm);
+  text-align: left;
+}
+.card {
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--surface-2);
+}
+.detail .card {
+  border-radius: 0 0 var(--r) var(--r);
+  border-top: none;
+}
+.head h3 {
+  font-size: var(--t-md);
+}
+.terms {
+  grid-template-columns: 1fr 1.7fr 1fr 1.4fr;
+}
+.account {
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+}
+.metrics {
+  grid-template-columns: 1fr 1fr 1fr 1.5fr 1.5fr;
+}
+.metrics dd {
+  font-size: var(--t-md);
+}
+.metrics .meta {
+  display: block;
+}
+.table .attention {
+  color: var(--fc-ink);
+}
+.warning {
+  color: var(--fc-ink);
+  background: var(--fc-soft);
+  padding: 5px 8px;
+  border-radius: var(--r-sm);
+}
+.scroll {
+  max-height: 320px;
+  overflow: auto;
+  margin-top: 6px;
+}
+.scroll thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+}
+.scroll td {
+  padding-block: 5px;
+}

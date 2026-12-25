@@ -1,7 +1,8 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { ConfirmDialog } from "./ConfirmDialog";
 import { DataValue } from "./DataValue";
 import { MoneyInput } from "./Field";
 import { HelpTip } from "./HelpTip";
@@ -9,6 +10,23 @@ import { OverflowMenu, OverflowMenuItem } from "./OverflowMenu";
 import { StickySubheader } from "./StickySubheader";
 
 describe("shared UI primitives", () => {
+  it("consumes Escape inside a confirmation above a native dialog", () => {
+    const stay = vi.fn();
+    render(
+      <dialog open>
+        <ConfirmDialog
+          open
+          title="Несохранённые изменения"
+          description="Вернуться к выбору?"
+          onCancel={stay}
+          onConfirm={vi.fn()}
+        />
+      </dialog>,
+    );
+    expect(fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" })).toBe(false);
+    expect(stay).toHaveBeenCalledTimes(1);
+  });
+
   it("groups money on blur without changing the value while typing", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();

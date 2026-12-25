@@ -95,6 +95,9 @@ export type Mark = {
 };
 export type DiaryLine = {
   ref: string;
+  description: string;
+  selectable: boolean;
+  impact: string;
   date: string | null;
   amount: string;
   source: Source;
@@ -164,12 +167,21 @@ export type Life = {
     net: string;
   }[];
 };
+export type DiaryCoverage = {
+  total: Amount;
+  covered: Amount;
+  remaining: Amount;
+  remaining_count: number;
+  percent: Amount;
+};
 export type FullAnalysis = Analysis & {
   life: Life;
   editor: {
     revision: string;
     rows: DiaryLine[];
+    coverage: DiaryCoverage;
     queue: string[];
+    impact_queue: string[];
     safe_labels: string[];
     labels: ExportLabel[];
     mortgage_review: Array<
@@ -190,9 +202,11 @@ export type FullAnalysis = Analysis & {
 };
 export type AliasChange = { kind: "alias"; ref: string; group_name: string | null };
 export type LabelChange = { kind: "label"; ref: string; label: string | null };
+export type ReviewCadence = Exclude<Cadence, "unknown">;
 export type AnalysisChange =
   | AliasChange
   | LabelChange
+  | { kind: "cadence"; refs: string[]; cadence: ReviewCadence }
   | { kind: "threshold"; amount: string }
   | ({ kind: "mark"; ref: string } & Mark);
 export type GroupPreview = {
@@ -204,6 +218,18 @@ export type GroupPreview = {
   before: string;
   after: string;
 };
+export function previewCadence(data: FullAnalysis, refs: string[], signal: AbortSignal) {
+  return apiRequest<{
+    amount: string;
+    impact: string;
+    after: DiaryCoverage;
+    refunds: { month: string; ref: string; amount: string }[];
+  }>(`/api/spending/analysis/${data.month}/preview`, {
+    method: "POST",
+    body: { kind: "cadence", revision: data.editor.revision, refs },
+    signal,
+  });
+}
 export function previewLabels(data: FullAnalysis, change: LabelChange) {
   return apiRequest<{ labels: ExportLabel[] }>(`/api/spending/analysis/${data.month}/preview`, {
     method: "POST",

@@ -1,12 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useSearchParams } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DiaryLine, FullAnalysis } from "../../api/diaryAnalysis";
+import { ReviewProgress } from "./DiaryCadenceDialog";
 import { DiaryLife } from "./DiaryLife";
 
 beforeEach(() => {
+  if (!HTMLElement.prototype.scrollIntoView) HTMLElement.prototype.scrollIntoView = vi.fn();
   if (!HTMLDialogElement.prototype.showModal) {
     HTMLDialogElement.prototype.showModal = function () {
       this.open = true;
@@ -20,6 +22,9 @@ afterEach(() => vi.unstubAllGlobals());
 
 const row: DiaryLine = {
   ref: "e1",
+  description: "Магазин",
+  selectable: true,
+  impact: "25000.01",
   category: "Телефон",
   base_category: "Телефон",
   expense_type: "other",
@@ -53,7 +58,16 @@ const row: DiaryLine = {
     payment_part: null,
   },
 };
-function setup(line: DiaryLine = row, safeName: string | null = null) {
+function RoutedLife({ data }: { data: FullAnalysis }) {
+  const [params] = useSearchParams();
+  const month = params.get("month") ?? data.month;
+  return <DiaryLife key={month} data={{ ...data, month }} previous={params.get("previous")} />;
+}
+function setup(
+  line: DiaryLine = row,
+  safeName: string | null = null,
+  editor?: Partial<FullAnalysis["editor"]>,
+) {
   const data = {
     month: "2026-01",
     limits: [],
@@ -87,10 +101,19 @@ function setup(line: DiaryLine = row, safeName: string | null = null) {
       ],
       safe_labels: ["Спорт", "Здоровье"],
       queue: ["e1"],
+      impact_queue: ["e1"],
+      coverage: {
+        total: row.amount,
+        covered: "0.00",
+        remaining: row.amount,
+        remaining_count: 1,
+        percent: "0",
+      },
       mortgage_review: [],
       events: [],
       groups: ["Техника", "Связь"],
       purchases: [],
+      ...editor,
     },
   } as unknown as FullAnalysis;
   const calls: { method: string; payload: Record<string, unknown> }[] = [];
@@ -125,12 +148,260 @@ function setup(line: DiaryLine = row, safeName: string | null = null) {
   render(
     <QueryClientProvider client={cache}>
       <MemoryRouter initialEntries={["/v2/spending/analysis?month=2026-01"]}>
-        <DiaryLife data={data} previous={null} />
+        <RoutedLife data={data} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  return { calls, user: userEvent.setup(), cache };
+  return { calls, user: userEvent.setup(), cache, data };
 }
+
+function setupReview() {
+  const rows = [
+    { ...row, ref: "e1", amount: "195.00", impact: "195.00", description: "Филиал А" },
+    { ...row, ref: "e2", amount: "105.00", impact: "105.00", description: "Филиал Б" },
+    { ...row, ref: "e3", amount: "100.00", impact: "100.00" },
+    {
+      ...row,
+      ref: "e4",
+      amount: "600.00",
+      selectable: false,
+      impact: "0.00",
+      event: "Поездка",
+      bucket: "events" as const,
+    },
+  ];
+  const { user, data, cache } = setup(row, null, {
+    rows,
+    queue: ["e4", "e3", "e2", "e1"],
+    impact_queue: ["e1", "e2", "e3", "e4"],
+    coverage: {
+      total: "1000.00",
+      covered: "600.00",
+      remaining: "400.00",
+      remaining_count: 3,
+      percent: "60",
+    },
+  });
+  const after = {
+    total: "1000.00",
+    covered: "900.00",
+    remaining: "100.00",
+    remaining_count: 1,
+    percent: "90",
+  };
+  const fresh = {
+    ...data,
+    editor: {
+      ...data.editor,
+      revision: "after",
+      coverage: after,
+      rows: rows.map((r) =>
+        ["e1", "e2"].includes(r.ref) ? { ...r, edit: { ...r.edit, cadence: "subscription" } } : r,
+      ),
+    },
+  };
+  const preview = { amount: "300.00", impact: "300.00", after, refunds: [] };
+  const requests = vi.fn(async (_path: string, init: RequestInit) => {
+    if (init.method === "POST") return Response.json(preview);
+    if (init.method === "PUT") return Response.json({ revision: "after" });
+    return Response.json(fresh);
+  });
+  vi.stubGlobal("fetch", requests);
+  async function open() {
+    await user.click(screen.getByRole("button", { name: /Крупные и неразобранные/ }));
+    await user.click(screen.getByRole("button", { name: "Разметить несколько" }));
+    return within(screen.getByRole("dialog", { name: "Регулярность покупок" }));
+  }
+  return { user, open, cache, requests, preview, fresh };
+}
+
+it("sorts by impact and lets the owner cancel without saving any choice", async () => {
+  const { user, requests } = setupReview();
+  expect(screen.getByText(/Разобрано 60,0%/)).toHaveTextContent(/600 ₽ из 1 000 ₽/);
+  expect(screen.getByText(/Осталось разобрать/)).toHaveTextContent("400 ₽ · 3 операции");
+  expect(screen.getByText("Обычные · известная часть")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: /Крупные и неразобранные/ }));
+  const order = screen.getByLabelText("Сортировка очереди");
+  expect(screen.getAllByRole("button", { name: /Разобрать операцию/ })[0]).toHaveAccessibleName(
+    "Разобрать операцию 1",
+  );
+  await user.selectOptions(order, "priority");
+  expect(screen.getAllByRole("button", { name: /Разобрать операцию/ })[0]).toHaveAccessibleName(
+    "Разобрать операцию 4",
+  );
+  await user.click(screen.getByRole("button", { name: "Разметить несколько" }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.queryByLabelText("Выбрать операцию 4")).not.toBeInTheDocument();
+  await user.type(dialog.getByLabelText("Найти покупку"), "филиал");
+  expect(dialog.getAllByLabelText(/Выбрать операцию/)).toHaveLength(2);
+  await user.click(dialog.getByLabelText("Выбрать операцию 1"));
+  await user.click(dialog.getByLabelText("Выбрать операцию 2"));
+  expect(await dialog.findByText(/После разметки 90,0%/)).toBeVisible();
+  expect(dialog.getByRole("button", { name: "Подтвердить пометки" })).toBeDisabled();
+  await user.click(dialog.getByRole("button", { name: "Отменить" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(
+    requests.mock.calls.every(
+      ([path, init]) => path.endsWith("/preview") && init.method === "POST",
+    ),
+  ).toBe(true);
+});
+
+it("excludes one purchase, confirms only cadence once and retries independent readback", async () => {
+  const { user, open, requests, cache, fresh } = setupReview();
+  const dialog = await open();
+  for (const ref of [1, 2, 3]) await user.click(dialog.getByLabelText(`Выбрать операцию ${ref}`));
+  await user.click(dialog.getByLabelText(/Только выбранные/));
+  await user.click(dialog.getByLabelText("Выбрать операцию 3"));
+  expect(dialog.getAllByLabelText(/Выбрать операцию/)).toHaveLength(2);
+  expect(await dialog.findByText(/Выбрано 2 на 300/)).toBeVisible();
+  expect(dialog.getByText(/Останется разобрать/)).toHaveTextContent("100 ₽ · 1 операция");
+  const payload = { kind: "cadence", revision: "before", refs: ["e1", "e2"] };
+  expect(JSON.parse(String(requests.mock.calls.at(-1)?.[1].body))).toEqual(payload);
+  await user.selectOptions(dialog.getByLabelText("Регулярность для выбранных"), "subscription");
+  requests.mockClear();
+  requests
+    .mockResolvedValueOnce(Response.json({ revision: "after" }))
+    .mockRejectedValueOnce(new Error("offline"));
+  await user.click(dialog.getByRole("button", { name: "Подтвердить пометки" }));
+  expect(await dialog.findByRole("alert")).toHaveTextContent(/приняты/);
+  expect(dialog.getByLabelText("Выбрать операцию 2")).toBeDisabled();
+  expect(JSON.parse(String(requests.mock.calls[0][1].body))).toEqual({
+    ...payload,
+    cadence: "subscription",
+  });
+  await user.click(dialog.getByRole("button", { name: "Проверить сохранение" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Изменения сохранены");
+  expect(requests.mock.calls.map(([, init]) => init.method ?? "GET")).toEqual([
+    "PUT",
+    "GET",
+    "GET",
+  ]);
+  expect(cache.getQueryData(["spending", "analysis", "2026-01", null])).toEqual(fresh);
+});
+
+it("discards stale coverage and refreshes without writing or reusing the selected row numbers", async () => {
+  const { user, open, requests } = setupReview();
+  const dialog = await open();
+  requests.mockResolvedValueOnce(
+    Response.json({ error: { code: "preview_changed", message: "changed" } }, { status: 409 }),
+  );
+  await user.click(dialog.getByLabelText("Выбрать операцию 1"));
+  expect(await dialog.findByRole("alert")).toHaveTextContent(/выбери покупки заново/);
+  expect(dialog.queryByText(/После разметки/)).not.toBeInTheDocument();
+  await user.click(dialog.getByRole("button", { name: "Перечитать разбор" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(requests.mock.calls.map(([, init]) => init.method ?? "GET")).toEqual(["POST", "GET"]);
+  expect(screen.queryByText("Изменения сохранены")).not.toBeInTheDocument();
+});
+
+it.each(["lost response", "different revision", "missing cadence"])(
+  "never reports success or resends a batch after %s",
+  async (failure) => {
+    const { user, open, requests, fresh } = setupReview();
+    const dialog = await open();
+    await user.click(dialog.getByLabelText("Выбрать операцию 1"));
+    await user.click(dialog.getByLabelText("Выбрать операцию 2"));
+    await user.selectOptions(dialog.getByLabelText("Регулярность для выбранных"), "subscription");
+    expect(await dialog.findByText(/После разметки 90,0%/)).toBeVisible();
+    requests.mockClear();
+    if (failure === "lost response") requests.mockRejectedValueOnce(new Error("offline"));
+    else {
+      const editor =
+        failure === "different revision"
+          ? { ...fresh.editor, revision: "newer" }
+          : { ...fresh.editor, rows: fresh.editor.rows.filter((r) => r.ref !== "e2") };
+      requests
+        .mockResolvedValueOnce(Response.json({ revision: "after" }))
+        .mockResolvedValueOnce(Response.json({ ...fresh, editor }));
+    }
+    await user.click(dialog.getByRole("button", { name: "Подтвердить пометки" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent(
+      failure === "lost response" ? /Не удалось подтвердить запись/ : /Разбор изменился/,
+    );
+    expect(dialog.queryByText(/После разметки/)).not.toBeInTheDocument();
+    expect(dialog.getByLabelText("Выбрать операцию 1")).toBeDisabled();
+    await user.click(dialog.getByRole("button", { name: "Перечитать разбор" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.queryByText("Изменения сохранены")).not.toBeInTheDocument();
+    expect(requests.mock.calls.map(([, init]) => init.method ?? "GET")).toEqual(
+      failure === "lost response" ? ["PUT", "GET"] : ["PUT", "GET", "GET"],
+    );
+  },
+);
+
+it("drops a late preview when the selection changes", async () => {
+  const { user, open, requests, preview } = setupReview();
+  const dialog = await open();
+  let resolveOld: (response: Response) => void = () => {};
+  requests.mockReturnValueOnce(
+    new Promise<Response>((resolve) => {
+      resolveOld = resolve;
+    }),
+  );
+  await user.selectOptions(dialog.getByLabelText("Регулярность для выбранных"), "regular");
+  await user.click(dialog.getByLabelText("Выбрать операцию 1"));
+  expect(dialog.getByRole("button", { name: "Подтвердить пометки" })).toBeDisabled();
+  await user.click(dialog.getByLabelText("Выбрать операцию 2"));
+  expect(await dialog.findByText(/Выбрано 2 на 300/)).toBeVisible();
+  resolveOld(Response.json({ ...preview, amount: "195.00" }));
+  await user.click(dialog.getByLabelText(/Только выбранные/));
+  expect(requests.mock.calls[0][1].signal?.aborted).toBe(true);
+  expect(dialog.getByText(/Выбрано 2 на 300/)).toBeVisible();
+  await user.click(dialog.getByRole("button", { name: "Отменить" }));
+});
+
+it.each(["2026-01", "2025-12"])(
+  "reveals and focuses the refund's purchase beyond row 25 in %s",
+  async (month) => {
+    const refund: DiaryLine = {
+      ...row,
+      amount: "-100.00",
+      reason: "refund",
+      selectable: false,
+      edit: { ...row.edit, refund_of: `${month}:e26` },
+    };
+    const rows = [refund, ...Array.from({ length: 25 }, (_, i) => ({ ...row, ref: `e${i + 2}` }))];
+    const { user, calls } = setup(refund, null, { rows, impact_queue: rows.map((r) => r.ref) });
+    await user.click(screen.getByRole("button", { name: /Крупные и неразобранные/ }));
+    expect(screen.queryByLabelText("Разобрать операцию 26")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: /Покупка № 26/ }));
+    await waitFor(() => expect(screen.getByLabelText("Разобрать операцию 26")).toHaveFocus());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(calls).toHaveLength(0);
+  },
+);
+
+it("keeps tiny covered amounts, a tiny remainder and unresolved fully refunded rows visible", () => {
+  const value = {
+    total: "1000.00",
+    covered: "999.99",
+    remaining: "0.01",
+    remaining_count: 1,
+    percent: "100",
+  };
+  const view = render(<ReviewProgress value={value} />);
+  expect(screen.getByText(/Разобрано/)).toHaveTextContent(">99,9%");
+  expect(screen.getByText(/Осталось/)).toHaveTextContent("0,01 ₽ · 1 операция");
+  view.rerender(
+    <ReviewProgress value={{ ...value, covered: "0.01", remaining: "999.99", percent: "0" }} />,
+  );
+  expect(screen.getByText(/Разобрано/)).toHaveTextContent("<0,1%");
+  expect(screen.getByText(/Осталось/)).toHaveTextContent("999,99 ₽ · 1 операция");
+  view.rerender(
+    <ReviewProgress
+      value={{
+        total: "0.00",
+        covered: "0.00",
+        remaining: "0.00",
+        remaining_count: 2,
+        percent: null,
+      }}
+    />,
+  );
+  expect(screen.queryByText(/%/)).not.toBeInTheDocument();
+  expect(screen.getByText(/Осталось/)).toHaveTextContent("0 ₽ · 2 операции");
+});
 
 it("previews a mapping with source and sum, then retries readback without writing twice", async () => {
   const { calls, user, cache } = setup();

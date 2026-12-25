@@ -76,6 +76,8 @@ export function ConfirmDialog({
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape" && !busyRef.current) {
+        // Do not also dismiss a native dialog underneath this confirmation.
+        event.preventDefault();
         onCancelRef.current();
         return;
       }

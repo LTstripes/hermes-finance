@@ -43,6 +43,7 @@ function Location() {
 function setup(
   path: string | { pathname: string; state: { instrumentName: string } },
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  readReference: () => InstrumentReferenceCard = () => referenceCardFixture,
 ) {
   const fetchImplementation = globalThis.fetch;
   vi.stubGlobal(
@@ -51,7 +52,7 @@ function setup(
       const url = new URL(String(input), "http://localhost");
       const method = (init?.method ?? "GET").toUpperCase();
       if (method === "GET" && url.pathname.startsWith("/api/instruments/reference/by-isin/")) {
-        return Promise.resolve(response(referenceCardFixture));
+        return Promise.resolve(response(readReference()));
       }
       return fetchImplementation(input, init);
     }),
@@ -1894,3 +1895,155 @@ test("an invalidated card hides the previous success until the authoritative ref
   await act(async () => finish(response(instrumentCardFixture())));
   await screen.findByRole("heading", { name: "Результат за всю историю" });
 });
+
+// Exercise the real transport and shell. An API mock alone skips write notification.
+const referenceIsin = "RU000A000002";
+const referenceRoute = `/v2/returns/instrument/${referenceIsin}`;
+const instrumentEndpoint = `/api/returns/instrument-card?isin=${referenceIsin}`;
+const bondEndpoint = "/api/owner-reference/bonds";
+function bondCoverage(name: string) {
+  return {
+    as_of: "2030-05-31",
+    records: [
+      {
+        name,
+        isin: referenceIsin,
+        status: "missing",
+        missing: ["group"],
+        current: {},
+        known_at_snapshot: { values: {} },
+        subsequent_observations: { values: {} },
+        provider: {},
+        provider_ratings: [],
+        history: [],
+        positions: [
+          {
+            holding: 1,
+            account_name: "Учебный счёт",
+            basis: { reason_codes: [] },
+            price_signal: { reason_codes: ["previous_snapshot_missing"] },
+            yields: [
+              { type: "maturity", percent: null, reason_codes: ["full_unit_price_missing"] },
+              { type: "offer", percent: null, reason_codes: ["offer_not_applicable"] },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+test.each(["confirmed", "lost response", "server failure"])(
+  "keeps the instrument and bond form on apply with %s",
+  async (outcome) => {
+    let readCard = 0;
+    let readBond = 0;
+    let applied = 0;
+    let finish: (value: Response) => void = () => {};
+    const nextCard = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const card = { ...instrumentCardFixture(), kind: "bond", name: "До записи" };
+    const preview = {
+      token: "test-confirmation",
+      write_count: 1,
+      instruments: [{ isin: referenceIsin, changes: [] }],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string) => {
+        if (path === instrumentEndpoint) return ++readCard === 1 ? response(card) : nextCard;
+        if (path === `${bondEndpoint}?isin=${referenceIsin}`)
+          return response(bondCoverage(++readBond === 1 ? "До записи" : "Справочник перечитан"));
+        if (path === `${bondEndpoint}/preview`) return response(preview);
+        if (path === `${bondEndpoint}/apply`) {
+          applied++;
+          if (outcome === "lost response") throw new TypeError("lost ACK");
+          return outcome === "server failure"
+            ? new Response("{}", { status: 502 })
+            : response(preview);
+        }
+        throw new Error(path);
+      }),
+    );
+    setup(referenceRoute);
+    fireEvent.click(await screen.findByText(/^Карточка облигации ·/));
+    fireEvent.click(screen.getByText("Добавить или уточнить данные"));
+    const field = screen.getByLabelText("Изменения по ISIN");
+    const input = JSON.stringify({ instruments: [{ isin: referenceIsin }] });
+    fireEvent.change(field, { target: { value: input } });
+    fireEvent.click(screen.getByRole("button", { name: "Проверить изменения" }));
+    const apply = await screen.findByRole("button", { name: /Подтвердить изменения/ });
+    expect(readCard).toBe(1);
+    expect(readBond).toBe(1);
+    fireEvent.click(apply);
+    await screen.findByRole("status", { name: "Загружаем инструмент…" });
+    expect(screen.queryByRole("heading", { name: "До записи" })).toBeNull();
+    await act(async () => finish(response({ ...card, name: "Перечитанная карточка" })));
+    await screen.findByRole("heading", { level: 1, name: "Перечитанная карточка" });
+    expect(
+      await screen.findByRole("region", { name: "Карточка · Справочник перечитан" }),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Обновить" })).toBeVisible();
+    expect(field).toBeVisible();
+    expect(field).toHaveValue(outcome === "confirmed" ? "" : input);
+    expect(screen.queryByRole("button", { name: /Подтвердить изменения/ })).toBeNull();
+    expect(
+      await screen.findByText(
+        outcome === "confirmed" ? /Сохранено полей · 1/ : /Не удалось подтвердить сохранение/,
+      ),
+    ).toBeVisible();
+    expect([readCard, readBond, applied]).toEqual([2, 2, 1]);
+  },
+);
+
+test.each(["refresh", "mapping"])(
+  "restores the current instrument and rereads its bond after provider %s",
+  async (action) => {
+    let readCard = 0;
+    let readBond = 0;
+    let readProvider = 0;
+    const mapped = {
+      ...referenceCardFixture,
+      mapping: { ...referenceCardFixture.mapping, state: "mapped" as const },
+    };
+    const provider = `/api/instruments/reference/by-isin/${referenceIsin}`;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string) => {
+        if (path === instrumentEndpoint)
+          return response({
+            ...instrumentCardFixture(),
+            kind: "bond",
+            name: `Инструмент ${++readCard}`,
+          });
+        if (path === `${bondEndpoint}?isin=${referenceIsin}`)
+          return response(bondCoverage(`Выпуск ${++readBond}`));
+        if (path === `${provider}/discover`)
+          return response({
+            candidates: [{ provider_instrument_id: "candidate", name: "Кандидат" }],
+          });
+        if (path === `${provider}/${action}`) return response(mapped);
+        throw new Error(path);
+      }),
+    );
+    setup(referenceRoute, undefined, () => {
+      if (++readProvider === 1) return action === "refresh" ? mapped : referenceCardFixture;
+      return { ...mapped, data: { provider_name: "Новое название из сохранённых сведений" } };
+    });
+    fireEvent.click(await screen.findByText(/^Карточка облигации ·/));
+    await screen.findByRole("region", { name: "Карточка · Выпуск 1" });
+    if (action === "mapping") {
+      fireEvent.click(await screen.findByRole("button", { name: "Найти точную привязку" }));
+      const confirm = await screen.findByRole("button", { name: "Подтвердить" });
+      expect([readCard, readBond, readProvider]).toEqual([1, 1, 1]);
+      fireEvent.click(confirm);
+    } else {
+      fireEvent.click(await screen.findByRole("button", { name: "Обновить сведения" }));
+    }
+    expect(await screen.findByRole("heading", { level: 1, name: "Инструмент 2" })).toBeVisible();
+    expect(await screen.findByRole("region", { name: "Карточка · Выпуск 2" })).toBeVisible();
+    expect(await screen.findByText("Новое название из сохранённых сведений")).toBeVisible();
+    expect([readCard, readBond, readProvider]).toEqual([2, 2, 2]);
+  },
+);

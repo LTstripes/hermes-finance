@@ -230,9 +230,11 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
     queryKey: ["instrument-reference", isin],
     queryFn: ({ signal }) => getInstrumentReference(isin, signal),
   });
+  const readBack = () =>
+    queryClient.invalidateQueries({ queryKey: ["instrument-reference", isin], exact: true });
   const refresh = useMutation({
     mutationFn: () => refreshInstrumentReference(isin),
-    onSuccess: (card) => queryClient.setQueryData(["instrument-reference", isin], card),
+    onSettled: readBack,
   });
   const discover = useMutation({
     mutationFn: () => discoverInstrumentReference(isin),
@@ -240,12 +242,11 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
   });
   const confirm = useMutation({
     mutationFn: (uid: string) => confirmInstrumentReferenceMapping(isin, uid),
-    onSuccess: (card) => {
-      setCandidates([]);
-      queryClient.setQueryData(["instrument-reference", isin], card);
-    },
+    onSuccess: () => setCandidates([]),
+    onSettled: readBack,
   });
-  const card = cardQuery.data;
+  const reading = cardQuery.isFetching || refresh.isPending || confirm.isPending;
+  const card = cardQuery.isError ? undefined : cardQuery.data;
   const orderedEvents = card ? sortedEvents(card.events) : [];
   const today = new Date().toISOString().slice(0, 10);
   const upcomingEvent = orderedEvents.find((event) => {
@@ -269,18 +270,23 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
           </p>
         </div>
         <div className={styles.actions}>
-          {card?.mapping.state === "mapped" ? (
-            <button type="button" onClick={() => refresh.mutate()} disabled={refresh.isPending}>
-              {refresh.isPending ? "Обновляем…" : "Обновить сведения"}
-            </button>
-          ) : (
-            <button type="button" onClick={() => discover.mutate()} disabled={discover.isPending}>
-              {discover.isPending ? "Ищем…" : "Найти точную привязку"}
-            </button>
-          )}
+          {card &&
+            (card.mapping.state === "mapped" ? (
+              <button type="button" onClick={() => refresh.mutate()} disabled={reading}>
+                {refresh.isPending ? "Обновляем…" : "Обновить сведения"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => discover.mutate()}
+                disabled={reading || discover.isPending}
+              >
+                {discover.isPending ? "Ищем…" : "Найти точную привязку"}
+              </button>
+            ))}
         </div>
       </div>
-      {cardQuery.isPending ? (
+      {cardQuery.isPending || reading ? (
         <p className={styles.note}>Загружаем сохранённую карточку…</p>
       ) : cardQuery.isError ? (
         <p role="alert" className={styles.error}>
@@ -326,10 +332,10 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
               Поиск привязки не выполнен.
             </p>
           )}
-          {discover.data && candidates.length === 0 && (
+          {card.mapping.state !== "mapped" && discover.data?.candidates.length === 0 && (
             <p className={styles.note}>Точная бумага с таким ISIN и типом не найдена.</p>
           )}
-          {candidates.length > 0 && (
+          {card.mapping.state !== "mapped" && candidates.length > 0 && (
             <ul className={styles.candidates} aria-label="Кандидаты точной привязки">
               {candidates.map((candidate) => (
                 <li key={candidate.provider_instrument_id}>
@@ -347,7 +353,7 @@ export function InstrumentReferencePanel({ isin }: { isin: string }) {
           )}
           {(refresh.isError || confirm.isError) && (
             <p role="alert" className={styles.error}>
-              Операция не завершена. Сохранённые сведения остались доступны.
+              Не удалось подтвердить обновление. Показаны сохранённые сведения.
             </p>
           )}
           {Object.keys(card.data).length > 0 && (

@@ -138,9 +138,11 @@ SEMANTIC_MODULES = (
 # Neither the original XML/PDF proof derivation nor its persisted operands changed.
 # Statement cash, coverage, activity and bond signals project verified data only.
 # The stored proof operands, source classifications and rates remain unchanged.
+# Independent bond price changes, local calendars and per-account labels are projections.
+# The shared payment iterator preserves verified yield cash flows and v38 statement proofs.
 SEMANTICS_PIN = (
     "source_investment_semantics_v38",
-    "1ddb0c33817cf21487c01bb11eca822a1aec23bf1640f66481fa89e504612215",
+    "dd9e72d131289a891b6b9bf77fe25d891aa31c6dcbee70237da942b44950dc3e",
 )
 
 

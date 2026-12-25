@@ -49,7 +49,7 @@ from hermes_finance.services.total_income import total_income
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = REPO_ROOT / "docs" / "schemas" / "ai_analysis_bundle.schema.json"
 FINANCIAL_REVIEW_SCHEMA_PATH = (
-    REPO_ROOT / "docs" / "schemas" / "ai_financial_review.v3_18.schema.json"
+    REPO_ROOT / "docs" / "schemas" / "ai_financial_review.v3_20.schema.json"
 )
 PORTFOLIO_REVIEW_SCHEMA_PATH = (
     REPO_ROOT / "docs" / "schemas" / "portfolio_review_package.schema.json"
@@ -1896,7 +1896,7 @@ def test_ai_financial_review_route_is_schema_valid_and_read_only(
     payload = json.loads(response.content.decode("utf-8"))
     _financial_review_validator().validate(payload)
     assert payload["schema_name"] == "hermes.finance.ai_financial_review"
-    assert payload["schema_version"] == "3.18.0"
+    assert payload["schema_version"] == "3.20.0"
     assert response.headers["content-type"] == "application/json; charset=utf-8"
     assert payload["metadata"]["generation_mode"] == "read_only"
     assert payload["metadata"]["source_contracts"] == [
@@ -2165,7 +2165,7 @@ def test_ai_financial_review_exports_previous_event_values(
     assert event["previous_changed_content"] == {"status": None, **old, **nullable}
     assert saved == original
     comparison_schema = FINANCIAL_REVIEW_SCHEMA_PATH.with_name(
-        "ai_financial_review.v3_19.schema.json"
+        "ai_financial_review.v3_21.schema.json"
     )
     definitions = json.loads(comparison_schema.read_text(encoding="utf-8"))["$defs"]
     Draft202012Validator(
@@ -3187,7 +3187,7 @@ def test_financial_review_rejects_retired_version_selector_before_assembly(
             "/api/export/ai-financial-review/json", params={"format_version": version}
         )
     assert response.status_code == 422, response.text
-    assert "only 3.18.0; omit format_version" in response.json()["error"]["message"]
+    assert "only 3.20.0; omit format_version" in response.json()["error"]["message"]
     assert "content-disposition" not in response.headers
     assert _table_counts(database) == before
 

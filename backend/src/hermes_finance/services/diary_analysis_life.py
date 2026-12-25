@@ -1,10 +1,11 @@
 """Independent analysis dimensions over counted rows. Never modifies the ledger."""
 
 from collections import Counter, defaultdict
+from decimal import Decimal
 
 from sqlalchemy import select
 
-from hermes_finance.domain import RubleAmount
+from hermes_finance.domain import FINANCIAL_ROUNDING, RubleAmount
 from hermes_finance.persistence import (
     ExpenseEntry,
     SpendingCategory,
@@ -71,6 +72,15 @@ def _receipt(month, item, op, frequencies):
     return digest(identity)
 
 
+class AnalysisRubles(str):
+    """A local calculated amount, never a source string or a user label."""
+
+    def __new__(cls, kopecks: int):
+        if type(kopecks) is not int:
+            raise TypeError("Expected integer kopecks")
+        return super().__new__(cls, RubleAmount(kopecks).to_api())
+
+
 def _sum(rows):
     return sum(r["value"] for r in rows)
 
@@ -107,12 +117,17 @@ def _slice(row):
     return row["cadence"]
 
 
-def _breakdown(rows, known):
+def _can_set_cadence(row):
+    return row["value"] > 0 and not row["pending"] and _slice(row) == "unknown"
+
+
+def _breakdown(rows, known, *, local=False):
     buckets = defaultdict(int)
     for row in rows:
         buckets[_slice(row)] += row["value"]
+    money = AnalysisRubles if local else rub
     return {
-        name: rub(buckets[name]) if known else None
+        name: money(buckets[name]) if known else None
         for name in ("ordinary", "events", "one_off", "unknown")
     }
 
@@ -359,6 +374,7 @@ class LifeLedger:
                 entry_id=item["id"] if report else None,
                 date=item["date"].isoformat() if item["date"] else None,
                 value=value,
+                description=title,
                 base_category=item["category_name"],
                 expense_type=expense_type,
                 source_type=item["expense_type"],
@@ -408,12 +424,12 @@ class LifeLedger:
     def summary(self, key, comparison, *, local=False, ledger=False):
         rows = self.rows[key]
         known = self.history.coverage(key)["diary"]["amount"]
-        result = _breakdown(rows, known is not None)
+        result = _breakdown(rows, known is not None, local=local)
         previous = self.rows.get(comparison["previous"], [])
         comparable = comparison["comparable"] and all(
             _slice(row) != "unknown" for row in (*rows, *previous)
         )
-        previous_total = _breakdown(previous, comparable)["ordinary"]
+        previous_total = _breakdown(previous, comparable, local=local)["ordinary"]
 
         def group(name):
             return name if local else self.group_labels.get(name, name)
@@ -423,6 +439,9 @@ class LifeLedger:
 
         category = (lambda name: name) if local else self.category
         unknown = sum(_slice(row) == "unknown" for row in rows)
+        money = AnalysisRubles if local else rub
+        if local and known is not None:
+            known = AnalysisRubles(self.history.month(key)["known_subtotal_kopecks"])
         result.update(
             classified_count=len(rows) - unknown,
             unclassified_count=unknown,
@@ -431,7 +450,7 @@ class LifeLedger:
             previous_ordinary=previous_total,
             basis="known_subtotal",
             ordinary_basis="regular_excluding_events",
-            subscriptions=rub(_sum(r for r in rows if r["cadence"] == "subscription"))
+            subscriptions=money(_sum(r for r in rows if r["cadence"] == "subscription"))
             if known is not None
             else None,
             groups=_dimensions(rows, "group", group),
@@ -465,12 +484,14 @@ class LifeLedger:
             [
                 key,
                 self.history.session.info.get("source_intake_epoch"),
+                self.history.coverage(key),
                 self.threshold,
                 self.labels.choices,
                 self.labels.names,
                 [
                     (
                         r["receipt"],
+                        r["description"],
                         r["alias"],
                         r["base_category"],
                         r["source_type"],
@@ -490,6 +511,48 @@ class LifeLedger:
             ]
         )
 
+    def impact(self, row):
+        """One decision covers a purchase and its linked refunds in this cash month."""
+        if (
+            row["reason"] == "refund"
+            and self.receipts[row["refund_receipt"]]["month"] == row["month"]
+        ):
+            return 0
+        return abs(row["value"]) + _sum(
+            r for r in self.refunds.get(row["receipt"], ()) if r["month"] == row["month"]
+        )
+
+    def coverage(self, key, selected=frozenset()):
+        """Absolute impact, separate from the signed ledger and source comparability."""
+        known = self.history.coverage(key)["diary"]["amount"] is not None
+        total = remaining = count = 0
+        for row in self.rows[key]:
+            impact = self.impact(row)
+            total += impact
+            if (
+                _slice(row) == "unknown"
+                and row["receipt"] not in selected
+                and not (row["reason"] == "refund" and row["refund_receipt"] in selected)
+            ):
+                remaining += impact
+                count += 1
+        covered = total - remaining
+        # Long repeating decimals can match a private card suffix during response redaction.
+        # The exact amounts and count remain authoritative at both rounded endpoints.
+        percent = None
+        if known and total:
+            share = (Decimal(covered) * 100 / total).quantize(
+                Decimal("0.1"), rounding=FINANCIAL_ROUNDING
+            )
+            percent = format(share.normalize(), "f")
+        return dict(
+            total=AnalysisRubles(total) if known else None,
+            covered=AnalysisRubles(covered) if known else None,
+            remaining=AnalysisRubles(remaining) if known else None,
+            remaining_count=count,
+            percent=percent,
+        )
+
     def editor(self, key):
         rows = self.rows[key]
         # Two or more distinct earlier months with the same observed amount.
@@ -504,11 +567,13 @@ class LifeLedger:
                 )
         output = []
         queue = []
+        by_impact = []
         for row in rows:
             item = {
                 k: row[k]
                 for k in (
                     "ref",
+                    "description",
                     "source",
                     "date",
                     "original",
@@ -542,6 +607,7 @@ class LifeLedger:
                 and unknown
             )
             large = value >= self.threshold
+            impact = self.impact(row) if unknown else 0
             if large or jump or unknown:
                 priority = (
                     0
@@ -553,13 +619,16 @@ class LifeLedger:
                     else 3
                 )
                 queue.append((priority, -abs(value), row["ref"]))
+                by_impact.append((not unknown, -impact, -abs(value), row["ref"]))
             output.append(
                 dict(
                     **item,
                     usual=rub(usual[2]) if jump else None,
                     large=large,
                     bucket=_slice(row),
-                    amount=rub(row["value"]),
+                    selectable=_can_set_cadence(row),
+                    impact=AnalysisRubles(impact),
+                    amount=AnalysisRubles(row["value"]),
                     suggestions=suggestions,
                     recurring_hint=row["cadence"] == "unknown" and len(self.peers[row["peer"]]) > 1,
                 )
@@ -567,7 +636,9 @@ class LifeLedger:
         return dict(
             revision=self.revision(key),
             rows=output,
+            coverage=self.coverage(key),
             queue=[r[-1] for r in sorted(queue)],
+            impact_queue=[r[-1] for r in sorted(by_impact)],
             labels=self.labels.editor(),
             safe_labels=sorted(SAFE),
             mortgage_review=[
@@ -641,6 +712,40 @@ def _alias_preview(life, key, row, name):
     )
 
 
+def _set_cadence(life, key, change, *, preview):
+    refs = change["refs"]
+    if not refs or len(refs) != len(set(refs)):
+        raise ValueError("Выбери покупки без повторов.")
+    rows = []
+    for ref in refs:
+        row = life.refs.get(key + ":" + ref)
+        if not row or not _can_set_cadence(row):
+            raise ValueError(
+                "Вместе можно разметить только проведённые неразобранные покупки месяца."
+            )
+        rows.append(row)
+    if preview:
+        return dict(
+            amount=AnalysisRubles(_sum(rows)),
+            impact=AnalysisRubles(sum(life.impact(row) for row in rows)),
+            after=life.coverage(key, {row["receipt"] for row in rows}),
+            refunds=[
+                dict(month=r["month"], ref=r["ref"], amount=AnalysisRubles(r["value"]))
+                for row in rows
+                for r in life.refunds.get(row["receipt"], ())
+            ],
+        )
+    for row in rows:
+        mark = life.marks.get(row["receipt"])
+        if mark is None:
+            mark = DiaryMark(
+                receipt=row["receipt"], operation_id=row["operation_id"], entry_id=row["entry_id"]
+            )
+            life.history.session.add(mark)
+        # Never replay the editor's effective values over stored payment or category decisions.
+        mark.cadence = change["cadence"]
+
+
 def edit_analysis(session, month, change, *, preview=False):
     from hermes_finance.services.diary_analysis import DiaryHistory
 
@@ -649,7 +754,11 @@ def edit_analysis(session, month, change, *, preview=False):
     if change["revision"] != life.revision(month):
         raise diary.PreviewChanged("Расходы или пометки изменились. Перечитай разбор.")
     kind = change["kind"]
-    if kind == "threshold":
+    if kind == "cadence":
+        result = _set_cadence(life, month, change, preview=preview)
+        if preview:
+            return result
+    elif kind == "threshold":
         threshold = RubleAmount.from_api(change["amount"]).kopecks
         if not 1 <= threshold <= 9223372036854775807:
             raise ValueError("Задай положительный порог в рублях и копейках.")

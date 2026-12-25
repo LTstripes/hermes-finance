@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from hermes_finance.database import coherent_read_operation
 from hermes_finance.persistence import (
+    Account,
     BondFact,
     Instrument,
     InstrumentMarketMapping,
@@ -44,6 +45,7 @@ from hermes_finance.services.bond_valuation import (
     partial_quote_conflict,
     quote_total,
     redemption_yield,
+    scheduled_payments,
 )
 
 Text = Annotated[str, Field(min_length=1, max_length=160)]
@@ -593,6 +595,16 @@ def _saved_values(provider, mapping, isin):
         )
         if data.get(k) not in (None, "", [], {})
     }
+    # Endpoint priority selects a display value but cannot resolve competing price terms.
+    # Keep the decision only, never the source payloads or unrelated discrepancies.
+    conflicts = data.get("source_conflicts")
+    if isinstance(conflicts, list) and any(
+        isinstance(item, dict)
+        and item.get("field")
+        in ("currency", "nominal_current", "nominal_current_currency", "amortization")
+        for item in conflicts
+    ):
+        result["price_source_conflict"] = True
     if "ratings" in result:
         observations = result.pop("ratings")
         if isinstance(observations, list):
@@ -633,7 +645,27 @@ def provider_values(observed):
     return result
 
 
-def _facts(rows, private):
+def _display_schedule(schedule, fields, *, offer):
+    """A plan cannot place a redemption on an unverified date."""
+    end = fields.get("offer_date" if offer else "maturity_date")
+    status = fields.get("offer_status")
+    maturity = fields.get("maturity_date")
+    matches = bool(
+        end
+        and fact_value(end) == schedule["payments"][-1]["date"]
+        and (not offer or (status and fact_value(status) in ("put", "call")))
+        and (not offer or not maturity or fact_value(end) <= fact_value(maturity))
+    )
+    return schedule | {
+        "end_date_confirmed": matches,
+        "payments": [
+            payment | {"total_kopecks": amount if matches else None}
+            for payment, amount in scheduled_payments(schedule, offer=offer)
+        ],
+    }
+
+
+def _facts(rows, private, *, context=None):
     result = {"values": {}, "origins": {}}
     sources = []
     for k, row in sorted(rows.items()):
@@ -641,7 +673,10 @@ def _facts(rows, private):
         if source not in sources:
             sources.append(source)
         result["origins"][k] = sources.index(source)
-        result["values"][k] = fact_value(row)
+        value = fact_value(row)
+        if private and k.startswith(("schedule.", "offer_schedule.")):
+            value = _display_schedule(value, context or rows, offer=k.startswith("offer_"))
+        result["values"][k] = value
     return result | {"sources": sources}
 
 
@@ -682,6 +717,12 @@ def bond_report(
             continue
         groups[(inst.isin or "").strip().upper() or inst.id].append((pos, inst))
     ids = {i.id for pairs in groups.values() for _, i in pairs}
+    account_names = {}
+    if private and groups:
+        held = {p.account_id for pairs in groups.values() for p, _ in pairs}
+        account_names = dict(
+            session.execute(select(Account.id, Account.name).where(Account.id.in_(held))).all()
+        )
     saved = (
         {
             s.instrument_id: s
@@ -734,9 +775,13 @@ def bond_report(
         provider = saved.get(inst.id)
         observed = _saved_values(provider, mappings.get(inst.id), isin)
         reference = provider_values(observed)
+        # An explicitly zero or non-RUB nominal is not an omitted observation.
+        provider_price_conflict = observed.get("price_source_conflict", False) or (
+            "nominal_current" in observed and "nominal_kopecks" not in reference
+        )
         conflicts = sorted(k for k in reference.keys() & values.keys() if reference[k] != values[k])
         missing = missing_fields(reference | values)
-        if conflicts:
+        if conflicts or provider_price_conflict:
             missing.append("reference_conflict")
         if not isin:
             missing.append("isin")
@@ -853,6 +898,8 @@ def bond_report(
                     prior.get((p.account_id, i.id)),
                     rows,
                     as_of,
+                    provider_terms=reference,
+                    provider_price_conflict=provider_price_conflict,
                     today=today,
                     checked=rating_checked,
                     due=due,
@@ -877,7 +924,8 @@ def bond_report(
             }
             if private:
                 position["holding"] = p.id
-            if not private:
+                position["account_name"] = account_names.get(p.account_id)
+            else:
                 position.update(
                     account_ref=accounts.get(p.account_id), instrument_ref=instruments.get(i.id)
                 )
@@ -902,7 +950,7 @@ def bond_report(
             if drop_threshold_percent == "off"
             else drop_threshold_percent,
             "known_at_snapshot": past,
-            "subsequent_observations": _facts(later, private),
+            "subsequent_observations": _facts(later, private, context=latest),
             "provider_checked_on": str(provider.last_success_at.date()) if observed else None,
             "provider_available": bool(observed),
             "provider_ratings": observed.get("ratings", []),

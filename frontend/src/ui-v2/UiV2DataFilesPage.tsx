@@ -733,7 +733,9 @@ export default function UiV2DataFilesPage() {
           <div className={styles.cardGrid}>
             <article className={`${styles.card} ${styles.cardRecommended}`}>
               <h2 id="files-exports-title">Отчёты для AI</h2>
-              {overviewMonth && <BondReference key={overviewMonth.id} monthId={overviewMonth.id} />}
+              {overviewMonth && (
+                <BondReference key={overviewMonth.id} monthId={overviewMonth.id} months={months} />
+              )}
               <div className={styles.warning} role="note">
                 Оба файла содержат финансовые данные. Приложение создаёт их локально и никуда не
                 отправляет.

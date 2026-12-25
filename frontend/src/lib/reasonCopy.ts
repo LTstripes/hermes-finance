@@ -17,6 +17,7 @@ export type ReasonSurface =
   | "gold"
   | "reconciliation"
   | "quote"
+  | "bond"
   | "readiness"
   | "readinessTitle"
   | "twrr"
@@ -129,7 +130,47 @@ const COPY: Record<
     returns: "Выписки покрывают период не полностью.",
     instrument: "Источники не покрывают весь выбранный период.",
   },
+  previous_snapshot_missing: "нет позиции в соседних закрытых месяцах",
+  amortization_or_missing_terms: "есть амортизация или не подтверждено её отсутствие",
+  reference_conflict: "условия выпуска расходятся с данными поставщика",
+  dated_quote_missing: "нет котировки на одну из дат",
+  quote_basis_mismatch: "разные источники, единицы или базы котировок",
+  nominal_or_currency_mismatch: "номинал или валюта не совпадают либо не подтверждены",
+  prices_not_comparable: "нет сопоставимых цен без НКД",
+  full_unit_price_missing: "нет полной цены одной бумаги",
+  date_or_currency_unverified: "нужно сверить дату и валюту",
+  coupon_path_unknown: "неизвестны будущие купоны",
+  variable_coupon_path_unknown: "будущие переменные купоны не подтверждены",
+  maturity_unconfirmed: "не подтверждено обязательное погашение",
+  offer_absence_unconfirmed: "для расчёта к погашению нужно подтвердить отсутствие оферты",
+  amortization_unverified: "не проверена амортизация",
+  dated_nominal_missing: "нет остаточного номинала на дату",
+  accrued_interest_missing: "нет НКД",
+  unit_price_missing: "нет цены за штуку",
+  clean_unit_missing: "нет цены без НКД",
+  dirty_unit_unconfirmed: "не подтверждена цена с НКД",
+  clean_price_or_accrual_missing: "не хватает цены без НКД или самого НКД",
+  unit_accrual_inexact: "не подтверждён НКД на одну бумагу",
+  statement_unconfirmed: "не подтверждена связь с выпиской",
+  offer_not_applicable: "оферты нет",
+  price_date_or_quantity_unverified: "нет цены или количества на дату снимка",
+  identity_or_currency_unknown: "нужно сверить бумагу и валюту",
+  quote_conflict: "котировка расходится со снимком",
+  position_value_conflict: "сумма позиции не сходится с ценой",
+  source_unverified: "нет подтверждённого источника",
+  publication_date_unverified: "неизвестна дата публикации",
+  published_after_snapshot: "часть условий опубликована позднее",
+  outside_effective_dates: "условия не действовали на дату снимка",
+  offer_price_missing: "нет цены выкупа",
+  offer_date_missing: "нет будущей даты оферты",
+  offer_conflict: "даты оферты расходятся с условиями",
+  offer_window_unverified: "не подтверждено окно предъявления",
+  schedule_incomplete: "неполный график",
+  cash_flow_conflict: "график расходится с условиями",
+  offer_not_confirmed: "условия оферты неизвестны",
+  redemption_date_missing: "неизвестна дата погашения",
   bond_valuation_basis_unknown: {
+    bond: "неизвестно, включает ли итог выписки НКД",
     default: "Для полного результата облигации нужен НКД на обеих границах.",
     returns: "Для полного результата облигации нужен НКД на обеих границах.",
     instrument:

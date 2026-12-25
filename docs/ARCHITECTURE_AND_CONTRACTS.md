@@ -15575,13 +15575,25 @@ Keep the outlook and its date on the rated object. `agency_review_due_on`
 is the earliest outstanding published deadline. It does not replace the
 owner's quarterly `next_rating_check`.
 
+For consecutive closed months, `comparison_basis` identifies comparable
+`position_prices` or a pair of `independent_quotes` when a native statement
+only reports a total and the accrued-interest convention is unknown.
+Require the same holding identity, currency and outstanding nominal, no
+amortization, both snapshot dates and consistent evidence. Independent prices
+require the same source, units and convention. Never derive a price from
+the position total. A missing or conflicting observation leaves the basis
+and signed `clean_price_change_percent` null with a reason. A positive
+change means appreciation. `clean_price_drop_percent` floors the decline at
+zero. The threshold uses the unrounded change. The signal cannot authorize
+valuation, returns, Close or a rating change.
+
 <a id="c10-ai_financial_review-1"></a>
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.18.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.20.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.19.0`](schemas/ai_financial_review.v3_19.schema.json) with
+[`3.21.0`](schemas/ai_financial_review.v3_21.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -15607,8 +15619,10 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.18.0`](schemas/ai_financial_review.v3_18.schema.json).
-Saved [3.16.0](schemas/ai_financial_review.v3_16.schema.json),
+**Ordinary download schema** [`3.20.0`](schemas/ai_financial_review.v3_20.schema.json).
+Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
+[3.19.0](schemas/ai_financial_review.v3_19.schema.json),
+[3.16.0](schemas/ai_financial_review.v3_16.schema.json),
 [3.17.0](schemas/ai_financial_review.v3_17.schema.json),
 [3.14.0](schemas/ai_financial_review.v3_14.schema.json) and
 [3.15.0](schemas/ai_financial_review.v3_15.schema.json) retain their original contracts.
@@ -16595,6 +16609,20 @@ reads a proposed grouping. `PUT /api/spending/analysis/{month}` requires
 the current revision under a SQLite writer reservation. Neither endpoint
 changes month facts, schedules, import choices or Close eligibility.
 
+The local editor returns `coverage` and a queue ordered by impact. For this
+ratio only, use absolute amounts after subtracting linked refunds in the
+purchase month. A refund against another month contributes its magnitude
+in its own cash month. Zero or missing total leaves the percentage null.
+Round the displayed percentage half up to one decimal and use exact amounts
+to distinguish small nonzero shares and remainders from zero and full coverage.
+The count follows unclassified rows even if their net impact is zero.
+Signed ordinary spending, exports and month comparability keep their own
+rules. For `kind=cadence`, preview the selected local `refs` at the supplied
+revision and show the remaining coverage. Commit one explicit `regular`,
+`subscription` or `one_off` decision under that same revision. Validate the
+entire selection of eligible, unclassified purchases before writing. Preserve
+other marks and linked refunds. Refresh the editor after the write.
+
 Version 0090 extends the analysis layer with optional category, type and
 payment role, an explicit category-type selection flag, and a controlled
 export-label catalogue. No historical receipt is rebuilt on upgrade.
@@ -16750,6 +16778,14 @@ GET `/api/owner-reference/savings/{month_id}` возвращает состоя�
 годовой ставке с фактическими днями и базой 365, до налогов и комиссий.
 Неполный график, неизвестные будущие купоны, конфликт сумм или условия
 оферты за датой погашения исключают зависимую метрику.
+
+Локальная карточка добавляет к позиции `account_name`, к плановым выплатам
+в срезах справочника — `total_kopecks`. Признак `end_date_confirmed`
+показывает, совпадает ли последняя дата графика с датой погашения или
+подтверждённой оферты. При расхождении итоги графика остаются неизвестными.
+В дату оферты купон складывается
+с ценой выкупа вместо остатка номинала. Без цены выкупа итог неизвестен.
+Эти поля не входят в сохранённые факты, историю источников и обе пары.
 
 ### Чтение компактного отчёта (#1448)
 

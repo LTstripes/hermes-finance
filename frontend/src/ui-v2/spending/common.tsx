@@ -37,6 +37,12 @@ export const typeColors = {
   other: "var(--c-other)",
 };
 export const types = ["mandatory", "comfortable", "other"] as const;
+export const analysisSources = {
+  alfa_csv: "Альфа",
+  sber_pdf: "Сбер",
+  manual_md: "Ручной файл",
+  expense_entries: "Отчёт",
+};
 export const sourceLabels = {
   alfa: "Альфа",
   cash: "Наличные",

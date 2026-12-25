@@ -259,6 +259,19 @@ def dated_quote(quote, day, nominal):
     )
 
 
+def scheduled_payments(schedule, *, offer):
+    """The offer price replaces the final principal, even for the display calendar."""
+    payments = schedule["payments"]
+    for i, payment in enumerate(payments):
+        principal = payment["principal_kopecks"]
+        if offer and i == len(payments) - 1:
+            principal = schedule.get("redemption_kopecks")
+            if not principal:
+                yield payment, None
+                continue
+        yield payment, payment["coupon_kopecks"] + principal
+
+
 def redemption_yield(facts, basis, day, *, offer=False, retrospective=(), excluded=()):
     """All flows per one bond. A schedule is a single confirmed, dated remaining leg."""
     reasons = []
@@ -355,14 +368,7 @@ def redemption_yield(facts, basis, day, *, offer=False, retrospective=(), exclud
     # A common integer multiplier preserves the rate for sub-kopeck quotes.
     price, scale = Decimal(basis.get("exact_dirty", basis["dirty_unit_kopecks"])).as_integer_ratio()
     flows = [XirrCashFlow(day, -price)]
-    payments = schedule["payments"]
-    for i, p in enumerate(payments):
-        principal = (
-            schedule["redemption_kopecks"]
-            if offer and i == len(payments) - 1
-            else p["principal_kopecks"]
-        )
-        amount = p["coupon_kopecks"] + principal
+    for p, amount in scheduled_payments(schedule, offer=offer):
         if amount:
             flows.append(XirrCashFlow(date.fromisoformat(p["date"]), amount * scale))
     solver = calculate_xirr(flows)

@@ -66,6 +66,282 @@ def review(session, paired):
     return report
 
 
+def test_coverage_and_cadence_preview_only_chosen_purchases_on_a_closed_report(db):
+    content = csv_file(*(bank_row(amount=str(amount)) for amount in [600, 195, 105, 100]))
+    with db.session_factory() as s:
+        month = create_reporting_month(s, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+        mid = month.id
+        expense = create_expense_entry(
+            s, reporting_month_id=mid, category="Связь", amount="300", expense_type="other"
+        )
+        named_upload(s, content)
+        ids = list(s.scalars(select(SpendingOperation.id).order_by(SpendingOperation.id)))
+        diary.create_link(s, expense.id, ids[1:3])
+        diary_close.approve(s, mid, "diary", diary_close.preview(s, mid)["token"])
+        close_reporting_month(s, mid)
+        frozen = s.get(MonthDiaryExpense, mid).receipt_json
+        ledger = diary.read_month_base(s, MONTH)
+    with TestClient(create_app(db)) as client:
+        path = f"/api/spending/close/{mid}"
+        before = get(client, path)
+        assert before["lifecycle"] == "closed" and before["report_kopecks"] == 100000
+        save(client, ref="e1", event="Переезд")
+        initial = save(
+            client,
+            ref="e2",
+            payment_part=False,
+            category="Спорт",
+            group_name="Клуб",
+            expense_type="comfortable",
+            mortgage="other",
+        )
+        assert initial["editor"]["coverage"] == dict(
+            total="1000.00", covered="600.00", percent="60", remaining="400.00", remaining_count=3
+        )
+        selection = dict(kind="cadence", revision=initial["editor"]["revision"], refs=["e2", "e3"])
+        with _forbid_sql_writes(db.engine):
+            preview = client.post(URL + "/preview", json=selection)
+            assert preview.status_code == 200, preview.text
+            assert preview.json() == dict(
+                amount="300.00",
+                impact="300.00",
+                refunds=[],
+                after=dict(
+                    total="1000.00",
+                    covered="900.00",
+                    percent="90",
+                    remaining="100.00",
+                    remaining_count=1,
+                ),
+            )
+            assert get(client) == initial
+        change = dict(**selection, cadence="subscription")
+        for refs in ([], ["e2", "e2"], ["e2", "e1"], ["e2", "e999"], ["e2", MONTH + ":e3"]):
+            assert client.put(URL, json={**change, "refs": refs}).status_code == 422
+        for extra in (dict(event="Поездка"), dict(payment_part=True), dict(cadence="unknown")):
+            assert client.put(URL, json={**change, **extra}).status_code == 422
+        assert get(client) == initial
+        result = client.put(URL, json=change)
+        assert result.status_code == 200, result.text
+        assert client.put(URL, json=change).status_code == 409
+        assert client.post(URL + "/preview", json=selection).status_code == 409
+        saved = get(client)
+        assert saved["editor"]["revision"] == result.json()["revision"]
+        assert saved["editor"]["coverage"] == preview.json()["after"]
+        assert saved["life"]["ordinary"] == saved["life"]["subscriptions"] == "300.00"
+        assert saved["life"]["events"] == "600.00" and saved["life"]["unknown"] == "100.00"
+        assert not saved["life"]["ordinary_comparable"]
+        for old, new in zip(initial["editor"]["rows"], saved["editor"]["rows"], strict=True):
+            if old["ref"] in selection["refs"]:
+                assert new["edit"] == dict(old["edit"], cadence="subscription")
+                assert new["payment"] == old["payment"]
+                assert not new["selectable"]
+            else:
+                assert old == new
+        assert (
+            client.put(
+                URL, json=dict(change, refs=["e4", "e3"], revision=result.json()["revision"])
+            ).status_code
+            == 422
+        )
+        assert get(client) == saved
+        with db.session_factory() as s:
+            named_upload(s, content)
+            s.commit()
+            assert get(client)["editor"]["rows"] == saved["editor"]["rows"]
+            assert diary.read_month_base(s, MONTH) == ledger
+            assert s.get(MonthDiaryExpense, mid).receipt_json == frozen
+            for paired in (False, True):
+                output = review(s, paired)["months"][0]["analysis"]
+                assert "editor" not in output and "coverage" not in output["life"]
+        assert get(client, path) == before
+
+
+def test_impact_follows_valid_refunds_only_in_their_cash_month(db):
+    with db.session_factory() as s:
+        upload(
+            s,
+            md_file(
+                ("01.10", "800", "Покупки", "Первая", "нал"),
+                ("02.10", "300", "Покупки", "Вторая", "нал"),
+                ("03.10", "-700", "Покупки", "Вернули", "нал"),
+                ("04.10", "-100", "Покупки", "Без связи", "нал"),
+            ),
+            source="manual_md",
+        )
+        upload(
+            s,
+            md_file(("01.11", "-50", "Покупки", "Позже", "нал"), month="2030-11"),
+            source="manual_md",
+            month="2030-11",
+        )
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        later = BASE + "2030-11"
+        save(client, url=later, ref="e1", refund_of=MONTH + ":e1")
+        data = save(client, ref="e3", refund_of=MONTH + ":e1")
+        assert "no_statement" in data["limits"]
+        assert data["life"]["known"] == data["life"]["unknown"] == "300.00"
+        editor = data["editor"]
+        assert editor["coverage"] == dict(
+            total="500.00", covered="0.00", percent="0", remaining="500.00", remaining_count=4
+        )
+        assert editor["impact_queue"] == ["e2", "e1", "e4", "e3"]
+        assert [r["impact"] for r in editor["rows"]] == ["100.00", "300.00", "0.00", "100.00"]
+        assert [r["selectable"] for r in editor["rows"]] == [True, True, False, False]
+        for ref in ("e3", "e4"):
+            invalid = dict(kind="cadence", revision=editor["revision"], refs=["e1", ref])
+            assert client.post(URL + "/preview", json=invalid).status_code == 422
+            assert client.put(URL, json=dict(**invalid, cadence="regular")).status_code == 422
+        selection = dict(kind="cadence", revision=editor["revision"], refs=["e1"])
+        preview = client.post(URL + "/preview", json=selection).json()
+        assert preview["amount"] == "800.00" and preview["impact"] == "100.00"
+        assert preview["refunds"] == [
+            dict(month=MONTH, ref="e3", amount="-700.00"),
+            dict(month="2030-11", ref="e1", amount="-50.00"),
+        ]
+        after = save(client, kind="cadence", refs=["e1"], cadence="regular")
+        assert (
+            after["editor"]["coverage"]
+            == preview["after"]
+            == dict(
+                total="500.00",
+                covered="100.00",
+                percent="20",
+                remaining="400.00",
+                remaining_count=2,
+            )
+        )
+        assert after["life"]["ordinary"] == "100.00"
+        returned = get(client, later)
+        assert returned["life"]["ordinary"] == "-50.00"
+        assert returned["editor"]["coverage"] == dict(
+            total="50.00", covered="50.00", percent="100", remaining="0.00", remaining_count=0
+        )
+        assert not returned["life"]["ordinary_comparable"]
+
+
+def test_no_coverage_without_a_base_or_with_full_refund(db):
+    with TestClient(create_app(db)) as client:
+        missing = get(client)
+        assert missing["editor"]["coverage"] == dict(
+            total=None, covered=None, remaining=None, remaining_count=0, percent=None
+        )
+        with db.session_factory() as s:
+            named_upload(s, csv_file(bank_row(category="Между своими счетами")))
+            s.commit()
+        zero = get(client)
+        assert zero["life"]["known"] == "0.00"
+        assert zero["editor"]["coverage"] == dict(
+            total="0.00", covered="0.00", remaining="0.00", remaining_count=0, percent=None
+        )
+        with db.session_factory() as s:
+            upload(
+                s,
+                md_file(
+                    ("01.10", "60", "Книги", "Книга", "нал"),
+                    ("02.10", "-60", "Книги", "Вернули", "нал"),
+                ),
+                source="manual_md",
+            )
+            s.commit()
+        refunded = save(client, ref="e2", refund_of=MONTH + ":e1")
+        assert refunded["editor"]["coverage"] == dict(zero["editor"]["coverage"], remaining_count=2)
+        classified = save(client, kind="cadence", refs=["e1"], cadence="one_off")
+        assert classified["editor"]["coverage"] == zero["editor"]["coverage"]
+
+
+@pytest.mark.parametrize(("rest", "expected"), [("2", "33.3"), ("15", "6.3"), ("9999", "0")])
+def test_coverage_rounds_half_up_before_card_redaction_without_exposing_private_text(
+    db, rest, expected
+):
+    with db.session_factory() as s:
+        named_upload(
+            s,
+            csv_file(
+                bank_row(amount="1", cardNumber="3333", merchant="Карта 3333"),
+                bank_row(amount=rest, cardNumber="3333"),
+            ),
+        )
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        before = get(client)["editor"]
+        assert "··3333" in before["rows"][0]["description"]
+        selection = dict(kind="cadence", refs=["e1"], revision=before["revision"])
+        after = client.post(URL + "/preview", json=selection).json()["after"]
+        assert after["percent"] == expected
+        assert after["covered"] == "1.00" and after["remaining"] == rest + ".00"
+        result = save(client, kind="cadence", refs=["e1"], cadence="regular")
+        assert result["editor"]["coverage"] == after
+
+
+def test_cadence_totals_are_money_even_when_they_match_a_redacted_card_suffix(db):
+    with db.session_factory() as s:
+        named_upload(
+            s,
+            csv_file(
+                *(
+                    bank_row(amount=value, cardNumber="3333", merchant="Карта 3333")
+                    for value in ("1000", "2333", "6666")
+                )
+            ),
+        )
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        editor = get(client)["editor"]
+        assert "··3333" in editor["rows"][0]["description"]
+        choice = dict(kind="cadence", refs=["e1", "e2"], revision=editor["revision"])
+        preview = client.post(URL + "/preview", json=choice).json()
+        assert preview["amount"] == preview["impact"] == "3333.00"
+        assert preview["after"]["covered"] == "3333.00"
+        assert preview["after"]["percent"] == "33.3"
+        result = save(client, kind="cadence", refs=["e1", "e2"], cadence="regular")
+        assert result["editor"]["coverage"] == preview["after"]
+        assert result["life"]["ordinary"] == "3333.00"
+        assert "··3333" in result["editor"]["rows"][0]["description"]
+
+
+def test_subscription_equal_to_card_suffix_keeps_the_local_totals_numeric(db):
+    with db.session_factory() as s:
+        named_upload(s, csv_file(bank_row(amount="3333", cardNumber="3333", merchant="Карта 3333")))
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        result = save(client, kind="cadence", refs=["e1"], cadence="subscription")
+        assert result["life"]["known"] == result["life"]["subscriptions"] == "3333.00"
+        assert result["editor"]["coverage"]["covered"] == "3333.00"
+        assert "··3333" in result["editor"]["rows"][0]["description"]
+
+
+def test_one_unclassified_kopeck_still_blocks_ordinary_comparison_and_stale_selection(db):
+    with db.session_factory() as s:
+        named_upload(
+            s,
+            csv_file(bank_row(operationDate="03.09.2030")),
+            month="2030-09",
+            filename="Statement 01.09.2030 - 30.09.2030.csv",
+        )
+        named_upload(s, csv_file(bank_row(amount="999.99"), bank_row(amount="0.01")))
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        save(client, url=BASE + "2030-09", ref="e1", cadence="regular")
+        before = get(client)
+        selection = dict(kind="cadence", refs=["e1", "e2"], revision=before["editor"]["revision"])
+        assert client.post(URL + "/preview", json=selection).status_code == 200
+        partial = save(client, ref="e1", cadence="regular")
+        assert client.put(URL, json=dict(**selection, cadence="one_off")).status_code == 409
+        assert get(client) == partial
+        assert partial["comparison"]["comparable"]
+        assert not partial["life"]["ordinary_comparable"]
+        assert partial["life"]["previous_ordinary"] is None
+        assert partial["life"]["ordinary"] == "999.99"
+        assert partial["editor"]["coverage"] == dict(
+            total="1000.00", covered="999.99", percent="100", remaining="0.01", remaining_count=1
+        )
+        complete = save(client, kind="cadence", refs=["e2"], cadence="one_off")
+        assert complete["life"]["ordinary_comparable"]
+        assert complete["life"]["previous_ordinary"] == "500.00"
+
+
 def test_groups_effect_preview_undo_per_purchase_and_large_repeats(db):
     row = bank_row(amount="25000", category="Телефон", merchant="PRIVATE VENDOR")
     small = bank_row(amount="24999.99", category="PRIVATE LABEL", merchant="PRIVATE VENDOR")
@@ -332,6 +608,10 @@ def test_pending_mortgage_already_in_diary_cannot_trigger_a_second_payment(db):
         )
         session.commit()
     with TestClient(create_app(db)) as client:
+        editor = get(client)["editor"]
+        assert not editor["rows"][0]["selectable"]
+        blocked = dict(kind="cadence", refs=["e1"], revision=editor["revision"], cadence="regular")
+        assert client.put(URL, json=blocked).status_code == 422
         data = save(client, ref="e1", mortgage="payment")
         assert data["life"]["known"] == "120.00"
         mortgage = data["mortgage"]
@@ -947,10 +1227,14 @@ def test_mark_and_export_label_choices_are_in_openapi(db):
             "properties"
         ].keys()
         assert set(models["AnalysisLabel"]["required"]) == {"kind", "revision", "ref", "label"}
+        assert set(models["AnalysisCadence"]["required"]) == {"kind", "revision", "refs", "cadence"}
+        assert set(models["AnalysisSelection"]["required"]) == {"kind", "revision", "refs"}
         for path, action in (("", "put"), ("/preview", "post")):
             route = schema["paths"][BASE + "{month}" + path][action]
             body = route["requestBody"]["content"]["application/json"]["schema"]["anyOf"]
             assert {"$ref": "#/components/schemas/AnalysisLabel"} in body
+            schema_name = "AnalysisCadence" if action == "put" else "AnalysisSelection"
+            assert {"$ref": f"#/components/schemas/{schema_name}"} in body
 
 
 def test_mortgage_parts_require_purpose_before_scenario_or_cadence(db):
