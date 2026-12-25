@@ -290,6 +290,62 @@ it("discards stale coverage and refreshes without writing or reusing the selecte
   expect(screen.queryByText("Изменения сохранены")).not.toBeInTheDocument();
 });
 
+it.each(["lost response", "different revision", "missing cadence"])(
+  "never reports success or resends a batch after %s",
+  async (failure) => {
+    const { user, open, requests, fresh } = setupReview();
+    const dialog = await open();
+    await user.click(dialog.getByLabelText("Выбрать операцию 1"));
+    await user.click(dialog.getByLabelText("Выбрать операцию 2"));
+    await user.selectOptions(dialog.getByLabelText("Регулярность для выбранных"), "subscription");
+    expect(await dialog.findByText(/После разметки 90,0%/)).toBeVisible();
+    requests.mockClear();
+    if (failure === "lost response") requests.mockRejectedValueOnce(new Error("offline"));
+    else {
+      const editor =
+        failure === "different revision"
+          ? { ...fresh.editor, revision: "newer" }
+          : { ...fresh.editor, rows: fresh.editor.rows.filter((r) => r.ref !== "e2") };
+      requests
+        .mockResolvedValueOnce(Response.json({ revision: "after" }))
+        .mockResolvedValueOnce(Response.json({ ...fresh, editor }));
+    }
+    await user.click(dialog.getByRole("button", { name: "Подтвердить пометки" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent(
+      failure === "lost response" ? /Не удалось подтвердить запись/ : /Разбор изменился/,
+    );
+    expect(dialog.queryByText(/После разметки/)).not.toBeInTheDocument();
+    expect(dialog.getByLabelText("Выбрать операцию 1")).toBeDisabled();
+    await user.click(dialog.getByRole("button", { name: "Перечитать разбор" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.queryByText("Изменения сохранены")).not.toBeInTheDocument();
+    expect(requests.mock.calls.map(([, init]) => init.method ?? "GET")).toEqual(
+      failure === "lost response" ? ["PUT", "GET"] : ["PUT", "GET", "GET"],
+    );
+  },
+);
+
+it("drops a late preview when the selection changes", async () => {
+  const { user, open, requests, preview } = setupReview();
+  const dialog = await open();
+  let resolveOld: (response: Response) => void = () => {};
+  requests.mockReturnValueOnce(
+    new Promise<Response>((resolve) => {
+      resolveOld = resolve;
+    }),
+  );
+  await user.selectOptions(dialog.getByLabelText("Регулярность для выбранных"), "regular");
+  await user.click(dialog.getByLabelText("Выбрать операцию 1"));
+  expect(dialog.getByRole("button", { name: "Подтвердить пометки" })).toBeDisabled();
+  await user.click(dialog.getByLabelText("Выбрать операцию 2"));
+  expect(await dialog.findByText(/Выбрано 2 на 300/)).toBeVisible();
+  resolveOld(Response.json({ ...preview, amount: "195.00" }));
+  await user.click(dialog.getByLabelText(/Только выбранные/));
+  expect(requests.mock.calls[0][1].signal?.aborted).toBe(true);
+  expect(dialog.getByText(/Выбрано 2 на 300/)).toBeVisible();
+  await user.click(dialog.getByRole("button", { name: "Отменить" }));
+});
+
 it("keeps a tiny remainder and unresolved fully refunded rows visible", () => {
   const value = {
     total: "1000.00",
