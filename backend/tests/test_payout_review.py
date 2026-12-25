@@ -17,6 +17,7 @@ from test_statement_import_mybroker_endpoints import (
     _money_setup,
     broker_month_xml,
     money_batch_xml,
+    money_coupon_pdf,
 )
 from test_statement_import_mybroker_metadata import _section_accept, metadata_xml
 from test_statement_import_payout_reconciliation import (
@@ -315,6 +316,66 @@ def test_native_record_uses_posted_coupon_only_and_keeps_tax_unknown(
     assert database_bytes(database) == before
 
 
+def test_xml_coupon_dates_stay_with_their_own_accepted_occurrences(database):
+    root = ET.fromstring(money_batch_xml(distinct=True))
+    comments = [
+        n
+        for n in root.iter("{MyBroker}comment")
+        if n.get("comment", "").startswith("погашение купона")
+    ]
+    for node, suffix in zip(comments, ["14.01.30", "16.01.30"], strict=True):
+        node.set("comment", COUPON_TEXT + suffix)
+    client, xml, intent, iid, _ = _money_setup(database, ET.tostring(root, encoding="utf-8"))
+    with database.session_factory() as s:
+        originals = [(FILENAME, xml)]
+        _money_apply(s, _money_decide(s, intent, originals, iid), originals)
+    items = _read(client, intent.reporting_month_id)["rows"]
+    assert {x["net_received"]["amount"]: x["record_date"] for x in items} == {
+        "1000.00": "2030-01-14",
+        "2000.00": "2030-01-16",
+    }
+
+
+def test_xml_and_depository_conflict_prevents_match_even_when_credit_agrees(database):
+    from test_statement_import_apply import apply as income_apply
+    from test_statement_import_apply import preview as income_preview
+    from test_statement_import_apply import selection_from_row
+
+    from hermes_finance.services.statement_import_apply import StatementApplyAction
+
+    client, xml, intent, iid, _ = _money_setup(database, _coupon_xml())
+    with database.session_factory() as s:
+        originals = [(FILENAME, xml)]
+        _money_apply(s, _money_decide(s, intent, originals, iid), originals)
+        flow = s.scalar(select(InvestmentCashFlow))
+        pdf = money_coupon_pdf()
+        candidate = income_preview(s, pdf, 1).rows[0]
+        link = selection_from_row(
+            candidate,
+            action=StatementApplyAction.LINK_EXISTING,
+            existing_cash_flow_id=flow.id,
+            expected_candidate_ids=(flow.id,),
+        )
+        assert income_apply(s, pdf, 1, (link,)).success
+        _plan(s, _opening(s, 1, iid), day=REG, unit="100.00")
+    (row,) = _read(client, intent.reporting_month_id)["rows"]
+    assert row["status"] == "review" and row["eligible_quantity"] is row["record_date"] is None
+    assert "разные даты фиксации" in row["explanation"]
+
+
+def test_invalid_chronology_without_plan_keeps_actual_posting_date(database):
+    client, xml, intent, iid, _ = _money_setup(database, _coupon_xml(record="18.01.30"))
+    with database.session_factory() as s:
+        originals = [(FILENAME, xml)]
+        _money_apply(s, _money_decide(s, intent, originals, iid), originals)
+    (credit,) = _read(client, intent.reporting_month_id)["rows"]
+    assert credit["status"] == "review" and credit["record_date"] is None
+    assert credit["net_received"]["amount"] == "1000.00"
+    assert (
+        credit["explanation"] == "Зачисление 17.01.2030. Дата фиксации в XML позже даты зачисления."
+    )
+
+
 def test_conflicting_schedule_and_xml_record_do_not_grant_a_match(database):
     client, xml, intent, iid, _ = _money_setup(database, _coupon_xml("200.00"))
     with database.session_factory() as s:
@@ -569,7 +630,20 @@ def test_empty_month_and_no_substitution(scenario):
     assert c.get("/api/months/99999/payout-review").status_code == 404
 
 
-def _save_schedule(client, record=REG, *, invalid=False, extra=(), day=PAY, **changes):
+def test_february_payment_uses_january_deliveries_for_january_record(database):
+    client, _, intent, iid, _ = _money_setup(database, broker_month_xml(bond=True))
+    pay = date(2030, 2, 2)
+    with database.session_factory() as s:
+        feb = _month(s, date(2030, 2, 28))
+        _receipt(s, feb.id, 1, iid, day=pay, gross=200)
+    _save_schedule(client, date(2030, 1, 30), day=pay, snapshot=JAN)
+    row = next(x for x in _read(client, feb.id)["rows"] if x["kind"] == "coupon")
+    assert row["eligible_quantity"] == "10" and row["status"] == "matched", row
+
+
+def _save_schedule(
+    client, record=REG, *, invalid=False, extra=(), day=PAY, snapshot=PRIOR, **changes
+):
     client.app.state.quote_preview_clock = lambda: JAN
     first = dict(date=str(day), coupon_kopecks=2000, principal_kopecks=10000)
     if record:
@@ -584,7 +658,7 @@ def _save_schedule(client, record=REG, *, invalid=False, extra=(), day=PAY, **ch
         amortization=True,
         maturity_date="2031-01-21",
         schedule=dict(
-            settlement_date=str(PRIOR),
+            settlement_date=str(snapshot),
             complete=True,
             payments=[
                 first,

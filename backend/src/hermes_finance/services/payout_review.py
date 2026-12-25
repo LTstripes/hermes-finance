@@ -66,7 +66,7 @@ class Receipt:
     unit: Decimal | None = None
     gross: int | None = None
     tax: int | None = None
-    record_conflict: bool = False
+    record_conflict: str | None = None
 
     @property
     def scope(self):
@@ -304,8 +304,10 @@ def _receipts(session, start, end, accounts, instruments, plans):
             dates = _coupon_dates(proof, f.id, source_dates)
             if receipt.record:
                 dates.add(receipt.record)
-            if len(dates) > 1 or any(d > f.event_date for d in dates):
-                receipt.record_conflict = True
+            if len(dates) > 1:
+                receipt.record_conflict = "В источниках указаны разные даты фиксации."
+            elif dates and max(dates) > f.event_date:
+                receipt.record_conflict = "Дата фиксации в XML позже даты зачисления."
             elif dates:
                 receipt.record = dates.pop()
         result.append(receipt)
@@ -401,7 +403,8 @@ def _review(session, row, plan, receipt, *, conflict, cutoff, instrument):
         row["record_date"] = None
         return _explain(
             row,
-            prefix + "Дата фиксации в выписке противоречит другим данным выплаты.",
+            prefix
+            + (receipt.record_conflict or "Дата фиксации в выписке расходится с графиком выплаты."),
             status="review",
             action="Сверь дату фиксации в выписке и условиях выпуска.",
         )
@@ -619,13 +622,14 @@ def payout_review(session, month_id, *, today):
             record_date=None if r.record_conflict else r.record,
             eligible_quantity=None if r.record_conflict else _qty(r.quantity),
         )
-        reason = "Нет однозначного плана на этот счёт."
+        prefix = f"Зачисление {f.event_date:%d.%m.%Y}. "
         if r.record_conflict:
-            rows.append(_explain(row, "Противоречивые даты фиксации в выписках.", status="review"))
+            rows.append(_explain(row, prefix + r.record_conflict, status="review"))
             continue
+        reason = "Нет однозначного плана на этот счёт."
         if r.paid or len(by_receipt[f.id]) == 1:
             reason = "Возможна выплата по плану другого периода."
-        rows.append(_explain(row, f"Зачисление {f.event_date:%d.%m.%Y}. " + reason))
+        rows.append(_explain(row, prefix + reason))
     note = None
     if not stamp:
         note = "Нет снимка прогноза."
