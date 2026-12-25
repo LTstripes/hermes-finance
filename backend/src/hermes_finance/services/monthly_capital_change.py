@@ -366,6 +366,22 @@ def _gold_revaluation(session, accounts, current, previous):
     return capital_change_component(tuple(items))
 
 
+def capital_flow_for_pair(session, accounts, current, previous, liquid, previous_liquid, cash):
+    """Same monthly_flow_v1 after validation of adjacent month-end capital snapshots."""
+    market, valuation_difference = _investment_market_change(
+        session, accounts, current, previous, liquid, previous_liquid
+    )
+    return explain_capital_flow(
+        start=previous_liquid.liquid_capital_net,
+        end=liquid.liquid_capital_net,
+        monthly_flow=RubleAmount(cash.total.kopecks + cash.breakdown.saving_allocations.kopecks),
+        passive_income_in_flow=cash.breakdown.passive_income,
+        investment_market_change=market,
+        investment_valuation_difference=valuation_difference,
+        physical_gold_revaluation=_gold_revaluation(session, accounts, current, previous),
+    )
+
+
 def _context_hints(session, current, previous, expenses):
     def card_debt(month_id):
         return session.scalar(
@@ -480,19 +496,8 @@ def _monthly_capital_change(
                 ),
             )
             cash = cash_balance_for_month(session, current.id)
-            market, valuation_difference = _investment_market_change(
-                session, accounts, current, previous, liquid, previous_liquid
-            )
-            flow_breakdown = explain_capital_flow(
-                start=previous_liquid.liquid_capital_net,
-                end=liquid.liquid_capital_net,
-                monthly_flow=RubleAmount(
-                    cash.total.kopecks + cash.breakdown.saving_allocations.kopecks
-                ),
-                passive_income_in_flow=cash.breakdown.passive_income,
-                investment_market_change=market,
-                investment_valuation_difference=valuation_difference,
-                physical_gold_revaluation=_gold_revaluation(session, accounts, current, previous),
+            flow_breakdown = capital_flow_for_pair(
+                session, accounts, current, previous, liquid, previous_liquid, cash
             )
             context_hints = _context_hints(
                 session,

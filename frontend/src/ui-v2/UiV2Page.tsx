@@ -26,6 +26,7 @@ import { formatDate, formatMonth, shortMonthLabel } from "../lib/format";
 import { moneySharePercent, moneyToChartNumber, toKopecks } from "../lib/money";
 import { queryKeys } from "../queryClient";
 import { classMeta } from "./assetClasses";
+import { CapitalGrowthHistory } from "./CapitalGrowthHistory";
 import { uiV2GoalsPath } from "./goalRoute";
 import {
   monthWorkspacePath,
@@ -932,6 +933,9 @@ export default function UiV2Page() {
           retryComparison={() => void comparisonQuery.refetch()}
           retryHistory={() => void compositionQuery.refetch()}
         />
+        {comparisonReady && comparisonQuery.data?.previous && comparisonQuery.data.current && (
+          <CapitalGrowthHistory current={comparisonQuery.data.current} />
+        )}
         <TotalIncomeWidget monthId={closedId as number} compact />
         <div className={styles.grid}>
           <PassiveBlock

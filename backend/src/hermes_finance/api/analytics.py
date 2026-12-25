@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from hermes_finance.api.read_cache import cached_read_endpoint
@@ -23,6 +23,7 @@ from hermes_finance.services.capital_composition import (
     capital_spending_context,
     closed_report_comparison,
 )
+from hermes_finance.services.capital_growth import capital_growth_history
 from hermes_finance.services.passive_income_history import (
     PassiveIncomeHistoryReadModel,
     PassiveIncomeSelectedReport,
@@ -360,6 +361,74 @@ class PassiveIncomeHistoryOut(BaseModel):
 
 def _money(amount: RubleAmount) -> MoneyValue:
     return MoneyValue(amount=amount.to_api(), currency="RUB")
+
+
+def _from_kopecks(value):
+    return _money(RubleAmount(value)) if type(value) is int else value
+
+
+GrowthMoney = Annotated[MoneyValue, BeforeValidator(_from_kopecks)]
+
+
+class GrowthAmountsOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    earned: GrowthMoney
+    cashback: GrowthMoney
+    other_income: GrowthMoney
+    expenses: GrowthMoney
+    personal_savings: GrowthMoney
+    passive_income: GrowthMoney
+    market: GrowthMoney | None
+    gold: GrowthMoney | None
+    assets_known: GrowthMoney
+    valuation_difference: GrowthMoney | None
+    unexplained: GrowthMoney
+    debt_effect: GrowthMoney
+
+
+class GrowthOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    amounts: GrowthAmountsOut
+    limitations: list[str]
+    first_ahead: str | None
+
+
+class GrowthPeriodOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    start_date: date
+    end_date: date
+    start: GrowthMoney
+    end: GrowthMoney
+    change: GrowthMoney
+    months: int
+    report: GrowthOut
+    diary: GrowthOut | None
+    seen_only_at_start: GrowthMoney | None
+    seen_only_at_end: GrowthMoney | None
+
+
+class CapitalGrowthHistoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    reporting_month_id: int
+    boundary: Literal["first_snapshot", "gap", "not_month_end", "missing_snapshot"]
+    points: list[GrowthPeriodOut]
+    windows: list[GrowthPeriodOut]
+    comparable_months: int
+
+
+@router.get("/capital-growth-history", response_model=CapitalGrowthHistoryOut)
+def get_capital_growth_history(
+    reporting_month_id: int = Query(gt=0),
+    session: Session = Depends(session_for_request),
+) -> CapitalGrowthHistoryOut:
+    """Consecutive closed months only, through the selected snapshot."""
+    return CapitalGrowthHistoryOut.model_validate(
+        capital_growth_history(session, reporting_month_id)
+    )
 
 
 def _delta_pct(
