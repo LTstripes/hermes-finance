@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
 import { it, afterEach, beforeEach, vi, expect } from "vitest";
 import type {
@@ -211,6 +211,85 @@ it("keeps both accounts under one ISIN without aggregating their rates", async (
     "instrument=isin%3ARU000SYN0001",
   );
 });
+it("preserves the newly selected period while filters and sorting change in the same render", async () => {
+  setup("/v2/returns?view=results&month=11&months=12");
+  await screen.findByRole("table", { name: "Результат по инструментам" });
+  const period = screen.getByRole("button", { name: "3 мес." });
+  const asset = screen.getByRole("combobox", { name: "Класс активов" });
+  const order = screen.getByRole("combobox", { name: "Сортировать по" });
+  act(() => {
+    fireEvent.click(period);
+    fireEvent.change(asset, { target: { value: "bond" } });
+    fireEvent.change(order, { target: { value: "name" } });
+  });
+  expect(screen.getByTestId("location")).toHaveTextContent(
+    "month=11&months=3&asset_class=bond&order=name&asc=1",
+  );
+  expect(await screen.findByRole("table", { name: "Результат по инструментам" })).toHaveTextContent(
+    "25 000",
+  );
+});
+
+it.each([
+  ["instrument_result_date_mismatch", "Даты расчёта не совпадают с границами выбранного периода."],
+  ["source_snapshot_overlap_unproven", "Данные по счёту могут пересекаться с уже учтёнными."],
+  ["canonical_snapshot_overlap_unproven", "Данные по счёту могут пересекаться с уже учтёнными."],
+  ["snapshot_account_already_covered_by_source", "Данные этого счёта уже учтены по выписке."],
+  ["unrecognized_external_reason", ""],
+])(
+  "explains an excluded gold valuation using only its actual reason %s",
+  async (reason, expected) => {
+    setup("/v2/returns?view=results&month=11&months=1&instrument=gold%3A1%3A101", (w) => {
+      const source = w.positions?.[0];
+      if (!source) throw Error("missing fixture position");
+      const missing = {
+        known_kopecks: null,
+        estimate: false,
+        coverage: "unavailable" as const,
+        reason_codes: [reason],
+      };
+      const totals = {
+        result: missing,
+        price_change: missing,
+        payouts: { ...missing, coverage: "not_applicable" as const, reason_codes: [] },
+      };
+      const end = reason === "instrument_result_date_mismatch" ? "2031-11-29" : w.period.end;
+      const id = "gold:1:101",
+        label = "Золото";
+      w.positions = [
+        {
+          ...source,
+          id,
+          label,
+          asset_class: "gold",
+          method: "clean_gold_history",
+          isin: null,
+          period: { ...w.period, end },
+          valuation_date: end,
+          price_date: end,
+          components: {},
+          totals,
+          excluded_result: { included: false, amount_kopecks: "3000", reason_codes: [reason] },
+        },
+      ];
+      const group = { id, label, position_ids: [id], totals };
+      w.instruments = [group];
+      w.accounts = [{ ...group, id: source.account, label: "Счёт 1" }];
+      w.classes = [{ ...group, id: "gold" }];
+      w.totals = totals;
+    });
+    const panel = await screen.findByRole("dialog");
+    const note = within(panel).getByText(/исключена из итога/);
+    expect(note.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      `Сумма +30 ₽ исключена из итога. ${expected}`.trim(),
+    );
+    if (reason === "instrument_result_date_mismatch") {
+      expect(panel).toHaveTextContent("Оценка результата на 29.11.2031");
+      expect(panel).not.toHaveTextContent("пересека");
+    }
+  },
+);
+
 it("warns about a short XIRR beside the value and requests precisely the selected scope", async () => {
   const reads = setup(
     "/v2/returns?view=results&month=11&months=1&account=account%3A2&asset_class=stock",

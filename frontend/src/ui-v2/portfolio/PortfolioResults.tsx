@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useRef } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import {
   investmentResultsQuery,
@@ -76,15 +77,23 @@ function SelectedResults({ month, reports }: { month: ReportingMonth; reports: R
   const isins = [
     ...new Set(window?.positions?.flatMap((p) => (validIsin(p.isin) ? [p.isin] : [])) ?? []),
   ];
-  const update = (name: string, value: string) => {
-    const next = new URLSearchParams(params);
+  // BrowserRouter can still be rendering the first selection when the next control
+  // fires. Compose changes from that same render, then let Back own the next URL.
+  const pending = useRef<{ from: URLSearchParams; to: URLSearchParams } | null>(null);
+  const change = (values: Record<string, string | null>, replace = true) => {
+    const next = new URLSearchParams(
+      pending.current?.from === params ? pending.current.to : params,
+    );
     next.set("view", "results");
     next.set("month", String(month.id));
-    next.delete("instrument");
-    if (value) next.set(name, value);
-    else next.delete(name);
-    setParams(next, { preventScrollReset: true });
+    for (const [name, value] of Object.entries(values))
+      if (value) next.set(name, value);
+      else next.delete(name);
+    pending.current = { from: params, to: next };
+    setParams(next, { replace, preventScrollReset: true });
   };
+  const update = (name: string, value: string) =>
+    change({ [name]: value, instrument: null }, false);
   return (
     <UiV2Shell
       active="returns"
@@ -154,7 +163,7 @@ function SelectedResults({ month, reports }: { month: ReportingMonth; reports: R
                 />
               )}
             </ResultFigures>
-            <ResultInstruments window={window} month={month} />
+            <ResultInstruments window={window} month={month} change={change} />
             {window.months === 1 && (
               <small className={sheet.muted}>Границы оценок · {periodLabel(window.period)}</small>
             )}

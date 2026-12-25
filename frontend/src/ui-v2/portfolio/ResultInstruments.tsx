@@ -93,6 +93,20 @@ function observedHolding(item: InvestmentPosition, snapshot: Snapshot) {
   };
 }
 
+function exclusionReason(codes: string[]) {
+  const notes = [];
+  if (codes.includes("instrument_result_date_mismatch"))
+    notes.push("Даты расчёта не совпадают с границами выбранного периода.");
+  if (codes.includes("snapshot_account_already_covered_by_source"))
+    notes.push("Данные этого счёта уже учтены по выписке.");
+  else if (
+    codes.includes("canonical_snapshot_overlap_unproven") ||
+    codes.includes("source_snapshot_overlap_unproven")
+  )
+    notes.push("Данные по счёту могут пересекаться с уже учтёнными.");
+  return notes.join(" ");
+}
+
 function HoldingDetail({
   holding,
   account,
@@ -167,8 +181,8 @@ function HoldingDetail({
       </dl>
       {p.excluded_result && (
         <p>
-          Сумма {kopecks(p.excluded_result.amount_kopecks, true, true)} исключена из итога из-за
-          пересечения данных.
+          Сумма {kopecks(p.excluded_result.amount_kopecks, true, true)} исключена из итога.{" "}
+          {exclusionReason(p.excluded_result.reason_codes)}
         </p>
       )}
       {p.asset_class === "gold" && (
@@ -196,11 +210,13 @@ function HoldingDetail({
 export function ResultInstruments({
   window,
   month,
+  change,
 }: {
   window: InvestmentWindow;
   month: ReportingMonth;
+  change: (values: Record<string, string | null>) => void;
 }) {
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const location = useLocation();
   const back = location.pathname + location.search + location.hash;
   const positions = window.positions ?? [];
@@ -266,15 +282,6 @@ export function ResultInstruments({
     if (x == null || y == null) return x == null && y == null ? byName : x == null ? 1 : -1;
     return compareDecimal(x, y) * (ascending ? 1 : -1) || byName;
   });
-  function change(values: Record<string, string | null>) {
-    const next = new URLSearchParams(params);
-    next.set("view", "results");
-    next.set("month", String(month.id));
-    for (const [name, value] of Object.entries(values))
-      if (value == null) next.delete(name);
-      else next.set(name, value);
-    setParams(next, { replace: true, preventScrollReset: true });
-  }
   const current = rows.find((r) => r.group.id === params.get("instrument"));
   const showRates = rows.some((r) => r.holdings.some((h) => h.rate));
   const showCost = rows.some((r) => r.value != null || r.holdings.some((h) => h.value != null));

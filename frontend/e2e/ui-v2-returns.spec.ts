@@ -1365,6 +1365,7 @@ test("ui-v2 Portfolio results keep filters, keyboard focus and the two-account c
   const panel = page.getByRole("dialog");
   await expect(panel).toContainText("Вместе по счетам");
   await expect(panel).toContainText("25 000");
+  await expect(page).toHaveURL(/months=3&asset_class=bond&order=name&asc=1&instrument=/);
   await expect(panel).not.toContainText("%");
   await page.screenshot({ path: info.outputPath("two-accounts.png"), animations: "disabled" });
   await page.keyboard.press("Escape");
