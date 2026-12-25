@@ -301,6 +301,17 @@ def test_cadence_totals_are_money_even_when_they_match_a_redacted_card_suffix(db
         assert "··3333" in result["editor"]["rows"][0]["description"]
 
 
+def test_subscription_equal_to_card_suffix_keeps_the_local_totals_numeric(db):
+    with db.session_factory() as s:
+        named_upload(s, csv_file(bank_row(amount="3333", cardNumber="3333", merchant="Карта 3333")))
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        result = save(client, kind="cadence", refs=["e1"], cadence="subscription")
+        assert result["life"]["known"] == result["life"]["subscriptions"] == "3333.00"
+        assert result["editor"]["coverage"]["covered"] == "3333.00"
+        assert "··3333" in result["editor"]["rows"][0]["description"]
+
+
 def test_one_unclassified_kopeck_still_blocks_ordinary_comparison_and_stale_selection(db):
     with db.session_factory() as s:
         named_upload(

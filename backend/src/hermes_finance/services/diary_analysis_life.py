@@ -439,6 +439,9 @@ class LifeLedger:
 
         category = (lambda name: name) if local else self.category
         unknown = sum(_slice(row) == "unknown" for row in rows)
+        money = AnalysisRubles if local else rub
+        if local and known is not None:
+            known = AnalysisRubles(self.history.month(key)["known_subtotal_kopecks"])
         result.update(
             classified_count=len(rows) - unknown,
             unclassified_count=unknown,
@@ -447,7 +450,7 @@ class LifeLedger:
             previous_ordinary=previous_total,
             basis="known_subtotal",
             ordinary_basis="regular_excluding_events",
-            subscriptions=rub(_sum(r for r in rows if r["cadence"] == "subscription"))
+            subscriptions=money(_sum(r for r in rows if r["cadence"] == "subscription"))
             if known is not None
             else None,
             groups=_dimensions(rows, "group", group),
