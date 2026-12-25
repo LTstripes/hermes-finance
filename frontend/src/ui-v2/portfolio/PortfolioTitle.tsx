@@ -32,15 +32,15 @@ export function PortfolioTitle({
             value={month.id}
             onChange={(event) => {
               const next = new URLSearchParams(location.search);
+              if (location.pathname === "/v2/returns") next.set("view", "results");
               next.set("month", event.target.value);
               for (const name of [
                 "instrument",
                 "holding_kind",
                 "holding_label",
                 "holding_value",
-                "expanded",
-                "group",
-                "changePeriod",
+                "open",
+                "more",
               ])
                 next.delete(name);
               navigate({ search: next.toString(), hash: location.hash });

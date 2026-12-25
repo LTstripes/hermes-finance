@@ -260,6 +260,8 @@ export function ResultInstruments({
   });
   function change(values: Record<string, string | null>) {
     const next = new URLSearchParams(params);
+    next.set("view", "results");
+    next.set("month", String(month.id));
     for (const [name, value] of Object.entries(values))
       if (value == null) next.delete(name);
       else next.set(name, value);
