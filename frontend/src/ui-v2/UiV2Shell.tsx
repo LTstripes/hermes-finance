@@ -1,4 +1,10 @@
-import { matchQuery, type Query, useIsFetching, useQueryClient } from "@tanstack/react-query";
+import {
+  matchQuery,
+  type Query,
+  type QueryKey,
+  useIsFetching,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, useLocation } from "react-router";
 import { subscribeApiWrites } from "../api/client";
@@ -145,9 +151,28 @@ export function UiV2Shell({
         void queryClient.cancelQueries({ type: "inactive" });
         // A pending Returns projection has no writer readback. Cancel before
         // invalidating: cancellation restores the state from before the GET.
-        const returnsToRestart = returnsKeys.filter(
+        const returnsToRestart: QueryKey[] = returnsKeys.filter(
           (queryKey) => queryClient.isFetching({ queryKey, exact: true, type: "active" }) > 0,
         );
+        // These commands run inside the instrument page. The card has no writer
+        // readback of its own, and new provider evidence also changes bond coverage.
+        const providerWrite =
+          (method === "POST" &&
+            /^\/api\/instruments\/reference\/by-isin\/[^/]+\/refresh$/.test(pathname)) ||
+          (method === "PUT" &&
+            /^\/api\/instruments\/reference\/by-isin\/[^/]+\/mapping$/.test(pathname));
+        if (
+          providerWrite ||
+          (method === "POST" && pathname === "/api/owner-reference/bonds/apply")
+        ) {
+          const dependents = queryClient.getQueryCache().findAll({
+            type: "active",
+            predicate: ({ queryKey: [group, page] }) =>
+              (group === "returns" && page === "instrument-card") ||
+              (providerWrite && group === "bond-reference"),
+          });
+          for (const { queryKey } of dependents) returnsToRestart.push(queryKey);
+        }
         for (const queryKey of returnsToRestart)
           void queryClient.cancelQueries({ queryKey, exact: true });
         void queryClient.invalidateQueries({ refetchType: "none", predicate });

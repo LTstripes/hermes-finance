@@ -19,6 +19,11 @@ export function notifyApiWrite(path: string, method = "GET") {
   const spendingApply = /^\/api\/spending\/preview\/[^/]+\/apply$/.test(pathname);
   if (pathname === "/api/returns/benchmark") return;
   if (
+    method.toUpperCase() === "POST" &&
+    /^\/api\/instruments\/reference\/by-isin\/[^/]+\/discover$/.test(pathname)
+  )
+    return;
+  if (
     !spendingApply &&
     /\/(?:[^/]*(?:preview|prepare|inspect|lookup|search|probe)|scenario-lab|broker-statement-what-if|broker-statement-provisional|ai-analysis-bundle|export)(?:\/|$)/.test(
       pathname,

@@ -1103,9 +1103,15 @@ export function ReturnsInstrumentCard({
               ))}
             </details>
           )}
-          {data.kind === "bond" && <BondReference key={isin} isin={isin} />}
-          <InstrumentReferencePanel isin={isin} />
         </>
+      )}
+      {/* Keep the same ISIN's editor mounted for the ACK and error recovery.
+          Hide it with the old figures until the separate card GET succeeds. */}
+      {selection?.card && (
+        <div key={isin} hidden={!data}>
+          {selection.card.kind === "bond" && <BondReference isin={isin} />}
+          <InstrumentReferencePanel isin={isin} />
+        </div>
       )}
     </section>
   );

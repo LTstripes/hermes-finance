@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, useSyncExternalStore } from "react";
-import { apiRequest, formatApiError } from "../api/client";
+import { ApiClientError, apiRequest, formatApiError } from "../api/client";
 import {
   addThreshold,
   saveThreshold,
@@ -82,13 +82,28 @@ export function BondReference({
         return;
       }
       if (apply && preview) {
-        const result = await apiRequest<Preview>(`${url}/apply`, {
-          method: "POST",
-          body: { batch, token: preview.token },
-        });
+        // A lost reply can follow a committed change. Never re-use its consent.
+        setPreview(null);
+        let saved: number | undefined;
+        try {
+          const result = await apiRequest<Preview>(`${url}/apply`, {
+            method: "POST",
+            body: { batch, token: preview.token },
+          });
+          saved = result?.write_count;
+        } catch (error) {
+          if (error instanceof ApiClientError && error.status >= 400 && error.status < 500)
+            throw error;
+        }
+        await client.invalidateQueries({ queryKey: ["bond-reference"] }, { throwOnError: true });
+        if (saved == null) {
+          setMessage(
+            "Не удалось подтвердить сохранение. Сверь данные карточки перед новой проверкой изменений.",
+          );
+          return;
+        }
         edit("");
-        setMessage(`Сохранено полей · ${result.write_count}`);
-        await client.invalidateQueries({ queryKey: ["bond-reference"] });
+        setMessage(`Сохранено полей · ${saved}`);
       } else {
         setPreview(await apiRequest<Preview>(`${url}/preview`, { method: "POST", body: batch }));
       }
