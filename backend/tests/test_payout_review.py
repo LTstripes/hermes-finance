@@ -523,13 +523,7 @@ def test_close_schedule_dates_compete_for_one_receipt(database, with_provider):
     assert [r["actual"]["amount"] for r in coupons if r["actual"]] == ["200.00"]
 
 
-@pytest.mark.parametrize(
-    "record,trade_qty,gross,status",
-    [(16, 5, 200, "matched"), (17, 5, 300, "adjusted"), (17, -10, 0, "adjusted")],
-)
-def test_coupon_delivery_from_accepted_xml_and_dated_terms(
-    database, record, trade_qty, gross, status
-):
+def _bond_trade_xml(trade_qty):
     root = ET.fromstring(broker_month_xml(bond=True))
     stock = root.find(".//{MyBroker}Details[@ISIN1='RU000A000000']")
     stock.set("income_rest", "10")
@@ -545,7 +539,17 @@ def test_coupon_delivery_from_accepted_xml_and_dated_terms(
     if trade_qty < 0:
         root.find(".//{MyBroker}p_code[@volume]").set("volume", "1000.00")
         root.find(".//{MyBroker}Details[@active_name='RUB']").set("real_rest", "2400.00")
-    c, _, intent, iid, _ = _money_setup(database, ET.tostring(root, encoding="utf-8"))
+    return ET.tostring(root, encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "record,trade_qty,gross,status",
+    [(16, 5, 200, "matched"), (17, 5, 300, "adjusted"), (17, -10, 0, "adjusted")],
+)
+def test_coupon_delivery_from_accepted_xml_and_dated_terms(
+    database, record, trade_qty, gross, status
+):
+    c, _, intent, iid, _ = _money_setup(database, _bond_trade_xml(trade_qty))
     mid = intent.reporting_month_id
     with database.session_factory() as s:
         _plan(s, _opening(s, 1, iid))
@@ -631,14 +635,16 @@ def test_empty_month_and_no_substitution(scenario):
 
 
 def test_february_payment_uses_january_deliveries_for_january_record(database):
-    client, _, intent, iid, _ = _money_setup(database, broker_month_xml(bond=True))
+    client, _, _, iid, _ = _money_setup(database, _bond_trade_xml(5))
     pay = date(2030, 2, 2)
     with database.session_factory() as s:
         feb = _month(s, date(2030, 2, 28))
         _receipt(s, feb.id, 1, iid, day=pay, gross=200)
-    _save_schedule(client, date(2030, 1, 30), day=pay, snapshot=JAN)
+    # The additional five bonds settled on January 17, after the record date.
+    _save_schedule(client, date(2030, 1, 16), day=pay, snapshot=JAN)
     row = next(x for x in _read(client, feb.id)["rows"] if x["kind"] == "coupon")
-    assert row["eligible_quantity"] == "10" and row["status"] == "matched", row
+    assert row["planned_quantity"] == "15" and row["eligible_quantity"] == "10", row
+    assert row["expected"]["amount"] == "200.00" and row["status"] == "adjusted", row
 
 
 def _save_schedule(
