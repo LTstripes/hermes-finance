@@ -555,12 +555,19 @@ def test_historical_publication_can_be_added_late_without_changing_new_terms(cli
     assert row["current"]["nominal_kopecks"] == 80000
     assert row["known_at_snapshot"]["values"]["nominal_kopecks"] == 100000
     assert row["subsequent_observations"]["values"]["coupon_type"] == "floating"
+    assert [p["account_name"] for p in row["positions"]] == ["Account 1", "Account 2"]
+    key = f"schedule.{DAY}"
+    assert row["known_at_snapshot"]["values"][key]["payments"][0]["total_kopecks"] == 110000
+    saved = next(item["value"] for item in row["history"] if item["field"] == key)
+    assert "total_kopecks" not in saved["payments"][0]
     with client.app.state.database.session_factory() as session:
         for full in (False, True):
             report = assemble_ai_financial_review(session, detailed_reference=full)
             exported = report["bond_review"]["records"][0]
             assert exported["positions"][0]["yields"] == [ytm, offer]
             assert exported["known_at_snapshot"]["sources"][0]["effective_on"] == "2030-01-05"
+            assert all("account_name" not in p and p["account_ref"] for p in exported["positions"])
+            assert exported["known_at_snapshot"]["values"][key] == saved
             assert "document?id=private" not in str(report)
 
 
@@ -575,7 +582,9 @@ def test_early_put_yield_independent_of_maturity_and_unconfirmed_future_changes(
     schedule = data.pop("schedule")
     data["offer_schedule"] = schedule | {"redemption_kopecks": 102000}
     _save(client, **data)
-    ytm, offer = _record(client)["positions"][0]["yields"]
+    card = _record(client)
+    assert card["current"][f"offer_schedule.{DAY}"]["payments"][0]["total_kopecks"] == 112000
+    ytm, offer = card["positions"][0]["yields"]
     assert ytm["percent"] is None
     assert {"schedule_incomplete", "offer_absence_unconfirmed"}.issubset(ytm["reason_codes"])
     # The put premium replaces principal. Coupon 100 + redemption 1020 over 365 days.
@@ -599,6 +608,19 @@ def test_early_put_yield_independent_of_maturity_and_unconfirmed_future_changes(
     assert after["positions"][0]["confirmed_quote"] is None
     assert after["positions"][0]["yields"][1] == offer
     assert after["current"]["offer_status"] == "none"
+
+
+def test_offer_calendar_excludes_unknown_redemption_from_the_last_total(client):
+    terms = _fixed(terms_published_on="2030-02-01", offer_status="put", offer_date="2031-01-31")
+    schedule = terms.pop("schedule")
+    schedule["payments"].insert(
+        0, dict(date="2030-07-31", coupon_kopecks=5000, principal_kopecks=0)
+    )
+    _save(client, **terms, offer_schedule=schedule)
+    card = _record(client)
+    for values in (card["current"], card["subsequent_observations"]["values"]):
+        payments = values[f"offer_schedule.{DAY}"]["payments"]
+        assert [p["total_kopecks"] for p in payments] == [5000, None]
 
 
 def test_price_and_accrual_gaps_are_reported_separately_from_coupon_path(client):

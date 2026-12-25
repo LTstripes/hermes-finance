@@ -381,7 +381,7 @@ def test_closed_account_api_and_ai_share_values_and_guard_against_stale_selectio
             exported = client.post(EXPORT, json=selection)
             assert exported.status_code == 200, exported.text
             report = exported.json()
-            assert report["schema_version"] == "3.19.0"
+            assert report["schema_version"] == "3.21.0"
             item = report["sections"]["returns_summary"]["data"]["benchmark"]
             assert item.pop("account_ref").startswith("acct-")
             assert item == r
@@ -391,7 +391,7 @@ def test_closed_account_api_and_ai_share_values_and_guard_against_stale_selectio
                 ).status_code
                 == 409
             )
-            assert client.get(EXPORT).json()["schema_version"] == "3.18.0"
+            assert client.get(EXPORT).json()["schema_version"] == "3.20.0"
             gross = body | {"csv": CSV.replace(";net;", ";gross;")}
             refusal = client.post(API, json=gross).json()
             exported = client.post(
@@ -485,13 +485,13 @@ def closed_with_reference(tmp_path, monkeypatch):
         db.engine.dispose()
 
 
-@pytest.mark.parametrize("version", ["3.19.0", "3.18.0"])
+@pytest.mark.parametrize("version", ["3.21.0", "3.20.0"])
 def test_export_keeps_partial_reference_clocks_and_hides_private_fields(
     closed_with_reference, version
 ):
     db, key, now, earlier, uid = closed_with_reference
     with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
-        if version == "3.19.0":
+        if version == "3.21.0":
             body = dict(account_id=key, start=str(START), end=str(END), csv=CSV)
             revision = client.post(API, json=body).json()["revision"]
             response = client.post(EXPORT, json=body | {"revision": revision})
@@ -538,6 +538,15 @@ def test_export_keeps_partial_reference_clocks_and_hides_private_fields(
 
     # Recreate the previous saved format with its own strict field set and
     # freshness checks. Neither the benchmark nor the ordinary schema changes.
+    for bond in report["bond_review"]["records"]:
+        for position in bond["positions"]:
+            position["price_signal"].pop("clean_price_change_percent")
+            position["price_signal"].pop("comparison_basis")
+    prior = "3.19.0" if version == "3.21.0" else "3.18.0"
+    report["schema_version"] = prior
+    report["$schema"] = report["$schema"].replace(version, prior)
+    validate_ai_financial_review(report)
+    report["$schema"] = report["$schema"].replace(prior, version)
     summary = report["sections"]["returns_summary"]["data"]
     month = summary["statement_month"]
     assert month is not None
@@ -551,18 +560,18 @@ def test_export_keeps_partial_reference_clocks_and_hides_private_fields(
     if change := expenses["latest_capital_change"]:
         change.pop("snapshot_coverage")
         change.pop("statement_comparison")
-    original = "3.17.0" if version == "3.19.0" else "3.16.0"
+    original = "3.17.0" if version == "3.21.0" else "3.16.0"
     report["schema_version"] = original
     report["$schema"] = report["$schema"].replace(version, original)
     validate_ai_financial_review(report)
     report["$schema"] = report["$schema"].replace(original, version)
     summary.pop("statement_month")
-    previous = "3.15.0" if version == "3.19.0" else "3.14.0"
+    previous = "3.15.0" if version == "3.21.0" else "3.14.0"
     report["schema_version"] = previous
     report["$schema"] = report["$schema"].replace(version, previous)
     validate_ai_financial_review(report)
     report["$schema"] = report["$schema"].replace(previous, version)
-    saved = "3.13.0" if version == "3.19.0" else "3.12.0"
+    saved = "3.13.0" if version == "3.21.0" else "3.12.0"
     report["schema_version"] = saved
     report["$schema"] = report["$schema"].replace(version, saved)
     with pytest.raises(AiFinancialReviewValidationError):

@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from hermes_finance.database import coherent_read_operation
 from hermes_finance.persistence import (
+    Account,
     BondFact,
     Instrument,
     InstrumentMarketMapping,
@@ -44,6 +45,7 @@ from hermes_finance.services.bond_valuation import (
     partial_quote_conflict,
     quote_total,
     redemption_yield,
+    scheduled_payments,
 )
 
 Text = Annotated[str, Field(min_length=1, max_length=160)]
@@ -641,7 +643,15 @@ def _facts(rows, private):
         if source not in sources:
             sources.append(source)
         result["origins"][k] = sources.index(source)
-        result["values"][k] = fact_value(row)
+        value = fact_value(row)
+        if private and k.startswith(("schedule.", "offer_schedule.")):
+            value = value | {
+                "payments": [
+                    payment | {"total_kopecks": amount}
+                    for payment, amount in scheduled_payments(value, offer=k.startswith("offer_"))
+                ]
+            }
+        result["values"][k] = value
     return result | {"sources": sources}
 
 
@@ -682,6 +692,12 @@ def bond_report(
             continue
         groups[(inst.isin or "").strip().upper() or inst.id].append((pos, inst))
     ids = {i.id for pairs in groups.values() for _, i in pairs}
+    account_names = {}
+    if private and groups:
+        held = {p.account_id for pairs in groups.values() for p, _ in pairs}
+        account_names = dict(
+            session.execute(select(Account.id, Account.name).where(Account.id.in_(held))).all()
+        )
     saved = (
         {
             s.instrument_id: s
@@ -877,7 +893,8 @@ def bond_report(
             }
             if private:
                 position["holding"] = p.id
-            if not private:
+                position["account_name"] = account_names.get(p.account_id)
+            else:
                 position.update(
                     account_ref=accounts.get(p.account_id), instrument_ref=instruments.get(i.id)
                 )
