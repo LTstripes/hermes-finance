@@ -100,8 +100,15 @@ class Rating(Record):
 
 class Payment(Record):
     date: date
+    record_date: date | None = Field(default=None, exclude_if=lambda v: v is None)
     coupon_kopecks: Kop
     principal_kopecks: Kop
+
+    @model_validator(mode="after")
+    def check_record(self):
+        if self.record_date and self.record_date > self.date:
+            raise ValueError("Дата фиксации прав позже выплаты")
+        return self
 
 
 class Schedule(Record):
@@ -322,6 +329,14 @@ def _latest(rows):
     return applicable(rows, None)
 
 
+def _schedule_amounts(schedule):
+    return schedule | {
+        "payments": [
+            {k: v for k, v in p.items() if k != "record_date"} for p in schedule["payments"]
+        ]
+    }
+
+
 def review_batch(session, batch, today, *, confirm=None):
     if batch.checked_on > today:
         raise ValueError("Проверка датирована будущим")
@@ -362,6 +377,21 @@ def review_batch(session, batch, today, *, confirm=None):
             ):
                 raise ValueError("Публикация позже даты проверки")
             old = current.get(field)
+            same_schedule = (
+                old
+                and field.startswith(("schedule.", "offer_schedule."))
+                and old.source == source
+                and old.published_on == pub
+                and _schedule_amounts(fact_value(old)) == _schedule_amounts(value)
+            )
+            if same_schedule:
+                # Rechecking the same publication with an old template must not
+                # silently remove optional ex-register evidence or its validity.
+                for previous, payment in zip(
+                    fact_value(old)["payments"], value["payments"], strict=True
+                ):
+                    if "record_date" in previous:
+                        payment.setdefault("record_date", previous["record_date"])
             if (
                 old
                 and field.startswith("rating.")
@@ -387,7 +417,7 @@ def review_batch(session, batch, today, *, confirm=None):
                     and old
                     and old.source == source
                     and old.published_on == pub
-                    and fact_value(old) == value
+                    and (fact_value(old) == value or same_schedule)
                 ):
                     # A recheck from a v1 template must not erase an established validity window.
                     start, end = validity(old)
@@ -674,8 +704,12 @@ def _facts(rows, private, *, context=None):
             sources.append(source)
         result["origins"][k] = sources.index(source)
         value = fact_value(row)
-        if private and k.startswith(("schedule.", "offer_schedule.")):
-            value = _display_schedule(value, context or rows, offer=k.startswith("offer_"))
+        if k.startswith(("schedule.", "offer_schedule.")):
+            value = (
+                _display_schedule(value, context or rows, offer=k.startswith("offer_"))
+                if private
+                else _schedule_amounts(value)
+            )
         result["values"][k] = value
     return result | {"sources": sources}
 
