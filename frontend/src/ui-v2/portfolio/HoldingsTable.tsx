@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import {
   investmentResultsQuery,
@@ -23,7 +24,7 @@ import {
 import sheet from "../ReportSheet.module.css";
 import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
 import { Segmented } from "../SelectionIndicator";
-import { UiV2WidgetState } from "../UiV2StateBlocks";
+import { UiV2Loading, UiV2WidgetState } from "../UiV2StateBlocks";
 import { moneyText } from "../valueFormat";
 import { wholeMoneyText as whole } from "../wholeMoney";
 import {
@@ -37,7 +38,6 @@ import {
 import styles from "./Portfolio.module.css";
 import { ResultValue } from "./ResultFigures";
 
-type Lists = Record<"cash" | "deposit" | "position", { ready: boolean; retry: () => void }>;
 type Mode = "account" | "risk_class";
 type Row = { holding?: HoldingRow; result?: InvestmentPosition };
 type Group = {
@@ -177,7 +177,8 @@ export function HoldingsTable({
   month,
   resetFilter,
   rows,
-  lists,
+  loading,
+  errors,
   risk,
   retryRisk,
 }: {
@@ -185,7 +186,8 @@ export function HoldingsTable({
   month: ReportingMonth;
   resetFilter: () => void;
   rows: HoldingRow[];
-  lists: Lists;
+  loading: boolean;
+  errors: { title: string; retry: () => void }[];
   risk?: RiskAllocationResponse;
   retryRisk: () => void;
 }) {
@@ -198,13 +200,29 @@ export function HoldingsTable({
   const options = investmentResultsQuery({ reportingMonthId: month.id });
   const query = useQuery(options);
   const stale = useReturnsInvalidated(options.queryKey);
+  const section = (children: ReactNode) => (
+    <section
+      className={sheet.section}
+      data-testid="capital-panel-capital-holdings-title"
+      aria-labelledby="capital-holdings-title"
+    >
+      {children}
+    </section>
+  );
+  const heading = <h2 id="capital-holdings-title">Счета и позиции</h2>;
+  // Both snapshot rows and investment-only rows determine the groups and their actions.
+  if (loading || query.isFetching)
+    return section(
+      <>
+        <div className={sheet.sectionHead}>{heading}</div>
+        <UiV2Loading label="Загружаем счета и позиции…" />
+      </>,
+    );
   const windows =
     query.isSuccess && !stale && query.data.snapshot_date === month.snapshot_date
       ? query.data.windows
       : [];
-  const visible = rankedNonzeroHoldings(
-    filterHoldingRows(rows, filter).filter((r) => lists[r.kind].ready),
-  );
+  const visible = rankedNonzeroHoldings(filterHoldingRows(rows, filter));
   const { groups, metric, unsupported } = groupsFor(risk, mode, visible, windows, filter);
   const denominator = unsupported ? null : metric?.denominator;
   const amounts = (group?: Group, row?: Row) =>
@@ -231,14 +249,10 @@ export function HoldingsTable({
     else next.append(name, value);
     setParams(next, { replace: true, preventScrollReset: true });
   };
-  return (
-    <section
-      className={sheet.section}
-      data-testid="capital-panel-capital-holdings-title"
-      aria-labelledby="capital-holdings-title"
-    >
+  return section(
+    <>
       <div className={sheet.sectionHead}>
-        <h2 id="capital-holdings-title">Счета и позиции</h2>
+        {heading}
         <Segmented aria-label="Группировка позиций">
           <button
             type="button"
@@ -269,15 +283,13 @@ export function HoldingsTable({
       ) : unsupported ? (
         <UiV2WidgetState title={unsupported} />
       ) : null}
-      {Object.entries(lists)
-        .filter(([, list]) => !list.ready)
-        .map(([kind, list]) => (
-          <div key={kind}>
-            <h3>{kind === "position" ? "Позиции" : kind === "cash" ? "Деньги" : "Вклады"}</h3>
-            <UiV2WidgetState retry={list.retry} />
-          </div>
-        ))}
-      {!groups.length && Object.values(lists).every((l) => l.ready) ? (
+      {errors.map(({ title, retry }) => (
+        <div key={title}>
+          <h3>{title}</h3>
+          <UiV2WidgetState retry={retry} />
+        </div>
+      ))}
+      {!groups.length && !errors.length && risk && windows.length ? (
         <p>{filter ? "В фильтре нет строк." : "В закрытом отчёте нет строк капитала."}</p>
       ) : (
         <div className={styles.scroll}>
@@ -432,15 +444,12 @@ export function HoldingsTable({
           </table>
         </div>
       )}
-      {!windows.length &&
-        (query.isFetching ? (
-          <p role="status">Загружаем результаты…</p>
-        ) : (
-          <UiV2WidgetState
-            title="Результаты инвестиций недоступны"
-            retry={() => void query.refetch()}
-          />
-        ))}
+      {!windows.length && (
+        <UiV2WidgetState
+          title="Результаты инвестиций недоступны"
+          retry={() => void query.refetch()}
+        />
+      )}
       {metric && !unsupported && (
         <Limits
           metric={{
@@ -469,6 +478,6 @@ export function HoldingsTable({
         </span>
         <Link to={resultHref(month.id, 12)}>К доходности →</Link>
       </div>
-    </section>
+    </>,
   );
 }

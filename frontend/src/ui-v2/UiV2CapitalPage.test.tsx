@@ -128,7 +128,8 @@ function setup(path = "/v2/capital") {
     brokerMonths: [] as BrokerMonthReadback[],
     comparison: makeUiV2Comparison(),
     fullComparison: null as ReturnType<typeof makeUiV2Comparison> | null,
-    comparisonGate: null as Promise<void> | null,
+    gates: new Map<string, Promise<void>>(),
+    failures: new Set<string>(),
     composition: makeUiV2CapitalHistory(),
     risk: makeUiV2RiskAllocation(),
     dashboard: makeUiV2Dashboard(),
@@ -153,8 +154,10 @@ function setup(path = "/v2/capital") {
       const method = options?.method ?? "GET";
       reads.push(`${method} ${url.pathname}${url.search}`);
       if (method !== "GET") throw new Error(`Unexpected write: ${method}`);
+      const gate = state.gates.get(url.pathname);
+      if (gate) await gate;
       let data: unknown;
-      let failed = false;
+      let failed = state.failures.has(url.pathname);
       switch (url.pathname) {
         case "/api/returns/investment-results":
           data = { ...state.investments, reporting_month_id: 91, snapshot_date: "2031-07-31" };
@@ -174,7 +177,6 @@ function setup(path = "/v2/capital") {
           data = state.brokerMonths;
           break;
         case "/api/analytics/closed-report-comparison":
-          if (state.comparisonGate) await state.comparisonGate;
           data = !url.search && state.fullComparison ? state.fullComparison : state.comparison;
           break;
         case "/api/analytics/capital-composition":
@@ -828,10 +830,13 @@ it("keeps cash, deposits and property when only the instrument catalog fails", a
   expect(screen.queryByTestId("capital-holding-position-501")).toBeNull();
   expect(screen.queryByTestId("capital-holding-position-502")).toBeNull();
 
-  const positions = screen.getByRole("heading", { name: "Позиции" }).closest("div");
+  const positions = screen.getByRole("heading", { name: "Справочник инструментов" }).closest("div");
   if (!positions) throw new Error("Positions sub-block is missing");
   expect(within(positions).getByText("Данные временно недоступны")).toBeVisible();
   expect(screen.getByTestId("capital-net")).toHaveTextContent("2 803 900 ₽");
+  state.instrumentsError = false;
+  fireEvent.click(within(positions).getByRole("button", { name: "Повторить" }));
+  expect(await showHolding("capital-holding-position-501")).toBeVisible();
 });
 
 it("fails the account slice closed when its support status is not supported", async () => {
@@ -1012,9 +1017,12 @@ it.each(["position", "account", "instrument"])(
     else if (mismatch === "account") top.account_id = 9999;
     else top.instrument_id = 9999;
     mount();
-    const table = await screen.findByTestId("capital-top-summary");
-    await waitFor(() => expect(table).toHaveTextContent("топ-5"));
-    expect(within(table).queryByRole("link", { name: "Синтетическая акция" })).toBeNull();
+    const rating = await screen.findByRole("button", { name: /Крупнейшая позиция/ });
+    expect(rating).toHaveTextContent("топ-5");
+    fireEvent.click(rating);
+    const panel = screen.getByRole("dialog");
+    expect(within(panel).queryByRole("link", { name: "Синтетическая акция" })).toBeNull();
+    fireEvent.click(within(panel).getByRole("button", { name: "Закрыть" }));
     expect(
       within(await showHolding("capital-holding-position-501")).getByRole("link", {
         name: "Синтетическая акция",
@@ -1310,16 +1318,102 @@ it.each([
   },
 );
 
+it.each([
+  "/api/accounts",
+  "/api/instruments",
+  "/api/cash-balances",
+  "/api/deposits",
+  "/api/positions",
+  "/api/analytics/risk-allocation",
+  "/api/returns/investment-results",
+])("waits for %s before offering holding actions, errors or empty states", async (path) => {
+  const { mount, client, state } = setup();
+  let release!: () => void;
+  state.gates.set(
+    path,
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
+  mount();
+  await screen.findByTestId("capital-net");
+  await waitFor(() => expect(client.isFetching()).toBe(1));
+  const table = screen.getByRole("region", { name: "Счета и позиции" });
+  expect(within(table).getByRole("status")).toHaveTextContent("Загружаем счета и позиции");
+  expect(within(table).queryByRole("button")).toBeNull();
+  expect(table).not.toHaveTextContent(/недоступны|нет строк|вне распределения/);
+  expect(screen.queryByRole("alert")).toBeNull();
+  if (path === "/api/analytics/risk-allocation") {
+    expect(screen.getByTestId("capital-top-summary")).toHaveTextContent("Загружаем позиции");
+    expect(screen.queryByText(/Нет данных о позициях/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Крупнейшая позиция/ })).toBeNull();
+  }
+  release();
+  expect(await screen.findByTestId("capital-class-stock")).toBeVisible();
+  expect(screen.getByRole("button", { name: /Крупнейшая позиция/ })).toHaveTextContent("топ-5");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("distinguishes a pending reserve, a failed read and a confirmed empty reserve", async () => {
+  const { mount, state } = setup();
+  const path = "/api/owner-reference/savings/91";
+  let release!: () => void;
+  state.gates.set(
+    path,
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
+  state.failures.add(path);
+  mount();
+  await screen.findByTestId("capital-class-stock");
+  const head = screen.getByRole("region", { name: "Главные показатели капитала" });
+  expect(head).toHaveTextContent("Загружаем резерв");
+  expect(head).not.toHaveTextContent(/Нет подтверждённого остатка|недоступен|Повторить/);
+  expect(within(head).queryByRole("button", { name: /Доступно сразу/ })).toBeNull();
+  release();
+  expect(await within(head).findByRole("alert")).toHaveTextContent("Не удалось загрузить резерв");
+  expect(head).not.toHaveTextContent("Нет подтверждённого остатка");
+  state.failures.clear();
+  fireEvent.click(within(head).getByRole("button", { name: "Повторить" }));
+  expect(await within(head).findByRole("button", { name: /Доступно сразу/ })).toHaveTextContent(
+    "Нет подтверждённого остатка",
+  );
+});
+
+it.each(["/api/accounts", "/api/positions", "/api/returns/investment-results"])(
+  "preserves the known amounts and retries just the failed read %s",
+  async (path) => {
+    const { mount, state, reads } = setup();
+    state.failures.add(path);
+    mount();
+    const retry = await screen.findByRole("button", { name: "Повторить" });
+    expect(screen.getByTestId("capital-net")).toHaveTextContent("2 803 900 ₽");
+    expect(screen.getByTestId("capital-class-cash")).toBeVisible();
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    state.failures.clear();
+    const count = reads.length;
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(await showHolding("capital-holding-position-501")).toBeVisible();
+    expect(reads.slice(count).filter((r) => r.startsWith(`GET ${path}`))).toHaveLength(1);
+  },
+);
+
 it("shows loading rather than a false error while the capital comparison is pending", async () => {
   const { mount, state } = setup();
   let release!: () => void;
-  state.comparisonGate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  state.gates.set(
+    "/api/analytics/closed-report-comparison",
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
   mount();
   expect(await screen.findAllByText("Загружаем показатели…")).toHaveLength(1);
   const headline = screen.getByRole("region", { name: "Главные показатели капитала" });
   expect(within(headline).queryByText("Данные временно недоступны")).toBeNull();
+  expect(within(headline).queryByRole("button", { name: /Ликвидный капитал/ })).toBeNull();
   release();
   expect(await screen.findByTestId("capital-net")).toBeVisible();
 });

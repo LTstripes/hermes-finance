@@ -667,35 +667,40 @@ export default function UiV2CapitalPage() {
     lastHash.current = hash;
   }, [showChange, loadingChange, hash, monthsReady]);
 
-  const cashReady =
-    accountsReady && isQueryReady(cashQuery) && rowsMatchMonth(cashQuery.data, closedId);
-  const depositsReady =
-    accountsReady && isQueryReady(depositsQuery) && rowsMatchMonth(depositsQuery.data, closedId);
+  const cashReady = isQueryReady(cashQuery) && rowsMatchMonth(cashQuery.data, closedId);
+  const depositsReady = isQueryReady(depositsQuery) && rowsMatchMonth(depositsQuery.data, closedId);
   const positionsReady =
-    accountsReady &&
-    instrumentsReady &&
-    isQueryReady(positionsQuery) &&
-    rowsMatchMonth(positionsQuery.data, closedId);
+    isQueryReady(positionsQuery) && rowsMatchMonth(positionsQuery.data, closedId);
   const propertiesReady =
     isQueryReady(propertiesQuery) && rowsMatchMonth(propertiesQuery.data, closedId);
 
+  const sources = [
+    { title: "Счета", ready: accountsReady, query: accountsQuery },
+    { title: "Справочник инструментов", ready: instrumentsReady, query: instrumentsQuery },
+    { title: "Деньги", ready: cashReady, query: cashQuery },
+    { title: "Вклады", ready: depositsReady, query: depositsQuery },
+    { title: "Позиции", ready: positionsReady, query: positionsQuery },
+  ];
   const comparison = comparisonReady ? comparisonQuery.data : undefined;
   const holdingRows = useMemo(
     () =>
       buildHoldingRows({
         accounts: accountsQuery.data ?? [],
-        cash: cashReady ? (cashQuery.data ?? []) : [],
-        deposits: depositsReady ? (depositsQuery.data ?? []) : [],
+        cash: accountsReady && cashReady ? (cashQuery.data ?? []) : [],
+        deposits: accountsReady && depositsReady ? (depositsQuery.data ?? []) : [],
         instruments: instrumentsQuery.data ?? [],
-        positions: positionsReady ? (positionsQuery.data ?? []) : [],
+        positions:
+          accountsReady && instrumentsReady && positionsReady ? (positionsQuery.data ?? []) : [],
       }),
     [
       accountsQuery.data,
+      accountsReady,
       cashReady,
       cashQuery.data,
       depositsReady,
       depositsQuery.data,
       instrumentsQuery.data,
+      instrumentsReady,
       positionsQuery.data,
       positionsReady,
     ],
@@ -781,6 +786,11 @@ export default function UiV2CapitalPage() {
               current={current}
               comparison={comparison}
               risk={risk}
+              riskLoading={riskQuery.isFetching}
+              depositsLoading={accountsQuery.isFetching || depositsQuery.isFetching}
+              positionsLoading={
+                accountsQuery.isFetching || instrumentsQuery.isFetching || positionsQuery.isFetching
+              }
               rows={holdingRows}
               loading={latest ? comparisonQuery.isFetching : compositionQuery.isFetching}
               retry={() => void (latest ? comparisonQuery : compositionQuery).refetch()}
@@ -797,11 +807,10 @@ export default function UiV2CapitalPage() {
               filter={filter}
               risk={risk}
               retryRisk={() => void riskQuery.refetch()}
-              lists={{
-                cash: { ready: cashReady, retry: () => void cashQuery.refetch() },
-                deposit: { ready: depositsReady, retry: () => void depositsQuery.refetch() },
-                position: { ready: positionsReady, retry: () => void positionsQuery.refetch() },
-              }}
+              loading={riskQuery.isFetching || sources.some(({ query }) => query.isFetching)}
+              errors={sources
+                .filter(({ ready }) => !ready)
+                .map(({ title, query }) => ({ title, retry: () => void query.refetch() }))}
               month={month}
               resetFilter={resetFilter}
               rows={holdingRows}

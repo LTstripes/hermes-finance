@@ -2046,6 +2046,111 @@ test("@viewport-owned ui-v2 months table fits 720px at desktop widths and zoom",
   expect(evidence.unexpected).toEqual([]);
 });
 
+test("ui-v2 Portfolio loading waits for reads and recovers a failed catalogue @viewport-owned", async ({
+  page,
+}, info) => {
+  const home = await installApi(page);
+  await page.goto("/v2");
+  await expect(page.getByTestId("v2-capital")).toBeVisible();
+  const evidence = await installCapitalApi(page);
+  const slow = new Set([
+    "/api/accounts",
+    "/api/positions",
+    "/api/deposits",
+    "/api/analytics/risk-allocation",
+    "/api/owner-reference/savings/91",
+    "/api/returns/investment-results",
+  ]);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    (url) => slow.has(url.pathname),
+    async (route) => {
+      await gate;
+      await route.fallback();
+    },
+  );
+  await page.getByRole("link", { name: "Портфель", exact: true }).click();
+  const table = page.getByRole("region", { name: "Счета и позиции" });
+  const head = page.getByRole("region", { name: "Главные показатели капитала" });
+  const retry = page.getByRole("button", { name: "Повторить", exact: true });
+  await expect(table).toContainText("Загружаем счета и позиции");
+  await expect(head).toContainText("Загружаем резерв");
+  await expect(head).toContainText("Загружаем позиции");
+  await expect(page.getByTestId("capital-net")).toHaveText("2 803 900 ₽");
+  await expect(page.getByTestId("capital-composition")).toBeVisible();
+  await expect(page.locator("#v2-main")).not.toContainText(
+    /нет строк|недоступны|Нет данных о позициях|Нет подтверждённого остатка/,
+  );
+  await expect(retry).toHaveCount(0);
+  await expect(table.getByRole("button")).toHaveCount(0);
+  for (const width of [1440, 1280, 1024]) {
+    await page.setViewportSize({ width, height: 900 });
+    await assertBounded(page);
+    await page.screenshot({
+      path: info.outputPath(`loading-${width}.png`),
+      animations: "disabled",
+    });
+  }
+  release();
+  await expect(page.getByTestId("capital-class-stock").getByRole("link")).toHaveCount(2);
+  await expect(head).toContainText("Нет подтверждённого остатка");
+  const top = head.getByRole("button", { name: /Крупнейшая позиция/ });
+  await expect(top).toContainText("топ-5");
+  await top.press("Enter");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(top).toBeFocused();
+  await expect(retry).toHaveCount(0);
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  evidence.state.instrumentsError = true;
+  await page.reload();
+  await expect(retry).toHaveCount(1);
+  await expect(table.getByText("Справочник инструментов")).toBeVisible();
+  await expect(page.getByTestId("capital-class-cash")).toContainText("803 900 ₽");
+  await expect(page.getByTestId("capital-holding-position-501")).toHaveCount(0);
+  evidence.state.instrumentsError = false;
+  await retry.click();
+  await expect(page.getByTestId("capital-holding-position-501")).toHaveCount(1);
+  await expect(retry).toHaveCount(0);
+  await page.screenshot({
+    path: info.outputPath("recovered.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+  let finish!: () => void;
+  const historical = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  await page.route(
+    (url) => url.pathname.startsWith("/api/"),
+    async (route) => {
+      await historical;
+      await route.fallback();
+    },
+  );
+  const month = page.getByRole("combobox", { name: "Отчётный месяц" });
+  await month.selectOption("90");
+  await expect(page.getByTestId("capital-net")).toHaveText("2 761 300 ₽");
+  await expect(table).toContainText("Загружаем счета и позиции");
+  await expect(page.getByTestId("capital-holding-position-501")).toHaveCount(0);
+  await expect(head).not.toContainText(/2 803 900|24,7%|Нет подтверждённого остатка/);
+  await expect(head).toContainText("Загружаем позиции");
+  await expect(retry).toHaveCount(0);
+  await page.goBack();
+  finish();
+  await expect(month).toHaveValue("91");
+  await expect(page.getByTestId("capital-net")).toHaveText("2 803 900 ₽");
+  await expect(page.getByTestId("capital-holding-position-501")).toHaveCount(1);
+  await expect(retry).toHaveCount(0);
+  expect([...home.errors, ...evidence.errors, ...home.unexpected, ...evidence.unexpected]).toEqual(
+    [],
+  );
+});
+
 test("ui-v2 Portfolio composition shows both periods, reserve, annual bridge and exact report @viewport-owned", async ({
   page,
 }, info) => {

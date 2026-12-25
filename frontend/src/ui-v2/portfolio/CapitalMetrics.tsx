@@ -19,7 +19,7 @@ import { TopPositions } from "../CapitalAllocationSheet";
 import { holdingReturnsNavigation, type HoldingRow } from "../capitalHoldings";
 import { MetricStrip } from "../MetricStrip";
 import sheet from "../ReportSheet.module.css";
-import { UiV2Loading, UiV2WidgetState } from "../UiV2StateBlocks";
+import { isQueryReady, UiV2Loading, UiV2WidgetState } from "../UiV2StateBlocks";
 import { moneyText, moneyTone } from "../valueFormat";
 import { wholeMoneyText as whole, wholeMoneyDeltaText as delta } from "../wholeMoney";
 import { kopecks } from "./investmentPresentation";
@@ -54,6 +54,9 @@ export function CapitalMetrics({
   loading,
   retry,
   risk,
+  riskLoading,
+  depositsLoading,
+  positionsLoading,
   rows,
   children,
 }: {
@@ -63,6 +66,9 @@ export function CapitalMetrics({
   loading: boolean;
   retry: () => void;
   risk?: RiskAllocationResponse;
+  riskLoading: boolean;
+  depositsLoading: boolean;
+  positionsLoading: boolean;
   rows: HoldingRow[];
   children: ReactNode;
 }) {
@@ -72,9 +78,8 @@ export function CapitalMetrics({
     queryFn: ({ signal }) => getSavingsAtDate(month.id, signal),
     retry: false,
   });
-  const reserve = availableReserve(
-    savings.isSuccess && savings.data.as_of === month.snapshot_date ? savings.data : undefined,
-  );
+  const savingsReady = isQueryReady(savings) && savings.data?.as_of === month.snapshot_date;
+  const reserve = availableReserve(savingsReady ? savings.data : undefined);
   const parts = reserve.items.map((item) => ({
     ...item,
     name:
@@ -104,7 +109,9 @@ export function CapitalMetrics({
       (!partial && incomplete(comparison?.liquid_capital_net_delta_coverage)));
   const datedLater =
     current?.portfolio_source_coverage?.reason_codes.includes("future_dated_valuation");
-  const arrow = <span aria-hidden="true">›</span>;
+  const details = (name: NonNullable<typeof panel>, enabled: boolean) =>
+    enabled ? { icon: <span aria-hidden="true">›</span>, onSelect: () => setPanel(name) } : {};
+  const pendingNames = depositsLoading && parts.length > 0;
   return (
     <>
       <MetricStrip
@@ -112,7 +119,7 @@ export function CapitalMetrics({
         items={[
           {
             label: "Ликвидный капитал",
-            icon: arrow,
+            ...details("capital", !!current),
             value: current ? (
               <span
                 data-testid="capital-net"
@@ -140,13 +147,27 @@ export function CapitalMetrics({
                 )}
               </>
             ),
-            onSelect: () => setPanel("capital"),
           },
           {
             label: "Доступно сразу",
-            icon: arrow,
+            ...details("reserve", savingsReady && !pendingNames),
             value: savings.isFetching ? "…" : kopecks(reserve.known?.toString(), false),
-            note: (
+            note: savings.isFetching ? (
+              "Загружаем резерв…"
+            ) : !savingsReady ? (
+              <>
+                <span role="alert">Не удалось загрузить резерв</span>
+                <button
+                  type="button"
+                  className={styles.action}
+                  onClick={() => void savings.refetch()}
+                >
+                  Повторить
+                </button>
+              </>
+            ) : pendingNames ? (
+              "Загружаем состав резерва…"
+            ) : (
               <>
                 {reserve.partial && reserve.known != null && (
                   <span className={styles.badge}>Частично</span>
@@ -158,15 +179,22 @@ export function CapitalMetrics({
                     : "Свободный резерв после обязательств"}
               </>
             ),
-            onSelect: () => setPanel("reserve"),
           },
           {
             label: "Крупнейшая позиция",
-            icon: arrow,
-            value: first ? formatPercent(first.share_pct, { digits: 1, share: true }) : "—",
+            ...details("largest", !!risk && !positionsLoading),
+            value: riskLoading
+              ? "…"
+              : first
+                ? formatPercent(first.share_pct, { digits: 1, share: true })
+                : "—",
             note: (
               <span data-testid="capital-top-summary">
-                {first && top ? (
+                {riskLoading ? (
+                  "Загружаем позиции…"
+                ) : !risk ? (
+                  "Рейтинг временно недоступен"
+                ) : first && top ? (
                   <>
                     {first.short_name ?? first.label} · топ-{top.top_n} занимают{" "}
                     {formatPercent(top.top_share_pct, { digits: 1, share: true })} ликвидных
@@ -177,7 +205,6 @@ export function CapitalMetrics({
                 )}
               </span>
             ),
-            onSelect: () => setPanel("largest"),
           },
         ]}
       >
@@ -264,7 +291,14 @@ export function CapitalMetrics({
               </Link>
             </>
           )}
-          {panel === "reserve" && (
+          {panel === "reserve" &&
+            !savingsReady &&
+            (savings.isFetching ? (
+              <UiV2Loading label="Загружаем резерв…" />
+            ) : (
+              <UiV2WidgetState retry={() => void savings.refetch()} />
+            ))}
+          {panel === "reserve" && savingsReady && (
             <>
               <p>
                 В резерв входят доступные сразу сбережения после подтверждённых обязательств. Вклады
@@ -288,7 +322,6 @@ export function CapitalMetrics({
               {reserve.partial && (
                 <p>По части вкладов не подтверждены условия или сумма обязательств.</p>
               )}
-              {savings.isError && <UiV2WidgetState retry={() => void savings.refetch()} />}
               <Link to={`/v2/close?month=${month.id}&panel=assets`}>Проверить активы →</Link>
             </>
           )}
