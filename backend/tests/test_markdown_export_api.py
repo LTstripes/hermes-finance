@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from hermes_finance.database import Database, create_database
 from hermes_finance.domain.cash_flows import ExpectedCashFlowType
@@ -115,6 +115,92 @@ def test_markdown_export_downloads_stable_utf8_report_with_safe_filename(
     assert "## 5. Доходы" in body
     assert "Синтетическая зарплата" in body
     assert "Синтетический комментарий" in body
+
+
+def test_month_exports_limit_detail_queries_and_preserve_raw_and_report_order(app_context):
+    from hermes_finance.services.accounts import create_account
+    from hermes_finance.services.debts import create_debt
+    from hermes_finance.services.expenses import create_expense_entry
+    from hermes_finance.services.incomes import create_income_entry
+    from hermes_finance.services.investment_cash_flows import create_investment_cash_flow
+    from hermes_finance.services.reporting_months import create_reporting_month
+
+    client, db = app_context
+    with db.session_factory() as session:
+        account = create_account(session, name="Broker", account_type="brokerage")
+        for year in (2030, 2031):
+            mid = create_reporting_month(
+                session, year=year, month=1, snapshot_date=date(year, 1, 31)
+            ).id
+            create_income_entry(
+                session,
+                reporting_month_id=mid,
+                income_type="salary",
+                name=f"Salary {year}",
+                gross_amount="100",
+                tax_amount="13",
+                net_amount="87",
+            )
+            create_expense_entry(
+                session,
+                reporting_month_id=mid,
+                category=f"Rent {year}",
+                expense_type="mandatory",
+                amount="8",
+            )
+            for day in (21, 2):
+                create_investment_cash_flow(
+                    session,
+                    reporting_month_id=mid,
+                    account_id=account.id,
+                    flow_type="interest",
+                    event_date=date(year, 1, day),
+                    gross_amount="15",
+                    net_amount="15",
+                    source="manual",
+                )
+            create_debt(
+                session,
+                reporting_month_id=mid,
+                debt_type="credit_card",
+                name=f"Card {year}",
+                current_balance="123",
+            )
+
+    tables = {"income_entries", "expense_entries", "investment_cash_flows", "debts"}
+    seen = set()
+
+    def inspect_rows(conn, cursor, statement, params, context, many):
+        sql = " ".join(statement.split())
+        for table in tables:
+            # Isolate the ordered detail reads from the dashboard's historical aggregates.
+            assert f"FROM {table} ORDER BY" not in sql
+            if f"FROM {table} WHERE {table}.reporting_month_id = ? ORDER BY" in sql:
+                assert params == (mid,)
+                seen.add(table)
+
+    event.listen(db.engine, "before_cursor_execute", inspect_rows)
+    try:
+        for media in ("markdown", "json"):
+            seen.clear()
+            response = client.post(f"/api/months/{mid}/export/{media}")
+            assert response.status_code == 200
+            assert seen == tables
+            for label in ("Salary", "Rent", "Card"):
+                assert f"{label} 2031" in response.text
+                assert f"{label} 2030" not in response.text
+    finally:
+        event.remove(db.engine, "before_cursor_execute", inspect_rows)
+
+    data = response.json()
+    assert [r["event_date"] for r in data["raw"]["investment_cash_flows"]] == [
+        "2031-01-21",
+        "2031-01-02",
+    ]
+    assert [r["event_date"] for r in data["derived"]["report"]["investment_flow_rows"]] == [
+        "2031-01-02",
+        "2031-01-21",
+    ]
 
 
 def test_markdown_export_missing_month_uses_unified_not_found_error(

@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from hermes_finance.api.dashboard import dashboard_to_out
-from hermes_finance.api.json_export import build_json_export, build_raw_source_data
+from hermes_finance.api.json_export import build_json_export, build_raw_source_data, month_rows
 from hermes_finance.api.settings import session_for_request
 from hermes_finance.database import coherent_read_snapshot
 from hermes_finance.domain.values import RubleAmount
@@ -21,19 +21,20 @@ from hermes_finance.persistence import (
     DEFAULT_PASSIVE_INCOME_GOAL_KOPECKS,
     DEFAULT_TIMEZONE,
     AppSettings,
+    Debt,
+    ExpenseEntry,
     Goal,
+    IncomeEntry,
+    InvestmentCashFlow,
 )
 from hermes_finance.services.comments import list_monthly_comments
 from hermes_finance.services.dashboard import build_dashboard
-from hermes_finance.services.debts import list_debts
-from hermes_finance.services.expenses import actuals_by_key, diary_receipt, list_expense_entries
+from hermes_finance.services.expenses import actuals_by_key, diary_receipt
 from hermes_finance.services.goal_achievement import build_goal_achievement_summary
 from hermes_finance.services.goals import (
     DEFAULT_PASSIVE_INCOME_CALCULATION_MODE,
     MainGoalSelectionError,
 )
-from hermes_finance.services.incomes import list_income_entries
-from hermes_finance.services.investment_cash_flows import list_investment_cash_flows
 from hermes_finance.services.markdown_export import (
     DebtReportRow,
     ExpenseReportRow,
@@ -144,8 +145,7 @@ def _report_for_month(
             tax=RubleAmount(item.tax_amount_kopecks),
             net=RubleAmount(item.net_amount_kopecks),
         )
-        for item in list_income_entries(session)
-        if item.reporting_month_id == month_id
+        for item in month_rows(session, IncomeEntry, month_id)
     )
     investment_flows = tuple(
         InvestmentFlowReportRow(
@@ -160,8 +160,7 @@ def _report_for_month(
             else RubleAmount(item.commission_amount_kopecks),
             net=RubleAmount(item.net_amount_kopecks),
         )
-        for item in list_investment_cash_flows(session)
-        if item.reporting_month_id == month_id
+        for item in month_rows(session, InvestmentCashFlow, month_id, InvestmentCashFlow.event_date)
     )
     expenses = (
         tuple(
@@ -175,8 +174,7 @@ def _report_for_month(
                 expense_type=item.expense_type,
                 amount=RubleAmount(item.amount_kopecks),
             )
-            for item in list_expense_entries(session)
-            if item.reporting_month_id == month_id
+            for item in month_rows(session, ExpenseEntry, month_id)
         )
     )
     debts = tuple(
@@ -187,8 +185,7 @@ def _report_for_month(
             included_in_liquid_capital=item.include_in_liquid_capital,
             linked_account_id=item.linked_account_id,
         )
-        for item in list_debts(session)
-        if item.reporting_month_id == month_id
+        for item in month_rows(session, Debt, month_id)
     )
     # Legacy report goal progress is the canonical actual-history value used
     # by Goals/AI surfaces.  Forecast coverage remains separately exposed by
