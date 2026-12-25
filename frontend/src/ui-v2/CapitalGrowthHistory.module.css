@@ -1,0 +1,223 @@
+.section {
+  border-top: 1px solid var(--line);
+  font-size: var(--t-sm);
+}
+
+.toggle,
+.breakdown button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-weight: var(--w-semibold);
+  cursor: pointer;
+}
+
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.toggle span {
+  font-size: var(--t-lg);
+}
+
+.body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(325px, 34%);
+  gap: 32px;
+  align-items: start;
+  padding: 8px 0 26px;
+}
+
+.chart {
+  min-width: 0;
+}
+
+.figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 36px;
+  margin: 18px 0 10px;
+}
+
+.figures span {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  color: var(--muted);
+}
+.figures i {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.personal {
+  background-color: var(--accent);
+}
+
+.assets {
+  background-color: var(--c-dep);
+}
+
+.figures strong {
+  display: block;
+  margin-top: 5px;
+  font: var(--w-medium) var(--t-xl) var(--f-num);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.scroll {
+  overflow-x: auto;
+  padding: 4px;
+  margin: 0 -4px 8px;
+}
+
+.plot {
+  display: flex;
+  min-width: max-content;
+  padding: 0;
+  border: 0;
+  margin: 0;
+  font-family: var(--f-num);
+  font-size: var(--t-xs);
+}
+
+.plot button {
+  flex: 1;
+  min-width: 43px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background-color: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.plot button:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  background-color: var(--line-2);
+  color: var(--ink);
+}
+
+.plot button[aria-pressed="true"] {
+  box-shadow: inset 0 -2px var(--accent);
+}
+
+.month {
+  display: block;
+  white-space: pre-line;
+  height: 2.75em;
+  line-height: 1.25;
+}
+
+.scale,
+.canvas {
+  display: block;
+  position: relative;
+  height: 164px;
+  margin: 14px 0;
+}
+.scale {
+  flex: 0 0 76px;
+  color: var(--muted);
+}
+
+.scale span {
+  position: absolute;
+  right: 6px;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+
+.zero {
+  position: absolute;
+  inset-inline: 0;
+  border-top: 1px solid var(--faint);
+}
+.canvas i {
+  position: absolute;
+  width: min(34%, 25px);
+  border-radius: 3px;
+}
+
+.canvas .assets {
+  left: calc(50% + 2px);
+}
+.canvas .personal {
+  right: calc(50% + 2px);
+}
+
+.canvas i[data-partial="true"] {
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 4px,
+    rgb(255 255 255 / 65%) 4px 6px
+  );
+}
+
+.lead {
+  margin-top: 12px;
+  color: var(--pos);
+}
+
+.breakdown {
+  padding-left: 22px;
+  border-left: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.breakdown dl {
+  margin: 0;
+}
+
+.breakdown dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+  align-items: baseline;
+  gap: 12px;
+  padding: 3px 0;
+  color: var(--muted);
+}
+
+.breakdown dl > div[data-total="true"] {
+  margin-top: 8px;
+  padding: 8px 0 4px;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+  font-weight: var(--w-semibold);
+}
+
+.breakdown dd {
+  margin: 0;
+  font-family: var(--f-num);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.breakdown dd[data-tone="positive"] {
+  color: var(--pos);
+}
+.breakdown dd[data-tone="negative"] {
+  color: var(--neg);
+}
+
+.breakdown p {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: var(--t-xs);
+}
+
+@media (max-width: 1279px) {
+  .body {
+    gap: 16px;
+  }
+  .breakdown {
+    padding-left: 12px;
+  }
+}

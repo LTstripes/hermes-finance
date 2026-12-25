@@ -6,6 +6,8 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createQueryClient, queryKeys } from "../queryClient";
+import type { CapitalGrowth } from "../api/capitalGrowth";
+import { rub } from "../lib/money";
 import { confirmSourceReturnProof } from "../api/sourceReturns";
 import { UiV2Shell } from "./UiV2Shell";
 import {
@@ -47,6 +49,7 @@ function setup(path = "/v2") {
     comparisonError: false,
     growthError: false,
     growthWait: null as Promise<void> | null,
+    history: null as CapitalGrowth | null,
     comparisonWait: null as Promise<void> | null,
     capitalError: false,
     passiveError: false,
@@ -82,6 +85,10 @@ function setup(path = "/v2") {
         await state.comparisonWait;
         if (!url.search) await state.growthWait;
         failed = state.comparisonError || (!url.search && state.growthError);
+      } else if (url.pathname === "/api/analytics/capital-growth-history") {
+        expect(url.search).toBe("?reporting_month_id=91");
+        data = state.history;
+        failed = !state.history;
       } else if (url.pathname === "/api/analytics/capital-composition") {
         data = state.capital;
         failed = state.capitalError;
@@ -314,6 +321,118 @@ it("leads Home with one capital figure, its change and a few secondary facts", a
   expect(screen.queryByText(/готовност|провайдер|сверк/i)).toBeNull();
   expect(reads.every((read) => read.startsWith("GET "))).toBe(true);
   expect(reads).not.toContain(fullRead);
+});
+
+function growthHistory(): CapitalGrowth {
+  const report = {
+    amounts: {
+      earned: rub("400"),
+      cashback: rub("5"),
+      other_income: rub("30"),
+      expenses: rub("335"),
+      personal_savings: rub("100"),
+      passive_income: rub("150"),
+      market: null,
+      gold: rub("-30"),
+      assets_known: rub("120"),
+      valuation_difference: null,
+      unexplained: rub("0"),
+      debt_effect: rub("0"),
+    },
+    limitations: ["market"],
+    first_ahead: null,
+  };
+  const diary = {
+    ...report,
+    amounts: {
+      ...report.amounts,
+      expenses: rub("355.01"),
+      personal_savings: rub("79.99"),
+      unexplained: rub("20.01"),
+    },
+  };
+  const july = {
+    start_date: "2031-06-30",
+    end_date: "2031-07-31",
+    seen_only_at_start: null,
+    seen_only_at_end: null,
+    start: rub("2803680"),
+    end: rub("2803900"),
+    change: rub("220"),
+    months: 1,
+    report,
+    diary,
+  };
+  const june = {
+    ...july,
+    start_date: "2031-05-31",
+    end_date: "2031-06-30",
+    start: rub("2803460"),
+    end: july.start,
+    diary: null,
+  };
+  const both = {
+    ...july,
+    start_date: june.start_date,
+    start: june.start,
+    months: 2,
+    diary: null,
+    change: rub("440"),
+    report: {
+      ...report,
+      amounts: { ...report.amounts, personal_savings: rub("200"), assets_known: rub("240") },
+    },
+  };
+  return {
+    reporting_month_id: 91,
+    points: [june, july],
+    windows: [july, both],
+    comparable_months: 1,
+    boundary: "gap",
+  };
+}
+
+it("loads growth on demand, reuses periods and keeps the diary independent of monthly capital", async () => {
+  const { mount, reads, state } = growthSetup();
+  state.history = growthHistory();
+  mount();
+  const section = within(await screen.findByRole("region", { name: "Накопления за период" }));
+  const calls = () => reads.filter((r) => r.includes("capital-growth-history"));
+  expect(calls()).toHaveLength(0);
+  fireEvent.click(section.getByRole("button", { name: /Накопления и результат/ }));
+  expect(await section.findByText("Итог за период")).toBeVisible();
+  expect(section.queryByText(/впервые превысил/)).toBeNull();
+  expect(section.getByText(/не все брокерские/)).toBeVisible();
+  expect(section.getByText("Брокерские и ИИС без выплат").nextElementSibling).toHaveTextContent(
+    "—",
+  );
+  fireEvent.click(section.getByRole("button", { name: "По дневнику" }));
+  expect(section.getByText("Минус расходы").nextElementSibling).toHaveTextContent("355,01 ₽");
+  expect(section.getByText("Изменение капитала").nextElementSibling).toHaveTextContent("+220 ₽");
+  fireEvent.click(section.getByRole("button", { name: "Весь период" }));
+  expect(section.queryByRole("button", { name: "По дневнику" })).toBeNull();
+  expect(section.getByText(/Есть пропуск/)).toBeVisible();
+  fireEvent.click(section.getByRole("button", { name: /Июнь.*Накопления/ }));
+  expect(screen.getByTestId("test-location")).toHaveTextContent("growthMonth=2031-06");
+  expect(section.getByRole("link", { name: /К выпискам/ })).toHaveAttribute(
+    "href",
+    expect.stringContaining("end=2031-06-30"),
+  );
+  fireEvent.click(section.getByRole("button", { name: "К итогу" }));
+  expect(section.getByText("Итог за период")).toBeVisible();
+  expect(calls()).toHaveLength(1);
+});
+
+it("retains the capital hero on failure and rejects a history for another report", async () => {
+  const { mount, state } = setup("/v2?growth=same");
+  mount();
+  const section = within(await screen.findByRole("region", { name: "Накопления за период" }));
+  expect(await section.findByText("Не удалось сверить месяцы")).toBeVisible();
+  state.history = { ...growthHistory(), reporting_month_id: 999 };
+  fireEvent.click(section.getByRole("button", { name: "Повторить" }));
+  expect(await section.findByText(/Отчёт изменился/)).toBeVisible();
+  expect(section.queryByText("Итог за период")).toBeNull();
+  expect(screen.getByTestId("v2-capital")).toBeVisible();
 });
 
 function growthSetup() {
