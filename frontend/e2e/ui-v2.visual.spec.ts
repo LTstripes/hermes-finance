@@ -1227,6 +1227,15 @@ async function installCapitalApi(page: Page, scene: CapitalScene = "normal") {
   const reads: string[] = [];
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  if (scene === "excluded" || scene === "readiness-missing") {
+    page.on("console", (message) => {
+      if (
+        message.type() === "error" &&
+        message.text().includes("Encountered two children with the same key")
+      )
+        errors.push(message.text());
+    });
+  }
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (!["127.0.0.1", "localhost"].includes(url.hostname))
