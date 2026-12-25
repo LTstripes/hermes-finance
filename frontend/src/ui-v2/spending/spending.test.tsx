@@ -1,8 +1,14 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import type { ExceptionGroup, SpendingException, SpendingHistoryItem } from "../../api/spending";
+import type {
+  ExceptionGroup,
+  SpendingException,
+  SpendingHistoryItem,
+  SpendingMonth,
+} from "../../api/spending";
 import { pluralRu } from "../../lib/format";
+import { comparisonFor } from "../spendingComparison";
 import { spendingComparisonNote, spendingMonthForm } from "../uiV2Copy";
 import { comparisonPeriod, coverageLabel, signedPercent } from "./common";
 import { HistoryChart } from "./SpendingCharts";
@@ -29,6 +35,58 @@ const history: SpendingHistoryItem = {
 };
 
 describe("spending status and comparison", () => {
+  it("uses the server's comparable sample and keeps missing percentages and coverage explicit", () => {
+    const zero = { amount: "0.00", currency: "RUB" };
+    const sample = {
+      average_total: zero,
+      delta_percent: null,
+      months: [{ ...history, month: "2026-09", same_accounts: true }],
+    };
+    const current: SpendingMonth = {
+      ...history,
+      total: zero,
+      known_subtotal: zero,
+      processing_count: 0,
+      processing_total: zero,
+      by_source: {},
+      categories: [],
+      categories_by_type: { mandatory: [], comfortable: [], other: [] },
+      positive_categories: [],
+      entry_links: [],
+      top_purchases: [],
+      open_exceptions: { count: 0, excluded_count: 0, double_risk_count: 0 },
+      cash: { withdrawn: null, recorded: zero },
+      comparison: {
+        ...sample,
+        months: [{ ...sample.months[0], same_accounts: false }],
+        same_accounts: sample,
+      },
+      daily: {
+        current: [],
+        previous: null,
+        previous_unavailable_reason: "not_loaded",
+        undated_total: zero,
+        month_entries_total: zero,
+      },
+    };
+    expect(comparisonFor(current)).toBe(sample);
+    expect(comparisonFor(current)?.delta_percent).toBeNull();
+    for (const change of [
+      { has_manual: false },
+      { included_sources: ["expense_entries"] },
+      { partial: true },
+      { processing_count: 1 },
+      { open_exceptions: { ...current.open_exceptions, count: 1 } },
+      {
+        comparison: {
+          ...sample,
+          months: [{ ...sample.months[0], same_accounts: false }],
+          same_accounts: null,
+        },
+      },
+    ] satisfies Partial<SpendingMonth>[])
+      expect(comparisonFor({ ...current, ...change })).toBeNull();
+  });
   it("keeps exact totals, unrecorded months and keyboard selection in a single history tooltip", async () => {
     const select = vi.fn();
     const user = userEvent.setup();

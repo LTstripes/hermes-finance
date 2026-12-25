@@ -13,6 +13,7 @@ const TITLES: Record<string, string> = {
   "/v2/data/months": "Отчётные месяцы",
   "/v2/data/payouts": "Выплаты",
   "/v2/data/catalogs": "Счета и инструменты",
+  "/v2/data/rules": "Категории и правила",
   "/v2/data/files": "Экспорт и копии",
   "/v2/data/app": "Приложение",
   "/v2/income": "Доходы",

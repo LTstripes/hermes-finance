@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from threading import Lock
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
@@ -27,7 +28,7 @@ from hermes_finance.services import spending_diary as diary
 from hermes_finance.services import spending_insights as insights
 from hermes_finance.services import spending_payment_rules as payments
 from hermes_finance.services.diary_analysis import DiaryHistory
-from hermes_finance.services.diary_analysis_life import AnalysisRubles, edit_analysis
+from hermes_finance.services.diary_analysis_life import AnalysisId, AnalysisRubles, edit_analysis
 from hermes_finance.services.spending_previews import PreviewStore
 from hermes_finance.spending_files import (
     MAX_HISTORY_STATEMENT_BYTES,
@@ -38,6 +39,7 @@ from hermes_finance.spending_files import (
 
 router = APIRouter(prefix="/api/spending", tags=["spending"])
 SessionDep = Annotated[Session, Depends(session_for_request)]
+_analysis_writer = Lock()
 
 
 class StrictRequest(BaseModel):
@@ -103,6 +105,11 @@ class AnalysisCadence(AnalysisSelection):
     cadence: Literal["regular", "subscription", "one_off"]
 
 
+class AnalysisUndoCadence(AnalysisChange):
+    kind: Literal["undo_cadence"]
+    undo_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
 @router.post("/analysis/{month}/preview")
 def preview_analysis_group(
     session: SessionDep, month: str, body: AnalysisGroup | AnalysisLabel | AnalysisSelection
@@ -112,11 +119,31 @@ def preview_analysis_group(
 
 @router.put("/analysis/{month}")
 def save_analysis(
+    request: Request,
     session: SessionDep,
     month: str,
-    body: AnalysisThreshold | AnalysisMark | AnalysisGroup | AnalysisLabel | AnalysisCadence,
+    body: AnalysisThreshold
+    | AnalysisMark
+    | AnalysisGroup
+    | AnalysisLabel
+    | AnalysisCadence
+    | AnalysisUndoCadence,
 ):
-    return _call(session, lambda: edit_analysis(session, month, body.model_dump()), write=True)
+    receipt = None
+
+    def save():
+        nonlocal receipt
+        previous = getattr(request.app.state, "last_cadence", None)
+        result, receipt = edit_analysis(session, month, body.model_dump(), undo=previous)
+        return result
+
+    def publish(_result):
+        request.app.state.last_cadence = receipt
+
+    # SQLite releases the reservation at commit. Keep analysis writes ordered through
+    # publication and leave the last committed receipt intact on any failed commit.
+    with _analysis_writer:
+        return _call(session, save, write=True, after_commit=publish)
 
 
 class BasisChoice(StrictRequest):
@@ -232,8 +259,8 @@ def _private_response(session: Session, result):
     values.update(session.info.get("spending_redactions", set()))
 
     def scrub(value):
-        if isinstance(value, AnalysisRubles):
-            # Numeric coincidence with a card suffix does not turn money into private text.
+        if isinstance(value, (AnalysisRubles, AnalysisId)):
+            # Coincidence with a card suffix does not turn money or generated IDs into source text.
             return str(value)
         if isinstance(value, str):
             for secret in sorted(values, key=len, reverse=True):

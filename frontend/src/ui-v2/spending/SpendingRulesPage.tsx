@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Link, useLocation, useSearchParams } from "react-router";
+import { Link, Navigate, useLocation, useSearchParams } from "react-router";
 import { spendingApi, type SpendingCategory, type SpendingRule } from "../../api/spending";
 import {
   Button,
@@ -16,15 +16,8 @@ import {
 import sheet from "../ReportSheet.module.css";
 import { UiV2Shell } from "../UiV2Shell";
 import { UiV2Notice, UiV2Skeleton, UiV2WidgetState } from "../UiV2StateBlocks";
-import {
-  invalidateDiaryComparison,
-  monthPath,
-  Section,
-  spendingPath,
-  TypeSelect,
-  validMonth,
-} from "./common";
-import { ExpenseTabs } from "./ExpenseTabs";
+import { invalidateDiaryComparison, Section, TypeSelect, validMonth } from "./common";
+import { useDiaryReturn } from "./ExpenseTabs";
 import styles from "./Spending.module.css";
 
 type Action =
@@ -106,9 +99,18 @@ function CategoryRow({
   );
 }
 export default function SpendingRulesPage() {
+  const { pathname, search, hash, state } = useLocation();
+  if (pathname.startsWith("/v2/spending/"))
+    return <Navigate replace to={`/v2/data/rules${search}${hash}`} state={state} />;
+  return <Rules />;
+}
+
+function Rules() {
   const [params] = useSearchParams();
   const month = params.get("month");
-  const { hash } = useLocation();
+  const { hash, search } = useLocation();
+  const back = useDiaryReturn(month ?? "");
+  const diary = month && validMonth(month);
   const cache = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -207,14 +209,16 @@ export default function SpendingRulesPage() {
       header={
         <div className={`${styles.actions} ${styles.screenHeader}`}>
           <h1>Категории и правила</h1>
-          <Link to={month && validMonth(month) ? monthPath(month) : spendingPath}>
-            ← К расходам
-          </Link>
+          {diary && (
+            <Link to={back.to} state={back.state}>
+              {back.review ? "← К разбору" : "← К расходам"}
+            </Link>
+          )}
+          <Link to={`/v2/data/overview${diary ? "" : search}`}>← К настройкам</Link>
         </div>
       }
     >
       <div className={sheet.sheet}>
-        <ExpenseTabs />
         {failed && (
           <UiV2Notice title="Не удалось подтвердить сохранение" alert>
             Проверь категории и правила.

@@ -16832,6 +16832,17 @@ revision and show the remaining coverage. Commit one explicit `regular`,
 entire selection of eligible, unclassified purchases before writing. Preserve
 other marks and linked refunds. Refresh the editor after the write.
 
+The cadence acknowledgement includes an opaque `undo_id`. The application keeps
+one process-local receipt for the last analysis batch. It binds the month, both
+revisions, purchase identities and their prior stored cadence (including null and
+explicit unknown). A subsequent analysis write replaces or invalidates it.
+`PUT` with `kind=undo_cadence`, the acknowledged revision and `undo_id` accepts
+no row list or replacement values. Under the same writer reservation it restores
+only that batch and verifies the original revision before committing. A missing,
+stale or mismatched receipt returns 409 without partial changes. Undo is single
+use. Both directions require an independent editor reread. Closed reports and
+their approval receipts stay unchanged.
+
 Version 0090 extends the analysis layer with optional category, type and
 payment role, an explicit category-type selection flag, and a controlled
 export-label catalogue. No historical receipt is rebuilt on upgrade.

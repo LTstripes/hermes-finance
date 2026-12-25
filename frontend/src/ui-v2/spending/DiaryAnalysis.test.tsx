@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { it, expect, vi } from "vitest";
 import type { Analysis, Fact } from "../../api/diaryAnalysis";
-import { Coverage, Income, MortgageSection } from "./DiaryAnalysisPage";
+import { Coverage, Income, MortgageSection, reconciliation } from "./DiaryAnalysisPage";
 
 const unknown: Fact = { state: "missing", source: "report_rows", amount: null };
 const zero: Fact = { state: "zero", source: "report_rows", amount: "0.00" };
@@ -93,6 +93,30 @@ it("explains account changes while preserving the common subtotal and month choi
       previous_total: null,
     },
   } satisfies Analysis;
+  const matching = {
+    ...data,
+    financial: { ...evidence, report: data.diary, diary_minus_report: "0.00" },
+  };
+  expect(reconciliation(matching)).toEqual({ label: "Расходы совпадают", warn: false });
+  expect(reconciliation({ ...matching, limits: ["partial_statement"] })).toEqual({
+    label: "Учтённые суммы совпадают · неполный охват",
+    warn: true,
+  });
+  expect(reconciliation(data)).toEqual({
+    label: "Нет сопоставимого итога · неполный охват",
+    warn: true,
+  });
+  for (const [amount, signed] of [
+    ["0.01", /\+0,01/],
+    ["-0.01", /[-−]0,01/],
+  ] as const) {
+    const difference = reconciliation({
+      ...matching,
+      financial: { ...matching.financial, diary_minus_report: amount },
+    });
+    expect(difference.warn).toBe(true);
+    expect(difference.label).toMatch(signed);
+  }
   render(<Coverage data={data} compare={compare} />);
   expect(screen.getByText(/Состав счетов различается/)).toBeInTheDocument();
   expect(screen.getByText(/Только полные выписки/)).toHaveTextContent(/130,15.*78,2/);
