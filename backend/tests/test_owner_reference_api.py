@@ -1073,6 +1073,147 @@ def test_independent_bond_prices_match_both_pairs_without_revaluing_statements(s
         assert position["price_signal"]["early_rating_check"] is False
 
 
+def _assert_skipped(signal, reason):
+    assert signal["status"] == "not_comparable"
+    assert signal["reason_codes"] == [reason]
+    for key in (
+        "early_rating_check",
+        "previous_price_date",
+        "clean_price_change_percent",
+        "clean_price_drop_percent",
+        "comparison_basis",
+    ):
+        assert signal[key] is None
+
+
+@pytest.mark.parametrize(
+    ("quote", "terms", "reason"),
+    [
+        (dict(price_date="2030-01-30"), {}, "dated_quote_missing"),
+        (dict(published_on="2030-02-01"), {}, "dated_quote_missing"),
+        (dict(source="https://other.example/bond"), {}, "quote_basis_mismatch"),
+        (dict(basis="dirty"), {}, "quote_basis_mismatch"),
+        (dict(unit="rub"), {}, "quote_basis_mismatch"),
+        (dict(accrued_unit_kopecks=None), {}, "accrued_interest_missing"),
+        ({}, dict(amortization=True), "amortization_or_missing_terms"),
+        ({}, dict(nominal_kopecks=95000), "nominal_or_currency_mismatch"),
+        ({}, dict(currency="USD"), "nominal_or_currency_mismatch"),
+    ],
+)
+def test_independent_bond_quotes_need_comparable_evidence(statement_pair, quote, terms, reason):
+    client = statement_pair
+    _save(client, terms_published_on=str(DAY), quote=_price_quote(DAY, "85") | quote, **terms)
+    for position in _record(client, drop_threshold_percent=15)["positions"]:
+        _assert_skipped(position["price_signal"], reason)
+
+
+def test_independent_bond_quotes_do_not_bypass_unconfirmed_statement_conflicts(
+    statement_pair, monkeypatch
+):
+    from hermes_finance.services import flow_values
+
+    client = statement_pair
+    confirmed = flow_values.statement_confirmed
+    monkeypatch.setattr(
+        flow_values,
+        "statement_confirmed",
+        lambda session, month, account_id: (
+            account_id == 1 and confirmed(session, month, account_id)
+        ),
+    )
+
+    def positions(**params):
+        return _record(client, **params)["positions"]
+
+    _save(client, quote=_price_quote(DAY, "85"))
+    for params, status, early in (
+        ({}, "threshold_unavailable", None),
+        (dict(drop_threshold_percent="off"), "disabled", None),
+        (dict(drop_threshold_percent=16), "below_threshold", False),
+        (dict(drop_threshold_percent=15), "early_check_due", True),
+    ):
+        first, other = positions(**params)
+        assert other["basis"]["reason_codes"] == ["statement_unconfirmed"]
+        assert other["basis"]["full_value_kopecks"] is None
+        assert other["price_signal"] == first["price_signal"]
+        signal = other["price_signal"]
+        assert signal["status"] == status and signal["early_rating_check"] is early
+        assert signal["comparison_basis"] == "independent_quotes"
+    # Account 1 totals match the clean quotes. Account 2 only matches the dirty amounts.
+    # A conflict at either end remains binding, including for a missing statement link.
+    _save(client, quote=_price_quote(PREVIOUS, "100", statement_basis="excluded"))
+    first, other = positions(drop_threshold_percent=15)
+    assert first["price_signal"]["comparison_basis"] == "independent_quotes"
+    _assert_skipped(other["price_signal"], "quote_conflict")
+    _save(client, quote=_price_quote(DAY, "85", statement_basis="excluded"))
+    first, other = positions(drop_threshold_percent=15)
+    assert first["basis"]["source"] == "broker_statement_with_confirmed_quote"
+    assert first["price_signal"]["comparison_basis"] == "position_prices"
+    assert first["price_signal"]["clean_price_drop_percent"] == "15.0000"
+    _assert_skipped(other["price_signal"], "quote_conflict")
+    _save(client, quote=_price_quote(PREVIOUS, "100"))
+    _assert_skipped(positions(drop_threshold_percent=15)[1]["price_signal"], "quote_conflict")
+    monkeypatch.setattr(flow_values, "statement_confirmed", confirmed)
+    _assert_skipped(positions(drop_threshold_percent=15)[1]["price_signal"], "quote_conflict")
+
+
+def test_independent_bond_quotes_use_exact_prices_before_display_rounding(statement_pair):
+    client = statement_pair
+    for closing, change, drop in (
+        ("85.00000001", "-15.0000", "15.0000"),
+        ("99.99999999", "0.0000", "0.0000"),
+        ("105.12345", "5.1235", "0.0000"),
+    ):
+        _save(client, quote=_price_quote(DAY, closing))
+        signal = _record(client, drop_threshold_percent=15)["positions"][0]["price_signal"]
+        assert signal["clean_price_change_percent"] == change
+        assert signal["clean_price_drop_percent"] == drop
+        assert signal["status"] == "below_threshold"
+        assert signal["early_rating_check"] is False
+    # With full prices, remove each day's own accrued interest before comparison.
+    _save(client, quote=_price_quote(PREVIOUS, "1025", unit="rub", basis="dirty"))
+    _save(client, quote=_price_quote(DAY, "860", unit="rub", basis="dirty"))
+    signal = _record(client, drop_threshold_percent=15)["positions"][0]["price_signal"]
+    assert signal["clean_price_drop_percent"] == "15.0000"
+    assert signal["early_rating_check"] is True
+
+
+def test_independent_bond_quotes_cannot_override_provider_conflict_or_carry(statement_pair):
+    from sqlalchemy import select
+    from test_instrument_mappings import SyntheticReferenceClient
+
+    from hermes_finance.services.instrument_reference import (
+        confirm_reference_mapping,
+        refresh_instrument_reference,
+    )
+
+    class Provider(SyntheticReferenceClient):
+        isin = ISIN
+
+        def reference_asset_by_uid(self, uid):
+            return super().reference_asset_by_uid(uid) | {"currentNominal": {"units": "900"}}
+
+    client = statement_pair
+    _save(client, quote=_price_quote(DAY, "85"))
+    with client.app.state.database.session_factory() as session:
+        first = session.scalar(
+            select(PositionSnapshot).where(
+                PositionSnapshot.price_date == PREVIOUS, PositionSnapshot.account_id == 1
+            )
+        )
+        first.price_carry_reason = "frozen"
+        session.commit()
+        main, other = _record(client, drop_threshold_percent=15)["positions"]
+        _assert_skipped(main["price_signal"], "price_date_or_quantity_unverified")
+        assert other["price_signal"]["early_rating_check"] is True
+        provider = Provider()
+        bond = first.instrument_id
+        confirm_reference_mapping(session, instrument_id=bond, uid=provider.uid, client=provider)
+        refresh_instrument_reference(session, instrument_id=bond, client=provider, today=DAY)
+    other = _record(client, drop_threshold_percent=15)["positions"][1]
+    _assert_skipped(other["price_signal"], "reference_conflict")
+
+
 def test_bond_signal_and_outlook_match_the_card_in_both_pairs_and_download(client):
     from test_ai_analysis_bundle_export import _forbid_sql_writes
     from test_ai_spending_review_api import _read_zip
@@ -1182,6 +1323,14 @@ def test_comparison_download_validates_signal_and_preserves_the_selected_thresho
     assert record["drop_threshold_percent"] == 10
     signal = record["positions"][0]["price_signal"]
     assert signal["status"] == "early_check_due"
+    signal["comparison_basis"] = "reported_total"
+    with pytest.raises(AiFinancialReviewValidationError):
+        validate_ai_financial_review(report)
+    signal["comparison_basis"] = "position_prices"
+    signal["clean_price_change_percent"] = "-10%"
+    with pytest.raises(AiFinancialReviewValidationError):
+        validate_ai_financial_review(report)
+    signal["clean_price_change_percent"] = "-10.0000"
     signal["early_rating_check"] = False
     with pytest.raises(AiFinancialReviewValidationError):
         validate_ai_financial_review(report)
