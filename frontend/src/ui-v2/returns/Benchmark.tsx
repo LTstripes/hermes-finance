@@ -166,8 +166,22 @@ function Outcome({ value: r }: { value: Comparison }) {
   );
 }
 
-export function Benchmark({ initialId }: { initialId?: number | null }) {
+export function Benchmark({
+  initialId,
+  expanded = false,
+}: {
+  initialId?: number | null;
+  expanded?: boolean;
+}) {
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!expanded || !trigger.current) return;
+    const root = trigger.current.closest("details");
+    if (root) root.open = true;
+    trigger.current.focus();
+    trigger.current.scrollIntoView?.({ block: "start" });
+  }, [expanded]);
   const accounts = useQuery({
     queryKey: ["benchmark-accounts"],
     queryFn: ({ signal }) => listAccounts(signal),
@@ -276,7 +290,9 @@ export function Benchmark({ initialId }: { initialId?: number | null }) {
         if (e.currentTarget.open) setOpen(true);
       }}
     >
-      <summary>Сравнить счёт с индексом</summary>
+      <summary ref={trigger} id="benchmark">
+        Сравнить счёт с индексом
+      </summary>
       {open && (
         <div className={styles.comparison}>
           <p>

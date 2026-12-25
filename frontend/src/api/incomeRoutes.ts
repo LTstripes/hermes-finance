@@ -57,6 +57,8 @@ export const getIncomeRoutes = (monthId: number, signal: AbortSignal) =>
 export type SavingsAtDate = {
   as_of: string | null;
   records: {
+    deposit_id?: number;
+    account_id?: number;
     purpose: string;
     access: string;
     balance_kopecks: string | number | null;

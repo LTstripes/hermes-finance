@@ -28,7 +28,7 @@ const boundaries = {
   first_snapshot: "Для сравнения нужны два соседних закрытых месяца.",
 };
 
-const reasons: Record<string, string> = {
+export const reasons: Record<string, string> = {
   capital_scope: "изменился состав счетов капитала",
   report_basis: "в отчётах менялся способ учёта расходов (вручную или по дневнику)",
   report_scope: "в закрытых отчётах изменился набор банковских выписок",
@@ -51,7 +51,7 @@ function calendar(p: GrowthPeriod) {
 
 type ChartItem = { period: GrowthPeriod; growth: Growth };
 
-function GrowthBars({
+export function GrowthBars({
   items,
   active,
   select,
@@ -133,7 +133,7 @@ function GrowthBars({
   );
 }
 
-function HistoryDetail({
+export function HistoryDetail({
   period,
   growth,
   selected,

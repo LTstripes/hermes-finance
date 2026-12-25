@@ -1,0 +1,279 @@
+import { useQuery } from "@tanstack/react-query";
+import { MetricStrip } from "../MetricStrip";
+import { useState } from "react";
+import { Link } from "react-router";
+import { apiRequest } from "../../api/client";
+import type { InvestmentAssetClass, InvestmentWindow } from "../../api/investmentResults";
+import { SidePanel } from "../../components/ui/SidePanel";
+import { displayCompactRate, periodLabel, samePeriod, unavailable } from "../returns/model";
+import { PortfolioRates, type SelectedRates } from "../returns/PortfolioRates";
+import { StatementReturns, type StatementMonth } from "../returns/StatementReturns";
+import { accountHref } from "../returns/overall";
+import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
+import { UiV2WidgetState } from "../UiV2StateBlocks";
+import { amountNote, amountText } from "./investmentPresentation";
+import styles from "./Portfolio.module.css";
+
+export function priceExplanation() {
+  return "Изменение цены учитывает переоценку остатка и прибыль или убыток от продаж. Оборот и возврат вложенных денег не считаются доходом.";
+}
+
+export function ResultValue({
+  amount,
+  signed = true,
+}: {
+  amount: InvestmentWindow["totals"]["result"];
+  signed?: boolean;
+}) {
+  const value = amount.known_kopecks;
+  const note = amountNote(amount);
+  return (
+    <span
+      className={styles.numeric}
+      data-tone={
+        signed && value != null && value !== "0"
+          ? value.startsWith("-")
+            ? "negative"
+            : "positive"
+          : undefined
+      }
+      title={[amountText(amount, signed, true), note].filter(Boolean).join(" · ")}
+    >
+      {amountText(amount, signed)}
+      {amount.coverage === "partial" && <small className={styles.badge}>частично</small>}
+    </span>
+  );
+}
+
+export function ResultFigures({
+  window,
+  account,
+  asset,
+  children,
+}: {
+  window: InvestmentWindow;
+  account: string;
+  asset?: InvestmentAssetClass;
+  children: React.ReactNode;
+}) {
+  const [panel, setPanel] = useState<"result" | "payouts" | "rates" | null>(null);
+  const { totals, period } = window;
+  const scopes = [...new Set(window.positions?.map((p) => p.scope))].sort();
+  // The existing rate reader accepts native source scopes for securities.
+  const search = new URLSearchParams();
+  if (asset) search.set("asset_class", asset);
+  if (account) for (const scope of scopes) search.append("scope", scope);
+  search.set("start", period.start);
+  search.set("end", period.end);
+  const key = ["returns", "asset-result", search.toString()];
+  const rates = useQuery({
+    queryKey: key,
+    queryFn: ({ signal }) =>
+      apiRequest<{ performance?: SelectedRates }>(`/api/returns/asset-result?${search}`, {
+        signal,
+      }),
+    enabled: Boolean(scopes.length),
+    retry: false,
+  });
+  const invalidated = useReturnsInvalidated(key);
+  const data = !invalidated && !rates.isError ? rates.data?.performance : null;
+  const matched = data?.period && samePeriod(data.period, period) ? data : null;
+  const annual = matched?.xirr.value;
+  const monthStart = new Date(`${period.end}T00:00:00Z`);
+  monthStart.setUTCDate(0);
+  const statementSearch = new URLSearchParams({
+    mode: "broker",
+    start: monthStart.toISOString().slice(0, 10),
+    end: period.end,
+  });
+  const statementKey = ["returns", "asset-result", statementSearch.toString()];
+  const statement = useQuery({
+    queryKey: statementKey,
+    queryFn: ({ signal }) =>
+      apiRequest<{ statement_month?: StatementMonth | null }>(
+        `/api/returns/asset-result?${statementSearch}`,
+        { signal },
+      ),
+    enabled: panel === "rates",
+    retry: false,
+  });
+  const statementInvalidated = useReturnsInvalidated(statementKey);
+  const dietz =
+    !statementInvalidated && !statement.isError ? statement.data?.statement_month : null;
+  const note = amountNote(totals.result);
+  return (
+    <>
+      <MetricStrip
+        label="Главные показатели доходности"
+        items={[
+          {
+            label: "Результат за период",
+            icon: <span aria-hidden="true">›</span>,
+            value: (
+              <span
+                className={styles.numeric}
+                data-tone={
+                  totals.result.known_kopecks?.startsWith("-")
+                    ? "negative"
+                    : totals.result.known_kopecks && totals.result.known_kopecks !== "0"
+                      ? "positive"
+                      : undefined
+                }
+                title={amountText(totals.result, true, true)}
+              >
+                {amountText(totals.result)}
+              </span>
+            ),
+            note: (
+              <>
+                {note && <span className={styles.badge}>{note}</span>}
+                {totals.price_change.coverage !== "not_applicable" && (
+                  <>Изменение цены {amountText(totals.price_change)}</>
+                )}
+              </>
+            ),
+            onSelect: () => setPanel("result"),
+          },
+          {
+            label: "Получено выплат",
+            icon: <span aria-hidden="true">›</span>,
+            value: (
+              <span title={amountText(totals.payouts, false, true)}>
+                {amountText(totals.payouts, false)}
+              </span>
+            ),
+            note:
+              amountNote(totals.payouts) ||
+              (totals.payouts.known_kopecks === null
+                ? "Нет подтверждённых выплат"
+                : "Уже входят в результат"),
+            onSelect: () => setPanel("payouts"),
+          },
+          {
+            label: "Доходность · XIRR",
+            icon: <span aria-hidden="true">›</span>,
+            value:
+              annual != null
+                ? (matched?.estimate ? "≈ " : "") +
+                  displayCompactRate({ ...unavailable, value: annual, unit: "fraction" }, false)
+                : rates.isFetching
+                  ? "…"
+                  : "По счетам",
+            note: annual != null ? "Годовых · методы расчёта" : "Ставки и охват расчёта",
+            onSelect: () => setPanel("rates"),
+          },
+        ]}
+      >
+        {children}
+      </MetricStrip>
+      <div className={styles.footer}>
+        <button type="button" className={styles.action} onClick={() => setPanel("rates")}>
+          Подробнее о расчёте →
+        </button>
+        <small>Известный результат по активам. Выплаты повторно не прибавляются.</small>
+      </div>
+      <SidePanel
+        open={panel !== null}
+        title={
+          panel === "result"
+            ? "Результат за период"
+            : panel === "payouts"
+              ? "Получено выплат"
+              : "Подробнее о расчёте"
+        }
+        onClose={() => setPanel(null)}
+      >
+        <div className={styles.lines}>
+          <strong>Границы оценок · {periodLabel(period)}</strong>
+          {panel === "rates" ? (
+            <>
+              {matched ? (
+                <PortfolioRates data={matched} />
+              ) : rates.isFetching ? (
+                <p>Проверяем данные…</p>
+              ) : (
+                <UiV2WidgetState
+                  title="Для XIRR и TWRR нужны подтверждённые оценки и движения выбранных счетов на эти даты."
+                  retry={rates.isError ? () => void rates.refetch() : undefined}
+                />
+              )}
+              {dietz &&
+              dietz.opening_date === statementSearch.get("start") &&
+              dietz.closing_date === period.end ? (
+                <>
+                  <p>Отдельная оценка всех брокерских счетов за отчётный месяц.</p>
+                  <StatementReturns month={dietz} />
+                </>
+              ) : (
+                <UiV2WidgetState
+                  title={
+                    statement.isFetching
+                      ? "Проверяем выписки…"
+                      : "Для Дитца нужны сверенные выписки за полный месяц."
+                  }
+                  retry={statement.isError ? () => void statement.refetch() : undefined}
+                />
+              )}
+              <Link to={`/v2/returns?view=portfolio&${search}`}>Состав и даты расчёта →</Link>
+            </>
+          ) : (
+            <>
+              <p>{priceExplanation()}</p>
+              <p>
+                В результате учтены купоны, дивиденды и проценты. «Получено выплат» показывает
+                подтверждённые зачисления. При разном охвате эти суммы могут отличаться.
+              </p>
+              <dl className={styles.facts}>
+                <div>
+                  <dt>Получено выплат</dt>
+                  <dd>
+                    <ResultValue amount={totals.payouts} signed={false} />
+                  </dd>
+                </div>
+                {totals.price_change.coverage !== "not_applicable" && (
+                  <div>
+                    <dt>Изменение цены</dt>
+                    <dd>
+                      <ResultValue amount={totals.price_change} />
+                    </dd>
+                  </div>
+                )}
+                <div>
+                  <dt>Результат</dt>
+                  <dd>
+                    <ResultValue amount={totals.result} />
+                  </dd>
+                </div>
+              </dl>
+            </>
+          )}
+          {!!window.missing_closed_months.length && (
+            <p>
+              Нет закрытых отчётов за {window.missing_closed_months.join(", ")}. Учитываются
+              подтверждённые данные за период.
+            </p>
+          )}
+          <h3>По счетам</h3>
+          {window.accounts?.map((group) => {
+            const amount = panel === "payouts" ? group.totals.payouts : group.totals.result;
+            const positions = window.positions?.filter((p) => p.account === group.id) ?? [];
+            const members = [...new Set(positions.map((p) => p.scope))];
+            return (
+              <div key={group.id}>
+                <div className={styles.footer}>
+                  <strong>{group.label}</strong>
+                  <ResultValue amount={amount} signed={panel !== "payouts"} />
+                </div>
+                {members.map((scope) => (
+                  <Link key={scope} to={accountHref(scope, period)}>
+                    {scope.startsWith("source:") ? "Выписки и ставки" : "Расчёт по счёту"} →{" "}
+                  </Link>
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      </SidePanel>
+    </>
+  );
+}

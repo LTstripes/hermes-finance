@@ -3,6 +3,9 @@ import { ChartSelection } from "./ChartSelection";
 import {
   Area,
   AreaChart,
+  Bar,
+  BarChart,
+  Rectangle,
   CartesianGrid,
   Legend,
   Line,
@@ -203,10 +206,12 @@ export function CapitalCompositionChart({
   points,
   height = 360,
   showTable = false,
+  columns = false,
 }: {
   assetClasses: string[];
   height?: number;
   showTable?: boolean;
+  columns?: boolean;
   /** Optional presentation-only palette override; v1 keeps its own colours. */
   classColors?: Record<string, string>;
   /**
@@ -267,6 +272,7 @@ export function CapitalCompositionChart({
       ? null
       : (series.find((datum) => datum.reportingMonthId === highlightMonthId)?.key ?? null);
 
+  const Chart = columns ? BarChart : AreaChart;
   return (
     <section
       aria-label="Состав ликвидных активов по закрытым месяцам"
@@ -274,6 +280,7 @@ export function CapitalCompositionChart({
       data-highlight-key={highlightKey ?? undefined}
     >
       <ChartSelection
+        columns={columns}
         label="Состав по месяцам"
         wide
         inset={{ left: 92, right: 42, top: 16, bottom: 58 }}
@@ -307,7 +314,7 @@ export function CapitalCompositionChart({
       >
         {(active) => (
           <ResponsiveContainer height={height}>
-            <AreaChart
+            <Chart
               accessibilityLayer={false}
               title="Состав по месяцам. Перемещайтесь стрелками влево и вправо."
               data={chartData}
@@ -338,56 +345,82 @@ export function CapitalCompositionChart({
                   <span className="capital-composition-chart__legend">{value}</span>
                 )}
               />
-              {assetClasses.map((assetClass, index) => (
-                <Area
-                  dataKey={assetClass}
-                  fill={metaFor(assetClass, index, classColors).color}
-                  fillOpacity={0.82}
-                  isAnimationActive={false}
-                  key={assetClass}
-                  name={classMeta(assetClass).label}
-                  stackId="assets"
-                  stroke={metaFor(assetClass, index, classColors).color}
-                  type="linear"
-                />
-              ))}
-              <Line
-                connectNulls={false}
-                dataKey="total"
-                dot={false}
-                isAnimationActive={false}
-                name="Всего активов"
-                stroke={INK}
-                strokeDasharray="5 4"
-                strokeWidth={2}
-                type="linear"
-              />
-              <Line
-                connectNulls={false}
-                dataKey="net"
-                dot={({ cx, cy, index }) =>
-                  cx == null || cy == null || series[index]?.netAmount == null ? (
-                    <g key={index} />
-                  ) : (
-                    <circle
-                      key={index}
-                      data-chart-mark=""
-                      opacity={active < 0 || active === index ? 1 : 0.5}
-                      cx={cx}
-                      cy={cy}
-                      fill={active === index ? INK : "var(--surface)"}
-                      r={3}
-                      stroke={INK}
-                      strokeWidth={2}
-                    />
-                  )
-                }
-                isAnimationActive={false}
-                name="Капитал нетто"
-                stroke={INK}
-                strokeWidth={2}
-                type="linear"
-              />
+              {assetClasses.map((assetClass, index) =>
+                columns ? (
+                  <Bar
+                    key={assetClass}
+                    dataKey={assetClass}
+                    name={classMeta(assetClass).label}
+                    isAnimationActive={false}
+                    fill={metaFor(assetClass, index, classColors).color}
+                    stackId="assets"
+                    shape={(props) => (
+                      <Rectangle
+                        {...props}
+                        data-chart-mark=""
+                        opacity={
+                          (active < 0 ? props.index === series.length - 1 : props.index === active)
+                            ? 1
+                            : 0.78
+                        }
+                      />
+                    )}
+                  />
+                ) : (
+                  <Area
+                    dataKey={assetClass}
+                    fill={metaFor(assetClass, index, classColors).color}
+                    fillOpacity={0.82}
+                    isAnimationActive={false}
+                    key={assetClass}
+                    name={classMeta(assetClass).label}
+                    stackId="assets"
+                    stroke={metaFor(assetClass, index, classColors).color}
+                    type="linear"
+                  />
+                ),
+              )}
+              {!columns && (
+                <>
+                  <Line
+                    connectNulls={false}
+                    dataKey="total"
+                    dot={false}
+                    isAnimationActive={false}
+                    name="Всего активов"
+                    stroke={INK}
+                    strokeDasharray="5 4"
+                    strokeWidth={2}
+                    type="linear"
+                  />
+                  <Line
+                    connectNulls={false}
+                    dataKey="net"
+                    dot={({ cx, cy, index }) =>
+                      cx == null || cy == null || series[index]?.netAmount == null ? (
+                        <g key={index} />
+                      ) : (
+                        <circle
+                          key={index}
+                          data-chart-mark=""
+                          opacity={active < 0 || active === index ? 1 : 0.5}
+                          cx={cx}
+                          cy={cy}
+                          fill={active === index ? INK : "var(--surface)"}
+                          r={3}
+                          stroke={INK}
+                          strokeWidth={2}
+                        />
+                      )
+                    }
+                    isAnimationActive={false}
+                    name="Капитал нетто"
+                    stroke={INK}
+                    strokeWidth={2}
+                    type="linear"
+                  />
+                </>
+              )}
               {highlightKey ? (
                 <ReferenceLine
                   className="capital-composition-chart__highlight"
@@ -404,20 +437,24 @@ export function CapitalCompositionChart({
                   x={highlightKey}
                 />
               ) : null}
-            </AreaChart>
+            </Chart>
           </ResponsiveContainer>
         )}
       </ChartSelection>
-      <div className="capital-composition-chart__summary">
-        <span>
-          Стек показывает ликвидные активы; линия «Капитал нетто» учитывает включённые долги.
-        </span>
-        {hasGap ? (
-          <span>
-            Пропуски означают неизвестную историю — данные между месяцами не интерполируются.
-          </span>
-        ) : null}
-      </div>
+      {(!columns || hasGap) && (
+        <div className="capital-composition-chart__summary">
+          {!columns && (
+            <span>
+              Стек показывает ликвидные активы. Линия «Капитал нетто» учитывает включённые долги.
+            </span>
+          )}
+          {hasGap ? (
+            <span>
+              Пропуски означают неизвестную историю — данные между месяцами не интерполируются.
+            </span>
+          ) : null}
+        </div>
+      )}
       {showTable ? (
         <CompositionTable
           series={series}

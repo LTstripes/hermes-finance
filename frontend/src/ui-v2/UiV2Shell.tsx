@@ -96,7 +96,15 @@ function PortfolioTabs({ onNavigate }: { onNavigate?: GuardLink }) {
   const { pathname, search, hash } = useLocation();
   const returns = pathname.startsWith("/v2/returns");
   const change = pathname === "/v2/capital" && hash === "#capital-change-title";
-  const capital = `/v2/capital${returns ? "" : search}`;
+  const context = new URLSearchParams(search);
+  const params = new URLSearchParams();
+  for (const key of ["month", "months"]) {
+    const values = context.getAll(key);
+    for (const value of values) params.append(key, value);
+  }
+  const capital = `/v2/capital${returns ? (params.size ? `?${params}` : "") : search}`;
+  const results = new URLSearchParams({ view: "results" });
+  for (const [key, value] of params) results.append(key, value);
   return (
     <UiV2Tabs
       label="Разделы портфеля"
@@ -106,7 +114,7 @@ function PortfolioTabs({ onNavigate }: { onNavigate?: GuardLink }) {
         { label: "Состав", to: capital, active: !returns && !change },
         {
           label: "Доходность",
-          to: returns ? pathname + search + hash : "/v2/returns",
+          to: returns ? pathname + search + hash : `/v2/returns?${results}`,
           active: returns,
         },
         { label: "Изменение", to: `${capital}#capital-change-title`, active: change },

@@ -30,7 +30,7 @@ const classNames = {
   other: "Прочее",
 } as const;
 const componentNames = {
-  price: "Стоимость и сделки",
+  price: "Изменение цены",
   coupon: "Купоны",
   dividend: "Дивиденды",
   interest: "Полученные проценты",

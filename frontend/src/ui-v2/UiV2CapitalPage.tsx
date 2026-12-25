@@ -1,12 +1,15 @@
 import { Segmented } from "./SelectionIndicator";
-import { capitalUnavailable } from "../lib/portfolioCoverage";
+import { CapitalMetrics } from "./portfolio/CapitalMetrics";
+import { HoldingsTable } from "./portfolio/HoldingsTable";
+import { PortfolioChange } from "./portfolio/PortfolioChange";
+import { PortfolioTitle, selectedReport } from "./portfolio/PortfolioTitle";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type Ref, useEffect, useMemo, useRef, useState } from "react";
-import { useNearViewport } from "./useNearViewport";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+
 import { Link, useLocation, useSearchParams } from "react-router";
 
 import { listAccounts } from "../api/accounts";
-import { monthReturnsPath } from "./returns/monthLink";
+
 import { getCapitalComposition, getClosedReportComparison } from "../api/analytics";
 import { listCashBalances } from "../api/cash";
 import { getDashboard } from "../api/dashboard";
@@ -15,13 +18,15 @@ import { listInstruments } from "../api/instruments";
 import { listMonths } from "../api/months";
 import { listPositions } from "../api/positions";
 import { listProperties } from "../api/properties";
-import type { RiskAllocationResponse } from "../api/riskAllocation";
+
 import { getRiskAllocation } from "../api/riskAllocation";
 import type {
   CapitalChangeComponent,
   CapitalChangeHint,
   CapitalCompositionPoint,
   CapitalFlowBreakdown,
+  MonthlyCapitalChange,
+  ReportingMonth,
   ClosedReportComparison,
   DashboardMortgage,
   PortfolioSourceCoverage,
@@ -31,30 +36,25 @@ import {
   CapitalCompositionChart,
   type CapitalCompositionMode,
 } from "../components/charts/CapitalCompositionChart";
-import { MissingAccountNames, PortfolioCoverageNote } from "../components/PortfolioCoverageNote";
+import { PortfolioCoverageNote } from "../components/PortfolioCoverageNote";
 import { HelpTip } from "../components/ui";
 import { formatMonth, formatPercent } from "../lib/format";
-import { ASSET_CLASS_LABELS, unsupportedMetricReason } from "../lib/riskSupportCopy";
+import { ASSET_CLASS_LABELS } from "../lib/riskSupportCopy";
 import { queryKeys } from "../queryClient";
 import { CLASS_COLORS } from "./assetClasses";
-import { ClassAllocation, Limits } from "./CapitalAllocationSheet";
+
 import { type BridgeStep, CapitalBridgeChart } from "./CapitalBridgeChart";
 import { CapitalDraftValuation } from "./CapitalDraftValuation";
-import { ClosedReportTitle } from "./ClosedReportTitle";
-import { useDiaryBasis } from "./DiaryBasis";
+
+import type { useDiaryBasis } from "./DiaryBasis";
 import { goldGaps } from "./capitalPerformanceCopy";
 import {
   buildHoldingRows,
-  filterHoldingRows,
   type HoldingFilter,
-  type HoldingRow,
-  holdingContextLabel,
-  holdingReturnsNavigation,
   isRiskAssetClass,
-  rankedNonzeroHoldings,
   UNASSIGNED_CASH_KEY,
 } from "./capitalHoldings";
-import { selectNewestDraftAfterLatestClosed, sortReportingMonths } from "./monthSelection";
+import { latestClosedMonth, reportIndex, sortReportingMonths } from "./monthSelection";
 import { monthPath, validMonth } from "./spending/common";
 import sheet from "./ReportSheet.module.css";
 import capitalStyles from "./UiV2Capital.module.css";
@@ -77,43 +77,7 @@ function isZeroAmount(amount: string): boolean {
   return /^-?0(?:\.0+)?$/.test(amount.trim());
 }
 
-function remainingPositions(count: number): string {
-  const form = new Intl.PluralRules("ru").select(count);
-  return `ещё ${count} ${form === "one" ? "позиция" : form === "few" ? "позиции" : "позиций"}`;
-}
-
-const MONTHS_DATIVE = [
-  "январю",
-  "февралю",
-  "марту",
-  "апрелю",
-  "маю",
-  "июню",
-  "июлю",
-  "августу",
-  "сентябрю",
-  "октябрю",
-  "ноябрю",
-  "декабрю",
-];
-
-/** "к июню 2031": the month the change is measured against. */
-function toMonthText(year: number, month: number): string {
-  const name = MONTHS_DATIVE[month - 1];
-  return name ? `${name} ${year}` : formatMonth(year, month);
-}
-
-/** Backend coverage that is not a complete known total (missing snapshot or pending source). */
-function isIncomplete(coverage: PortfolioSourceCoverage | null | undefined): boolean {
-  return (
-    coverage != null &&
-    (coverage.status !== "complete" ||
-      coverage.source_account_financial_coverage?.status === "partial")
-  );
-}
-
 function SheetSection({
-  sectionRef,
   actions,
   children,
   eyebrow,
@@ -121,7 +85,6 @@ function SheetSection({
   id,
   title,
 }: {
-  sectionRef?: Ref<HTMLElement>;
   actions?: ReactNode;
   children: ReactNode;
   eyebrow: string;
@@ -130,12 +93,7 @@ function SheetSection({
   title: string;
 }) {
   return (
-    <section
-      ref={sectionRef}
-      aria-labelledby={id}
-      className={sheet.section}
-      data-testid={`capital-panel-${id}`}
-    >
+    <section aria-labelledby={id} className={sheet.section} data-testid={`capital-panel-${id}`}>
       <div className={sheet.sectionHead}>
         <div>
           <p className={sheet.eyebrow}>{eyebrow}</p>
@@ -147,108 +105,6 @@ function SheetSection({
         {actions ? <div className={sheet.sectionActions}>{actions}</div> : null}
       </div>
       {children}
-    </section>
-  );
-}
-
-/** Hero: liquid capital, its change and the two subtotals it is made of. */
-function Hero({
-  comparison,
-  ready,
-  loading,
-  retry,
-}: {
-  comparison: ClosedReportComparison | undefined;
-  ready: boolean;
-  loading: boolean;
-  retry: () => void;
-}) {
-  const current = ready ? (comparison?.current ?? null) : null;
-  const unavailable = capitalUnavailable(current?.portfolio_source_coverage);
-  const delta = ready ? (comparison?.liquid_capital_net_delta ?? null) : null;
-  const deltaKnown =
-    delta !== null &&
-    comparison?.previous != null &&
-    !unavailable &&
-    !capitalUnavailable(comparison.liquid_capital_net_delta_coverage);
-  const tone = moneyTone(delta);
-  // The change also depends on the previous report. Its incompleteness is said once,
-  // naming both reports when both are incomplete.
-  const currentIncomplete = isIncomplete(current?.portfolio_source_coverage);
-  const previousIncomplete =
-    isIncomplete(comparison?.previous?.portfolio_source_coverage) ||
-    (!currentIncomplete && isIncomplete(comparison?.liquid_capital_net_delta_coverage));
-  const deltaPartial = deltaKnown && previousIncomplete;
-  const previousCoverage = comparison?.previous?.portfolio_source_coverage;
-  return (
-    <section aria-label="Главные показатели капитала" className={capitalStyles.hero}>
-      <p className={sheet.eyebrow}>
-        Ликвидный капитал
-        <HelpTip label="Как считается капитал">
-          Ликвидные активы минус включённые обязательства = ликвидный капитал. Жильё и ипотека в
-          ликвидный капитал не входят.
-        </HelpTip>
-      </p>
-      {current === null ? (
-        loading ? (
-          <UiV2Loading label="Загружаем показатели…" />
-        ) : (
-          <UiV2WidgetState retry={ready ? undefined : retry} />
-        )
-      ) : (
-        <>
-          <p
-            className={sheet.hero}
-            data-testid="capital-net"
-            title={unavailable ? undefined : money(current.liquid_capital_net)}
-          >
-            {unavailable ? "—" : whole(current.liquid_capital_net)}
-          </p>
-          {deltaKnown && comparison?.previous ? (
-            <p className={capitalStyles.deltaRow}>
-              <span className={sheet.delta} data-tone={tone}>
-                {tone === "positive" ? "▲ " : tone === "negative" ? "▼ " : ""}
-                {wholeDelta(delta)}
-              </span>
-              <span className={sheet.muted}>
-                к {toMonthText(comparison.previous.year, comparison.previous.month)}
-              </span>
-            </p>
-          ) : null}
-          {deltaPartial && comparison?.previous ? (
-            <p className={sheet.gapNote} data-testid="capital-delta-partial">
-              {current && currentIncomplete
-                ? `Изменение посчитано по известным записям: не хватает данных в отчётах за ${formatMonth(current.year, current.month)} и ${formatMonth(comparison.previous.year, comparison.previous.month)}`
-                : `Изменение посчитано по известным записям: в отчёте за ${formatMonth(comparison.previous.year, comparison.previous.month)} не хватает данных`}
-              {previousCoverage?.reason_codes.includes("active_account_snapshot_missing") ? (
-                <>
-                  ;{" "}
-                  {previousCoverage.missing_account_ids.length > 1
-                    ? "нет снимков счетов"
-                    : "нет снимка счёта"}
-                  <MissingAccountNames ids={previousCoverage.missing_account_ids} />
-                </>
-              ) : null}
-              .
-            </p>
-          ) : null}
-          <PortfolioCoverageNote coverage={current.portfolio_source_coverage} month={current} />
-          <dl className={capitalStyles.facts}>
-            <div>
-              <dt>Ликвидные активы</dt>
-              <dd className={sheet.amount} data-testid="capital-assets">
-                {whole(current.liquid_assets_total)}
-              </dd>
-            </div>
-            <div>
-              <dt>Включённые обязательства</dt>
-              <dd className={sheet.amount} data-testid="capital-debts">
-                −{whole(current.included_debts)}
-              </dd>
-            </div>
-          </dl>
-        </>
-      )}
     </section>
   );
 }
@@ -266,19 +122,18 @@ function CompositionOverTime({
 }) {
   const [window, setWindow] = useState<HistoryWindow>(12);
   const [mode, setMode] = useState<CapitalCompositionMode>("amount");
-  const visible = window === "all" ? points : points.slice(-window);
+  const end = points.at(-1);
+  const visible =
+    window === "all" || !end
+      ? points
+      : points.filter((p) => reportIndex(end) - reportIndex(p) < window);
   return (
     <div
       className={capitalStyles.composition}
       data-testid="capital-panel-capital-composition-title"
     >
       <div className={capitalStyles.compositionHead}>
-        <h2 className={sheet.visuallyHidden} id="capital-composition-title">
-          Состав во времени
-        </h2>
-        <p className={sheet.eyebrow} aria-hidden="true">
-          Состав по закрытым отчётам
-        </p>
+        <h2 id="capital-composition-title">Состав портфеля</h2>
         <div className={sheet.sectionActions}>
           <Segmented aria-label="Показатель состава">
             <button
@@ -313,10 +168,11 @@ function CompositionOverTime({
       ) : (
         <div data-point-count={visible.length} data-testid="capital-composition">
           <CapitalCompositionChart
+            columns
             showTable
             assetClasses={assetClasses}
             classColors={CLASS_COLORS}
-            height={300}
+            height={232}
             mode={mode}
             points={visible}
           />
@@ -326,27 +182,36 @@ function CompositionOverTime({
   );
 }
 
-function CapitalChange({ comparison }: { comparison: ClosedReportComparison }) {
-  const change = comparison.capital_change;
-  if (!comparison.current || !change) return null;
+function CapitalChange({
+  current,
+  change,
+  basis,
+  spending,
+}: {
+  current: ReportingMonth;
+  change: MonthlyCapitalChange;
+  basis: ReturnType<typeof useDiaryBasis>;
+  spending: ClosedReportComparison["spending_context"];
+}) {
   const flow = change.flow_breakdown;
   if (flow) {
-    const month = `${comparison.current.year}-${String(comparison.current.month).padStart(2, "0")}`;
+    const month = `${current.year}-${String(current.month).padStart(2, "0")}`;
     return (
       <CapitalFlowChange
         key={month}
-        eyebrow={formatMonth(comparison.current.year, comparison.current.month)}
-        monthId={comparison.current.reporting_month_id}
+        eyebrow={formatMonth(current.year, current.month)}
+        monthId={current.id}
         flow={flow}
         hints={change.context_hints ?? []}
-        spending={comparison.spending_context?.month === month ? comparison.spending_context : null}
+        spending={spending?.month === month ? spending : null}
+        adjusted={basis.adjusted}
       />
     );
   }
   const breakdown = change.breakdown;
   return (
     <SheetSection
-      eyebrow={formatMonth(comparison.current.year, comparison.current.month)}
+      eyebrow={formatMonth(current.year, current.month)}
       help={
         breakdown ? (
           <HelpTip label="Как читать изменение капитала">
@@ -457,14 +322,15 @@ function CapitalFlowChange({
   flow,
   hints,
   spending,
+  adjusted,
 }: {
   monthId: number;
   eyebrow: string;
   flow: CapitalFlowBreakdown;
   hints: CapitalChangeHint[];
   spending: ClosedReportComparison["spending_context"];
+  adjusted: ReturnType<typeof useDiaryBasis>["adjusted"];
 }) {
-  const { controls, adjusted } = useDiaryBasis(spending);
   const market = componentStep("Рынок: брокерский и ИИС", flow.investment_market_change);
   const valuation = flow.investment_valuation_difference
     ? componentStep("Разница оценки капитала и выписок", flow.investment_valuation_difference)
@@ -552,7 +418,6 @@ function CapitalFlowChange({
       id="capital-change-title"
       title="Как изменился капитал за месяц"
     >
-      {controls}
       <CapitalBridgeChart steps={steps} />
       <Link to={`/v2/close?month=${monthId}&panel=close#diary-close`}>
         Сверить расходы, остаток и движение по счетам →
@@ -641,261 +506,9 @@ function PropertyBlock({
   );
 }
 
-function HoldingsBlock({
-  filter,
-  monthId,
-  resetFilter,
-  rows,
-  lists,
-  risk,
-  retryRisk,
-}: {
-  filter: HoldingFilter;
-  monthId: number;
-  resetFilter: () => void;
-  rows: HoldingRow[];
-  lists: Record<"cash" | "deposit" | "position", { ready: boolean; retry: () => void }>;
-  risk: RiskAllocationResponse | undefined;
-  retryRisk: () => void;
-}) {
-  const location = useLocation();
-  const [mode, setMode] = useState<"account" | "risk_class">(
-    filter?.kind === "risk_class" ? "risk_class" : "account",
-  );
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const visible = rankedNonzeroHoldings(
-    filterHoldingRows(rows, filter).filter((row) => lists[row.kind].ready),
-  );
-  const metric = mode === "account" ? risk?.allocation_by_account : risk?.allocation_by_asset_class;
-  const unsupported = metric
-    ? unsupportedMetricReason(metric.support.status, metric.support.reason_codes)
-    : null;
-  const groups = !unsupported
-    ? (metric?.items ?? [])
-        .filter((item) => !isZeroAmount(item.amount.amount))
-        .map((item) => ({
-          key: item.key,
-          label:
-            mode === "account"
-              ? item.key === UNASSIGNED_CASH_KEY
-                ? "Деньги без привязки к счёту"
-                : item.label
-              : (ASSET_CLASS_LABELS[item.key] ?? item.label),
-          amount: item.amount,
-          share: item.share_pct,
-          rows: filterHoldingRows(visible, { kind: mode, value: item.key, label: item.label }),
-        }))
-    : [];
-  const assigned = new Set(groups.flatMap((group) => group.rows.map((row) => row.key)));
-  const other = visible.filter((row) => !assigned.has(row.key));
-  const allGroups = [
-    ...groups,
-    ...(other.length
-      ? [
-          {
-            key: "other",
-            label: "Остальные строки · вне распределения",
-            amount: null,
-            share: null,
-            rows: other,
-          },
-        ]
-      : []),
-  ];
-  const top = risk?.top_positions;
-  const topReason = top
-    ? unsupportedMetricReason(top.support.status, top.support.reason_codes)
-    : null;
-  return (
-    <SheetSection
-      actions={<Link to={`/v2/close?month=${monthId}`}>Данные отчётного месяца →</Link>}
-      eyebrow="Структура"
-      id="capital-holdings-title"
-      title="Счета и позиции"
-    >
-      <div className={capitalStyles.filterBar}>
-        <fieldset className={capitalStyles.groupSwitch} aria-label="Группировка позиций">
-          <button
-            type="button"
-            aria-pressed={mode === "account"}
-            onClick={() => setMode("account")}
-          >
-            По счетам
-          </button>
-          <button
-            type="button"
-            aria-pressed={mode === "risk_class"}
-            onClick={() => setMode("risk_class")}
-          >
-            По классам
-          </button>
-        </fieldset>
-        {filter ? (
-          <>
-            <span>Фильтр: {filter.label}</span>
-            <button onClick={resetFilter} type="button">
-              Сбросить
-            </button>
-          </>
-        ) : null}
-      </div>
-      {!risk ? (
-        <UiV2WidgetState retry={retryRisk} />
-      ) : unsupported ? (
-        <UiV2WidgetState title={unsupported} />
-      ) : null}
-      {Object.entries(lists)
-        .filter(([, list]) => !list.ready)
-        .map(([kind, list]) => (
-          <div key={kind}>
-            <h3>{kind === "position" ? "Позиции" : kind === "cash" ? "Деньги" : "Вклады"}</h3>
-            <UiV2WidgetState retry={list.retry} />
-          </div>
-        ))}
-      <div className={capitalStyles.holdingGroups}>
-        {allGroups.map((group, index) => (
-          <details
-            className={capitalStyles.holdingGroup}
-            data-testid="capital-holding-group"
-            key={`${mode}:${group.key}`}
-            open={filter ? group.rows.length > 0 : index === 0}
-          >
-            <summary
-              className={capitalStyles.accountSummary}
-              data-testid={
-                mode === "account" && group.key !== "other"
-                  ? `capital-bucket-${group.key}`
-                  : undefined
-              }
-            >
-              <strong>{group.label}</strong>
-              <span className={sheet.amount} title={group.amount ? money(group.amount) : undefined}>
-                {group.amount ? whole(group.amount) : "—"}
-              </span>
-              <span className={sheet.share}>
-                {formatPercent(group.share, { digits: 1, share: true })}
-              </span>
-            </summary>
-            <ul className={capitalStyles.holdingList}>
-              {(expanded[`${mode}:${group.key}`] ? group.rows : group.rows.slice(0, 3)).map(
-                (row) => {
-                  const backParams = new URLSearchParams(location.search);
-                  const returnFilter =
-                    filter ??
-                    (group.key === "other"
-                      ? null
-                      : { kind: mode, value: group.key, label: group.label });
-                  if (returnFilter) {
-                    backParams.set("holding_kind", returnFilter.kind);
-                    backParams.set("holding_value", returnFilter.value);
-                    backParams.set("holding_label", returnFilter.label.slice(0, 80));
-                  } else
-                    for (const key of ["holding_kind", "holding_value", "holding_label"])
-                      backParams.delete(key);
-                  const target = holdingReturnsNavigation(
-                    row,
-                    `${location.pathname}${backParams.size ? `?${backParams}` : ""}`,
-                  );
-                  return (
-                    <li
-                      className={capitalStyles.holdingRow}
-                      data-included={row.includeInCapital ? "true" : "false"}
-                      data-testid={`capital-holding-${row.key}`}
-                      key={row.key}
-                    >
-                      <div className={capitalStyles.holdingMain}>
-                        {target.href ? (
-                          <Link className={capitalStyles.holdingName} to={target.href}>
-                            {row.name}
-                          </Link>
-                        ) : (
-                          <span
-                            className={capitalStyles.holdingName}
-                            title={target.reason ?? undefined}
-                          >
-                            {row.name}
-                          </span>
-                        )}
-                        <span className={capitalStyles.holdingMeta}>
-                          {holdingContextLabel(row)}
-                          {row.name === "Без названия" && row.isin ? ` · ${row.isin}` : ""}
-                          {(mode === "risk_class" || group.key === "other") && row.accountName
-                            ? ` · ${row.accountName}`
-                            : ""}
-                        </span>
-                        {!row.includeInCapital ? (
-                          <span className={capitalStyles.holdingMeta}>
-                            не входит в ликвидный капитал
-                          </span>
-                        ) : null}
-                      </div>
-                      <strong
-                        className={`${sheet.amount} ${capitalStyles.holdingAmount}`}
-                        title={money(row.amount)}
-                      >
-                        {whole(row.amount)}
-                      </strong>
-                    </li>
-                  );
-                },
-              )}
-            </ul>
-            {group.rows.length > 3 ? (
-              <button
-                className={capitalStyles.moreHoldings}
-                type="button"
-                onClick={() =>
-                  setExpanded((old) => ({
-                    ...old,
-                    [`${mode}:${group.key}`]: !old[`${mode}:${group.key}`],
-                  }))
-                }
-              >
-                {expanded[`${mode}:${group.key}`]
-                  ? "Свернуть"
-                  : remainingPositions(group.rows.length - 3)}
-              </button>
-            ) : null}
-          </details>
-        ))}
-      </div>
-      {visible.length === 0 && Object.values(lists).every((list) => list.ready) ? (
-        <p className={sheet.muted}>
-          {filter ? "В фильтре нет строк." : "В закрытом отчёте нет строк капитала."}
-        </p>
-      ) : null}
-      {metric && !unsupported ? (
-        <Limits
-          metric={{
-            ...metric,
-            support: {
-              ...metric.support,
-              reason_codes: metric.support.reason_codes.filter(
-                (reason) => mode !== "account" || reason !== "cash_not_account_linked",
-              ),
-            },
-          }}
-          title={mode === "account" ? "По счетам" : "По классам активов"}
-        />
-      ) : null}
-      <p className={sheet.gapNote} data-testid="capital-top-summary">
-        Крупнейшие позиции:{" "}
-        {top && !topReason ? (
-          <>
-            топ-{top.top_n} — <span title={money(top.top_amount)}>{whole(top.top_amount)}</span> ·{" "}
-            {formatPercent(top.top_share_pct, { digits: 1, share: true })}
-          </>
-        ) : (
-          (topReason ?? "Данные временно недоступны")
-        )}
-      </p>
-    </SheetSection>
-  );
-}
-
 export default function UiV2CapitalPage() {
-  const [params] = useSearchParams();
-  const [filter, setFilter] = useState<HoldingFilter>(() => {
+  const [params, setParams] = useSearchParams();
+  const filter = useMemo<HoldingFilter>(() => {
     const kind = params.get("holding_kind"),
       value = params.get("holding_value"),
       label = params.get("holding_label");
@@ -914,20 +527,27 @@ export default function UiV2CapitalPage() {
     if (kind === "account" && (/^account:[1-9]\d*$/.test(value) || value === UNASSIGNED_CASH_KEY))
       return { kind, value, label };
     return null;
-  });
+  }, [params]);
 
   const monthsQuery = useQuery({
     queryKey: queryKeys.months,
     queryFn: ({ signal }) => listMonths(signal),
   });
   const months = useMemo(() => sortReportingMonths(monthsQuery.data ?? []), [monthsQuery.data]);
-  const { latestClosed } = selectNewestDraftAfterLatestClosed(months);
-  const closedId = latestClosed?.id ?? null;
+  const latestClosed = latestClosedMonth(months);
+  const month = selectedReport(months, params);
+  const latest = month != null && month.id === latestClosed?.id;
+  const closedId = month?.id ?? null;
   const closed = closedId !== null;
-  const previousClosedId = months.filter((month) => month.status === "closed")[1]?.id ?? null;
-
+  const previous = months.find(
+    (m) => m.status === "closed" && month && reportIndex(m) < reportIndex(month),
+  );
+  const previousClosedId = previous?.id ?? null;
+  const { hash } = useLocation();
+  const showChange = hash === "#capital-change-title";
+  const historicalChange = showChange && !latest;
   const comparisonQuery = useQuery({
-    enabled: closed,
+    enabled: latest,
     queryKey: queryKeys.closedReportComparisonBasic,
     queryFn: ({ signal }) => getClosedReportComparison(signal, false),
   });
@@ -943,26 +563,26 @@ export default function UiV2CapitalPage() {
   });
   const dashboardQuery = useQuery({
     enabled: closed,
-    queryKey: queryKeys.dashboardBasic(closedId),
-    queryFn: ({ signal }) => getDashboard(closedId as number, signal, false),
+    queryKey: historicalChange ? queryKeys.dashboard(closedId) : queryKeys.dashboardBasic(closedId),
+    queryFn: ({ signal }) => getDashboard(closedId as number, signal, historicalChange),
   });
   const cashQuery = useQuery({
-    enabled: closed,
+    enabled: closed && !showChange,
     queryKey: queryKeys.cashBalances(closedId),
     queryFn: ({ signal }) => listCashBalances(closedId as number, signal),
   });
   const depositsQuery = useQuery({
-    enabled: closed,
+    enabled: closed && !showChange,
     queryKey: queryKeys.deposits(closedId),
     queryFn: ({ signal }) => listDeposits(closedId as number, signal),
   });
   const positionsQuery = useQuery({
-    enabled: closed,
+    enabled: closed && !showChange,
     queryKey: queryKeys.positions(closedId),
     queryFn: ({ signal }) => listPositions(closedId as number, undefined, signal),
   });
   const propertiesQuery = useQuery({
-    enabled: closed,
+    enabled: closed && !showChange,
     queryKey: queryKeys.properties(closedId),
     queryFn: ({ signal }) => listProperties(closedId as number, signal),
   });
@@ -971,38 +591,36 @@ export default function UiV2CapitalPage() {
     queryFn: ({ signal }) => listAccounts(signal),
   });
   const instrumentsQuery = useQuery({
+    enabled: !showChange,
     queryKey: queryKeys.instruments,
     queryFn: ({ signal }) => listInstruments({}, signal),
   });
 
   const monthsReady = isQueryReady(monthsQuery);
   const comparisonReady =
+    latest &&
     isQueryReady(comparisonQuery) &&
     comparisonQuery.data?.comparison_basis === "latest_closed_to_previous_closed" &&
     comparisonQuery.data.current?.reporting_month_id === closedId &&
     (comparisonQuery.data.previous?.reporting_month_id ?? null) === previousClosedId;
+  const history =
+    compositionQuery.data?.points.filter((p) => month && reportIndex(p) <= reportIndex(month)) ??
+    [];
+  const snapshot = history.at(-1);
   const compositionReady =
     isQueryReady(compositionQuery) &&
-    compositionQuery.data?.points.at(-1)?.reporting_month_id === closedId;
+    snapshot?.reporting_month_id === closedId &&
+    snapshot.snapshot_date === month?.snapshot_date;
   const riskReady =
     isQueryReady(riskQuery) &&
     riskQuery.data?.reporting_month_id === closedId &&
-    riskQuery.data.as_of_date === latestClosed?.snapshot_date;
+    riskQuery.data.as_of_date === month?.snapshot_date;
   const dashboardReady =
     isQueryReady(dashboardQuery) && dashboardQuery.data?.month?.id === closedId;
   const accountsReady = isQueryReady(accountsQuery);
   const instrumentsReady = isQueryReady(instrumentsQuery);
-  // The allocation section follows the explanation even before its data arrives.
-  const explanation = useNearViewport(
-    comparisonReady && !compositionQuery.isPending && !accountsQuery.isPending,
-  );
-  const { hash, search } = useLocation();
-  const allocationQuery = new URLSearchParams(search);
-  if (latestClosed && !allocationQuery.has("month"))
-    allocationQuery.set("month", String(latestClosed.id));
-  const showChange = hash === "#capital-change-title";
   const capitalChangeQuery = useQuery({
-    enabled: (showChange || explanation.near) && closed && monthsReady && comparisonReady,
+    enabled: showChange && latest && monthsReady && comparisonReady,
     queryKey: queryKeys.closedReportComparison,
     queryFn: ({ signal }) => getClosedReportComparison(signal),
   });
@@ -1016,8 +634,16 @@ export default function UiV2CapitalPage() {
     capitalChangeQuery.data.capital_change?.previous_reporting_month_id === previousClosedId
       ? capitalChangeQuery.data
       : undefined;
-  const loadingChange =
-    comparisonQuery.isFetching || (comparisonReady && capitalChangeQuery.isFetching);
+  const historical =
+    historicalChange && dashboardReady ? dashboardQuery.data?.summary?.capital_change : null;
+  const monthly =
+    historical?.reporting_month_id === closedId &&
+    historical.previous_reporting_month_id === previousClosedId
+      ? historical
+      : change?.capital_change;
+  const loadingChange = historicalChange
+    ? dashboardQuery.isFetching
+    : comparisonQuery.isFetching || (comparisonReady && capitalChangeQuery.isFetching);
   const lastHash = useRef(hash);
   useEffect(() => {
     if (!monthsReady || (showChange && loadingChange)) return;
@@ -1051,14 +677,16 @@ export default function UiV2CapitalPage() {
     () =>
       buildHoldingRows({
         accounts: accountsQuery.data ?? [],
-        cash: cashQuery.data ?? [],
-        deposits: depositsQuery.data ?? [],
+        cash: cashReady ? (cashQuery.data ?? []) : [],
+        deposits: depositsReady ? (depositsQuery.data ?? []) : [],
         instruments: instrumentsQuery.data ?? [],
         positions: positionsReady ? (positionsQuery.data ?? []) : [],
       }),
     [
       accountsQuery.data,
+      cashReady,
       cashQuery.data,
+      depositsReady,
       depositsQuery.data,
       instrumentsQuery.data,
       positionsQuery.data,
@@ -1066,12 +694,11 @@ export default function UiV2CapitalPage() {
     ],
   );
 
-  const pickRiskClass = (value: string) => {
-    if (isRiskAssetClass(value))
-      setFilter({ kind: "risk_class", value, label: ASSET_CLASS_LABELS[value] });
-  };
-  const resetFilter = () => setFilter(null);
-
+  function resetFilter() {
+    const next = new URLSearchParams(params);
+    for (const key of ["holding_kind", "holding_label", "holding_value"]) next.delete(key);
+    setParams(next, { replace: true, preventScrollReset: true });
+  }
   let content: ReactNode;
   if (monthsQuery.isError) {
     content = (
@@ -1079,7 +706,13 @@ export default function UiV2CapitalPage() {
     );
   } else if (!monthsReady) {
     content = <UiV2Loading label="Проверяем последний закрытый отчёт…" />;
-  } else if (!latestClosed) {
+  } else if (!month && params.has("month")) {
+    content = (
+      <UiV2Notice title="Закрытый отчёт не найден">
+        <Link to="/v2/reports">Все месяцы →</Link>
+      </UiV2Notice>
+    );
+  } else if (!month) {
     content = (
       <UiV2Notice title="Закрой первый отчёт">
         <Link to="/v2/close">Закрой первый месяц →</Link>
@@ -1088,102 +721,105 @@ export default function UiV2CapitalPage() {
   } else {
     const mortgage = dashboardReady ? (dashboardQuery.data?.mortgage ?? null) : null;
     const risk = riskReady ? riskQuery.data : undefined;
+    const current = latest ? comparison?.current : compositionReady ? snapshot : null;
     content = (
       <div className={sheet.sheet}>
-        <section
-          aria-label="Капитал и его состав"
-          className={`${sheet.section} ${capitalStyles.top}`}
-        >
-          <Hero
-            comparison={comparison}
-            loading={comparisonQuery.isPending || comparisonQuery.isFetching}
-            ready={comparisonReady}
-            retry={() => void comparisonQuery.refetch()}
-          />
-          <CompositionOverTime
-            assetClasses={compositionReady ? (compositionQuery.data?.asset_classes ?? []) : []}
-            points={compositionReady ? (compositionQuery.data?.points ?? []) : []}
-            ready={compositionReady}
-            retry={() => void compositionQuery.refetch()}
-          />
-        </section>
-        {accountsReady ? (
-          <CapitalDraftValuation months={months} accounts={accountsQuery.data ?? []} />
-        ) : null}
-        {change ? (
-          <CapitalChange comparison={change} />
-        ) : showChange ? (
-          <div id="capital-change-title">
-            {loadingChange ? (
-              <UiV2Loading label="Загружаем изменение капитала…" />
-            ) : (
-              <UiV2WidgetState
-                title={
-                  comparisonQuery.isError || capitalChangeQuery.isError
-                    ? "Не удалось загрузить изменение капитала"
-                    : "Нет данных для сравнения месяцев"
-                }
-                retry={() =>
-                  void (comparisonReady ? capitalChangeQuery.refetch() : comparisonQuery.refetch())
-                }
-              />
-            )}
-          </div>
-        ) : null}
-        <SheetSection
-          sectionRef={explanation.ref}
-          eyebrow="Структура · ликвидные активы"
-          id="capital-allocation-title"
-          title="По классам активов"
-        >
-          {!riskReady ? (
-            <UiV2WidgetState retry={() => void riskQuery.refetch()} />
-          ) : risk?.allocation_by_asset_class.support.status === "supported" &&
-            risk.allocation_by_asset_class.items.every((item) =>
-              isZeroAmount(item.amount.amount),
-            ) ? (
-            <p className={sheet.muted}>Ненулевых строк нет.</p>
-          ) : (
-            <ClassAllocation
-              metric={
-                risk
-                  ? {
-                      ...risk.allocation_by_asset_class,
-                      items: risk.allocation_by_asset_class.items.filter(
-                        (item) => !isZeroAmount(item.amount.amount),
-                      ),
-                    }
-                  : undefined
-              }
-              onSelect={pickRiskClass}
-              selected={filter?.kind === "risk_class" ? filter.value : null}
-            />
-          )}
-        </SheetSection>
-        <HoldingsBlock
-          filter={filter}
-          risk={risk}
-          retryRisk={() => void riskQuery.refetch()}
-          lists={{
-            cash: { ready: cashReady, retry: () => void cashQuery.refetch() },
-            deposit: { ready: depositsReady, retry: () => void depositsQuery.refetch() },
-            position: { ready: positionsReady, retry: () => void positionsQuery.refetch() },
-          }}
-          monthId={latestClosed.id}
-          resetFilter={resetFilter}
-          rows={holdingRows}
-        />
-        {propertiesQuery.isError || (propertiesReady && (propertiesQuery.data?.length ?? 0) > 0) ? (
-          <PropertyBlock
-            mortgage={mortgage}
-            capitalCoverage={
-              dashboardReady ? dashboardQuery.data?.kpis?.portfolio_source_coverage : undefined
+        {showChange ? (
+          <PortfolioChange
+            key={month.id}
+            month={month}
+            current={current}
+            points={compositionReady ? history : []}
+            risk={risk}
+            comparison={change}
+            hasMonthly={!!monthly}
+            failed={
+              historicalChange
+                ? dashboardQuery.isError
+                : comparisonQuery.isError || capitalChangeQuery.isError
             }
-            properties={propertiesReady ? (propertiesQuery.data ?? []) : []}
-            ready={propertiesReady}
-            retry={() => void propertiesQuery.refetch()}
+            deltas={
+              change?.asset_class_deltas ??
+              (historicalChange && dashboardReady
+                ? dashboardQuery.data?.asset_allocation_delta
+                : undefined)
+            }
+            monthly={(basis) =>
+              monthly && (
+                <CapitalChange
+                  current={month}
+                  change={monthly}
+                  basis={basis}
+                  spending={change?.spending_context}
+                />
+              )
+            }
+            loading={loadingChange}
+            retry={() =>
+              void (
+                historicalChange
+                  ? dashboardQuery
+                  : comparisonReady
+                    ? capitalChangeQuery
+                    : comparisonQuery
+              ).refetch()
+            }
           />
-        ) : null}
+        ) : (
+          <>
+            <CapitalMetrics
+              key={month.id}
+              month={month}
+              current={current}
+              comparison={comparison}
+              risk={risk}
+              rows={holdingRows}
+              loading={latest ? comparisonQuery.isFetching : compositionQuery.isFetching}
+              retry={() => void (latest ? comparisonQuery : compositionQuery).refetch()}
+            >
+              <CompositionOverTime
+                assetClasses={compositionReady ? (compositionQuery.data?.asset_classes ?? []) : []}
+                points={compositionReady ? history : []}
+                ready={compositionReady}
+                retry={() => void compositionQuery.refetch()}
+              />
+            </CapitalMetrics>
+            <HoldingsTable
+              filter={filter}
+              risk={risk}
+              retryRisk={() => void riskQuery.refetch()}
+              lists={{
+                cash: { ready: cashReady, retry: () => void cashQuery.refetch() },
+                deposit: { ready: depositsReady, retry: () => void depositsQuery.refetch() },
+                position: { ready: positionsReady, retry: () => void positionsQuery.refetch() },
+              }}
+              month={month}
+              resetFilter={resetFilter}
+              rows={holdingRows}
+            />
+            <div className={sheet.sectionActions}>
+              <Link to={`/v2/close?month=${month.id}`}>Данные отчётного месяца →</Link>
+              <Link to={`/v2/capital/allocation?month=${month.id}`}>
+                Доли, выплаты и погашения →
+              </Link>
+            </div>
+            {latest && accountsReady && (
+              <CapitalDraftValuation months={months} accounts={accountsQuery.data ?? []} />
+            )}
+            {propertiesQuery.isError ||
+            (propertiesReady && (propertiesQuery.data?.length ?? 0) > 0) ? (
+              <PropertyBlock
+                mortgage={mortgage}
+                capitalCoverage={
+                  dashboardReady ? dashboardQuery.data?.kpis?.portfolio_source_coverage : undefined
+                }
+                properties={propertiesReady ? (propertiesQuery.data ?? []) : []}
+                ready={propertiesReady}
+                retry={() => void propertiesQuery.refetch()}
+              />
+            ) : null}
+          </>
+        )}
       </div>
     );
   }
@@ -1192,24 +828,7 @@ export default function UiV2CapitalPage() {
     <UiV2Shell
       active="capital"
       busy={!monthsReady}
-      header={
-        <ClosedReportTitle
-          title="Портфель"
-          month={monthsReady ? latestClosed : null}
-          links={
-            <>
-              <Link
-                to={`/v2/capital/allocation${allocationQuery.size ? `?${allocationQuery}` : ""}`}
-              >
-                Распределение
-              </Link>
-              {latestClosed && (
-                <Link to={monthReturnsPath(latestClosed)}>Доходность за месяц →</Link>
-              )}
-            </>
-          }
-        />
-      }
+      header={<PortfolioTitle month={monthsReady ? month : null} months={months} />}
     >
       {content}
       {monthsReady && accountsReady && !latestClosed ? (

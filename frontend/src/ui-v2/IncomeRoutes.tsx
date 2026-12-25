@@ -11,6 +11,7 @@ import { formatDate } from "../lib/format";
 import { fromKopecks } from "../lib/money";
 import { ReviewDecision, minorInput, minorText } from "./ReviewDecision";
 import styles from "./UiV2CapitalPerformance.module.css";
+import { availableReserve } from "./availableReserve";
 
 const labels: Record<string, string> = {
   coupon: "Купон",
@@ -37,30 +38,13 @@ function Reserve({ monthId }: { monthId: number }) {
     retry: false,
   });
   const data = query.data;
-  let known = 0n;
-  let partial = false;
-  let evidence = false;
-  for (const row of data?.records ?? []) {
-    if (row.purpose === "unknown" || row.access === "unknown") {
-      partial = true;
-      continue;
-    }
-    if (row.access !== "immediate" || !["obligation", "liquid_reserve"].includes(row.purpose))
-      continue;
-    const free =
-      row.purpose === "obligation" ? row.free_after_obligation_kopecks : row.balance_kopecks;
-    if (free === null || !Number.isSafeInteger(free)) partial = true;
-    else {
-      known += BigInt(free);
-      evidence = true;
-    }
-  }
+  const { known, partial } = availableReserve(data);
   return (
     <div className={styles.metricCard}>
       <strong>Доступный резерв {data?.as_of && `на ${formatDate(data.as_of)}`}</strong>
       {query.isPending ? (
         <p>Проверяем остатки…</p>
-      ) : !data?.as_of || !data.records.length || query.isError || (partial && !evidence) ? (
+      ) : query.isError || known === null ? (
         <p>Нет подтверждённого остатка.</p>
       ) : (
         <p>
