@@ -144,7 +144,8 @@ test("synthetic real-backend spanning statement: explicit month scope survives n
   // be selected or written through the February workspace.
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`/v2/data/payouts?month=${february.id}#statement-import`);
-  await expect(page.getByRole("heading", { level: 1, name: "Выплаты" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Доходы" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Выплаты", exact: true })).toBeVisible();
   await expect(page.getByLabel("Отчётный месяц")).toHaveValue(String(february.id));
   await expect(page.locator("#statement-import")).toBeVisible();
   await page.setInputFiles("#statement-file", SYNTHETIC_LEGACY_PDF);

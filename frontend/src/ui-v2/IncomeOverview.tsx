@@ -262,6 +262,8 @@ export function IncomeOverview({
   coverage,
   ladder,
   loading,
+  ladderLoading,
+  coverageLoading,
   retry,
 }: {
   month: ReportingMonth;
@@ -270,6 +272,8 @@ export function IncomeOverview({
   coverage?: IncomePlanCoverage;
   ladder?: CashFlowLadder;
   loading: boolean;
+  coverageLoading: boolean;
+  ladderLoading: boolean;
   retry: () => void;
 }) {
   const [mode, setMode] = useState<keyof typeof titles>("income");
@@ -333,7 +337,9 @@ export function IncomeOverview({
               window.months_observed +
               " из 12 мес." +
               (window.estimate_months ? " · с оценкой" : "")
-            : "Нет данных",
+            : loading
+              ? "Загружаем доходы…"
+              : "Нет данных",
         },
         {
           label: "Покрытие расходов",
@@ -341,7 +347,9 @@ export function IncomeOverview({
           selected: covering,
           onSelect: () => setMode("coverage"),
           value: pct(actualPct),
-          note: `Обязательных · прогноз ${pct(base ? coverage?.coverage_pct : null)}`,
+          note: coverageLoading
+            ? "Проверяем покрытие…"
+            : `Обязательных · прогноз ${pct(base ? coverage?.coverage_pct : null)}`,
         },
         {
           label: "Ждём за 30 дней",
@@ -373,7 +381,9 @@ export function IncomeOverview({
               (upcoming.deposit_interest_estimate
                 ? ` + ≈ ${whole(upcoming.deposit_interest_estimate)} по вкладам`
                 : "")
-            : "Нет данных",
+            : ladderLoading
+              ? "Загружаем выплаты…"
+              : "Нет данных",
         },
       ]}
     >
@@ -397,10 +407,16 @@ export function IncomeOverview({
             </Segmented>
           )}
         </div>
-        {loading && !forecast ? (
+        {forecast && ladderLoading ? (
+          <UiV2Loading label="Загружаем прогноз…" />
+        ) : covering && coverageLoading ? (
+          <UiV2Loading label="Проверяем покрытие расходов…" />
+        ) : loading && !forecast ? (
           <UiV2Loading label="Загружаем доходы…" />
         ) : !forecast && !data ? (
           <UiV2WidgetState title="Доходы временно недоступны" retry={retry} />
+        ) : covering && !coverage ? (
+          <UiV2WidgetState title="Покрытие расходов временно недоступно" />
         ) : covering && !base ? (
           <UiV2WidgetState title="Для расчёта нужны положительные обязательные расходы" />
         ) : columns.length &&
@@ -441,8 +457,12 @@ export function IncomeOverview({
               </>
             ) : (
               <>
-                Факт по месяцам · Среднее за {window?.months_observed} из 12 мес. с распределённой
-                премией · {whole(window?.monthly_average, "—")}
+                Факт по месяцам · Среднее за {window?.months_observed} из 12 мес.
+                {window?.bonus_smoothed_monthly &&
+                toKopecks(window.bonus_smoothed_monthly.amount) !== 0n
+                  ? " с распределённой премией"
+                  : ""}{" "}
+                · {whole(window?.monthly_average, "—")}
               </>
             )}
           </div>

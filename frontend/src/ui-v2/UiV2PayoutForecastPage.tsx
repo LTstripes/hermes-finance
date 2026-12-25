@@ -67,7 +67,9 @@ import {
   isPayoutExecutionActive,
   type PayoutExecutionResult,
 } from "./payoutExecution";
-import { DataMonthContext, UiV2DataFrame } from "./UiV2DataShell";
+import { DataMonthContext } from "./UiV2DataShell";
+import { UiV2Shell } from "./UiV2Shell";
+import { IncomeTabs } from "./IncomeTabs";
 import styles from "./UiV2PayoutForecast.module.css";
 import { isQueryReady, UiV2Loading, UiV2Notice } from "./UiV2StateBlocks";
 import { UiV2StatementImportSection } from "./UiV2StatementImportSection";
@@ -280,6 +282,7 @@ function PayoutForecastTool({
 }) {
   const client = useQueryClient();
   const alive = useRef(true);
+  const [params] = useSearchParams();
   const readHint = useId();
   const readDescription = (
     <p id={readHint} className={styles.readHint}>
@@ -1119,7 +1122,11 @@ function PayoutForecastTool({
       <section aria-label="Основной прогноз" className={styles.overview}>
         <div className={styles.heading}>
           <div>
-            <h2>Прогноз на 12 месяцев</h2>
+            <h2>
+              {version === "v1" && params.get("payoutRange") === "30"
+                ? "Прогноз на 30 дней"
+                : "Прогноз на 12 месяцев"}
+            </h2>
           </div>
           <div className="toolbar">
             <Button
@@ -1140,36 +1147,9 @@ function PayoutForecastTool({
             </Button>
           </div>
         </div>
-        {readDescription}
-        <dl className={styles.totals}>
-          <div>
-            <dt>Прогноз дохода · купоны и дивиденды</dt>
-            <dd>
-              ≈{" "}
-              {calendarLoaded
-                ? calendarTotal(calendar.flatMap((entry) => [entry.coupon, entry.dividend]))
-                : "Не определён"}
-            </dd>
-          </div>
-          <div>
-            <dt>Возврат номинала · не доход</dt>
-            <dd>
-              {calendarLoaded
-                ? calendarTotal(calendar.map((entry) => entry.redemption))
-                : "Не определён"}
-            </dd>
-          </div>
-        </dl>
         <p className="muted tiny">
           Приблизительно · от снимка {formatDate(month.snapshot_date)} ·{" "}
-          {currentForecast ? "" : dateLabel} Личный налог по выплатам T-Invest не учтён.
-        </p>
-        <p className={styles.composition}>
-          Купоны{" "}
-          {calendarLoaded ? calendarTotal(calendar.map((entry) => entry.coupon)) : "Не определён"}
-          {" / "}дивиденды{" "}
-          {calendarLoaded ? calendarTotal(calendar.map((entry) => entry.dividend)) : "Не определён"}
-          {" / "}возврат номинала (не доход)
+          {currentForecast ? "" : dateLabel} без вычета личного налога.
         </p>
         {attention.length ? (
           <section className={styles.attention} aria-label="Требует внимания" role="status">
@@ -1210,6 +1190,14 @@ function PayoutForecastTool({
       </section>
       <div id="payout-forecast-details" hidden={!detailsOpen} className={styles.diagnostics}>
         <h2>Подробности прогноза</h2>
+        {readDescription}
+        <p className={styles.composition}>
+          За 12 месяцев · купоны{" "}
+          {calendarLoaded ? calendarTotal(calendar.map((entry) => entry.coupon)) : "Не определён"}
+          {" / "}дивиденды{" "}
+          {calendarLoaded ? calendarTotal(calendar.map((entry) => entry.dividend)) : "Не определён"}
+        </p>
+        <p>Личный налог по выплатам T-Invest не учтён.</p>
         <p>
           Проверка в Т-Инвестициях получает предпросмотр; применение выбранных событий требует
           подтверждения.
@@ -1660,84 +1648,87 @@ export default function UiV2PayoutForecastPage() {
   }, [months.data]);
 
   return (
-    <UiV2DataFrame active="payouts" title="Выплаты" monthId={month?.id}>
-      <div className={styles.context}>
-        <label htmlFor="payout-forecast-month">Отчётный месяц</label>
-        <select
-          disabled={payoutWriteActive || statementWriteActive}
-          id="payout-forecast-month"
-          value={month?.id ?? ""}
-          onChange={(event) =>
-            navigate(
-              `${location.pathname}?${withSelectedReturnMonth(reportParams, Number(event.target.value))}${location.hash}`,
-            )
-          }
-        >
-          <option value="" disabled>
-            Выбери месяц
-          </option>
-          {(months.data ?? []).map((row) => (
-            <option key={row.id} value={row.id}>
-              {formatMonth(row.year, row.month)}
-            </option>
-          ))}
-        </select>
-        {latestClosed && !close && (
-          <Link to={`${location.pathname}?${alternateForecastParams}`}>
-            {currentForecast ? "Прогноз на момент закрытия" : "Текущий прогноз"}
-          </Link>
-        )}
-        {returnPath ? <Link to={returnPath}>Вернуться к закрытию</Link> : null}
-        {!returnPath && close ? (
-          <span className="muted tiny" role="status">
-            Контекст закрытия относится к другому месяцу и скрыт.
-          </span>
-        ) : null}
-      </div>
-      {months.isError ? (
-        <UiV2Notice title="Не удалось загрузить месяцы" retry={() => void months.refetch()}>
-          Попробуй перечитать список.
-        </UiV2Notice>
-      ) : !isQueryReady(months) ? (
-        <UiV2Loading label="Загружаем месяцы…" />
-      ) : !month ? (
-        <UiV2Notice title="Месяц не выбран">
-          Выбери доступный месяц.
-          {monthOptions.fallback
-            ? ` Последний доступный: ${formatMonth(monthOptions.fallback.year, monthOptions.fallback.month)}.`
-            : ""}
-        </UiV2Notice>
-      ) : (
-        <>
-          <DataMonthContext month={month} automatic={selection.kind === "automatic"} />
-          <div inert={statementWriteActive}>
-            <PayoutForecastTool
-              key={`${month.id}:${reportParams}`}
-              monthId={month.id}
-              currentForecast={currentForecast}
-              onApplyingChange={setPayoutWriteActive}
-              close={close && close.monthId === month.id ? close : null}
-            />
-          </div>
-          <details
-            className={styles.individual}
-            id="statement-import"
-            inert={payoutWriteActive}
-            key={month.id}
-            ref={statementDisclosure}
+    <UiV2Shell showRefresh={false} active="income" header={<h1>Доходы</h1>}>
+      <IncomeTabs active="payouts" monthId={month?.id} />
+      <section aria-label="Выплаты">
+        <div className={styles.context}>
+          <label htmlFor="payout-forecast-month">Отчётный месяц</label>
+          <select
+            disabled={payoutWriteActive || statementWriteActive}
+            id="payout-forecast-month"
+            value={month?.id ?? ""}
+            onChange={(event) =>
+              navigate(
+                `${location.pathname}?${withSelectedReturnMonth(reportParams, Number(event.target.value))}${location.hash}`,
+              )
+            }
           >
-            <summary>Импорт выписок (старый)</summary>
-            <UiV2StatementImportSection
-              closeStepActive={closeStepActive}
-              month={month}
-              onApplyingChange={setStatementWriteActive}
-              onOutcome={handleStatementOutcome}
-              outcome={statementOutcome}
-              returnPath={returnPath}
-            />
-          </details>
-        </>
-      )}
-    </UiV2DataFrame>
+            <option value="" disabled>
+              Выбери месяц
+            </option>
+            {(months.data ?? []).map((row) => (
+              <option key={row.id} value={row.id}>
+                {formatMonth(row.year, row.month)}
+              </option>
+            ))}
+          </select>
+          {latestClosed && !close && (
+            <Link to={`${location.pathname}?${alternateForecastParams}`}>
+              {currentForecast ? "Прогноз на момент закрытия" : "Текущий прогноз"}
+            </Link>
+          )}
+          {returnPath ? <Link to={returnPath}>Вернуться к закрытию</Link> : null}
+          {!returnPath && close ? (
+            <span className="muted tiny" role="status">
+              Контекст закрытия относится к другому месяцу и скрыт.
+            </span>
+          ) : null}
+        </div>
+        {months.isError ? (
+          <UiV2Notice title="Не удалось загрузить месяцы" retry={() => void months.refetch()}>
+            Попробуй перечитать список.
+          </UiV2Notice>
+        ) : !isQueryReady(months) ? (
+          <UiV2Loading label="Загружаем месяцы…" />
+        ) : !month ? (
+          <UiV2Notice title="Месяц не выбран">
+            Выбери доступный месяц.
+            {monthOptions.fallback
+              ? ` Последний доступный: ${formatMonth(monthOptions.fallback.year, monthOptions.fallback.month)}.`
+              : ""}
+          </UiV2Notice>
+        ) : (
+          <>
+            <DataMonthContext month={month} automatic={selection.kind === "automatic"} />
+            <div inert={statementWriteActive}>
+              <PayoutForecastTool
+                key={`${month.id}:${reportParams}`}
+                monthId={month.id}
+                currentForecast={currentForecast}
+                onApplyingChange={setPayoutWriteActive}
+                close={close && close.monthId === month.id ? close : null}
+              />
+            </div>
+            <details
+              className={styles.individual}
+              id="statement-import"
+              inert={payoutWriteActive}
+              key={month.id}
+              ref={statementDisclosure}
+            >
+              <summary>Импорт выписок (старый)</summary>
+              <UiV2StatementImportSection
+                closeStepActive={closeStepActive}
+                month={month}
+                onApplyingChange={setStatementWriteActive}
+                onOutcome={handleStatementOutcome}
+                outcome={statementOutcome}
+                returnPath={returnPath}
+              />
+            </details>
+          </>
+        )}
+      </section>
+    </UiV2Shell>
   );
 }

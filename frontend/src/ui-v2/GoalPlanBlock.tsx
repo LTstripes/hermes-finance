@@ -277,7 +277,7 @@ function PlanResult({
         <div className="goal-card__values goal-plan-results">
           {plan.achievement_date ? (
             <DataValue
-              label="Достигнете"
+              label="Ориентир"
               value={new Intl.DateTimeFormat("ru-RU", {
                 month: "long",
                 year: "numeric",

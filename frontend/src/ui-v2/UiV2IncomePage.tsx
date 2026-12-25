@@ -1,8 +1,8 @@
 import { DepositEstimates } from "./DepositEstimates";
 import { Segmented } from "./SelectionIndicator";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { type ReactNode, useMemo, useState, useEffect } from "react";
+import { Link, useLocation, useSearchParams } from "react-router";
 
 import { getPassiveIncomeHistory } from "../api/analytics";
 import { getCashFlowLadder } from "../api/cashFlowLadder";
@@ -253,6 +253,7 @@ function PassiveSection({
   historyReady,
   factHistory,
   factReady,
+  factLoading,
   goal,
   selectedMonth,
   closedMonths,
@@ -265,6 +266,7 @@ function PassiveSection({
   historyReady: boolean;
   factHistory: PassiveIncomeHistory | undefined;
   factReady: boolean;
+  factLoading: boolean;
   goal: MoneyValue | null;
   selectedMonth: ReportingMonth | null;
   closedMonths: ReportingMonth[];
@@ -342,6 +344,8 @@ function PassiveSection({
           />
           {!selectionValid ? (
             <UiV2WidgetState title="Выбери только закрытый отчёт для фактической разбивки" />
+          ) : factLoading ? (
+            <UiV2Loading label="Загружаем источники дохода…" />
           ) : !factReady ? (
             <UiV2WidgetState retry={retryFact} />
           ) : selected ? (
@@ -694,6 +698,8 @@ function PlanSection({
 
 export default function UiV2IncomePage() {
   const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const monthsQuery = useQuery(incomeMonths);
   const months = useMemo(() => sortReportingMonths(monthsQuery.data ?? []), [monthsQuery.data]);
   const latestClosed = months.find((month) => month.status === "closed") ?? null;
@@ -778,6 +784,15 @@ export default function UiV2IncomePage() {
     setParams(next, { replace: true });
   };
 
+  const historyLoading = headlineHistoryQuery.isFetching;
+  const coverageLoading = summaryQuery.isFetching || historyLoading;
+  useEffect(() => {
+    if (location.hash === "#income-history-title" && monthsReady && !historyLoading) {
+      const title = document.getElementById("income-history-title");
+      title?.scrollIntoView?.({ block: "start" });
+    }
+  }, [location, monthsReady, historyLoading]);
+
   let content: ReactNode;
   if (monthsQuery.isError) {
     content = (
@@ -797,24 +812,33 @@ export default function UiV2IncomePage() {
     content = (
       <div className={sheet.sheet}>
         <IncomeOverview
+          key={location.key}
           month={latestClosed}
           data={income}
           history={headlineHistoryReady ? headlineHistoryQuery.data?.average : undefined}
           coverage={summary?.coverage}
           ladder={ladderReady ? ladder : undefined}
           loading={total.isFetching}
+          coverageLoading={coverageLoading}
+          ladderLoading={ladderQuery.isFetching}
           retry={() => void total.refetch()}
         />
         <div className={incomeStyles.columns}>
-          <LadderSection
-            monthId={latestClosed.id}
-            ladder={ladderReady ? ladder : undefined}
-            ready={ladderReady}
-            retry={() => void ladderQuery.refetch()}
-          />
+          {ladderQuery.isFetching ? (
+            <UiV2Loading label="Загружаем ближайшие выплаты…" />
+          ) : (
+            <LadderSection
+              monthId={latestClosed.id}
+              ladder={ladderReady ? ladder : undefined}
+              ready={ladderReady}
+              retry={() => void ladderQuery.refetch()}
+            />
+          )}
           <div className={sheet.sheet}>
             {income && <AverageCard window={income.windows.rolling_12} />}
-            {coverageReady && summary ? (
+            {coverageLoading ? (
+              <UiV2Loading label="Проверяем покрытие расходов…" />
+            ) : coverageReady && summary ? (
               <CoverageCard
                 coverage={summary.coverage}
                 history={headlineHistoryReady ? headlineHistoryQuery.data?.average : undefined}
@@ -828,34 +852,47 @@ export default function UiV2IncomePage() {
           </div>
         </div>
         {income && (
-          <details className={incomeStyles.analytics}>
+          <details
+            className={incomeStyles.analytics}
+            open={analyticsOpen}
+            onToggle={(event) => setAnalyticsOpen(event.currentTarget.open)}
+          >
             <summary>Как рассчитан средний доход · итоги за год и всю историю</summary>
-            <TotalIncomeSection data={income} />
+            {analyticsOpen && <TotalIncomeSection data={income} />}
           </details>
         )}
-        <PassiveSection
-          closedMonths={closedMonths}
-          factHistory={factHistoryReady ? factHistoryQuery.data : undefined}
-          factReady={factHistoryReady}
-          goal={goal && !isZeroMoney(goal) ? goal : null}
-          history={headlineHistoryReady ? headlineHistoryQuery.data : undefined}
-          historyReady={headlineHistoryReady}
-          onSelect={selectFactMonth}
-          retryFact={() => void factHistoryQuery.refetch()}
-          retryHistory={() => void headlineHistoryQuery.refetch()}
-          selectedMonth={factSelection.month}
-          selectionValid={factSelection.valid}
-        />
-        <PlanSection
-          monthId={planningId as number}
-          budget={budgetReady ? (budgetQuery.data ?? []) : []}
-          budgetReady={budgetReady}
-          retryBudget={() => void budgetQuery.refetch()}
-          retrySavings={() => void savingsQuery.refetch()}
-          savingTotal={summary?.cash_balance}
-          savings={savingsReady ? (savingsQuery.data ?? []) : []}
-          savingsReady={savingsReady}
-        />
+        {historyLoading ? (
+          <UiV2Loading label="Загружаем пассивный доход…" />
+        ) : (
+          <PassiveSection
+            closedMonths={closedMonths}
+            factHistory={factHistoryReady ? factHistoryQuery.data : undefined}
+            factReady={factHistoryReady}
+            factLoading={factHistoryQuery.isFetching}
+            goal={goal && !isZeroMoney(goal) ? goal : null}
+            history={headlineHistoryReady ? headlineHistoryQuery.data : undefined}
+            historyReady={headlineHistoryReady}
+            onSelect={selectFactMonth}
+            retryFact={() => void factHistoryQuery.refetch()}
+            retryHistory={() => void headlineHistoryQuery.refetch()}
+            selectedMonth={factSelection.month}
+            selectionValid={factSelection.valid}
+          />
+        )}
+        {budgetQuery.isFetching || savingsQuery.isFetching ? (
+          <UiV2Loading label="Загружаем план и накопления…" />
+        ) : (
+          <PlanSection
+            monthId={planningId as number}
+            budget={budgetReady ? (budgetQuery.data ?? []) : []}
+            budgetReady={budgetReady}
+            retryBudget={() => void budgetQuery.refetch()}
+            retrySavings={() => void savingsQuery.refetch()}
+            savingTotal={summary?.cash_balance}
+            savings={savingsReady ? (savingsQuery.data ?? []) : []}
+            savingsReady={savingsReady}
+          />
+        )}
       </div>
     );
   }

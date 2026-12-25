@@ -20,9 +20,10 @@ import {
 import { ComparisonDetails } from "./PayoutComparison";
 import styles from "./UiV2PayoutForecast.module.css";
 import { wholeMoneyText } from "./wholeMoney";
+import { fromKopecks, rub, toKopecks } from "../lib/money";
 
 // Aggregate authoritative calendar buckets exactly, keeping currencies separate.
-export function calendarTotal(values: MoneyValue[]): string {
+export function calendarTotal(values: MoneyValue[], round = false): string {
   const totals = new Map<string, bigint>();
   for (const value of values) {
     if (!/^-?\d+\.\d{2}$/.test(value.amount)) return "Не определён";
@@ -36,6 +37,8 @@ export function calendarTotal(values: MoneyValue[]): string {
     .map(([currency, minor]) => {
       const absolute = minor < 0n ? -minor : minor;
       const amount = `${minor < 0n ? "-" : ""}${absolute / 100n}.${String(absolute % 100n).padStart(2, "0")}`;
+      if (round && totals.size === 1 && currency === "RUB")
+        return wholeMoneyText({ amount, currency });
       return formatMoney(amount, { currency: currency === "RUB" ? "₽" : currency });
     })
     .join(" · ");
@@ -305,26 +308,78 @@ export function PayoutCalendar({
     const title = formatMonth(row.year, row.month);
     const entry = calendarByKey.get(keyOf(row));
     const deposit = "deposit_interest" in row ? row.deposit_interest : null;
-    const paid = entry?.passive_net;
-    const showEstimate = deposit && !entry?.items.some((item) => item.flow_type === "interest");
+    // The ladder's monthly estimate replaces dated interest in its forecast.
+    // The calendar below still lists each dated payment in full.
+    const paid =
+      "deposit_interest" in row
+        ? rub(
+            fromKopecks(
+              toKopecks(row.passive_income.amount) - toKopecks(row.deposit_interest.amount),
+            ),
+          )
+        : entry?.passive_net;
     return {
       key: keyOf(row),
       label: title,
       tick: shortMonthLabel(row.year, row.month, false),
-      values: [paid?.amount ?? null, showEstimate ? deposit.amount : null],
+      values: [paid?.amount ?? null, deposit?.amount ?? null],
       content: (
         <>
           <b>{title}</b>
           <strong>{paid ? `≈ ${moneyText(paid)} по датам` : "Нет датированных выплат"}</strong>
-          {showEstimate && estimates && <span>Вклады без даты · ≈ {moneyText(deposit)}</span>}
+          {deposit && estimates && <span>Вклады без даты · ≈ {moneyText(deposit)}</span>}
           {entry && <span>Возврат капитала · {moneyText(entry.redemption)}</span>}
           {entry?.actual_attribution_coverage === "unknown" && <span>Известная часть</span>}
         </>
       ),
     };
   });
+  const deposits = short
+    ? window?.deposit_interest_estimate && [window.deposit_interest_estimate]
+    : ladder?.months.map((row) => row.deposit_interest);
+  const coupons = calendar.flatMap((entry) => [entry.coupon, entry.dividend]);
+  const redemptions = calendar.map((entry) => entry.redemption);
+  const range = ladder?.months;
+  const coverage = range?.length
+    ? formatMonth(range[0].year, range[0].month) +
+      " – " +
+      formatMonth(range[range.length - 1].year, range[range.length - 1].month)
+    : null;
   return (
     <div className={styles.calendar}>
+      <dl className={styles.totals}>
+        <div>
+          <dt>{short ? "Доход по датам" : "Прогноз дохода · купоны и дивиденды"}</dt>
+          <dd title={short ? window && moneyText(window.passive_income) : calendarTotal(coupons)}>
+            {short
+              ? window
+                ? `≈ ${wholeMoneyText(window.passive_income)}`
+                : "—"
+              : `≈ ${calendarTotal(coupons, true)}`}
+          </dd>
+        </div>
+        {version === "v1" && (
+          <div>
+            <dt>Вклады · оценка без даты</dt>
+            <dd title={deposits?.length ? calendarTotal(deposits) : undefined}>
+              {deposits?.length ? `≈ ${calendarTotal(deposits, true)}` : "—"}
+            </dd>
+          </div>
+        )}
+        <div>
+          <dt>Возврат номинала · не доход</dt>
+          <dd
+            title={
+              short ? window && moneyText(window.redemption_principal) : calendarTotal(redemptions)
+            }
+          >
+            {short
+              ? wholeMoneyText(window?.redemption_principal, "—")
+              : calendarTotal(redemptions, true)}
+          </dd>
+        </div>
+      </dl>
+      {!short && coverage && <p className="muted tiny">{coverage} · по текущим условиям вкладов</p>}
       <div className={styles.heading}>
         <h3>Ожидаемые выплаты</h3>
         {version === "v1" && (
@@ -378,7 +433,7 @@ export function PayoutCalendar({
           )}
           {short && window && (
             <h3>
-              С {formatDate(window.from_date)} до {formatDate(window.to_date)} без последнего дня
+              С {formatDate(window.from_date)} до {formatDate(window.to_date)} (не включая)
             </h3>
           )}
           {version === "v1" &&

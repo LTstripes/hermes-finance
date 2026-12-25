@@ -103,23 +103,24 @@
 
 .totals {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px;
-  margin: 10px 0 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 16px;
+  margin: 0;
 }
 
 .totals dt {
+  font-size: var(--t-sm);
   color: var(--muted);
 }
 
 .totals dd {
-  margin: 8px 0 0;
-  font-size: var(--t-2xl);
+  margin: 4px 0 0;
+  font-size: clamp(20px, 2vw, var(--t-2xl));
   font-weight: var(--w-semibold);
   font-variant-numeric: tabular-nums;
 }
 
-.totals > :first-child dd {
+.totals > :not(:last-child) dd {
   color: var(--fc-ink);
 }
 

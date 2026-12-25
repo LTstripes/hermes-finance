@@ -84,7 +84,7 @@ describe("goal plan presentation", () => {
     vi.mocked(getGoalPlan).mockResolvedValue({ ...base, status, deadline_status });
     render(<GoalPlanBlock goal={goal} monthId={1} />);
     await screen.findByText(text);
-    expect(screen.queryByText("Достигнете")).not.toBeInTheDocument();
+    expect(screen.queryByText("Ориентир")).not.toBeInTheDocument();
     expect(screen.queryByText("Нужно в месяц к сроку")).not.toBeInTheDocument();
   });
 
@@ -101,7 +101,7 @@ describe("goal plan presentation", () => {
     expect(label.closest(".goal-plan-results")).toBeVisible();
     expect(screen.getByText("45 000 ₽")).toBeVisible();
     expect(screen.getByText("Последний взнос: 44 998 ₽")).toBeVisible();
-    expect(screen.queryByText("Достигнете")).not.toBeInTheDocument();
+    expect(screen.queryByText("Ориентир")).not.toBeInTheDocument();
   });
 
   it.each(["contribution_missing", "not_reached"] as const)(
