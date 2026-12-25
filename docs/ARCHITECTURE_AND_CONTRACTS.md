@@ -1193,6 +1193,13 @@ limitations when other values are known. A later offsetting residual cannot
 erase an earlier gap for the cumulative comparison. A partial series can
 show known amounts but cannot establish a date when assets overtook savings.
 
+Read each selected source and its money classifications once for the history
+window. Keep exact month-end proof selection per account and interval, including
+gaps at either end. Each period still uses its own income, debt, accepted
+expense receipt and investment evidence. A change in the saved statement
+count or banks is a report limitation. The live diary compares the underlying
+accounts independently. A later upload must not change the saved comparison.
+
 The full `GET /api/analytics/closed-report-comparison` also projects optional
 top-level `spending_context` (#1227 T5). It requires a flow bridge and a saved
 [diary upload](#c2-spending-diary) for the current CLOSED month. The light
@@ -16557,6 +16564,14 @@ and `/markdown` downloads are retired. Keep synthetic evaluation fixture-based
 and private owner files outside Git.
 
 ### Capital explanation read cost
+
+An export pair shares a single source read scope for the financial report.
+Instrument inputs may be shared only for matching projection options, sources
+and verified conditions. A saved position and cash projection is keyed by
+month and account in this immutable snapshot. Historical instrument identity
+requires a matching native receipt and a current source with the same digest
+and effective import scope. Receipt timing, account, ISIN and currency remain
+event-specific. Writers and later snapshots must recompute from current data.
 
 The capital bridge reads only the required calendar-month result through the same
 source/classification and exact-month proof rules as the full history. It does
