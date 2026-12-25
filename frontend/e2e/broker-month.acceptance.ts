@@ -2635,6 +2635,14 @@ test("terminal retirement Close preserves UNKNOWN through Month calendar Back Re
   const monthId = seed.forecast_month_id;
   const calendarUrl = `/api/payouts/calendar?month_id=${monthId}&forecast_version=v1`;
   const calendarPage = `/v2/data/payouts?month=${monthId}&from=monthly-close-v2&monthId=${monthId}&step=future_payouts`;
+  const unknownCoverage = "Полнота выплат неизвестна. В итогах показана известная часть.";
+  const region = page.getByRole("region", { name: "Основной прогноз" });
+  async function expectReaffirmedCalendar() {
+    await expect(region.getByText("Нет сохранённых выплат.", { exact: true })).toBeVisible();
+    await expect(region.getByText("По датам · 0 выплат", { exact: true })).toBeVisible();
+    await expect(region.getByText(unknownCoverage, { exact: true })).toHaveCount(0);
+    await expect(region).not.toContainText("999");
+  }
   const inventory = () => request.get("/api/synthetic-broker-inventory").then((r) => r.json());
   const original = await inventory();
   async function acceptStep(step: number, operation: string, predecessor?: number) {
@@ -2717,10 +2725,7 @@ test("terminal retirement Close preserves UNKNOWN through Month calendar Back Re
     ).toBeVisible();
     await page.keyboard.press("Escape");
     await page.goto(calendarPage);
-    const region = page.getByRole("region", {
-      name: "Основной прогноз",
-    });
-    await expect(region).toContainText("Полнота неизвестна; известная часть");
+    await expect(region.getByText(unknownCoverage, { exact: true })).toBeVisible();
     await expect(region).toContainText("0 выплат");
     await expect(region).not.toContainText("999");
     if (afterReload) {
@@ -2732,10 +2737,10 @@ test("terminal retirement Close preserves UNKNOWN through Month calendar Back Re
       await expect(page.getByRole("heading", { name: "Доходность", exact: true })).toBeVisible();
       await page.goBack();
       await expect(page).toHaveURL(calendarPage);
-      await expect(region).toContainText("Полнота неизвестна; известная часть");
+      await expect(region.getByText(unknownCoverage, { exact: true })).toBeVisible();
       await expect(region).toContainText("0 выплат");
       await page.reload();
-      await expect(region).toContainText("Полнота неизвестна; известная часть");
+      await expect(region.getByText(unknownCoverage, { exact: true })).toBeVisible();
       await expect(region).toContainText("0 выплат");
       await page.screenshot({
         path: info.outputPath("retired-closed-calendar-after-back-reload.png"),
@@ -2761,9 +2766,7 @@ test("terminal retirement Close preserves UNKNOWN through Month calendar Back Re
   await transition("close");
   expect(await (await request.get(calendarUrl)).json()).toEqual([]);
   await page.goto(calendarPage);
-  await expect(
-    page.getByText("На этом горизонте нет сохранённых выплат.", { exact: true }),
-  ).toBeVisible();
+  await expectReaffirmedCalendar();
   await transition("reopen");
   await acceptStep(4, "retire", r3.relations[0].id);
   await transition("close");
@@ -2774,9 +2777,7 @@ test("terminal retirement Close preserves UNKNOWN through Month calendar Back Re
   expect(await (await request.get(calendarUrl)).json()).toEqual([]);
   await page.goto(calendarPage);
   await page.reload();
-  await expect(
-    page.getByText("На этом горизонте нет сохранённых выплат.", { exact: true }),
-  ).toBeVisible();
+  await expectReaffirmedCalendar();
   for (const [accepted, retired] of [
     [r1, "terminal-ui-R2"],
     [r3, "terminal-ui-R4"],
