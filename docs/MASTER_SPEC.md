@@ -1389,7 +1389,14 @@ months without changing either download.
 закрытия за месяц. Срок расчёта за историю сохраняется рядом с результатом.
 Эти пояснения не добавляют условий импорта или закрытия месяца.
 
-The recommended portfolio JSON is a full-history financial review in format `3.20.0`,
+For the optional bond rating reminder, compare two explicit current prices
+from Alfa investment reports when the standard comparison lacks a dated price.
+On the files page the owner may check an original investment PDF against the
+already saved XML for a closed month and confirm the evidence. A price gap
+leaves the reminder unavailable. No new evidence is required to import or
+close a month. The comparison changes neither holdings nor investment results.
+
+The recommended portfolio JSON is a full-history financial review in format `3.22.0`,
 served by `GET /api/export/ai-financial-review/json`. The default keeps every
 account and instrument with the same finance totals, dates, units and coverage,
 without the FIFO purchase rows. Select «Включить историю покупок» for the same

@@ -123,6 +123,23 @@ it("saves one proof, verifies the exact acknowledgement and derived readback", a
   expect(pending).toHaveBeenCalledWith(true);
   expect(pending).toHaveBeenLastCalledWith(false);
 });
+it("keeps ordinary payout replacement available with changed evidence and no bond prices", async () => {
+  const proof = savable();
+  proof.persistence?.replacements.push({
+    source_account: "1234567",
+    proof_id: 41,
+    ...proof.pdf_period,
+    same_source_evidence: false,
+  });
+  preview.mockResolvedValue(proof);
+  render(
+    <SourceReportPreviewPanel xmlFiles={[xml]} monthPdf={new File(["synthetic"], "report.pdf")} />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Сверить выплаты" }));
+  fireEvent.click(await screen.findByLabelText(/Заменить сохранённую сверку/));
+  expect(screen.getByRole("button", { name: "Сохранить сверку" })).toBeEnabled();
+  expect(screen.queryByText(/ценами облигаций/)).not.toBeInTheDocument();
+});
 it("recovers an uncertain Save after Reload by GET, without repeating POST", async () => {
   preview.mockResolvedValue(savable());
   readback();
@@ -145,6 +162,27 @@ it("recovers an uncertain Save after Reload by GET, without repeating POST", asy
   await screen.findByText(/PDF-связи сохранены и перечитаны/);
   expect(getInvestmentProofRequest).toHaveBeenCalledWith(intent.request_id);
   expect(confirmInvestmentReport).toHaveBeenCalledOnce();
+});
+it("keeps a newer pending request when a previous readback finishes after unmount", async () => {
+  const key = "hermes-investment-proof-pending-v1";
+  const earlier = { request_id: "earlier", preview_digest: "a".repeat(64) };
+  const newer = { request_id: "newer", preview_digest: "b".repeat(64) };
+  sessionStorage.setItem(key, JSON.stringify(earlier));
+  readback();
+  let finish!: () => void;
+  vi.mocked(getInvestmentProofRequest).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () =>
+          resolve({ ...earlier, proof_ids: [42], current: true, financial_authority: "none" });
+      }),
+  );
+  const view = render(<SourceReportPreviewPanel xmlFiles={[]} />);
+  view.unmount();
+  sessionStorage.setItem(key, JSON.stringify(newer));
+  await act(async () => finish());
+  expect(getInvestmentReports).toHaveBeenCalledOnce();
+  expect(sessionStorage.getItem(key)).toEqual(JSON.stringify(newer));
 });
 it("requires explicit replacement and retains an unverified acknowledgement for recovery", async () => {
   const r = savable();

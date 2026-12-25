@@ -124,7 +124,9 @@ def extend_valuation_schema(schema):
             evaluated_on=day,
             rating_checked_on=nullable_day,
             previous_price_date=nullable_day,
-            comparison_basis={"enum": ["independent_quotes", "position_prices", None]},
+            comparison_basis={
+                "enum": ["alfa_pdf_prices", "independent_quotes", "position_prices", None]
+            },
             clean_price_change_percent={
                 "type": ["string", "null"],
                 "pattern": r"^-?[0-9]+\.[0-9]{4}$",

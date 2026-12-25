@@ -232,7 +232,7 @@ def _delivered_stock_matches(snap, month, holding):
 
 def _derived_stock_price(session, snap, month, holding=None):
     """A display ratio over the confirmed statement, never an input to quote comparisons."""
-    from hermes_finance.services.flow_values import position_value, stock_display_statement_matches
+    from hermes_finance.services.flow_values import delivered_statement_matches, position_value
 
     if (
         snap.price_source != "broker_statement_native"
@@ -248,7 +248,7 @@ def _derived_stock_price(session, snap, month, holding=None):
     if (
         reason == "statement_unconfirmed"
         and _delivered_stock_matches(snap, month, holding)
-        and stock_display_statement_matches(session, month, snap.account_id)
+        and delivered_statement_matches(session, month, snap.account_id)
     ):
         full = snap.market_value_kopecks
     if not full:

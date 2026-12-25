@@ -115,7 +115,7 @@ def _pending_display_control(document, month):
     )
 
 
-def _statement_matches(session, month, account_id, *, stock_display=False):
+def _statement_matches(session, month, account_id, *, delivered_display=False):
     from hermes_finance.services import broker_months
     from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
 
@@ -165,11 +165,11 @@ def _statement_matches(session, month, account_id, *, stock_display=False):
         return False
     readiness = set(broker_months._account_readiness(session, month.id, account_id))
     if readiness:
-        # Only the display ratio can rely on a separately reconciled delivered
+        # Only display indicators can rely on a separately reconciled delivered
         # balance while the account has pending settlement. Keep every source,
         # identity, position and cash readback below, including other holdings.
         if (
-            not stock_display
+            not delivered_display
             or not {"endpoint_unsettled", "pending_not_cash"} <= readiness
             or readiness
             - {
@@ -238,14 +238,14 @@ def _statement_matches(session, month, account_id, *, stock_display=False):
     return True
 
 
-def stock_display_statement_matches(session, month, account_id):
+def delivered_statement_matches(session, month, account_id):
     """Display evidence only. Never use this for account valuation or performance."""
     try:
         return snapshot_read_result(
             session,
-            "stock_display_statement",
+            "delivered_display_statement",
             (month.id, account_id),
-            lambda: _statement_matches(session, month, account_id, stock_display=True),
+            lambda: _statement_matches(session, month, account_id, delivered_display=True),
         )
     except (KeyError, TypeError, ValueError, MyBrokerError, DecimalException):
         return False

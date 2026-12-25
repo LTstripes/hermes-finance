@@ -15,6 +15,7 @@ SEMANTIC_MODULES = (
     "services/bond_facts.py",
     "services/bond_terms.py",
     "services/bond_ratings.py",
+    "services/bond_pdf_prices.py",
     "services/instrument_reference.py",
     "services/valuation_review.py",
     "services/investment_types.py",
@@ -96,6 +97,7 @@ SEMANTIC_MODULES = (
     "statement_import/broker_intake_evidence.py",
     "statement_import/investment_money.py",
     "statement_import/investment_report.py",
+    "statement_import/alfa_bond_prices.py",
     "statement_import/money.py",
     "statement_import/mybroker.py",
     "statement_import/mybroker_draft_structure.py",
@@ -140,9 +142,11 @@ SEMANTIC_MODULES = (
 # The stored proof operands, source classifications and rates remain unchanged.
 # Independent bond price changes, local calendars and per-account labels are projections.
 # The shared payment iterator preserves verified yield cash flows and v38 statement proofs.
+# V39 persists optional clean bond prices only on new confirmations. Unchanged V38
+# operands remain readable without a price. The rating reminder has no valuation authority.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v38",
-    "dd9e72d131289a891b6b9bf77fe25d891aa31c6dcbee70237da942b44950dc3e",
+    "source_investment_semantics_v39",
+    "8f64c5c2b1cf9ecf657fc8bc2381bfdef9a36e1550ecb4ecee522cedee0490ce",
 )
 
 
