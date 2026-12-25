@@ -3094,7 +3094,10 @@ def test_unrecognized_money_nulls_income_subtotals_only_in_affected_month(db, in
 @pytest.mark.parametrize("variant", ["ordinary", "missing", "foreign_currency", "overlap"])
 def test_bounded_month_result_matches_full_history_without_period_xirr(db, monkeypatch, variant):
     from hermes_finance.domain import monthly_return_chain
-    from hermes_finance.services.source_monthly_returns import read_monthly_result
+    from hermes_finance.services.source_monthly_returns import (
+        read_monthly_result,
+        read_monthly_results,
+    )
 
     save_month(
         db,
@@ -3113,6 +3116,13 @@ def test_bounded_month_result_matches_full_history_without_period_xirr(db, monke
         lambda *args: pytest.fail("bounded read calculated XIRR"),
     )
     with db.session_factory() as session:
+        batch = read_monthly_results(
+            session,
+            source_account=ACCOUNT,
+            opening_date=date(2030, 2, 28),
+            closing_date=date(2030, 6, 30),
+        )
+        assert batch == {m.result.closing_date: m.result for m in expected.months}
         for row in expected.months:
             assert (
                 read_monthly_result(
@@ -3133,6 +3143,52 @@ def test_bounded_month_result_matches_full_history_without_period_xirr(db, monke
             is None
         )
     assert snapshot(db) == before
+
+
+def test_bounded_results_keep_proof_dates_gaps_and_new_reads_separate(db, monkeypatch):
+    from hermes_finance.services.source_monthly_returns import read_monthly_results
+
+    save_month(db, 4, candidate_count=0)
+    save_month(db, 6, candidate_count=0, closing="19000")
+    seen = []
+
+    def proofs(session, *, source_account, opening_date, closing_date):
+        assert source_account == ACCOUNT
+        seen.append((opening_date, closing_date))
+        if closing_date != date(2030, 4, 30):
+            return []
+        return [
+            dict(
+                covered_from="2030-04-01",
+                covered_to="2030-04-30",
+                interval=None,
+                reason_codes=["stale_synthetic"],
+            )
+        ]
+
+    def rows():
+        with db.session_factory() as session:
+            return read_monthly_results(
+                session,
+                source_account=ACCOUNT,
+                opening_date=date(2030, 3, 31),
+                closing_date=date(2030, 6, 30),
+            )
+
+    monkeypatch.setattr(source_investment_proofs, "read_account_summaries", proofs)
+    apr, may, jun = rows().values()
+    assert seen == [
+        (date(2030, 3, 31), date(2030, 4, 30)),
+        (date(2030, 4, 30), date(2030, 5, 31)),
+        (date(2030, 5, 31), date(2030, 6, 30)),
+    ]
+    assert apr.reason_codes == ("stale_synthetic",) and apr.growth_kopecks is None
+    assert "flow_coverage_gap" in may.reason_codes and may.growth_kopecks is None
+    assert jun.growth_kopecks is not None
+    save_month(db, 5, candidate_count=0)
+    new_apr, new_may, new_jun = rows().values()
+    assert (new_apr, new_jun) == (apr, jun)
+    assert new_may.growth_kopecks is not None
 
 
 @pytest.mark.parametrize("case", ["normal", "same_day", "unknown", "missing", "large"])

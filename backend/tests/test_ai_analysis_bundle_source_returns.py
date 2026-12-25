@@ -65,6 +65,54 @@ def _first(section):
     return section["data"]["accounts"][0]["intervals"][0]
 
 
+def test_review_pair_shares_source_inputs_without_changing_either_download(database, monkeypatch):
+    from contextlib import nullcontext
+    from io import BytesIO
+    from unittest.mock import Mock
+    from uuid import UUID
+    from zipfile import ZipFile
+
+    from test_spending_diary import md_file, upload
+
+    from hermes_finance.services import ai_review_pair as pair
+    from hermes_finance.services.source_monthly_returns import _SOURCE_SCOPE_READS
+
+    _save(database, monkeypatch)
+    with database.session_factory() as session:
+        create_reporting_month(session, year=2030, month=1, snapshot_date=END)
+        upload(session, md_file(month="2030-01"), source="manual_md", month="2030-01")
+        session.commit()
+
+        stamp = datetime(2030, 2, 1, tzinfo=UTC)
+
+        def frozen(session, **opts):
+            return assemble_ai_financial_review(session, generated_at=stamp, **opts)
+
+        def download(overview):
+            _, data = pair.assemble_review_pair(
+                session, evaluated_on=stamp.date(), overview=overview, include_purchases=True
+            )
+            assert _SOURCE_SCOPE_READS not in session.info
+            with ZipFile(BytesIO(data)) as z:
+                assert len(z.namelist()) == 2
+                return {name: z.read(name) for name in z.namelist()}
+
+        monkeypatch.setattr(pair, "assemble_ai_financial_review", frozen)
+        monkeypatch.setattr(pair, "uuid4", lambda: UUID("51473441-d087-4345-916a-2acbe6b56265"))
+        derive = Mock(wraps=proofs._derive)
+        monkeypatch.setattr(proofs, "_derive", derive)
+        for overview in (True, False):
+            derive.reset_mock()
+            with monkeypatch.context() as unshared:
+                unshared.setattr(pair, "source_read_snapshot", nullcontext)
+                expected = download(overview)
+            separate = derive.call_count
+            derive.reset_mock()
+            assert download(overview) == expected
+            # Distinct proof projections (with and without XIRR) stay distinct.
+            assert 0 < derive.call_count < separate
+
+
 def test_current_clean_returns_match_ordinary_overview_and_card(database, monkeypatch):
     from hermes_finance.services.clean_instrument_return import (
         clean_export_data,

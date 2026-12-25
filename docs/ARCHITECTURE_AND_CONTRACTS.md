@@ -1175,6 +1175,31 @@ market and physical gold changes. It preserves the flow's income perimeter,
 which can include payouts outside the capital roster. The component gaps and
 estimate flags still apply. Valuation difference and unexplained remain separate.
 
+The read-only `GET /api/analytics/capital-growth-history?reporting_month_id=…`
+uses that same bridge on consecutive month-end snapshots through the selected
+closed month. A missing period or unusable boundary interrupts the series.
+The opening snapshot is a baseline. Each later point accounts for the change
+in net liquid capital since the previous snapshot. For each period, earned
+income plus cashback and other confirmed non-passive cash income less expenses
+gives personal savings. The known asset subtotal includes passive income once,
+market movements excluding included payouts, and physical gold revaluation.
+Valuation differences and unexplained changes complete the reconciliation.
+Debt movement is a separate memo and never an additional summand.
+
+Windows use a consistent expense basis. For a comparable diary view, a higher
+expense total reduces savings and raises the residual by the same amount.
+Never fill a diary gap with a report figure. Missing components keep their
+limitations when other values are known. A later offsetting residual cannot
+erase an earlier gap for the cumulative comparison. A partial series can
+show known amounts but cannot establish a date when assets overtook savings.
+
+Read each selected source and its money classifications once for the history
+window. Keep exact month-end proof selection per account and interval, including
+gaps at either end. Each period still uses its own income, debt, accepted
+expense receipt and investment evidence. A change in the saved statement
+count or banks is a report limitation. The live diary compares the underlying
+accounts independently. A later upload must not change the saved comparison.
+
 The full `GET /api/analytics/closed-report-comparison` also projects optional
 top-level `spending_context` (#1227 T5). It requires a flow bridge and a saved
 [diary upload](#c2-spending-diary) for the current CLOSED month. The light
@@ -2059,6 +2084,17 @@ V1 durable intake is not an implemented versioned reparse engine. Preserve exact
 ## 3. Original → Preview → journal → financial DRAFT → GET → Close
 
 An intact original, S1 source acceptance, journal capture, financial DRAFT, independent readback and Close are different stages. Preview is zero-write. Preserve frozen bytes/hash/parser/authority filename, every source occurrence ordinal and the complete observed set. Journal-only Save adds zero economic effects and does not persist raw XML. Financial Apply revalidates dependencies inside its one reserved transaction. ACK followed by failed GET is GET-only recovery; uncertain ACK is not proof of success or failure.
+
+The optional `python -I -B -m hermes_finance.statement_folder` command reads
+one month from an explicit directory (`--folder`) or a YYYY-MM child
+(`--root`). It uses existing parsers for Alfa CSV, Sber payment PDF, MyBroker
+XML and Alfa investment PDF. File numbers and masked account references keep
+private names and paths out of the result. With `--database`, compare the
+parsed document scope and bytes against active sources in a read-only
+SQLite snapshot. Source presence alone cannot establish financial acceptance.
+Optional account lifetimes come from stdin. Previous accounts are hints.
+No scan starts the application, saves files, imports transactions or sets
+any checklist status. See the [local procedure](../skills/finance-statements/references/folder.md).
 
 <a id="c3-user-close-warnings"></a>
 ### User-decided Close and completeness warnings (#1010)
@@ -13780,6 +13816,27 @@ No new risk/concentration aggregate is added by this card; any supported reader
 must be named separately. Provider coverage limits remain explicitly
 unverified even when each requested date window succeeds.
 
+### Advisory payout comparison (#1502)
+
+`GET /api/months/{month_id}/payout-review` compares a single forecast vintage
+with events on the same account, instrument and payment kind. It reads the
+selected draft or closed month without changing the durable settlement
+described below. Use the latest snapshot before the month, with an explicit
+same-month fallback for the first report. The candidate window spans three
+calendar days on each side of the event. Retain confirmed links outside
+that window. Preserve the original plan and date separately from the
+amount computed on the entitlement date. An accepted depository record can
+supply the quantity. Otherwise verify delivery dates and quantities against
+the source positions and the confirmed record date. A schedule may include
+`record_date` on each payment. Omission preserves legacy payments and does
+not change valuation or yield. A payment date alone cannot establish entitlement.
+
+The advisory comparison distinguishes coupons, dividends and principal.
+Show a known net credit separately if the forecast has no comparable tax
+basis. Never consume a credit twice or treat an ambiguous match as paid.
+An unresolved row, recalculation or timing difference has no authority over
+Apply, monthly totals, statement proofs or Close.
+
 ### Durable actual payout settlement (#711)
 
 <a id="explicit-financial-draft-forecast-refresh"></a>
@@ -16507,6 +16564,14 @@ and `/markdown` downloads are retired. Keep synthetic evaluation fixture-based
 and private owner files outside Git.
 
 ### Capital explanation read cost
+
+An export pair shares a single source read scope for the financial report.
+Instrument inputs may be shared only for matching projection options, sources
+and verified conditions. A saved position and cash projection is keyed by
+month and account in this immutable snapshot. Historical instrument identity
+requires a matching native receipt and a current source with the same digest
+and effective import scope. Receipt timing, account, ISIN and currency remain
+event-specific. Writers and later snapshots must recompute from current data.
 
 The capital bridge reads only the required calendar-month result through the same
 source/classification and exact-month proof rules as the full history. It does

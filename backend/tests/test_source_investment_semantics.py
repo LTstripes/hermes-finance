@@ -62,6 +62,8 @@ SEMANTIC_MODULES = (
     "services/broker_proof_scopes.py",
     "services/broker_money_lifecycle.py",
     "services/payout_reconciliation.py",
+    "services/payout_entitlements.py",
+    "services/payout_review.py",
     "services/applied_statement_events.py",
     "services/mybroker_identity.py",
     "services/mybroker_corrections.py",
@@ -149,9 +151,13 @@ SEMANTIC_MODULES = (
 # operands remain readable without a price. The rating reminder has no valuation authority.
 # The same V39 release also batches journal classification, binding revisions
 # and portfolio reads. Snapshot reuse preserves the accepted inputs and math.
+# Optional record dates feed advisory checks only. They do not enter existing
+# proof operands, settlement, prices or the redemption yield cash-flow iterator.
+# Shared broker checks and batched month reads retain the same classification,
+# as-of boundaries, source identities and financial operands in each snapshot.
 SEMANTICS_PIN = (
     "source_investment_semantics_v39",
-    "ccea619368462a9b1457389c6713c4cba27b614caf80ca7b9add208ef01859b0",
+    "9b4c3549a8a9e9ed6ed43fc332a9ef372f7cb7c6b3d36c49b10bbe176e227d8e",
 )
 
 

@@ -865,6 +865,14 @@ latest closed month alongside lifetime figures. Show dates, account count and co
 Keep annualization in the explanation and show independently available rates even if
 TWRR cannot be verified. An unavailable estimate never blocks importing or closing.
 
+On Home, «Накопления и результат активов» opens a history ending at the
+selected closed month. Compare personal savings and the known contribution
+from assets month by month and across the chosen period. Include cashback
+and other confirmed non-passive receipts in personal savings. Keep coverage
+changes and unexplained differences visible. Only a comparable, fully
+explained series can establish when cumulative asset income and revaluation
+first exceeded cumulative savings.
+
 In the home bridge, display included passive income, gold revaluation and market
 change excluding payouts separately. In the instrument list and detail, a dated
 partial statement result may explain a closed position when ordinary P&L is missing.
@@ -1271,6 +1279,18 @@ Reopen — отдельное явное действие в существую�
 <a id="p4"></a>
 ## 4. Supported source families
 
+The optional local check in the finance-statements skill reads one chosen
+directory or the selected YYYY-MM folder under a user-specified root.
+It reports statement coverage, gaps, duplicates and changes without moving
+files or requiring a particular folder layout for import.
+
+In «Месяц → Выплаты», «Сверить ожидаемые выплаты» opens a read-only comparison
+for a draft or a closed month. Show the original forecast, the amount based
+on entitlement and the comparable receipt per account and security. Expand
+disputed rows first. A change in eligible quantity, a pending credit or
+insufficient evidence alone does not indicate an underpayment. Neither the
+folder check nor the comparison is a prerequisite for import or Close.
+
 Manual persisted facts remain explicit Owner inputs. MyBroker supports the bounded accepted XML family, frozen filename/range/account authority and versioned S1 receipts. H0 is discovery; H1 supplies exact accepted source endpoints; H2 records independently reviewed dated crossings/coverage. None automatically reconstructs a complete ledger.
 
 Alfa PDF supports bounded historical realised payout events. It is not a generic portfolio/price/future-payout importer. Alfa Pro connectivity, current snapshot preview/apply, and reconciliation are retired by [#1036](https://github.com/LTstripes/hermes-finance/issues/1036). Previously accepted broker records remain readable through generic source handling; old snapshot/reconciliation URLs redirect to Data settings. T-Invest is the accepted market quote/future payout provider. MOEX identity/reference proof is bounded and explicit; official bond FACEUNIT proof is not a universal FX engine. C9 owns field-by-field authority, exact units, dates, revision and omission behavior.
@@ -1530,8 +1550,11 @@ Every read has explicit loading/error/empty/partial states. Failed or stale refr
 Рабочий месяц — новейший черновик после последнего закрытого отчёта, иначе этот
 отчёт. Шаг засчитан только при состоянии «заполнено»; шаг закрытия не входит в
 знаменатель. Комментарий засчитывается, когда он заполнен. Это подсказка о
-заполненности, а не решение о закрытии. Плашка читает только
-`GET /api/months/working-status` и не загружает `close-workflow` на каждой странице.
+заполненности. Условия закрытия проверяются отдельно. На странице «Месяц»
+плашка использует уже запрошенный чек-лист, когда редактор показывает рабочий
+месяц и совпадают период, статус и дата снимка. На других страницах, при выборе
+другого месяца или отсутствии актуального ответа плашка читает
+`GET /api/months/working-status`. Сама плашка не запрашивает `close-workflow`.
 
 Страница «Месяц» без открытого раздела — итог и чек-лист. Сверху четыре факта
 месяца: ликвидный капитал, пассивный доход, обязательные расходы и покрытие
@@ -1548,8 +1571,8 @@ Every read has explicit loading/error/empty/partial states. Failed or stale refr
 Справа список обязательных расходов, его итог равен показателю сверху; прочие
 расходы названы отдельно. Закрытие — единственное главное действие, оно ведёт в
 итоговую проверку. Открытый раздел показывает компактную полосу всех разделов.
-Данные приходят из блока `checklist` ответа `close-workflow`, только на этой
-странице; счёт «Готово N из 9» в нём считается по тому же правилу, что и на плашке.
+Данные приходят из блока `checklist` ответа `close-workflow` на этой странице.
+Счёт «Готово N из 9» в нём считается по тому же правилу, что и на плашке.
 
 Открытый месяц с состоянием «не заполнено» у шага «Брокерские выписки»
 показывает неполный черновик: капитал без дельты и с подписью «неполный · без

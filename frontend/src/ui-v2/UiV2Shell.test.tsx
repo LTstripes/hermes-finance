@@ -382,6 +382,22 @@ describe("UiV2Shell native navigation", () => {
 });
 
 describe("UiV2MonthPlate", () => {
+  it("keeps the settled status on another page when only staleTime elapsed", () => {
+    const client = createQueryClient();
+    client.setQueryData(queryKeys.monthWorkingStatus, draftStatus, { updatedAt: 1 });
+    const fetchMock = respondWith(closedStatus());
+    render(
+      withClient(
+        <MemoryRouter initialEntries={["/v2"]}>
+          <UiV2Shell header={null}>Контент</UiV2Shell>
+        </MemoryRouter>,
+        client,
+      ),
+    );
+    expect(screen.getByRole("link", { name: /Рабочий месяц/ })).toHaveTextContent("4 из 9 шагов");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("shows the draft month with its step progress and opens that month", async () => {
     respondWith(draftStatus);
     renderShell();

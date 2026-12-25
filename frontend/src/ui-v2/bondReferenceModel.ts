@@ -92,6 +92,7 @@ export type Schedule = {
   redemption_kopecks?: number | null;
   payments: {
     date: string;
+    record_date?: string | null;
     principal_kopecks: number;
     coupon_kopecks: number;
     // History and change previews contain the original inputs only.

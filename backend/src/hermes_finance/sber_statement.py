@@ -91,7 +91,14 @@ def _single(pattern: str, text: str) -> str:
     return found[0]
 
 
-def _parse_pages(pages: list[str], month: str) -> dict:
+def payment_account_key(digits: str) -> str:
+    """Stable source-local key. No bank account number, PAN or owner in the diary."""
+    if not re.fullmatch(r"\d{20}", digits):
+        raise _error()
+    return "sber-" + digest(["sber-payment", digits])[:24] + "-" + digits[-4:]
+
+
+def _parse_pages(pages: list[str], month: str | None) -> dict:
     pages = [
         "\n".join(" ".join(line.split()) for line in page.splitlines() if line.strip())
         for page in pages
@@ -105,15 +112,12 @@ def _parse_pages(pages: list[str], month: str) -> dict:
         raise _error()
     bounds = _single(rf"^За период ({_DATE}) [—–-] ({_DATE})$", first)
     start, end = map(_date, bounds)
-    first_day, last_day = month_bounds(month)
+    first_day, last_day = month_bounds(month) if month is not None else (start, end)
     selected = (max(start, first_day), min(end, last_day))
     if selected[0] > selected[1]:
         raise FileProblem("sber_period", "Выбери месяц из выписки Сбера", month=month)
     digits = _single(r"^Номер сч[её]та ([\d ]+)$", first).replace(" ", "")
-    if len(digits) != 20:
-        raise _error()
-    # Stable, source-local matching key. No bank account number, PAN or owner in the diary.
-    account = "sber-" + digest(["sber-payment", digits])[:24] + "-" + digits[-4:]
+    account = payment_account_key(digits)
     balances = re.findall(rf"^Остаток на ({_DATE}) (-?{_MONEY})$", first, re.M)
     if len(balances) != 2 or [_date(s[0]) for s in balances] != [start, end]:
         raise _error()
@@ -207,7 +211,7 @@ def _parse_pages(pages: list[str], month: str) -> dict:
         raise _error("sber_balance")
     # Only split a fully reconciled original. A monthly balance is meaningful only
     # when the month boundaries are contiguous in the bank's reverse ledger.
-    if selected != (start, end):
+    if selected != (start, end) or (month is None and start.replace(day=1) != end.replace(day=1)):
         if any(
             r["operation_date"].replace(day=1) < s["operation_date"].replace(day=1)
             for r, s in pairwise(rows)
@@ -240,7 +244,7 @@ def _parse_pages(pages: list[str], month: str) -> dict:
     )
 
 
-def sber_operations(content: bytes, month: str) -> dict:
+def _read_document(content: bytes, month: str | None) -> dict:
     if len(content) > MAX_HISTORY_STATEMENT_BYTES or not content.startswith(b"%PDF-"):
         raise _error()
     try:
@@ -254,3 +258,15 @@ def sber_operations(content: bytes, month: str) -> dict:
     except Exception:
         # PDF parsing failures must not disclose statement fragments in the API.
         raise _error() from None
+
+
+def sber_operations(content: bytes, month: str) -> dict:
+    if month is None:
+        raise _error()
+    return _read_document(content, month)
+
+
+def payment_statement_scope(content: bytes) -> tuple[str, tuple[date, date]]:
+    """Return only the account key and unsplit period of a validated original."""
+    report = _read_document(content, None)
+    return report["account"], report["period"]

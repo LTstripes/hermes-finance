@@ -30,9 +30,11 @@ from hermes_finance.domain.xirr import xirr_read_scope
 from hermes_finance.persistence import SourceIntakeOriginal, SourceMoneyClassification
 from hermes_finance.services import broker_statement_provisional as provisional
 from hermes_finance.services import source_intake
+from hermes_finance.services.mybroker_import import import_scope_key
 from hermes_finance.services.source_money_classifications import (
     is_broker_transfer,
     is_contract_cash_return,
+    money_reference_scope,
     source_reference,
     transfer_classification,
 )
@@ -265,7 +267,8 @@ def source_read_snapshot(session):
         session.info[_SOURCE_INVESTMENT_READS] = {}
         session.info[_SOURCE_SCOPE_READS] = {}
         try:
-            yield
+            with money_reference_scope():
+                yield
         finally:
             session.info.pop(_SOURCE_READ_VIEWS, None)
             session.info.pop(_SOURCE_INVESTMENT_READS, None)
@@ -419,6 +422,7 @@ def _money(session, view, choices, gaps, *, selected_accounts=None, payout_group
         ),
         None if selected_accounts is None else tuple(sorted(selected_accounts)),
         None if payout_groups is None else digest(payout_groups),
+        import_scope_key(session),
     )
     cache = session.info[_SOURCE_SCOPE_READS]
     key = ("returns_source_money", key)
@@ -638,7 +642,7 @@ def read_monthly_for_card_history(session, *, source_account):
     return snapshot_read_result(
         session,
         "monthly_card_history",
-        source_account,
+        (source_account, import_scope_key(session)),
         lambda: _read_monthly_returns(
             session, source_account=source_account, include_proof_xirr=False
         ),
@@ -656,11 +660,31 @@ def read_monthly_result(session, *, source_account, opening_date, closing_date):
         day=1
     ) or closing_date != _month_end(closing_date):
         raise ValueError("a complete calendar month is required")
+    return read_monthly_results(
+        session, source_account=source_account, opening_date=opening_date, closing_date=closing_date
+    ).get(closing_date)
+
+
+@coherent_read_operation
+def read_monthly_results(
+    session, *, source_account: str, opening_date: date, closing_date: date
+) -> dict[date, MonthlyReturnRow]:
+    """Independent month-end rows with one source selection and Money classification.
+
+    Retain each exact statement period for proof precedence. No period XIRR,
+    carried closing balances or rows outside the available source boundaries.
+    """
+    if (
+        opening_date >= closing_date
+        or opening_date != _month_end(opening_date)
+        or closing_date != _month_end(closing_date)
+    ):
+        raise ValueError("complete calendar months are required")
     with source_read_snapshot(session):
         return _read_monthly_returns(
             session,
             source_account=source_account,
-            target_month=closing_date.replace(day=1),
+            bounds=(opening_date + timedelta(days=1), closing_date),
         )
 
 
@@ -670,7 +694,7 @@ def _read_monthly_returns(
     source_account,
     originals=None,
     assumptions=None,
-    target_month=None,
+    bounds=None,
     include_proof_xirr=True,
 ):
     """Read persisted classifications; isolate bad originals/months and retain gaps."""
@@ -826,7 +850,7 @@ def _read_monthly_returns(
             native_scope,
             saved_dates,
             money,
-            include_xirr=target_month is None and include_proof_xirr,
+            include_xirr=bounds is None and include_proof_xirr,
         )
         if not originals
         and any(f.classification == "unknown" for group in money.values() for f in group)
@@ -897,8 +921,8 @@ def _read_monthly_returns(
         (flow.event_date, flow.amount_kopecks, flow.status) for flow in flows if flow.included
     ]
     if not sources:
-        if target_month is not None:
-            return None
+        if bounds is not None:
+            return {}
         empty = calculate_monthly_return_chain([], [])
         return SourceMonthlyReturns(
             source_account,
@@ -929,12 +953,13 @@ def _read_monthly_returns(
     }
     rows = []
     first = min(source[1] for source in sources)
-    if target_month is not None and not (
-        first.replace(day=1) <= target_month <= max(source[2] for source in sources)
-    ):
-        return None
-    month = target_month or first.replace(day=1)
-    last = _month_end(target_month) if target_month else max(source[2] for source in sources)
+    month = first.replace(day=1)
+    last = max(source[2] for source in sources)
+    if bounds is not None:
+        month = max(month, bounds[0])
+        last = min(last, bounds[1])
+        if month > last:
+            return {}
     period_uncertain_months = uncertain_months.copy()
     previous_closing = None
     while month <= last:
@@ -1031,88 +1056,92 @@ def _read_monthly_returns(
         month = _next_month(month)
     from hermes_finance.services.source_investment_proofs import read_reports
 
-    if target_month is None:
+    if bounds is None:
         investment_reports = read_reports(
             session, source_account=source_account, include_xirr=include_proof_xirr
         )
     else:
         from hermes_finance.services.source_investment_proofs import read_account_summaries
 
-        investment_reports = read_account_summaries(
-            session,
-            source_account=source_account,
-            opening_date=target_month - timedelta(days=1),
-            closing_date=_month_end(target_month),
+        investment_reports = (
+            proof
+            for item in rows
+            for proof in read_account_summaries(
+                session,
+                source_account=source_account,
+                opening_date=item.result.opening_date,
+                closing_date=item.result.closing_date,
+            )
         )
+    # Preserve the order of matching aliases while applying each proof to its
+    # exact month. A long window must not scan every row for every proof.
+    month_index = {
+        (str(row.result.opening_date + timedelta(days=1)), str(row.result.closing_date)): i
+        for i, row in enumerate(rows)
+    }
     for proof in investment_reports:
-        for index, row in enumerate(rows):
-            if (str(row.result.opening_date + timedelta(days=1)), str(row.result.closing_date)) != (
-                proof["covered_from"],
-                proof["covered_to"],
-            ):
-                continue
-            interval = proof["interval"]
+        index = month_index.get((proof["covered_from"], proof["covered_to"]))
+        if index is None:
+            continue
+        row = rows[index]
+        interval = proof["interval"]
 
-            def amount(key):
-                return None if interval is None or interval[key] is None else int(interval[key])
+        def amount(key):
+            return None if interval is None or interval[key] is None else int(interval[key])
 
-            reasons = (
-                tuple(proof["reason_codes"])
-                if interval is None
-                else tuple(interval["reason_codes"])
+        reasons = (
+            tuple(proof["reason_codes"]) if interval is None else tuple(interval["reason_codes"])
+        )
+        if interval is not None and interval["modified_dietz"]["value"] is None:
+            reasons = tuple(dict.fromkeys((*reasons, *interval["modified_dietz"]["reason_codes"])))
+        changed = replace(
+            row.result,
+            opening_kopecks=amount("opening_kopecks"),
+            closing_kopecks=amount("closing_kopecks"),
+            contributions_kopecks=amount("contributions_kopecks"),
+            withdrawals_kopecks=amount("withdrawals_kopecks"),
+            growth_kopecks=None
+            if interval is None or interval["pnl"]["value"] is None
+            else int(interval["pnl"]["value"]),
+            modified_dietz_return=None
+            if interval is None or interval["modified_dietz"]["value"] is None
+            else Decimal(interval["modified_dietz"]["value"]),
+            reason_codes=reasons,
+            missing_endpoint=interval is None
+            or interval["opening_kopecks"] is None
+            or interval["closing_kopecks"] is None,
+            assumptions_used=True,
+        )
+        rows[index] = replace(
+            row,
+            result=changed,
+            flags=reasons + ("source_only_xml_pdf",),
+            coupons_kopecks=amount("coupons_kopecks"),
+            dividends_kopecks=amount("dividends_kopecks"),
+            income_assumptions_used=True,
+        )
+        if bounds is not None:
+            # The guarded account projection already supplies this exact
+            # month's operands. Its omitted flow schedule is needed only
+            # when constructing the full history below. Preserve the full
+            # reader's fold across every matching proof scope/alias.
+            continue
+        lower, upper = row.result.opening_date, row.result.closing_date
+        schedule = [(d, a, status) for d, a, status in schedule if not lower < d <= upper]
+        adjustments = [(d, a) for d, a in adjustments if not lower < d <= upper]
+        if interval is not None:
+            if value := interval.get("analytical_closing_adjustment_kopecks"):
+                adjustments.append((upper, int(value)))
+            schedule.extend(
+                (date.fromisoformat(f["date"]), int(f["amount_kopecks"]), f["status"])
+                for f in interval["external_flows"]
             )
-            if interval is not None and interval["modified_dietz"]["value"] is None:
-                reasons = tuple(
-                    dict.fromkeys((*reasons, *interval["modified_dietz"]["reason_codes"]))
-                )
-            changed = replace(
-                row.result,
-                opening_kopecks=amount("opening_kopecks"),
-                closing_kopecks=amount("closing_kopecks"),
-                contributions_kopecks=amount("contributions_kopecks"),
-                withdrawals_kopecks=amount("withdrawals_kopecks"),
-                growth_kopecks=None
-                if interval is None or interval["pnl"]["value"] is None
-                else int(interval["pnl"]["value"]),
-                modified_dietz_return=None
-                if interval is None or interval["modified_dietz"]["value"] is None
-                else Decimal(interval["modified_dietz"]["value"]),
-                reason_codes=reasons,
-                missing_endpoint=interval is None
-                or interval["opening_kopecks"] is None
-                or interval["closing_kopecks"] is None,
-                assumptions_used=True,
-            )
-            rows[index] = replace(
-                row,
-                result=changed,
-                flags=reasons + ("source_only_xml_pdf",),
-                coupons_kopecks=amount("coupons_kopecks"),
-                dividends_kopecks=amount("dividends_kopecks"),
-                income_assumptions_used=True,
-            )
-            if target_month is not None:
-                # The guarded account projection already supplies this exact
-                # month's operands. Its omitted flow schedule is needed only
-                # when constructing the full history below. Preserve the full
-                # reader's fold across every matching proof scope/alias.
-                continue
-            lower, upper = row.result.opening_date, row.result.closing_date
-            schedule = [(d, a, status) for d, a, status in schedule if not lower < d <= upper]
-            adjustments = [(d, a) for d, a in adjustments if not lower < d <= upper]
-            if interval is not None:
-                if value := interval.get("analytical_closing_adjustment_kopecks"):
-                    adjustments.append((upper, int(value)))
-                schedule.extend(
-                    (date.fromisoformat(f["date"]), int(f["amount_kopecks"]), f["status"])
-                    for f in interval["external_flows"]
-                )
-                if interval["pnl"]["value"] is not None:
-                    period_uncertain_months.discard(upper.replace(day=1))
-            else:
-                schedule.append((upper, 0, "unknown"))
-    if target_month is not None:
-        return rows[0].result
+            if interval["pnl"]["value"] is not None:
+                period_uncertain_months.discard(upper.replace(day=1))
+        else:
+            schedule.append((upper, 0, "unknown"))
+    if bounds is not None:
+        return {row.result.closing_date: row.result for row in rows}
     period = _period_totals(rows, schedule, period_uncertain_months, adjustments)
     groups = []
     current = []

@@ -37,6 +37,7 @@ import { formatDate, formatMoney } from "../lib/format";
 import { FLOW_TYPE_LABELS, labelOf } from "../lib/labels";
 import { moneyAmount, normalizeMoneyInput, rub, sumMoneyAmounts } from "../lib/money";
 import { MonthPanelTotal } from "./MonthPanelTotal";
+import { MonthPayoutCheck } from "./MonthPayoutCheck";
 import { BookedComparison } from "./PayoutComparison";
 import { validIsin } from "./returns/navigation";
 import type { MonthEditorContext } from "./UiV2MonthEditorPage";
@@ -685,6 +686,7 @@ export function UiV2MonthPayoutsSection({ context }: { context: MonthEditorConte
   return (
     <div className={`stack-18 ${styles.root}`} id="month-accepted-payouts">
       {context.workspace ? <MonthPanelTotal value={formatMoney(passiveActualTotal)} /> : null}
+      {!busy && <MonthPayoutCheck key={`${monthId}:${defaultDate}`} month={month} />}
       {actionError ? (
         <div className="inline-alert inline-alert--error" role="alert">
           {actionError}

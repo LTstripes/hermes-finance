@@ -12,7 +12,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from hermes_finance.database import coherent_read_operation
+from hermes_finance.database import coherent_read_operation, snapshot_read_result
 from hermes_finance.domain import RubleAmount
 from hermes_finance.persistence import (
     Account,
@@ -34,7 +34,7 @@ from hermes_finance.services import broker_month_journal as journal
 from hermes_finance.services.broker_money import material
 from hermes_finance.services.instrument_names import instrument_reference
 from hermes_finance.services.mybroker_dispositions import effective_bindings, resolve
-from hermes_finance.services.mybroker_import import _prepare
+from hermes_finance.services.mybroker_import import _prepare, import_scope_key
 from hermes_finance.services.source_cash_coupons import authority
 from hermes_finance.services.statement_import_apply import _linked_flow_matches_accepted
 from hermes_finance.statement_import.dto import ALFA_DEPOSITORY_INCOME_PROVIDER
@@ -52,6 +52,16 @@ def _rows(session, model):
     return list(session.scalars(select(model).order_by(*model.__table__.primary_key.columns)))
 
 
+def _source_agrees(session, source):
+    """Check all accepted position endpoints once per verified import in this snapshot."""
+    prepared = _prepare(session, json.loads(source.normalized_json))
+    return (
+        not prepared["conflicts"]
+        and not prepared["missing_mappings"]
+        and prepared["mappings"] == effective_bindings(session, source)
+    )
+
+
 def _historical_identity(session, receipts, flow, instrument):
     """Frozen native month identity; never infer denomination from settlement RUB.
 
@@ -60,25 +70,33 @@ def _historical_identity(session, receipts, flow, instrument):
     Money's explicit exact-RUB-bond acceptance is handled by its authority reader.
     Typed PDF alone contains settlement currency, not security denomination.
     """
-    found = []
+    expected = [instrument.isin, instrument.instrument_type, instrument.currency]
+    if expected[1] not in {"stock", "bond"} or expected[2] != "RUB":
+        return False
     for receipt in receipts:
         if receipt.account_id != flow.account_id or journal.kind(receipt) != journal.SOURCE:
             continue
         try:
             proof = json.loads(receipt.projection_json)
             identity = proof.get("instruments", {}).get(str(flow.instrument_id))
+            if identity != expected:
+                continue
             source = session.get(MyBrokerImport, receipt.import_id)
             if source is None or proof["source_digest"] != digest(
                 [source.normalized_json, source.mappings_json, source.parser_version]
             ):
                 continue
-            prepared = _prepare(session, json.loads(source.normalized_json))
+            if not snapshot_read_result(
+                session,
+                "historical_import_agreement",
+                (source.id, proof["source_digest"], import_scope_key(session)),
+                lambda: _source_agrees(session, source),
+            ):
+                continue
+            # Receipt time, account, identifier and disposition are per event.
             bindings = effective_bindings(session, source)
             if (
-                prepared["conflicts"]
-                or prepared["missing_mappings"]
-                or prepared["mappings"] != bindings
-                or any(
+                any(
                     item["isin"] == instrument.isin and item["effective_state"] != "mapped"
                     for item in resolve(session, source)
                 )
@@ -95,13 +113,8 @@ def _historical_identity(session, receipts, flow, instrument):
                 continue
         except (ValueError, TypeError, AttributeError, KeyError, MyBrokerError):
             continue
-        if identity is not None:
-            found.append((receipt, identity))
-    expected = [instrument.isin, instrument.instrument_type, instrument.currency]
-    return any(
-        identity == expected and identity[1] in {"stock", "bond"} and identity[2] == "RUB"
-        for _, identity in found
-    )
+        return True
+    return False
 
 
 @coherent_read_operation

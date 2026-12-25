@@ -3,6 +3,43 @@ import type { MoneyValue } from "./types";
 
 export type PayoutEventKind = "coupon" | "dividend" | "redemption";
 
+export type MonthPayoutRow = {
+  row_id: string;
+  account_id: number;
+  account_name: string;
+  instrument_id: number;
+  instrument_name: string;
+  isin: string | null;
+  kind: PayoutEventKind;
+  expected_date: string | null;
+  record_date: string | null;
+  planned_quantity: string | null;
+  eligible_quantity: string | null;
+  planned: MoneyValue | null;
+  expected: MoneyValue | null;
+  actual: MoneyValue | null;
+  net_received: MoneyValue | null;
+  basis: "gross" | "net" | "announced";
+  status: "matched" | "adjusted" | "waiting" | "unknown" | "review";
+  explanation: string;
+  action: string | null;
+};
+
+export type MonthPayoutReview = {
+  month_id: number;
+  snapshot_date: string;
+  forecast_as_of: string | null;
+  rows: MonthPayoutRow[];
+  note: string | null;
+};
+
+export function getMonthPayoutReview(monthId: number, signal: AbortSignal) {
+  return apiRequest<MonthPayoutReview>(`/api/months/${monthId}/payout-review`, {
+    method: "GET",
+    signal,
+  });
+}
+
 export type PayoutPreviewStatus =
   | "new"
   | "unchanged"

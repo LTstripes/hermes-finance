@@ -207,6 +207,13 @@ test("browser-imported historical XMLs survive reload without a financial Apply"
   await expect(page.getByText("renamed.xml", { exact: true })).toBeVisible();
   await expect(page.getByText(originals[1].name, { exact: true })).toBeVisible();
   await expect(page.getByText("Проверяем файлы…", { exact: true })).toHaveCount(0);
+  // The upload indicator clears before the navigation guard finishes history.back().
+  // Reload only after that navigation settles, as in the month workspace journey.
+  await expect
+    .poll(() => page.evaluate(() => window.history.state?.monthNavigationGuard), {
+      timeout: 30_000,
+    })
+    .toBeUndefined();
   await page.reload();
   await expect(page.getByText("renamed.xml", { exact: true })).toBeVisible();
   await expect(page.getByText(originals[1].name, { exact: true })).toBeVisible();

@@ -9,9 +9,10 @@ from types import SimpleNamespace
 
 import pytest
 from _month_close_helpers import close_fixture_month_http
+from _sber_pdf import sber_pdf
 from fastapi.testclient import TestClient
 from sqlalchemy import select
-from test_spending_diary import MONTH, bank_row, csv_file, md_file, upload
+from test_spending_diary import MONTH, bank_row, csv_file, md_file, named_upload, upload
 
 from hermes_finance.api.analytics import _delta_pct
 from hermes_finance.database import create_database
@@ -1508,6 +1509,9 @@ def test_bridge_and_history_with_a_later_price_in_the_middle_month(client):
     points = client.get("/api/analytics/capital-composition").json()["points"]
     assert [p["liquid_capital_net"] for p in points] == [_rub("8.00"), None, _rub("8.00")]
     for mid in ids[1:]:
+        history = _growth_history(client, mid)
+        assert history["boundary"] == "missing_snapshot"
+        assert history["windows"] == history["points"] == []
         out = client.get(f"/api/months/{mid}/dashboard").json()
         assert out["kpis"]["liquid_capital_delta"] is None
         assert (
@@ -1521,3 +1525,467 @@ def test_bridge_and_history_with_a_later_price_in_the_middle_month(client):
     assert comparison["liquid_capital_net_delta"] is None
     assert comparison["asset_class_deltas"] is None
     assert comparison["explanation"] is None
+
+
+def _growth_history(client, report_id):
+    response = client.get(f"/api/analytics/capital-growth-history?reporting_month_id={report_id}")
+    assert response.status_code == 200, response.text
+    history = response.json()
+    for period in history["points"] + history["windows"]:
+        for basis in ("report", "diary"):
+            if period[basis] is None:
+                continue
+            amounts = period[basis]["amounts"]
+
+            def value(k):
+                return Decimal(amounts[k]["amount"]) if amounts[k] else Decimal(0)
+
+            assert value("earned") + value("cashback") + value("other_income") - value(
+                "expenses"
+            ) == value("personal_savings")
+            assert value("passive_income") + value("market") + value("gold") == value(
+                "assets_known"
+            )
+            assert (
+                value("personal_savings")
+                + value("assets_known")
+                + value("valuation_difference")
+                + value("unexplained")
+                == Decimal(period["change"]["amount"])
+                == Decimal(period["end"]["amount"]) - Decimal(period["start"]["amount"])
+            )
+    return history
+
+
+def _income(client, month, kind, amount, *, passive=False, cash=True):
+    from hermes_finance.services.incomes import create_income_entry
+
+    with client.app.state.database.session_factory() as session:
+        create_income_entry(
+            session,
+            reporting_month_id=month,
+            income_type=kind,
+            gross_amount=amount,
+            tax_amount="0",
+            net_amount=amount,
+            name="Synthetic",
+            include_in_cash_flow=cash,
+            include_in_passive_income=passive,
+        )
+
+
+def test_growth_history_net_savings_internal_transfer_debt_and_cumulative_lead(client):
+    from hermes_finance.services.expenses import create_saving_allocation
+
+    jan, feb, mar = [
+        _create_month(client, year=2031, month=i, snapshot_date=f"2031-0{i}-{day}")
+        for i, day in enumerate((31, 28, 31), start=1)
+    ]
+    for month, cash, debt in [
+        (jan, "1200", "200"),
+        (feb, "1459.01", "100"),
+        (mar, "1959.01", "100"),
+    ]:
+        _create_cash(client, month, cash)
+        _create_debt(client, month, debt)
+    for kind, amount in [
+        ("salary", "500"),
+        ("bonus", "10"),
+        ("side_income", "50"),
+        ("cashback", "2.01"),
+        ("other", "7"),
+    ]:
+        _income(client, feb, kind, amount)
+    _income(client, feb, "other", "1", cash=False)
+    _income(client, feb, "other", "50", passive=True)
+    _income(client, feb, "other", "70", passive=True, cash=False)
+    _income(client, mar, "other", "500", passive=True)
+    with client.app.state.database.session_factory() as session:
+        create_expense_entry(
+            session,
+            reporting_month_id=feb,
+            category="Ипотека",
+            expense_type="mandatory",
+            amount="260",
+        )
+        create_saving_allocation(
+            session, reporting_month_id=feb, destination="Перевод на вклад", amount="100"
+        )
+    for month in (jan, feb, mar):
+        assert close_fixture_month_http(client, month).status_code == 200
+    assert _growth_history(client, jan)["points"] == []
+    february = _growth_history(client, feb)
+    assert len(february["points"]) == 1
+    assert february["points"][0]["report"]["first_ahead"] is None
+    history = _growth_history(client, mar)
+    assert history["comparable_months"] == 2
+    window = history["windows"][-1]
+    assert window["diary"] is None
+    assert window["report"]["limitations"] == []
+    assert window["report"]["first_ahead"] == "2031-03"
+    assert window["report"]["amounts"] == {
+        "earned": _rub("560.00"),
+        "cashback": _rub("2.01"),
+        "other_income": _rub("7.00"),
+        "expenses": _rub("260.00"),
+        "personal_savings": _rub("309.01"),
+        "passive_income": _rub("550.00"),
+        "market": _rub("0.00"),
+        "gold": _rub("0.00"),
+        "assets_known": _rub("550.00"),
+        "valuation_difference": _rub("0.00"),
+        "unexplained": _rub("0.00"),
+        "debt_effect": _rub("100.00"),
+    }
+    assert window["change"] == _rub("859.01")
+    assert (
+        history["points"][-1]["report"]["amounts"]["personal_savings"]
+        == _comparison(client)["growth_sources"]["personal_savings"]
+    )
+
+
+def test_growth_history_broker_sale_coupon_and_negative_revaluation(client, monkeypatch):
+    from datetime import date
+
+    from hermes_finance.services import monthly_capital_change as change
+    from hermes_finance.services.investment_cash_flows import create_investment_cash_flow
+
+    broker = client.post(
+        "/api/accounts", json={"name": "Synthetic broker", "account_type": "brokerage"}
+    ).json()["id"]
+    jan = _create_month(client, year=2031, month=1, snapshot_date="2031-01-31")
+    feb = _create_month(client, year=2031, month=2, snapshot_date="2031-02-28")
+    _create_cash(client, jan, "1000", account_id=broker)
+    _create_cash(client, feb, "972", account_id=broker)
+    with client.app.state.database.session_factory() as session:
+        for kind, amount in [
+            ("coupon", "10"),
+            ("redemption", "110"),
+            ("realized_profit", "100"),
+            ("withdrawal", "2"),
+        ]:
+            create_investment_cash_flow(
+                session,
+                account_id=broker,
+                reporting_month_id=feb,
+                flow_type=kind,
+                source="manual",
+                event_date=date(2031, 2, 5),
+                gross_amount=amount,
+                net_amount=amount,
+            )
+    for month in (jan, feb):
+        assert close_fixture_month_http(client, month).status_code == 200
+    unknown = _growth_history(client, feb)["points"][0]["report"]
+    assert unknown["amounts"]["passive_income"] == _rub("10.00")
+    assert (
+        unknown["amounts"]["market"] is None and unknown["amounts"]["valuation_difference"] is None
+    )
+    assert unknown["amounts"]["assets_known"] == _rub("10.00")
+    assert unknown["amounts"]["unexplained"] == _rub("-38.00")
+    assert unknown["first_ahead"] is None
+    row = SimpleNamespace(
+        opening_kopecks=100500,
+        closing_kopecks=97500,
+        growth_kopecks=-3000,
+        contributions_kopecks=0,
+        withdrawals_kopecks=0,
+        assumptions_used=False,
+        approximate=False,
+        reason_codes=(),
+    )
+    monkeypatch.setattr(change, "_source_scopes", lambda session: {"source": "source"})
+    monkeypatch.setattr(
+        change, "account_link", lambda *args: {"status": "linked", "financial_account_id": broker}
+    )
+    monkeypatch.setattr(change, "read_monthly_result", lambda *args, **kwargs: row)
+    values = _growth_history(client, feb)["points"][0]["report"]["amounts"]
+    assert values["personal_savings"] == _rub("0.00")
+    assert values["market"] == _rub("-40.00")
+    assert values["assets_known"] == _rub("-30.00")
+    assert values["valuation_difference"] == _rub("2.00")
+    assert values["unexplained"] == _rub("0.00")
+    row.assumptions_used = True
+    assert _growth_history(client, feb)["points"][0]["report"] == unknown
+
+
+def test_growth_history_never_bridges_gaps_and_separates_account_scope(client):
+    jan = _create_month(client, year=2031, month=1, snapshot_date="2031-01-31")
+    mar = _create_month(client, year=2031, month=3, snapshot_date="2031-03-31")
+    apr = _create_month(client, year=2031, month=4, snapshot_date="2031-04-30")
+    may = _create_month(client, year=2031, month=5, snapshot_date="2031-05-31")
+    account = client.post(
+        "/api/accounts", json={"name": "Synthetic bank", "account_type": "savings"}
+    ).json()["id"]
+    for month in (jan, mar, apr, may):
+        _create_cash(client, month, "100")
+    _create_deposit(client, apr, account, "500")
+    _create_deposit(client, may, account, "500")
+    _income(client, apr, "other", "500", passive=True)
+    assert (
+        client.get(f"/api/analytics/capital-growth-history?reporting_month_id={may}").status_code
+        == 404
+    )
+    for month in (jan, mar, apr, may):
+        assert close_fixture_month_http(client, month).status_code == 200
+    history = _growth_history(client, may)
+    assert history["boundary"] == "gap"
+    assert history["comparable_months"] == 1
+    assert history["points"][0]["seen_only_at_end"] == _rub("500.00")
+    assert history["points"][0]["seen_only_at_start"] is None
+    assert history["points"][1]["seen_only_at_end"] is None
+    assert history["windows"][-1]["seen_only_at_end"] is None
+    assert [w["months"] for w in history["windows"]] == [1, 2]
+    assert set(history["points"][0]["report"]["limitations"]) == {
+        "partial_capital",
+        "capital_scope",
+    }
+    assert history["windows"][-1]["report"]["first_ahead"] is None
+    assert history["windows"][-1]["change"] == _rub("500.00")
+
+
+@pytest.mark.parametrize(
+    "opening,second_account,expected",
+    [
+        ("alfa", True, ["report_scope"]),
+        ("sber", False, ["report_scope"]),
+        ("manual", False, ["report_basis"]),
+        ("alfa", False, []),
+    ],
+)
+def test_growth_history_fixes_report_coverage_at_approval(
+    client, opening, second_account, expected
+):
+    from hermes_finance.services import diary_close
+
+    oct_id = _create_month(client, year=2030, month=10, snapshot_date="2030-10-31")
+    nov_id = _create_month(client, year=2030, month=11, snapshot_date="2030-11-30")
+    _create_cash(client, oct_id, "1000")
+    _create_cash(client, nov_id, "1100" if second_account else "1200")
+    _income(client, nov_id, "other", "300", passive=True)
+
+    def statement(session, month, account):
+        day = f"03.{month}.2030"
+        row = bank_row(
+            accountNumber=f"SYNTHETIC-{account}",
+            operationDate=day,
+            transactionDate=day,
+            amount="100",
+        )
+        named_upload(
+            session,
+            csv_file(row),
+            month=f"2030-{month}",
+            filename=f"Statement 01.{month}.2030 - {31 if month == 10 else 30}.{month}.2030.CSV",
+        )
+
+    with client.app.state.database.session_factory() as session:
+        if opening == "sber":
+            pdf = sber_pdf(
+                changes=[("Перевод с карты", "Покупка"), ("Перевод для Теста", "Второй магазин")]
+            )
+            upload(session, pdf, source="sber_pdf")
+        else:
+            statement(session, 10, "A")
+        statement(session, 11, "A")
+        if second_account:
+            statement(session, 11, "B")
+        for mid in (oct_id, nov_id):
+            basis = "manual" if mid == oct_id and opening == "manual" else "diary"
+            preview = diary_close.preview(session, mid)
+            assert preview["partial"] is False
+            assert preview["statement_account_count"] == (
+                2 if mid == nov_id and second_account else 1
+            )
+            diary_close.approve(session, mid, basis, preview["token"])
+            session.commit()
+            if basis == "diary":
+                assert diary_close.preview(session, mid)["report_partial"] is False
+    for mid in (oct_id, nov_id):
+        assert close_fixture_month_http(client, mid).status_code == 200
+
+    history = _growth_history(client, nov_id)
+    for period in history["points"] + history["windows"]:
+        report = period["report"]
+        assert report["amounts"]["unexplained"] == _rub("0.00")
+        assert report["limitations"] == expected
+        assert report["first_ahead"] == (None if expected else "2030-11")
+        assert period["diary"]["limitations"] == (
+            ["diary_scope"] if second_account or opening == "sber" else []
+        )
+
+    if opening == "alfa":
+        # A late statement changes the live diary's perimeter in either direction.
+        with client.app.state.database.session_factory() as session:
+            statement(session, 10, "B")
+            session.commit()
+        after = _growth_history(client, nov_id)
+        for group in ("points", "windows"):
+            assert after[group][0]["report"] == history[group][0]["report"]
+            live = after[group][0]["diary"]
+            assert live["limitations"] == ([] if second_account else ["diary_scope"])
+            assert live["first_ahead"] == ("2030-11" if second_account else None)
+
+
+def test_growth_history_diary_uses_actual_delta_only_after_resolution(client, closed_october):
+    month_id, expense_id = closed_october
+    with client.app.state.database.session_factory() as session:
+        month = upload(session, csv_file(bank_row(amount="100.01"), bank_row(amount="270")))[
+            "month"
+        ]
+        session.commit()
+    before = _growth_history(client, month_id)["points"][0]
+    assert before["diary"] is None
+    with client.app.state.database.session_factory() as session:
+        matched = next(r for r in month["operations"] if r["amount_kopecks"] == 10001)
+        diary.create_link(session, expense_id, [matched["id"]])
+        session.commit()
+    current = _growth_history(client, month_id)["points"][0]
+    assert current["report"] == before["report"]
+    assert current["diary"]["amounts"]["personal_savings"] == _rub("-420.01")
+    assert current["diary"]["amounts"]["unexplained"] == _rub("20.01")
+    assert "expenses" in current["diary"]["limitations"]
+    assert current["diary"]["first_ahead"] is None
+
+
+def test_growth_history_six_twelve_and_all_periods_keep_offsetting_gaps(client):
+    from calendar import monthrange
+    from datetime import date
+
+    from hermes_finance.persistence import ReportingMonth
+
+    with client.app.state.database.session_factory() as session:
+        for index in range(14):
+            year, month = 2031 + index // 12, index % 12 + 1
+            end = date(year, month, monthrange(year, month)[1])
+            row = ReportingMonth(
+                year=year,
+                month=month,
+                period_start=end.replace(day=1),
+                period_end=end,
+                snapshot_date=end,
+                status="closed",
+            )
+            session.add(row)
+            session.flush()
+            report_id = row.id
+            session.add(
+                CashBalance(
+                    reporting_month_id=row.id,
+                    name="Synthetic",
+                    amount_kopecks=10000 + (1 if index == 4 else 0),
+                )
+            )
+        session.commit()
+    history = _growth_history(client, report_id)
+    assert [w["months"] for w in history["windows"]] == [6, 12, 13]
+    first, second, full = history["windows"]
+    assert first["start_date"] == "2031-08-31"
+    assert second["start_date"] == "2031-02-28"
+    assert full["start_date"] == "2031-01-31"
+    assert not first["report"]["limitations"]
+    assert full["report"]["amounts"]["unexplained"] == _rub("0.00")
+    assert full["report"]["limitations"] == ["unexplained"]
+
+
+def test_growth_history_shares_account_and_cash_reads_for_longer_windows(client):
+    from calendar import monthrange
+    from datetime import UTC, date, datetime
+
+    from sqlalchemy import event
+    from test_source_monthly_returns_service import ACCOUNT, save_month
+
+    from hermes_finance.persistence import Account, BrokerIdentityMapping, ReportingMonth
+    from hermes_finance.statement_import.mybroker import PROVIDER
+
+    db = client.app.state.database
+    for i in (4, 5, 7):
+        save_month(db, i, candidate_count=0)
+    ids = []
+    with db.session_factory() as session:
+        broker = Account(name="Synthetic", account_type="brokerage")
+        session.add(broker)
+        session.flush()
+        session.add(
+            BrokerIdentityMapping(
+                provider=PROVIDER,
+                subject_kind="account",
+                provider_identity=ACCOUNT,
+                hermes_account_id=broker.id,
+                status="effective",
+                confirmed_at=datetime.now(UTC),
+            )
+        )
+        for i in range(14):
+            year, month = 2030 + (i + 2) // 12, (i + 2) % 12 + 1
+            end = date(year, month, monthrange(year, month)[1])
+            row = ReportingMonth(
+                year=year,
+                month=month,
+                period_start=end.replace(day=1),
+                period_end=end,
+                snapshot_date=end,
+                status="closed",
+            )
+            session.add(row)
+            session.flush()
+            ids.append(row.id)
+            session.add(
+                CashBalance(
+                    reporting_month_id=row.id,
+                    name="Synthetic",
+                    account_id=broker.id,
+                    amount_kopecks=100000 + i,
+                )
+            )
+        session.commit()
+
+    def measured(mid):
+        reads = []
+
+        def collect(conn, cursor, statement, *args):
+            if statement.startswith("SELECT"):
+                reads.append(statement)
+
+        event.listen(db.engine, "before_cursor_execute", collect)
+        try:
+            return _growth_history(client, mid), len(reads)
+        finally:
+            event.remove(db.engine, "before_cursor_execute", collect)
+
+    short, six_reads = measured(ids[6])
+    long, all_reads = measured(ids[-1])
+    assert [w["months"] for w in long["windows"]] == [6, 12, 13]
+    assert short["points"] == long["points"][:6]
+    # Same underlying source set. More monthly rows must not re-read every input.
+    assert all_reads <= six_reads + 2
+    market = [p["report"]["amounts"]["market"] for p in short["points"]]
+    assert [m is not None for m in market] == [True, True, False, True, False, False]
+    assert long["windows"][-1]["report"]["first_ahead"] is None
+
+
+def test_growth_history_gold_perimeter_and_missing_month_end(client):
+    account = client.post(
+        "/api/accounts", json={"name": "Synthetic", "account_type": "other"}
+    ).json()["id"]
+    gold = client.post(
+        "/api/instruments", json={"name": "Synthetic", "instrument_type": "gold"}
+    ).json()["id"]
+    for month, day, price in ((1, 30, "200"), (2, 28, "250"), (3, 31, "200")):
+        snapshot = f"2031-0{month}-{day}"
+        mid = _create_month(client, year=2031, month=month, snapshot_date=snapshot)
+        _create_position(
+            client,
+            month_id=mid,
+            account_id=account,
+            instrument_id=gold,
+            amount=price,
+            price_date=snapshot,
+        )
+        assert close_fixture_month_http(client, mid).status_code == 200
+    history = _growth_history(client, mid)
+    assert history["boundary"] == "not_month_end"
+    assert len(history["points"]) == 1
+    assert history["points"][0]["report"]["amounts"]["gold"] == _rub("-50.00")
+    assert history["points"][0]["report"]["amounts"]["assets_known"] == _rub("-50.00")
+    assert history["points"][0]["report"]["amounts"]["unexplained"] == _rub("0.00")

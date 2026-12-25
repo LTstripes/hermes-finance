@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, date, datetime
 from decimal import Decimal, localcontext
 
@@ -22,9 +24,35 @@ from hermes_finance.services.mybroker_money_candidates import _narratives, _patt
 from hermes_finance.statement_import.money import normalize_currency
 from hermes_finance.statement_import.mybroker import MyBrokerError, digest
 
+_REFERENCES = ContextVar("mybroker_money_references", default=None)
+_SCALARS = (str, int, type(None))
+
+
+@contextmanager
+def money_reference_scope():
+    """Reuse exact Money row references for one protected source read."""
+    token = _REFERENCES.set({})
+    try:
+        yield
+    finally:
+        _REFERENCES.reset(token)
+
 
 def source_reference(intake_id, row):
-    return f"money:{intake_id}:money:{row['ordinal']}:{digest(row)}"
+    refs = _REFERENCES.get()
+    # Native Money rows have only scalar values. Skip other shapes rather
+    # than alias e.g. a JSON boolean with an integer or retain mutable data.
+    if (
+        refs is None
+        or type(intake_id) is not int
+        or type(row) is not dict
+        or not all(type(k) is str and type(v) in _SCALARS for k, v in row.items())
+    ):
+        return f"money:{intake_id}:money:{row['ordinal']}:{digest(row)}"
+    key = intake_id, tuple(row.items())
+    if key not in refs:
+        refs[key] = f"money:{intake_id}:money:{row['ordinal']}:{digest(row)}"
+    return refs[key]
 
 
 def _is_verbal_nkd(text):
