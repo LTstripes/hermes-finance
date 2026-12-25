@@ -372,6 +372,36 @@ def review_file(database: Path, statement: Path, **options):
         engine.dispose()
 
 
+def _named_rollover(stream):
+    """Translate a single confirmed allocation to the existing reconciliation inputs."""
+    fields = (
+        "opening_line",
+        "principal_return_line",
+        "principal_reinvested_kopecks",
+        "interest_payment_line",
+        "interest_reinvested_kopecks",
+        "other_savings_kopecks",
+        "new_money_kopecks",
+    )
+
+    def unique_fields(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate allocation field")
+        return result
+
+    data = json.load(stream, object_pairs_hook=unique_fields)
+    if not isinstance(data, dict) or data.keys() != set(fields):
+        raise ValueError("expected one complete allocation")
+    for name, value in data.items():
+        if value is None and name != "opening_line":
+            continue
+        minimum = 2 if name.endswith("_line") else 0
+        if type(value) is not int or value < minimum:
+            raise ValueError("invalid CSV line or amount")
+    return [data[name] for name in fields]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", type=Path, required=True)
@@ -394,10 +424,20 @@ def main(argv=None):
         metavar=("OPEN", "PRINCIPAL", "REUSED", "PAYOUT", "CAPITALIZED", "SAVINGS", "NEW"),
         help="One owner-confirmed allocation. OPEN, PRINCIPAL and PAYOUT are CSV lines. Amounts in kopecks. Use - for unknown.",
     )
+    parser.add_argument(
+        "--confirmed-rollover-json",
+        action="count",
+        default=0,
+        help="Read one confirmed allocation with named CSV lines and kopecks from stdin.",
+    )
     args = parser.parse_args(argv)
     try:
         allocation = None
-        if args.confirmed_rollover:
+        if args.confirmed_rollover_json:
+            if args.confirmed_rollover_json != 1 or args.confirmed_rollover:
+                raise ValueError("only one allocation is supported")
+            allocation = _named_rollover(sys.stdin)
+        elif args.confirmed_rollover:
             (parts,) = args.confirmed_rollover
             allocation = [None if v == "-" else int(v) for v in parts]
         data = review_file(

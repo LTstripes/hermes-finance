@@ -15,6 +15,12 @@ import {
 } from "./bondReferenceModel";
 import styles from "./BondReference.module.css";
 
+const priceSources = {
+  independent_quotes: "независимые котировки",
+  position_prices: "цены из позиций",
+  alfa_pdf_prices: "цены из PDF Альфы",
+};
+
 function PriceSignal({
   position,
   asOf,
@@ -34,12 +40,6 @@ function PriceSignal({
     outside_window: "Снимок вне срока досрочной проверки",
   };
   const change = signal.clean_price_change_percent;
-  const basis =
-    signal.comparison_basis === "independent_quotes"
-      ? "независимые котировки"
-      : signal.comparison_basis === "position_prices"
-        ? "цены из позиций"
-        : null;
   return (
     <div className={signal.early_rating_check ? styles.warning : styles.meta}>
       {[
@@ -48,7 +48,7 @@ function PriceSignal({
           : "Сравнение цен без НКД недоступно",
         signal.previous_price_date &&
           `${formatDate(signal.previous_price_date)} → ${formatDate(asOf)}`,
-        basis,
+        signal.comparison_basis && priceSources[signal.comparison_basis],
         gaps(signal.reason_codes),
         messages[signal.status],
         threshold != null && `порог ${threshold}%`,

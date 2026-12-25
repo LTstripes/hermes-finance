@@ -484,6 +484,7 @@ class HistoryWindow:
 
     def __init__(self, session: Session, first: str, last: str, months, uploads):
         self._session = session
+        self._results = {}
         self.closed = {f"{m.year:04d}-{m.month:02d}" for m in months if m.status == "closed"}
         self.categories = _categories(session)
         self.category_index = CategoryIndex(self.categories.values())
@@ -520,6 +521,12 @@ class HistoryWindow:
             .order_by(SpendingOperation.id)
         ):
             self.operations[operation.month].append(_row(operation))
+
+    def month(self, key: str) -> dict:
+        """Shared base facts for readers of this window. Never modify their rows."""
+        if key not in self._results:
+            self._results[key] = read_month_base(self._session, key, self)
+        return self._results[key]
 
     @cached_property
     def receipts(self):

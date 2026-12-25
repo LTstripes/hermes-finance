@@ -794,6 +794,8 @@ identity, исходную позицию и все revisions. Новую исп
 
 The optional local `hermes_finance.alfa_review` command reads a single committed SQLite snapshot in read-only mode. The diary uses operation dates and the existing replacement preview. Statement period detection also accepts the exact `Statement1 DD.MM.YYYY - DD.MM.YYYY (N).CSV` form with an optional numeric copy suffix. A period in the filename does not assert completeness for deposit calculations. Temporary row references and bindings are valid only for the supplied bytes and snapshot. The command emits no Apply receipt.
 
+For one confirmed allocation in a complete file, `--confirmed-rollover-json` reads a single object from stdin. It accepts the same seven inputs as `--confirmed-rollover`, with explicit line and kopeck fields listed in the [deposit guide](../skills/finance-statements/references/deposits.md). Each key must occur once. Only whole numbers are valid, with JSON null for an unknown optional input. The opening line must match an explicitly selected opening. Both input formats feed the same reconciliation and are mutually exclusive.
+
 For deposit review use posted movements, whole kopecks and rates in basis points. Flag type conflicts and retain unknowns. A verified new term can start from zero only with one opening and no earlier or simultaneous postings. A split of one opening uses distinct confirmed credits for returned principal and paid interest, plus separately confirmed existing savings and new money. It explains the opening without changing balances. Unallocated amounts remain unexplained. Match transfers by date and amount only to present candidates. Preserve multiplicity and keep effective Money, earlier owner flows and Returns evidence separate. Never sum these views or infer new money from the budget allocations.
 
 The local review flags investment candidates already counted in the diary without overriding the spending decision. For an opening with a delayed posting, flag the date mismatch. A contract from an earlier month cannot establish a zero starting balance. Rollover requires an explicit principal description for any principal credit and no funding dated later than the new contract.
@@ -15587,13 +15589,39 @@ change means appreciation. `clean_price_drop_percent` floors the decline at
 zero. The threshold uses the unrounded change. The signal cannot authorize
 valuation, returns, Close or a rating change.
 
+If a dated price is missing, `alfa_pdf_prices` can supply both observations.
+Use only the explicit clean percentage of par from «Текущая цена» under
+«Облигации» in each dated «Оценка портфеля». Match the current saved proof,
+the delivered XML snapshot, source account, financial account, ISIN, quantity
+and RUB valuation separately on each date. Quantities may differ across dates.
+Keep each document's own snapshot date, including weekends. Never combine a
+single PDF observation with an exchange quote. A conflict with confirmed
+statement terms, a confirmed clean unit or the delivered balance prevents
+the fallback. A standalone market close without a statement convention
+need not match the broker's valuation. Only the primary `-000` row under
+the matching account heading can supply the optional observation.
+An unavailable comparison has a null change and a reason.
+
+The preview field `pdf_bond_price_rows` counts parsed observations. Confirmation
+binds the optional normalized values to the original report and exact XML in
+the existing investment proof. Earlier receipts have no inferred prices.
+Owners can confirm a fresh check for a closed month without applying a new
+financial import. A mixed batch discloses all superseded confirmations.
+The files page sends `bond_price_recheck` to preflight. A replacement requires
+the same XML, PDF, source account and inception setting as the existing check
+(`same_source_evidence`). The server preserves the inception declaration
+and issues no confirmation token for a fragment of a previously joint batch.
+The normal monthly upload and Close have no additional prerequisites.
+Neither PDF text nor account identifiers appear in the exported signal.
+Existing 3.20 and 3.21 files retain their original price-source enum.
+
 <a id="c10-ai_financial_review-1"></a>
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.20.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.22.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.21.0`](schemas/ai_financial_review.v3_21.schema.json) with
+[`3.23.0`](schemas/ai_financial_review.v3_23.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -15619,7 +15647,7 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.20.0`](schemas/ai_financial_review.v3_20.schema.json).
+**Ordinary download schema** [`3.22.0`](schemas/ai_financial_review.v3_22.schema.json).
 Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
 [3.19.0](schemas/ai_financial_review.v3_19.schema.json),
 [3.16.0](schemas/ai_financial_review.v3_16.schema.json),

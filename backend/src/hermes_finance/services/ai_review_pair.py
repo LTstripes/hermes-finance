@@ -11,6 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from sqlalchemy.orm import Session
 
 from hermes_finance.database import coherent_read_operation
+from hermes_finance.services.ai_analysis_bundle import ReviewInputs
 from hermes_finance.services.ai_financial_review import (
     assemble_ai_financial_review,
     canonical_json,
@@ -131,8 +132,10 @@ def assemble_review_pair(
 ) -> tuple[str, bytes]:
     if overview:
         include_purchases = detailed_reference = False
+    inputs = ReviewInputs(session)
     financial = assemble_ai_financial_review(
         session,
+        _inputs=inputs,
         evaluated_on=evaluated_on,
         include_purchases=include_purchases,
         detailed_reference=detailed_reference,
@@ -140,7 +143,10 @@ def assemble_review_pair(
         drop_threshold_percent=drop_threshold_percent,
     )
     spending = assemble_ai_spending_review(
-        session, generated_at=financial["metadata"]["generated_at"]
+        session,
+        generated_at=financial["metadata"]["generated_at"],
+        _history=inputs.diary,
+        _overview=overview,
     )
     if not spending["months"]:
         raise NoSpendingHistory

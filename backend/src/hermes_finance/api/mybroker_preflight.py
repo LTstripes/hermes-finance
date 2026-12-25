@@ -25,6 +25,7 @@ class BatchIntent(BaseModel):
     requested_from: date | None = None
     requested_to: date | None = None
     history_from_zero: bool = False
+    bond_price_recheck: bool = False
 
 
 class _MemoryUpload:
@@ -210,6 +211,7 @@ async def preview(request: Request, session: Session = Depends(session_for_reque
             requested_to=requested.requested_to,
             income_report=upload.income_report,
             history_from_zero=requested.history_from_zero,
+            bond_price_recheck=requested.bond_price_recheck,
         )
     except MyBrokerError as error:
         raise HTTPException(422, str(error)) from None

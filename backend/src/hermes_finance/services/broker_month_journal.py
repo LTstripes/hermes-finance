@@ -24,7 +24,11 @@ def payload(receipt):
 
 
 def kind(receipt):
-    value = payload(receipt)
+    return classify(receipt, payload(receipt))
+
+
+def classify(receipt, value):
+    """Classify an already decoded receipt with the same rules as kind()."""
     version = value.get("contract_version")
     if "contract_version" not in value or version == SOURCE:
         required = {

@@ -195,7 +195,7 @@ def expense_comparisons(
         manual[item.reporting_month_id].append(item)
     return {
         _key(m): _compare(
-            spending_diary.read_month_base(session, _key(m), window),
+            window.month(_key(m)),
             window.receipts.get(m.id),
             manual[m.id],
         )

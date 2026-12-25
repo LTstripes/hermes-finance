@@ -90,7 +90,7 @@ def test_current_clean_returns_match_ordinary_overview_and_card(database, monkey
         overview["annual_return"] = read_annual_return(session, overview["source_accounts"])
         isin = clean["accounts"][0]["instruments"][0]["isin"]
         card = returns_overall.read_clean_instrument_card(session, isin)
-    assert report["schema_version"] == "3.20.0"
+    assert report["schema_version"] == "3.22.0"
     assert report["sections"]["capital_flow_twrr"] == {
         "status": "unavailable",
         "reason_codes": ["performance_window_reporting_month_not_closed"],
@@ -481,7 +481,7 @@ def test_current_fifo_export_matches_card(database):
         assert compact.status_code == 200, compact.text
     assert response.status_code == 200, response.text
     report = response.json()
-    assert report["schema_version"] == "3.20.0"
+    assert report["schema_version"] == "3.22.0"
     data = report["sections"]["clean_returns"]["data"]
     assert data["purchase_method"] == "fifo_clean_price_and_sales_without_payouts_v1"
     account = data["accounts"][0]
@@ -1065,21 +1065,24 @@ def test_current_card_fixed_point_quantities_keep_null_and_money_units(database,
     assert raw == before
 
 
+def _empty_portfolio_inputs(month_id):
+    from hermes_finance.persistence import ReportingMonth
+
+    month = ReportingMonth(id=month_id, status="draft")
+    return SimpleNamespace(current=month, months=[month], positions=[], deposits=[], cash=[])
+
+
 @pytest.mark.parametrize("quantity", [None, "0E-12", "5E+3"])
-def test_existing_portfolio_quantity_uses_exact_fixed_point_representation(monkeypatch, quantity):
+def test_existing_portfolio_quantity_uses_exact_fixed_point_representation(quantity):
     from hermes_finance.services import ai_financial_review as review
 
-    for name in ("list_position_snapshots", "list_deposit_snapshots", "list_cash_balances"):
-        monkeypatch.setattr(review, name, lambda _: [])
     data, notes = review._portfolio_data(
-        None,
+        _empty_portfolio_inputs(17),
         {"data": {"accounts": [], "instruments": [], "items": [{"quantity": quantity}]}},
         {"cash_balances": [], "deposits": [], "valuation_freshness": {}},
         {},
         account_ref_by_id={},
         instrument_ref_by_id={},
-        current_month_id=17,
-        months=[review.ReportingMonth(id=17, status="draft")],
     )
     actual = data["positions"][0]["quantity"]
     assert actual is None if quantity is None else Decimal(actual) == Decimal(quantity)
@@ -1873,11 +1876,9 @@ def test_v32_preserves_saved_v3_validation(database, monkeypatch, version):
 
 
 @pytest.mark.parametrize("known_cost", [None, 0])
-def test_v32_portfolio_cost_basis_unknown_is_distinct_from_zero(monkeypatch, known_cost):
+def test_v32_portfolio_cost_basis_unknown_is_distinct_from_zero(known_cost):
     from hermes_finance.services import ai_financial_review as review
 
-    for function in ("list_position_snapshots", "list_deposit_snapshots", "list_cash_balances"):
-        monkeypatch.setattr(review, function, lambda *_: [])
     cost = (
         review._unavailable_money_metric(
             source="persisted_snapshot", reason_codes=["cost_basis_unknown"]
@@ -1889,14 +1890,12 @@ def test_v32_portfolio_cost_basis_unknown_is_distinct_from_zero(monkeypatch, kno
         account_ref="acct-synthetic", instrument_ref="inst-synthetic", quantity="2", cost_basis=cost
     )
     portfolio, _ = review._portfolio_data(
-        None,
+        _empty_portfolio_inputs(1),
         {"data": dict(accounts=[], instruments=[], items=[item])},
         dict(cash_balances=[], deposits=[], valuation_freshness={}),
         {},
         account_ref_by_id={},
         instrument_ref_by_id={},
-        current_month_id=1,
-        months=[review.ReportingMonth(id=1, status="draft")],
     )
     actual = portfolio["positions"][0]
     assert actual["cost_basis"] == cost

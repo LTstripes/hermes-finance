@@ -54,6 +54,7 @@ export type SourceReportPreview = {
       proof_id: number;
       covered_from: string;
       covered_to: string;
+      same_source_evidence?: boolean;
     }[];
     proof_ids?: number[];
   };
@@ -61,6 +62,7 @@ export type SourceReportPreview = {
   financial_apply_available: false;
   close_available: false;
   pdf_period: { covered_from: string; covered_to: string };
+  pdf_bond_price_rows?: number;
   pdf_payout_rows: number;
   pdf_linked_payout_rows: number;
   source_accounts: string[];
@@ -233,11 +235,17 @@ export async function previewSourceReports(
   pdf: File,
   historyFromZero: boolean,
   signal?: AbortSignal,
+  bondPriceRecheck = false,
 ): Promise<SourceReportPreview> {
   const form = new FormData();
   for (const file of xml) form.append("files", file, file.name);
   form.append("income_report", pdf, pdf.name);
-  form.append("intent", JSON.stringify({ history_from_zero: historyFromZero }));
+  form.append(
+    "intent",
+    JSON.stringify(
+      bondPriceRecheck ? { bond_price_recheck: true } : { history_from_zero: historyFromZero },
+    ),
+  );
   const result = await apiMultipart<{ source_return_preview: SourceReportPreview }>(
     "/api/mybroker-preflight/preview",
     form,

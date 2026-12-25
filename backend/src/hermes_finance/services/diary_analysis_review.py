@@ -5,7 +5,6 @@ from sqlalchemy.orm import Session
 from hermes_finance.domain import ExpenseType
 from hermes_finance.services.diary_analysis import DiaryHistory, rub
 from hermes_finance.services.diary_analysis_life import LifeLedger
-from hermes_finance.services.spending_diary import HistoryWindow
 
 GUIDE = (
     "Суммы в analysis указаны в рублях. Сверка двух файлов за один месяц возможна только "
@@ -24,9 +23,9 @@ GUIDE = (
 
 
 def enrich_spending_review(
-    session: Session, report: dict, *, window: HistoryWindow | None = None
+    session: Session, report: dict, *, history: DiaryHistory | None = None
 ) -> None:
-    history = DiaryHistory(session, window)
+    history = history or DiaryHistory(session)
     for row in report["months"]:
         key = row["month"]
         row["analysis"] = history.analysis(key, ledger=row["ledger"] is not None)
@@ -89,8 +88,10 @@ def _cash(metric, facts):
         _qualify(metric, fact, reason)
 
 
-def enrich_diary_financial(session: Session, report: dict, *, cash_results: dict) -> None:
-    history = DiaryHistory(session)
+def enrich_diary_financial(
+    session: Session, report: dict, *, cash_results: dict, history: DiaryHistory | None = None
+) -> None:
+    history = history or DiaryHistory(session)
     reconciliation = report["expense_reconciliation"]
     reconciliation["guide"] += (
         " "

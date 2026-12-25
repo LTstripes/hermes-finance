@@ -10,6 +10,7 @@ import json
 import re
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from functools import cached_property
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -18,7 +19,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from hermes_finance import __version__
-from hermes_finance.database import coherent_read_operation
+from hermes_finance.database import coherent_read_operation, snapshot_read_result
 from hermes_finance.domain.goal_achievement import GOAL_ACHIEVEMENT_METHOD_VERSION
 from hermes_finance.domain.incomes import IncomeType
 from hermes_finance.domain.total_income import TotalIncomeWindow
@@ -41,7 +42,7 @@ from hermes_finance.services.accounts import list_accounts
 from hermes_finance.services.applied_payouts import PayoutCountingDecision
 from hermes_finance.services.cash import list_cash_balances
 from hermes_finance.services.cash_balance import cash_balance_for_month
-from hermes_finance.services.debts import total_debts, total_included_debts
+from hermes_finance.services.debts import list_debts, total_debts, total_included_debts
 from hermes_finance.services.deposits import list_deposit_snapshots
 from hermes_finance.services.deterministic_insights import (
     DETERMINISTIC_INSIGHTS_CONTRACT_VERSION,
@@ -632,6 +633,56 @@ def _settings(session: Session) -> AppSettings | None:
     return session.scalar(select(AppSettings).where(AppSettings.id == APP_SETTINGS_ID))
 
 
+class ReviewInputs:
+    """Shared read-only rows for one export, created inside its SQL snapshot."""
+
+    def __init__(self, session: Session):
+        # A reused Session may still hold a month from an earlier lifecycle state.
+        session.expire_all()
+        self.session = session
+        self.months = list_reporting_months(session)
+        if not self.months:
+            raise NoReportingHistoryError("no reporting months available")
+        self.current, self.selection_reason = _select_current(self.months)
+        self.accounts = list_accounts(session)
+        self.instruments = list_instruments(session)
+        self.positions = list_position_snapshots(session)
+        self.properties = list_property_snapshots(session)
+        self.deposits = list_deposit_snapshots(session, reporting_month_id=self.current.id)
+        self.cash = list_cash_balances(session, reporting_month_id=self.current.id)
+
+    @cached_property
+    def debts(self):
+        return list_debts(self.session)
+
+    @cached_property
+    def diary(self):
+        from hermes_finance.services.diary_analysis import DiaryHistory
+
+        return DiaryHistory(self.session, reporting_months=self.months)
+
+    def insights(
+        self, *, evaluated_on: date, forecast_version: str, valuation_eligible: bool
+    ) -> DeterministicInsightsResult | None:
+        # The package may evaluate the same month on a different date or
+        # with different valuation coverage than the intermediate bundle.
+        try:
+            return snapshot_read_result(
+                self.session,
+                "ai_review_insights",
+                (self.current.id, evaluated_on, forecast_version, valuation_eligible),
+                lambda: build_deterministic_insights(
+                    self.session,
+                    self.current.id,
+                    evaluated_on=evaluated_on,
+                    forecast_version=forecast_version,
+                    valuation_eligible=valuation_eligible,
+                ),
+            )
+        except LookupError:
+            return None
+
+
 @coherent_read_operation
 def assemble_ai_analysis_bundle(
     session: Session,
@@ -639,16 +690,12 @@ def assemble_ai_analysis_bundle(
     generated_at: datetime | None = None,
     forecast_version: str = DEFAULT_FORECAST_VERSION,
     _cash_results: dict | None = None,
+    _inputs: ReviewInputs | None = None,
 ) -> dict[str, object]:
-    # Export reads must reflect committed lifecycle changes even when a caller
-    # reuses a Session whose identity map contains an earlier month state.
-    session.expire_all()
-    months = list_reporting_months(session)
-    if not months:
-        raise NoReportingHistoryError("no reporting months available")
-
+    inputs = _inputs or ReviewInputs(session)
+    months = inputs.months
     ordered_months = sorted(months, key=lambda item: (item.year, item.month, item.id))
-    current, selection_reason = _select_current(ordered_months)
+    current, selection_reason = inputs.current, inputs.selection_reason
     settings = _settings(session)
     zone = ZoneInfo(settings.timezone if settings is not None else DEFAULT_TIMEZONE)
     generated = generated_at or datetime.now(tz=zone)
@@ -675,12 +722,10 @@ def assemble_ai_analysis_bundle(
         else {}
     )
 
-    account_rows = sorted(
-        list_accounts(session), key=lambda item: (item.name, item.account_type, item.id)
-    )
+    account_rows = sorted(inputs.accounts, key=lambda item: (item.name, item.account_type, item.id))
     capital_included_account_ids = {row.id for row in account_rows if row.include_in_capital}
     instrument_rows = sorted(
-        list_instruments(session), key=lambda item: (item.name, item.instrument_type, item.id)
+        inputs.instruments, key=lambda item: (item.name, item.instrument_type, item.id)
     )
     used_refs: set[str] = set()
     account_refs = {
@@ -692,13 +737,11 @@ def assemble_ai_analysis_bundle(
 
     synthetic_cash_ref = _slug("acct", "cash-balances", used_refs)
 
-    all_position_rows = list_position_snapshots(session)
-    all_property_rows = list_property_snapshots(session)
     positions_by_month = {}
     properties_by_month = {}
-    for row in all_position_rows:
+    for row in inputs.positions:
         positions_by_month.setdefault(row.reporting_month_id, []).append(row)
-    for row in all_property_rows:
+    for row in inputs.properties:
         properties_by_month.setdefault(row.reporting_month_id, []).append(row)
 
     portfolio_coverage_by_month = portfolio_source_coverage_for_months(
@@ -1144,9 +1187,7 @@ def assemble_ai_analysis_bundle(
         row.position_snapshot_id: row
         for row in session.scalars(select(PositionQuoteProvenance)).all()
     }
-    selected_positions = [
-        row for row in list_position_snapshots(session) if row.reporting_month_id == current.id
-    ]
+    selected_positions = positions_by_month.get(current.id, [])
     future_dated_selected_positions = {
         row.id for row in future_valuations_by_month.get(current.id, [])
     }
@@ -1158,12 +1199,8 @@ def assemble_ai_analysis_bundle(
         for row in future_valuations_by_month.get(current.id, [])
         if row.account_id is not None
     }
-    selected_deposits = [
-        row for row in list_deposit_snapshots(session) if row.reporting_month_id == current.id
-    ]
-    selected_cash = [
-        row for row in list_cash_balances(session) if row.reporting_month_id == current.id
-    ]
+    selected_deposits = inputs.deposits
+    selected_cash = inputs.cash
     has_unassigned_cash = any(row.account_id is None for row in selected_cash)
 
     def account_has_current_snapshot(account) -> bool:
@@ -1878,16 +1915,11 @@ def assemble_ai_analysis_bundle(
         key=lambda item: (_SEVERITY_RANK.get(item["severity"], 9), item["code"], item["scope"]),
     )
 
-    try:
-        insights_result = build_deterministic_insights(
-            session,
-            current.id,
-            evaluated_on=generated.date(),
-            forecast_version=forecast_version,
-            valuation_eligible=not bool(future_dated_selected_included_positions),
-        )
-    except LookupError:
-        insights_result = None
+    insights_result = inputs.insights(
+        evaluated_on=generated.date(),
+        forecast_version=forecast_version,
+        valuation_eligible=not bool(future_dated_selected_included_positions),
+    )
     insights_section: dict[str, object] | None = None
     if insights_result is not None:
         insights_section = _deterministic_insights_section(insights_result)

@@ -15,6 +15,7 @@ SEMANTIC_MODULES = (
     "services/bond_facts.py",
     "services/bond_terms.py",
     "services/bond_ratings.py",
+    "services/bond_pdf_prices.py",
     "services/instrument_reference.py",
     "services/valuation_review.py",
     "services/investment_types.py",
@@ -56,12 +57,15 @@ SEMANTIC_MODULES = (
     "domain/xirr_roots.py",
     "services/broker_internal_funding.py",
     "services/broker_money.py",
+    "services/broker_month_journal.py",
     "services/broker_dividends.py",
     "services/broker_proof_scopes.py",
     "services/broker_money_lifecycle.py",
     "services/payout_reconciliation.py",
     "services/applied_statement_events.py",
     "services/mybroker_identity.py",
+    "services/mybroker_corrections.py",
+    "services/mybroker_dispositions.py",
     "broker_scope_schema.py",
     "services/broker_money_ownership.py",
     "services/broker_statement_money.py",
@@ -96,6 +100,7 @@ SEMANTIC_MODULES = (
     "statement_import/broker_intake_evidence.py",
     "statement_import/investment_money.py",
     "statement_import/investment_report.py",
+    "statement_import/alfa_bond_prices.py",
     "statement_import/money.py",
     "statement_import/mybroker.py",
     "statement_import/mybroker_draft_structure.py",
@@ -140,9 +145,13 @@ SEMANTIC_MODULES = (
 # The stored proof operands, source classifications and rates remain unchanged.
 # Independent bond price changes, local calendars and per-account labels are projections.
 # The shared payment iterator preserves verified yield cash flows and v38 statement proofs.
+# V39 persists optional clean bond prices only on new confirmations. Unchanged V38
+# operands remain readable without a price. The rating reminder has no valuation authority.
+# The same V39 release also batches journal classification, binding revisions
+# and portfolio reads. Snapshot reuse preserves the accepted inputs and math.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v38",
-    "dd9e72d131289a891b6b9bf77fe25d891aa31c6dcbee70237da942b44950dc3e",
+    "source_investment_semantics_v39",
+    "ccea619368462a9b1457389c6713c4cba27b614caf80ca7b9add208ef01859b0",
 )
 
 

@@ -7,9 +7,8 @@ from sqlalchemy.orm import Session
 
 from hermes_finance.database import coherent_read_operation
 from hermes_finance.domain import ExpenseType, RubleAmount
-from hermes_finance.persistence import ReportingMonth, SpendingUpload
-from hermes_finance.services import spending_diary as diary
 from hermes_finance.services.ai_cash_review import bank_receipts
+from hermes_finance.services.diary_analysis import DiaryHistory
 from hermes_finance.services.spending_insights import (
     income_by_kind,
     shift_month,
@@ -126,18 +125,18 @@ def _month_summary(
 
 
 @coherent_read_operation
-def assemble_ai_spending_review(session: Session, *, generated_at: str | None = None) -> dict:
-    uploads = diary._objects(session, SpendingUpload)
-    window = diary.HistoryWindow(
-        session,
-        "0001-01",
-        "9999-12",
-        diary._objects(session, ReportingMonth),
-        uploads,
-    )
-    # Use only saved months. A long gap costs one interval, not one projection per month.
-    months = sorted(window.uploads.keys() | window.expenses_by_month.keys())
-    accounts = statement_account_sets(uploads)
+def assemble_ai_spending_review(
+    session: Session,
+    *,
+    generated_at: str | None = None,
+    _history: DiaryHistory | None = None,
+    _overview: bool = False,
+) -> dict:
+    history = _history or DiaryHistory(session)
+    window = history.window
+    # Keep the original diary scope. Financial-only reads can add empty keys to the window.
+    months = history.months
+    accounts = statement_account_sets([u for key in months for u in window.uploads[key]])
     # Number equal sets by first appearance in this file; never export identifiers or hashes.
     groups: dict[frozenset[str], int] = {}
     summaries = []
@@ -145,10 +144,10 @@ def assemble_ai_spending_review(session: Session, *, generated_at: str | None = 
         group = groups.setdefault(accounts[month], len(groups) + 1) if month in accounts else None
         summaries.append(
             _month_summary(
-                diary.read_month_base(session, month, window),
+                history.month(month),
                 group,
                 window.operations[month],
-                paired=generated_at is not None,
+                paired=generated_at is not None and not _overview,
             )
         )
     gaps = []
@@ -209,7 +208,7 @@ def assemble_ai_spending_review(session: Session, *, generated_at: str | None = 
 
     from hermes_finance.services.diary_analysis_review import enrich_spending_review
 
-    enrich_spending_review(session, report, window=window)
+    enrich_spending_review(session, report, history=history)
     for month in report["months"]:
         if month["ledger"] is None:
             continue

@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { ApiClientError, apiRequest, formatApiError } from "../api/client";
 import {
   addThreshold,
@@ -13,6 +13,7 @@ import type { ReportingMonth } from "../api/types";
 import { formatDate, pluralRu } from "../lib/format";
 import { FactValue } from "./BondCalendar";
 import { BondOverview } from "./BondOverview";
+import { BondPriceRecheck } from "./BondPriceRecheck";
 import {
   bondRow,
   type Coverage,
@@ -30,10 +31,14 @@ export function BondReference({
   monthId: initialMonth,
   months = [],
   isin,
+  restoring = false,
+  onProofPendingChange,
 }: {
   monthId?: number;
   months?: ReportingMonth[];
   isin?: string;
+  restoring?: boolean;
+  onProofPendingChange?: (pending: boolean) => void;
 }) {
   const [monthId, setMonthId] = useState(initialMonth);
   const [open, setOpen] = useState(false);
@@ -53,7 +58,16 @@ export function BondReference({
   });
   const [text, setText] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [proofPending, setProofPending] = useState(false);
+  const proofState = useCallback(
+    (pending: boolean) => {
+      setProofPending(pending);
+      onProofPendingChange?.(pending);
+    },
+    [onProofPendingChange],
+  );
+  const busy = editing || proofPending;
   const [message, setMessage] = useState("");
   const [selected, setSelected] = useState("");
   const data = query.data;
@@ -62,6 +76,7 @@ export function BondReference({
   const ready = !query.isPlaceholderData && !query.isError;
   const reminders = ready ? rows.filter((row) => row.early).length : 0;
   const chosen = selected || isin;
+  const snapshot = months.find((m) => m.id === monthId);
   const single = chosen ? rows.find((row) => row.card.isin === chosen) : null;
   function edit(v: string) {
     setText(v);
@@ -69,7 +84,7 @@ export function BondReference({
     setMessage("");
   }
   async function run(apply: boolean) {
-    setBusy(true);
+    setEditing(true);
     setMessage("");
     try {
       const batch = JSON.parse(text);
@@ -111,7 +126,7 @@ export function BondReference({
     } catch (e) {
       setMessage(e instanceof SyntaxError ? "Проверь формат JSON" : formatApiError(e));
     } finally {
-      setBusy(false);
+      setEditing(false);
     }
   }
   const heading = isin ? "Карточка облигации" : "Облигации";
@@ -258,6 +273,18 @@ export function BondReference({
               базе и без амортизации. Стоимость позиции на штуку для этого не используется. Рейтинг
               проверяется вручную.
             </details>
+            {!chosen &&
+              !restoring &&
+              snapshot?.status === "closed" &&
+              snapshot.snapshot_date === data.as_of && (
+                <BondPriceRecheck
+                  key={`${snapshot.id}:${snapshot.snapshot_date}`}
+                  month={snapshot}
+                  disabled={editing || !!text || !ready || query.isFetching}
+                  pending={proofPending}
+                  onPendingChange={proofState}
+                />
+              )}
             <details>
               <summary>Добавить или уточнить данные</summary>
               <div className={styles.content}>

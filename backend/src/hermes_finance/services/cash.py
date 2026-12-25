@@ -56,12 +56,13 @@ def _guard_linked_cash_balance_removal(session: Session, balance: CashBalance) -
     )
 
 
-def list_cash_balances(session: Session) -> list[CashBalance]:
-    return list(
-        session.scalars(
-            select(CashBalance).order_by(CashBalance.reporting_month_id, CashBalance.id)
-        )
-    )
+def list_cash_balances(
+    session: Session, *, reporting_month_id: int | None = None
+) -> list[CashBalance]:
+    statement = select(CashBalance)
+    if reporting_month_id is not None:
+        statement = statement.where(CashBalance.reporting_month_id == reporting_month_id)
+    return list(session.scalars(statement.order_by(CashBalance.reporting_month_id, CashBalance.id)))
 
 
 def get_cash_balance(session: Session, balance_id: int) -> CashBalance:

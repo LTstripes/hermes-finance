@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from datetime import UTC, datetime
 
 from sqlalchemy import event, select, text
 
-from hermes_finance.database import coherent_read_snapshot
+from hermes_finance.database import coherent_read_snapshot, snapshot_read_result
 from hermes_finance.persistence import (
     Account,
     Base,
@@ -130,8 +131,28 @@ def dependency_context(session, source, isin):
     return {"source": source_fingerprint(source), "registry": material, "changes": changes}, valid
 
 
+def _source_key(source):
+    # Use the exact immutable input strings without serializing the XML projection again.
+    return (
+        source.id,
+        source.document_sha256,
+        source.parser_version,
+        source.normalized_json,
+        source.mappings_json,
+    )
+
+
 def original_dispositions(session, source):
     """Permanent impacted identities survive revoke, retirement and missing support."""
+    return snapshot_read_result(
+        session,
+        "mybroker_original_dispositions",
+        _source_key(source),
+        lambda: _original_dispositions(session, source),
+    )
+
+
+def _original_dispositions(session, source):
     document, bindings = json.loads(source.normalized_json), json.loads(source.mappings_json)
     mapped = {b["identity"] for b in bindings if b["kind"] == "instrument"}
     needed = {p["isin"] for p in document["positions"]} | {
@@ -140,32 +161,22 @@ def original_dispositions(session, source):
     marker = session.get(MyBrokerDispositionSet, source.id, populate_existing=True)
     manifest = set(json.loads(marker.skipped_isins_json)) if marker else set()
     # Missing initial extension never converts an unmapped accepted row into legacy.
-    retained = list(
-        session.scalars(
-            select(MyBrokerDispositionRevision)
-            .where(MyBrokerDispositionRevision.import_id == source.id)
-            .order_by(MyBrokerDispositionRevision.revision)
-        )
+    retained = defaultdict(list)
+    history = (
+        select(MyBrokerDispositionRevision)
+        .where(MyBrokerDispositionRevision.import_id == source.id)
+        .order_by(MyBrokerDispositionRevision.revision)
+        .execution_options(populate_existing=True)
     )
-    excluded = manifest | (needed - mapped) | {r.isin for r in retained}
+    for row in session.scalars(history):
+        retained[row.isin].append(row)
+    excluded = manifest | (needed - mapped) | set(retained)
     result = []
     for isin in sorted(excluded):
-        revisions = list(
-            session.scalars(
-                select(MyBrokerDispositionRevision)
-                .where(
-                    MyBrokerDispositionRevision.import_id == source.id,
-                    MyBrokerDispositionRevision.isin == isin,
-                )
-                .order_by(MyBrokerDispositionRevision.revision)
-                .execution_options(populate_existing=True)
-            )
-        )
+        revisions = retained[isin]
         current = revisions[-1] if revisions else None
         expected = occurrence_evidence(document, bindings, isin)
-        original = next(
-            (json.loads(r.evidence_json)["source"] for r in retained if r.isin == isin), expected
-        )
+        original = json.loads(revisions[0].evidence_json)["source"] if revisions else expected
         retained_accounts = {canonical(b): b for b in original["accounts"] + expected["accounts"]}
         retained_identities = sorted(
             set(original["trade_identities"]) | set(expected["trade_identities"])
@@ -204,6 +215,15 @@ def original_dispositions(session, source):
 
 def resolve(session, source):
     """Original audit evidence plus independently resolved current Map authority."""
+    return snapshot_read_result(
+        session,
+        "mybroker_resolved_dispositions",
+        _source_key(source),
+        lambda: _resolve(session, source),
+    )
+
+
+def _resolve(session, source):
     from hermes_finance.services.mybroker_corrections import current_corrections
 
     corrections = current_corrections(session)
@@ -230,8 +250,6 @@ def effective_bindings(session, source, *, dispositions=None):
 
 def accepted_account_binding(session, source, alias):
     """Validate the original account of every support occurrence, including Money-only files."""
-    from hermes_finance.database import snapshot_read_result
-
     return snapshot_read_result(
         session,
         "mybroker_accepted_account_binding",

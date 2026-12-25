@@ -3,12 +3,13 @@
 import copy
 import json
 import sqlite3
+from collections import Counter
 from datetime import UTC, date, datetime
 from xml.etree import ElementTree as ET
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import IntegrityError
 from test_statement_import_mybroker import (
     FILENAME,
@@ -20,6 +21,7 @@ from test_statement_import_mybroker import (
 )
 from test_statement_import_mybroker import database as database
 
+from hermes_finance.database import coherent_read_snapshot
 from hermes_finance.domain import PerformanceScope
 from hermes_finance.domain.historical_endpoints import EndpointIntent
 from hermes_finance.main import create_app
@@ -38,7 +40,7 @@ from hermes_finance.persistence import (
     ReportingMonth,
 )
 from hermes_finance.services.accounts import create_account
-from hermes_finance.services.broker_identity_mappings import confirm_mapping
+from hermes_finance.services.broker_identity_mappings import confirm_mapping, revoke_mapping
 from hermes_finance.services.class_endpoint_eligibility import _facts
 from hermes_finance.services.executed_trades import apply_executed_trades, preview_executed_trades
 from hermes_finance.services.historical_endpoints import preview_historical_endpoint
@@ -47,6 +49,8 @@ from hermes_finance.services.mybroker_dispositions import (
     apply_lifecycle,
     impact,
     lifecycle_preview,
+    original_dispositions,
+    resolve,
 )
 from hermes_finance.services.mybroker_import import (
     apply_mybroker,
@@ -1139,7 +1143,6 @@ def correction_targets(session, isins, *, fund=None):
 
 def correction_decisions(session, import_ids):
     from hermes_finance.persistence import MyBrokerCorrectionRevision
-    from hermes_finance.services.mybroker_dispositions import original_dispositions
 
     result = []
     for import_id in import_ids:
@@ -1235,6 +1238,106 @@ def correction_source(session, isins, *, raw=None, request="synthetic-source-bat
         confirmed_mappings=p["mappings"],
         confirmed_range=(p["document"]["covered_from"], p["document"]["covered_to"]),
     )
+
+
+@pytest.mark.parametrize("corrected", [False, True])
+def test_disposition_reads_share_only_snapshot_evidence_across_accounts_and_months(
+    database, corrected
+):
+    isins = [SKIP, "RU000A000002"]
+    with database.session_factory() as session:
+        other = create_account(session, name="Synthetic second account", account_type="iis")
+        for alias in ("7654321", "7654321-000"):
+            confirm_mapping(
+                session,
+                provider=PROVIDER,
+                subject_kind="account",
+                provider_identity=alias,
+                hermes_target_id=other.id,
+            )
+        first = correction_source(session, isins)
+        second = accept(
+            session,
+            mixed_xml(trades=False).replace(b"1234567", b"7654321"),
+            filename="Брокерский 7654321 (01.02.30-28.02.30).xml",
+        )
+        ids = [first["import_id"], second["import_id"]]
+        if corrected:
+            correction_targets(session, isins)
+            correction_accept(session, correction_decisions(session, ids))
+        sources = [session.get(MyBrokerImport, i) for i in ids]
+        expected = [resolve(session, source) for source in sources]
+        assert [[item["isin"] for item in group] for group in expected] == [isins, [SKIP]]
+        assert {item["effective_state"] for group in expected for item in group} == {
+            "mapped" if corrected else "accepted"
+        }
+        reads = Counter()
+
+        @event.listens_for(database.engine, "before_cursor_execute")
+        def count_reads(_connection, _cursor, statement, *_):
+            for table in ("correction_revisions", "disposition_sets", "disposition_revisions"):
+                if f"FROM mybroker_{table}" in statement:
+                    reads[table] += 1
+
+        with coherent_read_snapshot(session):
+            for source, group in zip(sources, expected, strict=True):
+                rows = resolve(session, source)
+                assert rows == group
+                rows[0]["history"].clear()
+                if corrected:
+                    rows[0]["correction"]["binding"].clear()
+                original = original_dispositions(session, source)
+                assert all("correction" not in item for item in original)
+                original[0]["history"].clear()
+                assert original_dispositions(session, source)[0]["history"]
+            with coherent_read_snapshot(session):
+                assert [resolve(session, source) for source in sources] == expected
+        assert reads == {
+            "correction_revisions": 1,
+            "disposition_sets": 2,
+            "disposition_revisions": 2,
+        }
+
+
+def test_disposition_corrections_refresh_after_writes_rollback_and_revocation(database):
+    with database.session_factory() as session:
+        source_id = correction_source(session, [SKIP])["import_id"]
+        source = session.get(MyBrokerImport, source_id)
+        with coherent_read_snapshot(session):
+            assert resolve(session, source)[0]["effective_state"] == "accepted"
+            # A changed source with the same import id cannot borrow the accepted result.
+            changed = MyBrokerImport(
+                id=source_id,
+                document_sha256="0" * 64,
+                parser_version=source.parser_version,
+                normalized_json=source.normalized_json,
+                mappings_json=source.mappings_json,
+            )
+            assert resolve(session, changed)[0]["effective_state"] == "invalid"
+        correction_targets(session, [SKIP])
+        decisions = correction_decisions(session, [source_id])
+        correction_accept(session, decisions)
+        with coherent_read_snapshot(session):
+            mapped = resolve(session, source)
+            assert mapped[0]["effective_state"] == "mapped"
+        mapping_id = decisions[0]["mapping_id"]
+        assert resolve(session, source) == mapped
+        session.execute(
+            text(
+                "UPDATE broker_identity_mappings SET status='revoked', "
+                "revoked_at=CURRENT_TIMESTAMP WHERE id=:id"
+            ),
+            {"id": mapping_id},
+        )
+        assert resolve(session, source)[0]["correction"]["effective_state"] == "retired"
+        session.rollback()
+        with coherent_read_snapshot(session):
+            assert resolve(session, source) == mapped
+        revoke_mapping(session, mapping_id)
+        with coherent_read_snapshot(session):
+            row = resolve(session, source)[0]
+            assert row["correction"]["blockers"] == ["correction_dependencies_changed"]
+            assert "effective_mapping" not in row
 
 
 def test_correction_full_19_decisions_18_isins_overlap_and_independent_consumers(database):

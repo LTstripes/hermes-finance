@@ -342,16 +342,42 @@ describe("UiV2MonthLiabilities leaf (#564)", () => {
     vi.mocked(getDashboard).mockResolvedValue({
       month: monthRef(7),
       mortgage: { coverage_pct: "75.25", gap: { amount: "-1000.00", currency: "RUB" } },
-    } as never);
-    vi.mocked(getMonthSummary).mockResolvedValue({
-      month: monthRef(7),
-      coverage: { coverage_pct: "62.50" },
+      summary: { month: monthRef(7), coverage: { coverage_pct: "62.50" } },
     } as never);
     renderLeaf(7, true);
     const block = await propertySection();
     expect(labelledValue(block, "Покрытие ипотеки (ориентир):")).toHaveTextContent("75,3%");
     expect(labelledValue(block, "Покрытие обязательных расходов:")).toHaveTextContent("62,5%");
+    expect(getMonthSummary).not.toHaveBeenCalled();
     expect(within(block).queryByRole("columnheader", { name: "Ставка" })).not.toBeInTheDocument();
+  });
+
+  it("keeps an explicitly unavailable percentage without consulting another snapshot", async () => {
+    vi.mocked(getDashboard).mockResolvedValue({
+      month: monthRef(7),
+      mortgage: null,
+      summary: { month: monthRef(7), coverage: { coverage_pct: null } },
+    } as never);
+    renderLeaf(7, true);
+    const block = await propertySection();
+    expect(labelledValue(block, "Покрытие обязательных расходов:")).toHaveTextContent("—");
+    expect(getMonthSummary).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the selected month if the embedded summary belongs elsewhere", async () => {
+    vi.mocked(getDashboard).mockResolvedValue({
+      month: monthRef(7),
+      mortgage: null,
+      summary: { month: monthRef(99), coverage: { coverage_pct: "99.00" } },
+    } as never);
+    vi.mocked(getMonthSummary).mockResolvedValue({
+      month: monthRef(7),
+      coverage: { coverage_pct: "38.00" },
+    } as never);
+    renderLeaf(7, true);
+    const block = await propertySection();
+    expect(labelledValue(block, "Покрытие обязательных расходов:")).toHaveTextContent("38");
+    expect(getMonthSummary).toHaveBeenCalledTimes(1);
   });
 
   it("hides all coverage metrics until broker statements arrive and restores them afterwards", async () => {

@@ -232,7 +232,7 @@ def _delivered_stock_matches(snap, month, holding):
 
 def _derived_stock_price(session, snap, month, holding=None):
     """A display ratio over the confirmed statement, never an input to quote comparisons."""
-    from hermes_finance.services.flow_values import position_value, stock_display_statement_matches
+    from hermes_finance.services.flow_values import delivered_statement_matches, position_value
 
     if (
         snap.price_source != "broker_statement_native"
@@ -248,7 +248,7 @@ def _derived_stock_price(session, snap, month, holding=None):
     if (
         reason == "statement_unconfirmed"
         and _delivered_stock_matches(snap, month, holding)
-        and stock_display_statement_matches(session, month, snap.account_id)
+        and delivered_statement_matches(session, month, snap.account_id)
     ):
         full = snap.market_value_kopecks
     if not full:
@@ -556,7 +556,7 @@ def _portfolio(session, sections, review, accounts, instruments, summarized):
 
 
 def enrich_investment_review(
-    session, report: dict, *, month, accounts, instruments, overview, overall
+    session, report: dict, *, month, accounts, instruments, overview, overall, inputs=None
 ) -> None:
     """Use the builder's exact month and reference maps for both detail settings."""
     with source_read_snapshot(session):
@@ -566,7 +566,12 @@ def enrich_investment_review(
             if r.get("exclusion_reason") == "source_account_identity_mapping_conflict"
         }
         review = reconcile(
-            session, overview, overall["source_accounts"], month=month, conflicts=conflicts
+            session,
+            overview,
+            overall["source_accounts"],
+            month=month,
+            conflicts=conflicts,
+            inputs=inputs,
         )
         sections = report["sections"]
         clean = sections["clean_returns"]["data"]

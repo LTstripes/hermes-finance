@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import { apiRequest } from "../api/client";
+import { apiMultipart, apiRequest } from "../api/client";
+import type { SourceReportPreview } from "../api/sourceReportPreview";
 import { saveThreshold, savedThreshold } from "../lib/bondThreshold";
 import {
   type Card,
@@ -13,7 +14,11 @@ import {
 } from "./bondReferenceModel";
 import { BondReference } from "./BondReference";
 
-vi.mock("../api/client", () => ({ apiRequest: vi.fn(), formatApiError: String }));
+vi.mock("../api/client", async (original) => ({
+  ...(await original<typeof import("../api/client")>()),
+  apiRequest: vi.fn(),
+  apiMultipart: vi.fn(),
+}));
 
 function response(early = false): Coverage {
   return {
@@ -119,6 +124,7 @@ function mount() {
 }
 afterEach(() => {
   vi.restoreAllMocks();
+  sessionStorage.clear();
   localStorage.removeItem("hermes.bonds.ratingCheckDrop");
   vi.resetAllMocks();
 });
@@ -216,6 +222,37 @@ it("can retry a failed read without posting a package", async () => {
   mount();
   await userEvent.click(await screen.findByRole("button", { name: "Повторить" }));
   expect(await screen.findByText(/Облигации · 1/)).toBeVisible();
+});
+
+it("shows a PDF comparison only as a price signal, separately from valuation and yields", async () => {
+  const data = response(true);
+  data.records[0].positions[0].price_signal.comparison_basis = "alfa_pdf_prices";
+  vi.mocked(apiRequest).mockResolvedValue(data);
+  mount();
+  await userEvent.click(await screen.findByText(/Облигации · 1/));
+  await userEvent.click(await screen.findByRole("button", { name: "Учебная облигация" }));
+  const account = screen.getByRole("region", { name: "Первый счёт" });
+  expect(account).toHaveTextContent(
+    "−5,1250% · 31.12.2029 → 31.01.2030 · цены из PDF Альфы · Проверь рейтинг досрочно · порог 5%",
+  );
+  expect(account).toHaveTextContent("Без НКД—НКД на бумагу—Полная цена—");
+  expect(account).toHaveTextContent("нет НКД, нет остаточного номинала");
+});
+
+it.each([
+  ["alfa_pdf_price_missing", "для сравнения нужны обе цены из PDF"],
+  ["alfa_pdf_price_unverified", "не удалось подтвердить цену по PDF"],
+  ["alfa_pdf_price_conflict", "данные PDF расходятся с позицией"],
+])("explains %s in the table and the card", async (code, message) => {
+  const card = bond("Бумага", "RU000SYN0012", null, null, null, null);
+  card.positions[0].price_signal.reason_codes = [code];
+  const table = await overview(card);
+  expect(table.getByText(message)).toBeVisible();
+  await userEvent.click(table.getByRole("button", { name: "Бумага" }));
+  expect(screen.getByRole("region", { name: "Брокерский" })).toHaveTextContent(
+    `Сравнение цен без НКД недоступно · ${message}`,
+  );
+  expect(screen.queryByText(/Проверь рейтинг досрочно/)).not.toBeInTheDocument();
 });
 
 function bond(
@@ -648,4 +685,271 @@ it("does not conflate unknown identity with an issue or use newer terms for a hi
   await userEvent.selectOptions(screen.getByLabelText("Выпуск"), "RU000SYN0012");
   await userEvent.click(screen.getByText("Условия выпуска и данные поставщика"));
   expect(await screen.findByText(/11,00% · вне расчёта/)).toBeVisible();
+});
+
+const january = {
+  id: 1,
+  year: 2030,
+  month: 1,
+  snapshot_date: "2030-01-31",
+  status: "closed" as const,
+  source: "manual",
+};
+const monthlyFiles = [
+  new File(["synthetic 1"], "broker.xml"),
+  new File(["synthetic 2"], "iis.xml"),
+];
+const report = new File(["synthetic report"], "january.pdf");
+const checkLabel = "Сверить цены из PDF Альфы";
+const inspect = () => screen.getByRole("button", { name: "Сверить выплаты и цены" });
+const save = () => screen.queryByRole("button", { name: "Сохранить сверку" });
+
+function jointPreview(): SourceReportPreview {
+  const metric = { value: null, status: "unknown", reason_codes: [] };
+  const accounts = ["broker", "iis"];
+  const period = { covered_from: "2030-01-01", covered_to: january.snapshot_date };
+  return {
+    contract: "xml-pdf-source-return-preview-v1",
+    financial_apply_available: false,
+    close_available: false,
+    pdf_period: period,
+    pdf_bond_price_rows: 2,
+    pdf_payout_rows: 1,
+    pdf_linked_payout_rows: 1,
+    source_accounts: accounts,
+    comparison: [],
+    persistence: {
+      form_token: "synthetic",
+      preview_digest: "d".repeat(64),
+      available: true,
+      reason_codes: [],
+      replacements: [{ source_account: "iis", proof_id: 5, ...period }],
+    },
+    intervals: accounts.map((source_account) => ({
+      source_account,
+      source_sha256: source_account.repeat(8),
+      opening_date: "2029-12-31",
+      closing_date: january.snapshot_date,
+      period_kind: "monthly",
+      history_from_zero: false,
+      pnl: metric,
+      modified_dietz: metric,
+      xirr_period: metric,
+      xirr_annualized: metric,
+      reason_codes: [],
+      instruments: [],
+      account_only: [],
+      unallocated_payouts: [],
+      reconciliation: {
+        xml_payout_occurrences: 1,
+        linked_payout_occurrences: 1,
+        cash_delta_kopecks: "0",
+        pdf_closing_delta_kopecks: "0",
+        pdf_pnl_delta_kopecks: null,
+      },
+    })),
+  };
+}
+
+async function openRecheck() {
+  const client = new QueryClient();
+  const refresh = vi.spyOn(client, "invalidateQueries");
+  const months = [
+    january,
+    { ...january, id: 2, month: 2, status: "draft" as const, snapshot_date: "2030-02-28" },
+  ];
+  const view = render(
+    <QueryClientProvider client={client}>
+      <BondReference monthId={1} months={months} />
+    </QueryClientProvider>,
+  );
+  await userEvent.click(await screen.findByText(/Облигации · 1/));
+  const summary = await screen.findByText(new RegExp(checkLabel));
+  expect(summary.closest("details")).not.toHaveAttribute("open");
+  await userEvent.click(summary);
+  return { ...view, refresh };
+}
+
+function chooseReports(files = monthlyFiles) {
+  fireEvent.change(screen.getByLabelText(/Исходные XML/), { target: { files } });
+  fireEvent.change(screen.getByLabelText("Инвестиционный PDF Альфы"), {
+    target: { files: [report] },
+  });
+  fireEvent.click(inspect());
+}
+
+it("scopes the recheck to the closed table and discards a late response after changing months", async () => {
+  vi.mocked(apiRequest).mockImplementation(async (path) => ({
+    ...response(),
+    as_of: path.includes("month_id=2") ? "2030-02-28" : january.snapshot_date,
+  }));
+  let resolve!: (value: unknown) => void;
+  vi.mocked(apiMultipart).mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done;
+    }),
+  );
+  await openRecheck();
+  expect(inspect()).toBeDisabled();
+  expect(screen.getByText(/итоги закрытого месяца не изменятся/)).toBeVisible();
+  chooseReports();
+  const [path, form, signal] = vi.mocked(apiMultipart).mock.calls[0];
+  expect(path).toBe("/api/mybroker-preflight/preview");
+  expect(form.getAll("files")).toEqual(monthlyFiles);
+  expect(form.get("income_report")).toEqual(report);
+  expect(form.get("intent")).toBe('{"bond_price_recheck":true}');
+  const months = screen.getByLabelText("Снимок облигаций");
+  await userEvent.selectOptions(months, "2");
+  await screen.findByText(/Облигации · 1 выпуск · 28.02.2030/);
+  expect(screen.queryByText(checkLabel)).not.toBeInTheDocument();
+  expect(signal?.aborted).toBe(true);
+  await userEvent.selectOptions(months, "1");
+  await userEvent.click(await screen.findByText(checkLabel));
+  await act(async () => resolve({ source_return_preview: jointPreview() }));
+  expect(inspect()).toBeDisabled();
+  expect(save()).toBeNull();
+  await userEvent.selectOptions(screen.getByLabelText("Выпуск"), "RU000SYN0012");
+  expect(screen.queryByText(checkLabel)).not.toBeInTheDocument();
+  expect(vi.mocked(apiRequest).mock.calls.every(([, options]) => !options?.method)).toBe(true);
+});
+
+it.each([
+  ["absent prices", /не нашлось подтверждённых цен/],
+  ["zero prices", /не нашлось подтверждённых цен/],
+  ["different PDF", /Периоды не совпадают/],
+  ["one old XML", /Периоды не совпадают/],
+  ["other replacement", /другой счёт или период/],
+  ["incomplete prior batch", /нужны XML всех счетов/],
+  ["changed evidence", /Исходные документы или условия расчёта отличаются от прежней сверки/],
+  ["missing saved XML", /исходные XML уже загруженных выписок/],
+] as const)("shows the preview but never offers a save with %s", async (scenario, reason) => {
+  const preview = jointPreview();
+  if (!preview.persistence) throw new Error("Expected synthetic form");
+  if (scenario === "absent prices") delete preview.pdf_bond_price_rows;
+  if (scenario === "zero prices") preview.pdf_bond_price_rows = 0;
+  if (scenario === "different PDF") preview.pdf_period.covered_from = "2029-12-01";
+  if (scenario === "one old XML") preview.intervals[1].opening_date = "2029-11-30";
+  if (scenario === "incomplete prior batch") {
+    preview.persistence.available = false;
+    preview.persistence.reason_codes = ["investment_proof_joint_xml_required"];
+  }
+  if (scenario === "other replacement")
+    preview.persistence.replacements[0].source_account = "other";
+  if (scenario === "changed evidence")
+    preview.persistence.replacements[0].same_source_evidence = false;
+  if (scenario === "missing saved XML") preview.persistence.available = false;
+  vi.mocked(apiRequest).mockResolvedValue(response());
+  vi.mocked(apiMultipart).mockResolvedValue({ source_return_preview: preview });
+  await openRecheck();
+  chooseReports();
+  expect(await screen.findByText(reason)).toBeVisible();
+  expect(screen.getByText(/Строк выплат в PDF · 1/)).toBeVisible();
+  await userEvent.click(screen.getByText("Подробности сверки"));
+  expect(screen.getByText(/Период PDF/)).toBeVisible();
+  expect(save()).toBeNull();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(apiRequest).toHaveBeenCalledOnce();
+});
+
+function currentReports(preview: SourceReportPreview) {
+  return {
+    reports: preview.intervals.map((interval, i) => ({
+      ...preview.pdf_period,
+      pdf_period: preview.pdf_period,
+      pdf_sha256: "d".repeat(64),
+      pdf_payout_rows: 1,
+      pdf_linked_payout_rows: 1,
+      proof_id: i + 1,
+      source_account: interval.source_account,
+      status: "current",
+      reason_codes: [],
+      financial_authority: "none",
+      interval,
+    })),
+  };
+}
+
+it("accepts one saved XML and rereads the bond signal when saving a matching replacement", async () => {
+  const preview = jointPreview();
+  preview.intervals.shift();
+  preview.source_accounts.shift();
+  if (!preview.persistence) throw new Error("Expected synthetic form");
+  preview.persistence.replacements[0].same_source_evidence = true;
+  vi.mocked(apiMultipart).mockResolvedValue({ source_return_preview: preview });
+  const after = response(true);
+  after.records[0].positions[0].price_signal.comparison_basis = "alfa_pdf_prices";
+  vi.mocked(apiRequest)
+    .mockResolvedValueOnce(response())
+    .mockImplementationOnce(async (_, options) => ({
+      ...(options?.body as object),
+      proof_ids: [1],
+      financial_authority: "none",
+      current: true,
+    }))
+    .mockResolvedValueOnce(currentReports(preview))
+    .mockResolvedValue(after);
+  await openRecheck();
+  chooseReports([monthlyFiles[1]]);
+  fireEvent.click(await screen.findByLabelText(/Заменить сохранённую сверку/));
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить сверку" }));
+  expect(await screen.findByText("Сверка сохранена.")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Учебная облигация" }));
+  expect(await screen.findByText(/цены из PDF Альфы · Проверь рейтинг досрочно/)).toBeVisible();
+  const paths = vi.mocked(apiRequest).mock.calls.map(([path]) => path);
+  expect(paths).toEqual([
+    expect.stringContaining("/api/owner-reference/bonds"),
+    "/api/source-returns/investment-reports/confirm",
+    "/api/source-returns/investment-reports",
+    expect.stringContaining("/api/owner-reference/bonds"),
+  ]);
+});
+
+it("requires fresh consent for each PDF and recovers the two-account write once by GET after reload", async () => {
+  const preview = jointPreview();
+  vi.mocked(apiMultipart).mockResolvedValue({ source_return_preview: preview });
+  let submitted: { request_id: string; preview_digest: string } | undefined;
+  vi.mocked(apiRequest).mockImplementation(async (path, options) => {
+    if (path.endsWith("/confirm")) {
+      submitted = options?.body as typeof submitted;
+      throw new Error("lost acknowledgement");
+    }
+    if (path.endsWith(`/requests/${submitted?.request_id}`))
+      return { ...submitted, proof_ids: [1, 2], financial_authority: "none", current: true };
+    if (path.endsWith("/investment-reports")) return currentReports(preview);
+    return response();
+  });
+  const ordinary = "hermes-investment-proof-pending-v1";
+  sessionStorage.setItem(ordinary, JSON.stringify({ request_id: "ordinary" }));
+  const page = await openRecheck();
+  chooseReports();
+  await screen.findByText(/Строк с ценами облигаций · 2/);
+  expect(save()).toBeDisabled();
+  fireEvent.click(screen.getByRole("checkbox"));
+  expect(save()).toBeEnabled();
+  fireEvent.change(screen.getByLabelText("Инвестиционный PDF Альфы"), {
+    target: { files: [new File(["new"], "new.pdf")] },
+  });
+  expect(save()).toBeNull();
+  fireEvent.click(inspect());
+  fireEvent.click(await screen.findByLabelText(/Заменить сохранённую сверку/));
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить сверку" }));
+  await screen.findByText(/Не удалось подтвердить сохранение сверки/);
+  expect(screen.getByLabelText("Снимок облигаций")).toBeDisabled();
+  expect(screen.getByLabelText(/Исходные XML/)).toBeDisabled();
+  expect(save()).toBeDisabled();
+  expect(submitted).toMatchObject({
+    display_filename: "new.pdf",
+    replace_existing: true,
+    attested: true,
+  });
+  page.unmount();
+  const { refresh } = await openRecheck();
+  expect(await screen.findByText("Сверка сохранена.")).toBeVisible();
+  expect(screen.getByLabelText("Снимок облигаций")).toBeEnabled();
+  expect(sessionStorage.getItem(ordinary)).toContain("ordinary");
+  const requests = vi.mocked(apiRequest).mock.calls;
+  expect(requests.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
+  expect(requests.some(([path]) => path.endsWith(`/requests/${submitted?.request_id}`))).toBe(true);
+  for (const key of ["bond-reference", "source-returns", "returns", "broker-sources"])
+    expect(refresh).toHaveBeenCalledWith({ queryKey: [key] });
 });

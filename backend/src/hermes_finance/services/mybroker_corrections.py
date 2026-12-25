@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select, text
 
-from hermes_finance.database import coherent_read_snapshot
+from hermes_finance.database import coherent_read_snapshot, snapshot_read_result
 from hermes_finance.persistence import (
     Base,
     BrokerIdentityMapping,
@@ -81,6 +81,13 @@ def _authority(session):
 
 
 def current_corrections(session):
+    # The authority digest depends on every source, even for a one-ISIN lookup.
+    return snapshot_read_result(
+        session, "mybroker_current_corrections", (), lambda: _current_corrections(session)
+    )
+
+
+def _current_corrections(session):
     revisions = sorted(_rows(session, MyBrokerCorrectionRevision), key=lambda r: r.id)
     if not revisions:
         return {}

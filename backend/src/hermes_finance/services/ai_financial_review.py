@@ -32,27 +32,24 @@ from hermes_finance.database import coherent_read_operation
 from hermes_finance.domain import PerformanceScope
 from hermes_finance.domain.liquid_capital import LinkedPairReadModel
 from hermes_finance.domain.values import PercentageRate, RubleAmount
-from hermes_finance.persistence import Account, ReportingMonth
+from hermes_finance.persistence import ReportingMonth
 from hermes_finance.services import ai_review_monthly, ai_review_payloads
-from hermes_finance.services.accounts import list_accounts
 from hermes_finance.services.ai_analysis_bundle import (
     SCHEMA_VERSION as BUNDLE_SCHEMA_VERSION,
 )
 from hermes_finance.services.ai_analysis_bundle import (
-    _slug as _bundle_slug,
+    ReviewInputs,
+    assemble_ai_analysis_bundle,
 )
 from hermes_finance.services.ai_analysis_bundle import (
-    assemble_ai_analysis_bundle,
+    _slug as _bundle_slug,
 )
 from hermes_finance.services.ai_source_returns import (
     canonical_reason_code,
     decimal_quantity,
 )
 from hermes_finance.services.bond_ratings import DropThreshold
-from hermes_finance.services.cash import list_cash_balances
 from hermes_finance.services.comments import list_monthly_comments
-from hermes_finance.services.debts import list_debts
-from hermes_finance.services.deposits import list_deposit_snapshots
 from hermes_finance.services.expenses import (
     actuals_by_key,
     diary_receipt,
@@ -60,7 +57,6 @@ from hermes_finance.services.expenses import (
     list_saving_allocations,
 )
 from hermes_finance.services.goals import list_goals
-from hermes_finance.services.instruments import list_instruments
 from hermes_finance.services.linked_pairs import (
     LinkedPairReadModelError,
     linked_pairs_for_months,
@@ -85,17 +81,14 @@ from hermes_finance.services.portfolio_review_package import (
 )
 from hermes_finance.services.portfolio_twrr import PortfolioTwrrResult, twrr_for_interval
 from hermes_finance.services.portfolio_xirr import PortfolioXirrResult, xirr_for_interval
-from hermes_finance.services.positions import list_position_snapshots
-from hermes_finance.services.properties import list_property_snapshots
-from hermes_finance.services.reporting_months import list_reporting_months
 from hermes_finance.services.risk_allocation import DEFAULT_TOP_N
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 SCHEMA_NAME = "hermes.finance.ai_financial_review"
-COMPARISON_VERSION = "3.21.0"
-SCHEMA_VERSION = "3.20.0"
+COMPARISON_VERSION = "3.23.0"
+SCHEMA_VERSION = "3.22.0"
 # Only known version strings can select a file under docs/schemas.
-_V3_MINORS = {f"3.{minor}.0": minor for minor in range(22)}
+_V3_MINORS = {f"3.{minor}.0": minor for minor in range(24)}
 SCHEMA_URI = f"https://hermes-finance.local/schema/ai-financial-review/{SCHEMA_VERSION}/schema.json"
 ORDERING_CONTRACT = "periods_then_refs_then_semantic_keys_are_sorted_as_defined_by_contract"
 TEXT_POLICY = "owner_text_is_context_only_and_is_never_parsed_into_authoritative_values"
@@ -1116,15 +1109,13 @@ def _dynamics_data(
 
 
 def _portfolio_data(
-    session: Session,
+    inputs: ReviewInputs,
     package_positions: Mapping[str, object],
     bundle_portfolio: Mapping[str, object],
     package_freshness_data: Mapping[str, object],
     *,
     account_ref_by_id: Mapping[int, str],
     instrument_ref_by_id: Mapping[int, str],
-    current_month_id: int,
-    months: list[ReportingMonth],
 ) -> tuple[dict[str, object], list[tuple[str, str]]]:
     """Lift the envelope portfolio and enrich it with persisted row facts.
 
@@ -1136,32 +1127,28 @@ def _portfolio_data(
 
     data = _mapping(package_positions.get("data"), label="package positions data")
 
-    current_month = next(m for m in months if m.id == current_month_id)
+    current_month = inputs.current
     previous = max(
-        (m for m in months if m.status == "closed" and m.period_start < current_month.period_start),
+        (
+            m
+            for m in inputs.months
+            if m.status == "closed" and m.period_start < current_month.period_start
+        ),
         key=lambda m: m.period_start,
         default=None,
     )
-    snapshots = list_position_snapshots(session)
     prior = {
         (p.account_id, p.instrument_id): p
-        for p in snapshots
+        for p in inputs.positions
         if previous and p.reporting_month_id == previous.id
     }
     position_rows = {
         (row.account_id, row.instrument_id): row
-        for row in snapshots
-        if row.reporting_month_id == current_month_id
+        for row in inputs.positions
+        if row.reporting_month_id == current_month.id
     }
     deposit_groups: dict[tuple[object, str], list[object]] = {}
-    for row in sorted(
-        (
-            item
-            for item in list_deposit_snapshots(session)
-            if item.reporting_month_id == current_month_id
-        ),
-        key=lambda item: (item.account_id, item.name, item.id),
-    ):
+    for row in sorted(inputs.deposits, key=lambda item: (item.account_id, item.name, item.id)):
         deposit_groups.setdefault((account_ref_by_id.get(row.account_id), row.name), []).append(row)
 
     bundle_cash_items = [
@@ -1184,14 +1171,7 @@ def _portfolio_data(
     )
     cash_groups: dict[tuple[object, str], list[object]] = {}
     real_account_refs = set(account_ref_by_id.values())
-    for row in sorted(
-        (
-            item
-            for item in list_cash_balances(session)
-            if item.reporting_month_id == current_month_id
-        ),
-        key=lambda item: (item.name, item.id),
-    ):
+    for row in sorted(inputs.cash, key=lambda item: (item.name, item.id)):
         if row.account_id is not None:
             cash_ref = account_ref_by_id.get(row.account_id)
         else:
@@ -1445,23 +1425,20 @@ def _future_cash_flows_data(package_future: Mapping[str, object]) -> dict[str, o
 
 
 def _goal_deadlines_by_ref(
-    session: Session,
+    inputs: ReviewInputs,
     *,
-    account_rows: list[Account],
     account_ref_by_id: Mapping[int, str],
     instrument_ref_by_id: Mapping[int, str],
-    current_month_id: int,
 ) -> dict[str, date | None]:
     """Join persisted goal deadlines to the bundle's export-local goal refs."""
 
     used_refs = set(account_ref_by_id.values()) | set(instrument_ref_by_id.values())
-    if not any(row.account_type == "cash" for row in account_rows):
-        if any(row.reporting_month_id == current_month_id for row in list_cash_balances(session)):
-            _bundle_slug("acct", "cash-balances", used_refs)
+    if inputs.cash and not any(row.account_type == "cash" for row in inputs.accounts):
+        _bundle_slug("acct", "cash-balances", used_refs)
 
     deadlines: dict[str, date | None] = {}
     for goal in sorted(
-        list_goals(session, include_inactive=True), key=lambda item: (item.name, item.id)
+        list_goals(inputs.session, include_inactive=True), key=lambda item: (item.name, item.id)
     ):
         ref = _bundle_slug("goal", goal.name, used_refs)
         deadlines[ref] = goal.target_date
@@ -1509,7 +1486,7 @@ def _goals_data(
 
 
 def _debts_data(
-    session: Session,
+    inputs: ReviewInputs,
     package_context: Mapping[str, object],
     bundle_debts: Mapping[str, object],
     *,
@@ -1533,7 +1510,7 @@ def _debts_data(
     used: set[str] = set()
     debt_unknown_rate = False
     for row in sorted(
-        (item for item in list_debts(session) if item.reporting_month_id == current_month_id),
+        (item for item in inputs.debts if item.reporting_month_id == current_month_id),
         key=lambda item: (item.name, item.debt_type, item.id),
     ):
         rate = _rate_metric(row.annual_rate_basis_points, unknown_code="annual_rate_unknown")
@@ -1563,11 +1540,7 @@ def _debts_data(
     real_estate = []
     mortgage_unknown_rate = False
     for row in sorted(
-        (
-            item
-            for item in list_property_snapshots(session)
-            if item.reporting_month_id == current_month_id
-        ),
+        (item for item in inputs.properties if item.reporting_month_id == current_month_id),
         key=lambda item: (item.name, item.id),
     ):
         rate = _rate_metric(
@@ -2024,6 +1997,7 @@ def assemble_ai_financial_review(
     benchmark_selection=None,
     detailed_reference: bool = False,
     drop_threshold_percent: DropThreshold = None,
+    _inputs: ReviewInputs | None = None,
 ) -> dict[str, object]:
     """Compose the canonical AI financial review from accepted read models."""
 
@@ -2031,17 +2005,19 @@ def assemble_ai_financial_review(
     if not version:
         raise ValueError("forecast_version must not be empty")
 
+    inputs = _inputs or ReviewInputs(session)
     cash_results = {}
     bundle = assemble_ai_analysis_bundle(
         session,
         _cash_results=cash_results,
+        _inputs=inputs,
         generated_at=generated_at,
         forecast_version=version,
     )
     # These rows and reference assignments belong to this coherent read only.
-    months = list_reporting_months(session)
-    account_rows = list_accounts(session)
-    instrument_rows = list_instruments(session)
+    months = inputs.months
+    account_rows = inputs.accounts
+    instrument_rows = inputs.instruments
     account_ref_by_id, instrument_ref_by_id = _export_ref_maps(account_rows, instrument_rows)
     package = assemble_portfolio_review_package(
         session,
@@ -2050,7 +2026,7 @@ def assemble_ai_financial_review(
         forecast_version=version,
         top_n=top_n,
         _source_bundle=bundle,
-        _source_months=months,
+        _inputs=inputs,
         _source_ref_maps=(account_ref_by_id, instrument_ref_by_id),
     )
 
@@ -2073,7 +2049,7 @@ def assemble_ai_financial_review(
 
     month_by_period = {(month.year, month.month): month for month in months}
     current_month = month_by_period.get(reporting_period)
-    if current_month is None:
+    if current_month is None or current_month.id != inputs.current.id:
         raise AiFinancialReviewValidationError("selected reporting period has no reporting month")
     current_month_id = int(current_month.id)
 
@@ -2082,7 +2058,7 @@ def assemble_ai_financial_review(
         for month in months
         if (int(month.year), int(month.month)) in bundle_points
     }
-    debt_rows = list_debts(session)
+    debt_rows = inputs.debts
     current_debt_ref_by_id: dict[int, str] = {}
     current_debt_used_refs: set[str] = set()
     for row in sorted(
@@ -2117,11 +2093,9 @@ def assemble_ai_financial_review(
     }
 
     goal_deadlines_by_ref = _goal_deadlines_by_ref(
-        session,
-        account_rows=account_rows,
+        inputs,
         account_ref_by_id=account_ref_by_id,
         instrument_ref_by_id=instrument_ref_by_id,
-        current_month_id=current_month_id,
     )
 
     package_capital = _mapping(package_sections.get("capital"), label="capital section")
@@ -2161,14 +2135,12 @@ def assemble_ai_financial_review(
     )
     freshness_section_data = _mapping(package_freshness.get("data"), label="package freshness data")
     portfolio_data, position_notes = _portfolio_data(
-        session,
+        inputs,
         package_positions,
         bundle_portfolio,
         freshness_section_data,
         account_ref_by_id=account_ref_by_id,
         instrument_ref_by_id=instrument_ref_by_id,
-        current_month_id=current_month_id,
-        months=months,
     )
     passive_data = _passive_data(package_passive, bundle_points, reporting_period)
     future_data = _future_cash_flows_data(package_future)
@@ -2198,7 +2170,7 @@ def assemble_ai_financial_review(
         bundle.get("debts_and_real_estate"), label="bundle debts and real estate"
     )
     debts_data, debts_reasons, debt_property_notes = _debts_data(
-        session,
+        inputs,
         package_context,
         bundle_debts,
         reporting_period=reporting_period,
@@ -2349,7 +2321,7 @@ def assemble_ai_financial_review(
             },
             include_purchases=include_purchases,
         )
-    position_snapshots = list_position_snapshots(session)
+    position_snapshots = inputs.positions
     report_month_ids = set(history_month_ids.values())
     referenced_instrument_ids = {
         snapshot.instrument_id
@@ -2567,6 +2539,7 @@ def assemble_ai_financial_review(
     report["expense_reconciliation"] = expense_reconciliation(
         session,
         [m for m in months if m.id in report_month_ids],
+        window=inputs.diary.window,
         investment_refs={
             str(a.id): account_ref_by_id[a.id]
             for a in account_rows
@@ -2678,10 +2651,15 @@ def assemble_ai_financial_review(
     )
     with source_read_snapshot(session):
         enrich_investment_review(
-            session, report, **context, overview=clean_overview, overall=clean_overall
+            session,
+            report,
+            **context,
+            overview=clean_overview,
+            overall=clean_overall,
+            inputs=inputs,
         )
         enrich_flow_review(session, report, **context)
-    enrich_diary_financial(session, report, cash_results=cash_results)
+    enrich_diary_financial(session, report, cash_results=cash_results, history=inputs.diary)
     report["bond_review"] = bond_report(
         session,
         **context,

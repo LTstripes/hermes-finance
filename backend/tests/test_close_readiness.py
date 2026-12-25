@@ -114,7 +114,9 @@ def test_money_receipts_memo_is_owned_snapshot_only_and_writer_reads_are_fresh(
 
     session, database = session_for(tmp_path)
     try:
-        rows = Mock(return_value=[("synthetic-receipt", '{"targets": ["synthetic"]}')])
+        rows = Mock(
+            return_value={None: [({"request_id": "synthetic-receipt"}, {"targets": ["synthetic"]})]}
+        )
         monkeypatch.setattr(broker_money, "_receipt_rows", rows)
         # This test exercises the plain evidence memo independently of an ORM receipt.
         with coherent_read_snapshot(session):
@@ -201,19 +203,20 @@ def test_close_workflow_receipt_reuse_preserves_full_response(database, monkeypa
         url = f"/api/months/{intent.reporting_month_id}/close-workflow?include_checklist=true"
         cached = client.get(url)
         assert cached.status_code == 200, cached.text
-        original = database_module.snapshot_read_result
+        original = database_module._snapshot_read
 
-        def without_receipt_reuse(session, namespace, key, build):
+        def without_receipt_reuse(session, namespace, key, build, select):
             if namespace in {
                 "broker_money_receipts",
+                "broker_money_latest",
                 "broker_receipt_readiness",
                 "broker_account_readiness",
                 "broker_month_close_findings",
             }:
-                return build()
-            return original(session, namespace, key, build)
+                return select(build())
+            return original(session, namespace, key, build, select)
 
-        monkeypatch.setattr(database_module, "snapshot_read_result", without_receipt_reuse)
+        monkeypatch.setattr(database_module, "_snapshot_read", without_receipt_reuse)
         uncached = client.get(url)
         assert uncached.status_code == 200, uncached.text
         assert cached.json() == uncached.json()

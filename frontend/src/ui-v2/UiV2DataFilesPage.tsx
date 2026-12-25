@@ -303,6 +303,7 @@ export default function UiV2DataFilesPage() {
   const pendingDownload = useRef<AbortController | null>(null);
   useEffect(() => () => pendingDownload.current?.abort(), []);
   const [creatingBackup, setCreatingBackup] = useState(false);
+  const [proofPending, setProofPending] = useState(false);
   const [backupError, setBackupError] = useState<string | null>(null);
   const [backupSuccess, setBackupSuccess] = useState<string | null>(null);
   const [restoreCandidate, setRestoreCandidate] = useState<BackupMetadata | null>(null);
@@ -497,6 +498,7 @@ export default function UiV2DataFilesPage() {
 
   async function handleRestore() {
     if (
+      proofPending ||
       restoreCandidate === null ||
       pendingDownload.current ||
       mutationInFlightRef.current !== null ||
@@ -572,9 +574,12 @@ export default function UiV2DataFilesPage() {
           <OverflowMenuItem
             danger
             aria-label={`Восстановить резервную копию ${backup.name}`}
-            disabled={creatingBackup || restoringBackupId !== null || downloadKind !== null}
+            disabled={
+              proofPending || creatingBackup || restoringBackupId !== null || downloadKind !== null
+            }
             onClick={() => {
               if (
+                proofPending ||
                 pendingDownload.current ||
                 mutationInFlightRef.current !== null ||
                 creatingBackup ||
@@ -734,7 +739,13 @@ export default function UiV2DataFilesPage() {
             <article className={`${styles.card} ${styles.cardRecommended}`}>
               <h2 id="files-exports-title">Отчёты для AI</h2>
               {overviewMonth && (
-                <BondReference key={overviewMonth.id} monthId={overviewMonth.id} months={months} />
+                <BondReference
+                  key={overviewMonth.id}
+                  monthId={overviewMonth.id}
+                  months={months}
+                  restoring={restoringBackupId !== null}
+                  onProofPendingChange={setProofPending}
+                />
               )}
               <div className={styles.warning} role="note">
                 Оба файла содержат финансовые данные. Приложение создаёт их локально и никуда не

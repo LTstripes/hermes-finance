@@ -603,8 +603,8 @@ def summarize(rows, month):
     }
 
 
-def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()):
-    months = list_reporting_months(session)
+def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=(), inputs=None):
+    months = inputs.months if inputs is not None else list_reporting_months(session)
     if month is None and months:
         month = _select_current(months)[0]
     previous = next(
@@ -615,7 +615,8 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
         ),
         None,
     )
-    catalogue = {i.id: i for i in list_instruments(session)}
+    instruments = inputs.instruments if inputs is not None else list_instruments(session)
+    catalogue = {i.id: i for i in instruments}
     exact, blocked, mapping_pairs = exact_instruments(session, catalogue)
     holdings = _holdings(
         session, overview, sources, exact, months, month, isin=isin, conflicts=conflicts
@@ -629,7 +630,13 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
                 row.reasons.add("source_account_identity_mapping_conflict")
                 linked[row.key].reasons.update(row.reasons)
             linked[row.key] = row
-    positions = list_position_snapshots(session) if month else []
+    positions = (
+        inputs.positions
+        if inputs is not None
+        else list_position_snapshots(session)
+        if month
+        else []
+    )
 
     def index(at):
         return {

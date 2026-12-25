@@ -16,6 +16,7 @@ _READ_SNAPSHOT_DEPTH = "hermes_finance_coherent_read_snapshot_depth"
 _READ_SNAPSHOT_CACHE = "hermes_finance_coherent_read_snapshot_cache"
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+_K = TypeVar("_K")
 
 
 def snapshot_read_result(
@@ -26,13 +27,24 @@ def snapshot_read_result(
     Writers and ordinary Sessions always recompute. The outer snapshot owns and
     discards the cache; callers receive copies so they cannot mutate its evidence.
     """
+    return _snapshot_read(session, namespace, key, build, lambda value: value)
+
+
+def snapshot_read_item(
+    session: Session, namespace: str, key: object, build: Callable[[], dict[_K, _R]], item: _K
+) -> _R | None:
+    """Copy one entry from a snapshot index without copying every unrelated proof."""
+    return _snapshot_read(session, namespace, key, build, lambda index: index.get(item))
+
+
+def _snapshot_read(session, namespace, key, build, select):
     cache = session.info.get(_READ_SNAPSHOT_CACHE)
     if cache is None or _has_pending_orm_mutations(session):
-        return build()
+        return select(build())
     cache_key = (namespace, key)
     if cache_key not in cache:
         cache[cache_key] = deepcopy(build())
-    return deepcopy(cache[cache_key])
+    return deepcopy(select(cache[cache_key]))
 
 
 @dataclass(frozen=True, slots=True)
