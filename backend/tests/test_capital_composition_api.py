@@ -9,9 +9,10 @@ from types import SimpleNamespace
 
 import pytest
 from _month_close_helpers import close_fixture_month_http
+from _sber_pdf import sber_pdf
 from fastapi.testclient import TestClient
 from sqlalchemy import select
-from test_spending_diary import MONTH, bank_row, csv_file, md_file, upload
+from test_spending_diary import MONTH, bank_row, csv_file, md_file, named_upload, upload
 
 from hermes_finance.api.analytics import _delta_pct
 from hermes_finance.database import create_database
@@ -1741,6 +1742,89 @@ def test_growth_history_never_bridges_gaps_and_separates_account_scope(client):
     }
     assert history["windows"][-1]["report"]["first_ahead"] is None
     assert history["windows"][-1]["change"] == _rub("500.00")
+
+
+@pytest.mark.parametrize(
+    "opening,second_account,expected",
+    [
+        ("alfa", True, ["report_scope"]),
+        ("sber", False, ["report_scope"]),
+        ("manual", False, ["report_basis"]),
+        ("alfa", False, []),
+    ],
+)
+def test_growth_history_fixes_report_coverage_at_approval(
+    client, opening, second_account, expected
+):
+    from hermes_finance.services import diary_close
+
+    oct_id = _create_month(client, year=2030, month=10, snapshot_date="2030-10-31")
+    nov_id = _create_month(client, year=2030, month=11, snapshot_date="2030-11-30")
+    _create_cash(client, oct_id, "1000")
+    _create_cash(client, nov_id, "1100" if second_account else "1200")
+    _income(client, nov_id, "other", "300", passive=True)
+
+    def statement(session, month, account):
+        day = f"03.{month}.2030"
+        row = bank_row(
+            accountNumber=f"SYNTHETIC-{account}",
+            operationDate=day,
+            transactionDate=day,
+            amount="100",
+        )
+        named_upload(
+            session,
+            csv_file(row),
+            month=f"2030-{month}",
+            filename=f"Statement 01.{month}.2030 - {31 if month == 10 else 30}.{month}.2030.CSV",
+        )
+
+    with client.app.state.database.session_factory() as session:
+        if opening == "sber":
+            pdf = sber_pdf(
+                changes=[("Перевод с карты", "Покупка"), ("Перевод для Теста", "Второй магазин")]
+            )
+            upload(session, pdf, source="sber_pdf")
+        else:
+            statement(session, 10, "A")
+        statement(session, 11, "A")
+        if second_account:
+            statement(session, 11, "B")
+        for mid in (oct_id, nov_id):
+            basis = "manual" if mid == oct_id and opening == "manual" else "diary"
+            preview = diary_close.preview(session, mid)
+            assert preview["partial"] is False
+            assert preview["statement_account_count"] == (
+                2 if mid == nov_id and second_account else 1
+            )
+            diary_close.approve(session, mid, basis, preview["token"])
+            session.commit()
+            if basis == "diary":
+                assert diary_close.preview(session, mid)["report_partial"] is False
+    for mid in (oct_id, nov_id):
+        assert close_fixture_month_http(client, mid).status_code == 200
+
+    history = _growth_history(client, nov_id)
+    for period in history["points"] + history["windows"]:
+        report = period["report"]
+        assert report["amounts"]["unexplained"] == _rub("0.00")
+        assert report["limitations"] == expected
+        assert report["first_ahead"] == (None if expected else "2030-11")
+        assert period["diary"]["limitations"] == (
+            ["diary_scope"] if second_account or opening == "sber" else []
+        )
+
+    if opening == "alfa":
+        # A late statement changes the live diary's perimeter in either direction.
+        with client.app.state.database.session_factory() as session:
+            statement(session, 10, "B")
+            session.commit()
+        after = _growth_history(client, nov_id)
+        for group in ("points", "windows"):
+            assert after[group][0]["report"] == history[group][0]["report"]
+            live = after[group][0]["diary"]
+            assert live["limitations"] == ([] if second_account else ["diary_scope"])
+            assert live["first_ahead"] == ("2030-11" if second_account else None)
 
 
 def test_growth_history_diary_uses_actual_delta_only_after_resolution(client, closed_october):

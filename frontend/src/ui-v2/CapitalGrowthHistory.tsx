@@ -27,8 +27,10 @@ const boundaries = {
 };
 
 const reasons: Record<string, string> = {
-  capital_scope: "изменился состав счетов",
-  diary_scope: "изменился набор выписок",
+  capital_scope: "изменился состав счетов капитала",
+  report_basis: "в отчётах менялся способ учёта расходов (вручную или по дневнику)",
+  report_scope: "в закрытых отчётах изменился набор банковских выписок",
+  diary_scope: "в дневнике изменился набор банковских выписок",
   partial_capital: "есть пропуски в остатках",
   expenses: "неполный период расходов",
   market: "не все брокерские счета оценены",
@@ -245,7 +247,7 @@ function HistoryView({ data }: { data: CapitalGrowth }) {
                   onClick={() => update({ months: w.months, diary: diary && !!w.diary })}
                 >
                   {w.months === same && same !== data.points.length
-                    ? `Сопоставимые · ${same} мес`
+                    ? `Те же счета капитала · ${same} мес`
                     : w.months === data.points.length && ![6, 12].includes(w.months)
                       ? "Весь период"
                       : `${w.months} мес`}
