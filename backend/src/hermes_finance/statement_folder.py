@@ -124,7 +124,15 @@ def _state(file, scope, receipts, bounds):
         period = common(scope.period, bounds) if scope.source == SBER else scope.period
         if current.scope.period != period:
             return "scope_changed"
-        if current.scope.issue != scope.issue and not (
+        issue = scope.issue
+        if (
+            scope.source == XML
+            and current.scope.issue == "period_unconfirmed"
+            and issue in {"period_inferred_from_content", "filename_period_mismatch"}
+        ):
+            # The intake stores one summary warning for both period diagnostics.
+            issue = "period_unconfirmed"
+        if current.scope.issue != issue and not (
             scope.source == XML
             and current.scope.issue == "filename_unavailable"
             and current.filename_digest == file.name_digest
@@ -232,7 +240,9 @@ def inspect_folder(folder: Path, month: str, *, database: Path | None = None, ac
         if not target and not saved[key] and not found[key]:
             continue
         spans, local = [], []
-        presented = {file.sha for file, _ in found[key]}
+        # A renamed XML cannot prove its own period, but it also cannot
+        # invalidate an independently verified interval already in the DB.
+        presented = {file.sha for file, _ in found[key]} if source != XML else set()
         for file, scope in found[key]:
             state = _state(file, scope, saved[key], bounds)
             if state != "outside_month" and (not target or not common(scope.period, target)):
@@ -247,6 +257,7 @@ def inspect_folder(folder: Path, month: str, *, database: Path | None = None, ac
             ):
                 if span := common(scope.period, target):
                     spans.append(span)
+                    presented.add(file.sha)
         existing = []
         for r in saved[key]:
             existing.append(dict(period=r.scope.period, status=r.state, issue=r.scope.issue))

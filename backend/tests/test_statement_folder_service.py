@@ -230,6 +230,13 @@ def test_legacy_xml_requires_the_exact_original_or_an_accepted_scope(
     assert not row["gaps"]
     assert len(row["saved"]) == 1
     assert row["saved"][0]["status"] in {"saved", "needs_review"}
+    (tmp_path / FILENAME).rename(renamed)
+    row = scan()
+    assert row["files"][0]["status"] == "renamed_xml"
+    assert not row["gaps"] and not row["overlaps"]
+    renamed.rename(original)
+    row = scan()
+    assert not row["gaps"] and not row["overlaps"]
 
 
 def test_broker_file_save_and_retirement_are_visible_without_posting(database, tmp_path):
@@ -372,6 +379,11 @@ def test_broker_inferred_period_remains_unconfirmed_on_reread_without_a_folder_c
     assert xml["saved"][0]["issue"] == "period_unconfirmed"
     assert xml["gaps"] == [xml["expected"]]
     assert XML in result["not_seen"]
+    (folder / "unknown.xml").write_bytes(broker_month_xml())
+    xml = _only(inspect_folder(folder, "2030-01", database=database.database_path), XML)
+    assert xml["files"][0]["status"] == xml["saved"][0]["status"]
+    assert xml["files"][0]["issue"] == "period_inferred_from_content"
+    assert xml["gaps"] == [xml["expected"]]
 
 
 def test_overlap_aligned_days_and_explicitly_inactive_account(tmp_path):
