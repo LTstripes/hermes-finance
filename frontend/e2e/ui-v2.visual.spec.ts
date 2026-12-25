@@ -52,9 +52,12 @@ async function fulfillSalaryRead(route: import("@playwright/test").Route) {
 
 type Scene = "normal" | "no-closed" | "first-closed" | "zero" | "passive-error" | "coverage";
 
-async function fulfillCurrentMonth(route: Route) {
+async function fulfillCurrentMonth(
+  route: Route,
+  month: MonthCloseWorkflow["month"] = uiV2Months[1],
+) {
   if (new URL(route.request().url()).pathname !== "/api/months/working-status") return false;
-  await route.fulfill({ json: { month: uiV2Months[1], completed_steps: 4, total_steps: 9 } });
+  await route.fulfill({ json: { month, completed_steps: 4, total_steps: 9 } });
   return true;
 }
 
@@ -680,7 +683,7 @@ async function installCloseApi(page: Page) {
     if (!["127.0.0.1", "localhost"].includes(url.hostname)) unexpected.push(url.origin);
   });
   await page.route("**/api/**", async (route) => {
-    if (await fulfillMonthPlate(route)) return;
+    if (await fulfillCurrentMonth(route, state.workflow.month)) return;
     if (await fulfillSalaryRead(route)) return;
     const request = route.request();
     const url = new URL(request.url());
@@ -763,7 +766,11 @@ test("ui-v2 Monthly Close desktop: final review, Close and Home journey", async 
   test.skip(testInfo.project.name !== "1440x900", "Interaction proof once");
   const evidence = await installCloseApi(page);
   await page.goto("/v2");
-  await page.getByTestId("v2-draft-action").click();
+  const resume = page.getByRole("link", {
+    name: /Рабочий месяц: Август.2031, 4 из 9 шагов. Продолжить/,
+  });
+  await expect(resume).toHaveAttribute("href", "/v2/close?month=12&step=market_quotes");
+  await resume.click();
   await expect(page).toHaveURL(/\/v2\/close\?month=12&step=market_quotes$/);
   await expect(page.locator('dl[aria-label="Итоги месяца"]')).toBeVisible();
   await page.getByRole("button", { name: "Закрыть месяц" }).click();
@@ -775,6 +782,10 @@ test("ui-v2 Monthly Close desktop: final review, Close and Home journey", async 
 
   await page.getByRole("link", { name: "Открыть «Обзор»" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Обзор" })).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: /Рабочий месяц: Август.2031, Закрыт/ }),
+  ).toHaveAttribute("href", "/v2/close?month=12");
+  await expect(page.getByTestId("v2-draft-action")).toHaveCount(0);
   expect(
     evidence.requests.filter((request) => request === "POST /api/months/12/close"),
   ).toHaveLength(1);
@@ -1369,14 +1380,45 @@ test("ui-v2 Capital desktop: closed composition, allocation and holdings stay bo
   await expect(page.getByTestId("capital-performance-bridge")).toHaveCount(0);
   expect(evidence.reads.some((read) => read.includes("/api/performance"))).toBe(false);
   await expect(page.getByText("Разница: капитал − ипотека")).toBeVisible();
-  await expect(
-    page.locator(".capital-composition-chart path[fill='#9aa3ae']").first(),
-  ).toBeVisible();
-  expect(await page.locator(".capital-composition-chart path[fill='#27734c']").count()).toBe(0);
+  const chart = page.getByTestId("capital-composition");
+  const areas = chart.locator("path.recharts-area-area");
+  // Fixture order follows the server. Check the semantic SVG fills independently
+  // of the production mapping, then compare the rendered legend in each theme.
+  const palette = [
+    ["Деньги", "--c-cash"],
+    ["Депозиты", "--c-dep"],
+    ["Акции", "--c-stock"],
+    ["Облигации", "--c-bond"],
+    ["Золото", "--c-gold"],
+  ] as const;
+  await expect(areas).toHaveCount(palette.length);
+  await expect(areas.first()).toBeVisible();
+  const readPalette = async () => {
+    const colors = await areas.evaluateAll((paths) =>
+      paths.map((path) => getComputedStyle(path).fill),
+    );
+    expect(new Set(colors).size).toBe(palette.length);
+    for (const [index, [label, token]] of palette.entries()) {
+      await expect(areas.nth(index)).toHaveAttribute("fill", `var(${token})`);
+      const icon = chart
+        .locator(".recharts-legend-item")
+        .filter({ hasText: label })
+        .locator("svg path");
+      await expect(icon).toHaveCSS("stroke", colors[index]);
+    }
+    return colors;
+  };
+  const light = await readPalette();
+  await page.getByRole("button", { name: "Тёмная тема" }).click();
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  const dark = await readPalette();
+  for (const [index, [label]] of palette.entries())
+    expect(dark[index], label).not.toBe(light[index]);
+  await page.getByRole("button", { name: "Светлая тема" }).click();
   await expect(page.getByText("164,9%", { exact: false })).toBeVisible();
   await expect(page.getByRole("link", { name: "Распределение", exact: true })).toHaveAttribute(
     "href",
-    "/v2/capital/allocation",
+    `/v2/capital/allocation?month=${uiV2CapitalMonthId}`,
   );
   await assertBounded(page);
   await capture(page, testInfo, "ui-v2-capital-desktop");
