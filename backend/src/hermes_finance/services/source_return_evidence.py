@@ -41,9 +41,10 @@ def _effective_statement_target(session, source, row, role):
     if source is None:
         return False
     from hermes_finance.services import broker_money as money
+    from hermes_finance.services.returns_read_inputs import money_proof_head
 
     target_id = f"{source.id}:{row['ordinal']}"
-    entry = money.latest_proofs(session).get((role, target_id))
+    entry = money_proof_head(session, (role, target_id))
     if entry is None:
         return False
     receipt, proof, target = entry
@@ -65,7 +66,7 @@ def statement_return_adjustment(session, source, row, *, classification, origin)
     from hermes_finance.persistence import ExecutedTradeOccurrence
     from hermes_finance.services import broker_money
     from hermes_finance.services.broker_statement_money import ignored_statement_reason
-    from hermes_finance.services.returns_read_inputs import normalized_import
+    from hermes_finance.services.returns_read_inputs import money_proof_head, normalized_import
 
     if row["kind"] not in {"unsupported", "commission"}:
         return None
@@ -102,7 +103,7 @@ def statement_return_adjustment(session, source, row, *, classification, origin)
     )
     if occurrence is None:
         return None
-    entry = broker_money.latest_proofs(session).get(("trade", occurrence.trade_id))
+    entry = money_proof_head(session, ("trade", occurrence.trade_id))
     if (
         entry
         and entry[2].get("cash_proof")

@@ -380,7 +380,9 @@ def test_repeated_snapshot_reads_are_equivalent_and_later_changes_still_block(
             assert repeated_count * 3 < first_count
             with monkeypatch.context() as uncached:
                 uncached.setattr(
-                    database_module, "snapshot_read_result", lambda s, n, k, build: build()
+                    database_module,
+                    "_snapshot_read",
+                    lambda s, n, k, build, select: select(build()),
                 )
                 assert read_money(session, "cached-evidence") == first
         with database.session_factory() as writer:
