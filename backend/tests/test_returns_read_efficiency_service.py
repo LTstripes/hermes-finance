@@ -2226,7 +2226,8 @@ def test_instrument_preparation_reused_across_periods_without_exposing_mutable_s
         assert len(calls) == 3
 
 
-def test_source_money_memo_preserves_gaps_and_rejects_changed_view(db):
+def test_source_money_memo_preserves_gaps_and_rejects_changed_view(db, monkeypatch):
+    from hermes_finance.services import source_monthly_returns as monthly
     from hermes_finance.services.source_monthly_returns import _money
 
     basket_source(db, extra=(("Synthetic cash", "Synthetic receipt", "100"),))
@@ -2238,6 +2239,11 @@ def test_source_money_memo_preserves_gaps_and_rejects_changed_view(db):
         again = []
         assert _money(session, view, None, again) == expected
         assert again == gaps
+        with monkeypatch.context() as scoped:
+            scoped.setitem(session.info, "mybroker_included_import_ids", {1})
+            scoped.setattr(monthly, "_read_money", lambda *a, **kw: ["restored"])
+            assert _money(session, view, None, []) == ["restored"]
+        assert _money(session, view, None, []) == expected
         # A modified consumer projection cannot borrow the original's result.
         view["document"]["money"][0]["amount"] = "999999"
         changed_gaps = []
@@ -2326,8 +2332,13 @@ def test_monthly_card_history_cache_returns_owned_results(db, monkeypatch):
             }
             monthly.read_monthly_for_card_history(session, source_account="other")
             assert len(calls) == 2
+            with monkeypatch.context() as scoped:
+                scoped.setitem(session.info, "mybroker_excluded_import_ids", {1})
+                assert monthly.read_monthly_for_card_history(
+                    session, source_account="synthetic"
+                ) == {"values": [3]}
         assert monthly.read_monthly_for_card_history(session, source_account="synthetic") == {
-            "values": [3]
+            "values": [4]
         }
 
 
@@ -2427,6 +2438,16 @@ def test_money_targets_share_only_common_proof_checks_and_recheck_withdrawal(dat
             session.info.pop("mybroker_excluded_import_ids")
             assert money.proof_blockers(session, receipt, proof, target) == []
             assert len(calls) == 3
+            # Restoring an XML temporarily changes the effective import set,
+            # even when the proof and its target are both unchanged.
+            session.info["mybroker_included_import_ids"] = {base["import_id"]}
+            try:
+                assert money.proof_blockers(session, receipt, proof, target) == []
+                assert len(calls) == 4
+            finally:
+                session.info.pop("mybroker_included_import_ids")
+            assert money.proof_blockers(session, receipt, proof, target) == []
+            assert len(calls) == 4
         plan = plan_source_payout_withdrawal(
             session, import_id=base["import_id"], month_id=intent.reporting_month_id
         )

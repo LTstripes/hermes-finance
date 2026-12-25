@@ -157,7 +157,7 @@ SEMANTIC_MODULES = (
 # as-of boundaries, source identities and financial operands in each snapshot.
 SEMANTICS_PIN = (
     "source_investment_semantics_v39",
-    "8e8b0342edc802dfb2c66204de49d5a015d0a8aeb212814597dbb8591cfec0cb",
+    "9b4c3549a8a9e9ed6ed43fc332a9ef372f7cb7c6b3d36c49b10bbe176e227d8e",
 )
 
 

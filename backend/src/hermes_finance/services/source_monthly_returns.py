@@ -30,6 +30,7 @@ from hermes_finance.domain.xirr import xirr_read_scope
 from hermes_finance.persistence import SourceIntakeOriginal, SourceMoneyClassification
 from hermes_finance.services import broker_statement_provisional as provisional
 from hermes_finance.services import source_intake
+from hermes_finance.services.mybroker_import import import_scope_key
 from hermes_finance.services.source_money_classifications import (
     is_broker_transfer,
     is_contract_cash_return,
@@ -421,6 +422,7 @@ def _money(session, view, choices, gaps, *, selected_accounts=None, payout_group
         ),
         None if selected_accounts is None else tuple(sorted(selected_accounts)),
         None if payout_groups is None else digest(payout_groups),
+        import_scope_key(session),
     )
     cache = session.info[_SOURCE_SCOPE_READS]
     key = ("returns_source_money", key)
@@ -640,7 +642,7 @@ def read_monthly_for_card_history(session, *, source_account):
     return snapshot_read_result(
         session,
         "monthly_card_history",
-        source_account,
+        (source_account, import_scope_key(session)),
         lambda: _read_monthly_returns(
             session, source_account=source_account, include_proof_xirr=False
         ),

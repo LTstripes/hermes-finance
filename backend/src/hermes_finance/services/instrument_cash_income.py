@@ -34,7 +34,7 @@ from hermes_finance.services import broker_month_journal as journal
 from hermes_finance.services.broker_money import material
 from hermes_finance.services.instrument_names import instrument_reference
 from hermes_finance.services.mybroker_dispositions import effective_bindings, resolve
-from hermes_finance.services.mybroker_import import _prepare
+from hermes_finance.services.mybroker_import import _prepare, import_scope_key
 from hermes_finance.services.source_cash_coupons import authority
 from hermes_finance.services.statement_import_apply import _linked_flow_matches_accepted
 from hermes_finance.statement_import.dto import ALFA_DEPOSITORY_INCOME_PROVIDER
@@ -89,12 +89,7 @@ def _historical_identity(session, receipts, flow, instrument):
             if not snapshot_read_result(
                 session,
                 "historical_import_agreement",
-                (
-                    source.id,
-                    proof["source_digest"],
-                    frozenset(session.info.get("mybroker_excluded_import_ids", ())),
-                    bool(session.info.get("skip_broker_source_retirements")),
-                ),
+                (source.id, proof["source_digest"], import_scope_key(session)),
                 lambda: _source_agrees(session, source),
             ):
                 continue

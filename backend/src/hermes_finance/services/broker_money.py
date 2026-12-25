@@ -1076,6 +1076,8 @@ def effective_occurrence(session, source_id, row):
 
 
 def proof_scope(session, receipt, proof):
+    from hermes_finance.services.mybroker_import import import_scope_key
+
     # A receipt may own many targets. Bind the common source checks to the
     # complete supplied proof and effective import scope, never an object id.
     return (
@@ -1084,8 +1086,7 @@ def proof_scope(session, receipt, proof):
         receipt.account_id,
         receipt.import_id,
         digest(proof),
-        frozenset(session.info.get("mybroker_excluded_import_ids", ())),
-        bool(session.info.get("skip_broker_source_retirements")),
+        import_scope_key(session),
     )
 
 

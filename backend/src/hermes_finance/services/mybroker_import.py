@@ -78,6 +78,15 @@ def parse_import_original(session: Session, document: bytes, filename: str) -> d
         )
 
 
+def import_scope_key(session: Session) -> tuple[frozenset[int], frozenset[int], bool]:
+    """Preview can temporarily exclude or reinstate XMLs inside one read."""
+    return (
+        frozenset(session.info.get("mybroker_excluded_import_ids", ())),
+        frozenset(session.info.get("mybroker_included_import_ids", ())),
+        bool(session.info.get("skip_broker_source_retirements")),
+    )
+
+
 def _imports(session: Session) -> list[MyBrokerImport]:
     # A source withdrawal retires its financial authority without deleting
     # immutable S1 originals or changing any accepted receipt. Preview and

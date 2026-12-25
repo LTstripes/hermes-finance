@@ -236,7 +236,7 @@ def test_typed_dividend_historical_mapping_revocation_drops_source_authority(dat
     from hermes_finance.database import coherent_read_snapshot
     from hermes_finance.services import instrument_cash_income as income
 
-    _, _, intent, _, _ = _money_setup(database, money_batch_xml(coupons=("120",)))
+    _, _, intent, _, base = _money_setup(database, money_batch_xml(coupons=("120",)))
     with database.session_factory() as session:
         stock = session.scalar(select(Instrument).where(Instrument.isin == ISIN))
         pdf = dividend_pdf()
@@ -254,6 +254,14 @@ def test_typed_dividend_historical_mapping_revocation_drops_source_authority(dat
                 assert prepare.call_count == 2
             finally:
                 session.info.pop("skip_broker_source_retirements")
+            session.info["mybroker_included_import_ids"] = {base["import_id"]}
+            try:
+                assert read(session, intent, stock.id) == before
+                assert prepare.call_count == 3
+            finally:
+                session.info.pop("mybroker_included_import_ids")
+            assert read(session, intent, stock.id) == before
+            assert prepare.call_count == 3
         assert before["known_booked_net"]["dividend"] == "120.00"
         mapping = session.scalar(
             select(BrokerIdentityMapping).where(
@@ -263,7 +271,7 @@ def test_typed_dividend_historical_mapping_revocation_drops_source_authority(dat
         )
         revoke_mapping(session, mapping.id, reason="Synthetic revoke")
         after = read(session, intent, stock.id)
-        assert prepare.call_count == 3
+        assert prepare.call_count == 4
         assert after["known_booked_net"]["dividend"] is None
         assert after["events"][0]["proof_state"] == "incomplete_unknown"
         assert after["dependency_fingerprint"] != before["dependency_fingerprint"]
