@@ -503,7 +503,7 @@ it("changes snapshot explicitly, hides previous holdings and leaves other dates 
 it("keeps the import scoped to the chosen ISIN, preserving preview and confirmation", async () => {
   const data = response();
   const preview = {
-    token: "known",
+    token: "synthetic-preview",
     write_count: 1,
     instruments: [
       {
@@ -536,7 +536,7 @@ it("keeps the import scoped to the chosen ISIN, preserving preview and confirmat
   await waitFor(() => expect(vi.mocked(apiRequest)).toHaveBeenCalledTimes(4));
   expect(vi.mocked(apiRequest).mock.calls[2]).toEqual([
     "/api/owner-reference/bonds/apply",
-    { method: "POST", body: { batch, token: "known" } },
+    { method: "POST", body: { batch, token: preview.token } },
   ]);
   expect(field.value).toBe("");
 });
