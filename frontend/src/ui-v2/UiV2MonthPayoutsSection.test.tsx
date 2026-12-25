@@ -1,8 +1,10 @@
 import { MemoryRouter } from "react-router";
-import { render as rtlRender, screen, waitFor, within } from "@testing-library/react";
+import { act, render as rtlRender, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { notifyApiWrite } from "../api/client";
+import type { MonthPayoutReview, MonthPayoutRow } from "../api/payouts";
 import type { ReportingMonth } from "../api/types";
 import { UiV2MonthPayoutsSection } from "./UiV2MonthPayoutsSection";
 import type { MonthEditorContext } from "./UiV2MonthEditorPage";
@@ -300,6 +302,150 @@ function setup({
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+const payoutCheckRow: MonthPayoutRow = {
+  row_id: "plan-1",
+  account_id: 11,
+  account_name: "Брокерский",
+  instrument_id: 21,
+  instrument_name: "Выпуск А",
+  isin: "RU0000000001",
+  kind: "coupon",
+  expected_date: "2031-01-15",
+  record_date: "2031-01-12",
+  planned_quantity: "10.0",
+  eligible_quantity: "15.0000",
+  planned: { amount: "200.00", currency: "RUB" },
+  expected: { amount: "300.00", currency: "RUB" },
+  actual: { amount: "300.00", currency: "RUB" },
+  basis: "gross",
+  net_received: null,
+  status: "adjusted",
+  explanation: "Докупка учтена.",
+  action: null,
+};
+
+const payoutCheck: MonthPayoutReview = {
+  month_id: 7,
+  snapshot_date: "2031-01-31",
+  forecast_as_of: "2030-12-31",
+  rows: [payoutCheckRow],
+  note: null,
+};
+
+describe("Сверка ожидаемых выплат", () => {
+  it("reads on demand in a closed month, separates recalculation, actual net and review", async () => {
+    const { fetchMock } = setup();
+    const user = userEvent.setup();
+    render(<UiV2MonthPayoutsSection context={contextFor(7, true)} />);
+    const toggle = await screen.findByText("Сверить ожидаемые выплаты");
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("payout-review"))).toBe(false);
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        ...payoutCheck,
+        rows: [
+          payoutCheckRow,
+          {
+            ...payoutCheckRow,
+            row_id: "plan-2",
+            status: "unknown",
+            instrument_name: "Выпуск Б",
+            planned: null,
+            record_date: null,
+            eligible_quantity: null,
+            actual: null,
+            expected: null,
+            net_received: { amount: "123.45", currency: "RUB" },
+            explanation: "Неизвестна дата фиксации.",
+          },
+          {
+            ...payoutCheckRow,
+            row_id: "plan-3",
+            status: "review",
+            account_name: "ИИС",
+            instrument_name: "Выпуск В",
+            kind: "redemption",
+            actual: { amount: "0.00", currency: "RUB" },
+            explanation: "Частичное погашение.",
+            action: "Проверь выписку.",
+          },
+        ],
+      }),
+    );
+    await user.click(toggle);
+    expect(await screen.findByText("Проверь выписку.")).toBeVisible();
+    expect(screen.getByText("Выпуск Б")).not.toBeVisible();
+    expect(screen.getByText("Выпуск А")).not.toBeVisible();
+    expect(screen.getByText("0 ₽", { selector: "dd" })).toBeVisible();
+    await user.click(screen.getByText(/Сошлось после пересчёта/));
+    const row = screen.getByText("Выпуск А").closest("li");
+    expect(row).toHaveTextContent("План200 ₽");
+    expect(row).toHaveTextContent("Ожидаем300 ₽");
+    expect(row).toHaveTextContent("Факт300 ₽");
+    expect(row).toHaveTextContent("15 шт.");
+    await user.click(screen.getByText(/Неполные данные/));
+    expect(screen.getByText(/Зачислено после налога 123,45/)).toBeVisible();
+    expect(fetchMock.mock.calls.filter(([u]) => String(u).includes("payout-review"))).toHaveLength(
+      1,
+    );
+    expect(fetchMock.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+  });
+
+  it("rejects another snapshot, retires stale reads on changes and keeps the draft", async () => {
+    const { fetchMock } = setup();
+    const user = userEvent.setup();
+    render(<UiV2MonthPayoutsSection context={contextFor()} />);
+    const input = await screen.findByLabelText("Брутто");
+    await user.type(input, "71");
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...payoutCheck, snapshot_date: "2031-01-30" }));
+    await user.click(screen.getByText("Сверить ожидаемые выплаты"));
+    const retry = await screen.findByRole("button", { name: "Повторить" });
+    let late!: (r: Response) => void;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          late = resolve;
+        }),
+    );
+    await user.click(retry);
+    const before = fetchMock.mock.calls.at(-1)?.[1]?.signal;
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ ...payoutCheck, rows: [], note: "Плана ещё нет." }),
+    );
+    act(() => notifyApiWrite("/api/investment-flows", "POST"));
+    expect(await screen.findByText("Плана ещё нет.")).toBeVisible();
+    expect(before?.aborted).toBe(true);
+    await act(async () => late(jsonResponse(payoutCheck)));
+    expect(screen.queryByText("Выпуск А")).not.toBeInTheDocument();
+    expect(input).toHaveValue("71");
+  });
+
+  it("aborts the previous month without blocking navigation", async () => {
+    const { fetchMock } = setup();
+    const user = userEvent.setup();
+    const { rerender } = render(<UiV2MonthPayoutsSection context={contextFor(7, true)} />);
+    const toggle = await screen.findByText("Сверить ожидаемые выплаты");
+    let late!: (r: Response) => void;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          late = resolve;
+        }),
+    );
+    await user.click(toggle);
+    await screen.findByText("Сверяем выплаты…");
+    const signal = fetchMock.mock.calls.at(-1)?.[1]?.signal;
+    rerender(<UiV2MonthPayoutsSection context={contextFor(8, true, vi.fn(), "2031-02-28")} />);
+    await waitFor(() => expect(signal?.aborted).toBe(true));
+    await act(async () => late(jsonResponse(payoutCheck)));
+    expect(screen.queryByText("Выпуск А")).not.toBeInTheDocument();
+    const next = await screen.findByText("Сверить ожидаемые выплаты");
+    fetchMock.mockResolvedValueOnce(jsonResponse({}, 503));
+    await user.click(next);
+    await screen.findByRole("button", { name: "Повторить" });
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("/api/months/8/payout-review");
+  });
 });
 
 describe("UiV2MonthPayoutsSection", () => {

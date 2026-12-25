@@ -498,6 +498,7 @@ it("withholds a buyback on a date that disagrees with the offer", async () => {
       payments: [
         {
           date: "2031-01-31",
+          record_date: "2031-01-28",
           coupon_kopecks: 5000,
           principal_kopecks: 100000,
           total_kopecks: null,
@@ -511,6 +512,7 @@ it("withholds a buyback on a date that disagrees with the offer", async () => {
   expect(screen.getByText("Проверь дату последнего платежа")).toBeVisible();
   await userEvent.click(screen.getByText(/дата выкупа не подтверждена/));
   const calendar = await screen.findByRole("table", { name: "План выплат до оферты" });
+  expect(calendar).toHaveTextContent("Фиксация прав 28.01.2031");
   expect(calendar).not.toHaveTextContent("970 ₽");
   expect(calendar).not.toHaveTextContent("1 020 ₽");
 });

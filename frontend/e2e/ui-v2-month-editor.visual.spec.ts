@@ -1704,6 +1704,70 @@ test("cash table fits the month workspace with a long amount", async ({ page }) 
   expect(dimensions.right).toBeLessThanOrEqual(dimensions.tableRight + 1);
 });
 
+test("monthly payout check opens on demand in a closed month @viewport-owned", async ({
+  page,
+}, info) => {
+  await installMonthUx(page, "closed");
+  const methods: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/api/")) methods.push(request.method());
+  });
+  let reads = 0;
+  await page.route("**/api/months/7/payout-review", (route) => {
+    reads++;
+    return route.fulfill({
+      json: {
+        month_id: 7,
+        snapshot_date: "2030-05-31",
+        forecast_as_of: "2030-04-30",
+        note: null,
+        rows: [
+          {
+            row_id: "coupon-1",
+            account_id: 11,
+            account_name: "Брокерский счёт",
+            instrument_id: 21,
+            instrument_name: "Учебный выпуск 001Р-01",
+            isin: "RU0000000001",
+            kind: "coupon",
+            expected_date: "2030-05-22",
+            record_date: "2030-05-20",
+            planned_quantity: "10",
+            eligible_quantity: "15",
+            planned: uxMoney("200.00"),
+            expected: uxMoney("300.00"),
+            actual: uxMoney("300.00"),
+            net_received: null,
+            basis: "gross",
+            status: "adjusted",
+            explanation: "Пять бумаг поступили до даты фиксации.",
+            action: null,
+          },
+        ],
+      },
+    });
+  });
+  await page.goto("/v2/data/months/7?section=payouts");
+  const check = page.getByText("Сверить ожидаемые выплаты", { exact: true });
+  await check.focus();
+  expect(reads).toBe(0);
+  await check.press("Enter");
+  const matched = page.getByText(/Сошлось после пересчёта/);
+  await matched.focus();
+  await matched.press("Space");
+  await expect(page.getByText("Пять бумаг поступили до даты фиксации.")).toBeVisible();
+  for (const width of [1280, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expectNoTableOverflow(page);
+  }
+  expect(reads).toBe(1);
+  expect(methods.every((m) => m === "GET")).toBe(true);
+  await page
+    .locator("#month-accepted-payouts > details")
+    .filter({ has: check })
+    .screenshot({ path: info.outputPath("payout-check.png") });
+});
+
 test("closed month internal panels fit all desktop widths and zoom @viewport-owned", async ({
   page,
 }, info) => {

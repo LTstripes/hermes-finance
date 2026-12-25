@@ -63,7 +63,10 @@ export function BondCalendar({
                 const lastOffer = offer && i === plan.payments.length - 1;
                 return (
                   <tr key={p.date}>
-                    <td>{formatDate(p.date)}</td>
+                    <td>
+                      {formatDate(p.date)}
+                      {p.record_date && <small>Фиксация прав {formatDate(p.record_date)}</small>}
+                    </td>
                     <td>{rub(p.coupon_kopecks)}</td>
                     <td>{lastOffer && !original ? "—" : rub(p.principal_kopecks)}</td>
                     {offer && !original && (
