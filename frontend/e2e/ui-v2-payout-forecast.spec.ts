@@ -27,7 +27,7 @@ test("ui-v2 Payouts fit desktop widths, zoom and 720px tables @viewport-owned", 
   await installPayoutApi(page);
   await page.goto("/v2/data/payouts?month=12");
   const main = page.getByRole("region", { name: "Основной прогноз" });
-  await expect(main.getByRole("table")).toBeVisible();
+  await expect(main.getByRole("table", { name: /^Выплаты/ })).toBeVisible();
   for (const width of [1024, 1280, 1440, 1920]) {
     for (const zoom of width === 1024 ? [1] : [1, 1.25]) {
       await page.setViewportSize({ width, height: 900 });
@@ -35,7 +35,7 @@ test("ui-v2 Payouts fit desktop widths, zoom and 720px tables @viewport-owned", 
         document.documentElement.style.zoom = String(value);
       }, zoom);
       await assertNoPageOverflow(page);
-      const table = main.getByRole("table");
+      const table = main.getByRole("table", { name: /^Выплаты/ });
       expect(
         await table.evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
       ).toBe(true);
@@ -384,6 +384,45 @@ async function installPayoutApi(
         });
         return;
       }
+      if (request.method() === "GET" && pathname === `/api/months/${month.id}/cash-flow-ladder`) {
+        await route.fulfill({
+          json: {
+            as_of_date: month.snapshot_date,
+            forecast_version: "v1",
+            months: [],
+            upcoming_30_days: {
+              from_date: month.snapshot_date,
+              to_date: "2031-09-30",
+              items: [],
+              passive_income: money("300.00"),
+              redemption_principal: money("1000.00"),
+              deposit_interest_estimate: money("123.00"),
+              forecast_passive_income: money("423.00"),
+            },
+          },
+        });
+        return;
+      }
+      if (request.method() === "GET" && pathname === "/api/analytics/risk-allocation") {
+        const metric = {
+          support: { status: "supported", reason_codes: [] },
+          top_n: 5,
+          denominator: money("300.00"),
+          top_amount: money("300.00"),
+          top_share_pct: "100.00",
+          items: [],
+          excluded: [],
+        };
+        await route.fulfill({
+          json: {
+            reporting_month_id: month.id,
+            as_of_date: month.snapshot_date,
+            payout_concentration: metric,
+            redemption_concentration: metric,
+          },
+        });
+        return;
+      }
       if (request.method() === "GET" && pathname === "/api/expected-flows") {
         await route.fulfill({ json: [] });
         return;
@@ -492,11 +531,11 @@ async function installPayoutApi(
 }
 
 async function expectForecastActions(main: Locator) {
-  await expect(main.getByRole("button")).toHaveText([
-    "Перечитать календарь",
-    "Подробности",
-    refreshLabel,
-  ]);
+  await expect(
+    main
+      .getByRole("button")
+      .filter({ hasText: /Перечитать календарь|Подробности|Обновить прогноз Т-Инвест/ }),
+  ).toHaveText(["Перечитать календарь", "Подробности", refreshLabel]);
   return main.getByRole("button", { name: refreshLabel, exact: true });
 }
 
@@ -513,13 +552,13 @@ for (const viewport of [{ name: "desktop", width: 1366, height: 900 }]) {
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
     const api = await installPayoutApi(page);
     await page.goto("/v2/data/payouts?month=12");
-    await expect(page.getByRole("heading", { level: 1, name: "Выплаты" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Доходы" })).toBeVisible();
     const main = page.getByRole("region", { name: "Основной прогноз" });
     await expect(main.getByRole("heading", { name: "Прогноз на 12 месяцев" })).toBeVisible();
     expect(api.posts).toEqual([]);
     await expect(await expectForecastActions(main)).toBeEnabled();
     await expect(main.locator("dd").first()).toHaveText("≈ 300 ₽");
-    await expect(main.locator("dd").nth(1)).toHaveText("1 000 ₽");
+    await expect(main.locator("dd").nth(2)).toHaveText("1 000 ₽");
     await expect(main).not.toContainText(/t_invest|SYNTHETIC-UID|completed|active/);
     await expect(main.getByRole("table", { name: /Выплаты Сентябрь\s2031/ })).toBeVisible();
     await expect(main.getByText("возврат капитала, не доход")).toBeVisible();
@@ -584,7 +623,7 @@ for (const viewport of [{ name: "desktop", width: 1366, height: 900 }]) {
     await page.goto(
       "/v2/data/payouts?month=12&from=monthly-close-v2&step=future_payouts&monthId=12",
     );
-    await expect(page.getByRole("heading", { level: 1, name: "Выплаты" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Доходы" })).toBeVisible();
     const backToClose = page.getByRole("link", { name: "Вернуться к закрытию" });
     await expect(backToClose).toHaveAttribute("href", "/v2/close?month=12&step=future_payouts");
     await backToClose.focus();
@@ -704,7 +743,7 @@ for (const mode of ["partial", "offline"] as const) {
     await page.goto("/v2/data/payouts?month=12");
     const main = page.getByRole("region", { name: "Основной прогноз" });
     const attention = main.getByRole("status", { name: "Требует внимания" });
-    await expect(main.getByRole("table")).toBeVisible();
+    await expect(main.getByRole("table", { name: /^Выплаты/ })).toBeVisible();
     const refresh = await expectForecastActions(main);
     await expect(refresh).toBeEnabled();
     expect(api.posts).toEqual([]);
@@ -732,7 +771,7 @@ for (const mode of ["partial", "offline"] as const) {
       await expect(
         main.getByRole("button", { name: "Перечитать календарь", exact: true }),
       ).toBeEnabled();
-      await expect(main.getByRole("table")).toBeVisible();
+      await expect(main.getByRole("table", { name: /^Выплаты/ })).toBeVisible();
       await expect(attention).toContainText("Последний прогноз: 30.08.2031");
       await expect(main.locator("dd").first()).toHaveText("≈ 300 ₽");
     }
@@ -804,7 +843,8 @@ test("ui-v2 mobile payout totals and amounts fit the forecast @viewport-owned", 
   const forecast = page.getByRole("region", { name: "Основной прогноз" });
   for (const width of [360, 390]) {
     await page.setViewportSize({ width, height: 812 });
-    await expect(forecast.locator("dd").first()).toContainText("4 567 890,12");
+    await expect(forecast.locator("dd").first()).toHaveText("≈ 4 567 890 ₽");
+    await expect(forecast.locator("dd").first()).toHaveAttribute("title", /4\s567\s890,12\s₽/);
     for (const amount of [
       forecast.locator("dd").first(),
       forecast.locator("td:last-child > span").first(),
@@ -823,4 +863,101 @@ test("ui-v2 mobile payout totals and amounts fit the forecast @viewport-owned", 
     }
     await assertNoPageOverflow(page);
   }
+});
+
+test("annual payout calendar keeps the last partial month and never invents a thirteenth estimate", async ({
+  page,
+}) => {
+  await installPayoutApi(page);
+  const zero = money("0.00");
+  const dated = {
+    ...payoutCalendar[0],
+    coupon: zero,
+    dividend: zero,
+    redemption: zero,
+    interest: money("500.00"),
+    passive_net: money("500.00"),
+    total_net: money("500.00"),
+    items: [
+      {
+        ...payoutCalendar[0].items[0],
+        flow_type: "interest",
+        expected_net_amount: money("500.00"),
+      },
+    ],
+  };
+  const edge = {
+    ...payoutCalendar[0],
+    year: 2032,
+    month: 8,
+    dividend: zero,
+    redemption: zero,
+    passive_net: money("100.00"),
+    total_net: money("100.00"),
+    items: [{ ...payoutCalendar[0].items[0], expected_date: "2032-08-15", source_id: 992 }],
+  };
+  await page.route("**/api/payouts/calendar?**", (route) => route.fulfill({ json: [dated, edge] }));
+  let deposit: string | null = null;
+  await page.route("**/api/months/12/cash-flow-ladder**", (route) =>
+    route.fulfill({
+      json: {
+        as_of_date: "2031-08-30",
+        forecast_version: "v1",
+        months: Array.from({ length: 12 }, (_, i) => ({
+          year: i < 5 ? 2031 : 2032,
+          month: ((7 + i) % 12) + 1,
+          deposit_interest: money(deposit ?? "0.00"),
+          passive_income: money(deposit ?? "0.00"),
+          items: i === 1 ? dated.items : [],
+        })),
+        upcoming_30_days: {
+          from_date: "2031-08-30",
+          to_date: "2031-09-29",
+          items: dated.items,
+          passive_income: money("500.00"),
+          redemption_principal: zero,
+          deposit_interest_estimate: zero,
+          forecast_passive_income: money("500.00"),
+          deposit_estimates:
+            deposit == null
+              ? []
+              : [
+                  {
+                    deposit_id: 1,
+                    name: "Банк",
+                    account_name: "Вклад",
+                    amount: money(deposit),
+                    included_in_forecast: false,
+                  },
+                ],
+        },
+      },
+    }),
+  );
+  await page.goto("/v2/data/payouts?month=12");
+  const forecast = page.getByRole("region", { name: "Основной прогноз" });
+  const sums = forecast.locator("dl").first().locator("dd");
+  const periods = forecast.getByLabel("Месяц выплат");
+  await expect(periods.locator("option")).toHaveCount(13);
+  await expect(sums).toHaveText(["≈ 600 ₽", "—", "0 ₽"]);
+  await expect(forecast).toContainText("Нет снимков вкладов");
+  const chart = forecast.getByRole("group", { name: "Прогноз выплат по месяцам" });
+  await chart.getByRole("button", { name: /Сентябрь/ }).hover();
+  await expect(chart.getByRole("tooltip")).toContainText("500 ₽ по датам");
+  await forecast.getByRole("button", { name: "30 дней" }).click();
+  await expect(sums).toHaveText(["≈ 500 ₽", "—", "0 ₽"]);
+  await expect(forecast).toContainText("Нет снимков вкладов");
+  deposit = "0.00";
+  await page.reload();
+  await expect(sums).toHaveText(["≈ 500 ₽", "≈ 0 ₽", "0 ₽"]);
+  await expect(forecast).not.toContainText("Нет снимков вкладов");
+  deposit = "700.00";
+  await page.reload();
+  await forecast.getByRole("button", { name: "12 месяцев" }).click();
+  await expect(sums).toHaveText(["≈ 600 ₽", "≈ 8 400 ₽", "0 ₽"]);
+  await expect(forecast).toContainText("Оценка по вкладам может включать те же проценты");
+  await chart.getByRole("button", { name: /Август.*2032/ }).click();
+  await expect(periods).toHaveValue("2032-08");
+  await expect(chart.getByRole("tooltip")).not.toContainText("Вклады без даты");
+  await expect(forecast.getByRole("table", { name: /Выплаты Август/ })).toContainText("15.08.2032");
 });

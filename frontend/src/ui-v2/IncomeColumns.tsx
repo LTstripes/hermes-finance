@@ -25,6 +25,7 @@ export function IncomeColumns({
   percent,
   selected,
   onSelect,
+  grouped = false,
 }: {
   label: string;
   columns: IncomeColumn[];
@@ -33,6 +34,7 @@ export function IncomeColumns({
   percent?: boolean;
   selected?: string;
   onSelect?: (index: number) => void;
+  grouped?: boolean;
 }) {
   const rows = columns.map((point) => ({
     label: point.tick,
@@ -79,7 +81,7 @@ export function IncomeColumns({
                   dataKey={`values.${i}`}
                   key={name}
                   fill={color}
-                  stackId="income"
+                  stackId={grouped ? undefined : "income"}
                   isAnimationActive={false}
                   maxBarSize={54}
                 >

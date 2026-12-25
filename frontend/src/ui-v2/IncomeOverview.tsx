@@ -10,6 +10,13 @@ import type {
 } from "../api/types";
 import { SidePanel } from "../components/ui/SidePanel";
 import { formatMonth, formatPercent, shortMonthLabel } from "../lib/format";
+import {
+  datedMonthlyIncome,
+  hasDatedInterest,
+  hasDepositSnapshots,
+  noDepositSnapshots,
+  interestNote,
+} from "./incomeForecast";
 import { fromKopecks, moneySharePercent, rub, toKopecks } from "../lib/money";
 import { IncomeColumns, type IncomeColumn } from "./IncomeColumns";
 import { MetricStrip } from "./MetricStrip";
@@ -280,6 +287,8 @@ export function IncomeOverview({
   const [months, setMonths] = useState<number>(12);
   const window = data?.windows.rolling_12;
   const upcoming = ladder?.upcoming_30_days;
+  const hasSnapshots = hasDepositSnapshots(ladder);
+  const hasInterest = !!ladder?.months.some(hasDatedInterest);
   const expected = upcoming?.forecast_passive_income ?? upcoming?.passive_income;
   const base = expenseBase(coverage);
   const actualPct = observedCoverage(coverage, history);
@@ -290,24 +299,19 @@ export function IncomeOverview({
     ? (ladder?.months ?? []).map((row) => {
         const label = formatMonth(row.year, row.month);
         const key = `${row.year}-${String(row.month).padStart(2, "0")}`;
-        const dated = rub(
-          fromKopecks(
-            toKopecks(row.passive_income.amount) - toKopecks(row.deposit_interest.amount),
-          ),
-        );
+        const dated = datedMonthlyIncome(row);
         const content = (
           <>
             <b>{label}</b>
-            <strong>≈ {moneyText(row.passive_income)}</strong>
-            <span>По датам · {moneyText(dated)}</span>
-            <span>Проценты без даты · ≈ {moneyText(row.deposit_interest)}</span>
+            <strong>По датам · {moneyText(dated)}</strong>
+            {hasSnapshots && <span>Проценты без даты · ≈ {moneyText(row.deposit_interest)}</span>}
           </>
         );
         return {
           key,
           label,
           tick: shortMonthLabel(row.year, row.month, false),
-          values: [dated.amount, row.deposit_interest.amount],
+          values: [dated.amount, hasSnapshots ? row.deposit_interest.amount : null],
           content,
           detail: (
             <>
@@ -378,9 +382,11 @@ export function IncomeOverview({
           note: upcoming
             ? whole(upcoming.passive_income) +
               " по датам" +
-              (upcoming.deposit_interest_estimate
-                ? ` + ≈ ${whole(upcoming.deposit_interest_estimate)} по вкладам`
-                : "")
+              (upcoming.deposit_estimates?.length === 0
+                ? " · нет снимков вкладов"
+                : upcoming.deposit_interest_estimate
+                  ? ` + ≈ ${whole(upcoming.deposit_interest_estimate)} по вкладам`
+                  : "")
             : ladderLoading
               ? "Загружаем выплаты…"
               : "Нет данных",
@@ -426,13 +432,16 @@ export function IncomeOverview({
             label={caption}
             columns={columns}
             percent={covering}
+            grouped={forecast && hasInterest}
             selected={forecast ? columns[0].key : String(month.id)}
             layers={
               forecast
-                ? [
-                    ["По датам", "var(--c-bond)"],
-                    ["Проценты без даты · оценка", "var(--c-dep)"],
-                  ]
+                ? !hasSnapshots
+                  ? [["По датам", "var(--c-bond)"]]
+                  : [
+                      ["По датам", "var(--c-bond)"],
+                      ["Проценты без даты · оценка", "var(--c-dep)"],
+                    ]
                 : covering
                   ? [["Покрытие по факту", "var(--pos)"]]
                   : incomeLayers
@@ -441,6 +450,12 @@ export function IncomeOverview({
           />
         ) : (
           <UiV2WidgetState title="Нет данных за этот период" />
+        )}
+        {forecast && ladder && !hasSnapshots && (
+          <p className={styles.caption}>{noDepositSnapshots}</p>
+        )}
+        {forecast && hasInterest && hasSnapshots && (
+          <p className={styles.caption}>{interestNote}</p>
         )}
         {!forecast && data && (
           <div className={styles.caption}>

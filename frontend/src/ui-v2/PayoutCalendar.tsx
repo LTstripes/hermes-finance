@@ -20,7 +20,7 @@ import {
 import { ComparisonDetails } from "./PayoutComparison";
 import styles from "./UiV2PayoutForecast.module.css";
 import { wholeMoneyText } from "./wholeMoney";
-import { fromKopecks, rub, toKopecks } from "../lib/money";
+import { hasDepositSnapshots, noDepositSnapshots, interestNote } from "./incomeForecast";
 
 // Aggregate authoritative calendar buckets exactly, keeping currencies separate.
 export function calendarTotal(values: MoneyValue[], round = false): string {
@@ -267,7 +267,19 @@ export function PayoutCalendar({
   // The calendar is sparse. The ladder supplies the complete 12-month axis
   // and estimates. Do not invent event dates, or add an estimate to dated interest.
   const calendarByKey = new Map(calendar.map((entry) => [keyOf(entry), entry]));
-  const periods = ladder?.months.length ? ladder.months : calendar;
+  const estimateKeys = new Set(ladder?.months.map(keyOf));
+  // A year from a snapshot in the middle of a month can span 13 calendar
+  // months. Keep the final dated bucket without extending the estimate.
+  const edge = calendar.filter((row) => !estimateKeys.has(keyOf(row)));
+  const periods = [...(ladder?.months ?? []), ...edge].sort((a, b) =>
+    keyOf(a).localeCompare(keyOf(b)),
+  );
+  const hasSnapshots = hasDepositSnapshots(ladder);
+  const hasInterest = calendar.some((entry) =>
+    entry.items.some((item) => item.flow_type === "interest"),
+  );
+  const broader =
+    hasInterest || calendar.some((entry) => entry.items.some((item) => item.flow_type === "other"));
   const selected = key
     ? periods.find((row) => keyOf(row) === key)
     : (periods.find((row) => calendarByKey.get(keyOf(row))?.items.length) ?? periods[0]);
@@ -301,23 +313,12 @@ export function PayoutCalendar({
           keyOf(entry) <= window.to_date.slice(0, 7),
       )
     : selectedEntry?.actual_attribution_coverage === "unknown";
-  const estimates = ladder?.months.some(
-    (row) => !/^-?0(?:\.0+)?$/.test(row.deposit_interest.amount),
-  );
+  const estimates = hasSnapshots && !!ladder?.months.length;
   const columns = periods.map((row) => {
     const title = formatMonth(row.year, row.month);
     const entry = calendarByKey.get(keyOf(row));
     const deposit = "deposit_interest" in row ? row.deposit_interest : null;
-    // The ladder's monthly estimate replaces dated interest in its forecast.
-    // The calendar below still lists each dated payment in full.
-    const paid =
-      "deposit_interest" in row
-        ? rub(
-            fromKopecks(
-              toKopecks(row.passive_income.amount) - toKopecks(row.deposit_interest.amount),
-            ),
-          )
-        : entry?.passive_net;
+    const paid = entry?.passive_net;
     return {
       key: keyOf(row),
       label: title,
@@ -334,10 +335,14 @@ export function PayoutCalendar({
       ),
     };
   });
-  const deposits = short
-    ? window?.deposit_interest_estimate && [window.deposit_interest_estimate]
-    : ladder?.months.map((row) => row.deposit_interest);
-  const coupons = calendar.flatMap((entry) => [entry.coupon, entry.dividend]);
+  const deposits = !hasSnapshots
+    ? undefined
+    : short
+      ? window?.deposit_interest_estimate && [window.deposit_interest_estimate]
+      : ladder?.months.map((row) => row.deposit_interest);
+  const datedIncome = broader
+    ? calendar.map((entry) => entry.passive_net)
+    : calendar.flatMap((entry) => [entry.coupon, entry.dividend]);
   const redemptions = calendar.map((entry) => entry.redemption);
   const range = ladder?.months;
   const coverage = range?.length
@@ -349,13 +354,15 @@ export function PayoutCalendar({
     <div className={styles.calendar}>
       <dl className={styles.totals}>
         <div>
-          <dt>{short ? "Доход по датам" : "Прогноз дохода · купоны и дивиденды"}</dt>
-          <dd title={short ? window && moneyText(window.passive_income) : calendarTotal(coupons)}>
+          <dt>{short || broader ? "Доход по датам" : "Прогноз дохода · купоны и дивиденды"}</dt>
+          <dd
+            title={short ? window && moneyText(window.passive_income) : calendarTotal(datedIncome)}
+          >
             {short
               ? window
                 ? `≈ ${wholeMoneyText(window.passive_income)}`
                 : "—"
-              : `≈ ${calendarTotal(coupons, true)}`}
+              : `≈ ${calendarTotal(datedIncome, true)}`}
           </dd>
         </div>
         {version === "v1" && (
@@ -379,7 +386,16 @@ export function PayoutCalendar({
           </dd>
         </div>
       </dl>
-      {!short && coverage && <p className="muted tiny">{coverage} · по текущим условиям вкладов</p>}
+      {ladder && !hasSnapshots && <p className="muted tiny">{noDepositSnapshots}</p>}
+      {!short && coverage && estimates && (
+        <p className="muted tiny">Оценка по вкладам · {coverage} · при неизменных условиях</p>
+      )}
+      {!short && hasInterest && estimates && <p className="muted tiny">{interestNote}</p>}
+      {!short && estimates && edge.length > 0 && (
+        <p className="muted tiny">
+          За пределами оценки по вкладам показаны только выплаты с датой.
+        </p>
+      )}
       <div className={styles.heading}>
         <h3>Ожидаемые выплаты</h3>
         {version === "v1" && (
@@ -400,6 +416,7 @@ export function PayoutCalendar({
       {!short && columns.length > 0 && (
         <IncomeColumns
           label="Прогноз выплат по месяцам"
+          grouped={hasInterest}
           columns={columns}
           layers={
             estimates
@@ -464,7 +481,7 @@ export function PayoutCalendar({
               ) : (
                 <p className="muted">Нет сохранённых выплат.</p>
               )}
-              {estimate && !/^-?0(?:\.0+)?$/.test(estimate.amount) && (
+              {hasSnapshots && estimate && !/^-?0(?:\.0+)?$/.test(estimate.amount) && (
                 <div className={styles.rank}>
                   <span>
                     Проценты по вкладам

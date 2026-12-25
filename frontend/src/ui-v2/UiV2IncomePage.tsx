@@ -1,3 +1,4 @@
+import { datedMonthlyIncome, hasDatedInterest } from "./incomeForecast";
 import { DepositEstimates } from "./DepositEstimates";
 import { Segmented } from "./SelectionIndicator";
 import { useQuery } from "@tanstack/react-query";
@@ -450,6 +451,7 @@ function WindowSummary({ window: selected }: { window: UpcomingEventsWindow }) {
 }
 
 function LadderMonth({ month, max }: { month: CashFlowLadderMonth; max: number }) {
+  const withInterest = hasDatedInterest(month);
   const value = coordinate(month.passive_income) ?? 0;
   const width = max > 0 ? `${(Math.max(0, value) / max) * 100}%` : "0%";
   const row = (
@@ -465,6 +467,7 @@ function LadderMonth({ month, max }: { month: CashFlowLadderMonth; max: number }
           </abbr>
         ) : null}
         {money(month.passive_income)}
+        {withInterest && <small> · прогноз</small>}
       </strong>
       <span className={incomeStyles.monthPrincipal}>
         {isZeroMoney(month.redemption_principal)
@@ -482,11 +485,18 @@ function LadderMonth({ month, max }: { month: CashFlowLadderMonth; max: number }
         <summary className={incomeStyles.monthRow}>{row}</summary>
         <div className={incomeStyles.monthBody}>
           <p className={sheet.muted}>
-            Всего поступлений {money(month.total_cash_flow)}
+            Прогноз с погашениями · {money(month.total_cash_flow)}
             {isZeroMoney(month.redemption_principal)
               ? ""
               : ` · ${PRINCIPAL_REPAYMENT_LABEL.toLowerCase()} ${money(month.redemption_principal)} не доход`}
           </p>
+          {withInterest && (
+            <p className={sheet.muted}>
+              Доход по датам · {money(datedMonthlyIncome(month))}. В месячном прогнозе вместо
+              датированных процентов используется оценка по снимкам вкладов. Без снимков в прогнозе
+              нет процентов.
+            </p>
+          )}
           <EventList events={month.items} />
         </div>
       </details>
@@ -516,7 +526,9 @@ function LadderSection({
       actions={
         ready && ladder ? (
           <>
-            <Link to={`/v2/data/payouts?month=${monthId}&payoutRange=30`}>Все выплаты →</Link>
+            <Link to={`/v2/data/payouts?month=${monthId}${window === 12 ? "" : "&payoutRange=30"}`}>
+              Все выплаты →
+            </Link>
             <Segmented aria-controls="income-ladder-content" aria-label="Окно ожидаемых выплат">
               {([14, 30, 12] as const).map((value) => (
                 <button

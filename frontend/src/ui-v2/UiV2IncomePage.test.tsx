@@ -365,6 +365,63 @@ describe("UI v2 Income and plans", () => {
     expect(reads.every((read) => read.startsWith("GET "))).toBe(true);
   });
 
+  it.each([false, true])(
+    "shows dated interest independently of deposit snapshots (%s)",
+    async (available) => {
+      const { mount, state } = setup();
+      const month = state.ladder.months[0];
+      const interest = {
+        ...month.items[0],
+        component: "deposit_interest",
+        flow_type: "interest",
+        expected_net_amount: money("500.00"),
+      };
+      month.items = [interest];
+      month.coupon = money("0.00");
+      month.passive_income = month.deposit_interest = money(available ? "700.00" : "0.00");
+      Object.assign(state.ladder.upcoming_30_days, {
+        passive_income: money("500.00"),
+        items: [interest],
+        deposit_interest_estimate: money("0.00"),
+        forecast_passive_income: money("500.00"),
+        deposit_estimates: available
+          ? [
+              {
+                deposit_id: 1,
+                name: "Вклад",
+                account_name: "Банк",
+                included_in_forecast: false,
+                amount: money("700.00"),
+              },
+            ]
+          : [],
+      });
+      mount();
+      await screen.findByTestId("income-upcoming-passive");
+      const forecast = screen.getByRole("button", { name: /Ждём за 30 дней/ });
+      expect(forecast).toHaveTextContent("500 ₽ по датам");
+      if (!available) {
+        expect(forecast).toHaveTextContent("нет снимков вкладов");
+        expect(forecast).not.toHaveTextContent("+ ≈ 0 ₽");
+      }
+      fireEvent.click(forecast);
+      const chart = screen.getByRole("group", { name: "Ожидаемые выплаты" });
+      fireEvent.focus(within(chart).getByRole("button", { name: /Август/ }));
+      const tip = screen.getByRole("tooltip");
+      expect(tip).toHaveTextContent("По датам · 500 ₽");
+      if (available) {
+        expect(tip).toHaveTextContent("Проценты без даты · ≈ 700 ₽");
+        expect(tip).not.toHaveTextContent("1 200 ₽");
+        expect(screen.getByText(/Оценка по вкладам может включать/)).toBeVisible();
+      } else {
+        expect(tip).not.toHaveTextContent("Проценты без даты");
+        expect(screen.getByText(/Нет снимков вкладов/)).toBeVisible();
+      }
+      fireEvent.click(screen.getByRole("button", { name: "12 месяцев" }));
+      expect(screen.getByTestId("income-ladder-panel")).toHaveTextContent("Доход по датам · 500 ₽");
+    },
+  );
+
   it("includes the server period estimate once and leaves dated and monthly amounts intact", async () => {
     const { mount, state } = setup();
     state.ladder.upcoming_30_days = {
