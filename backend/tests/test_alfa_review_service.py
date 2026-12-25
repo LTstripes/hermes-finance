@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from datetime import date
+from io import StringIO
 
 import pytest
 from test_spending_diary import bank_row, csv_file, operation, upload
@@ -259,6 +260,78 @@ def test_new_account_without_snapshot_uses_opening_without_bind(tmp_path, db):
     (deposit,) = result["deposits"]
     assert deposit["account_id"] is None and deposit["needs_review"]
     assert deposit["review"]["calculated_kopecks"] == 10000
+
+
+def test_named_rollover_matches_confirmed_parts_without_echoing_input(
+    tmp_path, db, capsys, monkeypatch
+):
+    statement = tmp_path / FILE
+    statement.write_bytes(
+        csv_file(
+            credit(OPEN, "1000"),
+            credit("Возврат тела вклада", "900", accountNumber="2" * 20),
+            credit(PAID.replace("SYNTH01", "SYNTH02"), "50", accountNumber="3" * 20),
+        )
+    )
+    args = [
+        "--database",
+        str(db.database_path),
+        "--statement",
+        str(statement),
+        "--new-opening",
+        "2",
+    ]
+    fields = dict(
+        new_money_kopecks=5000,
+        opening_line=2,
+        interest_payment_line=4,
+        other_savings_kopecks=0,
+        principal_return_line=3,
+        principal_reinvested_kopecks=90000,
+        interest_reinvested_kopecks=5000,
+    )
+    flag = ["--confirmed-rollover-json"]
+    legacy = ["--confirmed-rollover", "2", "3", "90000", "4", "5000", "0", "5000"]
+
+    def named(payload, options):
+        monkeypatch.setattr("sys.stdin", StringIO(payload))
+        code = main(options + flag)
+        return code, capsys.readouterr()
+
+    assert named(json.dumps(fields), args)[0] == 1
+    args += ["--full-month"]
+    assert main(args + legacy) == 0
+    expected = json.loads(capsys.readouterr().out)
+    code, output = named(json.dumps(fields), args)
+    assert code == 0
+    assert json.loads(output.out) == expected
+    assert expected["rollover"]["unallocated_kopecks"] == 0
+    assert expected["rollover"]["other_savings_kopecks"] == 0
+    partial = dict(fields, new_money_kopecks=None)
+    code, output = named(json.dumps(partial), args)
+    assert code == 0
+    result = json.loads(output.out)["rollover"]
+    assert result["new_money_kopecks"] is None and result["unallocated_kopecks"] == 5000
+
+    assert named(json.dumps(fields), args + legacy)[0] == 1
+    assert named(json.dumps(fields), args + flag)[0] == 1
+    for bad in (
+        '{"opening_line":2,' + json.dumps(fields)[1:],
+        json.dumps(dict(fields, unexpected="PRIVATE")),
+        json.dumps(dict(fields, interest_payment_line=3)),
+        json.dumps(dict(fields, principal_return_line=4)),
+        json.dumps(dict(fields, opening_line=4)),
+        json.dumps(dict(fields, opening_line=None)),
+        json.dumps(dict(fields, new_money_kopecks=0.5)),
+        json.dumps(dict(fields, other_savings_kopecks=False)),
+        json.dumps(dict(fields, new_money_kopecks="5000")),
+        json.dumps([fields]),
+        "{}",
+        "PRIVATE",
+    ):
+        code, output = named(bad, args)
+        assert code == 1 and output.out == ""
+        assert "PRIVATE" not in output.err and FILE not in output.err and "90000" not in output.err
 
 
 def test_new_term_split_requires_confirmation_and_distinct_sources(tmp_path, db, capsys):
