@@ -509,24 +509,27 @@ def _statement_proof_blockers(session, receipt, proof):
     return []
 
 
+def _statement_receipts(session, source_id=None):
+    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
+
+    rows = money.statement_receipts(session, source_id)
+    if not rows:
+        return
+    superseded = superseded_receipt_ids(session)
+    retired = retired_import_ids(session)
+    for receipt, proof in rows:
+        if receipt.request_id not in superseded and receipt.import_id not in retired:
+            yield receipt, proof
+
+
 def ignored_statement_reason(session, source_id, row):
     from hermes_finance.services.actual_payouts import _physical
-    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
 
     try:
         physical = _physical(session)
     except MyBrokerError:
         return None
-    superseded = superseded_receipt_ids(session)
-    retired = retired_import_ids(session)
-    for receipt, proof in money.receipts(session):
-        if (
-            receipt.request_id in superseded
-            or receipt.import_id in retired
-            or proof["contract_version"] != money.CONTRACT_V3
-            or proof["operation"] == "retire"
-        ):
-            continue
+    for receipt, proof in _statement_receipts(session, source_id):
         statement = proof.get("statement_evidence", {})
         if (
             receipt.import_id == source_id
@@ -555,25 +558,16 @@ def effective_statement_occurrence(session, source_id, row):
         for evidence in effective_internal_funding(session, source_id=source_id)
     ):
         return True
-    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
-
-    superseded = superseded_receipt_ids(session)
-    retired = retired_import_ids(session)
-    latest = money.latest_proofs(session)
-    for receipt, proof in money.receipts(session):
-        if (
-            receipt.request_id in superseded
-            or receipt.import_id in retired
-            or proof["contract_version"] != money.CONTRACT_V3
-            or proof["operation"] == "retire"
-        ):
-            continue
+    latest = None
+    for receipt, proof in _statement_receipts(session):
         for target in proof["targets"]:
             if (
                 target["role"] not in {"account_fee", "broker_bonus"}
                 or target["target_id"] != f"{source_id}:{row['ordinal']}"
             ):
                 continue
+            if latest is None:
+                latest = money.latest_proofs(session)
             entry = latest.get(money.target_key(target))
             if (
                 entry
@@ -589,6 +583,8 @@ def effective_statement_occurrence(session, source_id, row):
                 for r in group["occurrences"]
             ):
                 continue
+            if latest is None:
+                latest = money.latest_proofs(session)
             entries = [
                 latest.get(("trade", t["target_id"]))
                 for t in proof["targets"]
@@ -607,20 +603,11 @@ def effective_statement_occurrence(session, source_id, row):
 
 def effective_internal_funding(session, *, source_id=None, month_id=None, account_id=None):
     from hermes_finance.services.actual_payouts import _physical
-    from hermes_finance.services.broker_sources import retired_import_ids, superseded_receipt_ids
 
-    superseded = superseded_receipt_ids(session)
-    retired = retired_import_ids(session)
     result = []
-    for receipt, proof in money.receipts(session):
-        if (
-            receipt.request_id in superseded
-            or receipt.import_id in retired
-            or proof["contract_version"] != money.CONTRACT_V3
-            or proof["operation"] == "retire"
-            or (source_id is not None and receipt.import_id != source_id)
-            or (month_id is not None and receipt.reporting_month_id != month_id)
-            or (account_id is not None and receipt.account_id != account_id)
+    for receipt, proof in _statement_receipts(session, source_id):
+        if (month_id is not None and receipt.reporting_month_id != month_id) or (
+            account_id is not None and receipt.account_id != account_id
         ):
             continue
         matches = (

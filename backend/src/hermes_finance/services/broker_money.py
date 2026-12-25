@@ -125,54 +125,91 @@ def source_occurrence_declined(session, import_id, ordinal):
 
 
 def receipts(session):
-    from hermes_finance.database import snapshot_read_result
+    return [(BrokerMonthApply(**fields), proof) for fields, proof in _rows_for(session, None)]
 
-    # Cache plain evidence, never ORM instances. Writers bypass this memo; each
-    # protected read owns its copies and discards them with the SQL snapshot.
-    rows = snapshot_read_result(
-        session, "broker_money_receipts", (), lambda: _receipt_rows(session)
+
+def statement_receipts(session, source_id=None):
+    """Non-retirement v3 entries only. Cross-import cohorts need the whole v3 history."""
+    rows = _rows_for(session, ("statement", source_id))
+    return [(BrokerMonthApply(**fields), proof) for fields, proof in rows]
+
+
+def _rows_for(session, bucket):
+    from hermes_finance.database import snapshot_read_item
+
+    return (
+        snapshot_read_item(
+            session, "broker_money_receipts", (), lambda: _receipt_rows(session), bucket
+        )
+        or []
     )
-    return [
-        (session.get(BrokerMonthApply, request_id), json.loads(projection))
-        for request_id, projection in rows
-    ]
 
 
 def _receipt_rows(session):
     from hermes_finance.services import broker_month_journal as journal
 
-    result = [
-        (r, json.loads(r.projection_json))
-        for r in session.scalars(
-            select(BrokerMonthApply).order_by(
-                BrokerMonthApply.accepted_at, BrokerMonthApply.request_id
-            )
-        )
-        if journal.kind(r) in MONEY_CONTRACTS
-    ]
-    ordered = sorted(
-        result,
+    # Store scalar columns, never ORM instances. Each reader owns its evidence.
+    rows = []
+    for receipt in session.scalars(
+        select(BrokerMonthApply).order_by(BrokerMonthApply.accepted_at, BrokerMonthApply.request_id)
+    ):
+        proof = journal.payload(receipt)
+        if journal.classify(receipt, proof) in MONEY_CONTRACTS:
+            fields = {c.name: getattr(receipt, c.name) for c in BrokerMonthApply.__table__.columns}
+            rows.append((fields, proof))
+    rows.sort(
         key=lambda item: (
             item[1].get("journal_revision", 0),
-            item[0].accepted_at,
-            item[0].request_id,
+            item[0]["accepted_at"],
+            item[0]["request_id"],
         ),
     )
-    # The frozen JSON is substantially cheaper to copy than the entire decoded
-    # journal on each lookup. Consumers still get freshly decoded owned values.
-    return [(receipt.request_id, receipt.projection_json) for receipt, _proof in ordered]
+    index = {None: rows}
+    for row in rows:
+        fields, proof = row
+        if proof["contract_version"] == CONTRACT_V3 and proof["operation"] != "retire":
+            index.setdefault(("statement", None), []).append(row)
+            index.setdefault(("statement", fields["import_id"]), []).append(row)
+    return index
 
 
 def target_key(target):
     return target["role"], target["target_id"]
 
 
-def latest_proofs(session):
+def _latest_rows(session):
     latest = {}
-    for receipt, proof in receipts(session):
+    for fields, proof in _rows_for(session, None):
         for target in proof["targets"]:
-            latest[target_key(target)] = (receipt, proof, target)
+            latest[target_key(target)] = (fields, proof, target)
     return latest
+
+
+def latest_proofs(session):
+    from hermes_finance.database import snapshot_read_result
+
+    latest = snapshot_read_result(session, "broker_money_latest", (), lambda: _latest_rows(session))
+    # All targets of one receipt share that caller's own row and proof.
+    rows = {}
+    result = {}
+    for identity, (fields, proof, target) in latest.items():
+        request_id = fields["request_id"]
+        if request_id not in rows:
+            rows[request_id] = BrokerMonthApply(**fields)
+        result[identity] = (rows[request_id], proof, target)
+    return result
+
+
+def latest_proof(session, key):
+    from hermes_finance.database import snapshot_read_item
+
+    entry = snapshot_read_item(
+        session, "broker_money_latest", (), lambda: _latest_rows(session), key
+    )
+    if entry is None:
+        return None
+    fields, proof, target = entry
+    return BrokerMonthApply(**fields), proof, target
 
 
 def _target(session, role, target_id):
@@ -1025,7 +1062,7 @@ def effective_occurrence(session, source_id, row):
         )
         if trade_owner is None or trade_owner.source_fingerprint != digest(row):
             return False
-        latest = latest_proofs(session).get(("trade", trade_owner.trade_id))
+        latest = latest_proof(session, ("trade", trade_owner.trade_id))
         return latest is not None and not proof_blockers(session, *latest)
     if owner.row_fingerprint != digest(row):
         return False
@@ -1034,7 +1071,7 @@ def effective_occurrence(session, source_id, row):
         if owner.role in {"coupon", "dividend"}
         else owner.historical_owner_flow_id
     )
-    latest = latest_proofs(session).get((owner.role, target_id))
+    latest = latest_proof(session, (owner.role, target_id))
     return latest is not None and not proof_blockers(session, latest[0], latest[1], latest[2])
 
 
@@ -1162,7 +1199,7 @@ def read_money(session, request_id):
         if receipt is None:
             raise MyBrokerError("broker_month_not_found")
         proof = journal.payload(receipt)
-        if journal.kind(receipt) not in MONEY_CONTRACTS:
+        if journal.classify(receipt, proof) not in MONEY_CONTRACTS:
             raise MyBrokerError("money_receipt_required")
         latest = latest_proofs(session)
         targets, blockers = [], set()
