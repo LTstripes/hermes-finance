@@ -16613,6 +16613,8 @@ The local editor returns `coverage` and a queue ordered by impact. For this
 ratio only, use absolute amounts after subtracting linked refunds in the
 purchase month. A refund against another month contributes its magnitude
 in its own cash month. Zero or missing total leaves the percentage null.
+Round the displayed percentage half up to one decimal and use exact amounts
+to distinguish small nonzero shares and remainders from zero and full coverage.
 The count follows unclassified rows even if their net impact is zero.
 Signed ordinary spending, exports and month comparability keep their own
 rules. For `kind=cadence`, preview the selected local `refs` at the supplied
@@ -16778,7 +16780,10 @@ GET `/api/owner-reference/savings/{month_id}` возвращает состоя�
 оферты за датой погашения исключают зависимую метрику.
 
 Локальная карточка добавляет к позиции `account_name`, к плановым выплатам
-в срезах справочника — `total_kopecks`. В дату оферты купон складывается
+в срезах справочника — `total_kopecks`. Признак `end_date_confirmed`
+показывает, совпадает ли последняя дата графика с датой погашения или
+подтверждённой оферты. При расхождении итоги графика остаются неизвестными.
+В дату оферты купон складывается
 с ценой выкупа вместо остатка номинала. Без цены выкупа итог неизвестен.
 Эти поля не входят в сохранённые факты, историю источников и обе пары.
 
