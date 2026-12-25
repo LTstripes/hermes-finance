@@ -865,6 +865,14 @@ latest closed month alongside lifetime figures. Show dates, account count and co
 Keep annualization in the explanation and show independently available rates even if
 TWRR cannot be verified. An unavailable estimate never blocks importing or closing.
 
+On Home, «Накопления и результат активов» opens a history ending at the
+selected closed month. Compare personal savings and the known contribution
+from assets month by month and across the chosen period. Include cashback
+and other confirmed non-passive receipts in personal savings. Keep coverage
+changes and unexplained differences visible. Only a comparable, fully
+explained series can establish when cumulative asset income and revaluation
+first exceeded cumulative savings.
+
 In the home bridge, display included passive income, gold revaluation and market
 change excluding payouts separately. In the instrument list and detail, a dated
 partial statement result may explain a closed position when ordinary P&L is missing.
@@ -1270,6 +1278,18 @@ Reopen — отдельное явное действие в существую�
 
 <a id="p4"></a>
 ## 4. Supported source families
+
+The optional local check in the finance-statements skill reads one chosen
+directory or the selected YYYY-MM folder under a user-specified root.
+It reports statement coverage, gaps, duplicates and changes without moving
+files or requiring a particular folder layout for import.
+
+In «Месяц → Выплаты», «Сверить ожидаемые выплаты» opens a read-only comparison
+for a draft or a closed month. Show the original forecast, the amount based
+on entitlement and the comparable receipt per account and security. Expand
+disputed rows first. A change in eligible quantity, a pending credit or
+insufficient evidence alone does not indicate an underpayment. Neither the
+folder check nor the comparison is a prerequisite for import or Close.
 
 Manual persisted facts remain explicit Owner inputs. MyBroker supports the bounded accepted XML family, frozen filename/range/account authority and versioned S1 receipts. H0 is discovery; H1 supplies exact accepted source endpoints; H2 records independently reviewed dated crossings/coverage. None automatically reconstructs a complete ledger.
 
