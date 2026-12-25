@@ -66,3 +66,30 @@ html:has(.panel[open]) {
     transition: none !important;
   }
 }
+
+.body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+  font-size: var(--t-md);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.body > strong {
+  display: block;
+  font: var(--w-semibold) var(--t-2xl) / 1.25 var(--f-num);
+}
+.body > a {
+  justify-self: start;
+  min-height: var(--action-target-min);
+  margin-top: 6px;
+}
+.body > :global(.chart-tooltip) {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  box-shadow: none;
+  border: 0;
+}

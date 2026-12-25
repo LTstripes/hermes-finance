@@ -272,18 +272,13 @@ export default function UiV2ReturnsAccountPage() {
   return (
     <div className={`${styles.page} ${styles.monthPage}`}>
       <UiV2Shell
-        showRefresh={false}
+        onRefresh={refresh}
         active="returns"
         busy={busy}
         localBusyRegion
         header={
           <div className={sheet.titleRow}>
             <h1>Доходность</h1>
-            <span className={sheet.titleLinks}>
-              <button type="button" className={layout.quiet} onClick={refresh} disabled={busy}>
-                Обновить
-              </button>
-            </span>
           </div>
         }
       >

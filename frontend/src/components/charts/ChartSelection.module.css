@@ -39,7 +39,7 @@
   transition: left var(--motion-chart);
 }
 .tip {
-  --tip-width: min(190px, 100%);
+  --tip-width: min(190px, var(--tip-visible, 100%));
   position: absolute;
   top: 4px;
   z-index: 5;
@@ -57,7 +57,7 @@
   transition: left var(--motion-chart);
 }
 .tip[data-wide="true"] {
-  --tip-width: min(270px, 100%);
+  --tip-width: min(270px, var(--tip-visible, 100%));
 }
 .tip > strong {
   display: block;

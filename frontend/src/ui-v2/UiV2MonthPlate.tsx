@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router";
 
 import { getMonthWorkingStatus } from "../api/months";
-import type { MonthWorkingStatus } from "../api/types";
+import type { MonthWorkingStatus, ReportingMonth } from "../api/types";
 import { formatDate, formatMonth } from "../lib/format";
 import { queryKeys } from "../queryClient";
 import { monthWorkspacePath } from "./monthSelection";
@@ -20,7 +20,7 @@ export function UiV2MonthPlate({
 }: {
   loadStatus?: boolean;
   workingStatus?: MonthWorkingStatus;
-  recommendation?: { id: number; step: GuidedCloseStepId };
+  recommendation?: { draft: ReportingMonth; step: GuidedCloseStepId };
   onNavigate?: (event: MouseEvent<HTMLAnchorElement>, to: string) => void;
 }) {
   const { pathname, search } = useLocation();
@@ -66,7 +66,14 @@ export function UiV2MonthPlate({
   const { month } = status;
   const closed = month.status === "closed";
   const title = formatMonth(month.year, month.month);
-  const step = !closed && recommendation?.id === month.id ? recommendation.step : undefined;
+  const step =
+    !closed &&
+    recommendation?.draft.id === month.id &&
+    recommendation.draft.year === month.year &&
+    recommendation.draft.month === month.month &&
+    recommendation.draft.snapshot_date === month.snapshot_date
+      ? recommendation.step
+      : undefined;
   const to = monthWorkspacePath(month.id, step);
   const progress = `${status.completed_steps} из ${status.total_steps} шагов`;
   const state = closed ? `Закрыт · снимок ${formatDate(month.snapshot_date)}` : progress;
@@ -91,7 +98,8 @@ export function UiV2MonthPlate({
         {closed ? "Открыть" : "Продолжить"} <span aria-hidden="true">→</span>
       </span>
       <span className={styles.monthPlateCompact} aria-hidden="true">
-        {title} · {closed ? "Закрыт" : progress}
+        <span>{title}</span>
+        <span>{closed ? "Закрыт" : progress}</span>
       </span>
     </Link>
   );

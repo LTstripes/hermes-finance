@@ -19,12 +19,12 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
-.page button,
+:where(.page) button,
 .page select,
 .page input {
   font: inherit;
 }
-.page button,
+:where(.page) button,
 .page select,
 .page input,
 .dates > summary {
@@ -36,7 +36,7 @@
   color: var(--ink);
   font-size: var(--t-sm);
 }
-.page button,
+:where(.page) button,
 .page summary {
   cursor: pointer;
 }

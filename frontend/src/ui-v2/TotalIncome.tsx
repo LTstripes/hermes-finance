@@ -1,10 +1,11 @@
+import { SidePanel } from "../components/ui/SidePanel";
 import { ChartTip, useChartSelection } from "../components/charts/ChartSelection";
 import { Segmented } from "./SelectionIndicator";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 
-import { type TotalIncome as Income, type TotalIncomeWindow } from "../api/totalIncome";
+import type { TotalIncome as Income, TotalIncomeWindow } from "../api/totalIncome";
 import type { MoneyValue } from "../api/types";
 import { formatMonth, formatPercent, shortMonthLabel } from "../lib/format";
 import { incomeTotal } from "./incomeQueries";
@@ -95,9 +96,29 @@ function IncomeChart({ data, window }: { data: Income; window: TotalIncomeWindow
   const step = (width - left - 12) / Math.max(1, points.length);
   const barWidth = Math.min(step * 0.55, 62);
   const current = points[active];
+  const [selected, setSelected] = useState<number | null>(null);
+  const [open, setOpen] = useState(false);
+  const detail = points.find((point) => point.reporting_month_id === selected);
+  const content = (current: Income["points"][number]) => (
+    <>
+      <strong>{formatMonth(current.year, current.month)}</strong>
+      <dl className={styles.tooltip}>
+        <dt>{current.salary_is_estimate ? "Зарплата · оценка" : "Зарплата · факт"}</dt>
+        <dd className="num">{moneyText(current.salary_net)}</dd>
+        <dt>Пассивный доход</dt>
+        <dd className="num">{moneyText(current.passive_actual)}</dd>
+        {showBonus && (
+          <>
+            <dt>Премия в пересчёте на месяц</dt>
+            <dd className="num">{moneyText(window.bonus_smoothed_monthly)}</dd>
+          </>
+        )}
+      </dl>
+    </>
+  );
   return (
     <>
-      <div className={styles.chart} ref={container}>
+      <div className={styles.chart} ref={container} data-chart-scroll="">
         <div className={styles.plot} style={{ width }}>
           <svg width={width} height={246} role="img" aria-label="Весь доход по месяцам">
             <defs>
@@ -208,26 +229,31 @@ function IncomeChart({ data, window }: { data: Income; window: TotalIncomeWindow
               key={point.reporting_month_id}
               aria-label={formatMonth(point.year, point.month)}
               {...cursor.bind(index)}
+              onClick={() => {
+                cursor.dismiss();
+                setSelected(point.reporting_month_id);
+                setOpen(true);
+              }}
               data-testid={`total-income-month-${point.reporting_month_id}`}
               data-estimate={point.salary_is_estimate || undefined}
             />
           ))}
-          {current && (
+          {current && !open && (
             <ChartTip id={cursor.id} x={(left + (active + 0.5) * step) / width} wide>
-              <strong>{formatMonth(current.year, current.month)}</strong>
-              <dl className={styles.tooltip}>
-                <dt>{current.salary_is_estimate ? "Зарплата · оценка" : "Зарплата · факт"}</dt>
-                <dd className="num">{moneyText(current.salary_net)}</dd>
-                <dt>Пассивный доход</dt>
-                <dd className="num">{moneyText(current.passive_actual)}</dd>
-                {showBonus && (
-                  <>
-                    <dt>Премия в пересчёте на месяц</dt>
-                    <dd className="num">{moneyText(window.bonus_smoothed_monthly)}</dd>
-                  </>
-                )}
-              </dl>
+              {content(current)}
             </ChartTip>
+          )}
+          {detail && (
+            <SidePanel
+              title="Весь доход"
+              open={open}
+              onClose={() => {
+                setOpen(false);
+                cursor.dismiss();
+              }}
+            >
+              {content(detail)}
+            </SidePanel>
           )}
         </div>
       </div>

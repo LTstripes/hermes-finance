@@ -95,7 +95,7 @@ function PortfolioTabs({ onNavigate }: { onNavigate?: GuardLink }) {
   const { pathname, search, hash } = useLocation();
   const returns = pathname.startsWith("/v2/returns");
   const change = pathname === "/v2/capital" && hash === "#capital-change-title";
-  const capital = "/v2/capital" + (returns ? "" : search);
+  const capital = `/v2/capital${returns ? "" : search}`;
   return (
     <UiV2Tabs
       label="Разделы портфеля"
@@ -108,7 +108,7 @@ function PortfolioTabs({ onNavigate }: { onNavigate?: GuardLink }) {
           to: returns ? pathname + search + hash : "/v2/returns",
           active: returns,
         },
-        { label: "Изменение", to: capital + "#capital-change-title", active: change },
+        { label: "Изменение", to: `${capital}#capital-change-title`, active: change },
       ]}
     />
   );

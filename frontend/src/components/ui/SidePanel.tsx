@@ -53,7 +53,7 @@ export function SidePanel({
           Закрыть
         </button>
       </header>
-      {children}
+      <div className={styles.body}>{children}</div>
     </dialog>
   );
 }

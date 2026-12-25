@@ -102,9 +102,10 @@ test("ui-v2: keeps native Close visible and keyboard-operable on desktop", {
   await page.goto("/");
   const close = page.getByRole("complementary").getByRole("link", { name: /^Рабочий месяц/i });
   await expect(close).toBeVisible();
-  await expect(close).toHaveAttribute("href", /^\/v2\/close/);
+  const next = "/v2/close?month=12&step=market_quotes";
+  await expect(close).toHaveAttribute("href", next);
   await close.focus();
   await expect(close).toBeFocused();
   await close.press("Enter");
-  await expectPathAndSearch(page, "/v2/close?month=12");
+  await expectPathAndSearch(page, next);
 });

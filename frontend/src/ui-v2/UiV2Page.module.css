@@ -1180,8 +1180,22 @@
   .brand {
     display: none;
   }
-  .sidebar > :not(.navigation, .monthPlate) {
+  .sidebar > :not(.navigation, .monthPlate, .sideActions) {
     display: none;
+  }
+  .sideActions {
+    display: flex;
+    flex-shrink: 0;
+    gap: 0;
+    margin-top: 0;
+  }
+  .sidebar .sideActions :is(a, button) {
+    font-size: 0;
+    width: 30px;
+    height: 36px;
+    justify-content: center;
+    gap: 0;
+    padding: 0;
   }
   .navigation {
     position: fixed;
@@ -1212,7 +1226,7 @@
   }
   .monthPlate {
     display: block;
-    max-width: 52%;
+    max-width: calc(56% - 90px);
     margin: 0;
     padding: 0;
     border: 0;
@@ -1224,7 +1238,8 @@
     display: none;
   }
   .monthPlateCompact {
-    display: block;
+    display: grid;
+    text-align: center;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1242,7 +1257,7 @@
     position: absolute;
     top: 0;
     left: var(--mobile-page-space);
-    width: 44%;
+    width: 40%;
     height: var(--mobile-header-height);
     margin: 0;
     align-content: center;

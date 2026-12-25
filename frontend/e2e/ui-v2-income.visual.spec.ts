@@ -34,8 +34,14 @@ test("ui-v2 income: distinguish salary estimates and monthly bonus by keyboard @
   const tip = section.getByRole("tooltip");
   await expect(tip).toContainText("Зарплата · оценка");
   await expect(tip).toContainText("Премия в пересчёте на месяц");
-  await page.keyboard.press("Tab");
+  await page.keyboard.press("ArrowRight");
   await expect(tip).toContainText("Зарплата · факт");
+  await page.keyboard.press("Enter");
+  const detail = page.getByRole("dialog", { name: "Весь доход" });
+  await expect(detail).toContainText("Зарплата · факт");
+  await expect(detail).toContainText("Премия в пересчёте на месяц");
+  await page.keyboard.press("Escape");
+  await expect(detail).toBeHidden();
   await section.screenshot({ path: testInfo.outputPath("income-keyboard.png") });
   await page.keyboard.press("Escape");
   await expect(tip).toHaveCount(0);

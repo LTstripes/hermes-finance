@@ -4,6 +4,7 @@ import {
   type ReactNode,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -82,14 +83,42 @@ export function ChartTip({
   children: ReactNode;
   wide?: boolean;
 }) {
+  const tip = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = tip.current;
+    const plot = node?.parentElement;
+    const viewport = plot?.closest<HTMLElement>("[data-chart-scroll]");
+    if (!node || !plot || !viewport) return;
+    // Roving keyboard focus can scroll a long history without changing its scale.
+    const update = () => {
+      const bounds = plot.getBoundingClientRect();
+      if (!bounds.width) return;
+      const scale = plot.clientWidth / bounds.width;
+      const frame = viewport.getBoundingClientRect();
+      const start = Math.max(0, (frame.left - bounds.left) * scale);
+      const end = Math.min(plot.clientWidth, (frame.right - bounds.left) * scale);
+      node.style.setProperty("--tip-start", `${start}px`);
+      node.style.setProperty("--tip-visible", `${Math.max(0, end - start)}px`);
+    };
+    update();
+    viewport.addEventListener("scroll", update, { passive: true });
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+    observer?.observe(viewport);
+    observer?.observe(plot);
+    return () => {
+      observer?.disconnect();
+      viewport.removeEventListener("scroll", update);
+    };
+  }, []);
   return (
     <div
+      ref={tip}
       id={id}
       role="tooltip"
       className={styles.tip}
       data-wide={wide}
       style={{
-        left: `clamp(0px, calc(${x * 100}% ${x < 0.5 ? "+ 14px" : "- var(--tip-width) - 14px"}), 100% - var(--tip-width))`,
+        left: `clamp(var(--tip-start, 0px), calc(${x * 100}% ${x < 0.5 ? "+ 14px" : "- var(--tip-width) - 14px"}), var(--tip-start, 0px) + var(--tip-visible, 100%) - var(--tip-width))`,
       }}
     >
       {children}

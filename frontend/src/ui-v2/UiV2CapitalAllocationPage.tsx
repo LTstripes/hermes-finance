@@ -448,11 +448,7 @@ export default function UiV2CapitalAllocationPage() {
     <UiV2Shell
       active="capital"
       busy={!monthsReady || (month !== null && !riskReady)}
-      header={
-        <>
-          <h1>Портфель</h1>
-        </>
-      }
+      header={<h1>Портфель</h1>}
     >
       {content}
     </UiV2Shell>

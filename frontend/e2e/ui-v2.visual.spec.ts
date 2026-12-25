@@ -213,6 +213,12 @@ test("ui-v2 mobile Home, Returns and Month fit with reachable navigation @viewpo
       await page.goto(route);
       await expect(page.locator('#v2-main[aria-busy="false"]')).toBeVisible();
       await expect(page.getByRole("link", { name: /Рабочий месяц:/ })).toBeVisible();
+      const bar = page
+        .getByRole("complementary")
+        .filter({ has: page.getByRole("navigation", { name: "Основная навигация" }) });
+      await expect(bar.getByRole("link", { name: "Все месяцы →" })).toBeInViewport();
+      await expect(bar.getByRole("button", { name: "Обновить", exact: true })).toBeInViewport();
+      await expect(bar.getByRole("button", { name: "Тёмная тема" })).toBeInViewport();
       const nav = page.getByRole("navigation", { name: "Основная навигация", exact: true });
       await expect(nav.getByRole("link")).toHaveCount(5);
       await expect(nav.getByRole("link", { name: "Расходы" })).toHaveAttribute(
@@ -2055,6 +2061,11 @@ test.describe("ui-v2 shared desktop shell @viewport-owned", () => {
     await first.focus();
     await page.keyboard.press("ArrowRight");
     await expect(tip).toHaveText(/Нет данных/);
+    await page.keyboard.press("Enter");
+    const gap = page.getByRole("dialog");
+    await expect(gap).toContainText("Нет данных");
+    await expect(gap.getByRole("link")).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await page.keyboard.press("End");
     await expect(latest).toBeFocused();
     await expect(tip).toContainText(/Июль.2031/);
@@ -2065,6 +2076,10 @@ test.describe("ui-v2 shared desktop shell @viewport-owned", () => {
     const dialog = page.getByRole("dialog", { name: "Динамика капитала" });
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText(/Июль.2031/);
+    await expect(dialog.getByRole("link")).toHaveAttribute(
+      "href",
+      "/v2/capital/allocation?month=91",
+    );
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await expect(latest).toBeFocused();
@@ -2093,6 +2108,18 @@ test.describe("ui-v2 shared desktop shell @viewport-owned", () => {
     await expect(incomeTip).toHaveCSS("transition-duration", "0.4s");
     expect(await measures()).toEqual(before);
     expect(evidence.reads).toHaveLength(initialReads);
+    await buttons.last().press("Enter");
+    const passivePanel = page.getByRole("dialog", { name: "Пассивный доход по месяцам" });
+    await expect(passivePanel.getByRole("link")).toHaveAttribute("href", "/v2/income?month=91");
+    const period = await passivePanel.getByText(/Июль.2031/).boundingBox();
+    const amount = await passivePanel.locator("strong").boundingBox();
+    if (!period || !amount) throw Error("Missing passive income context");
+    expect(amount.y).toBeGreaterThan(period.y + period.height);
+    await page.screenshot({
+      path: testInfo.outputPath("passive-panel.png"),
+      animations: "disabled",
+    });
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Тёмная тема" }).click();
     await page.reload();
     await expect(page.getByRole("button", { name: "Светлая тема" })).toBeVisible();
@@ -2133,7 +2160,7 @@ test("ui-v2 shared desktop shell preserves capital filters and scrolls to change
   const change = tabs.getByRole("link", { name: "Изменение" });
   await expect(page.getByTestId("capital-net")).toBeVisible();
   await change.click();
-  await expect(page).toHaveURL(selected + "#capital-change-title");
+  await expect(page).toHaveURL(`${selected}#capital-change-title`);
   await expect(page.locator("#capital-change-title")).toBeInViewport();
   await page.reload();
   await expect(page.locator("#capital-change-title")).toBeInViewport();

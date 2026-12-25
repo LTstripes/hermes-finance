@@ -1193,24 +1193,22 @@ export default function UiV2CapitalPage() {
       active="capital"
       busy={!monthsReady}
       header={
-        <>
-          <ClosedReportTitle
-            title="Портфель"
-            month={monthsReady ? latestClosed : null}
-            links={
-              <>
-                <Link
-                  to={`/v2/capital/allocation${allocationQuery.size ? "?" + allocationQuery : ""}`}
-                >
-                  Распределение
-                </Link>
-                {latestClosed && (
-                  <Link to={monthReturnsPath(latestClosed)}>Доходность за месяц →</Link>
-                )}
-              </>
-            }
-          />
-        </>
+        <ClosedReportTitle
+          title="Портфель"
+          month={monthsReady ? latestClosed : null}
+          links={
+            <>
+              <Link
+                to={`/v2/capital/allocation${allocationQuery.size ? `?${allocationQuery}` : ""}`}
+              >
+                Распределение
+              </Link>
+              {latestClosed && (
+                <Link to={monthReturnsPath(latestClosed)}>Доходность за месяц →</Link>
+              )}
+            </>
+          }
+        />
       }
     >
       {content}

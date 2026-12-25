@@ -967,17 +967,15 @@ export default function UiV2IncomePage() {
       active="income"
       busy={!monthsReady}
       header={
-        <>
-          <ClosedReportTitle
-            links={
-              latestClosed ? (
-                <Link to={`/v2/close?month=${latestClosed.id}`}>Данные отчётного месяца →</Link>
-              ) : null
-            }
-            month={monthsReady ? latestClosed : null}
-            title="Доходы"
-          />
-        </>
+        <ClosedReportTitle
+          links={
+            latestClosed ? (
+              <Link to={`/v2/close?month=${latestClosed.id}`}>Данные отчётного месяца →</Link>
+            ) : null
+          }
+          month={monthsReady ? latestClosed : null}
+          title="Доходы"
+        />
       }
     >
       <IncomeTabs active="overview" monthId={factId ?? planningId} />

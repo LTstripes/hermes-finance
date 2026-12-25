@@ -130,9 +130,7 @@ function DraftPlate({ draft }: { draft: ReportingMonth }) {
 
   return (
     <>
-      <UiV2MonthPlate
-        recommendation={recommended ? { id: draft.id, step: recommended } : undefined}
-      />
+      <UiV2MonthPlate recommendation={recommended ? { draft, step: recommended } : undefined} />
       {workflowQuery.isError && (
         <button
           className={pageStyles.retryStep}
@@ -192,6 +190,8 @@ function capitalChartData(points: CapitalCompositionPoint[]): {
       : (point.liquid_capital_net?.amount ?? null);
     data.push({
       key: `${point.year}-${point.month}`,
+      reportId: point.reporting_month_id,
+      partial: point.portfolio_source_coverage?.status === "partial",
       label: shortMonthLabel(point.year, point.month, data.length === 0),
       fullLabel: formatMonth(point.year, point.month),
       amount,
@@ -373,6 +373,7 @@ function PassiveBlock({
     key: `${point.year}-${point.month}`,
     label: shortMonthLabel(point.year, point.month, false),
     fullLabel: formatMonth(point.year, point.month),
+    reportId: point.reporting_month_id,
     amount: point.passive_income_actual.amount,
     value: moneyToChartNumber(point.passive_income_actual.amount),
   }));
@@ -907,11 +908,9 @@ export default function UiV2Page() {
     );
   } else if (!latestClosed) {
     content = (
-      <>
-        <UiV2Notice title="Закрой первый отчёт">
-          <Link to="/v2/close">Закрой первый месяц →</Link>
-        </UiV2Notice>
-      </>
+      <UiV2Notice title="Закрой первый отчёт">
+        <Link to="/v2/close">Закрой первый месяц →</Link>
+      </UiV2Notice>
     );
   } else {
     content = (

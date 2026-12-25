@@ -794,6 +794,11 @@ test("ui-v2 instrument return restores table scroll and screen titles @viewport-
   );
   await page.goto("/v2/returns");
   await expect(page).toHaveTitle("Доходность — Finance");
+  const accounts = page.getByRole("group", { name: "Счета", exact: true });
+  await expect(accounts).toHaveAttribute("data-selection", "");
+  await expect(accounts.locator("button[aria-pressed=true]")).toHaveCount(1);
+  const unselected = accounts.locator("button[aria-pressed=false]").first();
+  await expect(unselected).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const table = page.getByRole("table", { name: "Все бумаги" });
   const link = table.getByRole("link").first();
   await link.scrollIntoViewIfNeeded();

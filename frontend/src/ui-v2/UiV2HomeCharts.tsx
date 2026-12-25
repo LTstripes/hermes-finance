@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import { Link } from "react-router";
 import {
   Area,
   AreaChart,
@@ -50,6 +51,8 @@ export function shortWholeRub(amount: string, signed = false): string {
 }
 
 export type CapitalChartPoint = {
+  reportId?: number;
+  partial?: boolean;
   key: string;
   label: string;
   fullLabel: string;
@@ -89,18 +92,35 @@ export function niceAxis(
   return { domain: [first, last], ticks };
 }
 
-function moneyMark(point: CapitalChartPoint) {
+function moneyMark(point: CapitalChartPoint, destination: "capital" | "income") {
+  const content = (
+    <>
+      <span>
+        {point.fullLabel}
+        {point.partial ? " · частично" : ""}
+      </span>
+      <strong className="money">
+        {point.amount === null ? "Нет данных" : formatMoney(point.amount)}
+      </strong>
+    </>
+  );
   return {
     key: point.key,
     label: point.fullLabel,
-    content: (
-      <>
-        <span>{point.fullLabel}</span>
-        <strong className="money">
-          {point.amount === null ? "Нет данных" : formatMoney(point.amount)}
-        </strong>
-      </>
-    ),
+    content,
+    detail:
+      point.reportId && point.amount !== null ? (
+        <>
+          {content}
+          {destination === "income" ? (
+            <Link to={`/v2/income?month=${point.reportId}`}>Источники дохода за месяц →</Link>
+          ) : (
+            <Link to={`/v2/capital/allocation?month=${point.reportId}`}>
+              Распределение активов за месяц →
+            </Link>
+          )}
+        </>
+      ) : undefined,
   };
 }
 
@@ -162,7 +182,7 @@ export function CapitalAreaChart({
     <ChartSelection
       label="Динамика капитала"
       inset={{ left: 58, right: 12, top: 18, bottom: 30 }}
-      marks={data.map(moneyMark)}
+      marks={data.map((point) => moneyMark(point, "capital"))}
     >
       {(active) => (
         <ResponsiveContainer height={236}>
@@ -233,6 +253,7 @@ export function CapitalAreaChart({
 }
 
 export type PassiveChartPoint = {
+  reportId: number;
   key: string;
   label: string;
   fullLabel: string;
@@ -257,7 +278,7 @@ export function PassiveBarsChart({
       label="Пассивный доход по месяцам"
       columns
       inset={{ left: 58, right: 8, top: 20, bottom: 30 }}
-      marks={data.map(moneyMark)}
+      marks={data.map((point) => moneyMark(point, "income"))}
     >
       {(active) => (
         <ResponsiveContainer height={200}>

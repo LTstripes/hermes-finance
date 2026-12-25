@@ -77,7 +77,7 @@ function GrowthBars({
   const zero = y(0);
   const ticks = [high, 0, low].filter((v, i) => i === 1 || Math.abs(y(v) - zero) > 12);
   return (
-    <div className={styles.scroll}>
+    <div className={styles.scroll} data-chart-scroll="">
       <fieldset className={styles.plot} aria-label="Вклад по месяцам">
         <span className={styles.scale} aria-hidden="true">
           {ticks.map((v) => (
