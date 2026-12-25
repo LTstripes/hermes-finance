@@ -1276,13 +1276,21 @@ test("ui-v2 Month UX positions payouts property desktop 100 and 125 percent @vie
       const payment = page.locator("#prop-pay");
       const rate = page.locator("#prop-rate");
       await expect(payment).toBeVisible();
+      await expect(rate).toBeVisible();
       await expect(rate).toHaveAccessibleDescription(/Пустая ставка — неизвестно/);
-      const payBox = await payment.boundingBox();
-      const rateBox = await rate.boundingBox();
-      expect(payBox).not.toBeNull();
-      expect(rateBox).not.toBeNull();
-      expect(Math.abs((payBox?.y ?? 0) - (rateBox?.y ?? 0))).toBeLessThan(2);
-      expect((payBox?.x ?? 0) + (payBox?.width ?? 0)).toBeLessThan(rateBox?.x ?? 0);
+      // Both fields move during the reveal. Compare their geometry in the same frame.
+      const { topGap, paymentRight, rateLeft } = await page.evaluate(() => {
+        const payBox = document.querySelector("#prop-pay")?.getBoundingClientRect();
+        const rateBox = document.querySelector("#prop-rate")?.getBoundingClientRect();
+        if (!payBox || !rateBox) throw new Error("Missing property payment or rate field");
+        return {
+          topGap: Math.abs(payBox.top - rateBox.top),
+          paymentRight: payBox.right,
+          rateLeft: rateBox.left,
+        };
+      });
+      expect(topGap).toBeLessThan(2);
+      expect(paymentRight).toBeLessThan(rateLeft);
       await page.getByRole("button", { name: /Действия для объекта/ }).click();
       await page.getByRole("menuitem", { name: /Изменить объект/ }).click();
       const editor = page.getByRole("region", { name: "Изменение объекта недвижимости" });
