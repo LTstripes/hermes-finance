@@ -726,7 +726,7 @@ test("selected scope shows producer-owned price, payouts and result with redempt
   );
   const region = within(await screen.findByRole("region", { name: "Разложение результата" }));
   expect(
-    region.getByRole("heading", { name: "Стоимость и сделки" }).closest("section"),
+    region.getByRole("heading", { name: "Изменение цены" }).closest("section"),
   ).toHaveTextContent("−50 ₽");
   expect(
     region.getByRole("heading", { name: "Полученные выплаты" }).closest("section"),
@@ -734,7 +734,7 @@ test("selected scope shows producer-owned price, payouts and result with redempt
   expect(
     region.getByRole("heading", { name: "Результат за всю историю" }).closest("section"),
   ).toHaveTextContent("+70 ₽");
-  expect(region.getByText(/Погашение включено в стоимость и сделки/)).toBeVisible();
+  expect(region.getByText(/Учтены переоценка, результат продаж и погашение/)).toBeVisible();
   expect(screen.getByText("В отчёте AI: source-account-2")).not.toBeVisible();
   fireEvent.click(screen.getByText("Проверить результат по счетам"));
   expect(screen.getByText("В отчёте AI: source-account-2")).toBeVisible();
@@ -1301,7 +1301,7 @@ test("unknown and genuine zero payout are not confused", async () => {
     region.getByRole("heading", { name: "Полученные выплаты" }).closest("section"),
   ).toHaveTextContent("0 ₽");
   expect(
-    region.getByRole("heading", { name: "Стоимость и сделки" }).closest("section"),
+    region.getByRole("heading", { name: "Изменение цены" }).closest("section"),
   ).toHaveTextContent("—");
   expect(
     region.getByRole("heading", { name: "Результат за всю историю" }).closest("section"),

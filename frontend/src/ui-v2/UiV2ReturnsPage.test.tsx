@@ -1,3 +1,4 @@
+import { portfolioLink } from "./returns/portfolioSelection";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
@@ -58,7 +59,7 @@ function Location() {
   );
 }
 function setup(
-  path = "/v2/returns",
+  path = "/v2/returns?view=overview",
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
   page = <UiV2ReturnsEntry />,
 ) {
@@ -507,7 +508,7 @@ test("Returns refresh starts one uncancelled headline GET after a failed table r
 });
 
 test("leaving Returns cancels the inherited request and filtered entries never inherit it", async () => {
-  const { pending, view } = await leaveHomeDuringRead({ target: "/v2/returns" });
+  const { pending, view } = await leaveHomeDuringRead({ target: "/v2/returns?view=overview" });
   expect(pending).toHaveLength(1);
   expect(pending[0].signal.aborted).toBe(false);
   view.unmount();
@@ -714,7 +715,7 @@ test("a direct route shows the current headline before loading the full overview
       });
     return undefined;
   });
-  setup("/v2/returns", undefined, <UiV2ReturnsEntry />);
+  setup("/v2/returns?view=overview", undefined, <UiV2ReturnsEntry />);
   expect(calls.filter((url) => url.includes("/api/returns/"))).toEqual([
     "/api/returns/home-summary",
   ]);
@@ -1227,7 +1228,7 @@ test("revalidates a retired Home subtotal before displaying it on return to a re
         else finishTable = resolve;
       }),
   );
-  setup("/v2/returns", client);
+  setup("/v2/returns?view=overview", client);
   expect(screen.getByRole("navigation", { name: "Разделы доходности" })).toBeVisible();
   expect(screen.getByRole("status", { name: "Загружаем доходность…" })).toHaveAttribute(
     "aria-busy",
@@ -1258,7 +1259,7 @@ test("uninvalidated cached overview stays visible during a read and disappears o
         finish = resolve;
       }),
   );
-  setup("/v2/returns", client);
+  setup("/v2/returns?view=overview", client);
   expect(screen.getByRole("table")).toBeVisible();
   expect(calls).toHaveLength(0);
   void client.refetchQueries({ queryKey: ["returns", "overall"] });
@@ -1278,7 +1279,7 @@ test("retains a current Home subtotal when only the detailed read fails", async 
   const calls = install(value, (url) =>
     fail && url.pathname.endsWith("/overall") ? Promise.resolve(response({}, 503)) : undefined,
   );
-  setup("/v2/returns", client);
+  setup("/v2/returns?view=overview", client);
   expect(await screen.findByRole("alert")).toHaveTextContent("показатели по счетам и бумагам");
   expect(screen.getByRole("region", { name: "Результат" })).toBeVisible();
   expect(calls).toEqual(["/api/returns/overall?include_instrument_summaries=true"]);
@@ -1453,7 +1454,7 @@ test("composition remembers the mode and scope, and keeps independent zero and u
   expect(screen.getByLabelText("Вклады")).toBeChecked();
   expect(screen.getByLabelText("Золото")).not.toBeChecked();
   first.unmount();
-  setup();
+  setup(portfolioLink());
   expect(await screen.findByLabelText("Вклады")).toBeChecked();
   expect(screen.getByTestId("location")).toHaveTextContent("asset_class=deposit");
   fireEvent.click(screen.getByRole("link", { name: "По счетам" }));

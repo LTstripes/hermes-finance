@@ -784,6 +784,24 @@ export function syntheticApiResponse(
   }
   if (/^\/api\/iis\/\d+\/(contributions|benefits)$/.test(path)) return { json: [] };
   if (path === "/api/tax-iis-planner") return { json: taxPlanner };
+  if (/^\/api\/owner-reference\/savings\/\d+$/.test(path) && method === "GET") {
+    const report = syntheticMonths.find((m) => m.id === Number(path.split("/").at(-1)));
+    return {
+      json: {
+        as_of: report?.snapshot_date,
+        records: [
+          {
+            deposit_id: 1,
+            account_id: 1,
+            purpose: "liquid_reserve",
+            access: "immediate",
+            balance_kopecks: 3400000,
+            free_after_obligation_kopecks: null,
+          },
+        ],
+      },
+    };
+  }
   if (path === "/api/owner-reference/bonds" && method === "GET") {
     return {
       json: {

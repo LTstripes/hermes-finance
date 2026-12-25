@@ -475,10 +475,10 @@ backend-результат на дату снимка и ведёт к инст�
 
 Если для включённой позиции известна только цена после даты снимка, история оставляет пропуск. Покрытие ипотеки, прогресс цели по капиталу и сценарии показывают, когда для расчёта не хватает оценки на нужную дату.
 
-«Капитал» и отчёт закрытого месяца ведут по ссылке «Доходность за месяц →» к
-точному календарному периоду общего портфеля. Пока единый инвестиционный результат
-портфеля не поддержан, вкладка показывает одну причину его отсутствия и позволяет
-выбрать отдельный счёт; изменение капитала не переименовывается в доходность.
+В отчёте закрытого месяца ссылка «Доходность за месяц →» открывает точный
+календарный период общего портфеля. При отсутствии единого результата видна
+причина и доступен выбор отдельного счёта. В разделе «Портфель» отдельно
+показаны известные результаты активов и изменение капитала.
 
 Копирование должно быть транзакционным: либо создаётся весь новый месяц, либо ничего.
 
@@ -706,17 +706,42 @@ source sections must not be presented as fixable merely by classifying cash rows
 C2 owns the formulas and evidence gates. The additive flow bridge preserves the legacy API
 decomposition; Capital uses the flow bridge with a legacy fallback.
 
-Capital places the existing asset-class allocation below its main chart, then
-one **Счета и позиции** table grouped by account or class. Backend group amounts
-and shares stay authoritative; groups show three largest nonzero rows and an
-explicit expansion for the rest. The top-five backend total follows on one line.
-The first group opens initially; an explicit holding filter opens its matching groups.
-The **Распределение** detail link retains the month. Property value, mortgage balance
-and coverage are three separate tiles outside liquid capital.
-The duplicated current-snapshot, class-change, linked-pair and portfolio-performance
-blocks are removed from this page; their data, calculations and dedicated tools
-are retained. Instrument names lead directly to the standalone instrument page,
-preserving the holding filter on return. Home retains the changes block and
+**Портфель** открывает «Состав» последнего закрытого отчёта. Выбранный закрытый
+месяц сохраняется на вкладках «Состав», «Доходность» и «Изменение». Неизвестный
+номер отчёта и черновик по прямой ссылке дают пояснение и вход в список месяцев.
+Предварительная оценка черновика остаётся отдельным блоком.
+
+В «Составе» раскрываются три показателя. «Ликвидный капитал» показывает активы и
+включённые обязательства. «Доступно сразу» использует тот же резерв на дату снимка,
+что и раздел доходов. В него входят доступный сразу ликвидный резерв и свободный
+остаток после подтверждённых обязательств. Неподтверждённые условия отмечаются.
+В «Крупнейшей позиции» доступны пять крупнейших позиций по данным распределения.
+Деньги и вклады исключены из рейтинга, доли относятся ко всем ликвидным активам.
+Недвижимость, ипотека и её покрытие показаны отдельно.
+
+Столбцы состава и таблица по месяцам переключаются между суммами и долями за
+3, 12 месяцев и всю историю. Пропуск остаётся видимым. Одна таблица «Счета и
+позиции» переключается между классами и счетами. Суммы и доли групп берутся
+из распределения. В группе раскрываются три крупнейшие ненулевые позиции
+и остальные по запросу. Ссылка с фильтром раскрывает подходящие группы.
+«Доли, выплаты и погашения» сохраняют прежние возможности распределения и месяц.
+
+Рядом со стоимостью и долей доступны денежные результаты за выбранный месяц и
+12 месяцев вплоть до позиции. У каждого периода свой итог. Нажатие на сумму
+открывает «Доходность» с тем же периодом и соответствующим фильтром или позицией.
+У выбывшей позиции может быть результат без текущей стоимости. Самостоятельные
+снимки вклада различаются по счёту и дате, совпадение названий их не объединяет.
+Название бумаги открывает подробную карточку с возвратом к отбору и прокрутке.
+
+«Изменение» раскрывает путь от начального капитала к конечному, по отчёту
+или с дневником. За месяц сохраняются корректировки и исключения действующего
+расчёта. Необъяснённый остаток показан один раз, рядом доступна сверка. Периоды
+6 и 12 месяцев доступны при наличии подтверждённого расчёта за весь интервал.
+Показаны изменение по классам и расшифровка по счетам. Для интервалов без
+готовой разбивки изменений показываются доступные суммы на границах.
+В месячном графике отдельно видны личные накопления и результат активов.
+
+Home retains the changes block and
 shows readable RUB vertical axes on portfolio/passive-income graphs, including
 zero and negative observations with unchanged exact tooltips. Income and plans
 omits the embedded 12-month forecast and goals-progress blocks; their models and
@@ -741,7 +766,7 @@ keyboard accessible. The monthly bridge is a waterfall of the same backend
 amounts. The page title carries the closed-report chip instead of a separate
 context row.
 
-Returns lead with the brokerage total in whole rubles, received coupons and
+The all-history brokerage view leads with the brokerage total in whole rubles, received coupons and
 dividends and the selected accounts beside them. Leaders and laggards share one
 bar chart from zero that ranks only full results; partial amounts stay in the
 instrument table with one footnote. The instrument page leads with the total,
@@ -751,7 +776,7 @@ total, such as unattributed account money, is stated once beside it and once
 above the purchases, never on each row. Exact kopecks stay on the instrument
 page and in titles.
 
-The overview table, chart and counts use one exact ISIN as one instrument.
+The brokerage overview table, chart and counts use one exact ISIN as one instrument.
 Its existing guarded summary supplies the result and payments; multiple accounts
 are always visible as indented rows below that total. Only account rows show
 percentages. Rate sorting uses the account with the greatest absolute result;
@@ -771,6 +796,31 @@ Exact historical performance uses historical membership, dated cash/in-kind cove
 
 <a id="returns-workspace"></a>
 ### Returns workspace
+
+«Доходность» по умолчанию показывает известный денежный результат активов за
+12 месяцев. Доступны отчётный месяц, 3 и 12 месяцев, фильтры по счёту и классу.
+Итоги, разбивки и месячные столбцы читаются из `investment-results`. Сумма
+за период берётся напрямую, каждый столбец использует свой закрытый месяц.
+Пропуск месяца отличается от нуля. Штриховка обозначает известную часть.
+В плотных таблицах у такой суммы стоит `*` с пояснением под таблицей и
+доступной подписью. Знак `≈` обозначает оценку. Признаки могут сочетаться.
+
+Сортируемая таблица бумаг, вкладов и золота начинается с крупнейшего денежного
+результата. Полностью пустые колонки скрыты. В карточке видны стоимость и
+её дата, купоны, дивиденды или проценты, «Изменение цены» с пояснением о
+продажах и итог. Выплаты учитываются один раз. Для одной бумаги на нескольких
+счетах доступны денежная сводка и расшифровка каждого счёта без общего процента
+по ISIN. История сделок открывается отдельным чтением при переходе в полную
+карточку. Возврат восстанавливает период, фильтры, сортировку, позицию и
+прокрутку. У золота сохраняются даты оценок и вход в историю операций.
+
+Годовая XIRR выбранного состава показывается при совпадении дат, классов,
+счетов и позиций с данными расчёта. Для интервала короче 365 дней рядом
+есть предупреждение о приведении к году и о том, что это не прогноз.
+Ставка вклада относится к условиям договора. «Подробнее о расчёте» показывает
+границы и охват XIRR и TWRR, причины пропусков, отдельно Дитца по выпискам
+всех брокерских счетов за отчётный месяц. Дополнительные действия ведут к
+обновлению сведений о бумагах, выбору состава и дат, истории и диагностике.
 
 **По составу** на экране «Доходность» показывает известный результат выбранных классов в рублях. Можно оставить все счета или выбрать один счёт, всю историю либо две даты оценок. Вклад каждого класса раскрывается до конкретной бумаги, записи вклада или позиции в физическом золоте. При переходе в карточку бумаги ссылка назад восстанавливает состав, счёт и период. Пустой выбор предлагает включить класс активов. Брокерский обзор и история по месяцам сохраняют собственный охват.
 
@@ -797,7 +847,7 @@ separate amount and period percentage labelled **Без нераспределё
 счёта**. Keep the full result unknown and retain those expense rows; do not turn
 unknown valuations or movements into zero to obtain this estimate.
 
-The ordinary `/v2/returns` entry opens **По счетам** for all available history unless a saved portfolio selection applies.
+The explicit `/v2/returns?view=overview` entry opens the all-history brokerage view.
 Owner rule B9 (14.11.2026): beside the main result show one annual XIRR for
 brokerage and IIS accounts with `include_in_returns=true`, or the selected
 account's own XIRR. Use dated external deposits/withdrawals from each account's
@@ -818,7 +868,7 @@ reason, with no percentage or technical code. For otherwise complete history,
 unknown operations below 100 RUB may be assumed internal only for this metric;
 show an explicitly labelled estimate explaining that assumption. Retained bond
 redemptions and amortizations are internal portfolio events, not contributions.
-The main journey follows the compact account layout: result cards, a graph of
+The all-history brokerage view retains result cards, a graph of
 supported observations, searchable instruments and leaders. Both available broker
 accounts are selected initially; a selector chooses one or both, each with its own
 proved history. The broker RUB result uses eligible nonoverlapping account
@@ -1535,8 +1585,8 @@ Every read has explicit loading/error/empty/partial states. Failed or stale refr
 | Раздел | Адреса и переходы |
 | --- | --- |
 | Обзор | `/` и `/v2` открывают прежние «Мои финансы». |
-| Портфель | Состав — `/v2/capital`, распределение — `/v2/capital/allocation`, изменение — `/v2/capital#capital-change-title`. Возврат к составу ведёт к началу страницы. |
-| Портфель → Доходность | `/v2/returns` объединяет «По счетам» (прежний обзор), «По составу» (прежний портфель) и «По месяцам» (`/v2/returns/account`). Старые ссылки из Капитала и карточка `/v2/returns/instrument/:isin` сохраняют контекст перехода и возврат. |
+| Портфель | «Состав» на `/v2/capital`, «Изменение» на `/v2/capital#capital-change-title`. Детали распределения доступны на `/v2/capital/allocation`. Параметр `month` задаёт идентификатор отчёта. |
+| Портфель → Доходность | `/v2/returns` или `/v2/returns?view=results&month=91&months=12`. Параметр `months` принимает 1, 3 или 12. Позицию задаёт `instrument`, фильтры задают `account` и `asset_class`. Сохранены `view=overview`, `view=portfolio`, история `/v2/returns/account`, прежние прямые входы по месяцу и счёту и возврат из `/v2/returns/instrument/:isin`. |
 | Доходы | `/v2/income` и его подразделы сохраняют планы, цели, ИИС и сценарии. Выплаты остаются на `/v2/data/payouts`. |
 | Расходы | `/v2/spending` и его подразделы сохраняют свой календарный период, резерв, импорт, правила и анализ. |
 | Настройки | `/v2/data/overview` и страницы данных в `/v2/data`, включая источники, справочники, файлы, копии и приложение. |
@@ -1557,9 +1607,9 @@ Every read has explicit loading/error/empty/partial states. Failed or stale refr
 При отсутствии достоверного ответа остаётся вход в месяц без вымышленного прогресса.
 
 [ClosedReportTitle](../frontend/src/ui-v2/ClosedReportTitle.tsx) получает последний
-подтверждённый закрытый месяц для Обзора, Состава и планирования доходов. Показывает
+подтверждённый закрытый месяц для Обзора и планирования доходов. Показывает
 месяц, состояние и дату снимка. Плашка черновика эти данные не меняет. Свой период
-выбирают фактическая разбивка дохода, распределение, доходность и архив.
+выбирают фактическая разбивка дохода, портфель, распределение и архив.
 [UiV2Tabs](../frontend/src/ui-v2/UiV2Tabs.tsx) принимает адрес и активность каждой
 вкладки. Внутри раздела переносит `month` со всеми значениями. Для точной ссылки
 с собственными параметрами и якорем передают `inheritMonth={false}`. Контекст

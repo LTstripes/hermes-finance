@@ -606,12 +606,14 @@ test("diary spending explains the residual without changing the closed report", 
   const residual = page.getByTestId("capital-unexplained");
   const diary = page.getByRole("link", { name: "Открыть расходы за месяц" });
   async function checkReport() {
-    await page.locator("#capital-allocation-title").scrollIntoViewIfNeeded();
+    if (!page.url().includes("#capital-change-title"))
+      await page.getByRole("link", { name: "Изменение", exact: true }).click();
     await expect(residual).toContainText("−500 ₽");
   }
   await capital.click();
   await checkReport();
   await expect(diary).toHaveCount(0);
+  await page.goBack();
   await page.goBack();
   await page.getByLabel("Ручной файл (.md)", { exact: true }).setInputFiles({
     name: "expenses.md",
@@ -635,7 +637,7 @@ month: 2022-02
   await diary.press("Enter");
   await expect(page).toHaveURL(/\/v2\/spending\?month=2022-02$/);
   await page.goBack();
-  await expect(page).toHaveURL(/\/v2\/capital$/);
+  await expect(page).toHaveURL(/\/v2\/capital#capital-change-title$/);
   await page.setViewportSize({ width: 1024, height: 682 });
   await page.reload();
   await checkReport();
@@ -862,7 +864,7 @@ test("Sber PDF to a reviewed draft, then download both reports", async ({ page }
     await button.click();
     const download = await pending;
     expect(download.suggestedFilename()).toMatch(
-      new RegExp("^hermes-ai-reviews-" + mode + "-.*\\.zip$"),
+      new RegExp(`^hermes-ai-reviews-${mode}-.*\\.zip$`),
     );
     expect((await readFile(await download.path())).subarray(0, 2).toString()).toBe("PK");
   }

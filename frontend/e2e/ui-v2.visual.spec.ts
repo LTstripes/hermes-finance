@@ -5,6 +5,7 @@ import { expect, type Page, type Route, type TestInfo, test } from "@playwright/
 import type { BrokerMonthReadback } from "../src/api/brokerMonths";
 import type { MonthCloseWorkflow } from "../src/api/monthCloseWorkflow";
 import { makeCapitalDraft } from "../src/test/capitalDraftFixtures";
+import { investmentResultsFixture } from "../src/test/investmentResultsFixture";
 import { returnsDiagnosticsFixture } from "../src/test/returnsDiagnosticsFixture";
 import { homeSummaryFixture, overallFixture } from "../src/ui-v2/returns/overallFixtures";
 
@@ -213,7 +214,7 @@ test("ui-v2 mobile Home, Returns and Month fit with reachable navigation @viewpo
       const evidence = route.includes("close")
         ? await installCloseApi(page)
         : await installApi(page);
-      await page.goto(route);
+      await page.goto(route === "/v2/returns" ? "/v2/returns?view=overview" : route);
       await expect(page.locator('#v2-main[aria-busy="false"]')).toBeVisible();
       await expect(page.getByRole("link", { name: /Рабочий месяц:/ })).toBeVisible();
       const bar = page
@@ -1052,7 +1053,24 @@ async function installCapitalApi(page: Page, scene: CapitalScene = "normal") {
         : url.pathname === "/api/returns/overall"
           ? overallFixture()
           : returnsDiagnosticsFixture(url, state.accounts);
-    if (returnsHost) {
+    if (url.pathname === "/api/returns/investment-results") {
+      const id = Number(url.searchParams.get("reporting_month_id"));
+      const month = state.months.find((m) => m.id === id);
+      const data = investmentResultsFixture({ reportingMonthId: month?.month ?? 7 });
+      json = { ...data, reporting_month_id: id, snapshot_date: month?.snapshot_date };
+    } else if (url.pathname.startsWith("/api/owner-reference/savings/")) {
+      json = {
+        as_of: state.months.find((m) => String(m.id) === url.pathname.split("/").at(-1))
+          ?.snapshot_date,
+        records: [],
+      };
+    } else if (url.pathname === "/api/analytics/capital-growth-history") {
+      json = {
+        reporting_month_id: Number(url.searchParams.get("reporting_month_id")),
+        points: [],
+        windows: [],
+      };
+    } else if (returnsHost) {
       json = returnsHost;
     } else if (url.pathname === "/api/months") {
       json = state.months;
@@ -1067,7 +1085,11 @@ async function installCapitalApi(page: Page, scene: CapitalScene = "normal") {
     } else if (url.pathname === "/api/analytics/risk-allocation") {
       json = state.risk;
       status = state.riskError ? 503 : 200;
-    } else if (url.pathname === `/api/months/${uiV2CapitalMonthId}/dashboard`) {
+    } else if (
+      [uiV2CapitalMonthId, uiV2CapitalPreviousMonthId].some(
+        (id) => url.pathname === `/api/months/${id}/dashboard`,
+      )
+    ) {
       json = state.dashboard;
     } else if (url.pathname === "/api/cash-balances") {
       json = state.cash;
@@ -1172,7 +1194,10 @@ for (const scene of ["closed-only", "draft-only", "both", "inaccessible"] as con
       expect(evidence.reads.some((r) => r.includes("/api/analytics/"))).toBe(false);
     } else {
       await expect(page.getByTestId("capital-net")).toHaveText("2 803 900 ₽");
+      await page.getByRole("button", { name: /Ликвидный капитал/ }).click();
       await expect(page.getByTestId("capital-assets")).toHaveText("3 203 900 ₽");
+      await page.keyboard.press("Escape");
+      await expect(page.locator("dialog").filter({ hasText: "Крупнейшие позиции" })).toBeHidden();
     }
     if (scene === "closed-only" || scene === "inaccessible") {
       await expect(preview).toHaveCount(0);
@@ -1358,16 +1383,22 @@ test("ui-v2 Capital desktop: closed composition, allocation and holdings stay bo
   await page.goto("/v2/capital");
   await expect(page.getByRole("heading", { level: 1, name: "Портфель" })).toBeVisible();
   await expect(page.getByTestId("capital-net")).toHaveText("2 803 900 ₽");
+  await page.getByRole("button", { name: /Ликвидный капитал/ }).click();
   await expect(page.getByTestId("capital-assets")).toHaveText("3 203 900 ₽");
   await expect(page.getByTestId("capital-debts")).toHaveText("−400 000 ₽");
-  await expect(page.getByTestId("v2-report-context")).toContainText(/Июль.2031 · закрыт/);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("combobox", { name: "Отчётный месяц" })).toHaveValue(
+    String(uiV2CapitalMonthId),
+  );
+  await expect(page.getByTestId("v2-report-context")).toContainText("Закрыт");
   await expect(page.getByTestId("capital-composition")).toHaveAttribute("data-point-count", "4");
   await expect(page.getByTestId("capital-change-list")).toHaveCount(0);
-  for (const name of ["По классам активов", "Счета и позиции"]) {
+  for (const name of ["Состав портфеля", "Счета и позиции"]) {
     await expect(page.getByRole("heading", { level: 2, name })).toBeVisible();
   }
   await expect(page.getByTestId("capital-top-summary")).toBeVisible();
   await expect(page.getByTestId("capital-class-cash")).toContainText("803 900 ₽");
+  await page.getByRole("button", { name: "По счетам", exact: true }).click();
   await expect(page.getByTestId("capital-bucket-unassigned_cash")).toContainText(
     "Деньги без привязки к счёту",
   );
@@ -1381,7 +1412,7 @@ test("ui-v2 Capital desktop: closed composition, allocation and holdings stay bo
   expect(evidence.reads.some((read) => read.includes("/api/performance"))).toBe(false);
   await expect(page.getByText("Разница: капитал − ипотека")).toBeVisible();
   const chart = page.getByTestId("capital-composition");
-  const areas = chart.locator("path.recharts-area-area");
+  const bars = chart.locator(".recharts-bar");
   // Fixture order follows the server. Check the semantic SVG fills independently
   // of the production mapping, then compare the rendered legend in each theme.
   const palette = [
@@ -1391,21 +1422,22 @@ test("ui-v2 Capital desktop: closed composition, allocation and holdings stay bo
     ["Облигации", "--c-bond"],
     ["Золото", "--c-gold"],
   ] as const;
-  await expect(areas).toHaveCount(palette.length);
-  await expect(areas.first()).toBeVisible();
+  await expect(bars).toHaveCount(palette.length);
+  await expect(bars.first()).toBeVisible();
   const readPalette = async () => {
-    const colors = await areas.evaluateAll((paths) =>
-      paths.map((path) => getComputedStyle(path).fill),
-    );
-    expect(new Set(colors).size).toBe(palette.length);
+    const colors = [];
     for (const [index, [label, token]] of palette.entries()) {
-      await expect(areas.nth(index)).toHaveAttribute("fill", `var(${token})`);
       const icon = chart
         .locator(".recharts-legend-item")
         .filter({ hasText: label })
         .locator("svg path");
-      await expect(icon).toHaveCSS("stroke", colors[index]);
+      await expect(icon).toHaveAttribute("fill", `var(${token})`);
+      const color = await icon.evaluate((el) => getComputedStyle(el).fill);
+      const marks = bars.nth(index).locator("[data-chart-mark]");
+      if (await marks.count()) await expect(marks.first()).toHaveCSS("fill", color);
+      colors.push(color);
     }
+    expect(new Set(colors).size).toBe(palette.length);
     return colors;
   };
   const light = await readPalette();
@@ -1416,7 +1448,7 @@ test("ui-v2 Capital desktop: closed composition, allocation and holdings stay bo
     expect(dark[index], label).not.toBe(light[index]);
   await page.getByRole("button", { name: "Светлая тема" }).click();
   await expect(page.getByText("164,9%", { exact: false })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Распределение", exact: true })).toHaveAttribute(
+  await expect(page.getByRole("link", { name: /Доли, выплаты и погашения/ })).toHaveAttribute(
     "href",
     `/v2/capital/allocation?month=${uiV2CapitalMonthId}`,
   );
@@ -1433,6 +1465,7 @@ test("@viewport-owned ui-v2 Capital groups fit 720px at desktop widths and zoom"
 }, testInfo) => {
   const evidence = await installCapitalApi(page);
   await page.goto("/v2/capital");
+  await page.getByRole("button", { name: "По счетам", exact: true }).click();
   await expect(page.getByTestId("capital-bucket-account:3")).toBeVisible();
   const panel = page.getByTestId("capital-panel-capital-holdings-title");
   await panel.evaluate((element) => {
@@ -1454,12 +1487,12 @@ test("@viewport-owned ui-v2 Capital groups fit 720px at desktop widths and zoom"
     for (const mode of ["По счетам", "По классам"]) {
       await panel.getByRole("button", { name: mode, exact: true }).click();
       for (const group of await panel.getByTestId("capital-holding-group").all()) {
-        if (!(await group.evaluate((element) => (element as HTMLDetailsElement).open)))
-          await group.locator(":scope > summary").click();
+        const toggle = group.locator('button[aria-expanded="false"]:enabled').first();
+        if (await toggle.count()) await toggle.click();
       }
       const overflow = await panel.evaluate(
         (element) =>
-          [...element.querySelectorAll("summary, li")].filter(
+          [...element.querySelectorAll("button, th, td")].filter(
             (row) => row.scrollWidth > row.clientWidth + 1,
           ).length,
       );
@@ -1512,13 +1545,11 @@ test("ui-v2 Capital desktop long values: allocation filters stay operable", asyn
   const stocks = page.getByTestId("capital-class-stock").getByRole("button");
   await stocks.focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByText("Фильтр: Акции")).toBeVisible();
+  await expect(stocks).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByTestId("capital-holding-position-501")).toBeVisible();
-  await expect(page.getByTestId("capital-holding-position-502")).toHaveCount(0);
-  const reset = page.getByRole("button", { name: "Сбросить" });
-  await reset.focus();
-  await page.keyboard.press("Enter");
-  await page.getByTestId("capital-bucket-account:3").focus();
+  await expect(page.getByTestId("capital-holding-position-502")).not.toBeVisible();
+  await page.getByRole("button", { name: "По счетам", exact: true }).click();
+  await page.getByTestId("capital-bucket-account:3").getByRole("button").focus();
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("capital-holding-position-502")).toBeVisible();
   await assertBounded(page);
@@ -1538,8 +1569,13 @@ for (const scene of ["no-closed", "first-closed", "zero", "partial"] as const) {
     } else if (scene === "zero") {
       await expect(page.getByTestId("capital-net")).toHaveText("0 ₽");
       await expect(page.getByTestId("capital-class-cash")).toHaveCount(0);
+      await page.getByRole("button", { name: /Ликвидный капитал/ }).click();
       await expect(page.getByTestId("capital-assets")).toHaveText("0 ₽");
-      await expect(page.getByText("Ненулевых строк нет.", { exact: true })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.locator("dialog").filter({ hasText: "Крупнейшие позиции" })).toBeHidden();
+      await expect(page.getByTestId("capital-panel-capital-holdings-title")).not.toContainText(
+        "100%",
+      );
     } else {
       await expect(page.getByTestId("capital-net")).toBeVisible();
       if (scene === "first-closed") {
@@ -1553,8 +1589,8 @@ for (const scene of ["no-closed", "first-closed", "zero", "partial"] as const) {
         await expect(page.getByText("Данные временно недоступны").first()).toBeVisible();
         await expect(page.getByTestId("capital-composition")).toBeVisible();
         for (const group of await page.getByTestId("capital-holding-group").all()) {
-          if (!(await group.evaluate((element) => (element as HTMLDetailsElement).open)))
-            await group.locator(":scope > summary").click();
+          const toggle = group.locator('button[aria-expanded="false"]:enabled').first();
+          if (await toggle.count()) await toggle.click();
         }
         await expect(page.getByTestId("capital-holding-cash-701")).toBeVisible();
         await expect(page.getByTestId("capital-holding-deposit-601")).toBeVisible();
@@ -1576,15 +1612,20 @@ test("ui-v2 Capital interactions: filters, windows and native navigation preserv
   const evidence = await installCapitalApi(page);
   await page.goto(`/v2/capital?month=${uiV2CapitalPreviousMonthId}&step=actual_payouts`);
   await expect(page.getByTestId("capital-net")).toBeVisible();
+  const month = page.getByRole("combobox", { name: "Отчётный месяц" });
+  await expect(month).toHaveValue(String(uiV2CapitalPreviousMonthId));
+  await month.selectOption(String(uiV2CapitalMonthId));
   await page.getByRole("button", { name: "3 мес" }).click();
-  await expect(page.getByTestId("capital-composition")).toHaveAttribute("data-point-count", "3");
+  await expect(page.getByTestId("capital-composition")).toHaveAttribute("data-point-count", "2");
   await page.getByTestId("capital-class-stock").getByRole("button").click();
-  await expect(page.getByText("Фильтр: Акции")).toBeVisible();
+  await expect(page.getByTestId("capital-class-stock").getByRole("button")).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
   await expect(page.getByTestId("capital-holding-position-501")).toBeVisible();
-  await page.getByRole("button", { name: "Сбросить" }).click();
-  await page.getByTestId("capital-bucket-account:1").click();
+  await page.getByRole("button", { name: "По счетам", exact: true }).click();
   await expect(page.getByTestId("capital-holding-deposit-601")).not.toBeVisible();
-  await page.getByTestId("capital-bucket-account:1").click();
+  await page.getByTestId("capital-bucket-account:1").getByRole("button").click();
   await expect(page.getByTestId("capital-holding-deposit-601")).toBeVisible();
   await expect(
     page.getByRole("link", { name: "Открыть этот раздел в предыдущем интерфейсе →" }),
@@ -1801,6 +1842,176 @@ test("@viewport-owned ui-v2 months table fits 720px at desktop widths and zoom",
   }
   expect(evidence.errors).toEqual([]);
   expect(evidence.unexpected).toEqual([]);
+});
+
+test("ui-v2 Portfolio composition shows both periods, reserve, annual bridge and exact report @viewport-owned", async ({
+  page,
+}, info) => {
+  test.setTimeout(60000);
+  const evidence = await installCapitalApi(page);
+  await page.route("**/api/owner-reference/savings/91", (route) =>
+    route.fulfill({
+      json: {
+        as_of: "2031-07-31",
+        records: [
+          {
+            deposit_id: 601,
+            account_id: 1,
+            purpose: "liquid_reserve",
+            access: "immediate",
+            balance_kopecks: "8321901",
+          },
+          {
+            deposit_id: 604,
+            account_id: 1,
+            purpose: "obligation",
+            access: "immediate",
+            free_after_obligation_kopecks: "82500",
+          },
+        ],
+      },
+    }),
+  );
+  const rub = (value: number) => ({ amount: value.toFixed(2), currency: "RUB" });
+  function period(months: number, offset = 0) {
+    const sum = months * 220;
+    const closing = 2803900 - offset * 220;
+    const date = (n: number) => new Date(Date.UTC(2031, 7 - n, 0)).toISOString().slice(0, 10);
+    const inputs = {
+      earned: rub(400 * months),
+      cashback: rub(0),
+      other_income: rub(0),
+      expenses: rub(300 * months),
+      personal_savings: rub(100 * months),
+      passive_income: rub(150 * months),
+      market: rub(-30 * months),
+      gold: rub(0),
+      assets_known: rub(120 * months),
+      valuation_difference: null,
+      unexplained: rub(0),
+      debt_effect: rub(0),
+    };
+    const report = { amounts: inputs, limitations: [], first_ahead: null };
+    return {
+      months,
+      start_date: date(offset + months),
+      end_date: date(offset),
+      start: rub(closing - sum),
+      end: rub(closing),
+      change: rub(sum),
+      report,
+      diary: {
+        ...report,
+        amounts: {
+          ...inputs,
+          expenses: rub(305 * months),
+          personal_savings: rub(95 * months),
+          unexplained: rub(5 * months),
+        },
+      },
+      seen_only_at_start: null,
+      seen_only_at_end: null,
+    };
+  }
+  await page.route("**/api/analytics/capital-growth-history?*", (route) =>
+    route.fulfill({
+      json: {
+        reporting_month_id: 91,
+        points: Array.from({ length: 12 }, (_, i) => period(1, 11 - i)),
+        windows: [period(6), period(12)],
+        boundary: "first_snapshot",
+        comparable_months: 12,
+      },
+    }),
+  );
+  await page.goto("/v2/capital?month=91");
+  const reserve = page.getByRole("button", { name: /Доступно сразу/ });
+  await expect(reserve).toContainText("84 044");
+  await reserve.press("Enter");
+  await expect(page.getByRole("dialog")).toContainText(/83\s219,01/);
+  await page.keyboard.press("Escape");
+  await expect(reserve).toBeFocused();
+  const stock = page.getByTestId("capital-class-stock");
+  await expect(stock.getByRole("link")).toHaveCount(2);
+  const tabs = page.getByRole("navigation", { name: "Разделы портфеля" });
+  for (const [index, months] of [1, 12].entries()) {
+    await expect(stock.getByRole("link").nth(index)).toHaveAttribute(
+      "href",
+      `/v2/returns?view=results&month=91&months=${months}&asset_class=stock`,
+    );
+  }
+  await stock.getByRole("button").click();
+  await expect(page.getByTestId("capital-holding-position-501")).toBeVisible();
+  await page.getByRole("button", { name: "Доли", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Доли", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  const composition = page.getByRole("group", { name: "Состав по месяцам" });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const segment = page.getByTestId("capital-composition").locator("[data-chart-mark]").first();
+  await expect(segment).toHaveCSS("transition-duration", "0s");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(segment).not.toHaveCSS("transition-duration", "0s");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await composition.getByRole("button").last().focus();
+  await expect(page.getByRole("tooltip")).toContainText("Капитал нетто");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("tooltip")).not.toBeVisible();
+  await page.getByRole("button", { name: "Суммы", exact: true }).click();
+  await page.screenshot({
+    path: info.outputPath("composition.png"),
+    animations: "disabled",
+    fullPage: true,
+  });
+  await tabs.getByRole("link", { name: "Изменение" }).click();
+  await expect(page.getByRole("combobox", { name: "Отчётный месяц" })).toHaveValue("91");
+  await expect(page.getByRole("button", { name: "6 мес.", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "12 мес.", exact: true }).click();
+  const contribution = page.getByRole("group", { name: "Вклад по месяцам" });
+  await expect(contribution.getByRole("button")).toHaveCount(12);
+  await page.getByRole("button", { name: "С дневником", exact: true }).click();
+  await expect(page.getByTestId("capital-unexplained")).toContainText("+60 ₽");
+  const bridge = page.getByRole("group", { name: "Вклад в изменение капитала" });
+  const opening = bridge.getByRole("button").first();
+  await opening.press("Enter");
+  await expect(page.getByRole("dialog")).toContainText("2 801 260");
+  await page.keyboard.press("Escape");
+  await expect(opening).toBeFocused();
+  const firstMark = page.locator("[data-chart-mark]").first();
+  const lastMark = contribution.locator("[data-chart-mark]").last();
+  for (const el of [firstMark, lastMark]) await expect(el).toHaveCSS("transition-duration", "0s");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  for (const el of [firstMark, lastMark])
+    await expect(el).not.toHaveCSS("transition-duration", "0s");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const july = contribution.getByRole("button").last();
+  await july.focus();
+  await expect(page.getByRole("tooltip")).toContainText("Накопления");
+  await july.press("Enter");
+  await expect(july).toHaveAttribute("aria-pressed", "true");
+  await july.press("Enter");
+  await expect(july).toHaveAttribute("aria-pressed", "false");
+  await page.getByRole("button", { name: "Тёмная тема" }).click();
+  await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+  await page.screenshot({
+    path: info.outputPath("change-dark.png"),
+    animations: "disabled",
+    fullPage: true,
+  });
+  await tabs.getByRole("link", { name: "Состав" }).click();
+  await expect(page.getByTestId("capital-holding-position-501")).toBeVisible();
+  await page.getByRole("combobox", { name: "Отчётный месяц" }).selectOption("90");
+  await expect(page.getByTestId("capital-net")).toHaveText("2 761 300 ₽");
+  await tabs.getByRole("link", { name: "Изменение" }).click();
+  await expect(page.getByRole("combobox", { name: "Отчётный месяц" })).toHaveValue("90");
+  await expect(tabs.getByRole("link", { name: "Доходность" })).toHaveAttribute(
+    "href",
+    "/v2/returns?view=results&month=90",
+  );
+  expect(evidence.unexpected).toEqual([]);
+  expect(evidence.errors).toEqual([]);
 });
 
 test("issue 538 archive keeps a known subtotal beside its source coverage", async ({
