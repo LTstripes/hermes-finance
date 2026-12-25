@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
 
-import { type GoalSummary } from "../api/goals";
+import type { GoalSummary } from "../api/goals";
 import { spendingApi, type SpendingMonth } from "../api/spending";
 import type { TotalIncomePoint } from "../api/totalIncome";
 import type { ReportingMonth } from "../api/types";
@@ -11,20 +11,23 @@ import { formatMonth } from "../lib/format";
 import { toKopecks } from "../lib/money";
 import { uiV2GoalsPath } from "./goalRoute";
 import { monthPath } from "./spending/common";
+import { comparisonFor } from "./spendingComparison";
 import styles from "./UiV2Home.module.css";
 import { isQueryReady, UiV2WidgetState } from "./UiV2StateBlocks";
 import { moneyText, moneyWholeText as whole, percentText } from "./valueFormat";
 
 function comparison(data: SpendingMonth) {
   if (!data.loaded) return "Нет записей";
-  if (data.partial) return "Частичный месяц";
-  const sample = data.comparison;
-  if (!sample) return "Нет базы сравнения";
-  if (sample.months.some((m) => !m.same_accounts)) return "Другой состав счетов";
+  if (data.partial || !data.total || data.processing_count || data.open_exceptions.count)
+    return "Известная часть";
+  const sample = comparisonFor(data);
+  if (!sample?.months.length)
+    return data.comparison ? "Несопоставимые источники" : "Нет полных месяцев для сравнения";
   const delta = sample.delta_percent;
-  if (delta === null) return `В среднем ${whole(sample.average_total)}`;
-  if (/^-?0(?:\.0+)?$/.test(delta)) return "На уровне среднего";
-  return `На ${percentText(delta.replace(/^-/, ""), 1)} ${delta.startsWith("-") ? "ниже" : "выше"} среднего`;
+  if (delta === null) return "Нет базы для %";
+  const period = `за ${sample.months.length} мес.`;
+  if (/^-?0(?:\.0+)?$/.test(delta)) return `На уровне среднего ${period}`;
+  return `На ${percentText(delta.replace(/^-/, ""), 1)} ${delta.startsWith("-") ? "ниже" : "выше"} среднего ${period}`;
 }
 
 function MonthFacts({ month, point }: { month: ReportingMonth; point?: TotalIncomePoint }) {
@@ -63,7 +66,9 @@ function MonthFacts({ month, point }: { month: ReportingMonth; point?: TotalInco
           Расходы
           <small>{data ? comparison(data) : query.isFetching ? "Загружаем…" : "Нет данных"}</small>
         </span>
-        <strong className="money">{whole(data?.total, "—")}</strong>
+        <strong className="money">
+          {whole(data?.loaded ? (data.total ?? data.known_subtotal) : null, "—")}
+        </strong>
         <span aria-hidden="true">›</span>
       </Link>
       {!data && !query.isFetching && (

@@ -1,4 +1,5 @@
 import { investmentResultsFixture } from "../test/investmentResultsFixture";
+import { homeSpendingFixture } from "../test/homeSpendingFixture";
 import { totalIncomeFixture } from "../test/totalIncomeFixture";
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -36,6 +37,7 @@ function setup(path = "/v2") {
     comparison: makeUiV2Comparison(),
     capital: makeUiV2CapitalHistory(),
     income: totalIncomeFixture(),
+    spending: homeSpendingFixture(),
     goals: makeUiV2Goals(),
     workflow: makeUiV2Workflow(),
     investments: investmentResultsFixture({ reportingMonthId: 91 }),
@@ -75,13 +77,7 @@ function setup(path = "/v2") {
         data = state.investments;
         failed = state.returnsError;
       } else if (url.pathname.startsWith("/api/spending/months/")) {
-        data = {
-          month: "2031-07",
-          loaded: true,
-          partial: false,
-          total: rub("52000"),
-          comparison: { months: [{ same_accounts: true }], delta_percent: "-4.0" },
-        };
+        data = state.spending;
       } else if (url.pathname === "/api/accounts") {
         data = uiV2Accounts;
       } else if (url.pathname === "/api/analytics/closed-report-comparison") {
@@ -260,6 +256,17 @@ it("does not substitute a portfolio total for an instrument missing after a refr
   const dialog = within(await screen.findByRole("dialog", { name: "Вклад инструмента" }));
   expect(await dialog.findByText("Инструмент не найден за этот период")).toBeVisible();
   expect(dialog.queryByText("+12 600 ₽")).toBeNull();
+});
+
+it("rejects a changed leaderboard even when the later detail still has the same total", async () => {
+  const { mount, state } = setup();
+  mount();
+  const panel = within(await screen.findByRole("region", { name: "Результат инвестиций" }));
+  const opener = await panel.findByText("Север");
+  state.investments.windows[0].leaders.reverse();
+  fireEvent.click(opener);
+  expect(await screen.findByText(/Данные изменились/)).toBeVisible();
+  expect(screen.queryByText("Счёт 1")).toBeNull();
 });
 
 it("keeps a loss, one sign, unknown and estimated zero distinct without manufacturing a ranking", async () => {
@@ -1221,6 +1228,24 @@ it("does not substitute an estimate for missing cash earnings or erase paid bonu
   expect(screen.getByRole("dialog")).toHaveTextContent("5 000 ₽");
 });
 
+it("uses only comparable months and suppresses the percentage for unrelated accounts", async () => {
+  const { mount, state } = setup();
+  Object.assign(state.spending.comparison.months[0], { same_accounts: false });
+  mount();
+  const spending = await screen.findByRole("link", { name: /Расходы Несопоставимые источники/ });
+  expect(spending).toHaveTextContent("52 000 ₽");
+  expect(spending).not.toHaveTextContent("%");
+});
+
+it("keeps a partial spending month out of the comparison", async () => {
+  const { mount, state } = setup();
+  Object.assign(state.spending, { total: null, processing_count: 1 });
+  mount();
+  const spending = await screen.findByRole("link", { name: /Расходы Известная часть/ });
+  expect(spending).toHaveTextContent("52 000 ₽");
+  expect(spending).not.toHaveTextContent("%");
+});
+
 it("keeps other Home blocks usable when one financial widget fails", async () => {
   const { mount, state } = setup();
   state.passiveError = true;
@@ -1432,7 +1457,7 @@ it("shows unknown capital totals as a dash, not zero, when the closed month has 
   expect(details.getByText("Обязательства").nextElementSibling).toHaveTextContent(/^—$/);
 });
 
-it("never shows 100 % for a capital goal that is not reached, in the facts or the ring", async () => {
+it("never shows 100 % for a capital goal that is not reached", async () => {
   const { mount, state } = setup();
   const capitalGoal = state.goals.find((goal) => goal.goal_type === "capital");
   if (!capitalGoal) throw new Error("Synthetic capital goal is missing");

@@ -95,7 +95,10 @@ function AccountDetails({
             </p>
           )}
           {position.excluded_result ? (
-            <p>Оценка по снимку исключена из итога.</p>
+            <p>
+              Оценка по снимку <Figure kopecks={position.excluded_result.amount_kopecks} exact />{" "}
+              исключена из итога.
+            </p>
           ) : (
             measures.map(([key, label]) => (
               <div className={styles.pair} key={key}>
@@ -136,7 +139,23 @@ function InvestmentDetails({
   if (
     window.period.start !== summary.period.start ||
     window.period.end !== summary.period.end ||
-    measures.some(([key]) => window.totals[key].known_kopecks !== summary.totals[key].known_kopecks)
+    window.others.amount_kopecks !== summary.others.amount_kopecks ||
+    window.others.count !== summary.others.count ||
+    window.leaders.length !== summary.leaders.length ||
+    window.leaders.some(
+      (leader, index) =>
+        leader.id !== summary.leaders[index].id ||
+        leader.amount_kopecks !== summary.leaders[index].amount_kopecks,
+    ) ||
+    measures.some(([key]) => {
+      const actual = window.totals[key];
+      const expected = summary.totals[key];
+      return (
+        actual.known_kopecks !== expected.known_kopecks ||
+        actual.coverage !== expected.coverage ||
+        actual.estimate !== expected.estimate
+      );
+    })
   )
     return <UiV2WidgetState title="Данные изменились. Обнови Обзор, чтобы сверить суммы." />;
   const measure = detail === "others" || detail === "instrument" ? "result" : detail;
@@ -169,7 +188,10 @@ function InvestmentDetails({
           входит.
         </p>
       ) : detail === "payouts" ? (
-        <p>Зачисленные купоны, дивиденды и проценты. Возврат основной суммы исключён.</p>
+        <p>
+          Зачисленные купоны, дивиденды и проценты без возврата основной суммы. В результате могут
+          учитываться выплаты из выписки без подтверждённого зачисления.
+        </p>
       ) : (
         <p>Выплаты уже учтены в результате. Неполные данные могут скрывать и убытки.</p>
       )}

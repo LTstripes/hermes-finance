@@ -26,19 +26,31 @@ import styles from "./UiV2Home.module.css";
 const C = {
   accent: "var(--accent)",
   ink: "var(--ink)",
-  ink2: "var(--ink-2)",
   muted: "var(--muted)",
   faint: "var(--faint)",
   line2: "var(--line-2)",
-  pos: "var(--pos)",
   surface: "var(--surface)",
 };
 
 const TICK = { fontSize: 11, fill: C.muted };
+const CHART_HEIGHT = 217;
+const AXIS_HEIGHT = 30;
+const compact = new Intl.NumberFormat("ru-RU", { notation: "compact", maximumFractionDigits: 2 });
+const full = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 
 /** Short chart label: "5,2 млн", "128 тыс", "634". */
 export function shortRub(value: number): string {
   return rubleAxisTick(value).replace(/\s?₽$/, "").replace("тыс.", "тыс");
+}
+
+// Three close capital snapshots may all round to the same compact tick, e.g. 2.8 million.
+function capitalTicks(ticks: number[]) {
+  const format =
+    [shortRub, compact.format].find(
+      (candidate) => new Set(ticks.map(candidate)).size === ticks.length,
+    ) ?? full.format;
+  const width = Math.max(58, ...ticks.map((value) => 12 + 6 * format(value).length));
+  return { format, width };
 }
 
 export type CapitalChartPoint = {
@@ -75,11 +87,13 @@ export function niceAxis(
     lo = lo >= 0 && bottom < 0 ? 0 : bottom;
   }
   hi += span * 0.08;
-  const step = niceStep((hi - lo) / 4);
+  const step = Math.max(0.01, niceStep((hi - lo) / 4));
   const first = Math.floor(lo / step) * step;
   const last = Math.ceil(hi / step) * step;
   const ticks: number[] = [];
-  for (let tick = first; tick <= last + step / 2; tick += step) ticks.push(Math.round(tick));
+  for (let index = 0; index <= Math.round((last - first) / step); index++) {
+    ticks.push(Number((first + index * step).toFixed(2)));
+  }
   return { domain: [first, last], ticks };
 }
 
@@ -103,6 +117,7 @@ export function CapitalAreaChart({
     ? niceAxis(values, showGoal ? goal.value : null, bottom <= 0)
     : { domain: [0, 1] as [number, number], ticks: [0, 1] };
   const domain = axis.domain;
+  const ticks = capitalTicks(axis.ticks);
 
   function renderDot(
     active: number,
@@ -112,18 +127,32 @@ export function CapitalAreaChart({
     if (cx == null || cy == null || data[index ?? -1]?.value == null) {
       return <g key={`dot-${index}`} />;
     }
-    const last = data[index ?? -1]?.reportId === selected;
+    const chosen = data[index ?? -1]?.reportId === selected;
     return (
       <g key={`dot-${index}`} data-chart-mark="" opacity={active < 0 || active === index ? 1 : 0.5}>
+        {chosen && active < 0 && (
+          <>
+            <line
+              x1={cx}
+              x2={cx}
+              y1={cy}
+              y2={CHART_HEIGHT - AXIS_HEIGHT}
+              stroke={C.accent}
+              strokeDasharray="3 4"
+              opacity={0.4}
+            />
+            <circle cx={cx} cy={cy} r={10} fill={C.accent} opacity={0.17} />
+          </>
+        )}
         <circle
           cx={cx}
           cy={cy}
-          r={last ? 5 : 3}
-          fill={last || active === index ? C.accent : C.surface}
-          stroke={C.accent}
+          r={chosen ? 5 : 3}
+          fill={chosen || active === index ? C.accent : C.surface}
+          stroke={chosen ? C.surface : C.accent}
           strokeWidth={2}
         />
-        {last ? (
+        {chosen ? (
           <text
             x={cx + (index === 0 ? 8 : -8)}
             y={cy - 12}
@@ -133,7 +162,7 @@ export function CapitalAreaChart({
             fontWeight={600}
             className={styles.svgNum}
           >
-            {shortRub(data[index ?? -1].value ?? 0)}
+            {ticks.format(data[index ?? -1].value ?? 0)}
           </text>
         ) : null}
       </g>
@@ -143,7 +172,7 @@ export function CapitalAreaChart({
   return (
     <ChartSelection
       label="Динамика капитала"
-      inset={{ left: 58, right: 12, top: 18, bottom: 30 }}
+      inset={{ left: ticks.width, right: 12, top: 18, bottom: AXIS_HEIGHT }}
       marks={data.map((point) => ({
         key: point.key,
         label: point.fullLabel,
@@ -165,7 +194,7 @@ export function CapitalAreaChart({
       }}
     >
       {(active) => (
-        <ResponsiveContainer height={217}>
+        <ResponsiveContainer height={CHART_HEIGHT}>
           <AreaChart
             accessibilityLayer={false}
             data={data}
@@ -191,10 +220,10 @@ export function CapitalAreaChart({
               axisLine={false}
               domain={domain}
               tick={TICK}
-              tickFormatter={shortRub}
+              tickFormatter={ticks.format}
               tickLine={false}
               ticks={axis.ticks}
-              width={58}
+              width={ticks.width}
             />
 
             {showGoal ? (
@@ -270,7 +299,7 @@ export function IncomeBarsChart({
         label={label}
         columns
         wide={!passive}
-        inset={{ left: 58, right: 12, top: 18, bottom: 30 }}
+        inset={{ left: 58, right: 12, top: 18, bottom: AXIS_HEIGHT }}
         marks={points.map((point) => {
           const month = formatMonth(point.year, point.month);
           const content = (
@@ -303,7 +332,7 @@ export function IncomeBarsChart({
         })}
       >
         {(active) => (
-          <ResponsiveContainer height={217}>
+          <ResponsiveContainer height={CHART_HEIGHT}>
             <BarChart
               data={data}
               accessibilityLayer={false}

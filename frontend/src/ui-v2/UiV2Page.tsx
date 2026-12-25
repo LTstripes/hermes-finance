@@ -254,8 +254,9 @@ function OverviewChart({
           note: window ? (
             <>
               Среднее за {window.months_observed} из 12 мес.
-              {window.passive_share_pct !== null &&
-                ` · ${percentText(window.passive_share_pct)} пассивного`}
+              {window.passive_share_pct !== null && (
+                <span>· {percentText(window.passive_share_pct)} пассивного</span>
+              )}
             </>
           ) : loadingIncome ? (
             "Загружаем…"
