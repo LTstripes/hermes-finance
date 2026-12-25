@@ -1,15 +1,10 @@
 import { Segmented } from "../SelectionIndicator";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { Link, useLocation, useNavigationType, useSearchParams } from "react-router";
-import {
-  type ExpenseType,
-  type SpendingComparison,
-  type SpendingMonth,
-  spendingApi,
-} from "../../api/spending";
-import { Button, HelpTip, Select, Table, Td } from "../../components/ui";
-import { formatMonthKey, formatPercent, pluralRu } from "../../lib/format";
+import { type ExpenseType, type SpendingMonth, spendingApi } from "../../api/spending";
+import { Button, Select } from "../../components/ui";
+import { formatMoneyDelta, formatMonthKey, formatPercent } from "../../lib/format";
 import sheet from "../ReportSheet.module.css";
 import { UiV2Shell } from "../UiV2Shell";
 import {
@@ -19,22 +14,14 @@ import {
   UiV2Skeleton,
   UiV2WidgetState,
 } from "../UiV2StateBlocks";
-import { spendingComparisonNote, spendingMonthForm } from "../uiV2Copy";
-import { moneyText } from "../valueFormat";
+import { fromKopecks, toKopecks } from "../../lib/money";
+import { comparisonFor } from "../spendingComparison";
+import { MonthlyBreakdown } from "./MonthSummary";
+import { ReserveCard } from "./ReserveCard";
 import { CategoryTrendChart } from "./CategoryTrendChart";
 import {
-  BankCoverage,
-  comparisonPeriod,
-  coverageLabel,
-  currentMonth,
-  importPath,
-  isNonzero,
   Money,
-  MonthSelect,
   Section,
-  shiftMonth,
-  shortDate,
-  signedPercent,
   sourceLabels,
   sources,
   spendingPath,
@@ -42,192 +29,18 @@ import {
   typeColors,
   typeLabels,
   types,
-  UploadLink,
   validMonth,
 } from "./common";
-import { ExpenseTabs } from "./ExpenseTabs";
+import {
+  analysisPath,
+  diaryPath,
+  ExpenseHeader,
+  ExpenseTabs,
+  useDiaryContext,
+} from "./ExpenseTabs";
 import styles from "./Spending.module.css";
-import { coordinate, DailyChart, HistoryChart } from "./SpendingCharts";
-import { Operations, operationForms } from "./SpendingOperations";
-
-function comparisonNote(data: SpendingMonth, sample: SpendingComparison) {
-  const accounts = sample.months.some((m) => !m.same_accounts);
-  const entries = data.included_sources.includes("expense_entries");
-  const differentEntries = sample.months.some(
-    (m) => m.included_sources.includes("expense_entries") !== entries,
-  );
-  return [
-    accounts &&
-      (data.has_statement
-        ? "Состав счетов в выписках различается."
-        : "В этом месяце нет банковской выписки."),
-    differentEntries && "Записи отчёта входят не во все итоги.",
-    spendingComparisonNote(data.has_manual, sample.months),
-  ]
-    .filter(Boolean)
-    .join(" ");
-}
-
-function MonthFigures({ data }: { data: SpendingMonth }) {
-  const { comparison, month, cash, open_exceptions: exceptions } = data;
-  const location = useLocation();
-  const note = comparison && comparisonNote(data, comparison);
-  const matching = comparison?.same_accounts;
-  const split = [
-    exceptions.excluded_count ? `вне итога — ${exceptions.excluded_count}` : "",
-    exceptions.double_risk_count ? `с риском двойного учёта — ${exceptions.double_risk_count}` : "",
-  ].filter(Boolean);
-  return (
-    <section className={sheet.section}>
-      <div className={sheet.figures}>
-        <div className={sheet.figure}>
-          <strong className={sheet.hero}>
-            <Money value={data.total} empty="Недоступно" />
-          </strong>
-          <span className={sheet.figureLabel}>
-            Расходы за {spendingMonthForm(month, "accusative")}
-          </span>
-        </div>
-        {comparison && !data.partial ? (
-          <>
-            <div className={sheet.figure}>
-              <strong className={sheet.figureValue}>
-                <Money value={comparison.average_total} />
-              </strong>
-              <span className={sheet.figureLabel}>
-                Среднее за {comparisonPeriod(comparison.months)}
-                <HelpTip label="Период среднего">
-                  Учитываются до трёх последних полных месяцев с известным итогом.
-                  {comparison.months.map((item) => (
-                    <span className={styles.linkFact} key={item.month}>
-                      {formatMonthKey(item.month)} · {item.statement_account_count}{" "}
-                      {pluralRu(item.statement_account_count, ["счёт", "счета", "счетов"])}
-                      {!item.same_accounts && " · другой состав"}
-                    </span>
-                  ))}
-                </HelpTip>
-              </span>
-            </div>
-            {comparison.delta_percent !== null && (
-              <div className={sheet.figure}>
-                <strong className={`${sheet.delta} ${styles.neutralDelta}`}>
-                  {signedPercent(comparison.delta_percent)}
-                </strong>
-                <span className={sheet.figureLabel}>к среднему</span>
-              </div>
-            )}
-          </>
-        ) : (
-          <p className={sheet.muted}>
-            {data.partial
-              ? "Частичный месяц со средним не сравнивается"
-              : "Сравнивать пока не с чем: нужен хотя бы один полный прошлый месяц"}
-          </p>
-        )}
-      </div>
-      {note && (
-        <div className={sheet.gapNote}>
-          {note}
-          {matching && (
-            <details key={month} className={styles.sameAccounts}>
-              <summary>Сравнить с месяцами с теми же счетами</summary>
-              Среднее за {comparisonPeriod(matching.months)} ·{" "}
-              <Money value={matching.average_total} />
-              {matching.delta_percent !== null &&
-                ` · ${signedPercent(matching.delta_percent)} к среднему`}
-              . {comparisonNote(data, matching)}
-            </details>
-          )}
-        </div>
-      )}
-      <div className={`${sheet.figureDetail} ${styles.sources}`}>
-        <span className={styles.status}>
-          <span
-            className={sheet.chip}
-            data-coverage={
-              data.partial ? "partial" : data.has_manual && data.has_statement ? "both" : "single"
-            }
-          >
-            {coverageLabel(data)}
-          </span>
-          {data.has_statement && (
-            <span>
-              В выписке {data.statement_account_count}{" "}
-              {pluralRu(data.statement_account_count, ["счёт", "счета", "счетов"])}
-            </span>
-          )}
-          <HelpTip label="Что входит в итог">
-            {data.partial &&
-              "Выписка покрывает часть месяца. Можно загрузить выписку за остальные дни. "}
-            {data.has_manual
-              ? "Ручной файл учитывает расходы, внесённые тобой. "
-              : "Ручной файл не загружен. "}
-            {!data.has_statement && "Банковская выписка не загружена. "}
-            Записи отчёта входят в итог отдельно, пока не связаны с покупками.
-          </HelpTip>
-        </span>
-        <BankCoverage accounts={data.statement_coverage} />
-        {sources
-          .filter((source) => isNonzero(data.by_source[source]))
-          .map((source, index) => {
-            const params = new URLSearchParams(location.search);
-            params.set("month", month);
-            params.set("source", source);
-            return (
-              <span key={source}>
-                {index > 0 && <span aria-hidden="true">· </span>}
-                <Link to={{ search: params.toString(), hash: "#spending-operations" }}>
-                  {sourceLabels[source]} <Money value={data.by_source[source]} />
-                </Link>
-              </span>
-            );
-          })}
-        {data.processing_count > 0 && (
-          <span>
-            В обработке {data.processing_count} {pluralRu(data.processing_count, operationForms)} на{" "}
-            <span className="num">{moneyText(data.processing_total)}</span>{" "}
-            <HelpTip label="Операции в обработке">
-              Эти операции уже учтены. После проводки сумма может измениться.
-            </HelpTip>
-          </span>
-        )}
-        {cash.withdrawn && (
-          <span>
-            Снято наличными <Money value={cash.withdrawn} />{" "}
-            <HelpTip label="Наличные">
-              Снятие денег не входит в расходы. В ручном файле записано наличных покупок на{" "}
-              <Money value={cash.recorded} />.
-            </HelpTip>
-          </span>
-        )}
-        {data.entry_links.length > 0 && (
-          <span>
-            Связи с отчётом · {data.entry_links.length}{" "}
-            <HelpTip label="Связи с записями месяца">
-              {data.entry_links.map((link) => (
-                <span className={styles.linkFact} key={link.expense_entry_id}>
-                  {link.entry_category} · в отчёте <Money value={link.month_amount} />, в выписке{" "}
-                  <Money value={link.diary_amount} />
-                </span>
-              ))}
-            </HelpTip>
-          </span>
-        )}
-      </div>
-      {exceptions.count > 0 && (
-        <div className={`${styles.actions} ${styles.warning}`}>
-          <p>
-            На проверке {exceptions.count} {pluralRu(exceptions.count, operationForms)}
-            {split.length ? `: ${split.join(", ")}` : ""}.
-          </p>
-          <Link className="btn btn--secondary" to={importPath(month, true)}>
-            Разобрать
-          </Link>
-        </div>
-      )}
-    </section>
-  );
-}
+import { DailyChart, HistoryChart } from "./SpendingCharts";
+import { Operations } from "./SpendingOperations";
 
 function CategoryDetail({
   month,
@@ -240,6 +53,7 @@ function CategoryDetail({
   expenseType?: ExpenseType;
   selectMonth: (month: string) => void;
 }) {
+  const state = useDiaryContext(month);
   const history = useQuery({
     queryKey: ["spending", "category-history", category, month, expenseType],
     queryFn: ({ signal }) => spendingApi.history(month, 12, category, signal, expenseType),
@@ -257,7 +71,8 @@ function CategoryDetail({
       {category > 0 && (
         <Link
           className={styles.sectionLink}
-          to={`${spendingPath}/rules?month=${month}#category-${category}`}
+          to={`/v2/data/rules?month=${month}#category-${category}`}
+          state={state}
         >
           Изменить категорию
         </Link>
@@ -272,23 +87,40 @@ function MonthCategories({
   params,
   update,
   selectMonth,
+  showTrends,
 }: {
   data: SpendingMonth;
+  showTrends: () => void;
   params: URLSearchParams;
   update: Update;
   selectMonth: (month: string) => void;
 }) {
   const type = types.find((item) => params.get("type") === item);
   const selected = params.get("category");
+  const percent = params.get("delta") === "percent";
   const comparison = data.comparison != null && !data.partial;
   const rows = type ? data.categories_by_type[type] : data.categories;
   const categories = rows.filter((category) => !category.amount.amount.startsWith("-"));
-  const max = Math.max(coordinate(categories[0]?.amount) ?? 0, 0.01);
+  const delta = (item: (typeof categories)[number]) =>
+    item.average_3m && comparison
+      ? toKopecks(item.amount.amount) - toKopecks(item.average_3m.amount)
+      : null;
+  const magnitude = (value: bigint) => (value < 0n ? -value : value);
+  const max = categories.reduce((peak, item) => {
+    const amount = magnitude(delta(item) ?? 0n);
+    return amount > peak ? amount : peak;
+  }, 1n);
   const refunds = rows.filter((category) => category.amount.amount.startsWith("-"));
   const total = type && data.total !== null ? data.by_type[type] : data.total;
   const selectedRefund = refunds.find((category) => String(category.id) === selected);
   const details = (id: number) => (
     <>
+      <Link
+        className={styles.sectionLink}
+        to={`${analysisPath}?month=${data.month}&category=${id}${type ? `&type=${type}` : ""}`}
+      >
+        Разобрать покупки категории →
+      </Link>
       <CategoryDetail
         month={data.month}
         category={id}
@@ -303,68 +135,104 @@ function MonthCategories({
   return (
     <Section
       title="Категории"
-      eyebrow={formatMonthKey(data.month)}
       actions={
-        <Segmented aria-label="Тип расходов">
-          <Button aria-pressed={!type} onClick={() => update({ type: null })}>
-            Все
-          </Button>
-          {types.map((value) => (
-            <Button
-              key={value}
-              aria-pressed={type === value}
-              onClick={() => update({ type: value })}
-            >
-              {typeLabels[value]}
+        comparison && (
+          <Segmented aria-label="Отклонение от среднего">
+            <Button aria-pressed={!percent} onClick={() => update({ delta: null })}>
+              ₽
             </Button>
-          ))}
-        </Segmented>
+            <Button aria-pressed={percent} onClick={() => update({ delta: "percent" })}>
+              %
+            </Button>
+          </Segmented>
+        )
       }
     >
+      <Segmented aria-label="Тип расходов">
+        <Button aria-pressed={!type} onClick={() => update({ type: null })}>
+          Все
+        </Button>
+        {types.map((value) => (
+          <Button key={value} aria-pressed={type === value} onClick={() => update({ type: value })}>
+            {typeLabels[value]}
+          </Button>
+        ))}
+      </Segmented>
       {rows.length === 0 && (
         <UiV2WidgetState title={type ? "Трат этого типа нет" : "Трат в этом месяце нет"} />
       )}
-      <div className={styles.categories}>
-        {categories.map((category) => {
-          const open = String(category.id) === selected;
-          const average = coordinate(category.average_3m);
-          return (
-            <div key={category.id}>
-              <button
-                className={`${sheet.rowButton} ${sheet.pickable} ${styles.category}`}
-                type="button"
-                aria-expanded={open}
-                data-comparison={comparison}
-                onClick={() => update({ category: open ? null : String(category.id) })}
-              >
-                <span className={styles.categoryName}>
-                  <i
-                    className={sheet.dot}
-                    style={{
-                      background: category.mixed_types ? "var(--muted)" : typeColors[category.type],
-                    }}
-                  />
-                  {category.name}
-                </span>
-                <span className={styles.categoryTrack} aria-hidden="true">
-                  <span style={{ width: `${((coordinate(category.amount) ?? 0) / max) * 100}%` }} />
-                  {average !== null && (
-                    <i style={{ left: `${Math.max(0, Math.min(100, (average / max) * 100))}%` }} />
-                  )}
-                </span>
-                <Money value={category.amount} />
-                <span>{formatPercent(category.share_percent, { share: true })}</span>
-                {comparison && (
-                  <span>
-                    {category.is_new ? "новая" : signedPercent(category.delta_percent, true)}
+      {categories.length > 0 && (
+        <div className={styles.categories}>
+          <div className={styles.category} data-comparison={comparison}>
+            <span>Категория</span>
+            <span>{formatMonthKey(data.month).split(" ")[0]}</span>
+            <span>Доля</span>
+            {comparison && <span>К среднему</span>}
+          </div>
+          {categories.map((category) => {
+            const open = String(category.id) === selected;
+            const difference = delta(category);
+            return (
+              <div key={category.id}>
+                <button
+                  className={`${sheet.rowButton} ${sheet.pickable} ${styles.category}`}
+                  type="button"
+                  aria-expanded={open}
+                  data-comparison={comparison}
+                  onClick={() => update({ category: open ? null : String(category.id) })}
+                >
+                  <span className={styles.categoryName}>
+                    <i
+                      className={sheet.dot}
+                      style={{
+                        background: category.mixed_types
+                          ? "var(--muted)"
+                          : typeColors[category.type],
+                      }}
+                    />
+                    {category.name}
                   </span>
-                )}
-              </button>
-              {open && details(category.id)}
-            </div>
-          );
-        })}
-      </div>
+                  <Money value={category.amount} />
+                  <span>{formatPercent(category.share_percent, { share: true })}</span>
+                  {comparison && (
+                    <span
+                      className={styles.delta}
+                      data-positive={
+                        difference === null || difference === 0n ? undefined : difference > 0n
+                      }
+                    >
+                      {difference !== null && (!percent || category.delta_percent !== null) && (
+                        <i aria-hidden="true">
+                          <i
+                            style={{
+                              width: `${(Number(magnitude(difference)) / Number(max)) * 100}%`,
+                            }}
+                          />
+                        </i>
+                      )}
+                      {percent
+                        ? category.delta_percent === null ||
+                          !category.average_3m ||
+                          toKopecks(category.average_3m.amount) === 0n
+                          ? "Нет базы"
+                          : formatPercent(category.delta_percent, { signed: true })
+                        : difference === null
+                          ? "—"
+                          : formatMoneyDelta(fromKopecks(difference))}
+                    </span>
+                  )}
+                </button>
+                {open && details(category.id)}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {comparison && comparisonFor(data) !== data.comparison && (
+        <p className={sheet.muted}>
+          Категории сравниваются с последними полными месяцами. Охват различается.
+        </p>
+      )}
       {refunds.length > 0 && (
         <div className={styles.summaryLine}>
           <span>Возвраты</span>
@@ -397,6 +265,12 @@ function MonthCategories({
           </strong>
         </div>
       )}
+      <div className={styles.between}>
+        <Link to={`${spendingPath}?month=${data.month}#spending-operations`}>Все операции →</Link>
+        <button type="button" className={styles.actionLink} onClick={showTrends}>
+          История категорий →
+        </button>
+      </div>
     </Section>
   );
 }
@@ -425,8 +299,9 @@ export default function SpendingPage() {
   const requested = params.get("month");
   const invalid =
     requested !== null && (!validMonth(requested) || params.getAll("month").length !== 1);
-  const [all, setAll] = useState(false);
-  const [categoryTrends, setCategoryTrends] = useState(false);
+  const all = params.get("range") === "all";
+  const categoryTrends = params.get("view") === "categories";
+  const daily = params.get("view") === "daily";
   const latest = useQuery({
     queryKey: ["spending", "latest"],
     queryFn: ({ signal }) => spendingApi.history(undefined, 12, undefined, signal),
@@ -458,6 +333,8 @@ export default function SpendingPage() {
       if (value === null) next.delete(key);
       else next.set(key, value);
     }
+    if (location.hash === "#spending-operations" && !("operations" in values))
+      next.set("operations", "all");
     setParams(next, { preventScrollReset: true });
   };
   const selectMonth = (value: string) => update({ month: value });
@@ -475,6 +352,8 @@ export default function SpendingPage() {
       spending?: { month: string; added: number; changed: number; removed: number };
     } | null
   )?.spending;
+  const showOperations =
+    location.hash === "#spending-operations" || !!source || params.get("operations") === "all";
   const operationsLocation =
     !busy &&
     !history.isLoading &&
@@ -485,42 +364,81 @@ export default function SpendingPage() {
       : null;
   useEffect(() => {
     if (operationsLocation) {
-      document.getElementById("spending-operations")?.scrollIntoView({ block: "start" });
+      const section = document.getElementById("spending-operations");
+      section?.scrollIntoView({ block: "start" });
+      section?.querySelector("a")?.focus({ preventScroll: true });
     }
   }, [operationsLocation]);
+  const historyView = result && month && (
+    <div className={styles.chartCard} id="spending-chart">
+      <div className={styles.between}>
+        <h2>
+          {categoryTrends
+            ? "История категорий"
+            : daily && result.loaded
+              ? "С начала месяца"
+              : "История расходов"}
+        </h2>
+        <div className={styles.actions}>
+          {!daily && hasAll && (
+            <Segmented aria-label="Период истории">
+              <Button aria-pressed={!all} onClick={() => update({ range: null })}>
+                12 мес
+              </Button>
+              <Button aria-pressed={all} onClick={() => update({ range: "all" })}>
+                Всё
+              </Button>
+            </Segmented>
+          )}
+          <Segmented aria-label="Разбивка расходов">
+            <Button
+              aria-pressed={!categoryTrends && (!daily || !result.loaded)}
+              onClick={() => update({ view: null })}
+            >
+              По месяцам
+            </Button>
+            {result.loaded && (
+              <Button aria-pressed={daily} onClick={() => update({ view: "daily" })}>
+                По дням
+              </Button>
+            )}
+            {(categoryTrends || !result.loaded) && (
+              <Button aria-pressed={categoryTrends} onClick={() => update({ view: "categories" })}>
+                По категориям
+              </Button>
+            )}
+          </Segmented>
+        </div>
+      </div>
+      {daily && result.loaded ? (
+        <DailyChart month={month} daily={result.daily} />
+      ) : history.isError ? (
+        <UiV2WidgetState retry={() => void history.refetch()} />
+      ) : history.data && categoryTrends ? (
+        <CategoryTrendChart
+          key={category ?? "all"}
+          items={history.data.items}
+          selectMonth={selectMonth}
+          initialCategory={category}
+          source={source}
+        />
+      ) : history.data ? (
+        <HistoryChart
+          average={comparisonFor(result)?.average_total}
+          items={history.data.items}
+          selected={month}
+          selectMonth={selectMonth}
+        />
+      ) : (
+        <UiV2Loading label="Загружаем историю расходов" />
+      )}
+    </div>
+  );
   return (
     <UiV2Shell
       busy={busy}
       showRefresh={false}
-      header={
-        <div className={`${styles.actions} ${styles.screenHeader}`}>
-          <h1>Расходы</h1>
-          {month && !invalid && (
-            <>
-              <fieldset className={styles.monthControl} aria-label="Выбор месяца">
-                <Button
-                  variant="ghost"
-                  aria-label="Предыдущий месяц"
-                  disabled={month <= "1000-01"}
-                  onClick={() => selectMonth(shiftMonth(month, -1))}
-                >
-                  ‹
-                </Button>
-                <MonthSelect month={month} onChange={selectMonth} />
-                <Button
-                  variant="ghost"
-                  aria-label="Следующий месяц"
-                  disabled={month >= currentMonth()}
-                  onClick={() => selectMonth(shiftMonth(month, 1))}
-                >
-                  ›
-                </Button>
-              </fieldset>
-              <UploadLink month={month} />
-            </>
-          )}
-        </div>
-      }
+      header={<ExpenseHeader month={invalid ? undefined : month} selectMonth={selectMonth} />}
     >
       <div className={sheet.sheet}>
         <ExpenseTabs month={invalid ? undefined : month} />
@@ -549,7 +467,84 @@ export default function SpendingPage() {
               </p>
             )}
             {result.loaded ? (
-              <MonthFigures data={result} />
+              <>
+                <MonthlyBreakdown
+                  key={month}
+                  data={result}
+                  categories={
+                    <MonthCategories
+                      data={result}
+                      params={params}
+                      update={update}
+                      selectMonth={selectMonth}
+                      showTrends={() => {
+                        update({ view: "categories" });
+                        document
+                          .getElementById("spending-chart")
+                          ?.scrollIntoView({ block: "start" });
+                      }}
+                    />
+                  }
+                >
+                  {historyView}
+                </MonthlyBreakdown>
+                {showOperations && (
+                  <Section
+                    title="Операции"
+                    eyebrow={monthName}
+                    id="spending-operations"
+                    actions={
+                      <Button
+                        variant="ghost"
+                        onClick={() => update({ operations: null, source: null })}
+                      >
+                        Свернуть операции
+                      </Button>
+                    }
+                  >
+                    <div className={styles.filters}>
+                      <Link to={diaryPath(analysisPath, month, params)}>К разбору →</Link>
+                      <label className={sheet.select} htmlFor="spending-category-filter">
+                        Категория{" "}
+                        <Select
+                          id="spending-category-filter"
+                          value={category ?? ""}
+                          onChange={(event) => update({ category: event.target.value || null })}
+                        >
+                          <option value="">Все</option>
+                          {result.categories.map((item) => (
+                            <option value={item.id} key={item.id}>
+                              {item.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </label>
+                      <label className={sheet.select} htmlFor="spending-source-filter">
+                        Источник{" "}
+                        <Select
+                          id="spending-source-filter"
+                          value={source ?? ""}
+                          onChange={(event) => update({ source: event.target.value || null })}
+                        >
+                          <option value="">Все</option>
+                          {sources.map((item) => (
+                            <option value={item} key={item}>
+                              {sourceLabels[item]}
+                            </option>
+                          ))}
+                        </Select>
+                      </label>
+                    </div>
+                    <Operations
+                      key={`${month}:${category}:${source}:${categoryType}`}
+                      month={month}
+                      category={category}
+                      source={source}
+                      expenseType={categoryType}
+                    />
+                  </Section>
+                )}
+              </>
             ) : (
               <>
                 <UiV2Notice title={`${monthName}: файлы расходов не загружены`}>
@@ -566,136 +561,8 @@ export default function SpendingPage() {
                 >
                   <Operations key={month} month={month} source="month_entries" reportOnly />
                 </Section>
-              </>
-            )}
-            {(last?.loaded || result.loaded) && (
-              <>
-                <Section
-                  title="Расходы по месяцам"
-                  eyebrow="История"
-                  actions={
-                    <div className={styles.actions}>
-                      <Segmented aria-label="Разбивка расходов">
-                        <Button
-                          aria-pressed={!categoryTrends}
-                          onClick={() => setCategoryTrends(false)}
-                        >
-                          По типам
-                        </Button>
-                        <Button
-                          aria-pressed={categoryTrends}
-                          onClick={() => setCategoryTrends(true)}
-                        >
-                          По категориям
-                        </Button>
-                      </Segmented>
-                      <Segmented aria-label="Период истории">
-                        <Button aria-pressed={!all} onClick={() => setAll(false)}>
-                          12 мес
-                        </Button>
-                        {hasAll && (
-                          <Button aria-pressed={all} onClick={() => setAll(true)}>
-                            Всё
-                          </Button>
-                        )}
-                      </Segmented>
-                    </div>
-                  }
-                >
-                  {history.isError ? (
-                    <UiV2WidgetState retry={() => void history.refetch()} />
-                  ) : history.data && categoryTrends ? (
-                    <CategoryTrendChart
-                      key={category ?? "all"}
-                      items={history.data.items}
-                      selectMonth={selectMonth}
-                      initialCategory={category}
-                      source={source}
-                    />
-                  ) : history.data ? (
-                    <HistoryChart
-                      items={history.data.items}
-                      selected={month}
-                      selectMonth={selectMonth}
-                    />
-                  ) : (
-                    <UiV2Loading label="Загружаем историю расходов" />
-                  )}
-                </Section>
-                {result.loaded && (
-                  <>
-                    <MonthCategories
-                      data={result}
-                      params={params}
-                      update={update}
-                      selectMonth={selectMonth}
-                    />
-                    <div className={`${sheet.columns} ${styles.purchaseColumns}`}>
-                      {result.top_purchases.length > 0 && (
-                        <Section title="Крупнейшие покупки" eyebrow={monthName}>
-                          <Table aria-label="Крупнейшие покупки">
-                            <tbody>
-                              {result.top_purchases.map((item) => (
-                                <tr key={item.id}>
-                                  <Td>{shortDate(item.date)}</Td>
-                                  <Td>{item.description}</Td>
-                                  <Td>{item.category_name}</Td>
-                                  <Td numeric>
-                                    <Money value={item.amount} />
-                                  </Td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </Table>
-                        </Section>
-                      )}
-                      <Section title="Расходы по дням" eyebrow={monthName}>
-                        <DailyChart month={month} daily={result.daily} />
-                      </Section>
-                    </div>
-                    <Section title="Операции" eyebrow={monthName} id="spending-operations">
-                      <div className={styles.filters}>
-                        <label className={sheet.select} htmlFor="spending-category-filter">
-                          Категория{" "}
-                          <Select
-                            id="spending-category-filter"
-                            value={category ?? ""}
-                            onChange={(event) => update({ category: event.target.value || null })}
-                          >
-                            <option value="">Все</option>
-                            {result.categories.map((item) => (
-                              <option value={item.id} key={item.id}>
-                                {item.name}
-                              </option>
-                            ))}
-                          </Select>
-                        </label>
-                        <label className={sheet.select} htmlFor="spending-source-filter">
-                          Источник{" "}
-                          <Select
-                            id="spending-source-filter"
-                            value={source ?? ""}
-                            onChange={(event) => update({ source: event.target.value || null })}
-                          >
-                            <option value="">Все</option>
-                            {sources.map((item) => (
-                              <option value={item} key={item}>
-                                {sourceLabels[item]}
-                              </option>
-                            ))}
-                          </Select>
-                        </label>
-                      </div>
-                      <Operations
-                        key={`${month}:${category}:${source}:${categoryType}`}
-                        month={month}
-                        category={category}
-                        source={source}
-                        expenseType={categoryType}
-                      />
-                    </Section>
-                  </>
-                )}
+                {last?.loaded && <section className={sheet.section}>{historyView}</section>}
+                <ReserveCard key={month} month={month} />
               </>
             )}
           </>

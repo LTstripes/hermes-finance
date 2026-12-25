@@ -1,6 +1,7 @@
 """Owner annotations on synthetic counted facts only, including combined AI exports."""
 
 import json
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
@@ -94,6 +95,7 @@ def test_coverage_and_cadence_preview_only_chosen_purchases_on_a_closed_report(d
             group_name="Клуб",
             expense_type="comfortable",
             mortgage="other",
+            cadence="unknown",
         )
         assert initial["editor"]["coverage"] == dict(
             total="1000.00", covered="600.00", percent="60", remaining="400.00", remaining_count=3
@@ -155,6 +157,95 @@ def test_coverage_and_cadence_preview_only_chosen_purchases_on_a_closed_report(d
                 output = review(s, paired)["months"][0]["analysis"]
                 assert "editor" not in output and "coverage" not in output["life"]
         assert get(client, path) == before
+        undo = dict(kind="undo_cadence", **result.json())
+        restored = client.put(URL, json=undo)
+        assert restored.status_code == 200, restored.text
+        assert restored.json() == {"revision": initial["editor"]["revision"]}
+        assert get(client) == initial
+        assert client.put(URL, json=undo).status_code == 409
+        assert get(client, path) == before
+        with db.session_factory() as s:
+            assert s.get(MonthDiaryExpense, mid).receipt_json == frozen
+            assert diary.read_month_base(s, MONTH) == ledger
+
+
+def test_cadence_undo_is_only_for_the_last_group_and_rolls_back_every_row(db):
+    with db.session_factory() as s:
+        named_upload(s, csv_file(*(bank_row(amount=str(n)) for n in [555, 333, 111])))
+        s.commit()
+    app = create_app(db)
+    with TestClient(app) as client:
+
+        def apply(refs):
+            revision = get(client)["editor"]["revision"]
+            body = dict(kind="cadence", refs=refs, cadence="regular", revision=revision)
+            response = client.put(URL, json=body)
+            assert response.status_code == 200, response.text
+            assert set(response.json()) == {"revision", "undo_id"}
+            return dict(kind="undo_cadence", **response.json())
+
+        first = apply(["e1"])
+        before = get(client)
+        last = apply(["e2", "e3"])
+        after = get(client)
+        assert client.put(URL, json=first).status_code == 409
+        assert client.put(URL, json=dict(last, undo_id=first["undo_id"])).status_code == 409
+        assert client.put(URL, json=dict(last, refs=["e2"])).status_code == 422
+        assert client.post(URL + "/preview", json=last).status_code == 422
+        other = BASE + "2030-09"
+        wrong_month = dict(last, revision=get(client, other)["editor"]["revision"])
+        assert client.put(other, json=wrong_month).status_code == 409
+        assert get(client) == after
+        # A failed post-flush check must roll back the entire group, including created marks.
+        receipt = app.state.last_cadence
+        app.state.last_cadence = replace(receipt, before=last["revision"])
+        assert client.put(URL, json=last).status_code == 409
+        assert get(client) == after
+        app.state.last_cadence = receipt
+        assert client.put(URL, json=last).status_code == 200
+        assert get(client) == before
+        assert client.put(URL, json=first).status_code == 409
+        again = apply(["e2", "e3"])
+        assert again["revision"] == last["revision"]
+        assert client.put(URL, json=last).status_code == 409
+        changed = save(client, ref="e1", event="Событие")
+        assert client.put(URL, json=again).status_code == 409
+        assert get(client) == changed
+
+
+def test_cadence_undo_survives_commit_failure_but_not_restore(db, monkeypatch):
+    from sqlalchemy.orm import Session
+
+    with db.session_factory() as s:
+        named_upload(s, csv_file(bank_row()))
+        s.commit()
+
+    def fail_commit(_session):
+        raise RuntimeError("synthetic commit failure")
+
+    with TestClient(create_app(db), raise_server_exceptions=False) as client:
+        before = get(client)
+        command = dict(
+            kind="cadence", refs=["e1"], cadence="regular", revision=before["editor"]["revision"]
+        )
+        undo = dict(kind="undo_cadence", **client.put(URL, json=command).json())
+        after = get(client)
+        with monkeypatch.context() as patch:
+            patch.setattr(Session, "commit", fail_commit)
+            assert client.put(URL, json=undo).status_code == 500
+        assert get(client) == after
+        assert client.put(URL, json=undo).status_code == 200
+        assert get(client) == before
+
+        undo = dict(kind="undo_cadence", **client.put(URL, json=command).json())
+        with db.maintenance.restore():
+            pass  # Even if every fact stays identical, a restore retires the old receipt.
+        restored = get(client)
+        current = restored["editor"]["revision"]
+        assert current != undo["revision"]
+        assert client.put(URL, json=undo).status_code == 409
+        assert client.put(URL, json=dict(undo, revision=current)).status_code == 409
+        assert get(client) == restored
 
 
 def test_impact_follows_valid_refunds_only_in_their_cash_month(db):
@@ -275,7 +366,13 @@ def test_coverage_rounds_half_up_before_card_redaction_without_exposing_private_
         assert result["editor"]["coverage"] == after
 
 
-def test_cadence_totals_are_money_even_when_they_match_a_redacted_card_suffix(db):
+def test_cadence_totals_and_generated_ids_survive_matching_card_suffix(db, monkeypatch):
+    from uuid import UUID
+
+    from hermes_finance.services import diary_analysis_life
+
+    # An opaque acknowledgement can contain the same digits as a card suffix.
+    monkeypatch.setattr(diary_analysis_life, "uuid4", lambda: UUID(hex="3333" * 8))
     with db.session_factory() as s:
         named_upload(
             s,
@@ -295,10 +392,14 @@ def test_cadence_totals_are_money_even_when_they_match_a_redacted_card_suffix(db
         assert preview["amount"] == preview["impact"] == "3333.00"
         assert preview["after"]["covered"] == "3333.00"
         assert preview["after"]["percent"] == "33.3"
-        result = save(client, kind="cadence", refs=["e1", "e2"], cadence="regular")
+        saved = client.put(URL, json=dict(choice, cadence="regular")).json()
+        assert saved["undo_id"] == "3333" * 8
+        result = get(client)
         assert result["editor"]["coverage"] == preview["after"]
         assert result["life"]["ordinary"] == "3333.00"
         assert "··3333" in result["editor"]["rows"][0]["description"]
+        assert client.put(URL, json=dict(kind="undo_cadence", **saved)).status_code == 200
+        assert get(client)["editor"] == editor
 
 
 def test_subscription_equal_to_card_suffix_keeps_the_local_totals_numeric(db):

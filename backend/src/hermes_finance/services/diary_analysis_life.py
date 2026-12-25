@@ -1,7 +1,9 @@
 """Independent analysis dimensions over counted rows. Never modifies the ledger."""
 
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from decimal import Decimal
+from uuid import uuid4
 
 from sqlalchemy import select
 
@@ -70,6 +72,10 @@ def _receipt(month, item, op, frequencies):
     else:
         identity.append(item["category"])
     return digest(identity)
+
+
+class AnalysisId(str):
+    """A server-generated revision or one-use identifier, never a source string."""
 
 
 class AnalysisRubles(str):
@@ -634,7 +640,7 @@ class LifeLedger:
                 )
             )
         return dict(
-            revision=self.revision(key),
+            revision=AnalysisId(self.revision(key)),
             rows=output,
             coverage=self.coverage(key),
             queue=[r[-1] for r in sorted(queue)],
@@ -712,6 +718,16 @@ def _alias_preview(life, key, row, name):
     )
 
 
+@dataclass(frozen=True)
+class CadenceReceipt:
+    id: str
+    month: str
+    before: str
+    after: str
+    # The database receipt, original nullable cadence and whether this batch created the mark.
+    rows: tuple[tuple[str, str | None, bool], ...]
+
+
 def _set_cadence(life, key, change, *, preview):
     refs = change["refs"]
     if not refs or len(refs) != len(set(refs)):
@@ -735,8 +751,10 @@ def _set_cadence(life, key, change, *, preview):
                 for r in life.refunds.get(row["receipt"], ())
             ],
         )
+    original = []
     for row in rows:
         mark = life.marks.get(row["receipt"])
+        original.append((row["receipt"], mark.cadence if mark else None, mark is None))
         if mark is None:
             mark = DiaryMark(
                 receipt=row["receipt"], operation_id=row["operation_id"], entry_id=row["entry_id"]
@@ -744,9 +762,31 @@ def _set_cadence(life, key, change, *, preview):
             life.history.session.add(mark)
         # Never replay the editor's effective values over stored payment or category decisions.
         mark.cadence = change["cadence"]
+    return tuple(original)
 
 
-def edit_analysis(session, month, change, *, preview=False):
+def _undo_cadence(life, month, change, undo):
+    if (
+        not undo
+        or undo.id != change["undo_id"]
+        or undo.month != month
+        or undo.after != change["revision"]
+    ):
+        raise diary.PreviewChanged("Последняя разметка недоступна. Перечитай разбор.")
+    for receipt, cadence, created in undo.rows:
+        mark = life.marks.get(receipt)
+        if not mark or mark.cadence not in {"regular", "subscription", "one_off"}:
+            raise diary.PreviewChanged("Пометки изменились. Перечитай разбор.")
+        mark.cadence = cadence
+        if (
+            created
+            and mark.payment_receipt is None
+            and all(getattr(mark, name) is None for name in EMPTY)
+        ):
+            life.history.session.delete(mark)
+
+
+def edit_analysis(session, month, change, *, preview=False, undo: CadenceReceipt | None = None):
     from hermes_finance.services.diary_analysis import DiaryHistory
 
     month_bounds(month)
@@ -758,6 +798,8 @@ def edit_analysis(session, month, change, *, preview=False):
         result = _set_cadence(life, month, change, preview=preview)
         if preview:
             return result
+    elif kind == "undo_cadence":
+        _undo_cadence(life, month, change, undo)
     elif kind == "threshold":
         threshold = RubleAmount.from_api(change["amount"]).kopecks
         if not 1 <= threshold <= 9223372036854775807:
@@ -814,4 +856,10 @@ def edit_analysis(session, month, change, *, preview=False):
             elif saved := session.get(DiaryMark, item["receipt"]):
                 session.delete(saved)
     session.flush()
-    return dict(revision=LifeLedger(DiaryHistory(session)).revision(month))
+    revision = AnalysisId(LifeLedger(DiaryHistory(session)).revision(month))
+    if kind == "cadence":
+        receipt = CadenceReceipt(uuid4().hex, month, change["revision"], revision, result)
+        return dict(revision=revision, undo_id=AnalysisId(receipt.id)), receipt
+    if kind == "undo_cadence" and revision != undo.before:
+        raise diary.PreviewChanged("Не удалось восстановить прежние пометки. Перечитай разбор.")
+    return dict(revision=revision), None

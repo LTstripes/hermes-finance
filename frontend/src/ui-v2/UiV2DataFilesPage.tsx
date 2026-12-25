@@ -1,6 +1,6 @@
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useLocation, useSearchParams } from "react-router";
 import { createBackup, listBackups, restoreBackup } from "../api/backups";
 import { discardComparison, selectComparison, selectedComparison } from "../api/benchmark";
 import { ApiClientError, type ApiDownload, formatApiError } from "../api/client";
@@ -279,6 +279,13 @@ function MonthExportState({
 
 export default function UiV2DataFilesPage() {
   const [params, setParams] = useSearchParams();
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (hash !== "#files-backups-title" && hash !== "#files-exports-title") return;
+    const heading = document.getElementById(hash.slice(1));
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: "start" });
+  }, [hash]);
   const queryClient = useQueryClient();
   const [comparison, setComparison] = useState(selectedComparison);
   const [comparisonWarning, setComparisonWarning] = useState("");
@@ -619,7 +626,9 @@ export default function UiV2DataFilesPage() {
         >
           <header className={styles.surfaceHeader}>
             <div>
-              <h2 id="files-backups-title">Резервная копия</h2>
+              <h2 id="files-backups-title" tabIndex={-1}>
+                Резервная копия
+              </h2>
               {noBackups ? (
                 <p data-testid="files-no-backups">
                   Резервных копий пока нет. Создай первую, чтобы сохранить данные.
@@ -737,7 +746,9 @@ export default function UiV2DataFilesPage() {
         >
           <div className={styles.cardGrid}>
             <article className={`${styles.card} ${styles.cardRecommended}`}>
-              <h2 id="files-exports-title">Отчёты для AI</h2>
+              <h2 id="files-exports-title" tabIndex={-1}>
+                Отчёты для AI
+              </h2>
               {overviewMonth && (
                 <BondReference
                   key={overviewMonth.id}

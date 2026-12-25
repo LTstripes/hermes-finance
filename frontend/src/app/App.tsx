@@ -82,6 +82,7 @@ export function App({ queryClient: providedQueryClient }: AppProps = {}) {
             <Route path="v2/data/alfa-baseline" element={<RetiredDataRedirect />} />
             <Route path="v2/data/payouts" element={<UiV2PayoutForecastEntry />} />
             <Route path="v2/data/catalogs" element={<UiV2DataCatalogsEntry />} />
+            <Route path="v2/data/rules" element={<SpendingEntry screen="rules" />} />
             <Route path="v2/data/files" element={<UiV2DataFilesEntry />} />
             <Route path="v2/data/app" element={<UiV2DataAppEntry />} />
             <Route path="v2/income/goals" element={<UiV2GoalsEntry />} />
