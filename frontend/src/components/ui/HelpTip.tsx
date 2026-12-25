@@ -73,7 +73,7 @@ export function HelpTip({ label, children, align = "end" }: HelpTipProps) {
             >
               {children}
             </span>,
-            document.body,
+            rootRef.current?.closest("dialog") ?? document.body,
           )
         : null}
     </span>

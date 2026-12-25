@@ -72,6 +72,11 @@ def total_income(session: Session, *, month_id: int | None = None) -> TotalIncom
             year=m.year,
             month=m.month,
             salary_net=RubleAmount(totals.get((m.id, IncomeType.SALARY.value), 0)),
+            salary_actual=(
+                RubleAmount(totals[m.id, IncomeType.SALARY.value])
+                if (m.id, IncomeType.SALARY.value) in totals
+                else None
+            ),
             bonus_net=RubleAmount(totals.get((m.id, IncomeType.BONUS.value), 0)),
             passive_actual=passive[m.id].total_net_passive_income,
             other_net=RubleAmount(

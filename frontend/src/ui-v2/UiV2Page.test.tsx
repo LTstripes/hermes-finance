@@ -1,3 +1,5 @@
+import { investmentResultsFixture } from "../test/investmentResultsFixture";
+import { homeSpendingFixture } from "../test/homeSpendingFixture";
 import { totalIncomeFixture } from "../test/totalIncomeFixture";
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -14,19 +16,12 @@ import {
   makeUiV2CapitalHistory,
   makeUiV2Comparison,
   makeUiV2Goals,
-  makeUiV2PassiveHistory,
   makeUiV2Workflow,
   uiV2Accounts,
   uiV2Months,
 } from "../test/uiV2Fixtures";
 import { UiV2ErrorBoundary, UiV2LoadingFallback } from "./UiV2Entry";
 import UiV2Page from "./UiV2Page";
-import { shortWholeRub } from "./UiV2HomeCharts";
-import { homeSummaryFixture, overallFixture } from "./returns/overallFixtures";
-import { m } from "./returns/fixtures";
-import { brokerageResult } from "./returns/dashboard";
-import { displayWhole } from "./returns/model";
-
 vi.unmock("./UiV2MonthPlate");
 
 function LocationProbe() {
@@ -41,10 +36,11 @@ function setup(path = "/v2") {
     months: uiV2Months,
     comparison: makeUiV2Comparison(),
     capital: makeUiV2CapitalHistory(),
-    passive: makeUiV2PassiveHistory(),
+    income: totalIncomeFixture(),
+    spending: homeSpendingFixture(),
     goals: makeUiV2Goals(),
     workflow: makeUiV2Workflow(),
-    overall: overallFixture(),
+    investments: investmentResultsFixture({ reportingMonthId: 91 }),
     returnsWait: null as Promise<void> | null,
     returnsError: false,
     monthsError: false,
@@ -76,11 +72,12 @@ function setup(path = "/v2") {
       } else if (url.pathname === "/api/months") {
         data = state.months;
         failed = state.monthsError;
-      } else if (url.pathname === "/api/returns/home-summary") {
-        expect(url.search).toBe("");
+      } else if (url.pathname === "/api/returns/investment-results") {
         await state.returnsWait;
-        data = homeSummaryFixture(state.overall);
+        data = state.investments;
         failed = state.returnsError;
+      } else if (url.pathname.startsWith("/api/spending/months/")) {
+        data = state.spending;
       } else if (url.pathname === "/api/accounts") {
         data = uiV2Accounts;
       } else if (url.pathname === "/api/analytics/closed-report-comparison") {
@@ -101,10 +98,7 @@ function setup(path = "/v2") {
         data = state.capital;
         failed = state.capitalError;
       } else if (url.pathname === "/api/analytics/total-income") {
-        data = totalIncomeFixture();
-      } else if (url.pathname === "/api/analytics/passive-income") {
-        expect(url.searchParams.get("reporting_month_id")).toBe("91");
-        data = state.passive;
+        data = state.income;
         failed = state.passiveError;
       } else if (url.pathname === "/api/goals/summary") {
         expect(url.searchParams.get("reporting_month_id")).toBe("91");
@@ -140,7 +134,20 @@ function setup(path = "/v2") {
   return { client, reads, state, mount };
 }
 
+async function breakdown() {
+  fireEvent.click(await screen.findByRole("button", { name: /Разбор изменения капитала/ }));
+  return within(await screen.findByRole("dialog", { name: /Изменение капитала/ }));
+}
+
 beforeEach(() => {
+  if (!HTMLDialogElement.prototype.showModal) {
+    HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+    HTMLDialogElement.prototype.close = function () {
+      this.open = false;
+    };
+  }
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
     setTimeout(() => callback(0), 0),
   );
@@ -177,7 +184,7 @@ it("leaves the heavy returns summary unread until its section approaches the vie
   await act(async () => finishMain());
   await waitFor(() => expect(observe).toHaveBeenCalled());
   await act(async () => notify(false));
-  expect(reads.some((read) => read.includes("/returns/home-summary"))).toBe(false);
+  expect(reads.some((read) => read.includes("/returns/investment-results"))).toBe(false);
   await act(async () => notify(true));
   expect(await screen.findByTestId("v2-home-returns-total")).toBeVisible();
   expect(disconnect).toHaveBeenCalled();
@@ -195,93 +202,109 @@ it("defers Returns until main widgets settle and keeps capital visible during th
   });
   mount();
   await screen.findByTestId("v2-passive-actual");
-  expect(reads.some((read) => read.includes("/returns/home-summary"))).toBe(false);
+  expect(reads.some((read) => read.includes("/returns/investment-results"))).toBe(false);
   await act(async () => finishMain());
   expect(await screen.findByTestId("v2-capital")).toBeVisible();
   await waitFor(() =>
-    expect(reads.some((read) => read.includes("/returns/home-summary"))).toBe(true),
+    expect(reads.some((read) => read.includes("/returns/investment-results"))).toBe(true),
   );
-  expect(screen.getByText("Загружаем доходность бумаг")).toBeInTheDocument();
+  expect(screen.getByText("Загружаем результат инвестиций")).toBeInTheDocument();
   await act(async () => finishReturns());
-  expect(await screen.findByTestId("v2-home-returns-total")).toHaveTextContent(
-    displayWhole(brokerageResult(state.overall, "all").amount, true),
-  );
+  expect(await screen.findByTestId("v2-home-returns-total")).toHaveTextContent("+12 600 ₽");
   expect(reads.some((read) => /forecast|payout-calendar/.test(read))).toBe(false);
 });
 
-it("ranks three results on each side by instrument, preserves zero/unknown/partial and reuses the Home summary cache", async () => {
-  const { mount, client, state, reads } = setup();
-  const template = state.overall.instruments[1];
-  state.overall.instruments = [
-    "4000",
-    "3000",
-    "2000",
-    "1000",
-    "-4000",
-    "-3000",
-    "-2000",
-    "-1000",
-    "0",
-    null,
-    "90000",
-  ].map((value, index) => ({
-    ...template,
-    isin: `SYNTH${index}`,
-    name: `Учебная бумага ${index}`,
-    accounts: [
-      {
-        ...template.accounts[0],
-        pnl: { ...m(value), reason_codes: index === 10 ? ["clean_partial_result"] : [] },
-        account_link: {
-          status: "linked",
-          financial_account_id: 3,
-          account_type: "brokerage",
-          source_account_id: "SYNTHETIC-PRIVATE-ID",
-          label: "Синтетический брокерский счёт",
-          reason_codes: [],
-        },
-      },
-    ],
-  }));
-  state.overall.source_accounts[0].account_link =
-    state.overall.instruments[0].accounts[0].account_link;
-  client.setQueryData(["returns", "home-summary"], homeSummaryFixture(state.overall));
+it("uses backend leaders and remainder and keeps the two window controls independent", async () => {
+  const { mount, reads } = setup("/v2?step=review");
   mount();
-  const panel = await screen.findByRole("region", { name: "Доходность бумаг" });
-  expect(
-    await within(panel).findByText(/в плюсе 4 · в минусе 4 · без итога 2 · без изменения 1/),
-  ).toBeVisible();
-  const chart = within(panel).getByRole("list");
-  expect(within(chart).getAllByRole("listitem")).toHaveLength(6);
-  expect(
-    within(chart)
-      .getAllByRole("link")
-      .map((link) => link.textContent),
-  ).toEqual(
-    [0, 1, 2, 4, 5, 6].map((index) => `Учебная бумага ${index}Синтетический брокерский счёт`),
+  const panel = within(await screen.findByRole("region", { name: "Результат инвестиций" }));
+  expect(await panel.findByText("+12 600 ₽")).toBeVisible();
+  expect(panel.getByText("+31 200 ₽")).toBeVisible();
+  expect(panel.getByText("−18 600 ₽")).toBeVisible();
+  expect(panel.getAllByRole("listitem")).toHaveLength(4);
+  fireEvent.click(screen.getByRole("button", { name: "3 месяца" }));
+  expect(panel.getByText("+12 600 ₽")).toBeVisible();
+  fireEvent.click(panel.getByRole("button", { name: "12 мес." }));
+  expect(panel.getByText("+425 000 ₽")).toBeVisible();
+  expect(screen.getByTestId("test-location")).toHaveTextContent(
+    "step=review&homeRange=3&homeResult=12",
   );
-  expect(chart).not.toHaveTextContent("SYNTHETIC-PRIVATE-ID");
-  expect(within(panel).getByRole("link", { name: "Все бумаги →" })).toHaveAttribute(
+  expect(panel.getByRole("link", { name: /Все в портфеле/ })).toHaveAttribute(
     "href",
-    "/v2/returns?view=overview",
+    "/v2/returns?view=results&month=91&months=12",
   );
-  expect(reads.some((read) => read.includes("/returns/home-summary"))).toBe(false);
+  expect(reads.some((row) => row.includes("view=detail"))).toBe(false);
+  fireEvent.click(panel.getByText("Север"));
+  const dialog = within(await screen.findByRole("dialog", { name: "Вклад инструмента" }));
+  expect(await dialog.findByText("Счёт 1")).toBeVisible();
+  expect(dialog.getByText("Счёт 2")).toBeVisible();
+  expect(dialog.getByRole("link", { name: /Инструмент в портфеле/ })).toHaveAttribute(
+    "href",
+    "/v2/returns?view=results&month=91&months=12&instrument=isin%3ARU000SYN0001",
+  );
+  fireEvent.click(dialog.getByText("Закрыть"));
+  fireEvent.click(panel.getByRole("button", { name: /Ещё 1 позиция/ }));
+  const others = within(screen.getByRole("dialog", { name: "Другие инструменты" }));
+  expect(await others.findByText(/Центр/)).toBeVisible();
+  expect(others.queryByText("Север")).toBeNull();
+  expect(reads.filter((row) => row.includes("view=detail"))).toHaveLength(1);
+});
+
+it("does not substitute a portfolio total for an instrument missing after a refresh", async () => {
+  const { mount } = setup("/v2?homeDetail=instrument&homeInstrument=missing");
+  mount();
+  const dialog = within(await screen.findByRole("dialog", { name: "Вклад инструмента" }));
+  expect(await dialog.findByText("Инструмент не найден за этот период")).toBeVisible();
+  expect(dialog.queryByText("+12 600 ₽")).toBeNull();
+});
+
+it("rejects a changed leaderboard even when the later detail still has the same total", async () => {
+  const { mount, state } = setup();
+  mount();
+  const panel = within(await screen.findByRole("region", { name: "Результат инвестиций" }));
+  const opener = await panel.findByText("Север");
+  state.investments.windows[0].leaders.reverse();
+  fireEvent.click(opener);
+  expect(await screen.findByText(/Данные изменились/)).toBeVisible();
+  expect(screen.queryByText("Счёт 1")).toBeNull();
+});
+
+it("keeps a loss, one sign, unknown and estimated zero distinct without manufacturing a ranking", async () => {
+  const { mount, state } = setup();
+  const [month, year] = state.investments.windows;
+  month.leaders = month.leaders.filter((row) => row.amount_kopecks.startsWith("-"));
+  month.totals.result = { ...month.totals.result, known_kopecks: "-2460000", coverage: "partial" };
+  month.others = { count: 0, amount_kopecks: null, unranked_count: 0 };
+  year.leaders = [];
+  year.others = { count: 1, amount_kopecks: "0", unranked_count: 1 };
+  year.totals.result = { ...year.totals.result, known_kopecks: "0", estimate: true };
+  year.totals.payouts = { ...year.totals.payouts, known_kopecks: null, coverage: "unavailable" };
+  mount();
+  const panel = within(await screen.findByRole("region", { name: "Результат инвестиций" }));
+  expect(await panel.findByText("−24 600 ₽")).toBeVisible();
+  expect(panel.getAllByRole("listitem")).toHaveLength(2);
+  expect(panel.getByText("Частично")).toBeVisible();
+  fireEvent.click(panel.getByText("12 мес."));
+  expect(panel.queryByRole("list")).toBeNull();
+  expect(panel.getByText(/Нет сопоставимых/)).toBeVisible();
+  expect(panel.getByRole("button", { name: /Выплаты/ })).toHaveTextContent("Нет данных");
+  expect(panel.getByTestId("v2-home-returns-total")).toHaveTextContent("0 ₽По оценке");
 });
 
 it("keeps Returns failure local, retries and hides cached success after invalidation or failure", async () => {
   const { mount, client, state } = setup();
   state.returnsError = true;
   mount();
-  const panel = await screen.findByRole("region", { name: "Доходность бумаг" });
-  await within(panel).findByText("Доходность временно недоступна.");
+  const panel = await screen.findByRole("region", { name: "Результат инвестиций" });
+  await within(panel).findByText("Результат временно недоступен");
   expect(screen.getByTestId("v2-capital")).toBeVisible();
-  expect(within(panel).queryByRole("alert")).toBeNull();
+  expect(within(panel).getByRole("alert")).toBeVisible();
   state.returnsError = false;
   fireEvent.click(within(panel).getByRole("button", { name: "Повторить" }));
   await screen.findByTestId("v2-home-returns-total");
   state.returnsWait = new Promise<void>(() => {});
   act(() => {
-    void client.invalidateQueries({ queryKey: ["returns", "home-summary"] });
+    void client.invalidateQueries({ queryKey: ["returns", "investment-results"] });
   });
   await waitFor(() => expect(screen.queryByTestId("v2-home-returns-total")).toBeNull());
   expect(screen.getByTestId("v2-capital")).toBeVisible();
@@ -294,7 +317,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("leads Home with one capital figure, its change and a few secondary facts", async () => {
+it("leads Home with three metrics, one chart and a separate investment result", async () => {
   const { mount, reads, state } = setup();
   state.comparison.liquid_capital_net_delta_pct = "1.54";
   mount();
@@ -310,23 +333,34 @@ it("leads Home with one capital figure, its change and a few secondary facts", a
   expect(screen.getByTestId("v2-capital-change")).toHaveTextContent("+42 600 ₽");
   expect(screen.getByTestId("v2-capital-change")).toHaveAccessibleDescription("к маю");
   expect(screen.getByTestId("v2-capital-change-pct")).toHaveTextContent("· +1,5%");
-  expect(within(hero).getByText("Активы")).toBeVisible();
-  expect(within(hero).getByText("Обязательства")).toBeVisible();
-  expect(within(hero).getByText(/До цели 5 млн/)).toBeVisible();
-  expect(screen.getByTestId("v2-passive-actual")).toHaveTextContent("17 500 ₽");
-  expect(screen.getByRole("link", { name: "Все цели →" })).toHaveAttribute(
+  expect(within(hero).queryByText("Активы")).toBeNull();
+  expect(within(hero).queryByText(/До цели/)).toBeNull();
+  expect(screen.getByTestId("v2-passive-actual")).toHaveTextContent("20 000 ₽");
+  expect(screen.getByTestId("v2-passive-average")).toHaveTextContent("20 000 ₽");
+  expect(hero).toHaveTextContent("Среднее за 4 из 12 мес.");
+  expect(hero).toHaveTextContent("Среднее за 3 из 12 мес.");
+  expect(screen.getByRole("link", { name: "План →" })).toHaveAttribute(
     "href",
     "/v2/income/goals?month=91",
   );
-  const changePanel = screen
-    .getByRole("heading", { name: "Что изменило капитал" })
-    .closest("section");
-  if (!changePanel) throw new Error("Change panel is missing");
-  expect(within(changePanel).getByText("Вклад обязательств").nextElementSibling).toHaveAttribute(
+  expect(screen.getByRole("link", { name: /Резервный капитал/ })).toHaveAttribute(
+    "href",
+    expect.stringContaining("&goal="),
+  );
+  expect(screen.getByRole("link", { name: "Календарь →" })).toHaveAttribute(
+    "href",
+    "/v2/data/payouts?month=91",
+  );
+  expect(screen.getByRole("link", { name: /Расходы .*ниже среднего/ })).toHaveTextContent(
+    "52 000 ₽",
+  );
+  expect(screen.queryByText("Где лежат деньги")).toBeNull();
+  expect(screen.queryByTestId("v2-capital-waterfall")).toBeNull();
+  const detail = await breakdown();
+  expect(detail.getByText("Вклад обязательств").nextElementSibling).toHaveAttribute(
     "data-tone",
     "negative",
   );
-  expect(screen.queryByText(/готовност|провайдер|сверк/i)).toBeNull();
   expect(reads.every((read) => read.startsWith("GET "))).toBe(true);
   expect(reads).not.toContain(fullRead);
 });
@@ -506,6 +540,7 @@ it("separates positive payouts from negative gold and an unknown broker revaluat
   };
   flow.unexplained = rub("-4000.00");
   mount();
+  await breakdown();
   expect(
     (await screen.findByText("Учтённый пассивный доход")).nextElementSibling,
   ).toHaveTextContent("+4 000 ₽");
@@ -530,18 +565,25 @@ it("switches the explanation with server figures without changing closed capital
     adjusted_unexplained: rub("321.05"),
   };
   mount();
+  await breakdown();
   const toggle = await screen.findByRole("button", { name: "С дневником" });
   const before = screen.getByTestId("v2-capital").textContent;
   const passive = (await screen.findByTestId("v2-passive-actual")).textContent;
   fireEvent.click(toggle);
-  expect(screen.getByText("Накопления").nextElementSibling).toHaveTextContent("+49 678,95 ₽");
-  expect(screen.getByText("Не объяснено").nextElementSibling).toHaveTextContent("+321,05 ₽");
+  expect(screen.getByText("Накопления", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+    "+49 678,95 ₽",
+  );
+  expect(screen.getByText("Не объяснено", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+    "+321,05 ₽",
+  );
   expect(screen.getByText(/Неполный период/)).toBeInTheDocument();
   expect(screen.getByTestId("v2-capital").textContent).toBe(before);
   expect(screen.getByTestId("v2-passive-actual").textContent).toBe(passive);
   fireEvent.click(screen.getByRole("button", { name: "По отчёту" }));
   expect(screen.queryByText("Не объяснено")).toBeNull();
-  expect(screen.getByText("Накопления").nextElementSibling).toHaveTextContent("+50 000 ₽");
+  expect(screen.getByText("Накопления", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+    "+50 000 ₽",
+  );
 });
 
 it.each(["pending", "needs_review", "other_month"] as const)(
@@ -559,6 +601,7 @@ it.each(["pending", "needs_review", "other_month"] as const)(
       adjusted_unexplained: rub("20"),
     };
     mount();
+    await breakdown();
     expect(await screen.findByText(investmentLabel)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "С дневником" })).toBeNull();
     if (status === "pending") expect(screen.getByText(/платежи в обработке/)).toBeVisible();
@@ -576,13 +619,17 @@ it("keeps the capital hero independent and shares a signed monthly explanation o
   await waitFor(() => expect(reads).toContain(fullRead));
   expect(screen.queryByText(investmentLabel)).toBeNull();
   await act(async () => finish());
+  await breakdown();
   const investment = (await screen.findByText(investmentLabel)).nextElementSibling;
   expect(investment).toHaveTextContent("−10 000 ₽");
   expect(investment).toHaveAttribute("data-tone", "negative");
-  expect(screen.getByText("Накопления").nextElementSibling).toHaveTextContent("+50 000 ₽");
+  expect(screen.getByText("Накопления", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+    "+50 000 ₽",
+  );
   expect(screen.queryByText("Не объяснено")).toBeNull();
   view.unmount();
   mount();
+  await breakdown();
   expect(await screen.findByText(investmentLabel)).toBeVisible();
   expect(reads.filter((read) => read === fullRead)).toHaveLength(1);
 });
@@ -590,6 +637,7 @@ it("keeps the capital hero independent and shares a signed monthly explanation o
 it("rereads both comparisons on return after the source confirmation POST", async () => {
   const { mount, client, change, reads, rub } = growthSetup();
   const view = mount();
+  await breakdown();
   await screen.findByText(investmentLabel);
   view.unmount();
   const returns = render(
@@ -642,6 +690,7 @@ it("rereads both comparisons on return after the source confirmation POST", asyn
   };
   flow.unexplained = rub("-5.00");
   mount();
+  await breakdown();
   expect((await screen.findByText("Разница оценки")).nextElementSibling).toHaveTextContent("+5 ₽");
   expect(reads.filter((read) => read === fullRead)).toHaveLength(2);
   expect(reads.filter((read) => read === `${fullRead}?include_capital_change=false`)).toHaveLength(
@@ -652,6 +701,7 @@ it("rereads both comparisons on return after the source confirmation POST", asyn
 it("keeps one full read through Refresh and cancels it on departure", async () => {
   const { mount, reads, state, client } = growthSetup();
   const view = mount();
+  await breakdown();
   await screen.findByText(investmentLabel);
   state.growthWait = new Promise<void>(() => {});
   act(() => {
@@ -695,6 +745,7 @@ it.each(["0.00", "1234.00"])(
     flow.monthly_flow = rub(amount === "0.00" ? "50000.00" : "51234.00");
     flow.unexplained = rub(amount === "0.00" ? "-10000.00" : "-11234.00");
     mount();
+    await breakdown();
     expect((await screen.findByText(investmentLabel)).nextElementSibling).toHaveTextContent(
       amount === "0.00" ? "—" : "+1 234 ₽",
     );
@@ -702,9 +753,9 @@ it.each(["0.00", "1234.00"])(
     expect(screen.getByText("Разница оценки · нет данных").nextElementSibling).toHaveTextContent(
       "—",
     );
-    expect(screen.getByText("Не объяснено").nextElementSibling).toHaveTextContent(
-      amount === "0.00" ? "−10 000 ₽" : "−11 234 ₽",
-    );
+    expect(
+      screen.getByText("Не объяснено", { selector: "dt" }).nextElementSibling,
+    ).toHaveTextContent(amount === "0.00" ? "−10 000 ₽" : "−11 234 ₽");
   },
 );
 
@@ -746,6 +797,7 @@ it("explains incomplete valuation by account and opens the corresponding returns
     reason_codes: [],
   };
   mount();
+  await breakdown();
   fireEvent.click(await screen.findByText("Расчёт по счетам"));
   const hint = await screen.findByText(/Сверь остатки в выписке/);
   await waitFor(() => expect(hint).toHaveTextContent(uiV2Accounts[0].name));
@@ -775,6 +827,7 @@ it.each(["-11.11", "0.00"])(
     flow.investment_valuation_difference = partial(value);
     flow.unexplained = rub(value === "0.00" ? "0.00" : "11.11");
     mount();
+    await breakdown();
     const basis = await screen.findByText("Разница оценки · известная часть");
     expect(basis.nextElementSibling).toHaveTextContent(value === "0.00" ? "0 ₽" : "−11,11 ₽");
   },
@@ -795,9 +848,16 @@ it("keeps kopecks in the hero delta and each offsetting contribution", async () 
     reason_codes: [],
   };
   mount();
+  await breakdown();
   await screen.findByText(investmentLabel);
-  expect(screen.getByTestId("v2-capital-change")).toHaveTextContent("−2 499,99 ₽");
-  expect(screen.getByText("Накопления").nextElementSibling).toHaveTextContent("+100,01 ₽");
+  expect(screen.getByTestId("v2-capital-change")).toHaveTextContent("−2 500 ₽");
+  expect(screen.getByTestId("v2-capital-change")).toHaveAttribute(
+    "title",
+    expect.stringMatching(/−2.499,99.₽/),
+  );
+  expect(screen.getByText("Накопления", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+    "+100,01 ₽",
+  );
   expect(screen.getByText(investmentLabel).nextElementSibling).toHaveTextContent("−2 600 ₽");
 });
 
@@ -843,8 +903,11 @@ it("refreshes stale reports together, retries network failure locally and separa
   };
   flow.unexplained = rub("-0.01");
   fireEvent.click(second);
+  await breakdown();
   expect((await hero.findByText("Разница оценки")).nextElementSibling).toHaveTextContent("+0,01 ₽");
-  expect(hero.getByText("Не объяснено").nextElementSibling).toHaveTextContent("−0,01 ₽");
+  expect(hero.getByText("Не объяснено", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+    "−0,01 ₽",
+  );
   expect(hero.getByTestId("v2-capital-change")).toHaveTextContent("+40 000 ₽");
   expect(reads.filter((read) => read === fullRead)).toHaveLength(3);
   expect(reads.filter((read) => read === `${fullRead}?include_capital_change=false`)).toHaveLength(
@@ -874,14 +937,19 @@ it("names affected accounts beside the known subtotal and comparison", async () 
   mount();
   expect(await screen.findByTestId("v2-capital")).toHaveTextContent("2 803 900 ₽");
   const hero = screen.getByRole("region", { name: "Главные показатели" });
-  const change = screen.getByRole("heading", { name: "Что изменило капитал" }).closest("section");
-  if (!change) throw new Error("Missing change section");
+
   await waitFor(() =>
     expect(within(hero).getByTestId("portfolio-coverage-note")).toHaveTextContent(
       "Синтетический старый вклад",
     ),
   );
-  const note = within(change).getByTestId("portfolio-coverage-note");
+  fireEvent.click(within(hero).getByRole("button", { name: /Доход в месяц/ }));
+  expect(within(hero).queryByTestId("portfolio-coverage-note")).toBeNull();
+  const capital = within(hero).getByRole("button", { name: /Ликвидный капитал/ });
+  expect(capital).toHaveTextContent("Частично");
+  fireEvent.click(capital);
+  const change = await breakdown();
+  const note = change.getByTestId("portfolio-coverage-note");
   expect(note).toHaveTextContent("Синтетический брокерский счёт, Синтетический старый вклад");
   fireEvent.click(within(note).getByRole("button", { name: "Подробнее" }));
   expect(
@@ -918,6 +986,7 @@ it("renders a backend pair once, with gross endpoints and a zero net delta", asy
   explanation.residual_asset_class_deltas[0].amount.amount = "52660.00";
   explanation.residual_debt_contribution_delta.amount = "-10060.00";
   mount();
+  await breakdown();
   const summary = await screen.findByText("Synthetic funded account");
   expect(screen.getAllByText("Synthetic funded account")).toHaveLength(1);
   expect(summary.closest("li")).toHaveTextContent("0 ₽");
@@ -935,6 +1004,7 @@ it("withholds an unavailable or unreconciled explanation", async () => {
   if (!state.comparison.explanation) throw new Error("Missing explanation");
   state.comparison.explanation.reconciles = false;
   mount();
+  await breakdown();
   expect(await screen.findByText("Разложение изменения недоступно")).toBeVisible();
   expect(screen.queryByText("Вклад обязательств")).toBeNull();
 });
@@ -942,6 +1012,7 @@ it("withholds an unavailable or unreconciled explanation", async () => {
 it("hides cached pair facts during refetch and shows only the fresh readback", async () => {
   const { mount, client, state } = setup();
   mount();
+  await breakdown();
   await screen.findByText("Вклад обязательств");
   act(() => {
     onlineManager.setOnline(false);
@@ -951,6 +1022,7 @@ it("hides cached pair facts during refetch and shows only the fresh readback", a
   if (!state.comparison.explanation) throw new Error("Missing explanation");
   state.comparison.explanation.noncomparable_account_ids = [77];
   await act(async () => onlineManager.setOnline(true));
+  await breakdown();
   expect(
     await screen.findByRole("button", { name: "Почему часть счетов не объединена" }),
   ).toBeVisible();
@@ -970,6 +1042,7 @@ it("rejects a comparison whose previous CLOSED endpoint is stale", async () => {
 it("ignores a late old comparison after a corrected readback has settled", async () => {
   const { mount, client, state, reads } = setup();
   mount();
+  await breakdown();
   await screen.findByText("Вклад обязательств");
   let release!: () => void;
   state.comparisonWait = new Promise<void>((resolve) => {
@@ -987,6 +1060,7 @@ it("ignores a late old comparison after a corrected readback has settled", async
   await act(async () => {
     await client.invalidateQueries({ queryKey: queryKeys.closedReportComparison });
   });
+  await breakdown();
   expect(
     await screen.findByRole("button", { name: "Почему часть счетов не объединена" }),
   ).toBeVisible();
@@ -1039,25 +1113,33 @@ it("distinguishes an unavailable previous CLOSED base from a genuine zero", asyn
   state.months = [uiV2Months[0], uiV2Months[1]];
   state.comparison = makeUiV2Comparison({ firstClosed: true, zero: true });
   state.capital = makeUiV2CapitalHistory({ firstClosed: true, zero: true });
-  state.passive = makeUiV2PassiveHistory({ firstClosed: true, zero: true });
+  state.income.points = state.income.points.slice(-1);
+  state.income.points[0].passive_actual = rub("0");
+  Object.assign(state.income.windows.rolling_12, {
+    months_observed: 1,
+    passive_months: 1,
+    passive_monthly_average: rub("0"),
+  });
   state.goals = makeUiV2Goals({ firstClosed: true, zero: true });
   mount();
   expect(await screen.findByTestId("v2-capital")).toHaveTextContent("0 ₽");
   expect(screen.getByText("Пока нет базы сравнения")).toBeVisible();
   expect(screen.queryByTestId("v2-capital-change")).toBeNull();
   expect(screen.getByTestId("v2-passive-actual")).toHaveTextContent("0 ₽");
+  fireEvent.click(screen.getByRole("button", { name: /Пассивный доход/ }));
   expect(screen.getByTestId("v2-passive-history")).toHaveAttribute("data-point-count", "1");
   expect(screen.getByTestId("v2-passive-average")).toHaveTextContent("0 ₽");
   fireEvent.click(screen.getByRole("button", { name: "Период среднего дохода" }));
-  expect(screen.getByRole("tooltip")).toHaveTextContent("1 из 12 закрытых отчётов");
+  expect(screen.getByRole("tooltip")).toHaveTextContent("Закрытых отчётов — 1");
   const goals = screen.getByRole("heading", { name: "Цели" }).closest("section");
   if (!goals) throw new Error("Goals panel is missing");
-  expect(within(goals).getAllByText("0%").length).toBeGreaterThan(0);
+  expect(within(goals).getAllByText("0,0%").length).toBeGreaterThan(0);
   expect(within(goals).getByText("Резервный капитал")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: /Ликвидный капитал/ }));
   expect(screen.getByText("Нужны два закрытых отчёта для сравнения")).toBeVisible();
 });
 
-it("uses last 3/12/all CLOSED report records without manufacturing calendar months", async () => {
+it("uses the last 3/12 calendar months or all records without replacing gaps", async () => {
   const { mount } = setup();
   mount();
   expect(await screen.findByTestId("v2-capital-history")).toHaveAttribute("data-gap-count", "2");
@@ -1065,7 +1147,7 @@ it("uses last 3/12/all CLOSED report records without manufacturing calendar mont
   fireEvent.click(screen.getByRole("button", { name: "3 месяца" }));
   expect(screen.getByRole("button", { name: "12 месяцев" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Всё время" })).toBeInTheDocument();
-  expect(screen.getByTestId("v2-capital-history")).toHaveAttribute("data-point-count", "3");
+  expect(screen.getByTestId("v2-capital-history")).toHaveAttribute("data-point-count", "2");
   expect(screen.getByTestId("v2-capital-history")).toHaveAttribute("data-gap-count", "1");
   expect(
     screen.queryByText(/Пропуски показаны разрывами; значения не интерполируются/i),
@@ -1080,72 +1162,88 @@ it("keeps liabilities and negative net visible when every asset slice is zero", 
   state.comparison.current.included_debts.amount = "400000.00";
   state.comparison.current.liquid_capital_net = { amount: "-400000.00", currency: "RUB" };
   mount();
-  const title = await screen.findByRole("heading", { name: "Где лежат деньги" });
-  const panel = title.closest("section");
-  if (!panel) throw new Error("Composition panel is missing");
-  expect(
-    await within(panel).findByText("В закрытом снимке нет положительных ликвидных активов"),
-  ).toBeVisible();
-  const hero = screen.getByRole("region", { name: "Главные показатели" });
+  const detail = await breakdown();
   expect(screen.getByTestId("v2-capital")).toHaveTextContent("−400 000 ₽");
-  expect(within(hero).getByText("Обязательства").nextElementSibling).toHaveTextContent(
-    "−400 000 ₽",
-  );
+  expect(detail.getByText("Обязательства").nextElementSibling).toHaveTextContent("400 000 ₽");
 });
 
-it("does not present an empty passive-income window as a measured zero average", async () => {
+it("does not turn missing passive history into a measured zero", async () => {
   const { mount, state } = setup();
-  state.passive.average.average.amount = "0.00";
-  state.passive.average.count_months = 0;
-  state.passive.average.configured_start_month = "2031-08";
-  state.passive.average.months_used = [];
-  for (const point of state.passive.points) point.included_in_average_window = false;
-  const passiveGoal = state.goals.find((goal) => goal.goal_type === "passive_income");
-  if (!passiveGoal) throw new Error("Synthetic passive-income goal is missing");
-  passiveGoal.achievement_forecast.current_value = {
-    amount: "0.00",
-    currency: "RUB",
-  };
-  passiveGoal.achievement_forecast.progress_pct = "0.00";
-  passiveGoal.achievement_forecast.passive_income_months_count = 0;
-  passiveGoal.achievement_forecast.passive_income_months_used = [];
+  for (const point of state.income.points) point.passive_actual = null;
+  Object.assign(state.income.windows.rolling_12, {
+    passive_months: 0,
+    passive_monthly_average: null,
+    monthly_average: null,
+    passive_share_pct: null,
+  });
   mount();
-  expect(await screen.findByTestId("v2-passive-actual")).toHaveTextContent("17 500 ₽");
-  expect(screen.getByText("Пока нет данных")).toBeVisible();
+  expect(await screen.findByTestId("v2-passive-actual")).toHaveTextContent("—");
   expect(screen.queryByTestId("v2-passive-average")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Пассивный доход/ }));
+  expect(screen.getByText("За этот период нет данных")).toBeVisible();
+});
+
+it("uses the actual passive coverage, preserves a known zero and switches just one plot", async () => {
+  const { mount, state } = setup();
+  state.income.points[1].passive_actual = null;
+  state.income.points[2].passive_actual = rub("0");
+  Object.assign(state.income.windows.rolling_12, {
+    passive_months: 2,
+    passive_monthly_average: rub("10000"),
+  });
+  state.income.configured_start_month = "2031-05";
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: /Пассивный доход/ }));
+  expect(await screen.findByTestId("v2-passive-history")).toHaveAttribute("data-point-count", "2");
+  expect(screen.queryByTestId("v2-capital-history")).toBeNull();
+  expect(screen.getByTestId("v2-passive-average")).toHaveTextContent("10 000 ₽");
   fireEvent.click(screen.getByRole("button", { name: "Период среднего дохода" }));
   expect(screen.getByRole("tooltip")).toHaveTextContent(
-    "0 из 12 закрытых отчётов · учёт с августа 2031",
+    "с пассивным доходом — 2 · учёт с мая 2031",
   );
-  expect(screen.queryByText(/^Среднее за 12 мес: 0 ₽/)).toBeNull();
-  expect(screen.queryByText("Пассивный доход", { selector: "h3" })).toBeNull();
-  expect(screen.getByText("Резервный капитал")).toBeVisible();
 });
 
-it("plots only passive-income records included by the backend average window", async () => {
+it("does not substitute an estimate for missing cash earnings or erase paid bonuses", async () => {
   const { mount, state } = setup();
-  state.passive.points[0].included_in_average_window = false;
-  state.passive.points[1].included_in_average_window = false;
-  state.passive.average.average.amount = "16550.00";
-  state.passive.average.count_months = 2;
-  state.passive.average.configured_start_month = "2031-05";
-  state.passive.average.months_used = ["2031-05", "2031-07"];
-  const passiveGoal = state.goals.find((goal) => goal.goal_type === "passive_income");
-  if (!passiveGoal) throw new Error("Synthetic passive-income goal is missing");
-  passiveGoal.achievement_forecast.current_value = { amount: "16550.00", currency: "RUB" };
-  passiveGoal.achievement_forecast.progress_pct = "33.10";
-  passiveGoal.achievement_forecast.remaining_amount = { amount: "33450.00", currency: "RUB" };
-  passiveGoal.achievement_forecast.passive_income_history_start_month = "2031-05";
-  passiveGoal.achievement_forecast.passive_income_months_count = 2;
-  passiveGoal.achievement_forecast.passive_income_months_used = ["2031-05", "2031-07"];
+  Object.assign(state.income.points[3], {
+    salary_actual: null,
+    salary_net: rub("123456"),
+    salary_is_estimate: true,
+    total_actual: null,
+    bonus_net: rub("5000"),
+    passive_actual: rub("0"),
+  });
   mount();
-  expect(await screen.findByTestId("v2-passive-history")).toHaveAttribute("data-point-count", "2");
-  expect(screen.getByTestId("v2-passive-average")).toHaveTextContent("16 550 ₽");
-  expect(screen.queryByText(/На графике только отчёты/)).toBeNull();
-  fireEvent.click(screen.getAllByRole("button", { name: "Период среднего дохода" })[0]);
-  expect(screen.getByRole("tooltip")).toHaveTextContent(
-    "2 из 12 закрытых отчётов · учёт с мая 2031",
-  );
+  fireEvent.click(await screen.findByRole("button", { name: /Доход в месяц/ }));
+  const chart = within(await screen.findByTestId("v2-income-history"));
+  fireEvent.click(chart.getByRole("button", { name: /Июль/ }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByText(/Премия/)).toHaveTextContent("5 000 ₽");
+  expect(dialog.getByText(/Пассивный/)).toHaveTextContent("0 ₽");
+  expect(dialog.getByText(/Зарплата/)).toHaveTextContent("нет данных");
+  expect(dialog.queryByText(/123.456/)).toBeNull();
+  fireEvent.click(dialog.getByText("Закрыть"));
+  fireEvent.click(screen.getByRole("button", { name: /Доходы Данные неполные/ }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("Нет полного итога");
+  expect(screen.getByRole("dialog")).toHaveTextContent("5 000 ₽");
+});
+
+it("uses only comparable months and suppresses the percentage for unrelated accounts", async () => {
+  const { mount, state } = setup();
+  Object.assign(state.spending.comparison.months[0], { same_accounts: false });
+  mount();
+  const spending = await screen.findByRole("link", { name: /Расходы Несопоставимые источники/ });
+  expect(spending).toHaveTextContent("52 000 ₽");
+  expect(spending).not.toHaveTextContent("%");
+});
+
+it("keeps a partial spending month out of the comparison", async () => {
+  const { mount, state } = setup();
+  Object.assign(state.spending, { total: null, processing_count: 1 });
+  mount();
+  const spending = await screen.findByRole("link", { name: /Расходы Известная часть/ });
+  expect(spending).toHaveTextContent("52 000 ₽");
+  expect(spending).not.toHaveTextContent("%");
 });
 
 it("keeps other Home blocks usable when one financial widget fails", async () => {
@@ -1155,8 +1253,8 @@ it("keeps other Home blocks usable when one financial widget fails", async () =>
   expect(await screen.findByTestId("v2-capital")).toBeVisible();
   expect(screen.getByTestId("v2-capital-history")).toBeVisible();
   expect(screen.queryByTestId("v2-passive-actual")).toBeNull();
-  expect(screen.getByRole("heading", { level: 2, name: "Пассивный доход" })).toBeVisible();
-  expect(screen.getAllByText("Данные временно недоступны").length).toBeGreaterThan(0);
+  expect(screen.getByRole("button", { name: /Пассивный доход/ })).toBeVisible();
+  expect(screen.getAllByText("Доходы временно недоступны").length).toBeGreaterThan(0);
 });
 
 it("fails only the mismatched read model closed instead of relabelling another report", async () => {
@@ -1176,7 +1274,7 @@ it("hides cached widget values while offline revalidation is paused", async () =
   const readCount = reads.length;
   act(() => {
     onlineManager.setOnline(false);
-    void client.invalidateQueries({ queryKey: queryKeys.passiveIncomeHistory(91) });
+    void client.invalidateQueries({ queryKey: queryKeys.totalIncome(91) });
   });
   await waitFor(() => expect(screen.queryByTestId("v2-passive-actual")).toBeNull());
   expect(screen.getByTestId("v2-capital")).toBeVisible();
@@ -1201,7 +1299,7 @@ it("renders only active goals with backend-supported progress and no invented ET
   });
   mount();
   expect(await screen.findByText("Резервный капитал")).toBeVisible();
-  expect(screen.getByText("Пассивный доход", { selector: "h3" })).toBeVisible();
+  expect(screen.getByRole("link", { name: /Пассивный доход/ })).toBeVisible();
   expect(screen.queryByText("Неподдерживаемая цель")).toBeNull();
   expect(screen.queryByText(/достигн|ETA|прогноз.*дата/i)).toBeNull();
 });
@@ -1328,11 +1426,12 @@ describe("UI v2 isolation", () => {
 
 it("shows the configured April boundary in genitive only on disclosure", async () => {
   const { mount, state } = setup();
-  state.passive.average.configured_start_month = "2031-04";
+  state.income.configured_start_month = "2031-04";
   mount();
 
   await screen.findByTestId("v2-passive-actual");
   expect(screen.queryByRole("tooltip")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Пассивный доход/ }));
   fireEvent.click(screen.getAllByRole("button", { name: "Период среднего дохода" })[0]);
   expect(screen.getByRole("tooltip")).toHaveTextContent("учёт с апреля 2031");
 });
@@ -1352,18 +1451,13 @@ it("shows unknown capital totals as a dash, not zero, when the closed month has 
   mount();
   expect(await screen.findByTestId("v2-capital")).toHaveTextContent("—");
   const hero = screen.getByRole("region", { name: "Главные показатели" });
-  expect(within(hero).getByText("Активы").nextElementSibling).toHaveTextContent(/^—$/);
-  expect(within(hero).getByText("Обязательства").nextElementSibling).toHaveTextContent(/^—$/);
-  expect(within(hero).queryByText(/^0 ₽$/)).toBeNull();
-  const allocation = screen.getByRole("heading", { name: "Где лежат деньги" }).closest("section");
-  if (!allocation) throw new Error("Allocation panel is missing");
-  expect(within(allocation).getByText("Нет снимков капитала")).toBeVisible();
-  expect(
-    within(allocation).queryByText("В закрытом снимке нет положительных ликвидных активов"),
-  ).toBeNull();
+  expect(within(hero).getByText("Нет снимков капитала")).toBeVisible();
+  const details = await breakdown();
+  expect(details.getByText("Активы").nextElementSibling).toHaveTextContent(/^—$/);
+  expect(details.getByText("Обязательства").nextElementSibling).toHaveTextContent(/^—$/);
 });
 
-it("never shows 100 % for a capital goal that is not reached, in the facts or the ring", async () => {
+it("never shows 100 % for a capital goal that is not reached", async () => {
   const { mount, state } = setup();
   const capitalGoal = state.goals.find((goal) => goal.goal_type === "capital");
   if (!capitalGoal) throw new Error("Synthetic capital goal is missing");
@@ -1372,37 +1466,6 @@ it("never shows 100 % for a capital goal that is not reached, in the facts or th
   mount();
   await screen.findByTestId("v2-capital");
   const hero = screen.getByRole("region", { name: "Главные показатели" });
-  expect(within(hero).getByText(/До цели 5 млн/).nextElementSibling).toHaveTextContent(/· 99%$/);
-  expect(screen.queryByText(/100%/)).toBeNull();
-  const goals = screen.getByRole("heading", { name: "Цели" }).closest("section");
-  if (!goals) throw new Error("Goals panel is missing");
-  expect(within(goals).getAllByText("99%").length).toBeGreaterThan(0);
-});
-
-it.each(["0.01", "40.00", "99.99"])(
-  "keeps a positive share under 0.1 percent visible (%s)",
-  async (amount) => {
-    const { mount, state } = setup();
-    const current = state.comparison.current;
-    if (!current) throw new Error("Missing synthetic snapshot");
-    current.liquid_assets_total = { amount: "100000.00", currency: "RUB" };
-    current.allocation = [{ asset_class: "cash", amount: { amount, currency: "RUB" } }];
-    mount();
-    const panel = (await screen.findByRole("heading", { name: "Где лежат деньги" })).closest(
-      "section",
-    );
-    if (!panel) throw new Error("Missing composition panel");
-    expect(await within(panel).findByText("<0,1%")).toBeVisible();
-    expect(within(panel).getByText("Деньги")).toBeVisible();
-  },
-);
-
-it.each([
-  ["634.49", "634"],
-  ["634.50", "635"],
-  ["-634.50", "−635"],
-  ["0.01", "0"],
-  ["-0.49", "0"],
-])("rounds waterfall labels to whole rubles (%s)", (amount, label) => {
-  expect(shortWholeRub(amount)).toBe(label);
+  expect(within(hero).queryByText(/До цели/)).toBeNull();
+  expect(screen.getByRole("link", { name: /Резервный капитал/ })).toHaveTextContent("99,5%");
 });

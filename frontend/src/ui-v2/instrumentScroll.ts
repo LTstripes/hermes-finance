@@ -1,18 +1,22 @@
-// One in-session return position; no financial data or persistent browser storage.
-let pending: { path: string; y: number } | null = null;
+// Retain Home while the portfolio makes its own round trip to a security.
+// Only two in-session positions, no persistent browser storage.
+const pending = new Map<"home" | "portfolio", { path: string; y: number }>();
+const scope = (path: string) => (/^\/(?:v2\/?)?(?:[?#]|$)/.test(path) ? "home" : "portfolio");
 
 export function rememberInstrumentScroll() {
-  pending = { path: location.pathname + location.search + location.hash, y: window.scrollY };
+  const path = location.pathname + location.search + location.hash;
+  pending.set(scope(path), { path, y: window.scrollY });
 }
 
 export function restoreInstrumentScroll(path: string, main: HTMLElement) {
-  const saved = pending;
+  const key = scope(path);
+  const saved = pending.get(key);
   if (!saved || saved.path !== path) return;
   const restore = () => {
-    if (pending !== saved || main.querySelector('[aria-busy="true"]')) return;
+    if (pending.get(key) !== saved || main.querySelector('[aria-busy="true"]')) return;
     if (document.documentElement.scrollHeight - window.innerHeight < saved.y) return;
     window.scrollTo({ top: saved.y, behavior: "instant" });
-    pending = null;
+    pending.delete(key);
   };
   const observer = new ResizeObserver(restore);
   const content = new MutationObserver(restore);
