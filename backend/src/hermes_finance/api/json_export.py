@@ -392,10 +392,10 @@ def _quantity(value: Decimal) -> str:
     return format(value, "f")
 
 
-def _month_rows(session: Session, model: type[object], month_id: int) -> list[object]:
+def month_rows(session: Session, model: type[object], month_id: int, *order_by) -> list[object]:
     return list(
         session.scalars(
-            select(model).where(model.reporting_month_id == month_id).order_by(model.id)
+            select(model).where(model.reporting_month_id == month_id).order_by(*order_by, model.id)
         )
     )
 
@@ -533,7 +533,7 @@ def build_raw_source_data(
                 notes=item.notes,
                 updated_at=item.updated_at,
             )
-            for item in _month_rows(session, PositionSnapshot, month.id)
+            for item in month_rows(session, PositionSnapshot, month.id)
         ],
         deposit_snapshots=[
             RawDepositSnapshot(
@@ -549,7 +549,7 @@ def build_raw_source_data(
                 notes=item.notes,
                 updated_at=item.updated_at,
             )
-            for item in _month_rows(session, DepositSnapshot, month.id)
+            for item in month_rows(session, DepositSnapshot, month.id)
         ],
         cash_balances=[
             RawCashBalance(
@@ -561,7 +561,7 @@ def build_raw_source_data(
                 include_in_capital=item.include_in_capital,
                 notes=item.notes,
             )
-            for item in _month_rows(session, CashBalance, month.id)
+            for item in month_rows(session, CashBalance, month.id)
         ],
         income_entries=[
             RawIncomeEntry(
@@ -578,7 +578,7 @@ def build_raw_source_data(
                 include_in_passive_income=item.include_in_passive_income,
                 notes=item.notes,
             )
-            for item in _month_rows(session, IncomeEntry, month.id)
+            for item in month_rows(session, IncomeEntry, month.id)
         ],
         investment_cash_flows=[
             RawInvestmentCashFlow(
@@ -599,7 +599,7 @@ def build_raw_source_data(
                 source=item.source,
                 notes=item.notes,
             )
-            for item in _month_rows(session, InvestmentCashFlow, month.id)
+            for item in month_rows(session, InvestmentCashFlow, month.id)
         ],
         expected_cash_flows=[
             RawExpectedCashFlow(
@@ -622,7 +622,7 @@ def build_raw_source_data(
                 is_approximate=item.is_approximate,
                 notes=item.notes,
             )
-            for item in _month_rows(session, ExpectedCashFlow, month.id)
+            for item in month_rows(session, ExpectedCashFlow, month.id)
         ],
         expense_entries=[
             RawExpenseEntry(
@@ -634,7 +634,7 @@ def build_raw_source_data(
                 is_recurring=item.is_recurring,
                 notes=item.notes,
             )
-            for item in _month_rows(session, ExpenseEntry, month.id)
+            for item in month_rows(session, ExpenseEntry, month.id)
         ],
         saving_allocations=[
             RawSavingAllocation(
@@ -644,7 +644,7 @@ def build_raw_source_data(
                 amount=_required_money(item.amount_kopecks),
                 notes=item.notes,
             )
-            for item in _month_rows(session, SavingAllocation, month.id)
+            for item in month_rows(session, SavingAllocation, month.id)
         ],
         debts=[
             RawDebt(
@@ -657,7 +657,7 @@ def build_raw_source_data(
                 linked_account_id=item.linked_account_id,
                 notes=item.notes,
             )
-            for item in _month_rows(session, Debt, month.id)
+            for item in month_rows(session, Debt, month.id)
         ],
         property_snapshots=[
             RawPropertySnapshot(
@@ -669,7 +669,7 @@ def build_raw_source_data(
                 monthly_payment=_required_money(item.monthly_payment_kopecks),
                 notes=item.notes,
             )
-            for item in _month_rows(session, PropertySnapshot, month.id)
+            for item in month_rows(session, PropertySnapshot, month.id)
         ],
         goals=[
             RawGoal(
@@ -687,7 +687,7 @@ def build_raw_source_data(
         ],
         monthly_comments=[
             RawMonthlyComment.model_validate(item, from_attributes=True)
-            for item in _month_rows(session, MonthlyComment, month.id)
+            for item in month_rows(session, MonthlyComment, month.id)
         ],
         tax_brackets=raw_tax_brackets,
     )
