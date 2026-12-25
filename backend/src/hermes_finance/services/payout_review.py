@@ -189,7 +189,9 @@ def _apply_terms(session, instruments, start, stamp, positions, plans):
             if term.day.replace(day=1) != start:
                 continue
             scope = (*key, term.kind)
-            same = [p for p in plans if p.scope == scope and abs(p.day - term.day) <= WINDOW]
+            # Nearby dates may be distinct events. The delay window belongs
+            # to receipt matching only, never to combining scheduled payments.
+            same = [p for p in plans if p.scope == scope and p.day == term.day]
             if not same:
                 plans.append(
                     Plan(
@@ -203,7 +205,7 @@ def _apply_terms(session, instruments, start, stamp, positions, plans):
                         term.record,
                     )
                 )
-            elif len(same) == 1 and same[0].day == term.day:
+            elif len(same) == 1:
                 plan = same[0]
                 if plan.unit is not None and plan.unit != term.unit:
                     plan.conflict = True
@@ -465,10 +467,14 @@ def _review(session, row, plan, receipt, *, conflict, cutoff, instrument):
             return _explain(
                 row, prefix + reason + "Начисление совпало. Удержанный налог неизвестен."
             )
-        if int(plan.forecast.tax * 100) != receipt.tax:
+        planned_tax = int(plan.forecast.tax * 100)
+        if planned_tax != receipt.tax:
+            planned_rub = RubleAmount(planned_tax).to_api().replace(".", ",")
+            withheld_rub = RubleAmount(receipt.tax).to_api().replace(".", ",")
             return _explain(
                 row,
-                prefix + reason + "Начисление совпало, налог отличается.",
+                prefix + reason + f"Начисление совпало. По плану налог {planned_rub} ₽, "
+                f"удержано {withheld_rub} ₽.",
                 status="review",
                 action="Сверь удержание по выписке.",
             )

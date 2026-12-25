@@ -17,7 +17,7 @@ const kinds = { coupon: "Купон", dividend: "Дивиденды", redemption
 const bases = { gross: "до налога", net: "после налога", announced: "объявленная сумма" };
 
 function PayoutRow({ row }: { row: MonthPayoutRow }) {
-  const separateNet = !row.actual && row.net_received;
+  const separateNet = row.net_received?.amount !== row.actual?.amount ? row.net_received : null;
   return (
     <li className={styles.row}>
       <div>
@@ -57,7 +57,8 @@ function PayoutRow({ row }: { row: MonthPayoutRow }) {
       </div>
       {separateNet && (
         <div>
-          Зачислено после налога {formatMoney(separateNet.amount)}. Суммы напрямую не сравниваем.
+          Зачислено после налога {formatMoney(separateNet.amount)}.
+          {!row.actual && " Суммы напрямую не сравниваем."}
         </div>
       )}
       {row.explanation && <div>{row.explanation}</div>}

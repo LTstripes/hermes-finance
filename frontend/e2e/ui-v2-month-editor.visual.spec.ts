@@ -1737,7 +1737,7 @@ test("monthly payout check opens on demand in a closed month @viewport-owned", a
             planned: uxMoney("200.00"),
             expected: uxMoney("300.00"),
             actual: uxMoney("300.00"),
-            net_received: null,
+            net_received: uxMoney("261.00"),
             basis: "gross",
             status: "adjusted",
             explanation: "Пять бумаг поступили до даты фиксации.",
@@ -1756,6 +1756,7 @@ test("monthly payout check opens on demand in a closed month @viewport-owned", a
   await matched.focus();
   await matched.press("Space");
   await expect(page.getByText("Пять бумаг поступили до даты фиксации.")).toBeVisible();
+  await expect(page.getByText(/Зачислено после налога 261/)).toBeVisible();
   for (const width of [1280, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await expectNoTableOverflow(page);

@@ -345,7 +345,7 @@ describe("Сверка ожидаемых выплат", () => {
       jsonResponse({
         ...payoutCheck,
         rows: [
-          payoutCheckRow,
+          { ...payoutCheckRow, net_received: { amount: "261.00", currency: "RUB" } },
           {
             ...payoutCheckRow,
             row_id: "plan-2",
@@ -383,6 +383,8 @@ describe("Сверка ожидаемых выплат", () => {
     expect(row).toHaveTextContent("План200 ₽");
     expect(row).toHaveTextContent("Ожидаем300 ₽");
     expect(row).toHaveTextContent("Факт300 ₽");
+    expect(row).toHaveTextContent("Зачислено после налога 261 ₽.");
+    expect(row).not.toHaveTextContent("Суммы напрямую не сравниваем");
     expect(row).toHaveTextContent("15 шт.");
     await user.click(screen.getByText(/Неполные данные/));
     expect(screen.getByText(/Зачислено после налога 123,45/)).toBeVisible();

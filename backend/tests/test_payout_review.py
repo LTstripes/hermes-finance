@@ -266,6 +266,33 @@ def test_partial_credit_and_amortisation_separate_from_coupon(database):
     assert "частич" in coupon["explanation"]
 
 
+@pytest.mark.parametrize("with_provider", [False, True])
+def test_close_schedule_dates_compete_for_one_receipt(database, with_provider):
+    c, _, intent, bond, _ = _money_setup(database)
+    mid = intent.reporting_month_id
+    with database.session_factory() as s:
+        pos = _opening(s, 1, bond)
+        if with_provider:
+            _plan(s, pos)
+        _receipt(s, mid, 1, bond, gross=200, day=date(2030, 1, 22))
+    _save_schedule(
+        c,
+        extra=[
+            dict(
+                date="2030-01-23",
+                record_date="2030-01-18",
+                coupon_kopecks=2000,
+                principal_kopecks=0,
+            )
+        ],
+    )
+    coupons = [r for r in _read(c, mid)["rows"] if r["kind"] == "coupon"]
+    plans = [r for r in coupons if r["expected_date"]]
+    assert sorted(r["expected_date"] for r in plans) == ["2030-01-21", "2030-01-23"]
+    assert all(r["status"] == "review" and r["actual"] is None for r in plans)
+    assert [r["actual"]["amount"] for r in coupons if r["actual"]] == ["200.00"]
+
+
 @pytest.mark.parametrize(
     "record,trade_qty,gross,status",
     [(16, 5, 200, "matched"), (17, 5, 300, "adjusted"), (17, -10, 0, "adjusted")],
@@ -327,7 +354,8 @@ def test_tax_comparison_only_for_unchanged_quantity(scenario, units, observed_ta
     assert coupon["basis"] == "gross" and coupon["expected"] == coupon["actual"]
     assert bool(coupon["action"]) == (status == "review")
     if status == "review":
-        assert "налог" in coupon["explanation"]
+        assert "налог 26,00 ₽, удержано 19,00 ₽" in coupon["explanation"]
+        assert coupon["net_received"]["amount"] == "181.00"
 
 
 def test_duplicate_and_competing_receipts_do_not_count_twice(scenario):
@@ -372,7 +400,7 @@ def test_empty_month_and_no_substitution(scenario):
     assert c.get("/api/months/99999/payout-review").status_code == 404
 
 
-def _save_schedule(client, record=REG, *, invalid=False, **changes):
+def _save_schedule(client, record=REG, *, invalid=False, extra=(), **changes):
     client.app.state.quote_preview_clock = lambda: JAN
     first = dict(date=str(PAY), coupon_kopecks=2000, principal_kopecks=10000)
     if record:
@@ -389,7 +417,11 @@ def _save_schedule(client, record=REG, *, invalid=False, **changes):
         schedule=dict(
             settlement_date=str(PRIOR),
             complete=True,
-            payments=[first, dict(date="2031-01-21", coupon_kopecks=1800, principal_kopecks=90000)],
+            payments=[
+                first,
+                *extra,
+                dict(date="2031-01-21", coupon_kopecks=1800, principal_kopecks=90000),
+            ],
         ),
     )
     batch = dict(
