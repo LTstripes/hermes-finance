@@ -173,6 +173,102 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
         )
 
 
+def test_pair_reads_each_month_once_without_expanding_the_diary_or_building_omitted_rows(
+    db, monkeypatch
+):
+    from collections import Counter
+    from unittest.mock import Mock
+
+    from hermes_finance.services import ai_review_overview, ai_spending_review
+
+    with db.session_factory() as session:
+        # One financial-only month, one shared month and a later diary-only month.
+        create_reporting_month(session, year=2030, month=9, snapshot_date=date(2030, 9, 30))
+        selected = create_reporting_month(
+            session, year=2030, month=10, snapshot_date=date(2030, 10, 31)
+        ).id
+        named_upload(session, csv_file(bank_row(amount="10")))
+        later = "2031-01"
+        upload(session, md_file(month=later), source="manual_md", month=later)
+        session.commit()
+
+    reads = Counter()
+    original_month = diary.read_month_base
+    original_reduce = ai_review_overview.reduce_pair
+    ledger = Mock(wraps=ai_spending_review._ledger)
+
+    def month(session, key, window=None):
+        if window is not None:
+            reads[key] += 1
+        return original_month(session, key, window)
+
+    def reduce(finance, spending):
+        financial = finance["expense_reconciliation"]["months"][-1]["analysis"]
+        expenses = spending["months"][0]["analysis"]
+        assert financial["accounts"] == expenses["accounts"]
+        assert financial["accounts"][0] is not expenses["accounts"][0]
+        assert expenses["life"]["detail"] == "threshold"
+        assert "lines" not in expenses["life"]
+        return original_reduce(finance, spending)
+
+    def record(conn, cursor, statement, params, *_):
+        sql = " ".join(statement.split())
+        if (
+            "FROM position_snapshots WHERE position_snapshots.reporting_month_id IS NOT NULL ORDER BY"
+            in sql
+        ):
+            reads["positions"] += 1
+        if "ORDER BY deposit_snapshots.reporting_month_id, deposit_snapshots.account_id" in sql:
+            assert "WHERE deposit_snapshots.reporting_month_id = ?" in sql
+            assert params == (selected,)
+            reads["deposits"] += 1
+
+    monkeypatch.setattr(diary, "read_month_base", month)
+    monkeypatch.setattr(ai_spending_review, "_ledger", ledger)
+    monkeypatch.setattr(ai_review_overview, "reduce_pair", reduce)
+    with TestClient(create_app(db)) as client, _forbid_sql_writes(db.engine):
+        event.listen(db.engine, "before_cursor_execute", record)
+        try:
+            for mode in ("overview", "include_purchases"):
+                reads.clear()
+                ledger.reset_mock()
+                _, spending = _read_zip(client.get(f"/api/export/ai-reviews/zip?{mode}=true"))
+                assert [row["month"] for row in spending["months"]] == [MONTH, later]
+                assert reads == {"2030-09": 1, MONTH: 1, later: 1, "positions": 1, "deposits": 1}
+                assert ledger.call_count == (0 if mode == "overview" else 2)
+        finally:
+            event.remove(db.engine, "before_cursor_execute", record)
+
+
+def test_export_insights_reuse_only_same_snapshot_date_forecast_and_valuation(db, monkeypatch):
+    from unittest.mock import Mock
+
+    from hermes_finance.database import coherent_read_snapshot
+    from hermes_finance.services import ai_analysis_bundle as bundle
+
+    lookup = Mock(wraps=bundle.build_deterministic_insights)
+    monkeypatch.setattr(bundle, "build_deterministic_insights", lookup)
+    with db.session_factory() as session:
+        create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))
+        args = dict(evaluated_on=date(2030, 11, 1), forecast_version="v1", valuation_eligible=True)
+        with coherent_read_snapshot(session):
+            inputs = bundle.ReviewInputs(session)
+            first = inputs.insights(**args)
+            second = inputs.insights(**args)
+            assert first is not None and first == second and first is not second
+            assert lookup.call_count == 1
+            for change in (
+                {"evaluated_on": date(2030, 11, 2)},
+                {"forecast_version": "v2"},
+                {"valuation_eligible": False},
+            ):
+                inputs.insights(**(args | change))
+            assert lookup.call_count == 4
+        with coherent_read_snapshot(session):
+            bundle.ReviewInputs(session).insights(**args)
+        assert lookup.call_count == 5
+
+
 def test_no_history_even_with_empty_report(db):
     with db.session_factory() as session:
         create_reporting_month(session, year=2030, month=10, snapshot_date=date(2030, 10, 31))

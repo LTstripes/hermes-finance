@@ -65,10 +65,15 @@ def _compute_expected_monthly_interest(balance_kopecks: int, annual_rate_basis_p
     )
 
 
-def list_deposit_snapshots(session: Session) -> list[DepositSnapshot]:
+def list_deposit_snapshots(
+    session: Session, *, reporting_month_id: int | None = None
+) -> list[DepositSnapshot]:
+    statement = select(DepositSnapshot)
+    if reporting_month_id is not None:
+        statement = statement.where(DepositSnapshot.reporting_month_id == reporting_month_id)
     return list(
         session.scalars(
-            select(DepositSnapshot).order_by(
+            statement.order_by(
                 DepositSnapshot.reporting_month_id, DepositSnapshot.account_id, DepositSnapshot.id
             )
         )
