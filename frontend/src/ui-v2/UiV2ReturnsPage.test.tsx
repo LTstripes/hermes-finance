@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
@@ -13,7 +13,7 @@ import {
 } from "./returns/overall";
 import { homeSummaryFixture, incomeFixture, overallFixture } from "./returns/overallFixtures";
 import { UiV2ReturnsEntry } from "./UiV2Entry";
-import { UiV2HomeReturns } from "./UiV2HomeReturns";
+import { getHomeSummary } from "./returns/homeSummary";
 import UiV2ReturnsPage from "./UiV2ReturnsPage";
 import { UiV2Shell } from "./UiV2Shell";
 
@@ -348,6 +348,12 @@ function subtotal(value: string) {
   return summary;
 }
 
+// The legacy overview can still inherit a pending headline request from another reader.
+function PendingHeadline() {
+  useQuery({ queryKey: headlineKey, queryFn: ({ signal }) => getHomeSummary(signal) });
+  return null;
+}
+
 async function leaveHomeDuringRead({
   target = "/v2/returns?view=overview",
   invalidateFirst = false,
@@ -373,7 +379,7 @@ async function leaveHomeDuringRead({
             path="/v2"
             element={
               <UiV2Shell header={null} loadMonthStatus={false}>
-                <UiV2HomeReturns mainSettled />
+                <PendingHeadline />
               </UiV2Shell>
             }
           />

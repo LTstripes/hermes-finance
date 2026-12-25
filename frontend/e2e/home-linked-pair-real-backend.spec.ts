@@ -59,6 +59,7 @@ test("Home linked pair: real backend correction, reclose and readback", async ({
     await write(`/months/${month.id}/close`, {}, "POST", 200);
   }
   await page.goto("/v2");
+  await page.getByRole("button", { name: /Разбор изменения капитала/ }).click();
   await page.getByRole("button", { name: "Почему часть счетов не объединена" }).click();
   await expect(page.getByRole("tooltip")).toContainText("Для части счетов нет явной связи");
   await page.keyboard.press("Escape");
@@ -67,6 +68,7 @@ test("Home linked pair: real backend correction, reclose and readback", async ({
   await write(`/debts/${debts[0].id}/linked-account`, { account_id: account.id }, "PUT", 200);
   await write(`/months/${months[0].id}/close`, {}, "POST", 200);
   await page.reload();
+  await page.getByRole("button", { name: /Разбор изменения капитала/ }).click();
   const summary = page.locator("summary").filter({ hasText: "Synthetic Home linked account" });
   await expect(summary).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Почему часть счетов не объединена" })).toHaveCount(
@@ -80,6 +82,7 @@ test("Home linked pair: real backend correction, reclose and readback", async ({
   await write(`/debts/${debts[0].id}/linked-account`, { account_id: other.id }, "PUT", 200);
   await write(`/months/${months[0].id}/close`, {}, "POST", 200);
   await page.reload();
+  await page.getByRole("button", { name: /Разбор изменения капитала/ }).click();
   await expect(summary).toHaveCount(0);
   await page.getByRole("button", { name: "Почему часть счетов не объединена" }).click();
   await expect(page.getByRole("tooltip")).toContainText("Для части счетов нет явной связи");

@@ -1,115 +1,60 @@
-import { Segmented } from "./SelectionIndicator";
-import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { useQuery } from "@tanstack/react-query";
-import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useMemo } from "react";
 import { Link } from "react-router";
 
-import {
-  getCapitalComposition,
-  getClosedReportComparison,
-  getPassiveIncomeHistory,
-} from "../api/analytics";
+import { getCapitalComposition, getClosedReportComparison } from "../api/analytics";
 import { type GoalSummary, listGoalSummary } from "../api/goals";
 import { useMonthCloseWorkflow } from "../api/monthCloseWorkflow";
 import { listMonths } from "../api/months";
-import type {
-  CapitalCompositionPoint,
-  ClosedReportComparison,
-  MoneyValue,
-  PassiveIncomeAverage,
-  PassiveIncomeHistory,
-  ReportingMonth,
-} from "../api/types";
+import type { CapitalCompositionPoint, ClosedReportComparison, ReportingMonth } from "../api/types";
+import type { TotalIncome } from "../api/totalIncome";
 import { isGuidedCloseStepId } from "../components/month-close/navigation";
 import { PortfolioCoverageNote } from "../components/PortfolioCoverageNote";
 import { HelpTip } from "../components/ui";
 import { formatMonth, shortMonthLabel } from "../lib/format";
-import { moneySharePercent, moneyToChartNumber, toKopecks } from "../lib/money";
+import { moneyToChartNumber } from "../lib/money";
+import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { queryKeys } from "../queryClient";
-import { classMeta } from "./assetClasses";
 import { CapitalGrowthHistory } from "./CapitalGrowthHistory";
-import { uiV2GoalsPath } from "./goalRoute";
+import { ClosedReportTitle } from "./ClosedReportTitle";
+import { HistoricalCapitalStrip, HomeCapitalStrip } from "./HomeCapitalStrip";
+import { HomeGrowthSources, useHomeGrowthSources } from "./HomeGrowthSources";
+import { HomeInvestmentResults } from "./HomeInvestmentResults";
+import { HomeMonth } from "./HomeMonth";
+import { incomeTotal } from "./incomeQueries";
+import { MetricStrip } from "./MetricStrip";
 import {
   reportIndex,
   selectNewestDraftAfterLatestClosed,
   sortReportingMonths,
 } from "./monthSelection";
+import { Segmented } from "./SelectionIndicator";
 import styles from "./UiV2Home.module.css";
-import { HomeGrowthSources, useHomeGrowthSources } from "./HomeGrowthSources";
-import { UiV2HomeReturns } from "./UiV2HomeReturns";
-import { TotalIncomeWidget } from "./TotalIncome";
 import {
   CapitalAreaChart,
   type CapitalChartPoint,
-  CapitalWaterfallChart,
-  PassiveBarsChart,
-  type PassiveChartPoint,
+  IncomeBarsChart,
   shortRub,
-  shortWholeRub,
-  type WaterfallStep,
 } from "./UiV2HomeCharts";
-import pageStyles from "./UiV2Page.module.css";
-import { ClosedReportTitle } from "./ClosedReportTitle";
 import { UiV2MonthPlate } from "./UiV2MonthPlate";
+import pageStyles from "./UiV2Page.module.css";
 import { UiV2Shell } from "./UiV2Shell";
 import { isQueryReady, UiV2Notice, UiV2WidgetState } from "./UiV2StateBlocks";
 import { accountingStartLabel, comparedToLabel } from "./uiV2Copy";
+import { useHomeSelection } from "./useHomeSelection";
 import {
   moneyDeltaText,
-  moneyText as money,
-  percentText,
-  moneyTone as tone,
+  moneyTone,
+  moneyWholeDeltaText,
   moneyWholeText as whole,
-  moneyWholeDeltaText as wholeDelta,
+  percentText,
 } from "./valueFormat";
 
-type HistoryWindow = 3 | 12 | "all";
-
-/** Each asset class keeps its token colour (tokens.css) on this page. */
-const CLASS_COLOR: Record<string, string> = {
-  cash: "var(--c-cash)",
-  deposits: "var(--c-dep)",
-  stocks: "var(--c-stock)",
-  bonds: "var(--c-bond)",
-  gold_other: "var(--c-gold)",
-};
-
-const PASSIVE_SOURCE_META = [
-  ["bond_coupons", "Купоны", "var(--c-bond)"],
-  ["deposit_interest", "Проценты по депозитам", "var(--c-dep)"],
-  ["dividends", "Дивиденды", "var(--c-stock)"],
-  ["other_capital_income", "Прочий доход от капитала", "var(--c-cash)"],
-] as const;
-
-function isPositive(value: MoneyValue | null | undefined): boolean {
-  return value != null && toKopecks(value.amount) > 0n;
-}
-
-/** The goal of this type the backend computes from the same figure as the page. */
 function pageGoal(goals: GoalSummary[], type: string, mode: string): GoalSummary | null {
   const candidates = goals.filter(
     (goal) => goal.goal_type === type && goal.calculation_mode === mode,
   );
   return candidates.find((goal) => goal.is_main) ?? candidates[0] ?? null;
-}
-
-function goalReached(goal: GoalSummary): boolean {
-  const forecast = goal.achievement_forecast;
-  if (forecast.status === "partial" || forecast.status === "unavailable") return false;
-  return (
-    forecast.status === "achieved" ||
-    (forecast.remaining_amount != null && toKopecks(forecast.remaining_amount.amount) <= 0n)
-  );
-}
-
-function AverageHelp({ average }: { average: PassiveIncomeAverage }) {
-  const boundary = accountingStartLabel(average.configured_start_month);
-  return (
-    <HelpTip label="Период среднего дохода">
-      {average.count_months} из {average.target_window_months} закрытых отчётов
-      {boundary ? ` · учёт ${boundary}` : ""}
-    </HelpTip>
-  );
 }
 
 function DraftPlate({ draft }: { draft: ReportingMonth }) {
@@ -141,28 +86,6 @@ function DraftPlate({ draft }: { draft: ReportingMonth }) {
         </button>
       )}
     </>
-  );
-}
-
-function BlockHead({
-  id,
-  kicker,
-  title,
-  aside,
-}: {
-  id: string;
-  kicker?: string;
-  title: string;
-  aside?: ReactNode;
-}) {
-  return (
-    <div className={styles.blockHead}>
-      <div>
-        {kicker ? <p className={styles.kicker}>{kicker}</p> : null}
-        <h2 id={id}>{title}</h2>
-      </div>
-      {aside}
-    </div>
   );
 }
 
@@ -202,623 +125,289 @@ function capitalChartData(points: CapitalCompositionPoint[]): {
   return { data, gapCount: data.filter((item) => item.key.startsWith("gap-")).length };
 }
 
-function CapitalHero({
+function CapitalChange({ comparison }: { comparison: ClosedReportComparison }) {
+  const {
+    current,
+    previous,
+    liquid_capital_net_delta: delta,
+    liquid_capital_net_delta_pct: pct,
+  } = comparison;
+  if (!current || !previous || comparison.availability !== "available")
+    return <>Пока нет базы сравнения</>;
+  const unavailable = capitalUnavailable(comparison.liquid_capital_net_delta_coverage);
+  return (
+    <>
+      <span className={styles.deltaChip} data-tone={unavailable ? "neutral" : moneyTone(delta)}>
+        <span
+          aria-describedby="v2-change-definition"
+          data-testid="v2-capital-change"
+          title={unavailable ? undefined : moneyDeltaText(delta)}
+        >
+          {unavailable ? "—" : moneyWholeDeltaText(delta, "—")}
+        </span>
+        {!unavailable && pct != null && (
+          <span data-testid="v2-capital-change-pct">· {percentText(pct, 1, { signed: true })}</span>
+        )}
+      </span>
+      <span id="v2-change-definition">{comparedToLabel(previous, current)}</span>
+    </>
+  );
+}
+
+const chartTitles = {
+  capital: "Динамика капитала",
+  income: "Из чего складывается доход",
+  passive: "Пассивный доход по месяцам",
+};
+
+function OverviewChart({
+  month,
   growth,
   comparison,
-  comparisonReady,
-  retryComparison,
   points,
-  historyReady,
-  retryHistory,
+  income,
   capitalGoal,
+  retryComparison,
+  retryHistory,
+  retryIncome,
+  loadingComparison,
+  loadingHistory,
+  loadingIncome,
 }: {
-  comparison: ClosedReportComparison | undefined;
+  month: ReportingMonth;
   growth: ReturnType<typeof useHomeGrowthSources>;
-  comparisonReady: boolean;
-  retryComparison: () => void;
-  points: CapitalCompositionPoint[];
-  historyReady: boolean;
-  retryHistory: () => void;
+  comparison?: ClosedReportComparison;
+  points?: CapitalCompositionPoint[];
+  income?: TotalIncome;
   capitalGoal: GoalSummary | null;
+  retryComparison: () => void;
+  retryHistory: () => void;
+  retryIncome: () => void;
+  loadingComparison: boolean;
+  loadingHistory: boolean;
+  loadingIncome: boolean;
 }) {
-  const [window, setWindow] = useState<HistoryWindow>(12);
-  const visible = window === "all" ? points : points.slice(-window);
-  const { data, gapCount } = capitalChartData(visible);
-  const current = comparison?.current ?? null;
-  const unavailable = capitalUnavailable(current?.portfolio_source_coverage);
-  const deltaUnavailable = capitalUnavailable(comparison?.liquid_capital_net_delta_coverage);
-  const deltaTone = tone(comparison?.liquid_capital_net_delta);
-  const goalTarget = capitalGoal ? moneyToChartNumber(capitalGoal.target_value.amount) : null;
-  const goalShort = goalTarget !== null ? shortRub(goalTarget) : "";
-
+  const { params, update } = useHomeSelection();
+  const selected = params.get("homeChart");
+  const chart = selected === "passive" || selected === "income" ? selected : "capital";
+  const range = params.get("homeRange");
+  const span = range === "all" ? "all" : range === "3" ? 3 : 12;
+  const visible = (point: { year: number; month: number }) =>
+    span === "all" || reportIndex(month) - reportIndex(point) < span;
+  const history = (points ?? []).filter(visible);
+  const { data, gapCount } = capitalChartData(history);
+  const current = comparison?.current;
+  const historic = history.find(
+    (p) =>
+      p.reporting_month_id !== month.id && String(p.reporting_month_id) === params.get("homePoint"),
+  );
+  const previous = historic && points?.find((p) => reportIndex(historic) - reportIndex(p) === 1);
+  const goal = capitalGoal ? moneyToChartNumber(capitalGoal.target_value.amount) : null;
+  const window = income?.windows.rolling_12;
+  const passive = chart === "passive";
+  const receipts = (income?.points ?? []).filter(
+    (p) => visible(p) && (!passive || p.passive_actual !== null),
+  );
+  const latest = income?.points.find(
+    (p) => p.reporting_month_id === month.id && p.year === month.year && p.month === month.month,
+  );
+  const loading = chart === "capital" ? loadingHistory : loadingIncome;
+  const title = chartTitles[chart];
+  const boundary = accountingStartLabel(income?.configured_start_month ?? null);
   return (
-    <section aria-label="Главные показатели" className={styles.hero}>
-      <div className={styles.heroFacts}>
-        <p className={styles.kicker}>Ликвидный капитал</p>
-        {comparisonReady && current ? (
-          <>
-            <p className={styles.heroValue} data-testid="v2-capital">
-              {unavailable ? "—" : whole(current.liquid_capital_net)}
-            </p>
-            <PortfolioCoverageNote coverage={current.portfolio_source_coverage} month={current} />
-            {comparison?.availability === "available" && comparison.previous ? (
-              <p className={styles.deltaRow}>
-                <span
-                  className={styles.deltaChip}
-                  data-tone={deltaUnavailable ? "neutral" : deltaTone}
-                >
-                  {!deltaUnavailable && deltaTone !== "neutral" ? (
-                    <span aria-hidden="true">{deltaTone === "negative" ? "▼" : "▲"}</span>
-                  ) : null}
-                  <span aria-describedby="v2-change-definition" data-testid="v2-capital-change">
-                    {deltaUnavailable ? "—" : moneyDeltaText(comparison.liquid_capital_net_delta)}
-                  </span>
-                  {!deltaUnavailable && comparison.liquid_capital_net_delta_pct ? (
-                    // Backend rounds once to 0.1; the page only formats it.
-                    <span data-testid="v2-capital-change-pct">
-                      · {percentText(comparison.liquid_capital_net_delta_pct, 1, { signed: true })}
-                    </span>
-                  ) : null}
-                </span>
-                <span className={styles.note} id="v2-change-definition">
-                  {comparedToLabel(comparison.previous, current)}
-                </span>
-              </p>
-            ) : comparison?.availability === "previous_closed_report_unavailable" ? (
-              <p className={styles.note}>
-                <span>Пока нет базы сравнения</span> · появится после следующего закрытого отчёта
-              </p>
-            ) : null}
-            {comparison && growth ? (
-              <HomeGrowthSources comparison={comparison} growth={growth} />
-            ) : null}
-            <dl className={styles.heroMeta}>
-              {/* Without capital snapshots the totals are unknown, not zero. */}
-              <dt>Активы</dt>
-              <dd>{unavailable ? "—" : whole(current.liquid_assets_total)}</dd>
-              <dt>Обязательства</dt>
-              <dd>
-                {unavailable
-                  ? "—"
-                  : `${isPositive(current.included_debts) ? "−" : ""}${whole(current.included_debts)}`}
-              </dd>
-              {capitalGoal && !unavailable ? (
-                goalReached(capitalGoal) ? (
-                  <>
-                    <dt>Цель {goalShort}</dt>
-                    <dd>достигнута</dd>
-                  </>
-                ) : (
-                  <>
-                    <dt>До цели {goalShort}</dt>
-                    <dd>
-                      {whole(capitalGoal.achievement_forecast.remaining_amount)} ·{" "}
-                      {goalPercent(capitalGoal)}
-                    </dd>
-                  </>
-                )
-              ) : null}
-            </dl>
-          </>
-        ) : (
-          <UiV2WidgetState retry={comparisonReady ? undefined : retryComparison} />
-        )}
-      </div>
-
-      <div className={styles.heroChart}>
-        <div className={styles.chartHead}>
-          <span className={styles.legend}>
-            <span>
-              <i style={{ background: "var(--accent)" }} />
-              Капитал, факт
+    <MetricStrip
+      label="Главные показатели"
+      items={[
+        {
+          label: "Ликвидный капитал",
+          icon: "line",
+          selected: chart === "capital",
+          onSelect: () => update({ homeChart: null }),
+          value: current ? (
+            <span data-testid="v2-capital">
+              {capitalUnavailable(current.portfolio_source_coverage)
+                ? "—"
+                : whole(current.liquid_capital_net, "—")}
             </span>
-            {capitalGoal ? (
-              <span>
-                <i className={styles.legendDash} />
-                Цель
-              </span>
-            ) : null}
-          </span>
-          <Segmented aria-label="Период динамики капитала">
+          ) : (
+            "—"
+          ),
+          note: comparison ? (
+            <>
+              <CapitalChange comparison={comparison} />
+              {(current?.portfolio_source_coverage?.status === "partial" ||
+                current?.portfolio_source_coverage?.source_account_financial_coverage?.status ===
+                  "partial") && <span>· Частично</span>}
+            </>
+          ) : loadingComparison ? (
+            "Загружаем…"
+          ) : (
+            "Нет данных"
+          ),
+        },
+        {
+          label: "Доход в месяц",
+          icon: "bars",
+          selected: chart === "income",
+          onSelect: () => update({ homeChart: "income" }),
+          value: whole(window?.monthly_average, "—"),
+          note: window ? (
+            <>
+              Среднее за {window.months_observed} из 12 мес.
+              {window.passive_share_pct !== null && (
+                <span>· {percentText(window.passive_share_pct)} пассивного</span>
+              )}
+            </>
+          ) : loadingIncome ? (
+            "Загружаем…"
+          ) : (
+            "Нет данных"
+          ),
+        },
+        {
+          label: "Пассивный доход",
+          icon: "bars",
+          selected: passive,
+          onSelect: () => update({ homeChart: "passive" }),
+          value: window?.passive_months ? (
+            <span data-testid="v2-passive-average">
+              {whole(window.passive_monthly_average, "—")}
+            </span>
+          ) : (
+            "—"
+          ),
+          note: window ? (
+            <>
+              {window.passive_months
+                ? `Среднее за ${window.passive_months} из 12 мес.`
+                : "Пока нет данных"}
+              {latest && (
+                <span>
+                  · {formatMonth(month.year, month.month).split(/\s/)[0].toLocaleLowerCase("ru-RU")}{" "}
+                  <span data-testid="v2-passive-actual">{whole(latest.passive_actual, "—")}</span>
+                </span>
+              )}
+            </>
+          ) : loadingIncome ? (
+            "Загружаем…"
+          ) : (
+            "Нет данных"
+          ),
+        },
+      ]}
+    >
+      <div className={styles.chart}>
+        {current && chart === "capital" && (
+          <PortfolioCoverageNote coverage={current.portfolio_source_coverage} month={current} />
+        )}
+        {!current && !loadingComparison && <UiV2WidgetState retry={retryComparison} />}
+        {!income && !loadingIncome && (
+          <UiV2WidgetState title="Доходы временно недоступны" retry={retryIncome} />
+        )}
+        <div className={styles.chartHead}>
+          <h2>
+            {title}
+            {window && chart !== "capital" && (
+              <HelpTip label="Период среднего дохода">
+                Последние 12 календарных месяцев. Закрытых отчётов — {window.months_observed}, с
+                пассивным доходом — {window.passive_months}
+                {boundary ? ` · учёт ${boundary}` : ""}.
+              </HelpTip>
+            )}
+          </h2>
+          <Segmented aria-label="Период графика">
             {([3, 12, "all"] as const).map((value) => (
               <button
-                aria-label={value === 3 ? "3 месяца" : value === 12 ? "12 месяцев" : "Всё время"}
-                aria-pressed={window === value}
-                key={value}
-                onClick={() => setWindow(value)}
                 type="button"
+                key={value}
+                aria-pressed={span === value}
+                aria-label={value === "all" ? "Всё время" : value === 3 ? "3 месяца" : "12 месяцев"}
+                onClick={() => update({ homeRange: value === 12 ? null : value, homePoint: null })}
               >
-                {value === 3 ? "3 мес" : value === 12 ? "12 мес" : "Всё"}
+                {value === "all" ? "Всё" : `${value} мес.`}
               </button>
             ))}
           </Segmented>
         </div>
-        {!historyReady ? (
-          <UiV2WidgetState retry={retryHistory} />
-        ) : visible.length === 0 ? (
-          <UiV2WidgetState title="История появится после закрытия первого отчёта" />
-        ) : (
+        {loading ? (
+          <p className={styles.loading} role="status">
+            Загружаем график…
+          </p>
+        ) : chart === "capital" ? (
+          !points ? (
+            <UiV2WidgetState retry={retryHistory} />
+          ) : (
+            <div
+              data-testid="v2-capital-history"
+              data-point-count={history.length}
+              data-gap-count={gapCount}
+            >
+              <CapitalAreaChart
+                data={data}
+                selected={historic?.reporting_month_id ?? month.id}
+                onSelect={(id) => update({ homePoint: id === month.id ? null : id })}
+                goal={goal === null ? null : { value: goal, label: `цель ${shortRub(goal)}` }}
+              />
+            </div>
+          )
+        ) : window && receipts.length > 0 ? (
           <div
-            className={styles.chart}
-            data-gap-count={gapCount}
-            data-point-count={visible.length}
-            data-testid="v2-capital-history"
+            data-testid={passive ? "v2-passive-history" : "v2-income-history"}
+            data-point-count={receipts.length}
           >
-            <CapitalAreaChart
-              data={data}
-              goal={goalTarget !== null ? { value: goalTarget, label: `цель ${goalShort}` } : null}
+            <IncomeBarsChart
+              key={chart}
+              points={receipts}
+              passive={passive}
+              average={passive ? window.passive_monthly_average : window.monthly_average}
+              coverage={passive ? window.passive_months : window.months_observed}
+              label={title}
             />
+            {!passive && (
+              <p className={styles.note}>
+                В столбцах — фактические поступления.{" "}
+                {window.estimate_months
+                  ? `В среднем зарплата за ${window.estimate_months} мес. оценена. `
+                  : ""}
+                Премии в среднем распределены на год.
+              </p>
+            )}
           </div>
+        ) : (
+          income && <UiV2WidgetState title="За этот период нет данных" />
         )}
       </div>
-    </section>
-  );
-}
-
-function PassiveBlock({
-  history,
-  ready,
-  retry,
-  passiveGoal,
-}: {
-  history: PassiveIncomeHistory | undefined;
-  ready: boolean;
-  retry: () => void;
-  passiveGoal: GoalSummary | null;
-}) {
-  const selected = history?.selected_report ?? null;
-  const average = history?.average;
-  const eligible = history?.points.filter((point) => point.included_in_average_window) ?? [];
-  const data: PassiveChartPoint[] = eligible.map((point) => ({
-    key: `${point.year}-${point.month}`,
-    label: shortMonthLabel(point.year, point.month, false),
-    fullLabel: formatMonth(point.year, point.month),
-    reportId: point.reporting_month_id,
-    amount: point.passive_income_actual.amount,
-    value: moneyToChartNumber(point.passive_income_actual.amount),
-  }));
-  const averageValue =
-    average && average.count_months > 0 ? moneyToChartNumber(average.average.amount) : null;
-  const goalValue = passiveGoal ? moneyToChartNumber(passiveGoal.target_value.amount) : null;
-  const maxValue = Math.max(0, ...data.map((point) => point.value));
-  // A goal far above the facts would flatten every bar; it stays in Goals.
-  const showGoal = goalValue !== null && goalValue > 0 && goalValue <= Math.max(maxValue, 1) * 2.5;
-
-  return (
-    <section className={`${styles.block} ${styles.s7}`} aria-labelledby="passive-title">
-      <BlockHead
-        aside={
-          <Link className={styles.link} to="/v2/income">
-            Выплаты и прогноз →
+      {chart !== "capital" ? (
+        <div className={styles.strip}>
+          <Link to={`/v2/income?month=${month.id}`}>
+            {passive ? "Источники пассивного дохода" : "Доходы и покрытие расходов"} →
           </Link>
-        }
-        id="passive-title"
-        kicker="Получено · факт"
-        title="Пассивный доход"
-      />
-      {!ready ? (
-        <UiV2WidgetState retry={retry} />
-      ) : !selected || !average ? (
-        <UiV2WidgetState title="История появится после закрытия первого отчёта" />
-      ) : (
-        <>
-          <div className={styles.figures}>
-            <div>
-              <p className={styles.midValue} data-testid="v2-passive-actual">
-                {whole(selected.passive_income_actual)}
-              </p>
-              <p className={styles.note}>
-                {formatMonth(selected.year, selected.month).toLocaleLowerCase("ru-RU")}
-              </p>
-            </div>
-            <div>
-              {average.count_months === 0 ? (
-                <p className={`${styles.midValue} ${styles.secondary}`}>—</p>
-              ) : (
-                <p
-                  className={`${styles.midValue} ${styles.secondary}`}
-                  data-testid="v2-passive-average"
-                >
-                  {whole(average.average)}
-                </p>
-              )}
-              <p className={styles.note}>
-                {average.count_months === 0
-                  ? "Пока нет данных"
-                  : `среднее за ${average.target_window_months} мес`}{" "}
-                <AverageHelp average={average} />
-              </p>
-            </div>
-          </div>
-          {data.length > 0 ? (
-            <>
-              <div
-                className={styles.chart}
-                data-point-count={data.length}
-                data-testid="v2-passive-history"
-              >
-                <PassiveBarsChart
-                  average={averageValue}
-                  data={data}
-                  goal={showGoal ? goalValue : null}
-                />
-              </div>
-              <p className={styles.legend}>
-                <span>
-                  <i style={{ background: "var(--accent)" }} />
-                  Факт
-                </span>
-                {averageValue !== null ? (
-                  <span>
-                    <i className={styles.legendLine} />
-                    Среднее
-                  </span>
-                ) : null}
-                {showGoal && goalValue !== null ? (
-                  <span>
-                    <i className={styles.legendDash} />
-                    Цель {shortRub(goalValue)}
-                  </span>
-                ) : null}
-              </p>
-            </>
-          ) : (
-            <UiV2WidgetState title="Нет закрытой истории в выбранном периоде" />
-          )}
-          <PassiveSources history={history} />
-        </>
-      )}
-    </section>
-  );
-}
-
-function PassiveSources({ history }: { history: PassiveIncomeHistory | undefined }) {
-  const selected = history?.selected_report;
-  if (!selected) return null;
-  const total = selected.breakdown.total_net_passive_income;
-  const rows = PASSIVE_SOURCE_META.map(([key, label, color]) => ({
-    key,
-    label,
-    color,
-    amount: selected.breakdown[key],
-  }));
-  const shown = rows.filter((row) => toKopecks(row.amount.amount) !== 0n);
-  if (shown.length === 0) return null;
-  // Shares are meaningful only for a positive total of non-negative parts.
-  const shareable = isPositive(total) && shown.every((row) => toKopecks(row.amount.amount) >= 0n);
-  const share = (amount: MoneyValue) => moneySharePercent(amount.amount, total.amount, 1);
-  return (
-    <div className={styles.sources}>
-      <p className={styles.note}>
-        Из чего сложился {formatMonth(selected.year, selected.month).toLocaleLowerCase("ru-RU")}
-      </p>
-      {shareable ? (
-        <div aria-hidden="true" className={styles.segBar}>
-          {shown.map((row) => (
-            <i key={row.key} style={{ flex: share(row.amount), background: row.color }} />
-          ))}
         </div>
-      ) : null}
-      <ul className={styles.segLegend}>
-        {shown.map((row) => (
-          <li key={row.key}>
-            <i aria-hidden="true" style={{ background: row.color }} />
-            {row.label} <strong className="money">{whole(row.amount)}</strong>
-            {shareable ? <span> · {percentText(share(row.amount), 0)}</span> : null}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function AllocationBlock({
-  comparison,
-  ready,
-  retry,
-}: {
-  comparison: ClosedReportComparison | undefined;
-  ready: boolean;
-  retry: () => void;
-}) {
-  const current = comparison?.current;
-  const total = current?.liquid_assets_total;
-  const slices = current?.allocation.filter((item) => toKopecks(item.amount.amount) > 0n) ?? [];
-  const shareable = isPositive(total);
-  const sorted = [...slices].sort((a, b) => {
-    const diff = toKopecks(b.amount.amount) - toKopecks(a.amount.amount);
-    return diff > 0n ? 1 : diff < 0n ? -1 : 0;
-  });
-  const rows = sorted.map((item) => ({
-    key: item.asset_class,
-    label: classMeta(item.asset_class).label,
-    color: CLASS_COLOR[item.asset_class] ?? "var(--c-cash)",
-    amount: item.amount,
-    share: shareable && total ? moneySharePercent(item.amount.amount, total.amount, 1) : null,
-    // Compare exact minor units before rounding a non-zero share to one decimal.
-    tinyShare:
-      shareable && total && toKopecks(item.amount.amount) * 1000n < toKopecks(total.amount),
-  }));
-  return (
-    <section className={`${styles.block} ${styles.s5}`} aria-labelledby="composition-title">
-      <BlockHead
-        aside={
-          <Link className={styles.link} to="/v2/capital">
-            Портфель →
-          </Link>
-        }
-        id="composition-title"
-        kicker="Структура"
-        title="Где лежат деньги"
-      />
-      {!ready ? (
-        <UiV2WidgetState retry={retry} />
-      ) : !current ? (
-        <UiV2WidgetState title="Нет закрытого снимка" />
-      ) : capitalUnavailable(current.portfolio_source_coverage) ? (
-        <PortfolioCoverageNote coverage={current.portfolio_source_coverage} month={current} />
-      ) : rows.length === 0 ? (
-        <UiV2WidgetState title="В закрытом снимке нет положительных ликвидных активов" />
+      ) : historic ? (
+        <HistoricalCapitalStrip
+          key={historic.reporting_month_id}
+          current={historic}
+          previous={previous}
+        />
       ) : (
-        <>
-          {rows.every((row) => row.share !== null) ? (
-            <div aria-hidden="true" className={styles.allocBar}>
-              {rows.map((row) => (
-                <i
-                  key={row.key}
-                  style={{ flex: Math.max(Number(row.share), 0.4), background: row.color }}
-                  title={row.label}
-                />
-              ))}
-            </div>
-          ) : null}
-          <ul className={styles.allocRows}>
-            {rows.map((row) => (
-              <li key={row.key}>
-                <i aria-hidden="true" style={{ background: row.color }} />
-                <span>{row.label}</span>
-                <strong className="money">{whole(row.amount)}</strong>
-                <span className={styles.share}>
-                  {row.share === null
-                    ? ""
-                    : percentText(row.tinyShare ? "0.01" : row.share, 1, { share: true })}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </>
+        current &&
+        comparison &&
+        (growth ? (
+          <HomeGrowthSources comparison={comparison} growth={growth} />
+        ) : (
+          <HomeCapitalStrip
+            current={current}
+            previous={comparison.previous}
+            comparison={comparison}
+            message={
+              comparison.previous
+                ? "Нет данных для разбивки."
+                : "Нужны два закрытых отчёта для сравнения"
+            }
+          />
+        ))
       )}
-    </section>
-  );
-}
-
-function ChangeBlock({
-  comparison,
-  ready,
-  retry,
-}: {
-  comparison: ClosedReportComparison | undefined;
-  ready: boolean;
-  retry: () => void;
-}) {
-  const explanation = comparison?.explanation;
-  const previous = comparison?.previous;
-  const current = comparison?.current;
-  const kicker =
-    previous && current
-      ? `${formatMonth(current.year, current.month).split(/\s/)[0]} ${comparedToLabel(previous, current)}`
-      : "Изменение состояния";
-  const steps: WaterfallStep[] = [];
-  const rows: Array<{ key: string; label: string; amount: MoneyValue }> = [];
-  if (explanation?.reconciles && previous?.liquid_capital_net && current?.liquid_capital_net) {
-    steps.push({
-      key: "start",
-      label: formatMonth(previous.year, previous.month).split(/\s/)[0],
-      kind: "start",
-      value: moneyToChartNumber(previous.liquid_capital_net.amount),
-      text: shortWholeRub(previous.liquid_capital_net.amount),
-      detail: money(previous.liquid_capital_net),
-    });
-    const push = (key: string, label: string, chartLabel: string, amount: MoneyValue) => {
-      const value = moneyToChartNumber(amount.amount);
-      rows.push({ key, label, amount });
-      steps.push({
-        key,
-        label: chartLabel,
-        kind: "step",
-        value,
-        text: shortWholeRub(amount.amount, true),
-        detail: moneyDeltaText(amount),
-      });
-    };
-    for (const item of explanation.residual_asset_class_deltas) {
-      const label = classMeta(item.asset_class).label;
-      push(item.asset_class, label, label, item.amount);
-    }
-    push("debts", "Вклад обязательств", "Долги", explanation.residual_debt_contribution_delta);
-    for (const pair of explanation.pairs) {
-      const value = moneyToChartNumber(pair.net_contribution_delta.amount);
-      steps.push({
-        key: `pair-${pair.account_id}`,
-        label: pair.account_name,
-        kind: "step",
-        value,
-        text: shortWholeRub(pair.net_contribution_delta.amount, true),
-        detail: moneyDeltaText(pair.net_contribution_delta),
-      });
-    }
-    steps.push({
-      key: "end",
-      label: formatMonth(current.year, current.month).split(/\s/)[0],
-      kind: "end",
-      value: moneyToChartNumber(current.liquid_capital_net.amount),
-      text: shortWholeRub(current.liquid_capital_net.amount),
-      detail: money(current.liquid_capital_net),
-    });
-  }
-  return (
-    <section className={`${styles.block} ${styles.s7}`} aria-labelledby="change-title">
-      <BlockHead
-        aside={<span className={styles.note}>по классам активов</span>}
-        id="change-title"
-        kicker={kicker}
-        title="Что изменило капитал"
-      />
-      {!ready ? (
-        <UiV2WidgetState retry={retry} />
-      ) : comparison?.availability !== "available" ? (
-        <UiV2WidgetState title="Нужны два закрытых отчёта для сравнения" />
-      ) : !explanation?.reconciles || !previous || !current ? (
-        <UiV2WidgetState title="Разложение изменения недоступно" retry={retry} />
-      ) : (
-        <>
-          <div
-            className={styles.chart}
-            data-step-count={steps.length}
-            data-testid="v2-capital-waterfall"
-          >
-            <CapitalWaterfallChart steps={steps} />
-          </div>
-          <ul className={styles.visuallyHidden}>
-            {rows.map((row) => (
-              <li key={row.key}>
-                <span>{row.label}</span>
-                <strong data-tone={tone(row.amount)}>{wholeDelta(row.amount)}</strong>
-              </li>
-            ))}
-          </ul>
-          {explanation.pairs.length > 0 ? (
-            <ul className={styles.pairs}>
-              {explanation.pairs.map((pair) => (
-                <li key={pair.account_id}>
-                  <details>
-                    <summary>{pair.account_name}</summary>
-                    <p>Связанный счёт и кредитка — изменение чистого вклада.</p>
-                    <p>
-                      {formatMonth(previous.year, previous.month)}: счёт{" "}
-                      {money(pair.previous.account_balance)}, {pair.previous.debt_name}{" "}
-                      {money(pair.previous.debt_balance)}, чистый вклад{" "}
-                      {money(pair.previous.net_contribution)}
-                    </p>
-                    <p>
-                      {formatMonth(current.year, current.month)}: счёт{" "}
-                      {money(pair.current.account_balance)}, {pair.current.debt_name}{" "}
-                      {money(pair.current.debt_balance)}, чистый вклад{" "}
-                      {money(pair.current.net_contribution)}
-                    </p>
-                  </details>
-                  <strong className="money" data-tone={tone(pair.net_contribution_delta)}>
-                    {wholeDelta(pair.net_contribution_delta)}
-                  </strong>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          <div className={styles.changeTotal}>
-            <span>Изменение ликвидного капитала</span>
-            <strong className="money" data-tone={tone(comparison.liquid_capital_net_delta)}>
-              {capitalUnavailable(comparison.liquid_capital_net_delta_coverage)
-                ? "—"
-                : wholeDelta(comparison.liquid_capital_net_delta)}
-            </strong>
-            <PortfolioCoverageNote
-              coverage={comparison.liquid_capital_net_delta_coverage}
-              relatedCoverages={[
-                previous.portfolio_source_coverage,
-                current.portfolio_source_coverage,
-              ]}
-            />
-            {explanation.noncomparable_account_ids.length > 0 ? (
-              <HelpTip label="Почему часть счетов не объединена">
-                Для части счетов нет явной связи на обоих отчётах: изменение пары недоступно, суммы
-                сохранены в остальных строках.
-              </HelpTip>
-            ) : null}
-          </div>
-        </>
-      )}
-    </section>
-  );
-}
-
-function ringStyle(pct: string | null): CSSProperties {
-  const match = /^(\d+)(?:\.\d+)?$/.exec(pct ?? "");
-  const value = match ? Math.min(100, Number(match[1])) : 0;
-  return { "--goal-progress": String(value) } as CSSProperties;
-}
-
-/** Rounded percent that never reads as 100 % before the goal is reached. */
-function goalPercent(goal: GoalSummary): string {
-  const text = percentText(goal.achievement_forecast.progress_pct, 0);
-  return text === "100%" && goal.achievement_forecast.status !== "partial" && !goalReached(goal)
-    ? "99%"
-    : text;
-}
-
-function GoalsBlock({
-  goals,
-  monthId,
-  ready,
-  retry,
-}: {
-  goals: GoalSummary[];
-  monthId: number | null;
-  ready: boolean;
-  retry: () => void;
-}) {
-  return (
-    <section className={`${styles.block} ${styles.s5}`} aria-labelledby="goals-title">
-      <BlockHead
-        aside={
-          <Link className={styles.link} to={uiV2GoalsPath(monthId)}>
-            Все цели →
-          </Link>
-        }
-        id="goals-title"
-        kicker="Текущий прогресс"
-        title="Цели"
-      />
-      {!ready ? (
-        <UiV2WidgetState retry={retry} />
-      ) : goals.length === 0 ? (
-        <UiV2WidgetState title="Нет активных целей" />
-      ) : (
-        <ul className={styles.goals}>
-          {goals.map((goal) => {
-            const forecast = goal.achievement_forecast;
-            return (
-              <li key={goal.id}>
-                <span
-                  aria-hidden="true"
-                  className={styles.ring}
-                  style={ringStyle(forecast.progress_pct)}
-                >
-                  <span>{goalPercent(goal)}</span>
-                </span>
-                <div>
-                  <h3>{goal.name}</h3>
-                  <p className={styles.note}>
-                    <span className="money">{whole(forecast.current_value)}</span> сейчас
-                    {goalReached(goal) ? (
-                      " · цель достигнута"
-                    ) : forecast.remaining_amount ? (
-                      <>
-                        {" "}
-                        · осталось <span className="money">{whole(forecast.remaining_amount)}</span>
-                      </>
-                    ) : null}
-                  </p>
-                  {forecast.status === "partial" || forecast.status === "unavailable" ? (
-                    <p className={styles.note}>{forecast.warnings.join(" ")}</p>
-                  ) : null}
-                  <p className={styles.visuallyHidden}>Прогресс {goalPercent(goal)}</p>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
+    </MetricStrip>
   );
 }
 
@@ -841,11 +430,7 @@ export default function UiV2Page() {
     queryKey: queryKeys.capitalComposition,
     queryFn: ({ signal }) => getCapitalComposition(signal),
   });
-  const passiveQuery = useQuery({
-    enabled: closedId !== null,
-    queryKey: queryKeys.passiveIncomeHistory(closedId),
-    queryFn: ({ signal }) => getPassiveIncomeHistory(closedId as number, signal),
-  });
+  const incomeQuery = useQuery(incomeTotal(closedId));
   const goalsQuery = useQuery({
     enabled: closedId !== null,
     queryKey: queryKeys.goalSummary(closedId),
@@ -862,10 +447,10 @@ export default function UiV2Page() {
   const compositionIdentityMatches =
     compositionQuery.data?.points.at(-1)?.reporting_month_id === closedId;
   const compositionReady = isQueryReady(compositionQuery) && compositionIdentityMatches;
-  const passiveIdentityMatches =
-    passiveQuery.data?.latest_closed_report_id === closedId &&
-    passiveQuery.data.selected_report?.reporting_month_id === closedId;
-  const passiveReady = isQueryReady(passiveQuery) && passiveIdentityMatches;
+  const income =
+    isQueryReady(incomeQuery) && incomeQuery.data?.latest_closed_report_id === closedId
+      ? incomeQuery.data
+      : undefined;
   const goalsIdentityMatches =
     goalsQuery.data?.every(
       (goal) =>
@@ -888,11 +473,11 @@ export default function UiV2Page() {
   const capitalGoal = pageGoal(supportedGoals, "capital", "liquid_capital_net");
   const passiveGoal = pageGoal(supportedGoals, "passive_income", "monthly_net_passive_income");
   const loading = !monthsReady;
-  const mainSettled = ![comparisonQuery, compositionQuery, passiveQuery, goalsQuery].some(
+  const mainSettled = ![comparisonQuery, compositionQuery, incomeQuery, goalsQuery].some(
     (query) => query.isPending,
   );
   const growth = useHomeGrowthSources(
-    monthsReady && mainSettled && comparisonReady ? comparisonQuery.data : undefined,
+    monthsReady && comparisonReady ? comparisonQuery.data : undefined,
   );
 
   let content: ReactNode;
@@ -915,45 +500,47 @@ export default function UiV2Page() {
   } else {
     content = (
       <>
-        <CapitalHero
+        <OverviewChart
+          month={latestClosed}
           growth={growth}
           capitalGoal={capitalGoal}
           comparison={comparisonReady ? comparisonQuery.data : undefined}
-          comparisonReady={comparisonReady}
-          historyReady={compositionReady}
-          points={compositionReady ? (compositionQuery.data?.points ?? []) : []}
+          points={compositionReady ? compositionQuery.data?.points : undefined}
+          income={income}
           retryComparison={() => void comparisonQuery.refetch()}
           retryHistory={() => void compositionQuery.refetch()}
+          retryIncome={() => void incomeQuery.refetch()}
+          loadingComparison={comparisonQuery.isFetching}
+          loadingHistory={compositionQuery.isFetching}
+          loadingIncome={incomeQuery.isFetching}
         />
-        {comparisonReady && comparisonQuery.data?.previous && comparisonQuery.data.current && (
-          <CapitalGrowthHistory current={comparisonQuery.data.current} />
-        )}
-        <TotalIncomeWidget monthId={closedId as number} compact />
         <div className={styles.grid}>
-          <PassiveBlock
-            history={passiveReady ? passiveQuery.data : undefined}
-            passiveGoal={passiveGoal}
-            ready={passiveReady}
-            retry={() => void passiveQuery.refetch()}
+          <HomeInvestmentResults
+            key={latestClosed.id}
+            month={latestClosed}
+            mainSettled={mainSettled}
           />
-          <UiV2HomeReturns mainSettled={mainSettled} />
-          <AllocationBlock
-            comparison={comparisonReady ? comparisonQuery.data : undefined}
-            ready={comparisonReady}
-            retry={() => void comparisonQuery.refetch()}
-          />
-          <ChangeBlock
-            comparison={comparisonReady ? comparisonQuery.data : undefined}
-            ready={comparisonReady}
-            retry={() => void comparisonQuery.refetch()}
-          />
-          <GoalsBlock
-            goals={supportedGoals}
-            monthId={closedId}
-            ready={goalsReady}
+          <HomeMonth
+            month={latestClosed}
+            loadingIncome={incomeQuery.isFetching}
+            loadingGoals={goalsQuery.isFetching}
+            point={income?.points.find(
+              (p) =>
+                p.reporting_month_id === latestClosed.id &&
+                p.year === latestClosed.year &&
+                p.month === latestClosed.month,
+            )}
+            goals={
+              goalsReady
+                ? [capitalGoal, passiveGoal].filter((goal): goal is GoalSummary => !!goal)
+                : null
+            }
             retry={() => void goalsQuery.refetch()}
           />
         </div>
+        {comparisonReady && comparisonQuery.data?.previous && comparisonQuery.data.current && (
+          <CapitalGrowthHistory current={comparisonQuery.data.current} />
+        )}
       </>
     );
   }
