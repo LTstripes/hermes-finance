@@ -522,6 +522,8 @@ export default function UiV2Page() {
           />
           <HomeMonth
             month={latestClosed}
+            loadingIncome={incomeQuery.isFetching}
+            loadingGoals={goalsQuery.isFetching}
             point={income?.points.find(
               (p) =>
                 p.reporting_month_id === latestClosed.id &&

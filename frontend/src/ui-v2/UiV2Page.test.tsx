@@ -51,7 +51,9 @@ function setup(path = "/v2") {
     historyReportId: 91,
     comparisonWait: null as Promise<void> | null,
     capitalError: false,
+    incomeWait: null as Promise<void> | null,
     passiveError: false,
+    goalsWait: null as Promise<void> | null,
     goalsError: false,
     workflowError: false,
   };
@@ -99,10 +101,12 @@ function setup(path = "/v2") {
         data = state.capital;
         failed = state.capitalError;
       } else if (url.pathname === "/api/analytics/total-income") {
+        if (state.incomeWait) await state.incomeWait;
         data = state.income;
         failed = state.passiveError;
       } else if (url.pathname === "/api/goals/summary") {
         expect(url.searchParams.get("reporting_month_id")).toBe("91");
+        if (state.goalsWait) await state.goalsWait;
         data = state.goals;
         failed = state.goalsError;
       } else if (url.pathname === "/api/months/12/close-workflow") {
@@ -1331,6 +1335,56 @@ it("hides cached widget values while offline revalidation is paused", async () =
   expect(reads).toHaveLength(readCount);
   await act(async () => onlineManager.setOnline(true));
   expect(await screen.findByTestId("v2-passive-actual")).toBeVisible();
+});
+
+it("waits for delayed goals and income without reporting an error or incomplete cash data", async () => {
+  const { mount, state } = setup();
+  let finish = () => {};
+  state.goalsWait = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  state.incomeWait = state.goalsWait;
+  mount();
+  const panel = within(await screen.findByRole("region", { name: "Цели" }));
+  expect(panel.getByRole("status")).toHaveTextContent("Загружаем цели…");
+  expect(panel.queryByRole("alert")).toBeNull();
+  expect(panel.queryByRole("button", { name: "Повторить" })).toBeNull();
+  const income = screen.getByRole("button", { name: /Доходы Загружаем/ });
+  fireEvent.click(income);
+  const detail = within(screen.getByRole("dialog"));
+  expect(detail.getByRole("status")).toHaveTextContent("Загружаем доходы…");
+  expect(detail.queryByText("Нет полного итога")).toBeNull();
+  await act(async () => finish());
+  expect(await panel.findByText("Резервный капитал")).toBeVisible();
+  expect(income).toHaveTextContent("Зарплата, премии и выплаты");
+  expect(await detail.findByText("120 000 ₽")).toBeVisible();
+});
+
+it("hides cached goals until verified and distinguishes a failed refresh from an empty retry", async () => {
+  const { mount, client, state } = setup();
+  mount();
+  const panel = within(await screen.findByRole("region", { name: "Цели" }));
+  expect(await panel.findByText("Резервный капитал")).toBeVisible();
+  let finish = () => {};
+  state.goalsWait = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  state.goalsError = true;
+  act(() => {
+    void client.invalidateQueries({ queryKey: queryKeys.goalSummary(91) });
+  });
+  expect(await panel.findByText("Загружаем цели…")).toBeVisible();
+  expect(panel.queryByText("Резервный капитал")).toBeNull();
+  expect(panel.queryByRole("button", { name: "Повторить" })).toBeNull();
+  await act(async () => finish());
+  expect(await panel.findByRole("alert")).toHaveTextContent("Данные временно недоступны");
+  expect(panel.queryByText("Резервный капитал")).toBeNull();
+  state.goalsError = false;
+  state.goals = [];
+  fireEvent.click(panel.getByRole("button", { name: "Повторить" }));
+  expect(await panel.findByText("Для активных целей пока нет оценки.")).toBeVisible();
+  expect(panel.queryByRole("alert")).toBeNull();
+  expect(panel.queryByRole("button", { name: "Повторить" })).toBeNull();
 });
 
 it("renders only active goals with backend-supported progress and no invented ETA", async () => {
