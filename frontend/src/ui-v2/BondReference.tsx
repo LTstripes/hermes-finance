@@ -95,15 +95,16 @@ export function BondReference({
           if (error instanceof ApiClientError && error.status >= 400 && error.status < 500)
             throw error;
         }
-        await client.invalidateQueries({ queryKey: ["bond-reference"] }, { throwOnError: true });
         if (saved == null) {
           setMessage(
             "Не удалось подтвердить сохранение. Сверь данные карточки перед новой проверкой изменений.",
           );
-          return;
+        } else {
+          edit("");
+          setMessage(`Сохранено полей · ${saved}`);
         }
-        edit("");
-        setMessage(`Сохранено полей · ${saved}`);
+        // The read has its own error and retry UI. Keep the write result independently.
+        await client.invalidateQueries({ queryKey: ["bond-reference"] });
       } else {
         setPreview(await apiRequest<Preview>(`${url}/preview`, { method: "POST", body: batch }));
       }
@@ -122,7 +123,7 @@ export function BondReference({
       </button>
     </div>
   );
-  if (!open && query.isError && months.length <= 1) return retry;
+  if (!open && query.isError && months.length <= 1 && !text && !message) return retry;
   return (
     <details
       className={`${styles.compact} ${layout.panel}`}
@@ -196,6 +197,18 @@ export function BondReference({
             </span>
           )}
         </div>
+        {message && <p role="status">{message}</p>}
+        {text && (query.isError || (data && !rows.length)) && (
+          <>
+            <label>
+              Черновик изменений по ISIN
+              <textarea rows={5} readOnly value={text} />
+            </label>
+            <button type="button" disabled={busy} onClick={() => edit("")}>
+              Очистить черновик
+            </button>
+          </>
+        )}
         {query.isError ? (
           retry
         ) : !data ? (
@@ -342,7 +355,6 @@ export function BondReference({
                     </div>
                   </>
                 )}
-                {message && <p role="status">{message}</p>}
               </div>
             </details>
           </>

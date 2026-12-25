@@ -649,10 +649,12 @@ def _display_schedule(schedule, fields, *, offer):
     """A plan cannot place a redemption on an unverified date."""
     end = fields.get("offer_date" if offer else "maturity_date")
     status = fields.get("offer_status")
+    maturity = fields.get("maturity_date")
     matches = bool(
         end
         and fact_value(end) == schedule["payments"][-1]["date"]
         and (not offer or (status and fact_value(status) in ("put", "call")))
+        and (not offer or not maturity or fact_value(end) <= fact_value(maturity))
     )
     return schedule | {
         "end_date_confirmed": matches,

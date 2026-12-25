@@ -72,6 +72,15 @@ def _receipt(month, item, op, frequencies):
     return digest(identity)
 
 
+class AnalysisRubles(str):
+    """A local calculated amount, never a source string or a user label."""
+
+    def __new__(cls, kopecks: int):
+        if type(kopecks) is not int:
+            raise TypeError("Expected integer kopecks")
+        return super().__new__(cls, RubleAmount(kopecks).to_api())
+
+
 def _sum(rows):
     return sum(r["value"] for r in rows)
 
@@ -112,12 +121,13 @@ def _can_set_cadence(row):
     return row["value"] > 0 and not row["pending"] and _slice(row) == "unknown"
 
 
-def _breakdown(rows, known):
+def _breakdown(rows, known, *, local=False):
     buckets = defaultdict(int)
     for row in rows:
         buckets[_slice(row)] += row["value"]
+    money = AnalysisRubles if local else rub
     return {
-        name: rub(buckets[name]) if known else None
+        name: money(buckets[name]) if known else None
         for name in ("ordinary", "events", "one_off", "unknown")
     }
 
@@ -414,12 +424,12 @@ class LifeLedger:
     def summary(self, key, comparison, *, local=False, ledger=False):
         rows = self.rows[key]
         known = self.history.coverage(key)["diary"]["amount"]
-        result = _breakdown(rows, known is not None)
+        result = _breakdown(rows, known is not None, local=local)
         previous = self.rows.get(comparison["previous"], [])
         comparable = comparison["comparable"] and all(
             _slice(row) != "unknown" for row in (*rows, *previous)
         )
-        previous_total = _breakdown(previous, comparable)["ordinary"]
+        previous_total = _breakdown(previous, comparable, local=local)["ordinary"]
 
         def group(name):
             return name if local else self.group_labels.get(name, name)
@@ -533,9 +543,9 @@ class LifeLedger:
             )
             percent = format(share.normalize(), "f")
         return dict(
-            total=rub(total) if known else None,
-            covered=rub(covered) if known else None,
-            remaining=rub(remaining) if known else None,
+            total=AnalysisRubles(total) if known else None,
+            covered=AnalysisRubles(covered) if known else None,
+            remaining=AnalysisRubles(remaining) if known else None,
             remaining_count=count,
             percent=percent,
         )
@@ -614,8 +624,8 @@ class LifeLedger:
                     large=large,
                     bucket=_slice(row),
                     selectable=_can_set_cadence(row),
-                    impact=rub(impact),
-                    amount=rub(row["value"]),
+                    impact=AnalysisRubles(impact),
+                    amount=AnalysisRubles(row["value"]),
                     suggestions=suggestions,
                     recurring_hint=row["cadence"] == "unknown" and len(self.peers[row["peer"]]) > 1,
                 )
@@ -713,11 +723,11 @@ def _set_cadence(life, key, change, *, preview):
         rows.append(row)
     if preview:
         return dict(
-            amount=rub(_sum(rows)),
-            impact=rub(sum(life.impact(row) for row in rows)),
+            amount=AnalysisRubles(_sum(rows)),
+            impact=AnalysisRubles(sum(life.impact(row) for row in rows)),
             after=life.coverage(key, {row["receipt"] for row in rows}),
             refunds=[
-                dict(month=r["month"], ref=r["ref"], amount=rub(r["value"]))
+                dict(month=r["month"], ref=r["ref"], amount=AnalysisRubles(r["value"]))
                 for row in rows
                 for r in life.refunds.get(row["receipt"], ())
             ],

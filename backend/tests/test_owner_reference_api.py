@@ -624,8 +624,13 @@ def test_offer_calendar_excludes_unknown_redemption_from_the_last_total(client):
 
 
 @pytest.mark.parametrize("complete", [False, True])
-def test_unverified_offer_date_cannot_move_a_buyback_to_the_last_payment(client, complete):
-    terms = _fixed(offer_status="call", offer_date="2031-09-30", maturity_date="2032-01-31")
+@pytest.mark.parametrize(
+    "offer,maturity", [("2031-09-30", "2032-01-31"), ("2031-01-31", "2030-12-31")]
+)
+def test_unverified_offer_date_cannot_move_a_buyback_to_the_last_payment(
+    client, complete, offer, maturity
+):
+    terms = _fixed(offer_status="call", offer_date=offer, maturity_date=maturity)
     plan = terms.pop("schedule") | dict(complete=complete, redemption_kopecks=97000)
     _save(client, **terms, offer_schedule=plan)
     row = _record(client)

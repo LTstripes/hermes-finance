@@ -275,6 +275,32 @@ def test_coverage_rounds_half_up_before_card_redaction_without_exposing_private_
         assert result["editor"]["coverage"] == after
 
 
+def test_cadence_totals_are_money_even_when_they_match_a_redacted_card_suffix(db):
+    with db.session_factory() as s:
+        named_upload(
+            s,
+            csv_file(
+                *(
+                    bank_row(amount=value, cardNumber="3333", merchant="Карта 3333")
+                    for value in ("1000", "2333", "6666")
+                )
+            ),
+        )
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        editor = get(client)["editor"]
+        assert "··3333" in editor["rows"][0]["description"]
+        choice = dict(kind="cadence", refs=["e1", "e2"], revision=editor["revision"])
+        preview = client.post(URL + "/preview", json=choice).json()
+        assert preview["amount"] == preview["impact"] == "3333.00"
+        assert preview["after"]["covered"] == "3333.00"
+        assert preview["after"]["percent"] == "33.3"
+        result = save(client, kind="cadence", refs=["e1", "e2"], cadence="regular")
+        assert result["editor"]["coverage"] == preview["after"]
+        assert result["life"]["ordinary"] == "3333.00"
+        assert "··3333" in result["editor"]["rows"][0]["description"]
+
+
 def test_one_unclassified_kopeck_still_blocks_ordinary_comparison_and_stale_selection(db):
     with db.session_factory() as s:
         named_upload(

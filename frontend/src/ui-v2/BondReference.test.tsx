@@ -542,6 +542,15 @@ it.each([false, true])(
     );
     await userEvent.click(await screen.findByText(/^Облигации ·/));
     if (fails) expect(await screen.findByRole("alert")).toHaveTextContent("Не удалось проверить");
+    else {
+      await userEvent.click(screen.getByText("Добавить или уточнить данные"));
+      fireEvent.change(screen.getByLabelText("Изменения по ISIN"), { target: { value: "draft" } });
+      vi.mocked(apiRequest).mockRejectedValueOnce(new Error("Synthetic failure"));
+      await userEvent.selectOptions(screen.getByLabelText(/Досрочно проверить рейтинг/), "15");
+      expect(await screen.findByLabelText("Черновик изменений по ISIN")).toHaveValue("draft");
+      await userEvent.click(screen.getByRole("button", { name: "Очистить черновик" }));
+      expect(screen.getByLabelText("Снимок облигаций")).toBeEnabled();
+    }
     await userEvent.selectOptions(screen.getByLabelText("Снимок облигаций"), "2");
     expect(await screen.findByText(/в портфеле нет облигаций/)).toBeVisible();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
@@ -562,9 +571,12 @@ it("keeps the import scoped to the chosen ISIN, preserving preview and confirmat
       },
     ],
   };
-  vi.mocked(apiRequest).mockImplementation(async (_, options) =>
-    options?.method === "POST" ? preview : data,
-  );
+  vi.mocked(apiRequest)
+    .mockResolvedValueOnce(data)
+    .mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce(preview)
+    .mockRejectedValueOnce(new Error("Synthetic read failure"))
+    .mockResolvedValue(data);
   mount();
   await userEvent.click(await screen.findByText(/^Облигации ·/));
   await userEvent.selectOptions(screen.getByLabelText("Выпуск"), "RU000SYN0012");
@@ -588,7 +600,13 @@ it("keeps the import scoped to the chosen ISIN, preserving preview and confirmat
     "/api/owner-reference/bonds/apply",
     { method: "POST", body: { batch, token: preview.token } },
   ]);
-  expect(field.value).toBe("");
+  expect(await screen.findByText("Сохранено полей · 1")).toBeVisible();
+  await userEvent.click(await screen.findByRole("button", { name: "Повторить" }));
+  await userEvent.click(await screen.findByText("Добавить или уточнить данные"));
+  expect(screen.getByLabelText("Изменения по ISIN")).toHaveValue("");
+  expect(vi.mocked(apiRequest).mock.calls.filter(([path]) => path.endsWith("/apply"))).toHaveLength(
+    1,
+  );
 });
 
 it("keeps quote and rating conflicts visible without presenting the disputed price or suggesting a check", async () => {
