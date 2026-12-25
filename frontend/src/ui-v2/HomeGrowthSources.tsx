@@ -265,6 +265,11 @@ export function HomeGrowthSources({
             </>
           ) : null}
         </dl>
+        <p className={styles.note}>
+          «От активов» объясняет изменение капитала между снимками по счетам. «Результат инвестиций»
+          показывает выплаты и изменение цены по инструментам. Охват может различаться. Складывать
+          эти суммы нельзя.
+        </p>
         {diary && (adjusted || diary.status !== "available") ? (
           <p className={styles.note}>
             {adjusted

@@ -9,7 +9,7 @@ import type {
   InvestmentWindow,
 } from "../api/investmentResults";
 
-// Synthetic November 2031. Two accounts own the first ISIN. Values in kopecks.
+// Synthetic 2031. Two accounts own the first ISIN. Values in kopecks.
 // instrument, account, name, monthly result and payouts, annual result and payouts.
 const samples = [
   [1, 1, "Север", "1900000", "1100000", "16000000", "11000000"],
@@ -48,7 +48,9 @@ function subtotal(rows: InvestmentPosition[]) {
 }
 
 function sampleWindow(months: InvestmentMonths, selection: InvestmentSelection): InvestmentWindow {
-  const month = selection.reportingMonthId <= 11 ? selection.reportingMonthId : 11;
+  const monthForReport: Record<number, number> = { 88: 2, 89: 4, 90: 5, 91: 7, 12: 8 };
+  const month =
+    monthForReport[selection.reportingMonthId] ?? Math.min(selection.reportingMonthId, 11);
   const end = (offset: number) =>
     new Date(Date.UTC(2031, month - offset, 0)).toISOString().slice(0, 10);
   const period = { start: end(months), end: end(0) };
@@ -122,7 +124,7 @@ function sampleWindow(months: InvestmentMonths, selection: InvestmentSelection):
     period,
     totals: subtotal(positions),
     leaders,
-    missing_closed_months: months === 12 ? ["2030-12"] : [],
+    missing_closed_months: months === 12 ? [end(11).slice(0, 7)] : [],
     reason_codes: [
       months === 1
         ? "portfolio_monthly_return_not_supported"

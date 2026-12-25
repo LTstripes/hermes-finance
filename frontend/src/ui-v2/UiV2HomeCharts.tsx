@@ -17,7 +17,7 @@ import { CssResponsiveContainer as ResponsiveContainer } from "../components/cha
 import type { TotalIncomePoint } from "../api/totalIncome";
 import type { MoneyValue } from "../api/types";
 import { moneyToChartNumber } from "../lib/money";
-import { moneyText } from "./valueFormat";
+import { moneyText, moneyWholeText } from "./valueFormat";
 import { formatMoney, formatMonth, shortMonthLabel } from "../lib/format";
 import { rubleAxisTick } from "./rubleAxis";
 import styles from "./UiV2Home.module.css";
@@ -246,11 +246,13 @@ export function IncomeBarsChart({
   points,
   passive,
   average,
+  coverage,
   label,
 }: {
   points: TotalIncomePoint[];
   passive: boolean;
   average: MoneyValue | null;
+  coverage: number;
   label: string;
 }) {
   const visible = passive ? layers.slice(2) : layers;
@@ -364,9 +366,9 @@ export function IncomeBarsChart({
           </span>
         ))}
         {average && (
-          <span>
+          <span title={moneyText(average)}>
             <i className={styles.legendDash} />
-            Среднее за последние 12 мес. · {moneyText(average)}
+            Среднее за {coverage} из 12 мес. · {moneyWholeText(average)}
           </span>
         )}
       </div>

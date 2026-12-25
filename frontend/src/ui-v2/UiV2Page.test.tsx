@@ -254,6 +254,14 @@ it("uses backend leaders and remainder and keeps the two window controls indepen
   expect(reads.filter((row) => row.includes("view=detail"))).toHaveLength(1);
 });
 
+it("does not substitute a portfolio total for an instrument missing after a refresh", async () => {
+  const { mount } = setup("/v2?homeDetail=instrument&homeInstrument=missing");
+  mount();
+  const dialog = within(await screen.findByRole("dialog", { name: "Вклад инструмента" }));
+  expect(await dialog.findByText("Инструмент не найден за этот период")).toBeVisible();
+  expect(dialog.queryByText("+12 600 ₽")).toBeNull();
+});
+
 it("keeps a loss, one sign, unknown and estimated zero distinct without manufacturing a ranking", async () => {
   const { mount, state } = setup();
   const [month, year] = state.investments.windows;
@@ -322,6 +330,8 @@ it("leads Home with three metrics, one chart and a separate investment result", 
   expect(within(hero).queryByText(/До цели/)).toBeNull();
   expect(screen.getByTestId("v2-passive-actual")).toHaveTextContent("20 000 ₽");
   expect(screen.getByTestId("v2-passive-average")).toHaveTextContent("20 000 ₽");
+  expect(hero).toHaveTextContent("Среднее за 4 из 12 мес.");
+  expect(hero).toHaveTextContent("Среднее за 3 из 12 мес.");
   expect(screen.getByRole("link", { name: "План →" })).toHaveAttribute(
     "href",
     "/v2/income/goals?month=91",
@@ -926,6 +936,11 @@ it("names affected accounts beside the known subtotal and comparison", async () 
       "Синтетический старый вклад",
     ),
   );
+  fireEvent.click(within(hero).getByRole("button", { name: /Доход в месяц/ }));
+  expect(within(hero).queryByTestId("portfolio-coverage-note")).toBeNull();
+  const capital = within(hero).getByRole("button", { name: /Ликвидный капитал/ });
+  expect(capital).toHaveTextContent("Частично");
+  fireEvent.click(capital);
   const change = await breakdown();
   const note = change.getByTestId("portfolio-coverage-note");
   expect(note).toHaveTextContent("Синтетический брокерский счёт, Синтетический старый вклад");

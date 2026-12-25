@@ -233,7 +233,12 @@ function OverviewChart({
             "—"
           ),
           note: comparison ? (
-            <CapitalChange comparison={comparison} />
+            <>
+              <CapitalChange comparison={comparison} />
+              {(current?.portfolio_source_coverage?.status === "partial" ||
+                current?.portfolio_source_coverage?.source_account_financial_coverage?.status ===
+                  "partial") && <span>· Частично</span>}
+            </>
           ) : loadingComparison ? (
             "Загружаем…"
           ) : (
@@ -248,7 +253,7 @@ function OverviewChart({
           value: whole(window?.monthly_average, "—"),
           note: window ? (
             <>
-              Среднее за {window.months_observed} мес.
+              Среднее за {window.months_observed} из 12 мес.
               {window.passive_share_pct !== null &&
                 ` · ${percentText(window.passive_share_pct)} пассивного`}
             </>
@@ -273,7 +278,7 @@ function OverviewChart({
           note: window ? (
             <>
               {window.passive_months
-                ? `Среднее за ${window.passive_months} мес.`
+                ? `Среднее за ${window.passive_months} из 12 мес.`
                 : "Пока нет данных"}
               {latest && (
                 <span>
@@ -291,7 +296,7 @@ function OverviewChart({
       ]}
     >
       <div className={styles.chart}>
-        {current && (
+        {current && chart === "capital" && (
           <PortfolioCoverageNote coverage={current.portfolio_source_coverage} month={current} />
         )}
         {!current && !loadingComparison && <UiV2WidgetState retry={retryComparison} />}
@@ -354,6 +359,7 @@ function OverviewChart({
               points={receipts}
               passive={passive}
               average={passive ? window.passive_monthly_average : window.monthly_average}
+              coverage={passive ? window.passive_months : window.months_observed}
               label={title}
             />
             {!passive && (

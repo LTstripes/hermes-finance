@@ -150,6 +150,8 @@ function InvestmentDetails({
     return group.totals[measure].coverage !== "not_applicable";
   });
   const instrument = detail === "instrument" ? rows[0] : undefined;
+  if (detail === "instrument" && !instrument)
+    return <UiV2WidgetState title="Инструмент не найден за этот период" />;
   return (
     <>
       <span className={styles.note}>
@@ -235,6 +237,7 @@ function Contributions({
         {measures.map(([key, label]) => (
           <button
             key={key}
+            id={`home-contribution-${key}`}
             type="button"
             onClick={() => show(key)}
             data-testid={key === "result" ? "v2-home-returns-total" : undefined}
@@ -265,6 +268,7 @@ function Contributions({
             return (
               <li key={row.id}>
                 <button
+                  id={`home-contribution-${encodeURIComponent(row.id)}`}
                   className={styles.leader}
                   type="button"
                   onClick={() => show("instrument", row.id)}
@@ -289,6 +293,7 @@ function Contributions({
       )}
       {others.count > 0 && (
         <button
+          id="home-contribution-others"
           className={`${styles.leader} ${styles.others}`}
           type="button"
           onClick={() => show("others")}
@@ -335,6 +340,8 @@ export function HomeInvestmentResults({
   const detail = params.get("homeDetail");
   const measure = measures.find(([key]) => key === detail);
   const selected = detail === "instrument" || detail === "others" ? detail : measure?.[0];
+  const instrument = params.get("homeInstrument");
+  const opener = selected === "instrument" ? instrument : selected;
   const { near, ref } = useNearViewport(mainSettled);
   const options = investmentResultsQuery({ reportingMonthId: month.id, view: "summary" });
   const query = useQuery({ ...options, enabled: mainSettled && (near || !!selected) });
@@ -376,18 +383,14 @@ export function HomeInvestmentResults({
       )}
       <SidePanel
         open={!!selected}
+        fallbackFocusId={opener ? `home-contribution-${encodeURIComponent(opener)}` : undefined}
         title={
           measure?.[1] ?? (selected === "instrument" ? "Вклад инструмента" : "Другие инструменты")
         }
         onClose={() => show(null)}
       >
-        {selected && window ? (
-          <InvestmentDetails
-            report={month.id}
-            summary={window}
-            detail={selected}
-            id={params.get("homeInstrument")}
-          />
+        {!selected ? null : window ? (
+          <InvestmentDetails report={month.id} summary={window} detail={selected} id={instrument} />
         ) : query.isError ? (
           <UiV2WidgetState retry={() => void query.refetch()} />
         ) : (
