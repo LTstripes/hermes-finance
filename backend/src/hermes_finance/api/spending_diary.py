@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from threading import Lock
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
@@ -38,6 +39,7 @@ from hermes_finance.spending_files import (
 
 router = APIRouter(prefix="/api/spending", tags=["spending"])
 SessionDep = Annotated[Session, Depends(session_for_request)]
+_analysis_writer = Lock()
 
 
 class StrictRequest(BaseModel):
@@ -127,14 +129,21 @@ def save_analysis(
     | AnalysisCadence
     | AnalysisUndoCadence,
 ):
+    receipt = None
+
     def save():
-        # Read and replace the one process-local receipt under the same writer reservation.
+        nonlocal receipt
         previous = getattr(request.app.state, "last_cadence", None)
         result, receipt = edit_analysis(session, month, body.model_dump(), undo=previous)
-        request.app.state.last_cadence = receipt
         return result
 
-    return _call(session, save, write=True)
+    def publish(_result):
+        request.app.state.last_cadence = receipt
+
+    # SQLite releases the reservation at commit. Keep analysis writes ordered through
+    # publication and leave the last committed receipt intact on any failed commit.
+    with _analysis_writer:
+        return _call(session, save, write=True, after_commit=publish)
 
 
 class BasisChoice(StrictRequest):

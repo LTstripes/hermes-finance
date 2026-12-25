@@ -213,6 +213,41 @@ def test_cadence_undo_is_only_for_the_last_group_and_rolls_back_every_row(db):
         assert get(client) == changed
 
 
+def test_cadence_undo_survives_commit_failure_but_not_restore(db, monkeypatch):
+    from sqlalchemy.orm import Session
+
+    with db.session_factory() as s:
+        named_upload(s, csv_file(bank_row()))
+        s.commit()
+
+    def fail_commit(_session):
+        raise RuntimeError("synthetic commit failure")
+
+    with TestClient(create_app(db), raise_server_exceptions=False) as client:
+        before = get(client)
+        command = dict(
+            kind="cadence", refs=["e1"], cadence="regular", revision=before["editor"]["revision"]
+        )
+        undo = dict(kind="undo_cadence", **client.put(URL, json=command).json())
+        after = get(client)
+        with monkeypatch.context() as patch:
+            patch.setattr(Session, "commit", fail_commit)
+            assert client.put(URL, json=undo).status_code == 500
+        assert get(client) == after
+        assert client.put(URL, json=undo).status_code == 200
+        assert get(client) == before
+
+        undo = dict(kind="undo_cadence", **client.put(URL, json=command).json())
+        with db.maintenance.restore():
+            pass  # Even if every fact stays identical, a restore retires the old receipt.
+        restored = get(client)
+        current = restored["editor"]["revision"]
+        assert current != undo["revision"]
+        assert client.put(URL, json=undo).status_code == 409
+        assert client.put(URL, json=dict(undo, revision=current)).status_code == 409
+        assert get(client) == restored
+
+
 def test_impact_follows_valid_refunds_only_in_their_cash_month(db):
     with db.session_factory() as s:
         upload(
