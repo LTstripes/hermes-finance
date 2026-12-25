@@ -38,6 +38,49 @@
 .table small {
   margin-top: 3px;
 }
+.progress {
+  display: grid;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.progress span {
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+dialog.cadenceDialog {
+  width: min(54rem, 94vw);
+}
+.cadenceDialog input[type="search"] {
+  width: min(22rem, 100%);
+}
+.cadenceDialog input[type="checkbox"] {
+  accent-color: var(--accent);
+  inline-size: 16px;
+  block-size: 16px;
+  cursor: pointer;
+}
+.cadenceRows {
+  min-width: 0;
+}
+.cadenceRows :global(.table-wrap) {
+  max-height: 36vh;
+  overflow-y: auto;
+}
+.cadenceRows .table th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  padding: 10px 8px;
+}
+.cadenceRows .table td {
+  padding: 8px;
+}
+.cadenceRows .table td:not(:nth-child(3)) {
+  white-space: nowrap;
+}
+.cadenceRows tr[data-selected="true"] {
+  background: var(--surface-2);
+}
 .filters select {
   max-width: 330px;
 }
@@ -48,6 +91,7 @@
   color: var(--accent);
 }
 .filters a,
+.table a,
 .disclosure summary {
   color: var(--accent);
   cursor: pointer;

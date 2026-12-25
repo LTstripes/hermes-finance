@@ -1,10 +1,11 @@
 """Independent analysis dimensions over counted rows. Never modifies the ledger."""
 
 from collections import Counter, defaultdict
+from decimal import Decimal, localcontext
 
 from sqlalchemy import select
 
-from hermes_finance.domain import RubleAmount
+from hermes_finance.domain import FINANCIAL_ROUNDING, RubleAmount
 from hermes_finance.persistence import (
     ExpenseEntry,
     SpendingCategory,
@@ -105,6 +106,10 @@ def _slice(row):
     if row["cadence"] in {"regular", "subscription"}:
         return "ordinary"
     return row["cadence"]
+
+
+def _can_set_cadence(row):
+    return row["value"] > 0 and not row["pending"] and _slice(row) == "unknown"
 
 
 def _breakdown(rows, known):
@@ -359,6 +364,7 @@ class LifeLedger:
                 entry_id=item["id"] if report else None,
                 date=item["date"].isoformat() if item["date"] else None,
                 value=value,
+                description=title,
                 base_category=item["category_name"],
                 expense_type=expense_type,
                 source_type=item["expense_type"],
@@ -465,12 +471,14 @@ class LifeLedger:
             [
                 key,
                 self.history.session.info.get("source_intake_epoch"),
+                self.history.coverage(key),
                 self.threshold,
                 self.labels.choices,
                 self.labels.names,
                 [
                     (
                         r["receipt"],
+                        r["description"],
                         r["alias"],
                         r["base_category"],
                         r["source_type"],
@@ -490,6 +498,43 @@ class LifeLedger:
             ]
         )
 
+    def impact(self, row):
+        """One decision covers a purchase and its linked refunds in this cash month."""
+        if (
+            row["reason"] == "refund"
+            and self.receipts[row["refund_receipt"]]["month"] == row["month"]
+        ):
+            return 0
+        return abs(row["value"]) + _sum(
+            r for r in self.refunds.get(row["receipt"], ()) if r["month"] == row["month"]
+        )
+
+    def coverage(self, key, selected=frozenset()):
+        """Absolute impact, separate from the signed ledger and source comparability."""
+        known = self.history.coverage(key)["diary"]["amount"] is not None
+        total = remaining = count = 0
+        for row in self.rows[key]:
+            impact = self.impact(row)
+            total += impact
+            if (
+                _slice(row) == "unknown"
+                and row["receipt"] not in selected
+                and not (row["reason"] == "refund" and row["refund_receipt"] in selected)
+            ):
+                remaining += impact
+                count += 1
+        covered = total - remaining
+        # Preserve small non-zero shares and remainders until the final display rounding.
+        with localcontext(rounding=FINANCIAL_ROUNDING):
+            percent = format(Decimal(covered) * 100 / total, "f") if known and total else None
+        return dict(
+            total=rub(total) if known else None,
+            covered=rub(covered) if known else None,
+            remaining=rub(remaining) if known else None,
+            remaining_count=count,
+            percent=percent,
+        )
+
     def editor(self, key):
         rows = self.rows[key]
         # Two or more distinct earlier months with the same observed amount.
@@ -504,11 +549,13 @@ class LifeLedger:
                 )
         output = []
         queue = []
+        by_impact = []
         for row in rows:
             item = {
                 k: row[k]
                 for k in (
                     "ref",
+                    "description",
                     "source",
                     "date",
                     "original",
@@ -542,6 +589,7 @@ class LifeLedger:
                 and unknown
             )
             large = value >= self.threshold
+            impact = self.impact(row) if unknown else 0
             if large or jump or unknown:
                 priority = (
                     0
@@ -553,12 +601,15 @@ class LifeLedger:
                     else 3
                 )
                 queue.append((priority, -abs(value), row["ref"]))
+                by_impact.append((not unknown, -impact, -abs(value), row["ref"]))
             output.append(
                 dict(
                     **item,
                     usual=rub(usual[2]) if jump else None,
                     large=large,
                     bucket=_slice(row),
+                    selectable=_can_set_cadence(row),
+                    impact=rub(impact),
                     amount=rub(row["value"]),
                     suggestions=suggestions,
                     recurring_hint=row["cadence"] == "unknown" and len(self.peers[row["peer"]]) > 1,
@@ -567,7 +618,9 @@ class LifeLedger:
         return dict(
             revision=self.revision(key),
             rows=output,
+            coverage=self.coverage(key),
             queue=[r[-1] for r in sorted(queue)],
+            impact_queue=[r[-1] for r in sorted(by_impact)],
             labels=self.labels.editor(),
             safe_labels=sorted(SAFE),
             mortgage_review=[
@@ -641,6 +694,40 @@ def _alias_preview(life, key, row, name):
     )
 
 
+def _set_cadence(life, key, change, *, preview):
+    refs = change["refs"]
+    if not refs or len(refs) != len(set(refs)):
+        raise ValueError("Выбери покупки без повторов.")
+    rows = []
+    for ref in refs:
+        row = life.refs.get(key + ":" + ref)
+        if not row or not _can_set_cadence(row):
+            raise ValueError(
+                "Вместе можно разметить только проведённые неразобранные покупки месяца."
+            )
+        rows.append(row)
+    if preview:
+        return dict(
+            amount=rub(_sum(rows)),
+            impact=rub(sum(life.impact(row) for row in rows)),
+            after=life.coverage(key, {row["receipt"] for row in rows}),
+            refunds=[
+                dict(month=r["month"], ref=r["ref"], amount=rub(r["value"]))
+                for row in rows
+                for r in life.refunds.get(row["receipt"], ())
+            ],
+        )
+    for row in rows:
+        mark = life.marks.get(row["receipt"])
+        if mark is None:
+            mark = DiaryMark(
+                receipt=row["receipt"], operation_id=row["operation_id"], entry_id=row["entry_id"]
+            )
+            life.history.session.add(mark)
+        # Never replay the editor's effective values over stored payment or category decisions.
+        mark.cadence = change["cadence"]
+
+
 def edit_analysis(session, month, change, *, preview=False):
     from hermes_finance.services.diary_analysis import DiaryHistory
 
@@ -649,7 +736,11 @@ def edit_analysis(session, month, change, *, preview=False):
     if change["revision"] != life.revision(month):
         raise diary.PreviewChanged("Расходы или пометки изменились. Перечитай разбор.")
     kind = change["kind"]
-    if kind == "threshold":
+    if kind == "cadence":
+        result = _set_cadence(life, month, change, preview=preview)
+        if preview:
+            return result
+    elif kind == "threshold":
         threshold = RubleAmount.from_api(change["amount"]).kopecks
         if not 1 <= threshold <= 9223372036854775807:
             raise ValueError("Задай положительный порог в рублях и копейках.")
