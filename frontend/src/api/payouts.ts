@@ -20,7 +20,7 @@ export type MonthPayoutRow = {
   actual: MoneyValue | null;
   net_received: MoneyValue | null;
   basis: "gross" | "net" | "announced";
-  status: "matched" | "adjusted" | "waiting" | "unknown" | "review";
+  status: "matched" | "adjusted" | "credit_matched" | "waiting" | "unknown" | "review";
   explanation: string;
   action: string | null;
 };

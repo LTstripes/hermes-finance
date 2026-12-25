@@ -10,6 +10,7 @@ const groups: Record<MonthPayoutRow["status"], string> = {
   review: "Стоит проверить",
   waiting: "Ждём зачисления",
   unknown: "Неполные данные",
+  credit_matched: "Сумма зачисления совпала",
   adjusted: "Сошлось после пересчёта",
   matched: "Сошлось по плану",
 };
@@ -17,7 +18,9 @@ const kinds = { coupon: "Купон", dividend: "Дивиденды", redemption
 const bases = { gross: "до налога", net: "после налога", announced: "объявленная сумма" };
 
 function PayoutRow({ row }: { row: MonthPayoutRow }) {
-  const separateNet = row.net_received?.amount !== row.actual?.amount ? row.net_received : null;
+  const creditOnly = row.status === "credit_matched";
+  const separateNet =
+    !creditOnly && row.net_received?.amount !== row.actual?.amount ? row.net_received : null;
   return (
     <li className={styles.row}>
       <div>
@@ -38,12 +41,14 @@ function PayoutRow({ row }: { row: MonthPayoutRow }) {
           <dd>{formatMoney(row.expected?.amount)}</dd>
         </div>
         <div>
-          <dt>Факт</dt>
-          <dd>{formatMoney(row.actual?.amount)}</dd>
+          <dt>{creditOnly ? "Зачислено" : "Факт"}</dt>
+          <dd>{formatMoney(creditOnly ? row.net_received?.amount : row.actual?.amount)}</dd>
         </div>
       </dl>
       <div className={styles.info}>
-        <span>{bases[row.basis]}</span>
+        <span>
+          {creditOnly && row.basis === "gross" ? "План и расчёт до налога" : bases[row.basis]}
+        </span>
         {row.planned_quantity != null && (
           <span>в плане {formatQuantity(row.planned_quantity)} шт.</span>
         )}

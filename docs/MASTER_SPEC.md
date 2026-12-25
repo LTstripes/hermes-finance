@@ -1525,6 +1525,13 @@ disputed rows first. A change in eligible quantity, a pending credit or
 insufficient evidence alone does not indicate an underpayment. Neither the
 folder check nor the comparison is a prerequisite for import or Close.
 
+For Alfa coupons the comparison can use the date of record printed in the
+accepted XML transfer. Show «Сумма зачисления совпала» when the posted amount
+equals the coupon calculated for the eligible quantity and the broker reports
+only the net credit. Label this amount «Зачислено» and keep tax verification
+separate. Explain conflicting dates or unverified sections in the statement
+for the month of record, which can precede the payment month.
+
 Manual persisted facts remain explicit Owner inputs. MyBroker supports the bounded accepted XML family, frozen filename/range/account authority and versioned S1 receipts. H0 is discovery; H1 supplies exact accepted source endpoints; H2 records independently reviewed dated crossings/coverage. None automatically reconstructs a complete ledger.
 
 Alfa PDF supports bounded historical realised payout events. It is not a generic portfolio/price/future-payout importer. Alfa Pro connectivity, current snapshot preview/apply, and reconciliation are retired by [#1036](https://github.com/LTstripes/hermes-finance/issues/1036). Previously accepted broker records remain readable through generic source handling; old snapshot/reconciliation URLs redirect to Data settings. T-Invest is the accepted market quote/future payout provider. MOEX identity/reference proof is bounded and explicit; official bond FACEUNIT proof is not a universal FX engine. C9 owns field-by-field authority, exact units, dates, revision and omission behavior.

@@ -335,6 +335,37 @@ const payoutCheck: MonthPayoutReview = {
 };
 
 describe("Сверка ожидаемых выплат", () => {
+  it.each([
+    ["gross", "План и расчёт до налога"],
+    ["announced", "объявленная сумма"],
+  ])("shows matching net credits separately for %s payments", async (basis, label) => {
+    const { fetchMock } = setup();
+    const user = userEvent.setup();
+    render(<UiV2MonthPayoutsSection context={contextFor(7, true)} />);
+    const toggle = await screen.findByText("Сверить ожидаемые выплаты");
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        ...payoutCheck,
+        rows: [
+          {
+            ...payoutCheckRow,
+            status: "credit_matched",
+            basis,
+            actual: null,
+            net_received: payoutCheckRow.expected,
+            explanation: "Начисление и налог отдельно не подтверждены.",
+          },
+        ],
+      }),
+    );
+    await user.click(toggle);
+    await user.click(await screen.findByText("Сумма зачисления совпала · 1"));
+    expect(screen.getByText(label)).toBeVisible();
+    expect(screen.getByText("Зачислено").nextElementSibling).toHaveTextContent("300 ₽");
+    expect(screen.getByText("Начисление и налог отдельно не подтверждены.")).toBeVisible();
+    expect(screen.queryByText(/Сошлось|Суммы напрямую не сравниваем/)).not.toBeInTheDocument();
+  });
+
   it("reads on demand in a closed month, separates recalculation, actual net and review", async () => {
     const { fetchMock } = setup();
     const user = userEvent.setup();

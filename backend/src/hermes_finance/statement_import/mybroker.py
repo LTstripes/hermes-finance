@@ -16,6 +16,8 @@ from datetime import date, datetime
 from decimal import Decimal
 from xml.etree import ElementTree as ET
 
+from hermes_finance.statement_import.investment_money import coupon_record_date
+
 PROVIDER = "alfa_mybroker"
 PARSER = "mybroker-s1-v2"
 # Optional, bounded grammar extension. Absence in an accepted receipt means the
@@ -60,7 +62,7 @@ def digest(value: object) -> str:
 
 
 def frozen_source_shape(fresh: dict, stored: dict) -> dict:
-    """Reproduce optional nominal and advisory-warning keys in frozen v2 facts.
+    """Reproduce optional nominals, warnings and coupon dates in frozen v2 facts.
 
     Exact-original checks remain the caller's responsibility. Missing saved keys
     mean the old grammar, never permission to promote a reattached nominal.
@@ -70,6 +72,10 @@ def frozen_source_shape(fresh: dict, stored: dict) -> dict:
     if fresh.get("parser") != PARSER or stored.get("parser") != PARSER:
         return fresh
     result = dict(fresh)
+    if "coupon_record_dates" not in stored:
+        result.pop("coupon_record_dates", None)
+    else:
+        result["coupon_record_dates"] = fresh.get("coupon_record_dates", {})
     # Advisory period warnings did not exist in older v2 receipts. Do not upgrade
     # their frozen shape during exact-original reattachment. Recorded warnings
     # still compare exactly, with an absent fresh key equivalent to an empty list.
@@ -506,6 +512,7 @@ def parse_mybroker(
         for i, row in enumerate(sections["Trades"].findall(path, NS)):
             trades.append(_trade(row, pending=pending, ordinal=i))
     money = []
+    coupon_dates = {}
     consumed_amounts = set()
     native_linkage_observed = False
     groups = sections["Trades2"].findall(
@@ -549,8 +556,12 @@ def parse_mybroker(
             )
             if not amounts:
                 raise MyBrokerError("money_row_invalid")
+            record = coupon_record_date(op.get("oper_type", ""), comment.get("comment", ""))
             for amount in amounts:
                 consumed_amounts.add(amount)
+                # Keep the accepted Money row and its posting date/fingerprint unchanged.
+                if record is not None:
+                    coupon_dates[str(len(money))] = record.isoformat()
                 money.append(
                     {
                         "section": "money",
@@ -628,6 +639,7 @@ def parse_mybroker(
         "endpoint_conflicts": sorted(endpoint_conflicts),
         "trades": trades,
         "money": money,
+        **({"coupon_record_dates": coupon_dates} if coupon_dates else {}),
         "section_inventory": {
             name: sum(1 for _ in root.find(f"m:{outer}", NS).iter()) - 2
             for outer, name in SECTIONS.items()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -65,6 +66,7 @@ class Receipt:
     unit: Decimal | None = None
     gross: int | None = None
     tax: int | None = None
+    record_conflict: bool = False
 
     @property
     def scope(self):
@@ -216,6 +218,23 @@ def _apply_terms(session, instruments, start, stamp, positions, plans):
                         plan.basis = "gross"
 
 
+def _coupon_dates(proof, flow_id, source_dates):
+    """Use only this coupon's occurrences after _payout_proof checked the sealed sources."""
+    for snapshot in proof["sources"]:
+        key = snapshot["import_id"]
+        if key not in source_dates:
+            document = json.loads(snapshot["source"]["normalized_json"])
+            source_dates[key] = document.get("coupon_record_dates", {})
+    dates = set()
+    for item in proof["occurrences"]:
+        if item["role"] != "coupon" or item["target_id"] != flow_id:
+            continue
+        value = source_dates[item["import_id"]].get(str(item["ordinal"]))
+        if value is not None:
+            dates.add(date.fromisoformat(value))
+    return dates
+
+
 def _receipts(session, start, end, accounts, instruments, plans):
     # Explicit, still-current settlement can cover a longer delay. A nearby
     # credit alone never changes the accepted attribution of such a receipt.
@@ -246,6 +265,7 @@ def _receipts(session, start, end, accounts, instruments, plans):
         return []
     typed = _statement_links(session)
     proofs = broker_money.latest_proofs(session)
+    source_dates = {}
     result = []
     for f in flows:
         instrument = instruments[f.instrument_id]
@@ -279,6 +299,15 @@ def _receipts(session, start, end, accounts, instruments, plans):
                 receipt.gross = revision.gross_amount_kopecks
                 # The legacy zero in the cash-flow record is not tax evidence.
                 receipt.tax = revision.tax_amount_kopecks if revision.tax_available else None
+        if receipt.current and kind == "broker_money" and f.flow_type == "coupon":
+            _, proof, _ = proofs[("coupon", f.id)]
+            dates = _coupon_dates(proof, f.id, source_dates)
+            if receipt.record:
+                dates.add(receipt.record)
+            if len(dates) > 1 or any(d > f.event_date for d in dates):
+                receipt.record_conflict = True
+            elif dates:
+                receipt.record = dates.pop()
         result.append(receipt)
     return result
 
@@ -365,8 +394,17 @@ def _review(session, row, plan, receipt, *, conflict, cutoff, instrument):
         return _explain(row, prefix + "Не подтверждены ISIN и валюта бумаги.")
     if plan.conflict:
         return _explain(row, prefix + "Источники плана расходятся, единая сумма не подтверждена.")
-    if receipt and receipt.record and plan.record and receipt.record != plan.record:
-        return _explain(row, prefix + "Дата фиксации в выписке расходится с условиями выплаты.")
+    if receipt and (
+        receipt.record_conflict
+        or (receipt.record and plan.record and receipt.record != plan.record)
+    ):
+        row["record_date"] = None
+        return _explain(
+            row,
+            prefix + "Дата фиксации в выписке противоречит другим данным выплаты.",
+            status="review",
+            action="Сверь дату фиксации в выписке и условиях выпуска.",
+        )
     record = receipt.record if receipt and receipt.record else plan.record
     row["record_date"] = record
     if not record:
@@ -385,7 +423,8 @@ def _review(session, row, plan, receipt, *, conflict, cutoff, instrument):
         )
     if record > plan.day:
         return _explain(row, prefix + "Дата фиксации позже ожидаемой выплаты.")
-    quantity = quantity_at_record(session, plan.scope[0], instrument, record)
+    entitlement = quantity_at_record(session, plan.scope[0], instrument, record)
+    quantity = entitlement.quantity
     direct = receipt and receipt.quantity is not None
     if direct:
         if quantity is not None and quantity != receipt.quantity:
@@ -397,6 +436,12 @@ def _review(session, row, plan, receipt, *, conflict, cutoff, instrument):
             )
         quantity = receipt.quantity
     if quantity is None:
+        if entitlement.unverified_sections:
+            return _explain(
+                row,
+                prefix + f"Не подтверждены все разделы брокерской выписки за {record:%m.%Y}. "
+                "Количество бумаг на дату фиксации неизвестно.",
+            )
         return _explain(
             row, prefix + "Нет полного подтверждения остатка и поставок на дату фиксации."
         )
@@ -436,6 +481,21 @@ def _review(session, row, plan, receipt, *, conflict, cutoff, instrument):
             row,
             reason
             + "Поступление по этому счёту не подтверждено. Возможны задержка или перевод на карту.",
+        )
+    # Equality of the posted amount is useful for either an announced rate
+    # or a dated gross schedule. It cannot prove a tax amount or settle a plan.
+    if (
+        receipt.gross is None
+        and receipt.tax is None
+        and receipt.flow.flow_type == "coupon"
+        and receipt.flow.amount_basis == "broker_statement_net_v1"
+        and expected > 0
+        and receipt.flow.net_amount_kopecks == expected
+    ):
+        return _explain(
+            row,
+            prefix + reason + "Начисление до налога и удержание отдельно не подтверждены.",
+            status="credit_matched",
         )
     if row["basis"] == "announced":
         return _explain(
@@ -556,10 +616,13 @@ def payout_review(session, month_id, *, today):
         row.update(
             net_received=_money(f.net_amount_kopecks),
             actual=_money(f.net_amount_kopecks),
-            record_date=r.record,
-            eligible_quantity=_qty(r.quantity),
+            record_date=None if r.record_conflict else r.record,
+            eligible_quantity=None if r.record_conflict else _qty(r.quantity),
         )
         reason = "Нет однозначного плана на этот счёт."
+        if r.record_conflict:
+            rows.append(_explain(row, "Противоречивые даты фиксации в выписках.", status="review"))
+            continue
         if r.paid or len(by_receipt[f.id]) == 1:
             reason = "Возможна выплата по плану другого периода."
         rows.append(_explain(row, f"Зачисление {f.event_date:%d.%m.%Y}. " + reason))

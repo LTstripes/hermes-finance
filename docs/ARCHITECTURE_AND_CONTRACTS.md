@@ -4390,8 +4390,9 @@ incoming-account-cash candidates, and exact negative `НКД по сделке`.
 recognition is bounded to 4096 characters. Per the
 [Integrator source-shape finding](https://github.com/LTstripes/hermes-finance/pull/784#issuecomment-6110094535),
 the coupon suffix is exactly `д.ф.DD.MM.YY`. Calendar validity uses a fixed
-Gregorian 2000–2099 validation anchor, with no `%y` pivot and no narrative-date
-value returned or used as financial evidence. Four-digit, partial and invalid
+Gregorian 2000–2099 validation anchor, with no `%y` pivot. The candidate
+adapter returns no narrative date. See the narrower advisory coupon record
+date contract in #1524 below. Four-digit, partial and invalid
 calendar forms remain unsupported. This shape check never replaces the actual
 posted `settlement_date`. Placeholder issuer/bank/token
 values never become instrument, owner, trade or economic identities. Unknown
@@ -14110,6 +14111,23 @@ supply the quantity. Otherwise verify delivery dates and quantities against
 the source positions and the confirmed record date. A schedule may include
 `record_date` on each payment. Omission preserves legacy payments and does
 not change valuation or yield. A payment date alone cannot establish entitlement.
+
+For #1524, newly parsed MyBroker v2 documents may include `coupon_record_dates`,
+a mapping from stringified zero-based Money ordinals to ISO dates. Accept only
+a complete supported Alfa coupon security narrative on a `Перевод` with
+`д.ф.ДД.ММ.ГГ` (2000–2099). Discard the text. Preserve the posting date,
+Money fingerprints and the frozen absence of this field on legacy replay.
+Use a date only for the exact coupon target's occurrences after checking current
+source ownership and account binding. Conflicting XML, depository or schedule
+dates and dates after the credit cannot establish a match. Missing dates can
+still be supplied by the depository or the dated schedule. Unverified sections
+of the record month still prevent a delivery-based quantity.
+
+For a current net-only broker coupon, `credit_matched` means that a positive
+per-unit calculation for the confirmed quantity equals `net_received` in
+integer kopecks. Retain the plan basis (gross or announced), null `actual`
+and unknown withholding. A different net amount alone proves no shortfall.
+This status provides no settlement, tax, import, valuation or Close authority.
 
 The advisory comparison distinguishes coupons, dividends and principal.
 Show a known net credit separately if the forecast has no comparable tax
