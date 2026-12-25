@@ -869,6 +869,7 @@ def bond_report(
                     prior.get((p.account_id, i.id)),
                     rows,
                     as_of,
+                    provider_terms=reference,
                     today=today,
                     checked=rating_checked,
                     due=due,

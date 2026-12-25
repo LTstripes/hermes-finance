@@ -124,6 +124,11 @@ def extend_valuation_schema(schema):
             evaluated_on=day,
             rating_checked_on=nullable_day,
             previous_price_date=nullable_day,
+            comparison_basis={"enum": ["independent_quotes", "position_prices", None]},
+            clean_price_change_percent={
+                "type": ["string", "null"],
+                "pattern": r"^-?[0-9]+\.[0-9]{4}$",
+            },
             clean_price_drop_percent={"type": ["string", "null"], "pattern": r"^[0-9]+\.[0-9]{4}$"},
             early_rating_check={"type": ["boolean", "null"]},
             reason_codes=reasons,

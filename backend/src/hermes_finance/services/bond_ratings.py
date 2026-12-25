@@ -10,6 +10,7 @@ from sqlalchemy import select
 from hermes_finance.persistence import PositionSnapshot, ReportingMonth
 from hermes_finance.services.bond_terms import applicable, fact_value
 from hermes_finance.services.bond_valuation import bond_price_basis, exact_dirty_price, quote_total
+from hermes_finance.services.source_native import NATIVE_SOURCE
 
 # Omitted by older clients and headless exports. Only an explicit choice means off.
 DropThreshold = Annotated[int, Field(ge=1, le=100)] | Literal["off"] | None
@@ -69,54 +70,115 @@ def preceding_positions(session, month, instruments):
     return previous, {(p.account_id, p.instrument_id): p for p in rows}
 
 
-def _clean(pos, month, basis, terms):
-    """Match evidence, not the reported position total. Keep sub-kopeck quotes unrounded."""
-    key = "quote." + str(month.snapshot_date)
-    raw = terms.get(key)
-    nominal = basis["nominal_kopecks"]
-    if (
-        basis["reason_codes"]
-        or not nominal
-        or not basis["clean_unit_kopecks"]
-        or pos.price_carry_reason not in (None, "verified_date")
-        or pos.price_date != month.snapshot_date
+def _clean(pos, basis, quote):
+    """Use exact quotes, checking all comparable evidence without filling a position gap."""
+    reasons = basis["reason_codes"]
+    if "quote_conflict" in reasons:
+        return None, "quote_conflict"
+    if reasons and not (
+        reasons in (["bond_valuation_basis_unknown"], ["statement_unconfirmed"])
+        and pos.price_source == NATIVE_SOURCE
+        and pos.bond_nkd_basis == "unknown"
+        and pos.market_price_per_unit_kopecks is None
+        and pos.accrued_interest_kopecks is None
     ):
-        return None
-    source = (basis["source"], basis["currency"], basis["basis"], nominal)
-    if raw:
-        quote = fact_value(raw)
-        dirty = exact_dirty_price(quote, nominal)
-        nkd = quote.get("accrued_unit_kopecks")
-        if not dirty or nkd is None or dirty <= nkd:
-            return None
-        clean = dirty - nkd
-        if (
-            clean.to_integral_value(rounding=ROUND_HALF_UP) != basis["clean_unit_kopecks"]
-            or nkd != basis["accrued_unit_kopecks"]
-            or quote_total(dirty, pos.quantity) != basis["full_value_kopecks"]
-        ):
-            return None
-        return source + (raw.source, quote["unit"], quote["basis"]), clean
-    return source, Decimal(basis["clean_unit_kopecks"])
+        return None, reasons[0]
+    if not quote:
+        if reasons:
+            return None, "dated_quote_missing"
+        if not basis["clean_unit_kopecks"]:
+            return None, "prices_not_comparable"
+        return Decimal(basis["clean_unit_kopecks"]), None
+    dirty = exact_dirty_price(quote, basis["nominal_kopecks"])
+    nkd = quote.get("accrued_unit_kopecks")
+    if nkd is None:
+        return None, "accrued_interest_missing"
+    if not dirty or dirty <= nkd:
+        return None, "prices_not_comparable"
+    clean = dirty - nkd
+    if reasons:
+        # An explicit convention is checkable even when the statement link is unconfirmed.
+        # A bare reported total supplies neither a price nor an accrued-interest convention.
+        convention = quote.get("statement_basis")
+        if convention:
+            reported = dirty if convention == "included" else clean
+            if quote_total(reported, pos.quantity) != pos.market_value_kopecks:
+                return None, "quote_conflict"
+    elif (
+        clean.to_integral_value(rounding=ROUND_HALF_UP) != basis["clean_unit_kopecks"]
+        or nkd != basis["accrued_unit_kopecks"]
+        or quote_total(dirty, pos.quantity) != basis["full_value_kopecks"]
+    ):
+        return None, "quote_conflict"
+    return clean, None
 
 
-def _clean_drop(session, pos, inst, month, basis, previous, opening, rows, as_of):
+def _clean_change(session, pos, inst, month, basis, previous, opening, rows, as_of, provider_terms):
     if not opening:
-        return None, "previous_snapshot_missing"
+        return None, None, "previous_snapshot_missing"
     first = applicable(rows, previous.snapshot_date)
     if any(
         "amortization" not in facts or fact_value(facts["amortization"]) is not False
         for facts in (first, as_of)
     ):
-        return None, "amortization_or_missing_terms"
+        return None, None, "amortization_or_missing_terms"
+    if any(
+        provider_terms[key] != fact_value(facts[key])
+        for facts in (first, as_of)
+        for key in ("amortization", "currency", "nominal_kopecks")
+        if key in provider_terms and key in facts
+    ):
+        return None, None, "reference_conflict"
     start = bond_price_basis(session, opening, previous, instrument=inst)
-    before = _clean(opening, previous, start, first)
-    after = _clean(pos, month, basis, as_of)
-    if not before or not after or before[0] != after[0]:
-        return None, "prices_not_comparable"
+    earlier = first.get("quote." + str(previous.snapshot_date))
+    later = as_of.get("quote." + str(month.snapshot_date))
+    if any(
+        p.price_carry_reason not in (None, "verified_date") or p.price_date != m.snapshot_date
+        for p, m in ((opening, previous), (pos, month))
+    ):
+        gap = "price_date_or_quantity_unverified" if earlier or later else "prices_not_comparable"
+        return None, None, gap
+    if (
+        not start["nominal_kopecks"]
+        or start["nominal_kopecks"] != basis["nominal_kopecks"]
+        or start["currency"] != basis["currency"]
+    ):
+        gap = "nominal_or_currency_mismatch" if earlier or later else "prices_not_comparable"
+        return None, None, gap
+    if bool(earlier) != bool(later):
+        return None, None, "dated_quote_missing"
+    old_quote = fact_value(earlier) if earlier else None
+    new_quote = fact_value(later) if later else None
+    if earlier and (
+        earlier.source != later.source
+        or old_quote["unit"] != new_quote["unit"]
+        or old_quote["basis"] != new_quote["basis"]
+    ):
+        return None, None, "quote_basis_mismatch"
     with localcontext() as ctx:
         ctx.prec = 80
-        return max(Decimal(0), (before[1] - after[1]) * 100 / before[1]), None
+        before, gap = _clean(opening, start, old_quote)
+        if gap:
+            return None, None, gap
+        after, gap = _clean(pos, basis, new_quote)
+        if gap:
+            return None, None, gap
+        # A gap at either end can only be bridged by *two* comparable independent quotes.
+        if start["reason_codes"] or basis["reason_codes"]:
+            comparison = "independent_quotes"
+        elif start["source"] != basis["source"] or start["basis"] != basis["basis"]:
+            return None, None, "prices_not_comparable"
+        else:
+            comparison = "position_prices"
+        return (after - before) * 100 / before, comparison, None
+
+
+def _percent(value):
+    if value is None:
+        return None
+    with localcontext() as ctx:
+        ctx.prec = 80
+        return str(value.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP) or Decimal("0.0000"))
 
 
 def _signal_status(threshold, drop, month, today, checked, due):
@@ -152,23 +214,25 @@ def price_signal(
     rows,
     as_of,
     *,
+    provider_terms,
     today,
     checked,
     due,
     threshold: DropThreshold,
 ):
-    drop, gap = _clean_drop(session, pos, inst, month, basis, previous, opening, rows, as_of)
+    change, comparison, gap = _clean_change(
+        session, pos, inst, month, basis, previous, opening, rows, as_of, provider_terms
+    )
+    drop = max(Decimal(0), change.copy_negate()) if change is not None else None
     status, early = _signal_status(threshold, drop, month, today, checked, due)
     return {
         "status": status,
         "evaluated_on": str(today),
         "rating_checked_on": str(checked) if checked else None,
         "previous_price_date": str(opening.price_date) if drop is not None else None,
-        "clean_price_drop_percent": (
-            str(drop.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
-            if drop is not None
-            else None
-        ),
+        "comparison_basis": comparison,
+        "clean_price_change_percent": _percent(change),
+        "clean_price_drop_percent": _percent(drop),
         "early_rating_check": early,
         "reason_codes": [gap] if gap else [],
     }
