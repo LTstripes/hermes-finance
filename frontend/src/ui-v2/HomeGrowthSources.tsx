@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { HomeCapitalStrip } from "./HomeCapitalStrip";
 import { Link } from "react-router";
 import { useDiaryBasis } from "./DiaryBasis";
 import { goldGaps } from "./capitalPerformanceCopy";
@@ -115,13 +116,16 @@ export function HomeGrowthSources({
   const diary =
     context && context.month === comparison.current?.snapshot_date.slice(0, 7) ? context : null;
   const { controls, adjusted } = useDiaryBasis(diary);
+  if (!comparison.current) return null;
+  const props = { current: comparison.current, previous: comparison.previous, comparison };
+  const status = (message: ReactNode) => <HomeCapitalStrip {...props} message={message} />;
   if (!adjacent)
-    return <p className={styles.note}>Для разбивки нужны снимки на конец двух соседних месяцев.</p>;
+    return status(<span>Для разбивки нужны снимки на конец двух соседних месяцев.</span>);
   if (!painted || query.isFetching)
-    return (
+    return status(
       <p className={styles.note} role="status">
         Уточняем причины изменения…
-      </p>
+      </p>,
     );
 
   const full = isQueryReady(query) ? query.data : undefined;
@@ -146,20 +150,20 @@ export function HomeGrowthSources({
           flow.start.amount !== comparison.previous?.liquid_capital_net?.amount ||
           flow.end.amount !== comparison.current?.liquid_capital_net?.amount)))
   )
-    return (
-      <p className={styles.note}>Данные отчётов не совпадают. Нажми «Обновить» вверху страницы.</p>
+    return status(
+      <p className={styles.note}>Данные отчётов не совпадают. Нажми «Обновить» вверху страницы.</p>,
     );
   if (!full || !change)
-    return (
+    return status(
       <p className={styles.returnsRetry}>
         Разбивка временно недоступна.{" "}
         <button type="button" onClick={() => void query.refetch()}>
           Повторить
         </button>
-      </p>
+      </p>,
     );
   if (!sources || flow?.basis !== "monthly_flow_v1" || !flow.investment_valuation_difference)
-    return <p className={styles.note}>Нет разбивки за месяц.</p>;
+    return status(<span>Нет разбивки за месяц.</span>);
 
   const market = flow.investment_market_change;
   const gold = flow.physical_gold_revaluation;
@@ -195,97 +199,105 @@ export function HomeGrowthSources({
   ];
 
   return (
-    <div className={styles.growth}>
-      {controls}
-      <dl aria-live="polite">
-        <dt>
-          Накопления{" "}
-          <HelpTip label="Как разделены накопления и инвестиции">
-            Накопления — доходы без пассивных выплат минус внесённые расходы. Переводы между своими
-            счетами не влияют на итог. Пассивный доход в расчёте включает проценты, дивиденды и
-            купоны. Изменение стоимости брокерских счетов рассчитано без повторного учёта этих
-            выплат. Прочерк означает, что оценка пока неизвестна.
-          </HelpTip>
-        </dt>
-        <dd data-tone={moneyTone(savings)}>{delta(savings)}</dd>
-        {passive ? (
-          <>
-            <dt>Учтённый пассивный доход</dt>
-            <dd data-tone={moneyTone(passive)}>{delta(passive)}</dd>
-            {[
-              { label: "Переоценка золота", component: gold },
-              { label: "Брокерские счета без выплат", component: market },
-            ].map(({ label, component }) => {
-              const value = valuation(component);
-              if (component.amount && !component.items.length && moneyTone(value) === "neutral")
-                return null;
-              return (
-                <Fragment key={label}>
-                  <dt>
-                    {label}
-                    {!component.amount && value && " · известная часть"}
-                  </dt>
-                  <dd data-tone={moneyTone(value)}>{delta(value, "—")}</dd>
-                </Fragment>
-              );
-            })}
-          </>
-        ) : (
-          <>
-            <dt>Инвестиции и пассивный доход</dt>
-            <dd data-tone={moneyTone(investments)}>{unknown ? "—" : delta(investments)}</dd>
-          </>
-        )}
-        {basis.amount === null || moneyTone(basis.amount) !== "neutral" ? (
-          <>
-            <dt>
-              Разница оценки
-              {basis.amount === null && (knownBasis ? " · известная часть" : " · нет данных")}
-            </dt>
-            <dd>{delta(knownBasis, "—")}</dd>
-          </>
-        ) : null}
-        {moneyTone(residual) !== "neutral" || adjusted ? (
-          <>
-            <dt>Не объяснено</dt>
-            <dd>{delta(residual)}</dd>
-          </>
-        ) : null}
-      </dl>
-      {diary && (adjusted || diary.status !== "available") ? (
-        <p className={styles.note}>
-          {adjusted
-            ? `Разница расходов ${delta(adjusted.expense_delta)}. ${diary.partial ? "Неполный период. " : ""}Капитал прежний.`
-            : diary.status === "pending"
-              ? "В дневнике есть платежи в обработке."
-              : "В дневнике есть спорные расходы."}{" "}
-          {validMonth(diary.month) && (
-            <Link className={styles.link} to={monthPath(diary.month)}>
-              К расходам
-            </Link>
-          )}
-        </p>
-      ) : null}
-      {partial || estimate ? (
-        <p className={styles.note}>
-          {passive && missing.length ? (
-            `Переоценка ${missing.join(" и ")} учтена не полностью. Остаток может включать эту разницу.`
+    <HomeCapitalStrip
+      {...props}
+      partial={partial}
+      estimate={estimate}
+      diary={!!adjusted}
+      savings={savings}
+      assets={unknown ? null : investments}
+      residual={residual}
+    >
+      <div className={styles.growth}>
+        {controls}
+        <dl aria-live="polite">
+          <dt>
+            Накопления{" "}
+            <HelpTip label="Как разделены накопления и инвестиции">
+              Накопления — доходы без пассивных выплат минус внесённые расходы. Переводы между
+              своими счетами не влияют на итог. Пассивный доход в расчёте включает проценты,
+              дивиденды и купоны. Изменение стоимости брокерских счетов рассчитано без повторного
+              учёта этих выплат. Прочерк означает, что оценка пока неизвестна.
+            </HelpTip>
+          </dt>
+          <dd data-tone={moneyTone(savings)}>{delta(savings)}</dd>
+          {passive ? (
+            <>
+              <dt>Учтённый пассивный доход</dt>
+              <dd data-tone={moneyTone(passive)}>{delta(passive)}</dd>
+              {[
+                { label: "Переоценка золота", component: gold },
+                { label: "Брокерские счета без выплат", component: market },
+              ].map(({ label, component }) => {
+                const value = valuation(component);
+                if (component.amount && !component.items.length && moneyTone(value) === "neutral")
+                  return null;
+                return (
+                  <Fragment key={label}>
+                    <dt>
+                      {label}
+                      {!component.amount && value && " · известная часть"}
+                    </dt>
+                    <dd data-tone={moneyTone(value)}>{delta(value, "—")}</dd>
+                  </Fragment>
+                );
+              })}
+            </>
           ) : (
             <>
-              {unknown
-                ? "Результат инвестиций неизвестен"
-                : partial
-                  ? "Известная часть результата инвестиций"
-                  : "Инвестиции по оценке из выписок"}
-              {partial && estimate ? " · по оценке" : ""}.
-              {missing.length ? ` Нет переоценки ${missing.join(" и ")}.` : ""}
+              <dt>Инвестиции и пассивный доход</dt>
+              <dd data-tone={moneyTone(investments)}>{unknown ? "—" : delta(investments)}</dd>
             </>
           )}
-        </p>
-      ) : null}
-      {rows.length > 0 && full.current && (partial || estimate || !basis.amount) && (
-        <InvestmentDetails rows={rows} month={full.current} />
-      )}
-    </div>
+          {basis.amount === null || moneyTone(basis.amount) !== "neutral" ? (
+            <>
+              <dt>
+                Разница оценки
+                {basis.amount === null && (knownBasis ? " · известная часть" : " · нет данных")}
+              </dt>
+              <dd>{delta(knownBasis, "—")}</dd>
+            </>
+          ) : null}
+          {moneyTone(residual) !== "neutral" || adjusted ? (
+            <>
+              <dt>Не объяснено</dt>
+              <dd>{delta(residual)}</dd>
+            </>
+          ) : null}
+        </dl>
+        {diary && (adjusted || diary.status !== "available") ? (
+          <p className={styles.note}>
+            {adjusted
+              ? `Разница расходов ${delta(adjusted.expense_delta)}. ${diary.partial ? "Неполный период. " : ""}Капитал прежний.`
+              : diary.status === "pending"
+                ? "В дневнике есть платежи в обработке."
+                : "В дневнике есть спорные расходы."}{" "}
+            {validMonth(diary.month) && (
+              <Link className={styles.link} to={monthPath(diary.month)}>
+                К расходам
+              </Link>
+            )}
+          </p>
+        ) : null}
+        {partial || estimate ? (
+          <p className={styles.note}>
+            {passive && missing.length ? (
+              `Переоценка ${missing.join(" и ")} учтена не полностью. Остаток может включать эту разницу.`
+            ) : (
+              <>
+                {unknown
+                  ? "Результат инвестиций неизвестен"
+                  : partial
+                    ? "Известная часть результата инвестиций"
+                    : "Инвестиции по оценке из выписок"}
+                {partial && estimate ? " · по оценке" : ""}.
+                {missing.length ? ` Нет переоценки ${missing.join(" и ")}.` : ""}
+              </>
+            )}
+          </p>
+        ) : null}
+        {rows.length > 0 && full.current && <InvestmentDetails rows={rows} month={full.current} />}
+      </div>
+    </HomeCapitalStrip>
   );
 }

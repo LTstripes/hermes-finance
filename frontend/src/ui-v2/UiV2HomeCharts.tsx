@@ -7,7 +7,6 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
-  LabelList,
   ReferenceLine,
   XAxis,
   YAxis,
@@ -15,23 +14,23 @@ import {
 
 import { ChartSelection } from "../components/charts/ChartSelection";
 import { CssResponsiveContainer as ResponsiveContainer } from "../components/charts/CssResponsiveContainer";
-import { toKopecks } from "../lib/money";
-import { formatMoney } from "../lib/format";
+import type { TotalIncomePoint } from "../api/totalIncome";
+import type { MoneyValue } from "../api/types";
+import { moneyToChartNumber } from "../lib/money";
+import { moneyText } from "./valueFormat";
+import { formatMoney, formatMonth, shortMonthLabel } from "../lib/format";
 import { rubleAxisTick } from "./rubleAxis";
 import styles from "./UiV2Home.module.css";
 
 // Coordinates are lossy. Exact amounts and tooltip labels stay on the original DTO.
 const C = {
   accent: "var(--accent)",
-  accentSoft: "color-mix(in srgb, var(--accent) 42%, var(--surface))",
   ink: "var(--ink)",
   ink2: "var(--ink-2)",
   muted: "var(--muted)",
   faint: "var(--faint)",
   line2: "var(--line-2)",
   pos: "var(--pos)",
-  neg: "var(--neg)",
-  base: "var(--faint)",
   surface: "var(--surface)",
 };
 
@@ -40,14 +39,6 @@ const TICK = { fontSize: 11, fill: C.muted };
 /** Short chart label: "5,2 млн", "128 тыс", "634". */
 export function shortRub(value: number): string {
   return rubleAxisTick(value).replace(/\s?₽$/, "").replace("тыс.", "тыс");
-}
-
-/** Whole-ruble bar labels; round the source string HALF_UP before compact display. */
-export function shortWholeRub(amount: string, signed = false): string {
-  const kopecks = toKopecks(amount);
-  const rubles = ((kopecks < 0n ? -kopecks : kopecks) + 50n) / 100n;
-  const sign = rubles === 0n ? "" : kopecks < 0n ? "−" : signed ? "+" : "";
-  return `${sign}${shortRub(Number(rubles))}`;
 }
 
 export type CapitalChartPoint = {
@@ -92,42 +83,14 @@ export function niceAxis(
   return { domain: [first, last], ticks };
 }
 
-function moneyMark(point: CapitalChartPoint, destination: "capital" | "income") {
-  const content = (
-    <>
-      <span>
-        {point.fullLabel}
-        {point.partial ? " · частично" : ""}
-      </span>
-      <strong className="money">
-        {point.amount === null ? "Нет данных" : formatMoney(point.amount)}
-      </strong>
-    </>
-  );
-  return {
-    key: point.key,
-    label: point.fullLabel,
-    content,
-    detail:
-      point.reportId && point.amount !== null ? (
-        <>
-          {content}
-          {destination === "income" ? (
-            <Link to={`/v2/income?month=${point.reportId}`}>Источники дохода за месяц →</Link>
-          ) : (
-            <Link to={`/v2/capital/allocation?month=${point.reportId}`}>
-              Распределение активов за месяц →
-            </Link>
-          )}
-        </>
-      ) : undefined,
-  };
-}
-
 export function CapitalAreaChart({
   data,
   goal,
+  selected,
+  onSelect,
 }: {
+  selected: number;
+  onSelect: (report: number) => void;
   data: CapitalChartPoint[];
   goal: { value: number; label: string } | null;
 }) {
@@ -140,7 +103,6 @@ export function CapitalAreaChart({
     ? niceAxis(values, showGoal ? goal.value : null, bottom <= 0)
     : { domain: [0, 1] as [number, number], ticks: [0, 1] };
   const domain = axis.domain;
-  const lastIndex = data.reduce((last, point, index) => (point.value === null ? last : index), -1);
 
   function renderDot(
     active: number,
@@ -150,7 +112,7 @@ export function CapitalAreaChart({
     if (cx == null || cy == null || data[index ?? -1]?.value == null) {
       return <g key={`dot-${index}`} />;
     }
-    const last = index === lastIndex;
+    const last = data[index ?? -1]?.reportId === selected;
     return (
       <g key={`dot-${index}`} data-chart-mark="" opacity={active < 0 || active === index ? 1 : 0.5}>
         <circle
@@ -163,15 +125,15 @@ export function CapitalAreaChart({
         />
         {last ? (
           <text
-            x={cx - 8}
+            x={cx + (index === 0 ? 8 : -8)}
             y={cy - 12}
-            textAnchor="end"
+            textAnchor={index === 0 ? "start" : "end"}
             fill={C.ink}
             fontSize={12}
             fontWeight={600}
             className={styles.svgNum}
           >
-            {shortRub(data[lastIndex].value ?? 0)}
+            {shortRub(data[index ?? -1].value ?? 0)}
           </text>
         ) : null}
       </g>
@@ -182,10 +144,28 @@ export function CapitalAreaChart({
     <ChartSelection
       label="Динамика капитала"
       inset={{ left: 58, right: 12, top: 18, bottom: 30 }}
-      marks={data.map((point) => moneyMark(point, "capital"))}
+      marks={data.map((point) => ({
+        key: point.key,
+        label: point.fullLabel,
+        content: (
+          <>
+            <span>
+              {point.fullLabel}
+              {point.partial && " · частично"}
+            </span>
+            <strong className="money">
+              {point.amount === null ? "Нет данных" : formatMoney(point.amount)}
+            </strong>
+          </>
+        ),
+      }))}
+      onSelect={(index) => {
+        const id = data[index]?.reportId;
+        if (id) onSelect(id);
+      }}
     >
       {(active) => (
-        <ResponsiveContainer height={236}>
+        <ResponsiveContainer height={217}>
           <AreaChart
             accessibilityLayer={false}
             data={data}
@@ -252,250 +232,144 @@ export function CapitalAreaChart({
   );
 }
 
-export type PassiveChartPoint = {
-  reportId: number;
-  key: string;
-  label: string;
-  fullLabel: string;
-  amount: string;
-  value: number;
-};
+const layers = [
+  ["salary_actual", "Зарплата", "var(--c-bond)"],
+  ["bonus_net", "Премия", "var(--c-dep)"],
+  ["passive_actual", "Пассивный доход", "var(--pos)"],
+] as const;
 
-export function PassiveBarsChart({
-  data,
+function geometry(value: MoneyValue | null) {
+  return value == null ? null : moneyToChartNumber(value.amount);
+}
+
+export function IncomeBarsChart({
+  points,
+  passive,
   average,
-  goal,
+  label,
 }: {
-  data: PassiveChartPoint[];
-  average: number | null;
-  goal: number | null;
-}) {
-  const values = data.map((point) => point.value);
-  const axis = niceAxis([0, ...values, average ?? 0], goal, true);
-  const lastIndex = data.length - 1;
-  return (
-    <ChartSelection
-      label="Пассивный доход по месяцам"
-      columns
-      inset={{ left: 58, right: 8, top: 20, bottom: 30 }}
-      marks={data.map((point) => moneyMark(point, "income"))}
-    >
-      {(active) => (
-        <ResponsiveContainer height={200}>
-          <BarChart
-            accessibilityLayer={false}
-            data={data}
-            margin={{ bottom: 0, left: 0, right: 8, top: 20 }}
-          >
-            <CartesianGrid stroke={C.line2} vertical={false} />
-            <XAxis
-              axisLine={false}
-              dataKey="label"
-              interval="preserveStartEnd"
-              tick={TICK}
-              tickLine={false}
-              tickMargin={8}
-            />
-            <YAxis
-              axisLine={false}
-              domain={axis.domain}
-              tick={TICK}
-              tickFormatter={(value: number) => (value === 0 ? "0" : shortRub(value))}
-              tickLine={false}
-              ticks={axis.ticks}
-              width={58}
-            />
-
-            <Bar dataKey="value" isAnimationActive={false} maxBarSize={48} radius={[5, 5, 0, 0]}>
-              {data.map((point, index) => (
-                <Cell
-                  fill={index === lastIndex || index === active ? C.accent : C.accentSoft}
-                  opacity={active < 0 || active === index ? 1 : 0.55}
-                  key={point.key}
-                />
-              ))}
-              <LabelList
-                content={(props) => {
-                  const { x, y, width, index } = props as {
-                    x?: number;
-                    y?: number;
-                    width?: number;
-                    index?: number;
-                  };
-                  if (index !== lastIndex || x == null || y == null || width == null) return null;
-                  return (
-                    <text
-                      x={Number(x) + Number(width) / 2}
-                      y={Number(y) - 6}
-                      textAnchor="middle"
-                      fill={C.ink}
-                      fontSize={11}
-                      fontWeight={600}
-                      className={styles.svgNum}
-                    >
-                      {shortRub(data[lastIndex].value)}
-                    </text>
-                  );
-                }}
-              />
-            </Bar>
-            {average !== null ? (
-              <ReferenceLine stroke={C.ink2} strokeWidth={1.5} y={average} />
-            ) : null}
-            {goal !== null ? (
-              <ReferenceLine stroke={C.faint} strokeDasharray="5 5" strokeWidth={1.5} y={goal} />
-            ) : null}
-          </BarChart>
-        </ResponsiveContainer>
-      )}
-    </ChartSelection>
-  );
-}
-
-export type WaterfallStep = {
-  key: string;
+  points: TotalIncomePoint[];
+  passive: boolean;
+  average: MoneyValue | null;
   label: string;
-  kind: "start" | "end" | "step";
-  /** Lossy chart coordinate of the signed step or endpoint. */
-  value: number;
-  text: string;
-  detail: string;
-};
-
-/** Up to two lines of a category label, each shortened to fit a narrow column. */
-function WaterfallTick(props: { x?: number; y?: number; payload?: { value?: string } }) {
-  const { x = 0, y = 0, payload } = props;
-  const words = String(payload?.value ?? "").split(/\s+/);
-  const lines: string[] = [];
-  for (const word of words) {
-    const last = lines.length - 1;
-    if (last >= 0 && `${lines[last]} ${word}`.length <= 10) lines[last] = `${lines[last]} ${word}`;
-    else lines.push(word);
-  }
-  const shown = lines.slice(0, 2).map((line, index, all) => {
-    const clipped = line.length > 10 ? `${line.slice(0, 9)}…` : line;
-    return index === all.length - 1 && lines.length > 2 && !clipped.endsWith("…")
-      ? `${clipped}…`
-      : clipped;
-  });
-  return (
-    <text fill={C.muted} fontSize={11} textAnchor="middle" x={x} y={y + 4}>
-      {shown.map((line, index) => (
-        <tspan dy={index === 0 ? 8 : 13} key={line} x={x}>
-          {line}
-        </tspan>
-      ))}
-    </text>
-  );
-}
-
-export function CapitalWaterfallChart({ steps }: { steps: WaterfallStep[] }) {
-  // Only plain fields go into chart rows: Recharts forwards row keys to SVG.
-  let running = 0;
-  const levels: number[] = [];
-  const spans = steps.map((step) => {
-    if (step.kind === "step") {
-      const start = running;
-      running += step.value;
-      levels.push(start, running);
-      return { start, end: running };
-    }
-    running = step.value;
-    levels.push(step.value);
-    return { start: null, end: step.value };
-  });
-  const lo = Math.min(...levels);
-  const hi = Math.max(...levels);
-  const span = hi - lo || Math.abs(hi) * 0.05 || 1;
-  const floor = lo - span * 0.9;
-  const ceiling = hi + span * 0.12;
-  const data = steps.map((step, index) => ({
-    key: step.key,
-    label: step.label,
-    kind: step.kind,
-    value: step.value,
-    text: step.text,
-    range: [spans[index].start ?? floor, spans[index].end],
+}) {
+  const visible = passive ? layers.slice(2) : layers;
+  const data = points.map((point) => ({
+    id: point.reporting_month_id,
+    label: shortMonthLabel(point.year, point.month, false),
+    salary_actual: geometry(point.salary_actual),
+    bonus_net: geometry(point.bonus_net),
+    passive_actual: geometry(point.passive_actual),
   }));
-  const fill = (bar: (typeof data)[number]) =>
-    bar.kind === "start" ? C.base : bar.kind === "end" ? C.accent : bar.value < 0 ? C.neg : C.pos;
+  const mean = geometry(average);
   return (
-    <ChartSelection
-      label="Изменение капитала"
-      columns
-      inset={{ left: 4, right: 4, top: 22, bottom: 46 }}
-      marks={steps.map((step) => ({
-        key: step.key,
-        label: step.label,
-        content: (
-          <>
-            <span>{step.label}</span>
-            <strong>{step.detail}</strong>
-          </>
-        ),
-      }))}
-    >
-      {(active) => (
-        <ResponsiveContainer height={236}>
-          <BarChart
-            accessibilityLayer={false}
-            data={data}
-            margin={{ bottom: 0, left: 4, right: 4, top: 22 }}
-          >
-            <XAxis
-              axisLine={false}
-              dataKey="label"
-              interval={0}
-              height={46}
-              tick={<WaterfallTick />}
-              tickLine={false}
-              tickMargin={8}
-            />
-            <YAxis domain={[floor, ceiling]} hide />
-            <Bar
-              dataKey="range"
-              isAnimationActive={false}
-              maxBarSize={56}
-              minPointSize={2}
-              radius={4}
+    <>
+      <ChartSelection
+        label={label}
+        columns
+        wide={!passive}
+        inset={{ left: 58, right: 12, top: 18, bottom: 30 }}
+        marks={points.map((point) => {
+          const month = formatMonth(point.year, point.month);
+          const content = (
+            <>
+              <b>{month}</b>
+              <strong className="money">
+                {moneyText(passive ? point.passive_actual : point.total_actual, "Данные неполные")}
+              </strong>
+              {!passive &&
+                visible.map(([key, title]) => (
+                  <span key={key}>
+                    {title} <b className="money">{moneyText(point[key], "нет данных")}</b>
+                  </span>
+                ))}
+            </>
+          );
+          return {
+            key: point.reporting_month_id,
+            label: month,
+            content,
+            detail: (
+              <>
+                {content}
+                <Link to={`/v2/income?month=${point.reporting_month_id}`}>
+                  Источники дохода за месяц →
+                </Link>
+              </>
+            ),
+          };
+        })}
+      >
+        {(active) => (
+          <ResponsiveContainer height={217}>
+            <BarChart
+              data={data}
+              accessibilityLayer={false}
+              stackOffset="sign"
+              margin={{ bottom: 0, left: 0, right: 12, top: 18 }}
             >
-              {data.map((bar, index) => (
-                <Cell
-                  opacity={active < 0 || index === active ? 1 : 0.55}
-                  fill={fill(bar)}
-                  key={bar.key}
-                />
-              ))}
-              <LabelList
-                content={(props) => {
-                  const { x, y, width, height, index } = props as {
-                    x?: number;
-                    y?: number;
-                    width?: number;
-                    height?: number;
-                    index?: number;
-                  };
-                  const bar = data[index ?? -1];
-                  if (!bar || x == null || y == null || width == null) return null;
-                  const top = Math.min(Number(y), Number(y) + Number(height ?? 0));
-                  return (
-                    <text
-                      x={Number(x) + Number(width) / 2}
-                      y={top - 6}
-                      textAnchor="middle"
-                      fill={C.ink2}
-                      fontSize={11}
-                      className={styles.svgNum}
-                    >
-                      {bar.text}
-                    </text>
-                  );
-                }}
+              <CartesianGrid stroke={C.line2} vertical={false} />
+              <XAxis
+                axisLine={false}
+                dataKey="label"
+                interval="preserveStartEnd"
+                tick={TICK}
+                tickLine={false}
+                tickMargin={8}
               />
-            </Bar>
-          </BarChart>
-        </ResponsiveContainer>
-      )}
-    </ChartSelection>
+              <YAxis
+                axisLine={false}
+                domain={["auto", "auto"]}
+                tick={TICK}
+                tickFormatter={shortRub}
+                tickLine={false}
+                width={58}
+              />
+              <ReferenceLine stroke={C.faint} y={0} ifOverflow="extendDomain" />
+              {visible.map(([key, , color]) => (
+                <Bar
+                  key={key}
+                  dataKey={key}
+                  stackId="cash"
+                  fill={color}
+                  maxBarSize={48}
+                  isAnimationActive={false}
+                >
+                  {points.map((point, index) => (
+                    <Cell
+                      key={point.reporting_month_id}
+                      opacity={active < 0 || active === index ? 1 : 0.5}
+                    />
+                  ))}
+                </Bar>
+              ))}
+              {mean !== null && (
+                <ReferenceLine
+                  y={mean}
+                  stroke="var(--fc)"
+                  ifOverflow="extendDomain"
+                  strokeDasharray="6 5"
+                  strokeWidth={1.5}
+                />
+              )}
+            </BarChart>
+          </ResponsiveContainer>
+        )}
+      </ChartSelection>
+      <div className={styles.legend}>
+        {visible.map(([key, title, color]) => (
+          <span key={key}>
+            <i style={{ background: color }} />
+            {title}
+          </span>
+        ))}
+        {average && (
+          <span>
+            <i className={styles.legendDash} />
+            Среднее за последние 12 мес. · {moneyText(average)}
+          </span>
+        )}
+      </div>
+    </>
   );
 }
