@@ -1214,6 +1214,83 @@ def test_independent_bond_quotes_cannot_override_provider_conflict_or_carry(stat
     _assert_skipped(other["price_signal"], "reference_conflict")
 
 
+def test_independent_bond_quotes_check_competing_provider_terms(statement_pair):
+    from sqlalchemy import select
+    from test_instrument_mappings import SyntheticReferenceClient
+
+    from hermes_finance.services.bond_facts import bond_report
+    from hermes_finance.services.instrument_reference import (
+        confirm_reference_mapping,
+        refresh_instrument_reference,
+    )
+
+    class Provider(SyntheticReferenceClient):
+        isin = ISIN
+
+        def reference_bond_by_uid(self, uid):
+            data = super().reference_bond_by_uid(uid)
+            data.pop("nominal")
+            return data | self.bond
+
+        def reference_asset_by_uid(self, uid):
+            data = super().reference_asset_by_uid(uid)
+            data.pop("currentNominal")
+            return data | self.asset
+
+    client = statement_pair
+    _save(client, quote=_price_quote(DAY, "85"))
+    original = _record(client, drop_threshold_percent=15)
+    provider = Provider()
+    rub = dict(units="1000", currency="RUB")
+    with client.app.state.database.session_factory() as session:
+        bond = session.scalar(select(Instrument.id).where(Instrument.isin == ISIN))
+        month = session.scalar(select(ReportingMonth).where(ReportingMonth.snapshot_date == DAY))
+        confirm_reference_mapping(session, instrument_id=bond, uid=provider.uid, client=provider)
+        # The provider also disagrees about initial nominal and issue form throughout.
+        # Neither of those fields sets the price basis.
+        for provider.bond, provider.asset, conflict in (
+            ({}, {}, None),
+            (dict(nominal=rub | dict(units="900")), dict(currentNominal=rub), "nominal_current"),
+            (dict(nominal=rub), dict(currentNominal=rub, amortizationFlag=True), "amortization"),
+            (
+                dict(nominal=rub, currency="RUB"),
+                dict(currentNominal=rub, currency="USD"),
+                "currency",
+            ),
+            ({}, dict(currentNominal=rub | dict(units="900")), "different"),
+            ({}, dict(currentNominal=rub | dict(units="0")), "zero"),
+            ({}, dict(currentNominal=rub | dict(currency="USD")), "foreign"),
+            (dict(nominal=rub), dict(currentNominal=rub), None),
+        ):
+            saved = refresh_instrument_reference(
+                session, instrument_id=bond, client=provider, today=DAY
+            )["data"]
+            fields = {item["field"] for item in saved["source_conflicts"]}
+            assert {"nominal_initial", "issue_form"} <= fields
+            if conflict in ("nominal_current", "amortization", "currency"):
+                assert conflict in fields
+            card = _record(client, drop_threshold_percent=15)
+            [public] = bond_report(
+                session,
+                month,
+                today=date(2030, 2, 2),
+                accounts={1: "a1", 2: "a2"},
+                instruments={bond: "b1"},
+                drop_threshold_percent=15,
+            )["records"]
+            for record in (card, public):
+                assert "source_conflicts" not in str(record) and "candidates" not in str(record)
+                for old, position in zip(original["positions"], record["positions"], strict=True):
+                    assert position["basis"] == old["basis"]
+                    assert position["yields"] == old["yields"]
+                    if conflict:
+                        _assert_skipped(position["price_signal"], "reference_conflict")
+                    else:
+                        assert position["price_signal"] == old["price_signal"]
+                        assert position["price_signal"]["early_rating_check"] is True
+                assert ("reference_conflict" in record["missing"]) is bool(conflict)
+
+
 def test_bond_signal_and_outlook_match_the_card_in_both_pairs_and_download(client):
     from test_ai_analysis_bundle_export import _forbid_sql_writes
     from test_ai_spending_review_api import _read_zip

@@ -113,7 +113,19 @@ def _clean(pos, basis, quote):
     return clean, None
 
 
-def _clean_change(session, pos, inst, month, basis, previous, opening, rows, as_of, provider_terms):
+def _clean_change(
+    session,
+    pos,
+    inst,
+    month,
+    basis,
+    previous,
+    opening,
+    rows,
+    as_of,
+    provider_terms,
+    provider_price_conflict,
+):
     if not opening:
         return None, None, "previous_snapshot_missing"
     first = applicable(rows, previous.snapshot_date)
@@ -122,7 +134,7 @@ def _clean_change(session, pos, inst, month, basis, previous, opening, rows, as_
         for facts in (first, as_of)
     ):
         return None, None, "amortization_or_missing_terms"
-    if any(
+    if provider_price_conflict or any(
         provider_terms[key] != fact_value(facts[key])
         for facts in (first, as_of)
         for key in ("amortization", "currency", "nominal_kopecks")
@@ -215,13 +227,24 @@ def price_signal(
     as_of,
     *,
     provider_terms,
+    provider_price_conflict,
     today,
     checked,
     due,
     threshold: DropThreshold,
 ):
     change, comparison, gap = _clean_change(
-        session, pos, inst, month, basis, previous, opening, rows, as_of, provider_terms
+        session,
+        pos,
+        inst,
+        month,
+        basis,
+        previous,
+        opening,
+        rows,
+        as_of,
+        provider_terms,
+        provider_price_conflict,
     )
     drop = max(Decimal(0), change.copy_negate()) if change is not None else None
     status, early = _signal_status(threshold, drop, month, today, checked, due)

@@ -595,6 +595,16 @@ def _saved_values(provider, mapping, isin):
         )
         if data.get(k) not in (None, "", [], {})
     }
+    # Endpoint priority selects a display value but cannot resolve competing price terms.
+    # Keep the decision only, never the source payloads or unrelated discrepancies.
+    conflicts = data.get("source_conflicts")
+    if isinstance(conflicts, list) and any(
+        isinstance(item, dict)
+        and item.get("field")
+        in ("currency", "nominal_current", "nominal_current_currency", "amortization")
+        for item in conflicts
+    ):
+        result["price_source_conflict"] = True
     if "ratings" in result:
         observations = result.pop("ratings")
         if isinstance(observations, list):
@@ -750,9 +760,13 @@ def bond_report(
         provider = saved.get(inst.id)
         observed = _saved_values(provider, mappings.get(inst.id), isin)
         reference = provider_values(observed)
+        # An explicitly zero or non-RUB nominal is not an omitted observation.
+        provider_price_conflict = observed.get("price_source_conflict", False) or (
+            "nominal_current" in observed and "nominal_kopecks" not in reference
+        )
         conflicts = sorted(k for k in reference.keys() & values.keys() if reference[k] != values[k])
         missing = missing_fields(reference | values)
-        if conflicts:
+        if conflicts or provider_price_conflict:
             missing.append("reference_conflict")
         if not isin:
             missing.append("isin")
@@ -870,6 +884,7 @@ def bond_report(
                     rows,
                     as_of,
                     provider_terms=reference,
+                    provider_price_conflict=provider_price_conflict,
                     today=today,
                     checked=rating_checked,
                     due=due,
