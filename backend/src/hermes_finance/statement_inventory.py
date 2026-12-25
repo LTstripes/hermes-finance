@@ -7,7 +7,7 @@ whether a payment was posted, a holding is valued, or a month may be closed.
 import json
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
 from sqlalchemy import func, select
@@ -239,7 +239,7 @@ def saved_sources(session, month):
     report = session.scalar(select(ReportingMonth).filter_by(period_start=start))
     roles = dict(session.execute(select(Account.id, Account.account_type)).all())
     observed = _broker_roles(session, roles)
-    seen = set()
+    seen = {}
     if report:
         items = broker_sources.read_sources(session, report.id)["items"]
         # Private period warnings from the saved XML are not part of the monthly
@@ -278,12 +278,16 @@ def saved_sources(session, month):
                     "file_saved": "saved",
                     "needs_decision": "needs_review",
                 }[item["state"]]
-                if warnings.get(item["intake_id"]) or not FILENAME.fullmatch(
-                    item["filename"] or ""
+                if warnings.get(item["intake_id"]) or (
+                    item["filename"] and not FILENAME.fullmatch(item["filename"])
                 ):
                     issue = "period_unconfirmed"
                 elif native(item["filename_account"]) not in numbers:
                     issue = "account_mismatch"
+                elif not item["filename"]:
+                    # Older intakes retained only a filename digest. An original
+                    # or a matching accepted S1 interval can prove the scope.
+                    issue = "filename_unavailable"
             else:
                 state = "saved" if item["proof_state"] == "current" else "stale"
             for number in numbers:
@@ -299,7 +303,7 @@ def saved_sources(session, month):
                         item["filename_digest"] if source == XML else None,
                     )
                 )
-                seen.add((number, sha))
+                seen[source, number, sha] = len(receipts) - 1
 
     # Older S1 imports and multi-month documents need not have a monthly link.
     # Distinguish their source acceptance from financial acceptance for this month.
@@ -318,8 +322,17 @@ def saved_sources(session, month):
             number = scope.account
             if row.covered_to < start:
                 earlier.add((XML, number))
-            elif (number, row.document_sha256) not in seen:
+            elif (XML, number, row.document_sha256) not in seen:
                 receipts.append(Receipt(scope, row.document_sha256, "source_only"))
+            elif not scope.issue and scope.period == (row.covered_from, row.covered_to):
+                i = seen[XML, number, row.document_sha256]
+                prior = receipts[i]
+                if (
+                    prior.scope.issue == "filename_unavailable"
+                    and scope.period == prior.scope.period
+                ):
+                    # Preserve the monthly state and original filename binding.
+                    receipts[i] = replace(prior, scope=scope)
     # Both readers use the same active proof set and omit retired reports.
     proof_accounts = {
         h["proof_id"]: h["source_account"]
@@ -330,7 +343,7 @@ def saved_sources(session, month):
         span = header["pdf_period"]
         period = date.fromisoformat(span["covered_from"]), date.fromisoformat(span["covered_to"])
         sha = header["pdf_sha256"]
-        if common(period, (start, end)) and (number, sha) not in seen:
+        if common(period, (start, end)) and (PDF, number, sha) not in seen:
             receipts.append(Receipt(Scope(PDF, number, period), sha, "source_only"))
-            seen.add((number, sha))
+            seen[PDF, number, sha] = len(receipts) - 1
     return receipts, earlier, observed

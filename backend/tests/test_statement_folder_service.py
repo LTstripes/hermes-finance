@@ -193,6 +193,45 @@ def test_broker_s1_is_not_month_acceptance_and_filename_not_proof(database, tmp_
     assert check() == "changed"
 
 
+def test_legacy_xml_requires_the_exact_original_or_an_accepted_scope(
+    database, tmp_path, monkeypatch
+):
+    folder = _folder(tmp_path)
+    mid = _broker_month_setup(database)["reporting_month_id"]
+    xml = broker_month_xml()
+    with database.session_factory() as session:
+        broker_sources.save_xml(session, mid, xml, FILENAME, "legacy-intake")
+    read = broker_sources.read_sources
+
+    def legacy(session, month_id):
+        result = read(session, month_id)
+        for item in result["items"]:
+            item["filename"] = None
+        return result
+
+    monkeypatch.setattr(broker_sources, "read_sources", legacy)
+
+    def scan():
+        result = inspect_folder(folder, "2030-01", database=database.database_path)
+        assert result["comparison"] == "checked"
+        return _only(result, XML)
+
+    assert scan()["gaps"]
+    original = folder / FILENAME
+    original.write_bytes(xml)
+    assert not scan()["gaps"]
+    renamed = original.rename(folder / FILENAME.replace(".xml", " (1).xml"))
+    assert scan()["files"][0]["status"] == "renamed_xml"
+    assert scan()["gaps"]
+    renamed.rename(tmp_path / FILENAME)
+    with database.session_factory() as session:
+        apply(session, xml, preview(session, xml))
+    row = scan()
+    assert not row["gaps"]
+    assert len(row["saved"]) == 1
+    assert row["saved"][0]["status"] in {"saved", "needs_review"}
+
+
 def test_broker_file_save_and_retirement_are_visible_without_posting(database, tmp_path):
     folder = _folder(tmp_path)
     scope = _broker_month_setup(database)

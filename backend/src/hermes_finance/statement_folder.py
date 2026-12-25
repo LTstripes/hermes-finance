@@ -122,7 +122,14 @@ def _state(file, scope, receipts, bounds):
         if current.filename_digest and current.filename_digest != file.name_digest:
             return "renamed_xml"
         period = common(scope.period, bounds) if scope.source == SBER else scope.period
-        if current.scope.period != period or current.scope.issue != scope.issue:
+        if current.scope.period != period:
+            return "scope_changed"
+        if current.scope.issue != scope.issue and not (
+            scope.source == XML
+            and current.scope.issue == "filename_unavailable"
+            and current.filename_digest == file.name_digest
+            and scope.issue is None
+        ):
             return "scope_changed"
         return current.state
     if any(
