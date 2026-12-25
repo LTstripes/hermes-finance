@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { Link } from "react-router";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Link, useLocation } from "react-router";
 import type { DiaryLine, FullAnalysis } from "../../api/diaryAnalysis";
 import { Button, Select, Table, Td } from "../../components/ui";
 import { formatMoney, formatMonthKey } from "../../lib/format";
@@ -38,6 +38,20 @@ const labels = {
   subscription: "Подписка",
   unknown: "Не разобрана",
 };
+
+function PurchaseLink({ purchase }: { purchase: string }) {
+  const location = useLocation();
+  const [month, ref] = purchase.split(":");
+  const sameMonth = new URLSearchParams(location.search).get("month") === month;
+  return (
+    <Link
+      to={sameMonth ? location : `${spendingPath}/analysis?month=${month}`}
+      state={{ diaryPurchase: { month, ref } }}
+    >
+      Покупка № {ref.slice(1)} · {formatMonthKey(month)}
+    </Link>
+  );
+}
 
 function Line({
   row,
@@ -80,10 +94,7 @@ function Line({
         <small>{row.recurring_hint ? "Есть похожие платежи" : reasons[row.reason]}</small>
         {queue && row.edit.refund_of && (
           <small>
-            <Link to={`${spendingPath}/analysis?month=${row.edit.refund_of.slice(0, 7)}`}>
-              Покупка № {row.edit.refund_of.split(":e")[1]} ·{" "}
-              {formatMonthKey(row.edit.refund_of.slice(0, 7))}
-            </Link>
+            <PurchaseLink purchase={row.edit.refund_of} />
           </small>
         )}
         {row.payment &&
@@ -112,6 +123,7 @@ function Line({
       </Td>
       <Td>
         <Button
+          id={`analysis-line-${row.ref}`}
           type="button"
           variant="ghost"
           onClick={() => edit(row)}
@@ -154,6 +166,22 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
       (!event || event === r.event),
   );
   const candidates = filter === "queue" ? selected.filter((r) => r.selectable) : [];
+  const purchase = useLocation().state?.diaryPurchase;
+  const purchaseIndex =
+    purchase?.month === data.month ? editor.rows.findIndex((r) => r.ref === purchase.ref) : -1;
+  useLayoutEffect(() => {
+    if (purchaseIndex < 0) return;
+    choose("known");
+    setGroup("");
+    setEvent("");
+    setLimit(Math.max(25, purchaseIndex + 1));
+    const frame = requestAnimationFrame(() => {
+      const button = document.getElementById(`analysis-line-${purchase.ref}`);
+      button?.scrollIntoView({ block: "center" });
+      button?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [purchase, purchaseIndex]);
   function edit(target: EditTarget | DiaryLine[]) {
     setStatus("");
     trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;

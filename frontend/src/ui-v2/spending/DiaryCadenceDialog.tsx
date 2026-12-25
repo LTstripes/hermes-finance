@@ -27,7 +27,12 @@ export function ReviewProgress({
   const { covered, total, remaining, remaining_count: count, percent } = value;
   if (total === null) return null;
   const rounded = formatPercent(percent, { share: true });
-  const share = rounded === "100,0%" && remaining !== "0.00" ? ">99,9%" : rounded;
+  const share =
+    rounded === "100,0%" && remaining !== "0.00"
+      ? ">99,9%"
+      : rounded === "0,0%" && covered !== "0.00"
+        ? "<0,1%"
+        : rounded;
   return (
     <div className={styles.progress}>
       <strong>

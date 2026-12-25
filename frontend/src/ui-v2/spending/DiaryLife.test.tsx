@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useSearchParams } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DiaryLine, FullAnalysis } from "../../api/diaryAnalysis";
 import { ReviewProgress } from "./DiaryCadenceDialog";
@@ -58,6 +58,11 @@ const row: DiaryLine = {
     payment_part: null,
   },
 };
+function RoutedLife({ data }: { data: FullAnalysis }) {
+  const [params] = useSearchParams();
+  const month = params.get("month") ?? data.month;
+  return <DiaryLife key={month} data={{ ...data, month }} previous={params.get("previous")} />;
+}
 function setup(
   line: DiaryLine = row,
   safeName: string | null = null,
@@ -143,7 +148,7 @@ function setup(
   render(
     <QueryClientProvider client={cache}>
       <MemoryRouter initialEntries={["/v2/spending/analysis?month=2026-01"]}>
-        <DiaryLife data={data} previous={null} />
+        <RoutedLife data={data} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -346,17 +351,43 @@ it("drops a late preview when the selection changes", async () => {
   await user.click(dialog.getByRole("button", { name: "Отменить" }));
 });
 
-it("keeps a tiny remainder and unresolved fully refunded rows visible", () => {
+it.each(["2026-01", "2025-12"])(
+  "reveals and focuses the refund's purchase beyond row 25 in %s",
+  async (month) => {
+    const refund: DiaryLine = {
+      ...row,
+      amount: "-100.00",
+      reason: "refund",
+      selectable: false,
+      edit: { ...row.edit, refund_of: `${month}:e26` },
+    };
+    const rows = [refund, ...Array.from({ length: 25 }, (_, i) => ({ ...row, ref: `e${i + 2}` }))];
+    const { user, calls } = setup(refund, null, { rows, impact_queue: rows.map((r) => r.ref) });
+    await user.click(screen.getByRole("button", { name: /Крупные и неразобранные/ }));
+    expect(screen.queryByLabelText("Разобрать операцию 26")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: /Покупка № 26/ }));
+    await waitFor(() => expect(screen.getByLabelText("Разобрать операцию 26")).toHaveFocus());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(calls).toHaveLength(0);
+  },
+);
+
+it("keeps tiny covered amounts, a tiny remainder and unresolved fully refunded rows visible", () => {
   const value = {
     total: "1000.00",
     covered: "999.99",
     remaining: "0.01",
     remaining_count: 1,
-    percent: "99.999",
+    percent: "100",
   };
   const view = render(<ReviewProgress value={value} />);
   expect(screen.getByText(/Разобрано/)).toHaveTextContent(">99,9%");
   expect(screen.getByText(/Осталось/)).toHaveTextContent("0,01 ₽ · 1 операция");
+  view.rerender(
+    <ReviewProgress value={{ ...value, covered: "0.01", remaining: "999.99", percent: "0" }} />,
+  );
+  expect(screen.getByText(/Разобрано/)).toHaveTextContent("<0,1%");
+  expect(screen.getByText(/Осталось/)).toHaveTextContent("999,99 ₽ · 1 операция");
   view.rerender(
     <ReviewProgress
       value={{

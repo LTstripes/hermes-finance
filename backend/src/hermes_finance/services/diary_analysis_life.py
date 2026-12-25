@@ -1,7 +1,7 @@
 """Independent analysis dimensions over counted rows. Never modifies the ledger."""
 
 from collections import Counter, defaultdict
-from decimal import Decimal, localcontext
+from decimal import Decimal
 
 from sqlalchemy import select
 
@@ -524,9 +524,14 @@ class LifeLedger:
                 remaining += impact
                 count += 1
         covered = total - remaining
-        # Preserve small non-zero shares and remainders until the final display rounding.
-        with localcontext(rounding=FINANCIAL_ROUNDING):
-            percent = format(Decimal(covered) * 100 / total, "f") if known and total else None
+        # Long repeating decimals can match a private card suffix during response redaction.
+        # The exact amounts and count remain authoritative at both rounded endpoints.
+        percent = None
+        if known and total:
+            share = (Decimal(covered) * 100 / total).quantize(
+                Decimal("0.1"), rounding=FINANCIAL_ROUNDING
+            )
+            percent = format(share.normalize(), "f")
         return dict(
             total=rub(total) if known else None,
             covered=rub(covered) if known else None,

@@ -251,6 +251,30 @@ def test_no_coverage_without_a_base_or_with_full_refund(db):
         assert classified["editor"]["coverage"] == zero["editor"]["coverage"]
 
 
+@pytest.mark.parametrize(("rest", "expected"), [("2", "33.3"), ("15", "6.3"), ("9999", "0")])
+def test_coverage_rounds_half_up_before_card_redaction_without_exposing_private_text(
+    db, rest, expected
+):
+    with db.session_factory() as s:
+        named_upload(
+            s,
+            csv_file(
+                bank_row(amount="1", cardNumber="3333", merchant="Карта 3333"),
+                bank_row(amount=rest, cardNumber="3333"),
+            ),
+        )
+        s.commit()
+    with TestClient(create_app(db)) as client:
+        before = get(client)["editor"]
+        assert "··3333" in before["rows"][0]["description"]
+        selection = dict(kind="cadence", refs=["e1"], revision=before["revision"])
+        after = client.post(URL + "/preview", json=selection).json()["after"]
+        assert after["percent"] == expected
+        assert after["covered"] == "1.00" and after["remaining"] == rest + ".00"
+        result = save(client, kind="cadence", refs=["e1"], cadence="regular")
+        assert result["editor"]["coverage"] == after
+
+
 def test_one_unclassified_kopeck_still_blocks_ordinary_comparison_and_stale_selection(db):
     with db.session_factory() as s:
         named_upload(
@@ -274,7 +298,7 @@ def test_one_unclassified_kopeck_still_blocks_ordinary_comparison_and_stale_sele
         assert partial["life"]["previous_ordinary"] is None
         assert partial["life"]["ordinary"] == "999.99"
         assert partial["editor"]["coverage"] == dict(
-            total="1000.00", covered="999.99", percent="99.999", remaining="0.01", remaining_count=1
+            total="1000.00", covered="999.99", percent="100", remaining="0.01", remaining_count=1
         )
         complete = save(client, kind="cadence", refs=["e2"], cadence="one_off")
         assert complete["life"]["ordinary_comparable"]
