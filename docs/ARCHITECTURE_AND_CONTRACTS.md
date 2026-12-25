@@ -13803,7 +13803,13 @@ selected-month liquid capital: yield = average × 12 / capital; required capital
 target monthly income × capital / average, HALF_UP to kopecks. Nonpositive income
 or capital and missing history yield no estimate. History months/dates, incomplete
 12-month coverage and partial capital are exposed. This is approximate under
-unchanged yield, not forecast. No new income-producing-capital definition or link.
+unchanged yield. The `income_estimate` response also includes `capital_plan`.
+It is null without an estimate. Otherwise it runs the same capital calculation
+above on the rounded `required_capital`, the selected snapshot, the saved deadline
+and trial parameters. Its dates apply only to reaching the estimated capital.
+The outer coverage and income observation dates still apply. The current C03
+history can include observations later than the selected capital snapshot.
+No change to progress, income forecasts or the capital definition.
 Optional historical capital-growth/XIRR hints are omitted; a comparable complete
 capital series has not been validated here.
 

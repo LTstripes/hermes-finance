@@ -52,22 +52,29 @@ def build_goal_plan(session: Session, goal_id: int, reporting_month_id: int, **p
     if goal.goal_type == "passive_income":
         average = passive_income_average(session)
         income = average.average.kopecks
-        amount = None
+        target = None
+        capital_plan = None
         if average.count_months and income > 0 and capital.liquid_capital_net.kopecks > 0:
-            amount = money(
-                int(
-                    (
-                        Decimal(goal.target_value_kopecks)
-                        * capital.liquid_capital_net.kopecks
-                        / income
-                    ).quantize(Decimal(1), rounding=ROUND_HALF_UP)
-                )
+            target = int(
+                (
+                    Decimal(goal.target_value_kopecks) * capital.liquid_capital_net.kopecks / income
+                ).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+            )
+            # This projects only the capital needed at unchanged income yield.
+            # It does not predict the income stream or revise actual goal progress.
+            capital_plan = calculate_goal_plan(
+                capital=capital.liquid_capital_net.kopecks,
+                target=target,
+                snapshot=month.snapshot_date,
+                deadline=goal.target_date,
+                **parameters,
             )
         return {
             **base,
             "method_version": "goal_plan_v1",
             "status": "income_estimate",
-            "required_capital": amount,
+            "required_capital": money(target) if target is not None else None,
+            "capital_plan": capital_plan,
             "income_months_count": average.count_months,
             "income_months_used": list(average.months_used),
             "income_months_complete": average.is_complete_12m,

@@ -267,8 +267,11 @@ def test_plan_read_only_states_and_estimate(tmp_path):
                 "goal_type": "passive_income",
                 "calculation_mode": "monthly_net_passive_income",
                 "target_value": {"amount": "200", "currency": "RUB"},
+                "target_date": "2032-04-01",
             },
         ).json()
+        statements.clear()
+        event.listen(database.engine, "before_cursor_execute", record)
         with (
             patch(
                 "hermes_finance.services.goal_plan.portfolio_source_coverage_for_month",
@@ -298,4 +301,40 @@ def test_plan_read_only_states_and_estimate(tmp_path):
             assert Decimal(result["required_capital"]) == Decimal("20000")
             assert result["income_months_count"] == 3
             assert result["income_months_complete"] is False
+            assert result["status"] == "income_estimate"
+            assert result["capital_plan"]["status"] == "contribution_missing"
+            assert result["capital_plan"]["required_contribution"] == "6333.34"
+            url = f"/api/goals/{passive['id']}/plan?reporting_month_id={month['id']}"
+            projected = client.get(url + "&monthly_contribution=9500").json()
+            assert projected["capital_plan"]["achievement_date"] == "2032-03-01"
+            assert projected["capital_plan"]["trajectory"][-1]["capital"] == "20000.00"
+            growth = client.get(url + "&monthly_contribution=9500&annual_rate_pct=12").json()
+            assert growth["required_capital"] == projected["required_capital"]
+            assert Decimal(growth["capital_plan"]["required_contribution"]) < Decimal("6333.34")
+            assert client.get(url + "&first_contribution_date=2032-01-15").status_code == 422
+            with patch(
+                "hermes_finance.services.goal_plan.portfolio_source_coverage_for_month",
+                return_value=PortfolioSourceCoverage("partial"),
+            ):
+                partial = client.get(url).json()
+                assert partial["coverage"] == "partial"
+                assert partial["capital_plan"]["status"] == "contribution_missing"
+            for income, count in ((0, 3), (-1, 3), (0, 0)):
+                with patch(
+                    "hermes_finance.services.goal_plan.passive_income_average",
+                    return_value=SimpleNamespace(
+                        average=RubleAmount(income),
+                        count_months=count,
+                        months_used=(),
+                        is_complete_12m=False,
+                    ),
+                ):
+                    unavailable = client.get(url + "&monthly_contribution=1").json()
+                    assert unavailable["capital_plan"] is None
+                    assert unavailable["required_capital"] is None
+        assert not any(
+            s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE", "REPLACE"))
+            for s in statements
+        )
+        event.remove(database.engine, "before_cursor_execute", record)
     database.engine.dispose()

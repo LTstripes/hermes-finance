@@ -135,6 +135,8 @@ export type GoalPlanWithBase = {
   last_required_contribution?: string | null;
   contribution_difference?: string | null;
   required_capital?: string | null;
+  capital_plan?: Omit<GoalPlanWithBase, "coverage" | "components" | "capital_plan"> | null;
+  reporting_month_id?: number;
   income_months_count?: number;
   income_months_used?: string[];
   income_months_complete?: boolean;
