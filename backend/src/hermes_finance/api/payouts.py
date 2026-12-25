@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from hermes_finance.api.market_data import (
     close_owned_payout_resource,
     close_owned_provider,
+    moscow_today,
     resolve_payout_provider,
     resolve_verify_provider,
 )
@@ -1128,6 +1129,45 @@ def payout_apply_endpoint(
     finally:
         close_owned_payout_resource(owned_resource)
     return _apply_response(result)
+
+
+class PayoutReviewItem(BaseModel):
+    row_id: str
+    account_id: int
+    account_name: str
+    instrument_id: int
+    instrument_name: str
+    isin: str | None
+    kind: Literal["coupon", "dividend", "redemption"]
+    expected_date: date | None
+    record_date: date | None
+    planned_quantity: str | None
+    eligible_quantity: str | None
+    planned: MoneyValue | None
+    expected: MoneyValue | None
+    actual: MoneyValue | None
+    net_received: MoneyValue | None
+    basis: Literal["gross", "net", "announced"]
+    status: Literal["matched", "adjusted", "waiting", "unknown", "review"]
+    explanation: str
+    action: str | None
+
+
+class PayoutReviewOut(BaseModel):
+    month_id: int
+    snapshot_date: date
+    forecast_as_of: date | None
+    rows: list[PayoutReviewItem]
+    note: str | None
+
+
+@router.get("/api/months/{month_id}/payout-review", response_model=PayoutReviewOut)
+def payout_review_endpoint(
+    month_id: int, request: Request, session: Session = Depends(session_for_request)
+):
+    from hermes_finance.services.payout_review import payout_review
+
+    return payout_review(session, month_id, today=moscow_today(request))
 
 
 @router.get("/api/payouts/calendar", response_model=list[PayoutCalendarMonthOut])
