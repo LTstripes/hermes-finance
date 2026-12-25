@@ -7797,17 +7797,22 @@ The optional savings schedule is created atomically with a confirmed complete Al
 
 `GET /api/returns/investment-results?reporting_month_id=7&months=1&months=12`
 reads one coherent snapshot, with `Cache-Control: no-store`. The report must be
-CLOSED (missing ID gives 404, draft or invalid selection gives 422). Repeat
+CLOSED (unknown ID gives 404, draft or invalid selection gives 422). Repeat
 `months` for distinct 1, 3 or 12 month windows, in request order. Omitting it
 selects 1 and 12 together. Optional repeated `scope` and `asset_class` narrow
-the selection. Duplicate values and unknown keys are invalid.
+the selection after checking overlaps across the full window. A filtered
+position retains the same amounts and exclusions. Duplicate values and
+unknown keys are invalid.
 
 The typed `investment_results_v1` response carries `reporting_month_id`,
 `snapshot_date`, `currency=RUB`, `unit=integer_kopecks` and `windows[]`.
 Each window gives its month count, EOD `period` (start exclusive, end
 inclusive), missing CLOSED calendar months, reasons, `totals`, `leaders`
 and `others`. End is the selected calendar month end. A late snapshot does
-not extend it. `view=summary` stops here. The default `view=detail` also
+not extend it. An independent statement at month end can still support a
+position with a matching price date or without its own saved mark, including
+a proved closure.
+`view=summary` stops here. The default `view=detail` also
 returns `positions`, `classes`, `accounts` and `instruments`, without trade,
 purchase or percentage histories.
 
@@ -7849,8 +7854,11 @@ purchase or percentage histories.
   identically named snapshots do not prove a continuing placement. Interest
   is already in result and payouts, with no price component. Physical
   `gold:<account_id>:<instrument_id>` reuses the dated declaration and
-  valuation reader, including its limited realized-only case. A shorter
-  quote interval cannot fill the selected period. Keep actual
+  valuation reader, including its limited realized-only case. The same
+  dated prefix determines the estimate flag. Derived amounts and unknown
+  fees are estimates. An exact sale without a closing quote can be a
+  partial amount with no estimate. A shorter quote interval cannot fill
+  the selected period. Keep actual
   `valuation_date`, saved `price_date` and interval distinct. Snapshot
   overlaps follow the mixed-result exclusions. A supported but excluded
   snapshot amount appears only as evidence in `excluded_result` with

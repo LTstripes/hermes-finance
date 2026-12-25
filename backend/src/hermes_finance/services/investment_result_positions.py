@@ -7,8 +7,8 @@ from sqlalchemy import select
 from hermes_finance.persistence import InKindMovement
 from hermes_finance.services import returns_view
 from hermes_finance.services.asset_result import SECURITIES, _deposit_items
-from hermes_finance.services.asset_result_gold import gold_item
-from hermes_finance.services.clean_instrument_return import read_clean_account
+from hermes_finance.services.asset_result_gold import gold_boundary_result, gold_item
+from hermes_finance.services.clean_instrument_return import clean_gold_metric, read_clean_account
 from hermes_finance.services.instruments import list_instruments
 from hermes_finance.services.investment_reconciliation import reconcile, summarize
 from hermes_finance.services.owner_manual_gold_history import read_gold_histories
@@ -125,7 +125,17 @@ def _security(row, source, inputs, start, end, transfers):
         row.reasons.add("instrument_result_date_mismatch")
     if row.key in transfers or (row.account_id, None) in transfers:
         row.result_gaps.add("in_kind_value_unverified")
-    if inputs.month.snapshot_date != end:
+    # A late report can still have independent month-end statement evidence,
+    # including a proved sale. Never substitute a later price for that mark.
+    independent_close = (
+        inputs.month.snapshot_date > end
+        and (not row.snapshot or row.snapshot.price_date == end)
+        and row.reconciliation
+        and row.reconciliation["closing_basis"] in {"statement", "proved_closed"}
+        and row.period[1] == end
+        and item.get("closing_value", {}).get("value") is not None
+    )
+    if inputs.month.snapshot_date != end and not independent_close:
         row.result_gaps.add("month_end_snapshot_required")
     if row.snapshot and row.snapshot.price_date != end:
         row.result_gaps.add("position_result_date_mismatch")
@@ -204,6 +214,16 @@ def _securities(session, inputs, start, end, gaps, scopes):
         inputs=inputs,
     )
     by_ref = {f"source-account-{i}": a for i, a in enumerate(accounts, 1)}
+    # Without a verified catalogue record there is no authority for choosing
+    # one source's security type over a contradictory type on another account.
+    types = defaultdict(set)
+    for holding in review.holdings.values():
+        kind = holding.item.get("instrument_type")
+        if holding.instrument_id is None and kind and not holding.reasons:
+            types[holding.isin].add(kind)
+    for holding in review.holdings.values():
+        if len(types[holding.isin]) > 1:
+            holding.reasons.add("instrument_currency_or_type_conflict")
     transfers = {
         (account, movement.instrument_id)
         for movement in inputs.movements
@@ -308,16 +328,28 @@ def _gold(inputs, key, start, end, overlap):
     excluded = _excluded(value, reasons)
     if reasons:
         value = None
-    elif partial:
-        reasons.add("gold_partial_result")
     snapshot = inputs.current.get(key)
-    quote = period and any(
-        p.price_date == period["end"]
-        and p.historical_instrument_type == "gold"
-        and p.price_date <= m.snapshot_date <= end
-        for p, m in positions
-    )
-    result = amount(value, partial=partial, estimate=partial, reasons=reasons)
+    valuation_date = None
+    estimates = set()
+    if period:
+        # Evaluate the same dated prefix, never the history's latest fees.
+        # An exact realized sale can survive an unavailable closing quote.
+        observed = gold_boundary_result(
+            history["declaration"],
+            [(p, m) for p, m in positions if m.snapshot_date <= end],
+            period["end"],
+        )
+        metric = clean_gold_metric(observed)
+        estimates = {"gold_amount_derived", "gold_separate_fees_unknown"}.intersection(
+            metric["reason_codes"]
+        )
+        reasons.update(estimates)
+        if observed["valuation_kopecks"] is not None:
+            valuation_date = period["end"]
+        if partial:
+            reasons.add("gold_partial_result")
+            reasons.update(metric["reason_codes"])
+    result = amount(value, partial=partial, estimate=bool(estimates), reasons=reasons)
     return {
         "id": f"gold:{account}:{instrument_id}",
         "label": instrument.name,
@@ -329,7 +361,7 @@ def _gold(inputs, key, start, end, overlap):
         "snapshot_id": snapshot.id if snapshot else None,
         "isin": None,
         "period": period,
-        "valuation_date": period["end"] if quote else None,
+        "valuation_date": valuation_date,
         "price_date": snapshot.price_date if snapshot else None,
         "method": "clean_gold_history",
         "excluded_result": excluded,
@@ -344,37 +376,18 @@ def read_positions(session, inputs, start, end, classes, scopes):
     def selected(scope):
         return not scopes or scope in scopes
 
-    rows = (
-        [
-            row
-            for row in _securities(session, inputs, start, end, gaps, scopes)
-            if row["asset_class"] in classes
-            and (selected(row["account"]) or selected(row["scope"]))
-        ]
-        if classes & SECURITIES
-        else []
-    )
+    # Filters only select leaves of the already reconciled report. They
+    # cannot remove a competing source or make a snapshot newly eligible.
+    rows = _securities(session, inputs, start, end, gaps, scopes)
+    if not classes & SECURITIES:
+        gaps.clear()
     covered = {
         row["account_id"] for row in rows if row["totals"]["result"]["known_kopecks"] is not None
     }
-    deposits = (
-        [
-            d
-            for d in inputs.deposits
-            if selected(d["scope"]) and start <= d["period"]["start"] and d["period"]["end"] <= end
-        ]
-        if "deposit" in classes
-        else []
-    )
-    metals = (
-        [
-            key
-            for key in sorted(inputs.histories.keys() | inputs.metals.keys())
-            if selected(f"account:{key[0]}")
-        ]
-        if "gold" in classes
-        else []
-    )
+    deposits = [
+        d for d in inputs.deposits if start <= d["period"]["start"] and d["period"]["end"] <= end
+    ]
+    metals = sorted(inputs.histories.keys() | inputs.metals.keys())
     shared = {a for a, _ in metals} & {int(d["scope"].removeprefix("account:")) for d in deposits}
 
     def overlap(account):
@@ -399,4 +412,8 @@ def read_positions(session, inputs, start, end, classes, scopes):
         rows.append(_deposit(item, overlap(account), incomplete=incomplete))
     for key in metals:
         rows.append(_gold(inputs, key, start, end, overlap(key[0])))
-    return rows, gaps
+    return [
+        row
+        for row in rows
+        if row["asset_class"] in classes and (selected(row["account"]) or selected(row["scope"]))
+    ], gaps

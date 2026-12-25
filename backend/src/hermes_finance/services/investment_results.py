@@ -3,8 +3,9 @@
 No account return, capital bridge, cash balance or percentage enters these sums.
 """
 
+from calendar import monthrange
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date
 
 from hermes_finance.services import returns_view
 from hermes_finance.services.asset_result import CLASSES, _sum
@@ -22,13 +23,13 @@ class InvestmentSelectionError(ValueError):
 
 
 def _start(end, months):
-    year, month = divmod(end.year * 12 + end.month - months, 12)
-    return date(year, month + 1, 1) - timedelta(days=1)
+    year, index = divmod(end.year * 12 + end.month - 1 - months, 12)
+    return date(year, index + 1, monthrange(year, index + 1)[1])
 
 
 def _subtotal(parts, gaps):
     relevant = [p for p in parts if p["coverage"] != "not_applicable"]
-    if parts and not relevant:
+    if parts and not relevant and not gaps:
         return amount(applicable=False)
     reasons = {reason for p in relevant for reason in p["reason_codes"]}
     reasons.update(gaps)
@@ -157,7 +158,11 @@ def read_investment_results(
         month = get_reporting_month(session, reporting_month_id)
         if month.status != "closed":
             raise InvestmentSelectionError("closed_reporting_month_required")
-        if not months or set(months) - {1, 3, 12} or month.year <= 1:
+        if (
+            not months
+            or set(months) - {1, 3, 12}
+            or (month.year == 1 and month.month <= max(months))
+        ):
             raise InvestmentSelectionError("returns_selection_invalid")
         inputs = InvestmentInputs(session, month)
         if scopes and set(scopes) - inputs.labels.keys():

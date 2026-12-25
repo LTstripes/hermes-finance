@@ -4,6 +4,7 @@ import calendar
 from dataclasses import asdict
 from datetime import date
 from types import SimpleNamespace
+from xml.etree import ElementTree as ET
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,8 +22,9 @@ from test_owner_manual_gold_history_service import confirm
 from test_returns_overall_service import component_rows
 from test_returns_overall_service import db as db
 from test_source_instrument_events import _booked_payout_fixture
-from test_source_instrument_returns_service import save
+from test_source_instrument_returns_service import BOND, save
 from test_source_monthly_returns_service import snapshot
+from test_statement_import_broker_statement_provisional import FILENAME_APRIL
 from test_statement_import_mybroker import ISIN
 from test_statement_import_mybroker import database as database
 
@@ -40,6 +42,8 @@ from hermes_finance.services.investment_reconciliation import Holding
 from hermes_finance.services.investment_result_positions import _security
 from hermes_finance.services.investment_results import _leaders
 from hermes_finance.services.reporting_months import create_reporting_month
+from hermes_finance.services.source_intake import save_intake
+from hermes_finance.statement_import.mybroker import NS
 
 ROUTE = "/api/returns/investment-results"
 
@@ -163,6 +167,17 @@ def test_placement_identity_actual_receipts_and_month_quarter_year(db):
     assert snapshot(db) == before
 
 
+def test_last_supported_december_never_builds_a_date_in_year_10000(db):
+    with db.session_factory() as session:
+        report = create_reporting_month(session, year=9999, month=12, snapshot_date=date.max)
+        report.status = "closed"
+        session.commit()
+    with TestClient(create_app(db)) as client:
+        month, year = _read(client)
+        assert month["period"] == {"start": "9999-11-30", "end": "9999-12-31"}
+        assert year["period"] == {"start": "9998-12-31", "end": "9999-12-31"}
+
+
 def test_independent_statement_windows_across_calendar_gap_and_zero_month(database):
     # Same closing value, three distinct proved openings (100, 90 and 130 RUB).
     values = [100, 101, 102, 103, 104, 105, 106, 107, 108, 90, 110, 130, 130]
@@ -185,6 +200,28 @@ def test_independent_statement_windows_across_calendar_gap_and_zero_month(databa
         assert not month["leaders"]
 
 
+def test_missing_security_data_is_not_an_inapplicable_price_component(db):
+    save(db, stock=None, bond=None, trades=())
+    with db.session_factory() as session:
+        bank = Account(name="Savings", account_type="savings")
+        session.add(bank)
+        session.flush()
+        month = _month(session)
+        _placement(session, bank, month, 112)
+        month.status = "closed"
+        session.commit()
+    with TestClient(create_app(db)) as client:
+        (period,) = _read(client, months=1)
+        assert _known(period) == "112" and period["totals"]["result"]["coverage"] == "partial"
+        price = period["totals"]["price_change"]
+        assert price["coverage"] == "unavailable" and price["known_kopecks"] is None
+        assert "month_instrument_results_unavailable" in price["reason_codes"]
+        for selection in ({"asset_class": "deposit"}, {"scope": f"account:{bank.id}"}):
+            (filtered,) = _read(client, months=1, **selection)
+            assert filtered["totals"]["price_change"]["coverage"] == "not_applicable"
+            assert filtered["totals"]["result"]["coverage"] == "complete"
+
+
 def test_unlinked_source_keeps_the_excluded_placement_visible(db):
     save(db, stock=("1", "1", "10", "20"), bond=None, trades=())
     component_rows(db, interest=275)
@@ -199,6 +236,12 @@ def test_unlinked_source_keeps_the_excluded_placement_visible(db):
             "amount_kopecks": "275",
             "reason_codes": ["source_snapshot_overlap_unproven"],
         }
+        for selection in ({"asset_class": "deposit"}, {"scope": deposit["scope"]}):
+            (filtered,) = _read(client, months=1, **selection)
+            assert filtered["positions"] == [deposit]
+            assert _known(filtered) is _known(filtered, "payouts") is None
+            assert not filtered["leaders"]
+            _check_sums(filtered)
         _check_sums(period)
 
 
@@ -290,6 +333,35 @@ def test_conflicting_security_never_enters_ranking_or_amount(database, conflict)
         _check_sums(period)
 
 
+def test_unsupported_cross_account_type_choice_stays_blocked_after_selection(database):
+    with database.session_factory() as session:
+        other = _second_account(session)
+        for n, kind, value in (("1234567", "Акции", "110"), ("7654321", "Облигации", "120")):
+            xml = _xml([], beginning=("1", "100"), closing=("1", value))
+            root = ET.fromstring(xml.replace(b"1234567", n.encode()))
+            row = root.find(".//m:Details[@ISIN1]", NS)
+            row.attrib.update(ISIN1=BOND, active_type=kind, nominal="1000")
+            save_intake(
+                session,
+                document=ET.tostring(root, encoding="utf-8"),
+                filename=FILENAME_APRIL.replace("1234567", n),
+                request_id=f"synthetic-{n}",
+            )
+        _month(session).status = "closed"
+        session.commit()
+    with TestClient(create_app(database)) as client:
+        for selection in ({}, {"asset_class": "stock"}, {"scope": f"account:{other}"}):
+            (period,) = _read(client, months=1, **selection)
+            assert _known(period) is None and not period["leaders"]
+            (paper,) = period["instruments"]
+            assert paper["id"] == f"isin:{BOND}"
+            assert (
+                "instrument_currency_or_type_conflict" in paper["totals"]["result"]["reason_codes"]
+            )
+            assert len(paper["position_ids"]) == (1 if selection else 2)
+            _check_sums(period)
+
+
 def test_sale_and_remaining_position_across_two_accounts_reconcile_with_card(database):
     with database.session_factory() as session:
         other = _second_account(session)
@@ -321,6 +393,73 @@ def test_sale_and_remaining_position_across_two_accounts_reconcile_with_card(dat
         _check_sums(period)
         _check_sums(single)
     assert snapshot(database) == before
+
+
+@pytest.mark.parametrize("late_price", [True, False])
+def test_late_report_keeps_independent_month_end_evidence(database, late_price):
+    with database.session_factory() as session:
+        other = _second_account(session)
+        _accept(session, _xml([(9, "2", "200"), (10, "-2", "220")], closing=("0", "0")))
+        _other_statement(session, _xml([(9, "3", "300")], closing=("3", "330")))
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 5, 1))
+        position = _position(
+            session, month, account_id=other, quantity="3", price="777" if late_price else "110"
+        )
+        if not late_price:
+            position.price_date = date(2030, 4, 30)
+        month.status = "closed"
+        session.commit()
+    with TestClient(create_app(database)) as client:
+        (window,) = _read(client, months=1)
+        sold, late = sorted(window["positions"], key=lambda row: row["account_id"])
+        assert sold["snapshot_id"] is None and sold["valuation_date"] == "2030-04-30"
+        assert _known(sold) == _known(sold, "price_change") == "2000"
+        if late_price:
+            assert _known(late) is None and late["price_date"] == "2030-05-01"
+            assert _known(window) == "2000" and window["totals"]["result"]["coverage"] == "partial"
+            assert not window["leaders"]
+        else:
+            assert _known(late) == "3000" and late["price_date"] == "2030-04-30"
+            assert _known(window) == "5000"
+            assert [r["amount_kopecks"] for r in window["leaders"]] == ["5000"]
+        _check_sums(window)
+
+
+def test_stale_price_on_one_account_preserves_only_comparable_sibling(database):
+    with database.session_factory() as session:
+        other = _second_account(session)
+        _accept(session, _xml([(9, "2", "200")], closing=("2", "220")))
+        _other_statement(session, _xml([(9, "3", "300")], closing=("3", "330")))
+        month = _month(session)
+        position = _position(session, month, price="110")
+        position.price_date = date(2030, 4, 29)
+        _position(session, month, account_id=other, quantity="3", price="110")
+        month.status = "closed"
+        session.commit()
+    with TestClient(create_app(database)) as client:
+        (period,) = _read(client, months=1)
+        (paper,) = period["instruments"]
+        assert _known(period) == _known(paper) == _known(paper, "price_change") == "3000"
+        assert _known(paper, "payouts") == "0"
+        assert paper["totals"]["result"]["coverage"] == "partial"
+        assert "position_result_date_mismatch" in paper["totals"]["result"]["reason_codes"]
+        assert not period["leaders"] and period["others"]["amount_kopecks"] == "3000"
+        _check_sums(period)
+
+
+def test_missing_opening_keeps_actual_receipts_without_shortening_the_price_period(db):
+    _booked_payout_fixture(db)
+    with TestClient(create_app(db)) as client:
+        (window,) = _read(client, months=12, asset_class="stock")
+        assert _known(window, "price_change") is None
+        assert _known(window) == _known(window, "payouts") == "17402"
+        assert window["totals"]["result"]["coverage"] == "partial"
+        assert window["totals"]["payouts"]["coverage"] == "partial"
+        assert not window["leaders"] and window["others"]["amount_kopecks"] == "17402"
+        for row in window["positions"]:
+            assert row["period"] == window["period"]
+            assert row["totals"]["result"]["coverage"] == "partial"
+        _check_sums(window)
 
 
 @pytest.mark.parametrize("fault", [None, "currency", "duplicate"])
@@ -395,13 +534,17 @@ def test_clean_negative_uses_trade_once_excluding_fees_and_taxes(db):
     assert snapshot(db) == before
 
 
-@pytest.mark.parametrize("day", [29, 30])
-def test_gold_history_keeps_its_actual_date_and_counts_only_comparable_evidence(db, day):
-    component_rows(db, interest=400)
+@pytest.mark.parametrize(
+    "day, shared",
+    [(29, False), (30, False), (30, True), (None, False)],
+)
+def test_gold_history_keeps_its_actual_date_and_counts_only_comparable_evidence(db, day, shared):
+    component_rows(db, interest=400, same_account=shared)
+    fee_state = "unknown" if day else "known_zero"
     with db.session_factory() as session:
         gold = session.scalar(select(PositionSnapshot).order_by(PositionSnapshot.id))
         gold.historical_instrument_type = "gold"
-        gold.price_date = date(2030, 4, day)
+        gold.price_date = date(2030, 4, day) if day else date(2030, 3, 31)
         session.commit()
         confirm(
             session,
@@ -424,7 +567,7 @@ def test_gold_history_keeps_its_actual_date_and_counts_only_comparable_evidence(
                         grams="12",
                         amount_basis="actual",
                         amount_rub="120.00",
-                        fee_state="unknown",
+                        fee_state=fee_state,
                     ),
                     dict(
                         event_id="s",
@@ -433,7 +576,7 @@ def test_gold_history_keeps_its_actual_date_and_counts_only_comparable_evidence(
                         grams="2",
                         amount_basis="actual",
                         amount_rub="25.00",
-                        fee_state="unknown",
+                        fee_state=fee_state,
                     ),
                 ],
             ),
@@ -442,16 +585,42 @@ def test_gold_history_keeps_its_actual_date_and_counts_only_comparable_evidence(
     with TestClient(create_app(db)) as client:
         month, year = _read(client)
         metal = next(r for r in month["positions"] if r["asset_class"] == "gold")
+        _check_sums(month)
+        _check_sums(year)
+        assert not any(row["id"] == metal["id"] for row in month["leaders"])
+        if shared:
+            assert (
+                _known(month) is _known(month, "payouts") is _known(month, "price_change") is None
+            )
+            for asset, value in (("gold", "3000"), ("deposit", "400")):
+                (filtered,) = _read(client, months=1, asset_class=asset)
+                (row,) = filtered["positions"]
+                assert row == next(p for p in month["positions"] if p["asset_class"] == asset)
+                assert _known(filtered) is None and not filtered["leaders"]
+                assert row["excluded_result"]["amount_kopecks"] == value
+                assert row["excluded_result"]["included"] is False
+                assert (
+                    "canonical_snapshot_overlap_unproven" in row["excluded_result"]["reason_codes"]
+                )
+            return
+        if not day:
+            assert metal["valuation_date"] is None
+            assert _known(metal) == _known(month, "price_change") == "500"
+            assert metal["totals"]["result"]["coverage"] == "partial"
+            assert not metal["totals"]["result"]["estimate"]
+            assert not month["totals"]["result"]["estimate"]
+            return
         assert metal["valuation_date"] == metal["price_date"] == f"2030-04-{day}"
         assert _known(month, "payouts") == "400"
         assert _known(month) == ("3400" if day == 30 else "400")
         assert _known(year) == "400"
         if day == 30:
             assert _known(metal) == _known(month, "price_change") == "3000"
+            assert metal["totals"]["result"]["estimate"]
+            assert month["totals"]["result"]["estimate"]
+            assert "gold_separate_fees_unknown" in metal["totals"]["price_change"]["reason_codes"]
             assert metal["components"] == {"realized": "500", "unrealized": "2500"}
         else:
             assert _known(metal) is _known(month, "price_change") is None
             assert "instrument_result_date_mismatch" in metal["totals"]["result"]["reason_codes"]
-        _check_sums(month)
-        _check_sums(year)
     assert snapshot(db) == before
