@@ -2331,6 +2331,113 @@ def test_monthly_card_history_cache_returns_owned_results(db, monkeypatch):
         }
 
 
+def test_money_references_reuse_only_exact_values_inside_the_source_read(db, monkeypatch):
+    from hermes_finance.services import source_money_classifications as money
+
+    original = basket_source(db, extra=(("Synthetic cash", "Credit", "100"),))
+    with db.session_factory() as session:
+        row = source_intake.read_intake(session, original)["document"]["money"][0]
+        digest = money.digest
+        calls = []
+
+        def counted(value):
+            calls.append(1)
+            return digest(value)
+
+        monkeypatch.setattr(money, "digest", counted)
+        with source_read_snapshot(session):
+            reference = money.source_reference(original, row)
+            with source_read_snapshot(session):
+                assert money.source_reference(original, row.copy()) == reference
+            assert len(calls) == 1
+            assert money.source_reference(original + 1, row) != reference
+            for field, value in (
+                ("amount", "123.46"),
+                ("source_account", "other"),
+                ("last_update", "2030-04-03T13:10:00"),
+                ("ordinal", False),  # False equals zero in Python but has different JSON.
+            ):
+                edited = row | {field: value}
+                assert money.source_reference(original, edited) == (
+                    f"money:{original}:money:{edited['ordinal']}:{digest(edited)}"
+                )
+            edited = row.copy()
+            first = money.source_reference(original, edited)
+            edited["amount"] = "123.46"
+            assert money.source_reference(original, edited) != first
+            assert money.source_reference(original, row) == reference
+            edited = row | {"metadata": {"note": "before"}}
+            old = money.source_reference(original, edited)
+            edited["metadata"]["note"] = "after"
+            assert money.source_reference(original, edited) != old
+        before = len(calls)
+        with pytest.raises(RuntimeError), source_read_snapshot(session):
+            assert money.source_reference(original, row) == reference
+            raise RuntimeError("failed read")
+        assert money.source_reference(original, row) == reference
+        assert money.source_reference(original, row) == reference
+        assert len(calls) == before + 3
+
+
+def test_money_targets_share_only_common_proof_checks_and_recheck_withdrawal(database, monkeypatch):
+    from test_statement_import_mybroker import FILENAME
+    from test_statement_import_mybroker_endpoints import _money_apply, _money_decide, _money_setup
+
+    from hermes_finance.services import broker_money as money
+    from hermes_finance.services.broker_money_lifecycle import (
+        plan_source_payout_withdrawal,
+        stage_source_payout_withdrawal,
+    )
+
+    _, xml, intent, bond, base = _money_setup(database)
+    originals = [(FILENAME, xml)]
+    with database.session_factory() as session:
+        intent = _money_decide(session, intent, originals, bond)
+        _money_apply(session, intent, originals)
+        calls = []
+        sources = money._sources
+
+        def counted(*args):
+            calls.append(1)
+            return sources(*args)
+
+        monkeypatch.setattr(money, "_sources", counted)
+        with source_read_snapshot(session):
+            entries = list(money.latest_proofs(session).values())
+            assert len(entries) == 3
+            assert [money.proof_blockers(session, *e) for e in entries] == [[], [], []]
+            assert len(calls) == 1
+            receipt, proof, target = next(e for e in entries if e[2]["role"] == "coupon")
+            changed = deepcopy(target)
+            changed["facts"]["net_amount_kopecks"] = "1"
+            assert money.proof_blockers(session, receipt, proof, changed) == [
+                "money_target_revision_changed"
+            ]
+            assert len(calls) == 1
+            revised = deepcopy(proof)
+            revised["occurrences"][0]["row_fingerprint"] = "0" * 64
+            assert "money_ownership_changed" in money.proof_blockers(
+                session, receipt, revised, target
+            )
+            assert len(calls) == 2
+            session.info["mybroker_excluded_import_ids"] = {base["import_id"]}
+            assert "money_source_union_changed" in money.proof_blockers(
+                session, receipt, proof, target
+            )
+            session.info.pop("mybroker_excluded_import_ids")
+            assert money.proof_blockers(session, receipt, proof, target) == []
+            assert len(calls) == 3
+        plan = plan_source_payout_withdrawal(
+            session, import_id=base["import_id"], month_id=intent.reporting_month_id
+        )
+        stage_source_payout_withdrawal(session, plan, request_id="withdraw-receipt")
+        session.commit()
+        with source_read_snapshot(session):
+            assert "money_target_revision_changed" in money.proof_blockers(
+                session, receipt, proof, target
+            )
+
+
 def test_inventory_projection_still_checks_each_fingerprint(db, monkeypatch):
     from hermes_finance.persistence import SourceIntakeOriginal
     from hermes_finance.statement_import.mybroker import MyBrokerError
