@@ -89,7 +89,12 @@ def _historical_identity(session, receipts, flow, instrument):
             if not snapshot_read_result(
                 session,
                 "historical_import_agreement",
-                (source.id, proof["source_digest"]),
+                (
+                    source.id,
+                    proof["source_digest"],
+                    frozenset(session.info.get("mybroker_excluded_import_ids", ())),
+                    bool(session.info.get("skip_broker_source_retirements")),
+                ),
                 lambda: _source_agrees(session, source),
             ):
                 continue

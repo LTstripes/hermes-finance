@@ -248,6 +248,12 @@ def test_typed_dividend_historical_mapping_revocation_drops_source_authority(dat
             before = read(session, intent, stock.id)
             assert read(session, intent, stock.id) == before
             assert prepare.call_count == 1
+            session.info["skip_broker_source_retirements"] = True
+            try:
+                assert read(session, intent, stock.id) == before
+                assert prepare.call_count == 2
+            finally:
+                session.info.pop("skip_broker_source_retirements")
         assert before["known_booked_net"]["dividend"] == "120.00"
         mapping = session.scalar(
             select(BrokerIdentityMapping).where(
@@ -257,7 +263,7 @@ def test_typed_dividend_historical_mapping_revocation_drops_source_authority(dat
         )
         revoke_mapping(session, mapping.id, reason="Synthetic revoke")
         after = read(session, intent, stock.id)
-        assert prepare.call_count == 2
+        assert prepare.call_count == 3
         assert after["known_booked_net"]["dividend"] is None
         assert after["events"][0]["proof_state"] == "incomplete_unknown"
         assert after["dependency_fingerprint"] != before["dependency_fingerprint"]
