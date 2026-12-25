@@ -183,7 +183,7 @@ describe("UI v2 historical report", () => {
     expect(
       within(context).getByRole("link", { name: /^Последний закрытый месяц: Июль/ }),
     ).toHaveAttribute("href", "/v2");
-    expect(within(context).getByRole("link", { name: "Капитал" })).toHaveAttribute(
+    expect(within(context).getByRole("link", { name: "Портфель" })).toHaveAttribute(
       "href",
       "/v2/capital",
     );
@@ -255,10 +255,10 @@ describe("UI v2 historical report", () => {
     expect(screen.queryByText(/TWRR/)).toBeNull();
     expect(reads.some((read) => read.includes("/api/performance/"))).toBe(false);
     expect(
-      within(screen.getByTestId("v2-report-context")).getByRole("link", { name: "Мои финансы" }),
+      within(screen.getByTestId("v2-report-context")).getByRole("link", { name: "Обзор" }),
     ).toHaveAttribute("href", "/v2");
     expect(
-      within(screen.getByTestId("v2-report-context")).getByRole("link", { name: "Капитал" }),
+      within(screen.getByTestId("v2-report-context")).getByRole("link", { name: "Портфель" }),
     ).toHaveAttribute("href", "/v2/capital");
   });
 
@@ -335,7 +335,7 @@ describe("UI v2 historical report", () => {
       screen.queryByRole("link", { name: "Открыть этот раздел в предыдущем интерфейсе →" }),
     ).not.toBeInTheDocument();
     expect(
-      within(screen.getByTestId("v2-report-context")).getByRole("link", { name: "Капитал" }),
+      within(screen.getByTestId("v2-report-context")).getByRole("link", { name: "Портфель" }),
     ).not.toHaveAttribute("aria-current");
   });
 
@@ -370,7 +370,8 @@ describe("UI v2 historical report", () => {
     mount();
 
     expect(await screen.findByRole("heading", { name: "Это текущий отчёт" })).toBeVisible();
-    expect(screen.getByText(/не показывается как история/)).toBeVisible();
+    expect(screen.getByText(/последний закрытый отчёт/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Обзор →" })).toHaveAttribute("href", "/v2");
     expect(screen.getByRole("link", { name: "Все отчёты →" })).toHaveAttribute(
       "href",
       "/v2/reports",

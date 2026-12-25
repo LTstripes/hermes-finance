@@ -1,3 +1,4 @@
+import { Segmented } from "../SelectionIndicator";
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { Link } from "react-router";
@@ -935,7 +936,7 @@ export function ReturnsInstrumentCard({
               <summary>Сделки · {operations.length}</summary>
               <div className={styles.sectionHead}>
                 <h2>Покупки и продажи</h2>
-                <fieldset className={sheet.segmented} aria-label="Какие операции показать">
+                <Segmented aria-label="Какие операции показать">
                   {(
                     [
                       ["all", "Все"],
@@ -955,7 +956,7 @@ export function ReturnsInstrumentCard({
                       {label}
                     </button>
                   ))}
-                </fieldset>
+                </Segmented>
               </div>
               {filtered.length > 0 ? (
                 <div className={styles.scroll}>

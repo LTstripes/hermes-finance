@@ -1,4 +1,5 @@
 import type { MoneyValue, PassiveIncomeHistoryPoint } from "../api/types";
+import { ChartTip, useChartSelection } from "../components/charts/ChartSelection";
 import { axisMoney } from "../lib/chartData";
 import { formatMonth } from "../lib/format";
 import styles from "./IncomeFactBars.module.css";
@@ -62,6 +63,8 @@ export function IncomeFactBars({
   goal: MoneyValue | null;
   onSelect: (monthId: number) => void;
 }) {
+  const { id, active, bind } = useChartSelection(points.map((point) => point.reporting_month_id));
+  const current = points[active];
   const values = points.map((point) => coordinate(point.passive_income_actual));
   const averageValue = coordinate(average);
   const goalValue = coordinate(goal);
@@ -102,6 +105,7 @@ export function IncomeFactBars({
             const negative = value !== null && value < 0;
             return (
               <button
+                {...bind(index)}
                 aria-label={`${formatMonth(point.year, point.month)}: ${moneyText(point.passive_income_actual)}${point.included_in_average_window ? "" : ", вне окна среднего значения"}`}
                 aria-pressed={selected}
                 className={styles.bar}
@@ -115,6 +119,7 @@ export function IncomeFactBars({
               >
                 {value === null ? null : (
                   <span
+                    data-chart-mark=""
                     className={styles.fill}
                     data-negative={negative || undefined}
                     style={{
@@ -129,6 +134,17 @@ export function IncomeFactBars({
             );
           })}
         </section>
+        {current && (
+          <ChartTip id={id} x={(active + 0.5) / points.length}>
+            {formatMonth(current.year, current.month)}
+            <strong>
+              {current.passive_income_actual
+                ? moneyText(current.passive_income_actual)
+                : "Нет данных"}
+            </strong>
+            {!current.included_in_average_window && "Вне окна среднего значения"}
+          </ChartTip>
+        )}
         {averageValue !== null ? (
           <span
             aria-hidden="true"

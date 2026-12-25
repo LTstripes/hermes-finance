@@ -263,7 +263,7 @@ it("shows the capital hero and its two subtotals in the frozen order and reads o
   const { mount, reads } = setup();
   mount();
 
-  expect(await screen.findByRole("heading", { level: 1, name: "Капитал" })).toBeVisible();
+  expect(await screen.findByRole("heading", { level: 1, name: "Портфель" })).toBeVisible();
   await screen.findByTestId("capital-net");
   const headlines = screen.getByRole("region", { name: "Главные показатели капитала" });
   expect(within(headlines).getByText("Ликвидный капитал")).toBeVisible();
@@ -462,10 +462,9 @@ it("keeps the closed snapshot while a newer draft exists and never duplicates th
   const { mount } = setup();
   mount();
 
-  const note = await screen.findByTestId("capital-draft-note");
-  expect(note).toHaveTextContent("Август 2031 ещё не закрыт");
-  expect(note.querySelector("a")).toHaveAttribute("href", "/v2");
   await screen.findByTestId("capital-net");
+  expect(screen.getByTestId("v2-report-context")).toHaveTextContent(/Июль.2031 · закрыт/);
+  expect(screen.queryByTestId("capital-draft-note")).toBeNull();
   expect(screen.getByTestId("capital-net")).toHaveTextContent("2 803 900 ₽");
   expect(screen.queryByTestId("v2-draft-action")).toBeNull();
   expect(screen.queryByText(/Продолжить/)).toBeNull();
@@ -706,8 +705,8 @@ it("keeps current capital facts without a legacy escape for month and step conte
   expect(
     screen.queryByRole("link", { name: "Открыть этот раздел в предыдущем интерфейсе →" }),
   ).not.toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Мои финансы" })).toHaveAttribute("href", "/v2");
-  expect(screen.getByRole("link", { name: "Капитал" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("link", { name: "Обзор" })).toHaveAttribute("href", "/v2");
+  expect(screen.getByRole("link", { name: "Портфель" })).toHaveAttribute("aria-current", "page");
 });
 
 it("recovers the report list without querying a guessed snapshot", async () => {
@@ -805,7 +804,7 @@ it("links current capital to its native month data and archive", async () => {
   await screen.findByTestId("capital-net");
   expect(screen.getByRole("link", { name: /^Распределение$/ })).toHaveAttribute(
     "href",
-    "/v2/capital/allocation",
+    "/v2/capital/allocation?month=91",
   );
   expect(
     within(screen.getByTestId("v2-report-context")).queryByRole("link", {

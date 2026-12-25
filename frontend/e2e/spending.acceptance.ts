@@ -602,7 +602,7 @@ test("diary spending explains the residual without changing the closed report", 
     expect((await page.request.post(`/api/months/${report.id}/close`)).status()).toBe(200);
   }
   await page.goto("/v2/spending/import?month=2022-02");
-  const capital = page.getByRole("link", { name: "Капитал", exact: true });
+  const capital = page.getByRole("link", { name: "Портфель", exact: true });
   const residual = page.getByTestId("capital-unexplained");
   const diary = page.getByRole("link", { name: "Открыть расходы за месяц" });
   async function checkReport() {

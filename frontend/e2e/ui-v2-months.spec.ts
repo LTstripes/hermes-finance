@@ -79,7 +79,7 @@ for (const viewport of [{ name: "desktop", width: 1366, height: 900 }]) {
     const focused = await primaryContrast(primaryClose);
     expect(focused.ratio).toBeGreaterThanOrEqual(4.5);
     await page.getByRole("button", { name: /Действия месяца Май/ }).click();
-    await expect(page.getByRole("menuitem", { name: "Открыть в «Мои финансы»" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Открыть в «Обзоре»" })).toBeVisible();
     await page.keyboard.press("Escape");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
       true,

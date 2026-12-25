@@ -1,6 +1,6 @@
+import { Segmented } from "./SelectionIndicator";
 import { useState } from "react";
 import type { ClosedReportComparison } from "../api/types";
-import styles from "./UiV2Home.module.css";
 
 type Diary = ClosedReportComparison["spending_context"];
 
@@ -18,14 +18,14 @@ export function useDiaryBasis(diary: Diary) {
     return { controls: null, adjusted: null };
   const active = selectedMonth === diary.month;
   const controls = (
-    <fieldset className={styles.segmented} aria-label="Расходы для объяснения капитала">
+    <Segmented aria-label="Расходы для объяснения капитала">
       <button type="button" aria-pressed={!active} onClick={() => select(null)}>
         По отчёту
       </button>
       <button type="button" aria-pressed={active} onClick={() => select(diary.month)}>
         С дневником
       </button>
-    </fieldset>
+    </Segmented>
   );
   return { controls, adjusted: active ? diary : null };
 }

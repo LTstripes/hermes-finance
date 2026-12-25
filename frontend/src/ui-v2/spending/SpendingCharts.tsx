@@ -1,4 +1,9 @@
-import { useEffect, useId, useState } from "react";
+import {
+  ChartSelection,
+  ChartTip,
+  useChartSelection,
+} from "../../components/charts/ChartSelection";
+import { useId, useState } from "react";
 import {
   Bar,
   ComposedChart,
@@ -8,7 +13,6 @@ import {
   Line,
   LineChart,
   ReferenceLine,
-  Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
@@ -105,66 +109,28 @@ type HistoryProps = {
   mini?: boolean;
 };
 
-function HistoryButtons({ items, selected, selectMonth, mini }: HistoryProps) {
-  const id = useId();
-  const [active, setActive] = useState<string | null>(null);
-  const index = items.findIndex((item) => item.month === active);
-  const item = items[index];
-  const x = ((index + 0.5) / items.length) * 100;
-  useEffect(() => {
-    if (!active) return;
-    function dismiss(event: KeyboardEvent) {
-      if (event.key === "Escape") setActive(null);
-    }
-    document.addEventListener("keydown", dismiss);
-    return () => document.removeEventListener("keydown", dismiss);
-  }, [active]);
+function HistoryButtons({
+  items,
+  selected,
+  selectMonth,
+  mini,
+  cursor,
+}: HistoryProps & { cursor: ReturnType<typeof useChartSelection> }) {
+  const item = items[cursor.active];
   return (
     <div className={styles.monthButtons}>
-      {items.map((row) => (
+      {items.map((row, index) => (
         <button
           key={row.month}
           type="button"
           onClick={() => selectMonth(row.month)}
           aria-label={`${formatMonthKey(row.month)}: ${row.loaded ? `${moneyText(row.total)}, ` : ""}${coverageLabel(row).toLowerCase()}`}
           aria-pressed={row.month === selected}
-          aria-describedby={row === item ? id : undefined}
-          onPointerEnter={() => setActive(row.month)}
-          onPointerMove={({ currentTarget, clientY }) => {
-            const { top, height } = currentTarget.getBoundingClientRect();
-            currentTarget.parentElement?.style.setProperty(
-              "--tip-y",
-              `${((clientY - top) / height) * 100}%`,
-            );
-          }}
-          onPointerLeave={() => setActive(null)}
-          onFocus={({ currentTarget }) => {
-            currentTarget.parentElement?.style.removeProperty("--tip-y");
-            setActive(row.month);
-          }}
-          onBlur={() => setActive(null)}
-          onKeyDown={(event) => {
-            const button = event.currentTarget;
-            const next =
-              event.key === "ArrowRight"
-                ? button.nextElementSibling
-                : event.key === "ArrowLeft"
-                  ? button.previousElementSibling
-                  : null;
-            if (next instanceof HTMLButtonElement) {
-              event.preventDefault();
-              next.focus();
-            }
-          }}
+          {...cursor.bind(index)}
         />
       ))}
       {item && (
-        <div
-          id={id}
-          role="tooltip"
-          className={`chart-tooltip composition-tooltip ${styles.monthTip}`}
-          style={x > 50 ? { right: `calc(${100 - x}% + 26px)` } : { left: `calc(${x}% + 26px)` }}
-        >
+        <ChartTip id={cursor.id} x={(cursor.active + 0.5) / items.length} wide>
           <strong>{formatMonthKey(item.month)}</strong>
           {item.loaded && (
             <>
@@ -191,12 +157,13 @@ function HistoryButtons({ items, selected, selectMonth, mini }: HistoryProps) {
             {item.statement_account_count > 0 &&
               ` · счетов в выписке ${item.statement_account_count}`}
           </span>
-        </div>
+        </ChartTip>
       )}
     </div>
   );
 }
 export function HistoryChart({ items, selected, selectMonth, mini = false }: HistoryProps) {
+  const cursor = useChartSelection(items.map((item) => item.month));
   const pattern = useId();
   const [table, setTable] = useState(false);
   const keys = mini ? (["category"] as const) : types;
@@ -304,7 +271,20 @@ export function HistoryChart({ items, selected, selectMonth, mini = false }: His
                   const turn = y + direction * radius;
                   const d = `M${x},${start}V${turn}Q${x},${y} ${x + radius},${y}H${x + width - radius}Q${x + width},${y} ${x + width},${turn}V${start}Z`;
                   return (
-                    <g opacity={row.month === selected ? 1 : 0.45}>
+                    <g
+                      data-chart-mark=""
+                      opacity={
+                        row.month === items[cursor.active]?.month
+                          ? 1
+                          : row.month === selected
+                            ? cursor.active < 0
+                              ? 1
+                              : 0.8
+                            : cursor.active < 0
+                              ? 0.55
+                              : 0.35
+                      }
+                    >
                       <path d={d} fill={key === "category" ? "var(--accent)" : typeColors[key]} />
                       {row.partial && <path d={d} fill={`url(#${pattern})`} />}
                     </g>
@@ -327,7 +307,13 @@ export function HistoryChart({ items, selected, selectMonth, mini = false }: His
             </Line>
           </ComposedChart>
         </CssResponsiveContainer>
-        <HistoryButtons items={items} selected={selected} selectMonth={selectMonth} mini={mini} />
+        <HistoryButtons
+          cursor={cursor}
+          items={items}
+          selected={selected}
+          selectMonth={selectMonth}
+          mini={mini}
+        />
       </div>
       {!mini && (
         <>
@@ -418,88 +404,108 @@ export function DailyChart({ month, daily }: { month: string; daily: SpendingMon
     <>
       {daily.current.length > 0 && (
         <div data-testid="spending-daily">
-          <CssResponsiveContainer height={240}>
-            <LineChart data={points} margin={{ top: 18, right: 68, bottom: 0, left: 0 }}>
-              <CartesianGrid vertical={false} stroke="var(--line-2)" />
-              <XAxis
-                dataKey="day"
-                type="number"
-                domain={[1, 31]}
-                ticks={ticks}
-                tickLine={false}
-                tick={{ fill: "var(--muted)", fontSize: 11 }}
-              />
-              <YAxis
-                tickFormatter={rubleAxisTick}
-                width={58}
-                tickCount={5}
-                domain={([minimum, maximum]) => [Math.min(0, minimum), Math.max(0, maximum)]}
-                tickLine={false}
-                axisLine={false}
-                tick={{ fill: "var(--muted)", fontSize: 11 }}
-              />
-              <Tooltip
-                cursor={{ stroke: "var(--faint)" }}
-                content={({ active, label }) => {
-                  const point = points.find((item) => item.day === Number(label));
-                  if (!active || !point || (!point.now && !point.past)) return null;
-                  return (
-                    <div className="chart-tooltip composition-tooltip">
-                      {point.now && (
-                        <ChartAmount
-                          label={`${point.day} ${spendingMonthForm(month, "genitive")}`}
-                          color="var(--accent)"
-                          value={point.now}
-                        />
-                      )}
-                      {point.past && (
-                        <ChartAmount
-                          label={`${point.day} ${spendingMonthForm(previousMonth, "genitive")}`}
-                          color="var(--faint)"
-                          value={point.past}
-                        />
-                      )}
-                    </div>
-                  );
-                }}
-              />
-              {previous && (
-                <Line
-                  dataKey="previous"
-                  stroke="var(--faint)"
-                  strokeWidth={2}
-                  dot={false}
-                  isAnimationActive={false}
-                />
-              )}
-              <Line
-                dataKey="current"
-                stroke="var(--accent)"
-                strokeWidth={2}
-                isAnimationActive={false}
-                dot={({
-                  cx,
-                  cy,
-                  payload,
-                }: {
-                  cx?: number;
-                  cy?: number;
-                  payload?: (typeof points)[number];
-                }) =>
-                  payload?.last && cx != null && cy != null ? (
-                    <g key={payload.day}>
-                      <circle cx={cx} cy={cy} r={4} fill="var(--accent)" />
-                      <text x={cx + 8} y={cy + 4} fontSize={11} fill="var(--ink)">
-                        {wholeMoneyText(payload.now)}
-                      </text>
-                    </g>
-                  ) : (
-                    <g key={payload?.day} />
-                  )
-                }
-              />
-            </LineChart>
-          </CssResponsiveContainer>
+          <ChartSelection
+            label="Расходы по дням"
+            inset={{ left: 58, right: 68, top: 18, bottom: 30 }}
+            wide
+            marks={points.map((point) => ({
+              key: point.day,
+              label: `День ${point.day}`,
+              content: (
+                <>
+                  {point.now && (
+                    <ChartAmount
+                      label={`${point.day} ${spendingMonthForm(month, "genitive")}`}
+                      color="var(--accent)"
+                      value={point.now}
+                    />
+                  )}
+                  {point.past && (
+                    <ChartAmount
+                      label={`${point.day} ${spendingMonthForm(previousMonth, "genitive")}`}
+                      color="var(--faint)"
+                      value={point.past}
+                    />
+                  )}
+                  {!point.now && !point.past && "Нет данных"}
+                </>
+              ),
+            }))}
+          >
+            {(active) => (
+              <CssResponsiveContainer height={240}>
+                <LineChart
+                  accessibilityLayer={false}
+                  data={points}
+                  margin={{ top: 18, right: 68, bottom: 0, left: 0 }}
+                >
+                  <CartesianGrid vertical={false} stroke="var(--line-2)" />
+                  <XAxis
+                    dataKey="day"
+                    type="number"
+                    domain={[1, 31]}
+                    ticks={ticks}
+                    tickLine={false}
+                    tick={{ fill: "var(--muted)", fontSize: 11 }}
+                  />
+                  <YAxis
+                    tickFormatter={rubleAxisTick}
+                    width={58}
+                    tickCount={5}
+                    domain={([minimum, maximum]) => [Math.min(0, minimum), Math.max(0, maximum)]}
+                    tickLine={false}
+                    axisLine={false}
+                    tick={{ fill: "var(--muted)", fontSize: 11 }}
+                  />
+                  {previous && (
+                    <Line
+                      dataKey="previous"
+                      stroke="var(--faint)"
+                      strokeWidth={2}
+                      dot={({ cx, cy, index }) =>
+                        index === active && cx != null && cy != null ? (
+                          <circle key={index} cx={cx} cy={cy} r={3} fill="var(--faint)" />
+                        ) : (
+                          <g key={index} />
+                        )
+                      }
+                      isAnimationActive={false}
+                    />
+                  )}
+                  <Line
+                    dataKey="current"
+                    stroke="var(--accent)"
+                    strokeWidth={2}
+                    isAnimationActive={false}
+                    dot={({
+                      cx,
+                      cy,
+                      payload,
+                    }: {
+                      cx?: number;
+                      cy?: number;
+                      payload?: (typeof points)[number];
+                    }) =>
+                      payload?.last && cx != null && cy != null ? (
+                        <g key={payload.day}>
+                          <circle cx={cx} cy={cy} r={4} fill="var(--accent)" />
+                          <text x={cx + 8} y={cy + 4} fontSize={11} fill="var(--ink)">
+                            {wholeMoneyText(payload.now)}
+                          </text>
+                        </g>
+                      ) : (
+                        <g key={payload?.day}>
+                          {payload?.day === active + 1 && cx != null && cy != null && (
+                            <circle cx={cx} cy={cy} r={4} fill="var(--accent)" />
+                          )}
+                        </g>
+                      )
+                    }
+                  />
+                </LineChart>
+              </CssResponsiveContainer>
+            )}
+          </ChartSelection>
         </div>
       )}
       {previous && (

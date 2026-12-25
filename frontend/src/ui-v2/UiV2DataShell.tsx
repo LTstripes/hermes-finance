@@ -88,7 +88,9 @@ export function UiV2DataFrame({
       onRefresh={onRefresh}
       header={
         <>
-          <p className={styles.eyebrow}>{active === "payouts" ? "Доход и планы" : "Настройки"}</p>
+          {active !== "overview" && (
+            <p className={styles.eyebrow}>{active === "payouts" ? "Доходы" : "Настройки"}</p>
+          )}
           <h1>{title}</h1>
           {subtitle ? <p className={styles.subtitle}>{subtitle}</p> : null}
         </>

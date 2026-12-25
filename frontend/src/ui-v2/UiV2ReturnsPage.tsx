@@ -1,3 +1,4 @@
+import { Segmented } from "./SelectionIndicator";
 import { Benchmark } from "./returns/Benchmark";
 import { GoldResultSplit } from "./returns/GoldResultSplit";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -6,6 +7,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { ConfirmDialog } from "../components/ui";
 import { reasonCopy } from "../lib/reasonCopy";
 import { rememberInstrumentScroll } from "./instrumentScroll";
+import segments from "./SelectionIndicator.module.css";
 import sheet from "./ReportSheet.module.css";
 import { cleanMetric, positionRateMetric, positionRatePeriod } from "./returns/cards";
 import layout from "./returns/Dashboard.module.css";
@@ -375,6 +377,7 @@ export default function UiV2ReturnsPage() {
     <div className={styles.page}>
       <UiV2Shell
         active="returns"
+        onNavigate={guardLink}
         busy={loading}
         onRefresh={() => {
           // With a current subtotal, invalidation disables the table until
@@ -398,8 +401,8 @@ export default function UiV2ReturnsPage() {
           label="Разделы доходности"
           onNavigate={guardLink}
           tabs={[
-            { label: "Обзор", to: "/v2/returns?view=overview", active: true },
-            { label: "Портфель", to: portfolioLink(), active: false },
+            { label: "По счетам", to: "/v2/returns?view=overview", active: true },
+            { label: "По составу", to: portfolioLink(), active: false },
             { label: "По месяцам", to: "/v2/returns/account", active: false },
           ]}
         />
@@ -449,7 +452,7 @@ export default function UiV2ReturnsPage() {
         {query.data && (
           <div className={layout.toolbar}>
             {!data ? null : data.source_accounts.length <= 4 ? (
-              <fieldset className={sheet.segmented} aria-label="Счета">
+              <Segmented aria-label="Счета">
                 {[{ scope: "all", label: "Все счета" }, ...data.source_accounts].map((account) => (
                   <button
                     type="button"
@@ -466,7 +469,7 @@ export default function UiV2ReturnsPage() {
                     {label(account.scope, account.label)}
                   </button>
                 ))}
-              </fieldset>
+              </Segmented>
             ) : (
               <label className={sheet.select}>
                 Счета
@@ -509,7 +512,7 @@ export default function UiV2ReturnsPage() {
               <>
                 <div className={layout.lead}>
                   <div className={layout.leadMain}>
-                    <nav className={sheet.segmented} aria-label="Состав портфеля">
+                    <nav className={segments.segmented} aria-label="Состав портфеля">
                       <Link to="/v2/returns?view=portfolio&mode=broker">Брокерские счета</Link>
                       <Link to="/v2/returns?view=portfolio&mode=all">Весь портфель</Link>
                       <Link to={portfolioLink(true)}>Свой состав</Link>

@@ -1,3 +1,4 @@
+import { Segmented } from "./SelectionIndicator";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -64,10 +65,6 @@ const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 
 /** Chart window in closed reports; older reports stay one click away. */
 const CHART_WINDOW = 12;
-
-function reportIndex(month: Pick<ReportingMonth, "year" | "month">): number {
-  return month.year * 12 + month.month;
-}
 
 function resolveFactSelection(values: string[], closedMonths: ReportingMonth[]): FactSelection {
   if (values.length === 0) return { month: closedMonths[0] ?? null, valid: true };
@@ -330,7 +327,7 @@ function PassiveSection({
       actions={
         <>
           {points.length > CHART_WINDOW ? (
-            <fieldset aria-label="Период графика" className={sheet.segmented}>
+            <Segmented aria-label="Период графика">
               <button
                 aria-pressed={windowed}
                 disabled={selectedOlder}
@@ -342,7 +339,7 @@ function PassiveSection({
               <button aria-pressed={!windowed} onClick={() => setShowAll(true)} type="button">
                 Всё
               </button>
-            </fieldset>
+            </Segmented>
           ) : null}
           <label className={sheet.select}>
             <span>Месяц</span>
@@ -603,11 +600,7 @@ function LadderSection({
     <Section
       actions={
         ready && ladder ? (
-          <fieldset
-            aria-controls="income-ladder-content"
-            aria-label="Окно ожидаемых выплат"
-            className={sheet.segmented}
-          >
+          <Segmented aria-controls="income-ladder-content" aria-label="Окно ожидаемых выплат">
             {([14, 30, 12] as const).map((value) => (
               <button
                 aria-pressed={window === value}
@@ -618,7 +611,7 @@ function LadderSection({
                 {value === 12 ? "12 месяцев" : `${value} дней`}
               </button>
             ))}
-          </fieldset>
+          </Segmented>
         ) : null
       }
       eyebrow="Прогноз · датированные события"
@@ -835,11 +828,6 @@ export default function UiV2IncomePage() {
   const months = useMemo(() => sortReportingMonths(monthsQuery.data ?? []), [monthsQuery.data]);
   const latestClosed = months.find((month) => month.status === "closed") ?? null;
   const closedMonths = useMemo(() => months.filter((month) => month.status === "closed"), [months]);
-  const newerDraft = months.find(
-    (month) =>
-      month.status === "draft" &&
-      (latestClosed === null || reportIndex(month) > reportIndex(latestClosed)),
-  );
   const planningId = latestClosed?.id ?? null;
   const factSelection = resolveFactSelection(params.getAll("month"), closedMonths);
   const factId = factSelection.month?.id ?? null;
@@ -979,23 +967,15 @@ export default function UiV2IncomePage() {
       active="income"
       busy={!monthsReady}
       header={
-        <>
-          <ClosedReportTitle
-            links={
-              latestClosed ? (
-                <Link to={`/v2/close?month=${latestClosed.id}`}>Данные отчётного месяца →</Link>
-              ) : null
-            }
-            month={latestClosed}
-            title="Доход и планы"
-          />
-          {newerDraft ? (
-            <p className={sheet.draftNote} data-testid="income-draft-note">
-              {formatMonth(newerDraft.year, newerDraft.month)} ещё не закрыт — показан последний
-              закрытый отчёт.
-            </p>
-          ) : null}
-        </>
+        <ClosedReportTitle
+          links={
+            latestClosed ? (
+              <Link to={`/v2/close?month=${latestClosed.id}`}>Данные отчётного месяца →</Link>
+            ) : null
+          }
+          month={monthsReady ? latestClosed : null}
+          title="Доходы"
+        />
       }
     >
       <IncomeTabs active="overview" monthId={factId ?? planningId} />

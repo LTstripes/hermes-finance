@@ -157,7 +157,7 @@ export function UiV2ReturnsEntry() {
     next.delete("isin");
     if (!next.has("back"))
       next.set("back", params.has("capital_account") ? "/v2/capital" : "/v2/returns");
-    return <Navigate replace to={`/v2/returns/instrument/${isin}?${next}`} />;
+    return <Navigate replace to={`/v2/returns/instrument/${isin}?${next}${location.hash}`} />;
   }
   return <ReturnsOverviewEntry unfiltered={isUnfilteredOverviewParams(params)} />;
 }

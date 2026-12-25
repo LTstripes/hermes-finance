@@ -28,7 +28,10 @@ test("reserve saves a category budget, reads the calendar, and returns to the se
   await openSettings();
   await expect(page.getByRole("textbox", { name: "Оценка · Продукты" })).toHaveValue("38 000");
   await expect(goal).toContainText(/228\s000/);
-  await page.getByRole("link", { name: "Обзор", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Раздел расходов" })
+    .getByRole("link", { name: "Обзор", exact: true })
+    .click();
   await expect(page).toHaveURL(/\/v2\/spending\?month=2026-10$/);
 });
 

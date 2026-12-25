@@ -18,6 +18,26 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+test("working month resumes the backend-recommended step from Home", async ({ page, request }) => {
+  const status = await (await request.get("/api/months/working-status")).json();
+  expect(status.month.status).toBe("draft");
+  const workflow = await (
+    await request.get(`/api/months/${status.month.id}/close-workflow`)
+  ).json();
+  expect(workflow.month.id).toBe(status.month.id);
+  expect(workflow.recommended_step_id).toBeTruthy();
+  const href = `/v2/close?month=${status.month.id}&step=${workflow.recommended_step_id}`;
+  await page.goto("/v2");
+  const resume = page.getByRole("link", { name: /Рабочий месяц: .*Продолжить/ });
+  await expect(resume).toHaveAccessibleName(
+    new RegExp(`${status.completed_steps} из ${status.total_steps} шагов`),
+  );
+  await expect(resume).toHaveAttribute("href", href);
+  await resume.press("Enter");
+  await expect(page).toHaveURL(href);
+  await expect(page.getByRole("navigation", { name: "Разделы месяца" })).toBeVisible();
+});
+
 test("user-decided Close: unconfirmed Clone, warnings, lost ACK, reload and explicit zero", async ({
   page,
   request,

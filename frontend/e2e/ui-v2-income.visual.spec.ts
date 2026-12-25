@@ -34,8 +34,14 @@ test("ui-v2 income: distinguish salary estimates and monthly bonus by keyboard @
   const tip = section.getByRole("tooltip");
   await expect(tip).toContainText("Зарплата · оценка");
   await expect(tip).toContainText("Премия в пересчёте на месяц");
-  await page.keyboard.press("Tab");
+  await page.keyboard.press("ArrowRight");
   await expect(tip).toContainText("Зарплата · факт");
+  await page.keyboard.press("Enter");
+  const detail = page.getByRole("dialog", { name: "Весь доход" });
+  await expect(detail).toContainText("Зарплата · факт");
+  await expect(detail).toContainText("Премия в пересчёте на месяц");
+  await page.keyboard.press("Escape");
+  await expect(detail).toBeHidden();
   await section.screenshot({ path: testInfo.outputPath("income-keyboard.png") });
   await page.keyboard.press("Escape");
   await expect(tip).toHaveCount(0);
@@ -404,7 +410,7 @@ test("ui-v2 Income and plans desktop: passive figures, bars, ladder and planning
   const evidence = await installIncomeApi(page);
   await page.goto("/v2/income");
   expect(evidence.errors, evidence.errors.join(" | ")).toEqual([]);
-  await expect(page.getByRole("heading", { level: 1, name: "Доход и планы" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Доходы" })).toBeVisible();
   const figures = page.getByRole("region", { name: "Главные показатели дохода" });
   await expect(figures.getByTestId("income-selected-actual")).toHaveText("17 500 ₽");
   await expect(page.getByTestId("income-average")).toHaveText("15 300 ₽");

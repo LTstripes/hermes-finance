@@ -305,7 +305,8 @@ it("uses the exact month and preserves the selected month in income navigation",
     "href",
     "/v2/close?month=7&step=future_payouts",
   );
-  expect(screen.getByRole("link", { name: /^Обзор$/ })).toHaveAttribute(
+  const incomeTabs = within(screen.getByRole("navigation", { name: "Разделы дохода и планов" }));
+  expect(incomeTabs.getByRole("link", { name: "Обзор" })).toHaveAttribute(
     "href",
     "/v2/income?month=7",
   );

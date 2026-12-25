@@ -1,3 +1,5 @@
+import { Segmented } from "./SelectionIndicator";
+import { ChartTip, useChartSelection } from "../components/charts/ChartSelection";
 import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -66,6 +68,8 @@ function GrowthBars({
       moneyToChartNumber(v.amount),
     ),
   }));
+  const cursor = useChartSelection(items.map((item) => key(item.period)));
+  const hovered = items[cursor.active];
   const values = bars.flatMap((b) => b.values);
   const low = Math.min(0, ...values);
   const high = Math.max(0, ...values);
@@ -73,7 +77,7 @@ function GrowthBars({
   const zero = y(0);
   const ticks = [high, 0, low].filter((v, i) => i === 1 || Math.abs(y(v) - zero) > 12);
   return (
-    <div className={styles.scroll}>
+    <div className={styles.scroll} data-chart-scroll="">
       <fieldset className={styles.plot} aria-label="Вклад по месяцам">
         <span className={styles.scale} aria-hidden="true">
           {ticks.map((v) => (
@@ -92,11 +96,11 @@ function GrowthBars({
               key={key(period)}
               type="button"
               aria-label={label}
-              title={label}
+              {...cursor.bind(i)}
               aria-pressed={selected}
               onClick={() => select(selected ? undefined : key(period))}
             >
-              <span aria-hidden="true" className={styles.canvas}>
+              <span aria-hidden="true" data-chart-mark="" className={styles.canvas}>
                 <span className={styles.zero} style={{ top: `${zero}%` }} />
                 {values.map((v, j) => (
                   <i
@@ -115,6 +119,15 @@ function GrowthBars({
             </button>
           );
         })}
+        {hovered && (
+          <ChartTip id={cursor.id} x={(cursor.active + 0.5) / items.length} wide>
+            <strong>{formatMonthKey(key(hovered.period))}</strong>
+            Накопления {delta(hovered.growth.amounts.personal_savings)}
+            <br />
+            Активы {delta(hovered.growth.amounts.assets_known)}
+            {assetPartial(hovered.growth) && " · известная часть"}
+          </ChartTip>
+        )}
       </fieldset>
     </div>
   );
@@ -238,7 +251,7 @@ function HistoryView({ data }: { data: CapitalGrowth }) {
             {formatDate(window.start_date)} → {formatDate(window.end_date)}
           </strong>
           {data.windows.length > 1 && (
-            <fieldset className={home.segmented} aria-label="Период разбора накоплений">
+            <Segmented aria-label="Период разбора накоплений">
               {data.windows.map((w) => (
                 <button
                   type="button"
@@ -253,7 +266,7 @@ function HistoryView({ data }: { data: CapitalGrowth }) {
                       : `${w.months} мес`}
                 </button>
               ))}
-            </fieldset>
+            </Segmented>
           )}
         </div>
         <div className={styles.figures}>
@@ -285,7 +298,7 @@ function HistoryView({ data }: { data: CapitalGrowth }) {
             ) && " · штриховка показывает известную часть"}
           </span>
           {window.diary ? (
-            <fieldset className={home.segmented} aria-label="Расходы в накоплениях">
+            <Segmented aria-label="Расходы в накоплениях">
               <button
                 type="button"
                 aria-pressed={!diary}
@@ -300,7 +313,7 @@ function HistoryView({ data }: { data: CapitalGrowth }) {
               >
                 По дневнику
               </button>
-            </fieldset>
+            </Segmented>
           ) : (
             <span className={home.note}>По закрытым отчётам</span>
           )}

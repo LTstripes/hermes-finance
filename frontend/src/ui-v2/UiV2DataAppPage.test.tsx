@@ -64,7 +64,7 @@ function renderPage(path = "/v2/data/app") {
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="v2/data/app" element={<UiV2DataAppPage />} />
-          <Route path="v2/income" element={<h1>Доход и планы</h1>} />
+          <Route path="v2/income" element={<h1>Доходы</h1>} />
           <Route path="goals" element={<h1>Цели</h1>} />
         </Routes>
       </MemoryRouter>
@@ -99,7 +99,7 @@ describe("UI v2 Data/App", () => {
     expect(await screen.findByText("Официальная шкала")).toBeInTheDocument();
     expect(await screen.findByText("0.9.0-dev")).toBeInTheDocument();
     expect(screen.getByText(/Цель пассивного дохода:.*100\s*000/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Открыть «Доход и планы» →" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Открыть «Доходы» →" })).toHaveAttribute(
       "href",
       "/v2/income",
     );

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { TooltipContentProps } from "recharts";
+import { ChartSelection } from "./ChartSelection";
 import {
   Area,
   AreaChart,
@@ -7,7 +7,6 @@ import {
   Legend,
   Line,
   ReferenceLine,
-  Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
@@ -26,16 +25,7 @@ import { EmptyState } from "../ui";
 
 export type CapitalCompositionMode = "amount" | "share";
 
-const CLASS_META: Record<string, { color: string }> = {
-  cash: { color: "#b9c4b9" },
-  deposits: { color: "#6f786f" },
-  stocks: { color: "#27734c" },
-  bonds: { color: "#9a6a1d" },
-  gold_other: { color: "#172019" },
-};
-
-/** --ink of styles/tokens.css; SVG attributes need a literal colour. */
-const INK = "#152131";
+const INK = "var(--ink)";
 
 const SHORT_MONTHS = [
   "янв",
@@ -52,16 +42,9 @@ const SHORT_MONTHS = [
   "дек",
 ];
 
-const FALLBACK_COLORS = ["#496f5a", "#8a9c8d", "#b27d35", "#4f5a52", "#a7b8a9"];
-
-function metaFor(assetClass: string, index: number, classColors?: Record<string, string>) {
-  const base =
-    CLASS_META[assetClass] ??
-    ({
-      color: FALLBACK_COLORS[index % FALLBACK_COLORS.length],
-    } as { color: string });
-  const override = classColors?.[assetClass];
-  return { label: classMeta(assetClass).label, color: override ?? base.color };
+function metaFor(assetClass: string, _index: number, classColors?: Record<string, string>) {
+  const meta = classMeta(assetClass);
+  return { label: meta.label, color: classColors?.[assetClass] ?? meta.color };
 }
 
 function axisPercent(value: number) {
@@ -180,7 +163,9 @@ export function CapitalCompositionTooltip({
   classColors,
   mode,
   points,
-}: TooltipContentProps & {
+}: {
+  active: boolean;
+  payload?: { payload: CapitalCompositionDatum }[];
   assetClasses: string[];
   classColors?: Record<string, string>;
   mode: CapitalCompositionMode;
@@ -288,104 +273,141 @@ export function CapitalCompositionChart({
       className="capital-composition-chart"
       data-highlight-key={highlightKey ?? undefined}
     >
-      <ResponsiveContainer height={height}>
-        <AreaChart
-          accessibilityLayer
-          title="Состав по месяцам. Перемещайтесь стрелками влево и вправо."
-          data={chartData}
-          margin={{ bottom: 4, left: 8, right: 42, top: 16 }}
-        >
-          <CartesianGrid stroke="var(--line-soft)" strokeDasharray="3 3" vertical={false} />
-          <XAxis
-            axisLine={false}
-            dataKey="key"
-            interval="preserveStartEnd"
-            minTickGap={22}
-            height={40}
-            tickMargin={8}
-            tickFormatter={(key: string) => labelByKey.get(key) ?? ""}
-            tickLine={false}
-          />
-          <YAxis
-            axisLine={false}
-            domain={mode === "share" ? [0, "auto"] : ["auto", "auto"]}
-            tickFormatter={mode === "amount" ? (value) => `${axisMoney(value)} ₽` : axisPercent}
-            tickLine={false}
-            width="auto"
-            tickMargin={8}
-          />
-          <Tooltip
-            filterNull={false}
-            isAnimationActive={false}
-            content={(props) => (
-              <CapitalCompositionTooltip
-                {...props}
-                assetClasses={assetClasses}
-                classColors={classColors}
-                mode={mode}
-                points={points}
+      <ChartSelection
+        label="Состав по месяцам"
+        wide
+        inset={{ left: 92, right: 42, top: 16, bottom: 58 }}
+        marks={series.map((datum) => ({
+          key: datum.key,
+          label: datum.isGap ? "Пропуск" : datum.label,
+          content: datum.isGap ? (
+            "Нет данных"
+          ) : (
+            <>
+              <strong>{datum.label}</strong>
+              Капитал нетто ·{" "}
+              {mode === "amount" ? formatMoney(datum.netAmount) : formatPercent(datum.netShare)}
+              {points.find((point) => point.reporting_month_id === datum.reportingMonthId)
+                ?.portfolio_source_coverage?.status === "partial" && " · частично"}
+            </>
+          ),
+          detail: datum.isGap ? (
+            "Нет данных"
+          ) : (
+            <CapitalCompositionTooltip
+              active
+              payload={[{ payload: datum }]}
+              assetClasses={assetClasses}
+              classColors={classColors}
+              mode={mode}
+              points={points}
+            />
+          ),
+        }))}
+      >
+        {(active) => (
+          <ResponsiveContainer height={height}>
+            <AreaChart
+              accessibilityLayer={false}
+              title="Состав по месяцам. Перемещайтесь стрелками влево и вправо."
+              data={chartData}
+              margin={{ bottom: 4, left: 8, right: 42, top: 16 }}
+            >
+              <CartesianGrid stroke="var(--line-soft)" strokeDasharray="3 3" vertical={false} />
+              <XAxis
+                axisLine={false}
+                dataKey="key"
+                interval="preserveStartEnd"
+                minTickGap={22}
+                height={40}
+                tickMargin={8}
+                tickFormatter={(key: string) => labelByKey.get(key) ?? ""}
+                tickLine={false}
               />
-            )}
-            cursor={{ stroke: "#a3abb5" }}
-          />
-          <Legend
-            itemSorter={null}
-            formatter={(value) => (
-              <span className="capital-composition-chart__legend">{value}</span>
-            )}
-          />
-          {assetClasses.map((assetClass, index) => (
-            <Area
-              dataKey={assetClass}
-              fill={metaFor(assetClass, index, classColors).color}
-              fillOpacity={0.82}
-              isAnimationActive={false}
-              key={assetClass}
-              name={classMeta(assetClass).label}
-              stackId="assets"
-              stroke={metaFor(assetClass, index, classColors).color}
-              type="linear"
-            />
-          ))}
-          <Line
-            connectNulls={false}
-            dataKey="total"
-            dot={false}
-            isAnimationActive={false}
-            name="Всего активов"
-            stroke={INK}
-            strokeDasharray="5 4"
-            strokeWidth={2}
-            type="linear"
-          />
-          <Line
-            connectNulls={false}
-            dataKey="net"
-            dot={{ fill: "#fff", r: 3, stroke: INK, strokeWidth: 2 }}
-            isAnimationActive={false}
-            name="Капитал нетто"
-            stroke={INK}
-            strokeWidth={2}
-            type="linear"
-          />
-          {highlightKey ? (
-            <ReferenceLine
-              className="capital-composition-chart__highlight"
-              ifOverflow="extendDomain"
-              label={{
-                fill: "#244f83",
-                fontSize: 11,
-                position: "insideTopRight",
-                value: "Этот отчёт",
-              }}
-              stroke="#244f83"
-              strokeDasharray="4 3"
-              strokeWidth={2}
-              x={highlightKey}
-            />
-          ) : null}
-        </AreaChart>
-      </ResponsiveContainer>
+              <YAxis
+                axisLine={false}
+                domain={mode === "share" ? [0, "auto"] : ["auto", "auto"]}
+                tickFormatter={mode === "amount" ? (value) => `${axisMoney(value)} ₽` : axisPercent}
+                tickLine={false}
+                width={84}
+                tickMargin={8}
+              />
+              <Legend
+                itemSorter={null}
+                formatter={(value) => (
+                  <span className="capital-composition-chart__legend">{value}</span>
+                )}
+              />
+              {assetClasses.map((assetClass, index) => (
+                <Area
+                  dataKey={assetClass}
+                  fill={metaFor(assetClass, index, classColors).color}
+                  fillOpacity={0.82}
+                  isAnimationActive={false}
+                  key={assetClass}
+                  name={classMeta(assetClass).label}
+                  stackId="assets"
+                  stroke={metaFor(assetClass, index, classColors).color}
+                  type="linear"
+                />
+              ))}
+              <Line
+                connectNulls={false}
+                dataKey="total"
+                dot={false}
+                isAnimationActive={false}
+                name="Всего активов"
+                stroke={INK}
+                strokeDasharray="5 4"
+                strokeWidth={2}
+                type="linear"
+              />
+              <Line
+                connectNulls={false}
+                dataKey="net"
+                dot={({ cx, cy, index }) =>
+                  cx == null || cy == null || series[index]?.netAmount == null ? (
+                    <g key={index} />
+                  ) : (
+                    <circle
+                      key={index}
+                      data-chart-mark=""
+                      opacity={active < 0 || active === index ? 1 : 0.5}
+                      cx={cx}
+                      cy={cy}
+                      fill={active === index ? INK : "var(--surface)"}
+                      r={3}
+                      stroke={INK}
+                      strokeWidth={2}
+                    />
+                  )
+                }
+                isAnimationActive={false}
+                name="Капитал нетто"
+                stroke={INK}
+                strokeWidth={2}
+                type="linear"
+              />
+              {highlightKey ? (
+                <ReferenceLine
+                  className="capital-composition-chart__highlight"
+                  ifOverflow="extendDomain"
+                  label={{
+                    fill: "var(--accent)",
+                    fontSize: 11,
+                    position: "insideTopRight",
+                    value: "Этот отчёт",
+                  }}
+                  stroke="var(--accent)"
+                  strokeDasharray="4 3"
+                  strokeWidth={2}
+                  x={highlightKey}
+                />
+              ) : null}
+            </AreaChart>
+          </ResponsiveContainer>
+        )}
+      </ChartSelection>
       <div className="capital-composition-chart__summary">
         <span>
           Стек показывает ликвидные активы; линия «Капитал нетто» учитывает включённые долги.

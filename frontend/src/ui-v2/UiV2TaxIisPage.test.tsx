@@ -153,7 +153,7 @@ describe("UiV2TaxIisPage", () => {
   it("renders backend tax thresholds, source, as-of, IIS contributions and separate benefit statuses", async () => {
     renderTaxIisPage("/v2/income/tax-iis?month=2");
 
-    expect(await screen.findByRole("heading", { level: 1, name: "Доход и планы" })).toBeVisible();
+    expect(await screen.findByRole("heading", { level: 1, name: "Доходы" })).toBeVisible();
     expect(await screen.findByTestId("tax-iis-as-of")).toHaveTextContent(
       /Налоговый год 2031\s*Срез Февраль 2031 · Закрыт · снимок 28\.02\.2031/,
     );
@@ -188,7 +188,7 @@ describe("UiV2TaxIisPage", () => {
       expect(within(account).getByText(label, { exact: true })).toBeVisible();
     }
     expect(within(account).getByText(/эти статусы не складываются/)).toBeVisible();
-    expect(screen.getByRole("link", { name: "← Доход и планы" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "← Доходы" })).toHaveAttribute(
       "href",
       "/v2/income?month=2",
     );
@@ -268,7 +268,7 @@ describe("UiV2TaxIisPage", () => {
         expect.any(AbortSignal),
       ),
     );
-    expect(screen.getByRole("link", { name: "← Доход и планы" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "← Доходы" })).toHaveAttribute(
       "href",
       "/v2/income?month=3&origin=income",
     );

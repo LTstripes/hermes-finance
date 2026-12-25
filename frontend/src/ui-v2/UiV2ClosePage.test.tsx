@@ -839,10 +839,7 @@ describe("native Monthly Close work mode", () => {
     fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
 
     expect((await screen.findAllByText("Месяц закрыт", { exact: true }))[0]).toBeVisible();
-    expect(screen.getByRole("link", { name: "Открыть «Мои финансы»" })).toHaveAttribute(
-      "href",
-      "/v2",
-    );
+    expect(screen.getByRole("link", { name: "Открыть «Обзор»" })).toHaveAttribute("href", "/v2");
     expect(state.writes).toEqual(["close"]);
     const workflowGets = fetchMock.mock.calls.filter(
       ([input, init]) =>

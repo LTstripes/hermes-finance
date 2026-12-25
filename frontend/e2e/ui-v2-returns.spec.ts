@@ -590,7 +590,7 @@ test("returns accepted basis and category keyboard controls @viewport-owned", as
         .getByRole("button", { name: "Общий портфель", exact: true }),
     ).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByRole("combobox", { name: "Представление" })).toHaveCount(0);
-    await expect(page.getByRole("link", { name: "Обзор", exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "По счетам", exact: true })).toBeVisible();
     await expect(page.getByRole("region", { name: "Моя доходность" })).toHaveCount(0);
     await page
       .getByText("Дополнительная диагностика портфеля за выбранный период", { exact: true })
@@ -764,7 +764,7 @@ for (const retired of ["performance", "monthly-returns", "monthly-result", "stat
     await page.goto(`/v2/capital/${retired}`);
     await expect(page).toHaveURL(/\/v2\/returns$/);
     const nav = page.getByRole("navigation", { name: "Основная навигация" });
-    const active = nav.getByRole("link", { name: "Доходность", exact: true });
+    const active = nav.getByRole("link", { name: "Портфель", exact: true });
     await expect(active).toHaveAttribute("aria-current", "page");
     await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
     await expect(page.getByRole("link", { name: "История и результаты" })).toHaveCount(0);
@@ -794,6 +794,11 @@ test("ui-v2 instrument return restores table scroll and screen titles @viewport-
   );
   await page.goto("/v2/returns");
   await expect(page).toHaveTitle("Доходность — Finance");
+  const accounts = page.getByRole("group", { name: "Счета", exact: true });
+  await expect(accounts).toHaveAttribute("data-selection", "");
+  await expect(accounts.locator("button[aria-pressed=true]")).toHaveCount(1);
+  const unselected = accounts.locator("button[aria-pressed=false]").first();
+  await expect(unselected).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const table = page.getByRole("table", { name: "Все бумаги" });
   const link = table.getByRole("link").first();
   await link.scrollIntoViewIfNeeded();
@@ -833,7 +838,7 @@ test("Returns sidebar parent and AA contrast @viewport-owned", async ({ page }) 
       }),
     ).toBeVisible();
     const nav = page.getByRole("navigation", { name: "Основная навигация" });
-    const active = nav.getByRole("link", { name: "Доходность", exact: true });
+    const active = nav.getByRole("link", { name: "Портфель", exact: true });
     await expect(active).toHaveAttribute("aria-current", "page");
     // The route can expose aria-current before its stylesheet has been applied.
     // Wait for rendered colors, retaining the actual AA contrast assertion.

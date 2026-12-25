@@ -215,7 +215,7 @@ export default function UiV2ScenarioLabPage() {
       showRefresh={false}
       active="income"
       busy={monthsLoading || running || downloading}
-      header={<h1>Доход и планы</h1>}
+      header={<h1>Доходы</h1>}
     >
       <IncomeTabs active="scenarios" monthId={selectedMonth?.id} />
       <div className={styles.layout}>

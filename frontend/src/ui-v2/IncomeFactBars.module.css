@@ -36,7 +36,7 @@
   inset: 0;
   z-index: 1;
   display: grid;
-  gap: clamp(4px, 1.2vw, 14px);
+  gap: 0;
 }
 
 .bar {
@@ -56,8 +56,8 @@
 
 .fill {
   position: absolute;
-  right: 0;
-  left: 0;
+  right: 10%;
+  left: 10%;
   min-height: 2px;
   border-radius: var(--r-sm) var(--r-sm) 0 0;
   background: color-mix(in srgb, var(--accent) 30%, var(--surface));
@@ -75,7 +75,7 @@
   );
 }
 
-.bar:hover .fill {
+.bar[data-preview="true"] .fill {
   background: color-mix(in srgb, var(--accent) 45%, var(--surface));
 }
 
@@ -136,7 +136,7 @@
 
 .labels {
   display: grid;
-  gap: clamp(4px, 1.2vw, 14px);
+  gap: 0;
   margin: 0 18px 0 52px;
 }
 

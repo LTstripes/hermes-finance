@@ -34,3 +34,18 @@ it("leaves a month-free destination month-free", () => {
   );
   expect(screen.getByRole("link")).toHaveAttribute("href", "/v2/capital");
 });
+
+it("leaves repeated months visible to the destination's validation", () => {
+  render(
+    <MemoryRouter initialEntries={["/v2/income?month=9&month=11"]}>
+      <UiV2Tabs
+        label="Доходы"
+        tabs={[{ label: "Цели", to: "/v2/income/goals#list", active: false }]}
+      />
+    </MemoryRouter>,
+  );
+  expect(screen.getByRole("link")).toHaveAttribute(
+    "href",
+    "/v2/income/goals?month=9&month=11#list",
+  );
+});

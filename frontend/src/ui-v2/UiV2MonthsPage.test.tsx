@@ -134,7 +134,7 @@ describe("native month management", () => {
     fireEvent.click(within(row).getByRole("button", { name: /Действия месяца/ }));
     fireEvent.click(
       screen.getByRole("menuitem", {
-        name: id === 1 ? "Открыть в «Мои финансы»" : "Посмотреть отчёт",
+        name: id === 1 ? "Открыть в «Обзоре»" : "Посмотреть отчёт",
       }),
     );
     expect(screen.getByTestId("location")).toHaveTextContent(expected);

@@ -95,10 +95,7 @@ it("uses only calendar year API share and average on home; hides unknown share, 
     </MemoryRouter>,
   );
   expect(screen.getByTestId("total-income-home")).toHaveTextContent("Пассивный доход · 16,7%");
-  expect(screen.getByRole("link", { name: "Доход и планы →" })).toHaveAttribute(
-    "href",
-    "/v2/income",
-  );
+  expect(screen.getByRole("link", { name: "Доходы →" })).toHaveAttribute("href", "/v2/income");
   data.windows.calendar_year.passive_share_pct = "0.0";
   view.rerender(
     <MemoryRouter>

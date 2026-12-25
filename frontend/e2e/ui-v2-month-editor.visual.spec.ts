@@ -2184,13 +2184,13 @@ test("month positions keep three manual rows compact, disclosures explicit and p
       await expect(page.getByLabel("Количество", { exact: true })).not.toBeVisible();
       await expect(page.getByRole("button", { name: "Обновить котировки" })).not.toBeVisible();
       await expectNoTableOverflow(page);
-      const header = await page.getByRole("heading", { level: 1 }).boundingBox();
-      const refresh = await page
-        .getByRole("button", { name: "Обновить", exact: true })
-        .boundingBox();
-      expect(header).not.toBeNull();
-      expect(refresh).not.toBeNull();
-      expect(Math.abs((header?.y ?? 0) - (refresh?.y ?? 0))).toBeLessThan(20 * zoom);
+      const sidebar = page
+        .getByRole("complementary")
+        .filter({ has: page.getByRole("navigation", { name: "Основная навигация" }) });
+      const refresh = sidebar.getByRole("button", { name: "Обновить", exact: true });
+      await expect(refresh).toBeVisible();
+      await expect(refresh).toBeInViewport();
+      await expect(page.getByRole("heading", { level: 1 })).toBeInViewport();
       if (width === 1440 && zoom === 1) {
         expect(
           await area.evaluate((node) => node.getBoundingClientRect().bottom),

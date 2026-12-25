@@ -525,7 +525,7 @@ export function GoalsWorkspace({
         active="income"
         busy={goalsLoading || summaryLoading}
         onRefresh={refreshData}
-        header={<h1>Доход и планы</h1>}
+        header={<h1>Доходы</h1>}
       >
         <IncomeTabs active="goals" monthId={selectedMonthIdForView} />
         <div className={v2Styles.content}>

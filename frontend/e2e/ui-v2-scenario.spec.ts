@@ -169,7 +169,7 @@ for (const viewport of [{ name: "desktop", width: 1366, height: 900 }]) {
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
     const calls = await installSyntheticApi(page);
     await page.goto("/v2/income/scenario-lab?month=2");
-    await expect(page.getByRole("heading", { level: 1, name: "Доход и планы" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Доходы" })).toBeVisible();
     await expect(page.getByRole("combobox", { name: "Отчётный месяц" })).toHaveValue("2");
     expect(calls.filter((call) => call.includes("scenario-lab"))).toHaveLength(0);
     await page.screenshot({

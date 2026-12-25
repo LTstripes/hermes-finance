@@ -1,3 +1,4 @@
+import { Segmented } from "../SelectionIndicator";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigationType, useSearchParams } from "react-router";
@@ -304,7 +305,7 @@ function MonthCategories({
       title="Категории"
       eyebrow={formatMonthKey(data.month)}
       actions={
-        <div className={sheet.segmented}>
+        <Segmented aria-label="Тип расходов">
           <Button aria-pressed={!type} onClick={() => update({ type: null })}>
             Все
           </Button>
@@ -317,7 +318,7 @@ function MonthCategories({
               {typeLabels[value]}
             </Button>
           ))}
-        </div>
+        </Segmented>
       }
     >
       {rows.length === 0 && (
@@ -574,7 +575,7 @@ export default function SpendingPage() {
                   eyebrow="История"
                   actions={
                     <div className={styles.actions}>
-                      <fieldset className={sheet.segmented} aria-label="Разбивка расходов">
+                      <Segmented aria-label="Разбивка расходов">
                         <Button
                           aria-pressed={!categoryTrends}
                           onClick={() => setCategoryTrends(false)}
@@ -587,8 +588,8 @@ export default function SpendingPage() {
                         >
                           По категориям
                         </Button>
-                      </fieldset>
-                      <fieldset className={sheet.segmented} aria-label="Период истории">
+                      </Segmented>
+                      <Segmented aria-label="Период истории">
                         <Button aria-pressed={!all} onClick={() => setAll(false)}>
                           12 мес
                         </Button>
@@ -597,7 +598,7 @@ export default function SpendingPage() {
                             Всё
                           </Button>
                         )}
-                      </fieldset>
+                      </Segmented>
                     </div>
                   }
                 >

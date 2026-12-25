@@ -1,3 +1,4 @@
+import { ChartSelection } from "../components/charts/ChartSelection";
 import { useId, type ReactNode } from "react";
 import type { MoneyValue } from "../api/types";
 import styles from "./CapitalBridgeChart.module.css";
@@ -48,49 +49,71 @@ export function CapitalBridgeChart({ steps }: { steps: BridgeStep[] }) {
 
   return (
     <div>
-      <ol
-        className={styles.bridge}
-        style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}
+      <ChartSelection
+        label="Вклад в изменение капитала"
+        columns
+        inset={{ left: 0, right: 0 }}
+        marks={steps.map((step) => ({
+          key: step.label,
+          label: step.label,
+          content: (
+            <>
+              {step.label}
+              <strong>
+                {step.kind === "level" ? exactText(step.amount) : exactDelta(step.amount)}
+              </strong>
+            </>
+          ),
+        }))}
       >
-        {placed.map(({ step, from, to }, index) => {
-          const level = step.kind === "level";
-          const lower = level ? floor : Math.min(from, to);
-          const upper = level ? to : Math.max(from, to);
-          const tone = level ? "level" : moneyTone(step.amount);
-          const last = index === placed.length - 1;
-          return (
-            <li
-              aria-describedby={step.note ? `${noteId}-${index}` : undefined}
-              data-testid={step.testId}
-              key={step.label}
-              title={level ? exactText(step.amount) : exactDelta(step.amount)}
-            >
-              <span aria-hidden="true" className={styles.plot}>
-                {index > 0 ? (
-                  <span className={styles.connector} style={{ bottom: percent(from) }} />
-                ) : null}
-                <span
-                  className={styles.bar}
-                  data-last={last || undefined}
-                  data-tone={tone}
-                  style={{
-                    bottom: percent(lower),
-                    height: `calc(${percent(upper)} - ${percent(lower)})`,
-                  }}
+        {(active) => (
+          <ol
+            className={styles.bridge}
+            style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}
+          >
+            {placed.map(({ step, from, to }, index) => {
+              const level = step.kind === "level";
+              const lower = level ? floor : Math.min(from, to);
+              const upper = level ? to : Math.max(from, to);
+              const tone = level ? "level" : moneyTone(step.amount);
+              const last = index === placed.length - 1;
+              return (
+                <li
+                  aria-describedby={step.note ? `${noteId}-${index}` : undefined}
+                  data-testid={step.testId}
+                  key={step.label}
+                  title={level ? exactText(step.amount) : exactDelta(step.amount)}
                 >
-                  <span className={styles.value}>
-                    {level ? moneyText(step.amount) : moneyDeltaText(step.amount)}
+                  <span aria-hidden="true" className={styles.plot}>
+                    {index > 0 ? (
+                      <span className={styles.connector} style={{ bottom: percent(from) }} />
+                    ) : null}
+                    <span
+                      data-chart-mark=""
+                      className={styles.bar}
+                      data-last={last || undefined}
+                      data-tone={tone}
+                      style={{
+                        opacity: active < 0 || active === index ? 1 : 0.55,
+                        bottom: percent(lower),
+                        height: `calc(${percent(upper)} - ${percent(lower)})`,
+                      }}
+                    >
+                      <span className={styles.value}>
+                        {level ? moneyText(step.amount) : moneyDeltaText(step.amount)}
+                      </span>
+                    </span>
                   </span>
-                </span>
-              </span>
-              <span className={styles.label}>{step.label}</span>
-              <span className={styles.visuallyHidden}>
-                : {level ? moneyText(step.amount) : moneyDeltaText(step.amount)}
-              </span>
-            </li>
-          );
-        })}
-      </ol>
+                  <span className={styles.label}>{step.label}</span>
+                  <span className={styles.visuallyHidden}>
+                    : {level ? moneyText(step.amount) : moneyDeltaText(step.amount)}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </ChartSelection>
       {steps.map((step, index) =>
         step.note ? (
           <div className={styles.note} id={`${noteId}-${index}`} key={step.label}>

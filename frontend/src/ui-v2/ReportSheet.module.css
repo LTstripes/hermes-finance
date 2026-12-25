@@ -1,11 +1,6 @@
-/*
- * "Clear sheet" layout shared by Income and Capital (#1079 stage 4, direction A):
- * no cards, sections separated by air and thin rules, one hero figure per page.
- */
-
 .sheet {
   display: grid;
-  gap: 0;
+  gap: 16px;
   min-width: 0;
 }
 
@@ -74,25 +69,17 @@
   text-underline-offset: 3px;
 }
 
-.draftNote {
-  margin-top: 8px !important;
-  color: var(--muted);
-  font-size: var(--t-sm);
-}
-
 /* One section of the sheet. The first section sits right under the heading. */
 .section {
   display: grid;
   align-content: start;
   gap: 18px;
   min-width: 0;
-  padding: 30px 0;
-  border-top: 1px solid var(--line);
-}
-
-.section:first-child {
-  padding-top: 8px;
-  border-top: 0;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-soft);
 }
 
 .sectionHead {
@@ -225,44 +212,6 @@
   gap: 4px;
   color: var(--muted);
   font-size: var(--t-xs);
-}
-
-.segmented {
-  display: inline-flex;
-  gap: 2px;
-  margin: 0;
-  padding: 2px;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: var(--line-2);
-}
-
-.segmented :is(button, a) {
-  min-height: 30px;
-  padding: 4px 12px;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--t-sm);
-}
-
-.segmented a {
-  display: inline-flex;
-  align-items: center;
-  text-decoration: none;
-}
-nav.segmented {
-  justify-self: start;
-}
-.segmented button[aria-pressed="true"],
-.segmented a[aria-current="page"] {
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 0 1px 2px rgb(20 30 45 / 10%);
-  font-weight: var(--w-semibold);
 }
 
 .select {

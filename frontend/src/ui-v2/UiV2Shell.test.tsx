@@ -57,7 +57,7 @@ function renderShell(path = "/v2") {
   return render(
     withClient(
       <MemoryRouter initialEntries={[path]}>
-        <UiV2Shell active="home" header={<h1>Мои финансы</h1>}>
+        <UiV2Shell active="home" header={<h1>Обзор</h1>}>
           <p>Контент</p>
         </UiV2Shell>
         <LocationProbe />
@@ -277,7 +277,7 @@ describe("UiV2Shell native navigation", () => {
       ),
     );
     const navigation = screen.getByRole("navigation", { name: "Основная навигация" });
-    expect(within(navigation).getByRole("link", { name: "Доходность" })).toHaveAttribute(
+    expect(within(navigation).getByRole("link", { name: "Портфель" })).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -402,7 +402,7 @@ describe("UiV2MonthPlate", () => {
     respondWith(draftStatus);
     renderShell();
     const plate = await screen.findByRole("link", { name: /Рабочий месяц/ });
-    expect(plate).toHaveAccessibleName(/^Рабочий месяц: Ноябрь.2031, 4 из 9 шагов$/);
+    expect(plate).toHaveAccessibleName(/^Рабочий месяц: Ноябрь.2031, 4 из 9 шагов. Продолжить$/);
     expect(plate).toHaveTextContent("4 из 9 шагов");
     expect(plate).toHaveAttribute("href", "/v2/close?month=7");
   });
@@ -428,7 +428,10 @@ describe("UiV2MonthPlate", () => {
     const fetchMock = respondWith({ error: { code: "synthetic", message: "x", details: [] } }, 500);
     renderShell();
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    expect(screen.getByRole("link", { name: "Месяц" })).toHaveAttribute("href", "/v2/close");
+    expect(await screen.findByRole("link", { name: /^Месяц/ })).toHaveAttribute(
+      "href",
+      "/v2/close",
+    );
   });
 
   it("reads only the narrow status endpoint, never the close workflow", async () => {
@@ -467,8 +470,8 @@ it.each([
   );
 });
 it.each([
-  ["/v2", "Мои финансы"],
-  ["/v2/capital", "Капитал"],
+  ["/v2", "Обзор"],
+  ["/v2/capital", "Портфель"],
   ["/v2/returns", "Доходность"],
   ["/v2/returns/account", "Доходность по месяцам"],
   ["/v2/data/files", "Экспорт и копии"],
@@ -476,4 +479,39 @@ it.each([
 ])("names the browser tab for %s", (path, title) => {
   renderShell(path);
   expect(document.title).toBe(`${title} — Finance`);
+});
+
+it.each([
+  ["/", "Обзор"],
+  ["/v2/capital/allocation?month=12", "Портфель"],
+  ["/v2/returns/account?scope=account%3A7", "Портфель"],
+  ["/v2/returns/instrument/RU000A000001", "Портфель"],
+  ["/v2/data/payouts?month=12", "Доходы"],
+  ["/v2/income/tax-iis", "Доходы"],
+  ["/v2/spending/import?month=2031-04", "Расходы"],
+  ["/v2/data/files?month=12#copies", "Настройки"],
+])("keeps one of five primary sections active at %s", (path, title) => {
+  renderShell(path);
+  const menu = within(screen.getByRole("navigation", { name: "Основная навигация" }));
+  expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual([
+    "Обзор",
+    "Портфель",
+    "Доходы",
+    "Расходы",
+    "Настройки",
+  ]);
+  expect(menu.getByRole("link", { current: "page" })).toHaveTextContent(title);
+  expect(screen.getByRole("link", { name: "Все месяцы →" })).toHaveAttribute("href", "/v2/reports");
+});
+
+it("retains the current account, dates and fragment in the Portfolio tab", () => {
+  const path =
+    "/v2/returns/account?scope=account%3A7&start=2031-01-31&end=2031-02-28#returns-instruments";
+  renderShell(path);
+  const tabs = within(screen.getByRole("navigation", { name: "Разделы портфеля" }));
+  expect(tabs.getByRole("link", { name: "Доходность", current: "page" })).toHaveAttribute(
+    "href",
+    path,
+  );
+  expect(tabs.getByRole("link", { name: "Состав" })).toHaveAttribute("href", "/v2/capital");
 });

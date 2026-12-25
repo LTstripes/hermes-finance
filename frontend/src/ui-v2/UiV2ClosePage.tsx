@@ -1,4 +1,4 @@
-import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { formatApiError } from "../api/client";
@@ -150,7 +150,6 @@ function MonthStepper({
 }
 
 export default function UiV2ClosePage() {
-  const fetching = useIsFetching();
   const [params] = useSearchParams();
   const [emptyClosePending, setEmptyClosePending] = useState(false);
   const [basisPending, setBasisPending] = useState(false);
@@ -575,7 +574,7 @@ export default function UiV2ClosePage() {
                     </Button>
                   ) : (
                     <div className={monthStyles.sourceNav}>
-                      <Link to="/v2">Открыть «Мои финансы»</Link>
+                      <Link to="/v2">Открыть «Обзор»</Link>
                     </div>
                   )}
                 </div>
@@ -673,14 +672,10 @@ export default function UiV2ClosePage() {
       busy={monthsQuery.isPending}
       loadMonthStatus={!monthsQuery.isFetching && !(onWorkingMonth && workflowQuery.isFetching)}
       workingStatus={workingStatus}
-      showRefresh={false}
       header={
         <>
           <div className={overviewStyles.headingMeta}>
             <p className={styles.eyebrow}>Месяц</p>
-            <Link className={overviewStyles.allMonths} to="/v2/reports">
-              Все месяцы →
-            </Link>
           </div>
           <div className={overviewStyles.titleRow}>
             {selectedPeriod ? (
@@ -694,12 +689,6 @@ export default function UiV2ClosePage() {
             ) : selectedMonth && selectionIdentityMatches ? (
               <MonthStatusChip month={selectedMonth} />
             ) : null}
-            <Button
-              disabled={monthsQuery.isPending || fetching > 0}
-              onClick={() => void queryClient.invalidateQueries()}
-            >
-              Обновить
-            </Button>
             {closed ? (
               <OverflowMenu label="Действия месяца">
                 {closed ? (

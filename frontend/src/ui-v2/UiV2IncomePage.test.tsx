@@ -1,6 +1,6 @@
 import { totalIncomeFixture } from "../test/totalIncomeFixture";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -339,7 +339,7 @@ describe("UI v2 Income and plans", () => {
     const { mount, reads } = setup();
     mount();
 
-    expect(await screen.findByRole("heading", { name: "Доход и планы" })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Доходы" })).toBeVisible();
     await screen.findByTestId("income-average");
     const headlines = screen.getByRole("region", { name: "Главные показатели дохода" });
     expect(within(headlines).getByTestId("income-average")).toBeVisible();
@@ -355,10 +355,7 @@ describe("UI v2 Income and plans", () => {
     expect(screen.queryByTestId("income-forecast-panel")).toBeNull();
     expect(screen.queryByTestId("income-goals-panel")).toBeNull();
     expect(reads.some((read) => read.includes("/api/goals/summary"))).toBe(false);
-    expect(screen.getByRole("link", { name: "Доход и планы" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    expect(screen.getByRole("link", { name: "Доходы" })).toHaveAttribute("aria-current", "page");
     expect(reads.every((read) => read.startsWith("GET "))).toBe(true);
   });
 
@@ -584,8 +581,8 @@ describe("UI v2 Income and plans", () => {
     expect(options.map((option) => option.getAttribute("value"))).toEqual(["91", "90", "89", "88"]);
     expect(screen.queryByRole("option", { name: /Август/ })).toBeNull();
 
-    screen.getByTestId("income-history-89").focus();
-    await user.tab();
+    act(() => screen.getByTestId("income-history-89").focus());
+    await user.keyboard("{ArrowRight}");
     expect(screen.getByTestId("income-history-90")).toHaveFocus();
     await user.keyboard("{Enter}");
 
