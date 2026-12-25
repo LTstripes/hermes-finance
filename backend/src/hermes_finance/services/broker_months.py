@@ -873,13 +873,24 @@ def preview_broker_month(session, **kwargs):
 
 
 def _projection(session, receipt):
+    from hermes_finance.database import snapshot_read_result
+
+    # All sections of this account use the exact same saved positions, cash
+    # and month boundaries. A writer has no read snapshot and always rebuilds.
+    scope = receipt.reporting_month_id, receipt.account_id
+    return snapshot_read_result(
+        session, "broker_month_positions_cash", scope, lambda: _projection_digest(session, *scope)
+    )
+
+
+def _projection_digest(session, month_id, account_id):
     rows = []
     for model in (PositionSnapshot, CashBalance):
         for row in session.scalars(
             select(model)
             .where(
-                model.reporting_month_id == receipt.reporting_month_id,
-                model.account_id == receipt.account_id,
+                model.reporting_month_id == month_id,
+                model.account_id == account_id,
             )
             .order_by(model.id)
             .execution_options(populate_existing=True)
@@ -896,7 +907,7 @@ def _projection(session, receipt):
                     ],
                 ]
             )
-    month = session.get(ReportingMonth, receipt.reporting_month_id, populate_existing=True)
+    month = session.get(ReportingMonth, month_id, populate_existing=True)
     return digest([rows, str(month.snapshot_date), str(month.period_start), str(month.period_end)])
 
 

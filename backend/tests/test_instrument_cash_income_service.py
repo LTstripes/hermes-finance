@@ -230,14 +230,24 @@ def test_exited_dividend_typed_authority_manual_and_unknown_denomination(databas
         assert unknown["dependency_fingerprint"] is None
 
 
-def test_typed_dividend_historical_mapping_revocation_drops_source_authority(database):
+def test_typed_dividend_historical_mapping_revocation_drops_source_authority(database, monkeypatch):
+    from unittest.mock import Mock
+
+    from hermes_finance.database import coherent_read_snapshot
+    from hermes_finance.services import instrument_cash_income as income
+
     _, _, intent, _, _ = _money_setup(database, money_batch_xml(coupons=("120",)))
     with database.session_factory() as session:
         stock = session.scalar(select(Instrument).where(Instrument.isin == ISIN))
         pdf = dividend_pdf()
         row = pdf_preview(session, pdf, intent.account_id).rows[0]
         assert pdf_apply(session, pdf, intent.account_id, (selection_from_row(row),)).success
-        before = read(session, intent, stock.id)
+        prepare = Mock(wraps=income._prepare)
+        monkeypatch.setattr(income, "_prepare", prepare)
+        with coherent_read_snapshot(session):
+            before = read(session, intent, stock.id)
+            assert read(session, intent, stock.id) == before
+            assert prepare.call_count == 1
         assert before["known_booked_net"]["dividend"] == "120.00"
         mapping = session.scalar(
             select(BrokerIdentityMapping).where(
@@ -247,9 +257,46 @@ def test_typed_dividend_historical_mapping_revocation_drops_source_authority(dat
         )
         revoke_mapping(session, mapping.id, reason="Synthetic revoke")
         after = read(session, intent, stock.id)
+        assert prepare.call_count == 2
         assert after["known_booked_net"]["dividend"] is None
         assert after["events"][0]["proof_state"] == "incomplete_unknown"
         assert after["dependency_fingerprint"] != before["dependency_fingerprint"]
+
+
+def test_projection_reuses_positions_only_for_the_same_month_and_account(database, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from hermes_finance.database import coherent_read_snapshot
+    from hermes_finance.persistence import PositionSnapshot
+    from hermes_finance.services import broker_months
+
+    _, _, intent, _, _ = _money_setup(database)
+    build = Mock(wraps=broker_months._projection_digest)
+    monkeypatch.setattr(broker_months, "_projection_digest", build)
+    with database.session_factory() as session:
+        other = create_reporting_month(session, year=2030, month=2, snapshot_date=date(2030, 2, 28))
+        with coherent_read_snapshot(session):
+            prior = broker_months._projection(session, intent)
+            assert broker_months._projection(session, intent) == prior
+            for month, account in (
+                (intent.reporting_month_id, intent.account_id + 1),
+                (other.id, intent.account_id),
+            ):
+                scope = SimpleNamespace(reporting_month_id=month, account_id=account)
+                assert broker_months._projection(session, scope) != prior
+            assert build.call_count == 3
+        position = session.scalar(
+            select(PositionSnapshot).where(
+                PositionSnapshot.reporting_month_id == intent.reporting_month_id,
+                PositionSnapshot.account_id == intent.account_id,
+            )
+        )
+        position.quantity += 1
+        session.commit()
+        with coherent_read_snapshot(session):
+            assert broker_months._projection(session, intent) != prior
+            assert build.call_count == 4
 
 
 def test_manual_and_typed_later_month_have_no_fabricated_revision_token(database):

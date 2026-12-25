@@ -20,6 +20,7 @@ from hermes_finance.services.ai_financial_review import (
 from hermes_finance.services.ai_spending_review import assemble_ai_spending_review
 from hermes_finance.services.benchmark import ExportInput
 from hermes_finance.services.bond_ratings import DropThreshold
+from hermes_finance.services.source_monthly_returns import source_read_snapshot
 
 
 class NoSpendingHistory(LookupError):
@@ -133,15 +134,18 @@ def assemble_review_pair(
     if overview:
         include_purchases = detailed_reference = False
     inputs = ReviewInputs(session)
-    financial = assemble_ai_financial_review(
-        session,
-        _inputs=inputs,
-        evaluated_on=evaluated_on,
-        include_purchases=include_purchases,
-        detailed_reference=detailed_reference,
-        benchmark_selection=benchmark_selection,
-        drop_threshold_percent=drop_threshold_percent,
-    )
+    # Bundle, instrument results and reconciliation read the same source views.
+    # Share their prepared inputs, retaining each projection's own period and flags.
+    with source_read_snapshot(session):
+        financial = assemble_ai_financial_review(
+            session,
+            _inputs=inputs,
+            evaluated_on=evaluated_on,
+            include_purchases=include_purchases,
+            detailed_reference=detailed_reference,
+            benchmark_selection=benchmark_selection,
+            drop_threshold_percent=drop_threshold_percent,
+        )
     spending = assemble_ai_spending_review(
         session,
         generated_at=financial["metadata"]["generated_at"],
