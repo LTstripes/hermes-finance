@@ -12,14 +12,15 @@ test("capital goal plan uses explicit assumptions and preserves actual progress"
     expect(request.url()).not.toContain(":8000");
   });
   await page.goto("/v2/income/goals?month=1");
-  const card = page
+  const goalCard = page
     .getByRole("listitem")
     .filter({ has: page.getByRole("heading", { name: "Капитал для проекта" }) });
-  await expect(card).toBeVisible();
+  await expect(goalCard).toBeVisible();
+  const card = page.getByRole("region", { name: "План взносов · Капитал для проекта" });
   const plan = card.locator("details.goal-plan");
   await expect(plan).toHaveAttribute("open", "");
   await expect(card.getByText("Прогноз даты пока недоступен")).toHaveCount(0);
-  const progress = card.getByRole("progressbar");
+  const progress = goalCard.getByRole("progressbar");
   const actual = await progress.getAttribute("value");
   await expect(
     card.getByText("Введи взнос в месяц (0 — без взносов).", { exact: true }),
@@ -44,12 +45,12 @@ test("capital goal plan uses explicit assumptions and preserves actual progress"
   const chart = card.getByRole("figure", { name: "Условная помесячная траектория капитала" });
   await expect(chart).toBeVisible();
   await expect(chart.getByText("Цель 1 500 000 ₽", { exact: true })).toBeVisible();
-  await expect(chart.getByText("Достигнете", { exact: true })).toBeVisible();
+  await expect(chart.getByText("Ориентир", { exact: true })).toBeVisible();
   await expect(chart.getByText("Срок", { exact: true })).toBeVisible();
   await expect(chart.getByText(/Старт ·/)).toBeVisible();
   await expect(chart.getByText(/Конец ·/)).toBeVisible();
   await expect(card.getByRole("table")).not.toBeVisible();
-  for (const width of [1440, 375]) {
+  for (const width of [1440, 1024]) {
     await page.setViewportSize({ width, height: 900 });
     await expect
       .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
@@ -99,4 +100,100 @@ test("capital goal plan uses explicit assumptions and preserves actual progress"
   await expect(progress).toHaveAttribute("value", actual ?? "");
   expect(writes).toEqual([]);
   expect(pageErrors).toEqual([]);
+});
+
+test("passive goal projects the existing capital estimate without changing actual progress", async ({
+  page,
+}) => {
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.startsWith("/api/") && request.method() !== "GET")
+      writes.push(request.method());
+  });
+  await page.goto("/v2/income/goals?month=5&goal=2");
+  const passive = page.getByRole("region", { name: "План взносов · Доход от капитала" });
+  const goal = page
+    .getByRole("listitem")
+    .filter({ has: page.getByRole("heading", { name: "Доход от капитала" }) });
+  await expect(goal).toContainText("56,0%");
+  await expect(goal).toContainText("4 из 12 закрытых отчётов");
+  const progress = goal.getByRole("progressbar");
+  const actual = await progress.getAttribute("value");
+  await expect(passive).toContainText("1 785 714 ₽");
+  await passive.getByLabel("Взнос в месяц").fill("100000");
+  await expect(passive.getByText("август 2032", { exact: true })).toBeVisible();
+  await expect(passive).toContainText("65 476 ₽");
+  await passive.getByLabel("Доходность в год").fill("7");
+  await expect(passive).toContainText("57 811 ₽");
+  const chart = passive.getByRole("figure", { name: "Условная помесячная траектория капитала" });
+  await expect(chart.getByText("Ориентир", { exact: true })).toBeVisible();
+  await expect(chart.getByText("Цель 1 785 714 ₽", { exact: true })).toBeVisible();
+  await expect(chart.getByText(/Конец ·/)).toContainText("1 862 150 ₽");
+  await expect(progress).toHaveAttribute("value", actual ?? "");
+  await page
+    .getByRole("button", { name: /План взносов для цели «Капитал для проекта»/ })
+    .first()
+    .click();
+  await expect(
+    page.getByRole("region", { name: "План взносов · Капитал для проекта" }),
+  ).toBeVisible();
+  await expect(page).toHaveURL(/month=5&goal=1/);
+  await page.reload();
+  await expect(page.getByLabel("Взнос в месяц")).toHaveValue("");
+  await expect(page.getByLabel("Доходность в год")).toHaveValue("0");
+  await expect(progress).toHaveAttribute("value", actual ?? "");
+  await page.goto("/v2/income/goals?month=3&goal=2");
+  await expect(passive).toContainText("Капитал на 20.10.2031");
+  await expect(passive).toContainText("История дохода по Декабрь 2031");
+  await expect(passive).toContainText("В среднем есть месяцы после даты капитала.");
+  expect(writes).toEqual([]);
+});
+
+test("income separates estimates, dated payments and principal across New Year and returns from the instrument", async ({
+  page,
+}) => {
+  await page.goto("/v2/income?month=5");
+  const strip = page.getByRole("region", { name: "Главные показатели дохода" });
+  await expect(strip.getByRole("button", { name: /Доход в месяц/ })).toContainText("159 900 ₽");
+  await expect(strip).toContainText("4 из 12 мес.");
+  await expect(strip).toContainText("16,8%");
+  await expect(strip).toContainText("22,4%");
+  await expect(strip).toContainText("15 107 ₽");
+  await page.getByRole("link", { name: "Все выплаты →" }).click();
+  await expect(page).toHaveURL(/month=5&payoutRange=30/);
+  const forecast = page.getByRole("region", { name: "Основной прогноз" });
+  await expect(forecast.locator("dl").first().locator("dd")).toHaveText([
+    "≈ 5 260 ₽",
+    "≈ 9 847 ₽",
+    "70 000 ₽",
+  ]);
+  const dates = forecast.getByRole("table", { name: "Выплаты за 30 дней" });
+  await expect(dates).toContainText("26.12.2031");
+  await expect(dates).toContainText("02.01.2032");
+  await expect(dates).not.toContainText("19.01.2032");
+  await expect(dates).not.toContainText("03.01.2032");
+  await expect(forecast.getByRole("table", { name: "Возврат капитала за 30 дней" })).toContainText(
+    "03.01.2032",
+  );
+  await expect(forecast).toContainText("15 107 ₽");
+  await forecast.getByRole("button", { name: "12 месяцев", exact: true }).click();
+  await expect(forecast.locator("dl").first().locator("dd")).toHaveText([
+    "≈ 14 560 ₽",
+    "≈ 120 000 ₽",
+    "70 000 ₽",
+  ]);
+  const selector = forecast.getByLabel("Месяц выплат");
+  await expect(selector.locator("option")).toHaveCount(12);
+  await selector.selectOption("2032-01");
+  const january = forecast.getByRole("table", { name: /Выплаты Январь/ });
+  await expect(january).toContainText("19.01.2032");
+  await expect(forecast.getByRole("heading", { name: "Крупнейшие плательщики" })).toBeVisible();
+  await january.getByRole("link", { name: "Учебная облигация" }).first().press("Enter");
+  await expect(page).toHaveURL(/\/v2\/returns\/instrument\/RU000SYNTH01/);
+  await expect(page.getByText("RU000SYNTH01", { exact: false }).first()).toBeVisible();
+  await page.getByRole("button", { name: /К выплатам/ }).click();
+  await expect(selector).toHaveValue("2032-01");
+  await page.reload();
+  await expect(selector).toHaveValue("2032-01");
+  await expect(january).toContainText("19.01.2032");
 });

@@ -1349,6 +1349,7 @@ it("offers a forecast refresh and separates 12-month income from principal", asy
   expect(
     within(main)
       .getAllByRole("button")
+      .filter((button) => !button.closest("fieldset"))
       .map((button) => button.textContent),
   ).toEqual(["Перечитать календарь", "Подробности", "Обновить прогноз Т-Инвест"]);
   expect(
@@ -1472,7 +1473,11 @@ it("shows partial coverage, unmapped papers and conflicts in plain language", as
   expect(main).not.toHaveTextContent(
     /mapping_ambiguous|possible_manual_duplicate|draft_changed|technical_payload/,
   );
-  expect(within(main).getAllByRole("button")).toHaveLength(3);
+  expect(
+    within(main)
+      .getAllByRole("button")
+      .filter((button) => !button.closest("fieldset")),
+  ).toHaveLength(3);
 });
 
 it("keeps the previous calendar and its backend date after an offline reload without a provider request", async () => {
@@ -1513,7 +1518,7 @@ it("shows the saved forecast on provider failure after entry and keeps an unknow
     "Показан прежний прогноз. Дата последнего прогноза неизвестна",
   );
   expect(main).not.toHaveTextContent(/provider_error|provider_unavailable/);
-  expect(within(main).getByRole("table")).toBeVisible();
+  expect(within(main).getByRole("table", { name: /^Выплаты/ })).toBeVisible();
 });
 
 it("does not lose the saved calendar when only status or mapping reads fail", async () => {
@@ -1521,7 +1526,7 @@ it("does not lose the saved calendar when only status or mapping reads fail", as
   vi.mocked(getInstrumentMapping).mockRejectedValue(new Error("mapping offline"));
   show("?month=7");
   const main = await screen.findByRole("region", { name: "Основной прогноз" });
-  expect(within(main).getByRole("table")).toBeVisible();
+  expect(within(main).getByRole("table", { name: /^Выплаты/ })).toBeVisible();
   expect(main).toHaveTextContent("Не удалось проверить сопоставление части бумаг");
   expect(main).toHaveTextContent("Дата последнего прогноза неизвестна");
 });
@@ -1546,12 +1551,16 @@ it("sorts saved payments by date and uses exact cents without mixing currencies"
   show("?month=7");
   const main = await screen.findByRole("region", { name: "Основной прогноз" });
   expect(main).toHaveTextContent("90 071 992 547 409,93 ₽ · 1,03 USD");
-  const rows = within(within(main).getByRole("table")).getAllByRole("row").slice(1);
+  const rows = within(within(main).getByRole("table", { name: /^Выплаты/ }))
+    .getAllByRole("row")
+    .slice(1);
   expect(rows.map((row) => within(row).getAllByRole("cell")[0].textContent)).toEqual([
     "10.09.2026",
     "10.09.2026",
-    "15.09.2026",
   ]);
+  expect(within(main).getByRole("table", { name: /^Возврат капитала/ })).toHaveTextContent(
+    "15.09.2026",
+  );
 });
 
 it("does not turn invalid money into zero or retain a different version after a failed read", async () => {

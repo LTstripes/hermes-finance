@@ -212,7 +212,7 @@ previews and actual payout reconciliation retain their existing authority.
 
 В деталях ожидаемого дивиденда объявленная сумма сравнивается со стоимостью покупки оставшихся акций по FIFO и с последней сопоставимой рыночной оценкой на дату снимка. Для каждой базы нужны тот же счёт и количество. Проценты относятся к одной выплате. Дата оценки и дата количества показаны отдельно. Для свежих данных выберите «Проверить в Т-Инвестициях». Для купона и полученной выплаты также можно посмотреть долю к подтверждённой стоимости покупки и долю к рыночной оценке на указанную дату. Сравниваются позиции на одном счёте в одной валюте. Отдельная комиссия исключена. Учёт НКД в покупке и рыночной оценке показывается раздельно. При недоказанном составе суммы покупки процент относится к подтверждённой сумме сделки с пометкой о неизвестном учёте НКД. У каждой выплаты видны её статус и доступность данных для расчёта.
 
-The payout forecast page leads with a 12-month saved-calendar summary: coupon/dividend income and principal repayment are separate. An amber forecast chart uses the existing calendar month totals, followed by one list of month disclosures with dated payments; the nearest month is expanded. The approximate mark stays on amounts and one shared caveat states the forecast date and unknown personal tax. Without an explicit month, the page selects the latest CLOSED report; invalid explicit month parameters never fall back silently. **Требует внимания** lists missing mappings, conflicts, incomplete or unavailable forecasts; the last forecast date comes from backend evidence and stays explicitly unknown when absent. Failed reloads retain the previously loaded calendar and its date in the same month/version. **Обновить прогноз Т-Инвест** uses eligible saved positions from the latest CLOSED snapshot or the selected DRAFT. It shows the quantity date, last successful check and position-specific issues. A verified calendar with no events is a valid result. The latest CLOSED page opens the current reference forecast by default and links to the forecast saved at Close. Current Income planning and the cash-flow ladder use the reference schedule. **Перечитать календарь** reloads saved data locally; provider preview, explicit selected-row Apply, diagnostics and manual editing live in the one-click disclosure. Monthly broker statements and payout PDFs are uploaded only through the Month workspace's **Брокерские выписки** intake. The forecast page retains its separate multi-month statement preview and selected-row apply at #statement-import; this route is not a second monthly upload point. The importer keeps its explicit month scope and CLOSED protection.
+Under **Доходы → Выплаты**, the saved calendar keeps all dated income and principal repayments in the rolling year starting on the snapshot date. The last partial month remains selectable even if the year spans thirteen calendar months. The ladder supplies estimates for its own twelve monthly buckets only. Dated interest and monthly deposit estimates stay separate where they may overlap. An absent deposit snapshot is distinct from a known zero rate. The 30-day view uses the backend window with its exclusive upper bound and account-level estimate exclusions. The selected month or 30-day view survives a visit to a linked instrument. Concentration and largest payers use the report's twelve-month schedule. The caveat names the snapshot date and tax limitation. Without an explicit month, the page selects the latest CLOSED report; invalid explicit month parameters never fall back silently. **Требует внимания** lists missing mappings, conflicts, incomplete or unavailable forecasts; the last forecast date comes from backend evidence and stays explicitly unknown when absent. Failed reloads retain the previously loaded calendar and its date in the same month/version. **Обновить прогноз Т-Инвест** uses eligible saved positions from the latest CLOSED snapshot or the selected DRAFT. It shows the quantity date, last successful check and position-specific issues. A verified calendar with no events is a valid result. The latest CLOSED page opens the current reference forecast by default and links to the forecast saved at Close. Current Income planning and the cash-flow ladder use the reference schedule. **Перечитать календарь** reloads saved data locally; provider preview, explicit selected-row Apply, diagnostics and manual editing live in the one-click disclosure. Monthly broker statements and payout PDFs are uploaded only through the Month workspace's **Брокерские выписки** intake. The forecast page retains its separate multi-month statement preview and selected-row apply at #statement-import; this route is not a second monthly upload point. The importer keeps its explicit month scope and CLOSED protection.
 
 Start with the selected reporting month and its snapshot date. Manual facts, full source documents and provider observations have different authority. The supported source flow is: unchanged original → zero-write Preview → explicit identity/mapping review or durable non-economic journal → strict financial DRAFT Apply → ACK → independent GET → readiness review → explicit Close. A journal Save preserves observations and decisions; it creates no financial positions, cash, income, flows or accepted financial receipt.
 
@@ -768,19 +768,20 @@ decomposition; Capital uses the flow bridge with a legacy fallback.
 
 Home keeps reconciliation in «Разбор» and
 shows readable RUB vertical axes on portfolio/passive-income graphs, including
-zero and negative observations with unchanged exact tooltips. Income and plans
-omits the embedded 12-month forecast and goals-progress blocks; their models and
-dedicated destinations are not deleted.
+zero and negative observations with unchanged exact tooltips.
 
-Income and plans leads with closed-month passive income as bars: the selected
-month in accent, the backend average as a line and the passive-income goal as a
-reference line; the selected month's sources follow in whole rubles, with exact
-amounts on hover. Overview, payouts, goals, tax/IIS and scenarios share tabs that
-retain the selected month; the payout route remains `/v2/data/payouts` and belongs
-to Income and plans rather than Settings. One 30-day forecast shows the existing
-backend total with dated payments and estimated deposit interest as its composition.
-Deposit estimates stay in a disclosure, with zero rows omitted. Dated payouts form
-a timeline; source labels remain on rows only when sources are mixed. Plan and fact
+Income opens with **Доход в месяц**, **Покрытие расходов** and **Ждём за 30 дней**.
+The selection switches one chart. Monthly facts, coverage and payments share
+keyboard navigation, exact tooltips and drill-downs. Coverage compares actual
+passive income with mandatory expenses in the latest closed month. The panel
+separates actual C03 coverage, projected coverage and the monthly shortfall.
+The passive-income history retains its average and goal lines, month selection
+and sources. The 30-day total separates dated income from estimates included
+by the backend. Principal stays separate. The monthly forecast uses the ladder's
+snapshot-based estimate in place of dated interest. Its detail states the
+dated amount independently. Overview, payouts, goals, tax/IIS and scenarios
+share the **Доходы** heading and month-preserving tabs. The existing payout
+route remains `/v2/data/payouts`. Plan and fact
 keep mandatory rows apart and show a missing value as a dash. Without any planned
 row, expense coverage and a link to the Month budget replace the plan table. Savings
 are omitted only when every row and the authoritative total are known zero. Capital leads with
@@ -1386,21 +1387,27 @@ After preparing an Alfa depository income-payment PDF, the owner sees confirmed 
 
 Keep actual, forecast and hypothetical values visibly separate. Passive-income goal progress uses actual C03 eligible CLOSED-month rolling average; forecast shocks do not rewrite it. Goal target dates are deadlines, not evidence of a future trajectory; unchanged current value cannot justify an invented future achievement date. C8 owns formulas, eligibility, support states and scenario matrices.
 
-Capital goal cards (#1129) disclose «План достижения»: selected-month base and
+The single contribution plan for an active capital or passive-income goal opens
+from its card or `/v2/income/goals?month=<report>&goal=<goal>`. It shows the selected-month base and
 snapshot, monthly payment (blank differs from zero), first date and explicit
 annual return assumption default 0%. Show conditional attainment, small trajectory
 chart, deadline payment count, required regular/corrected last payment and difference.
 Monthly table and base components are in details. Explain whole-base growth once;
 partial base remains partial. Missing base, attained goal, past/absent deadline
 and no attainment in 100 years have distinct displays. Actual progress stays separate.
-Passive goals show approximate required capital under unchanged actual yield,
-with history coverage and dates. C8 owns independent read-only `goal_plan_v1`.
+For passive goals, the trial date is an estimate for reaching the required
+capital at unchanged observed yield. The chart keeps the capital snapshot
+date and labels the C03 history period independently, including later reports
+when that history extends past the selected snapshot. The payment and annual
+rate are temporary inputs. Unsupported estimates stay unavailable.
+C8 owns independent read-only `goal_plan_v1`.
 
 Goals, tax/IIS and scenarios use the Income and plans heading and its shared
 month-preserving tabs. Goals show whole rubles and one decimal place for progress;
 unsupported goals do not promise an achievement-date forecast. Tax/IIS leads with
-income YTD, the current rate, distance to the next bracket and each account's IIS
-contribution for the selected tax year. Benefit totals by status cover all stored tax years. The account card labels the owner-entered control date explicitly. Empty dates and zero benefit statuses are omitted.
+the current marginal rate and distance to the next bracket, IIS contributions
+for the selected tax year and planned benefits across all recorded years. The
+salary section retains income YTD. Benefit totals by status cover all stored tax years. The account card labels the owner-entered control date explicitly. Empty dates and zero benefit statuses are omitted.
 «Годовая сверка» на той же странице открывается отдельно от зарплатного среза.
 Владелец выбирает год и конкретный брокерский счёт или ИИС, читает строки
 «документ → запись Hermes → сверка», раскрывает происхождение и версии.
@@ -1747,17 +1754,23 @@ Every read has explicit loading/error/empty/partial states. Failed or stale refr
 <a id="p6-030-55"></a>
 ### Action hierarchy, progressive disclosure and fact/forecast states
 
-По решению Owner от 15.11.2026 раздел «Доходы» начинается с раздела «Весь доход»:
-среднее в месяц выбранного окна, сумма с начала года и за 12 месяцев с покрытием.
-Окна — календарный год, 12 месяцев и вся история. Месячные столбцы показывают
-net-зарплату, фактическую пассивку и распределённую премию; оценки зарплаты и
-премиальный слой отличаются штриховкой. Легенда повторяет узоры видимых
-слоёв, а подсказка месяца различает факт, оценку и премию в пересчёте на месяц
-текстом. Среднее показано пунктиром, текущий
-уровень — тихой строкой под графиком. Отсутствующие месяцы не рисуются нулями;
-предупреждения выбранного окна объясняются один раз простым текстом. «Обзор»
-показывает среднее и долю пассивного дохода за 12 месяцев со ссылкой на раздел.
-Суммы, средние и доли приходят из API общего дохода; savings rate не вводится.
+В «Обзоре» и «Доходах» среднее в месяц, средний пассивный доход и его доля
+читаются из общего окна `rolling_12` последнего закрытого отчёта. Для каждого
+среднего указан фактический охват календарного окна, например «4 из 12 мес.».
+Из «Обзора» можно перейти к разбору доходов за тот же отчётный месяц.
+
+На основном графике «Доходов» показаны фактическая зарплата, полученная премия
+и пассивный доход. Разбор месяца сохраняет фактический итог и отдельно прочие
+поступления. Пропуски не заменяются нулями. Для обязательных расходов и целей
+действует C03, до 12 подходящих закрытых отчётов. При пропусках этот период
+может быть длиннее 12 календарных месяцев.
+
+В раскрываемом расчёте среднего доступны календарный год, 12 месяцев и вся
+история. При совпадении итогов с начала года и за 12 месяцев сумма показана
+один раз. Штриховка, легенда и текст подсказки различают фактическую зарплату,
+оценку и распределённую премию. Среднее обозначено пунктиром. Текущий уровень
+и пояснения к выбранному окну остаются под графиком. Суммы, средние и доли
+приходят из API общего дохода. Норма сбережений в этот расчёт не входит.
 
 <a id="p6-030-55-1-ux-contract-03"></a>
 #### UX principles

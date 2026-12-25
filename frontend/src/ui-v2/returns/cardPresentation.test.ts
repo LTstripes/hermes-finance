@@ -93,7 +93,12 @@ test("Back retains local filters and rejects external, escaped and nested-card t
     ),
   ).toContain("scope=source%3ASYNTH-B");
   expect(instrumentBackTarget("/v2/capital?month=2030-05")).toBe("/v2/capital?month=2030-05");
+  const payouts = "/v2/data/payouts?month=1&payoutMonth=2031-08";
+  expect(instrumentBackTarget(payouts)).toBe(payouts);
   for (const unsafe of [
+    "/v2/data/payouts/extra",
+    "/v2/data/payouts.evil",
+    "//external.invalid/v2/data/payouts",
     null,
     "https://example.test/v2/returns",
     "//example.test/v2/returns",

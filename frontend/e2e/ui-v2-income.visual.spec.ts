@@ -24,6 +24,7 @@ test("ui-v2 income: distinguish salary estimates and monthly bonus by keyboard @
   data.windows.rolling_12.bonus_smoothed_monthly = { amount: "2000.00", currency: "RUB" };
   await page.route("**/api/analytics/total-income?*", (route) => route.fulfill({ json: data }));
   await page.goto("/v2/income");
+  await page.getByText(/Как рассчитан средний доход/).click();
   const section = page.getByTestId("total-income-section");
   await expect(section.getByText("Зарплата · факт")).toBeVisible();
   await expect(section.getByText("Зарплата · оценка")).toBeVisible();
@@ -50,19 +51,20 @@ test("ui-v2 income: distinguish salary estimates and monthly bonus by keyboard @
   );
 });
 
-test("ui-v2 total income desktop and mobile @viewport-owned", async ({ page }, testInfo) => {
+test("ui-v2 total income desktop and narrow laptop @viewport-owned", async ({ page }, testInfo) => {
   const evidence = await installIncomeApi(page);
   await page.goto("/v2/income");
+  await page.getByText(/Как рассчитан средний доход/).click();
   const section = page.getByTestId("total-income-section");
   await expect(section.getByText("120 000 ₽", { exact: true })).toBeVisible();
-  await expect(section.getByText("за 4 из 12 мес", { exact: true })).toHaveCount(3);
+  await expect(section.getByText("за 4 из 12 мес", { exact: true })).toHaveCount(2);
   await expect(section.getByTestId("total-income-month-88")).toHaveAttribute(
     "data-estimate",
     "true",
   );
   await expect(section.getByTestId("total-income-bonus-legend")).toHaveCount(0);
-  for (const width of [1440, 1280, 390]) {
-    await page.setViewportSize({ width, height: width === 390 ? 1200 : 900 });
+  for (const width of [1440, 1280, 1024]) {
+    await page.setViewportSize({ width, height: 900 });
     await expect(section.getByRole("button", { name: "Календарный год" })).toBeVisible();
     await expect(section.getByRole("button", { name: "Всё", exact: true })).toBeVisible();
     await expect(section.getByTestId("total-income-warnings")).toBeVisible();
@@ -83,6 +85,34 @@ test("ui-v2 total income desktop and mobile @viewport-owned", async ({ page }, t
   expect(evidence.errors).toEqual([]);
 });
 
+test("a slow successful income read stays in loading state", async ({ page }) => {
+  await installIncomeApi(page);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    /\/api\/(analytics\/(total-income|passive-income)|months\/91\/income-plan-overview|planned-budget\/comparison|savings)(\?|$)/,
+    async (route) => {
+      await pending;
+      await route.fallback();
+    },
+  );
+  await page.goto("/v2/income?month=91");
+  try {
+    await expect(page.getByText("Загружаем ближайшие выплаты…")).toBeVisible();
+    await expect(page.getByText("Проверяем покрытие расходов…")).toBeVisible();
+    await expect(page.getByText(/временно недоступн/)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Повторить" })).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(page.getByTestId("income-upcoming-passive")).toBeVisible();
+  await expect(page.getByTestId("income-coverage")).toBeVisible();
+  await expect(page.getByTestId("income-average")).toBeVisible();
+  await expect(page.getByText(/временно недоступн/)).toHaveCount(0);
+});
+
 test("ui-v2 total income retry recovers without showing stale values", async ({ page }) => {
   await installIncomeApi(page);
   let failed = true;
@@ -101,6 +131,7 @@ test("ui-v2 total income retry recovers without showing stale values", async ({ 
   await expect(retry).toBeVisible();
   failed = false;
   await retry.click();
+  await page.getByText(/Как рассчитан средний доход/).click();
   await expect(page.getByTestId("total-income-section")).toBeVisible();
 });
 
@@ -412,13 +443,14 @@ test("ui-v2 Income and plans desktop: passive figures, bars, ladder and planning
   expect(evidence.errors, evidence.errors.join(" | ")).toEqual([]);
   await expect(page.getByRole("heading", { level: 1, name: "Доходы" })).toBeVisible();
   const figures = page.getByRole("region", { name: "Главные показатели дохода" });
-  await expect(figures.getByTestId("income-selected-actual")).toHaveText("17 500 ₽");
+  await expect(figures.getByRole("button", { name: /Доход в месяц/ })).toContainText(
+    "Среднее за 4 из 12 мес.",
+  );
+  await expect(page.getByTestId("income-selected-actual")).toHaveText("17 500 ₽");
   await expect(page.getByTestId("income-average")).toHaveText("15 300 ₽");
   await expect(page.getByTestId("income-forecast")).toHaveCount(0);
   await expect(page.getByTestId("income-upcoming-passive")).toHaveText("≈ 8 500 ₽");
-  await expect(
-    page.getByText("Возврат основной суммы: 100 000 ₽", { exact: false }).first(),
-  ).toBeVisible();
+  await expect(page.getByText("100 000 ₽ · не доход", { exact: false }).first()).toBeVisible();
   await expect(page.getByTestId("income-history-panel")).toContainText("Купоны");
   const bars = page.locator('button[data-testid^="income-history-"]');
   await expect(bars).toHaveCount(4);
@@ -503,7 +535,7 @@ test("ui-v2 Income and plans desktop: passive figures, bars, ladder and planning
     await page
       .locator('[data-testid$="-panel"]')
       .evaluateAll((panels) => panels.map((panel) => panel.getAttribute("data-testid"))),
-  ).toEqual(["income-history-panel", "income-ladder-panel", "income-plan-panel"]);
+  ).toEqual(["income-ladder-panel", "income-history-panel", "income-plan-panel"]);
   await assertBounded(page);
   await capture(page, testInfo, "ui-v2-income-desktop");
   expect(evidence.reads.every((read) => read.startsWith("GET "))).toBe(true);

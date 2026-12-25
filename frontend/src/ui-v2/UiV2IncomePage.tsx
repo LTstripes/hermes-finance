@@ -1,11 +1,13 @@
+import { datedMonthlyIncome, hasDatedInterest } from "./incomeForecast";
+import { DepositEstimates } from "./DepositEstimates";
 import { Segmented } from "./SelectionIndicator";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { type ReactNode, useMemo, useState, useEffect } from "react";
+import { Link, useLocation, useSearchParams } from "react-router";
 
 import { getPassiveIncomeHistory } from "../api/analytics";
 import { getCashFlowLadder } from "../api/cashFlowLadder";
-import { incomeMonths, incomeOverview } from "./incomeQueries";
+import { incomeMonths, incomeOverview, incomeTotal } from "./incomeQueries";
 import { plannedVsActual } from "../api/plannedBudget";
 import { listSavings } from "../api/savings";
 import { getIncomePlanSummary } from "../api/summary";
@@ -13,7 +15,6 @@ import type {
   CashFlowLadder,
   CashFlowLadderEvent,
   CashFlowLadderMonth,
-  IncomePlanCoverage,
   IncomePlanSummary,
   MoneyValue,
   PassiveIncomeAverage,
@@ -25,7 +26,7 @@ import type {
   UpcomingEventsWindow,
 } from "../api/types";
 import { HelpTip } from "../components/ui";
-import { formatDate, formatMonth, formatPercent } from "../lib/format";
+import { formatDate, formatMonth } from "../lib/format";
 import { queryKeys } from "../queryClient";
 import { ClosedReportTitle } from "./ClosedReportTitle";
 import { IncomeFactBars } from "./IncomeFactBars";
@@ -33,7 +34,8 @@ import { IncomeRoutesPanel } from "./IncomeRoutes";
 import { IncomeTabs } from "./IncomeTabs";
 import { sortReportingMonths } from "./monthSelection";
 import sheet from "./ReportSheet.module.css";
-import { TotalIncomeWidget } from "./TotalIncome";
+import { TotalIncomeSection } from "./TotalIncome";
+import { AverageCard, CoverageCard, IncomeOverview } from "./IncomeOverview";
 import incomeStyles from "./UiV2Income.module.css";
 import { UiV2Shell } from "./UiV2Shell";
 import { isQueryReady, UiV2Loading, UiV2Notice, UiV2WidgetState } from "./UiV2StateBlocks";
@@ -115,7 +117,7 @@ function Section({
   help,
 }: {
   children: ReactNode;
-  eyebrow: string;
+  eyebrow?: string;
   title: string;
   titleId: string;
   actions?: ReactNode;
@@ -126,7 +128,7 @@ function Section({
     <section aria-labelledby={titleId} className={sheet.section} data-testid={testId}>
       <div className={sheet.sectionHead}>
         <div>
-          <p className={sheet.eyebrow}>{eyebrow}</p>
+          {eyebrow && <p className={sheet.eyebrow}>{eyebrow}</p>}
           <h2 id={titleId}>
             {title}
             {help}
@@ -142,24 +144,17 @@ function Section({
 function Headlines({
   history,
   historyReady,
-  ladder,
-  ladderReady,
   selected,
   retryHistory,
-  retryLadder,
 }: {
   history: PassiveIncomeHistory | undefined;
   historyReady: boolean;
-  ladder: CashFlowLadder | undefined;
-  ladderReady: boolean;
   selected: PassiveIncomeSelectedReport | null;
   retryHistory: () => void;
-  retryLadder: () => void;
 }) {
   const averageMeasured = historyReady && history !== undefined && history.average.count_months > 0;
-  const upcoming = ladderReady ? ladder?.upcoming_30_days : undefined;
   return (
-    <section aria-label="Главные показатели дохода" className={sheet.figures}>
+    <section aria-label="Факт пассивного дохода" className={sheet.figures}>
       {selected ? (
         <div className={sheet.figure}>
           <span
@@ -184,7 +179,8 @@ function Headlines({
             </span>
             <span className={sheet.figureLabel}>
               {history.average.count_months === 0 ? "Пока нет данных · " : null}
-              среднее за {history.average.target_window_months} мес
+              среднее за {history.average.count_months} из {history.average.target_window_months}{" "}
+              закрытых отчётов
               {averageDetail(history.average)}
             </span>
           </>
@@ -192,35 +188,6 @@ function Headlines({
           <>
             <span className={sheet.figureLabel}>Среднее за 12 мес</span>
             <UiV2WidgetState retry={retryHistory} />
-          </>
-        )}
-      </div>
-      <div className={sheet.figure} data-kind="forecast">
-        {ladderReady && upcoming ? (
-          <>
-            <span
-              className={sheet.figureValue}
-              data-testid="income-upcoming-passive"
-              title={money(upcoming.forecast_passive_income ?? upcoming.passive_income)}
-            >
-              ≈ {whole(upcoming.forecast_passive_income ?? upcoming.passive_income)}
-            </span>
-            <span className={sheet.figureLabel}>Ждём за 30 дней</span>
-            <span className={sheet.figureDetail}>
-              выплаты {whole(upcoming.passive_income)} + вклады ≈
-              {whole(upcoming.deposit_interest_estimate)}
-              {!isZeroMoney(upcoming.redemption_principal) ? (
-                <>
-                  <br />
-                  {PRINCIPAL_REPAYMENT_LABEL}: {whole(upcoming.redemption_principal)} · не доход
-                </>
-              ) : null}
-            </span>
-          </>
-        ) : (
-          <>
-            <span className={sheet.figureLabel}>Ждём за 30 дней</span>
-            <UiV2WidgetState retry={retryLadder} />
           </>
         )}
       </div>
@@ -287,8 +254,7 @@ function PassiveSection({
   historyReady,
   factHistory,
   factReady,
-  ladder,
-  ladderReady,
+  factLoading,
   goal,
   selectedMonth,
   closedMonths,
@@ -296,14 +262,12 @@ function PassiveSection({
   onSelect,
   retryHistory,
   retryFact,
-  retryLadder,
 }: {
   history: PassiveIncomeHistory | undefined;
   historyReady: boolean;
   factHistory: PassiveIncomeHistory | undefined;
   factReady: boolean;
-  ladder: CashFlowLadder | undefined;
-  ladderReady: boolean;
+  factLoading: boolean;
   goal: MoneyValue | null;
   selectedMonth: ReportingMonth | null;
   closedMonths: ReportingMonth[];
@@ -311,7 +275,6 @@ function PassiveSection({
   onSelect: (monthId: number) => void;
   retryHistory: () => void;
   retryFact: () => void;
-  retryLadder: () => void;
 }) {
   const [showAll, setShowAll] = useState(false);
   const points = history?.points ?? [];
@@ -366,13 +329,9 @@ function PassiveSection({
       <Headlines
         history={history}
         historyReady={historyReady}
-        ladder={ladder}
-        ladderReady={ladderReady}
         retryHistory={retryHistory}
-        retryLadder={retryLadder}
         selected={selected}
       />
-      {ladderReady && ladder ? <DepositEstimates upcoming={ladder.upcoming_30_days} /> : null}
       {!historyReady ? null : points.length === 0 ? (
         <UiV2WidgetState title="История появится после закрытия первого отчёта" />
       ) : (
@@ -386,6 +345,8 @@ function PassiveSection({
           />
           {!selectionValid ? (
             <UiV2WidgetState title="Выбери только закрытый отчёт для фактической разбивки" />
+          ) : factLoading ? (
+            <UiV2Loading label="Загружаем источники дохода…" />
           ) : !factReady ? (
             <UiV2WidgetState retry={retryFact} />
           ) : selected ? (
@@ -480,7 +441,8 @@ function WindowSummary({ window: selected }: { window: UpcomingEventsWindow }) {
     <div className={incomeStyles.windowSummary} data-testid={`income-window-${selected.days}`}>
       <p className={incomeStyles.windowTotals}>
         <span className={sheet.muted}>
-          {formatDate(selected.from_date)}–{formatDate(selected.to_date)}
+          С {formatDate(selected.from_date)} до {formatDate(selected.to_date)} исключая конечную
+          дату
         </span>
       </p>
       <EventList events={selected.items} />
@@ -489,6 +451,7 @@ function WindowSummary({ window: selected }: { window: UpcomingEventsWindow }) {
 }
 
 function LadderMonth({ month, max }: { month: CashFlowLadderMonth; max: number }) {
+  const withInterest = hasDatedInterest(month);
   const value = coordinate(month.passive_income) ?? 0;
   const width = max > 0 ? `${(Math.max(0, value) / max) * 100}%` : "0%";
   const row = (
@@ -504,6 +467,7 @@ function LadderMonth({ month, max }: { month: CashFlowLadderMonth; max: number }
           </abbr>
         ) : null}
         {money(month.passive_income)}
+        {withInterest && <small> · прогноз</small>}
       </strong>
       <span className={incomeStyles.monthPrincipal}>
         {isZeroMoney(month.redemption_principal)
@@ -521,11 +485,18 @@ function LadderMonth({ month, max }: { month: CashFlowLadderMonth; max: number }
         <summary className={incomeStyles.monthRow}>{row}</summary>
         <div className={incomeStyles.monthBody}>
           <p className={sheet.muted}>
-            Всего поступлений {money(month.total_cash_flow)}
+            Прогноз с погашениями · {money(month.total_cash_flow)}
             {isZeroMoney(month.redemption_principal)
               ? ""
               : ` · ${PRINCIPAL_REPAYMENT_LABEL.toLowerCase()} ${money(month.redemption_principal)} не доход`}
           </p>
+          {withInterest && (
+            <p className={sheet.muted}>
+              Доход по датам · {money(datedMonthlyIncome(month))}. В месячном прогнозе вместо
+              датированных процентов используется оценка по снимкам вкладов. Без снимков в прогнозе
+              нет процентов.
+            </p>
+          )}
           <EventList events={month.items} />
         </div>
       </details>
@@ -533,59 +504,13 @@ function LadderMonth({ month, max }: { month: CashFlowLadderMonth; max: number }
   );
 }
 
-function DepositEstimates({ upcoming }: { upcoming: UpcomingEventsWindow }) {
-  const rows = upcoming.deposit_estimates?.filter((row) => !isZeroMoney(row.amount)) ?? [];
-  if (!rows.length) return null;
-  return (
-    <details aria-label="Ожидаемые проценты по вкладам" className={incomeStyles.depositForecast}>
-      <summary>
-        Проценты по вкладам · 30 дней
-        <HelpTip label="Как рассчитаны проценты по вкладам">
-          Период до конечной даты, не включая её. Остаток × годовая ставка × дни / число дней в
-          году, при неизменных остатке и ставке, без капитализации и вычета налога. Для счетов с
-          датированными процентами за этот период учитываются только эти выплаты.
-        </HelpTip>
-      </summary>
-      <p className={sheet.muted}>
-        Расчётная сумма за {formatDate(upcoming.from_date)}–{formatDate(upcoming.to_date)}; дата
-        выплаты неизвестна. Включённые оценки уже учтены в общем прогнозе.
-      </p>
-      <table aria-label="Оценка процентов по вкладам">
-        <thead>
-          <tr>
-            <th scope="col">Вклад</th>
-            <th scope="col">Оценка процентов</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.deposit_id}>
-              <td>
-                {row.name}
-                {row.account_name !== row.name ? ` · ${row.account_name}` : ""}
-                {!row.included_in_forecast && (
-                  <small>
-                    {" "}
-                    · В общий прогноз не добавлено: на счёте есть датированные проценты
-                  </small>
-                )}
-              </td>
-              <td className={sheet.amount} title={money(row.amount)}>
-                {whole(row.amount)}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </details>
-  );
-}
-
 function LadderSection({
+  monthId,
   ladder,
   ready,
   retry,
 }: {
+  monthId: number;
   ladder: CashFlowLadder | undefined;
   ready: boolean;
   retry: () => void;
@@ -600,23 +525,27 @@ function LadderSection({
     <Section
       actions={
         ready && ladder ? (
-          <Segmented aria-controls="income-ladder-content" aria-label="Окно ожидаемых выплат">
-            {([14, 30, 12] as const).map((value) => (
-              <button
-                aria-pressed={window === value}
-                key={value}
-                onClick={() => setWindow(value)}
-                type="button"
-              >
-                {value === 12 ? "12 месяцев" : `${value} дней`}
-              </button>
-            ))}
-          </Segmented>
+          <>
+            <Link to={`/v2/data/payouts?month=${monthId}${window === 12 ? "" : "&payoutRange=30"}`}>
+              Все выплаты →
+            </Link>
+            <Segmented aria-controls="income-ladder-content" aria-label="Окно ожидаемых выплат">
+              {([14, 30, 12] as const).map((value) => (
+                <button
+                  aria-pressed={window === value}
+                  key={value}
+                  onClick={() => setWindow(value)}
+                  type="button"
+                >
+                  {value === 12 ? "12 месяцев" : `${value} дней`}
+                </button>
+              ))}
+            </Segmented>
+          </>
         ) : null
       }
-      eyebrow="Прогноз · датированные события"
       testId="income-ladder-panel"
-      title="Ожидаемые выплаты"
+      title="Ближайшие выплаты"
       titleId="income-ladder-title"
     >
       {!ready || !ladder ? (
@@ -634,6 +563,7 @@ function LadderSection({
               </ul>
             )}
           </div>
+          <DepositEstimates upcoming={ladder.upcoming_30_days} />
           {ladder.warnings.length > 0 ? (
             <ul className={incomeStyles.warningList}>
               {ladder.warnings.map((warning) => (
@@ -644,37 +574,6 @@ function LadderSection({
         </>
       )}
     </Section>
-  );
-}
-
-function Coverage({ coverage }: { coverage: IncomePlanCoverage }) {
-  const pct = coverage.coverage_pct === null ? null : Number(coverage.coverage_pct);
-  const width = pct === null || !Number.isFinite(pct) ? 0 : Math.max(0, Math.min(100, pct));
-  return (
-    <div className={incomeStyles.coverage} data-testid="income-coverage">
-      <span className={incomeStyles.coverageValue}>
-        {formatPercent(coverage.coverage_pct, { digits: 1, empty: "Недоступно" })}
-      </span>
-      <span className={sheet.figureLabel}>
-        По прогнозу пассивный доход покрывает обязательные расходы
-      </span>
-      {pct !== null ? (
-        <span aria-hidden="true" className={incomeStyles.coverageTrack}>
-          <span style={{ width: `${width}%` }} />
-        </span>
-      ) : null}
-      <span className={sheet.figureDetail}>
-        Обязательные расходы {money(coverage.mandatory_expenses)} · прогнозный остаток{" "}
-        {money(coverage.passive_income_minus_mandatory_expenses)}
-      </span>
-      <span className={sheet.figureDetail}>
-        По среднему фактическому доходу:{" "}
-        {formatPercent(coverage.actual_mandatory_expense_coverage_pct, {
-          digits: 1,
-          empty: "Недоступно",
-        })}
-      </span>
-    </div>
   );
 }
 
@@ -742,26 +641,20 @@ function PlanTable({ rows }: { rows: PlanVsActualRow[] }) {
 }
 
 function PlanSection({
-  coverage,
-  coverageReady,
   budget,
   budgetReady,
   savings,
   savingsReady,
   savingTotal,
-  retryCoverage,
   retryBudget,
   retrySavings,
   monthId,
 }: {
-  coverage: IncomePlanCoverage | undefined;
-  coverageReady: boolean;
   budget: PlanVsActualRow[];
   budgetReady: boolean;
   savings: SavingAllocation[];
   savingsReady: boolean;
   savingTotal: IncomePlanSummary["cash_balance"] | undefined;
-  retryCoverage: () => void;
   retryBudget: () => void;
   retrySavings: () => void;
   monthId: number;
@@ -773,13 +666,6 @@ function PlanSection({
       title="Расходы и накопления"
       titleId="income-plan-title"
     >
-      {!coverageReady ? (
-        <UiV2WidgetState retry={retryCoverage} />
-      ) : !coverage ? (
-        <UiV2WidgetState title="Покрытие расходов недоступно" retry={retryCoverage} />
-      ) : (
-        <Coverage coverage={coverage} />
-      )}
       <div className={incomeStyles.planBlock}>
         {!budgetReady ? (
           <UiV2WidgetState retry={retryBudget} />
@@ -824,6 +710,8 @@ function PlanSection({
 
 export default function UiV2IncomePage() {
   const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const monthsQuery = useQuery(incomeMonths);
   const months = useMemo(() => sortReportingMonths(monthsQuery.data ?? []), [monthsQuery.data]);
   const latestClosed = months.find((month) => month.status === "closed") ?? null;
@@ -833,6 +721,11 @@ export default function UiV2IncomePage() {
   const factId = factSelection.month?.id ?? null;
 
   const overview = useQuery(incomeOverview(planningId));
+  const total = useQuery(incomeTotal(planningId));
+  const income =
+    isQueryReady(total) && total.data?.latest_closed_report_id === planningId
+      ? total.data
+      : undefined;
   // Recover each panel independently when one calculation prevents the combined response.
   const summaryFallback = useQuery({
     enabled: planningId !== null && overview.isError,
@@ -903,6 +796,15 @@ export default function UiV2IncomePage() {
     setParams(next, { replace: true });
   };
 
+  const historyLoading = headlineHistoryQuery.isFetching;
+  const coverageLoading = summaryQuery.isFetching || historyLoading;
+  useEffect(() => {
+    if (location.hash === "#income-history-title" && monthsReady && !historyLoading) {
+      const title = document.getElementById("income-history-title");
+      title?.scrollIntoView?.({ block: "start" });
+    }
+  }, [location, monthsReady, historyLoading]);
+
   let content: ReactNode;
   if (monthsQuery.isError) {
     content = (
@@ -921,43 +823,88 @@ export default function UiV2IncomePage() {
     const goal = summary?.coverage.goal_target ?? null;
     content = (
       <div className={sheet.sheet}>
-        <TotalIncomeWidget monthId={planningId as number} />
-        <PassiveSection
-          closedMonths={closedMonths}
-          factHistory={factHistoryReady ? factHistoryQuery.data : undefined}
-          factReady={factHistoryReady}
-          goal={goal && !isZeroMoney(goal) ? goal : null}
-          history={headlineHistoryReady ? headlineHistoryQuery.data : undefined}
-          historyReady={headlineHistoryReady}
+        <IncomeOverview
+          key={location.key}
+          month={latestClosed}
+          data={income}
+          history={headlineHistoryReady ? headlineHistoryQuery.data?.average : undefined}
+          coverage={summary?.coverage}
           ladder={ladderReady ? ladder : undefined}
-          ladderReady={ladderReady}
-          onSelect={selectFactMonth}
-          retryFact={() => void factHistoryQuery.refetch()}
-          retryHistory={() => void headlineHistoryQuery.refetch()}
-          retryLadder={() => void ladderQuery.refetch()}
-          selectedMonth={factSelection.month}
-          selectionValid={factSelection.valid}
+          loading={total.isFetching}
+          coverageLoading={coverageLoading}
+          ladderLoading={ladderQuery.isFetching}
+          retry={() => void total.refetch()}
         />
-        <div className={sheet.columns}>
-          <LadderSection
-            ladder={ladderReady ? ladder : undefined}
-            ready={ladderReady}
-            retry={() => void ladderQuery.refetch()}
+        <div className={incomeStyles.columns}>
+          {ladderQuery.isFetching ? (
+            <UiV2Loading label="Загружаем ближайшие выплаты…" />
+          ) : (
+            <LadderSection
+              monthId={latestClosed.id}
+              ladder={ladderReady ? ladder : undefined}
+              ready={ladderReady}
+              retry={() => void ladderQuery.refetch()}
+            />
+          )}
+          <div className={sheet.sheet}>
+            {income && <AverageCard window={income.windows.rolling_12} />}
+            {coverageLoading ? (
+              <UiV2Loading label="Проверяем покрытие расходов…" />
+            ) : coverageReady && summary ? (
+              <CoverageCard
+                coverage={summary.coverage}
+                history={headlineHistoryReady ? headlineHistoryQuery.data?.average : undefined}
+              />
+            ) : (
+              <UiV2WidgetState
+                title="Покрытие расходов временно недоступно"
+                retry={() => void summaryQuery.refetch()}
+              />
+            )}
+          </div>
+        </div>
+        {income && (
+          <details
+            className={incomeStyles.analytics}
+            open={analyticsOpen}
+            onToggle={(event) => setAnalyticsOpen(event.currentTarget.open)}
+          >
+            <summary>Как рассчитан средний доход · итоги за год и всю историю</summary>
+            {analyticsOpen && <TotalIncomeSection data={income} />}
+          </details>
+        )}
+        {historyLoading ? (
+          <UiV2Loading label="Загружаем пассивный доход…" />
+        ) : (
+          <PassiveSection
+            closedMonths={closedMonths}
+            factHistory={factHistoryReady ? factHistoryQuery.data : undefined}
+            factReady={factHistoryReady}
+            factLoading={factHistoryQuery.isFetching}
+            goal={goal && !isZeroMoney(goal) ? goal : null}
+            history={headlineHistoryReady ? headlineHistoryQuery.data : undefined}
+            historyReady={headlineHistoryReady}
+            onSelect={selectFactMonth}
+            retryFact={() => void factHistoryQuery.refetch()}
+            retryHistory={() => void headlineHistoryQuery.refetch()}
+            selectedMonth={factSelection.month}
+            selectionValid={factSelection.valid}
           />
+        )}
+        {budgetQuery.isFetching || savingsQuery.isFetching ? (
+          <UiV2Loading label="Загружаем план и накопления…" />
+        ) : (
           <PlanSection
             monthId={planningId as number}
             budget={budgetReady ? (budgetQuery.data ?? []) : []}
             budgetReady={budgetReady}
-            coverage={summary?.coverage}
-            coverageReady={coverageReady}
             retryBudget={() => void budgetQuery.refetch()}
-            retryCoverage={() => void summaryQuery.refetch()}
             retrySavings={() => void savingsQuery.refetch()}
             savingTotal={summary?.cash_balance}
             savings={savingsReady ? (savingsQuery.data ?? []) : []}
             savingsReady={savingsReady}
           />
-        </div>
+        )}
       </div>
     );
   }

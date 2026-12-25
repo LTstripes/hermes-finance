@@ -16,8 +16,9 @@ it("shows API headlines, partial coverage, estimates once and no bonus, without 
   const data = totalIncomeFixture();
   render(<TotalIncomeSection data={data} />);
   expect(screen.getByText("120 000 ₽")).toBeVisible();
-  expect(screen.getAllByText("460 000 ₽")).toHaveLength(2);
-  expect(screen.getAllByText("за 4 из 12 мес")).toHaveLength(3);
+  expect(screen.getByText("460 000 ₽")).toBeVisible();
+  expect(screen.getByText("С начала года и за 12 месяцев")).toBeVisible();
+  expect(screen.getAllByText("за 4 из 12 мес")).toHaveLength(2);
   expect(screen.getByTestId("total-income-warnings")).toHaveTextContent(
     "Зарплата за 1 мес оценена по апрельской (04.2031). Пассивный доход учитывается с 04.2031",
   );

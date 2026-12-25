@@ -81,7 +81,7 @@
 }
 
 .content :global(.goal-card-grid) {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 315px), 1fr));
   gap: 14px;
 }
 
@@ -92,7 +92,7 @@
   box-shadow: none;
 }
 
-.content :global(.goal-card--main) {
+.content :global(.goal-card[data-selected]) {
   border-color: var(--line);
   background: var(--accent-soft);
   box-shadow: 0 1px 1px rgb(23 40 60 / 3%);
@@ -128,4 +128,57 @@
     width: 100%;
     justify-content: space-between;
   }
+}
+
+.plan {
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-soft);
+}
+
+.choose {
+  margin-top: 12px;
+  border: 0;
+  border-radius: var(--r-sm);
+  padding: 7px 12px;
+  color: var(--accent);
+  background: var(--surface-2);
+  font: inherit;
+  cursor: pointer;
+}
+.choose:hover,
+.choose[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--accent-soft);
+}
+.content :global(.goal-card[data-selected]) {
+  border-color: var(--accent);
+}
+.content :global(.goal-card__details) {
+  margin-top: 10px;
+}
+
+.content :global(.goal-card__metrics) {
+  margin-top: 10px;
+  gap: 7px;
+}
+.content :global(.goal-card__values .data-value) {
+  padding: 6px;
+  border: none;
+}
+.content :global(.goal-card__identity h3) {
+  font-size: var(--t-lg);
+}
+.content :global(.goal-card__header) {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.content :global(.goal-card__identity) {
+  flex: 1 1 150px;
+}
+.content :global(.goal-card__values) {
+  grid-template-columns: repeat(auto-fit, minmax(min(108px, 100%), 1fr));
 }

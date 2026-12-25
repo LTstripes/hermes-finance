@@ -38,7 +38,13 @@ export default function UiV2ReturnsInstrumentPage({
           selectedScope={selection("detail_scope")}
           selectedStart={selection("detail_start")}
           selectedEnd={selection("detail_end")}
-          backLabel={back.startsWith("/v2/capital") ? "К портфелю" : "К доходности"}
+          backLabel={
+            back.startsWith("/v2/data/payouts")
+              ? "К выплатам"
+              : back.startsWith("/v2/capital")
+                ? "К портфелю"
+                : "К доходности"
+          }
           close={() => navigate(back)}
         />
       ) : (

@@ -831,6 +831,23 @@ export function syntheticApiResponse(
       },
     };
   }
+  if (path === "/api/months/12/cash-flow-ladder")
+    return {
+      json: {
+        as_of_date: syntheticMonths[0].snapshot_date,
+        forecast_version: "v1",
+        months: [],
+        upcoming_30_days: {
+          from_date: "2031-12-28",
+          to_date: "2032-01-27",
+          items: [],
+          passive_income: rub("0.00"),
+          redemption_principal: rub("0.00"),
+          deposit_interest_estimate: rub("0.00"),
+          forecast_passive_income: rub("0.00"),
+        },
+      },
+    };
   if (path === "/api/payouts/calendar") return { json: [] };
   if (/^\/api\/months\/\d+\/payout-refresh-status$/.test(path)) {
     return { json: { reporting_month_id: syntheticMonths[0].id, positions_changed: 0, items: [] } };

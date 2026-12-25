@@ -62,7 +62,16 @@ export function GoalPlanBlock({
     const timer = setTimeout(() => {
       void getGoalPlan(goal.id, monthId, parameters, controller.signal)
         .then((result) => {
-          if (!controller.signal.aborted) setPlan(result);
+          if (controller.signal.aborted) return;
+          if (
+            result.status !== "unsupported" &&
+            result.reporting_month_id != null &&
+            result.reporting_month_id !== monthId
+          ) {
+            setError("Пришёл расчёт за другой месяц. Обнови данные.");
+            return;
+          }
+          setPlan(result);
         })
         .catch((reason) => {
           if (!controller.signal.aborted) setError(formatApiError(reason));
@@ -76,6 +85,16 @@ export function GoalPlanBlock({
 
   if (plan?.status === "unsupported") return null;
   const visiblePlan = inputError ? null : plan;
+  const projection = passive
+    ? visiblePlan?.capital_plan && visiblePlan.required_capital != null
+      ? { ...visiblePlan, ...visiblePlan.capital_plan }
+      : null
+    : visiblePlan;
+  const capitalTarget = passive ? visiblePlan?.required_capital : goal.target_value.amount;
+  const remaining =
+    capitalTarget != null && projection?.base_capital != null
+      ? toKopecks(capitalTarget) - toKopecks(projection.base_capital)
+      : null;
   const content = (
     <>
       {inputError || error ? <p role="alert">{inputError ?? error}</p> : null}
@@ -94,13 +113,17 @@ export function GoalPlanBlock({
             {visiblePlan.coverage !== "complete" ? (
               <p className="goal-plan-note">Расчёт по известной части капитала: данные неполные.</p>
             ) : null}
-            {passive ? (
-              <PassiveEstimate plan={visiblePlan} currentIncome={currentIncome} />
-            ) : (
+            {passive && <PassiveEstimate plan={visiblePlan} currentIncome={currentIncome} />}
+            {projection && capitalTarget != null && (
               <>
-                <PlanResult plan={visiblePlan} payment={normalizedPayment} />
-                {visiblePlan.trajectory?.length && visiblePlan.base_capital !== null ? (
-                  <GoalPlanChart plan={visiblePlan} goal={goal} />
+                <PlanResult plan={projection} payment={normalizedPayment} remaining={remaining} />
+                {projection.trajectory?.length &&
+                projection.base_capital !== null &&
+                projection.deadline_status !== "passed" ? (
+                  <GoalPlanChart
+                    plan={projection}
+                    goal={{ ...goal, target_value: rub(capitalTarget) }}
+                  />
                 ) : null}
               </>
             )}
@@ -133,25 +156,26 @@ export function GoalPlanBlock({
                       </p>
                     ) : null}
                   </>
-                ) : (
+                ) : null}
+                {projection && (
                   <>
                     <p>
                       Рост применяется ко всей базе, включая отрицательный капитал; начисление раз в
                       месяц перед взносом. Без выбранной даты первый взнос —{" "}
-                      {visiblePlan.first_contribution_date
-                        ? formatDate(visiblePlan.first_contribution_date)
+                      {projection.first_contribution_date
+                        ? formatDate(projection.first_contribution_date)
                         : "первый день месяца после снимка"}
                       . Следующие — в тот же день, в коротком месяце — в последний день.
                     </p>
-                    {visiblePlan.required_contribution != null ? (
+                    {projection.required_contribution != null ? (
                       <p>
-                        До срока: {visiblePlan.remaining_contributions} взносов.{" "}
-                        {visiblePlan.last_required_contribution != null
-                          ? `Последний необходимый взнос: ${money(visiblePlan.last_required_contribution)}.`
+                        До срока: {projection.remaining_contributions} взносов.{" "}
+                        {projection.last_required_contribution != null
+                          ? `Последний необходимый взнос: ${money(projection.last_required_contribution)}.`
                           : null}
                       </p>
                     ) : null}
-                    {visiblePlan.trajectory?.length ? (
+                    {projection.trajectory?.length ? (
                       <div className="goal-plan-table-scroll">
                         <table className="goal-plan-table">
                           <caption>Помесячные взносы</caption>
@@ -162,7 +186,7 @@ export function GoalPlanBlock({
                             </tr>
                           </thead>
                           <tbody>
-                            {visiblePlan.trajectory.map((point) => (
+                            {projection.trajectory.map((point) => (
                               <tr key={point.date}>
                                 <td className="num">{formatDate(point.date)}</td>
                                 <td className="num">{money(point.capital)}</td>
@@ -181,7 +205,6 @@ export function GoalPlanBlock({
       ) : null}
     </>
   );
-  if (passive) return <div className="goal-card__details goal-plan">{content}</div>;
   return (
     <details
       className="goal-card__details goal-plan"
@@ -190,7 +213,10 @@ export function GoalPlanBlock({
     >
       <summary>План достижения</summary>
       <p className="goal-plan-note">
-        Условный расчёт: взнос в начале месяца, доходность — твоё допущение (0% — без роста)
+        Пробный расчёт без записи операций. Взнос по выбранной дате, доходность капитала задаёшь сам
+        (0% — без роста).
+        {passive &&
+          " Рассчитываем срок накопления капитала при прежней отдаче выплат. Фактический прогресс цели от этого не меняется."}
       </p>
       <div className="goal-plan-fields">
         <Field label="Взнос в месяц" htmlFor={`payment-${goal.id}`}>
@@ -211,12 +237,20 @@ export function GoalPlanBlock({
           />
         </Field>
       </div>
-      {open ? content : null}
+      <div aria-live="polite">{open ? content : null}</div>
     </details>
   );
 }
 
-function PlanResult({ plan, payment }: { plan: GoalPlanWithBase; payment: string | null }) {
+function PlanResult({
+  plan,
+  payment,
+  remaining,
+}: {
+  plan: GoalPlanWithBase;
+  payment: string | null;
+  remaining: bigint | null;
+}) {
   const state =
     plan.status === "achieved"
       ? "Цель уже достигнута по базе."
@@ -243,7 +277,7 @@ function PlanResult({ plan, payment }: { plan: GoalPlanWithBase; payment: string
         <div className="goal-card__values goal-plan-results">
           {plan.achievement_date ? (
             <DataValue
-              label="Достигнете"
+              label="Ориентир"
               value={new Intl.DateTimeFormat("ru-RU", {
                 month: "long",
                 year: "numeric",
@@ -264,6 +298,9 @@ function PlanResult({ plan, payment }: { plan: GoalPlanWithBase; payment: string
               }
             />
           ) : null}
+          {remaining != null && remaining > 0n && (
+            <DataValue label="Осталось накопить" value={money(fromKopecks(remaining))} />
+          )}
           {payment !== null ? (
             <DataValue
               label="Твой взнос"
@@ -316,6 +353,14 @@ function PassiveEstimate({
       <div className="goal-card__values goal-plan-results">
         <DataValue label="Нужный капитал" value={`≈ ${money(plan.required_capital)}`} />
       </div>
+      <p className="goal-plan-note">
+        Капитал на {formatDate(plan.as_of_date)}.{" "}
+        {plan.income_months_used?.length
+          ? `История дохода по ${formatMonthKey(plan.income_months_used[plan.income_months_used.length - 1])}.`
+          : ""}
+        {plan.income_months_used?.some((month) => month > plan.as_of_date.slice(0, 7)) &&
+          " В среднем есть месяцы после даты капитала."}
+      </p>
       <p className="goal-plan-note">
         {yieldPct !== null
           ? `При текущей отдаче ${formatPercent(yieldPct, { digits: 1 })} в год, `

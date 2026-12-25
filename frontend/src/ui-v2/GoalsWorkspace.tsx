@@ -63,6 +63,8 @@ export type GoalsWorkspaceProps = {
   presentation?: "legacy" | "v2";
   /** `undefined` means no explicit v2 month was requested; `null` means invalid query context. */
   monthContext?: number | null;
+  goalContext?: number | null;
+  onGoalChange?: (id: number) => void;
   monthContextError?: string | null;
   incomeReturnTo?: string;
   onMonthContextChange?: (monthId: number, options?: { replace?: boolean }) => void;
@@ -71,6 +73,8 @@ export type GoalsWorkspaceProps = {
 export function GoalsWorkspace({
   presentation = "legacy",
   monthContext,
+  goalContext,
+  onGoalChange,
   monthContextError,
   onMonthContextChange,
 }: GoalsWorkspaceProps = {}) {
@@ -185,8 +189,17 @@ export function GoalsWorkspace({
   }, [loadSummary, selectedMonthIdForView]);
 
   const summaryById = useMemo(
-    () => new Map(summary.map((row) => [row.id, row] as const)),
-    [summary],
+    () =>
+      new Map(
+        summary
+          .filter(
+            (row) =>
+              row.achievement_forecast.reporting_month_id === selectedMonthIdForView &&
+              row.achievement_forecast.goal_id === row.id,
+          )
+          .map((row) => [row.id, row] as const),
+      ),
+    [summary, selectedMonthIdForView],
   );
   const activeGoals = useMemo(
     () =>
@@ -341,11 +354,19 @@ export function GoalsWorkspace({
     </div>
   );
 
+  const eligible = activeGoals.filter(canPlan);
+  const chosen =
+    goalContext === undefined
+      ? (eligible.find((goal) => goal.goal_type === "capital") ?? eligible[0])
+      : eligible.find((goal) => goal.id === goalContext);
+  const selectedForecast = chosen && summaryById.get(chosen.id)?.achievement_forecast;
   const activeGoalCards = (
     <ul className="goal-card-grid">
       {activeGoals.map((goal) => (
         <GoalCard
           wholeRubles={isV2}
+          choosePlan={isV2 ? onGoalChange : undefined}
+          selected={chosen?.id === goal.id}
           goal={goal}
           key={goal.id}
           onDelete={setPendingDelete}
@@ -414,7 +435,7 @@ export function GoalsWorkspace({
 
   const activePanel = isV2 ? (
     <UiV2Panel
-      eyebrow="В приоритете"
+      eyebrow=""
       id="v2-goals-active-title"
       testIdPrefix="v2-goals"
       title={`Активные (${activeGoals.length})`}
@@ -532,7 +553,22 @@ export function GoalsWorkspace({
           {toolbar}
           {monthContextNotice}
           {notices}
-          {activePanel}
+          {activeGoals.length > 0 && !goalsLoading && !goalsError ? activePanelBody : activePanel}
+          {!goalsLoading && !goalsError && goalContext !== undefined && !chosen && (
+            <UiV2WidgetState title="Для цели из ссылки план недоступен. Выбери активную цель." />
+          )}
+          {!goalsLoading && !summaryLoading && chosen && selectedMonth && selectedForecast && (
+            <section className={v2Styles.plan} id="goal-plan" aria-labelledby="goal-plan-title">
+              <h2 id="goal-plan-title">План взносов · {chosen.name}</h2>
+              <GoalPlanBlock
+                key={`${chosen.id}-${selectedMonth.id}-${chosen.target_value.amount}-${chosen.target_date}`}
+                goal={chosen}
+                monthId={selectedMonth.id}
+                currentIncome={selectedForecast.current_value?.amount}
+                details={<GoalDetails forecast={selectedForecast} goal={chosen} embedded />}
+              />
+            </section>
+          )}
           {archive}
           {dialogs}
         </div>
@@ -559,7 +595,18 @@ export function GoalsWorkspace({
   );
 }
 
+function canPlan(goal: Goal) {
+  return (
+    goal.is_active &&
+    ((goal.goal_type === "capital" && goal.calculation_mode === "liquid_capital_net") ||
+      (goal.goal_type === "passive_income" &&
+        goal.calculation_mode === "monthly_net_passive_income"))
+  );
+}
+
 type GoalCardProps = {
+  choosePlan?: (id: number) => void;
+  selected?: boolean;
   goal: Goal;
   summary: GoalSummary | undefined;
   summaryLoading: boolean;
@@ -575,6 +622,8 @@ function GoalCard({
   summary,
   summaryLoading,
   compact = false,
+  choosePlan,
+  selected,
   wholeRubles = false,
   onEdit,
   onDelete,
@@ -582,18 +631,12 @@ function GoalCard({
 }: GoalCardProps) {
   const forecast = summary?.achievement_forecast;
   const hasOverflowActions = !goal.is_main;
-  const showPlan =
-    !compact &&
-    !summaryLoading &&
-    forecast &&
-    goal.is_active &&
-    ((goal.goal_type === "capital" && goal.calculation_mode === "liquid_capital_net") ||
-      (goal.goal_type === "passive_income" &&
-        goal.calculation_mode === "monthly_net_passive_income"));
+  const showPlan = !compact && !summaryLoading && forecast && canPlan(goal);
 
   return (
     <li
-      className={`goal-card${goal.is_main ? " goal-card--main" : ""}${
+      data-selected={(choosePlan && selected) || undefined}
+      className={`goal-card${goal.is_main && !wholeRubles ? " goal-card--main" : ""}${
         compact ? " goal-card--compact" : ""
       }`}
     >
@@ -660,7 +703,18 @@ function GoalCard({
         <GoalForecast forecast={forecast} goal={goal} loading={summaryLoading} />
       ) : null}
 
-      {showPlan ? (
+      {showPlan && choosePlan ? (
+        <button
+          type="button"
+          className={v2Styles.choose}
+          aria-pressed={selected}
+          aria-controls="goal-plan"
+          aria-label={`План взносов для цели «${goal.name}»`}
+          onClick={() => choosePlan(goal.id)}
+        >
+          {selected ? "Выбрана" : "Рассчитать →"}
+        </button>
+      ) : showPlan ? (
         <GoalPlanBlock
           key={`${goal.id}-${forecast.reporting_month_id}-${goal.target_value.amount}-${goal.target_date}`}
           goal={goal}
@@ -669,7 +723,9 @@ function GoalCard({
           details={<GoalDetails forecast={forecast} goal={goal} embedded />}
         />
       ) : null}
-      {!showPlan ? <GoalDetails forecast={forecast} goal={goal} /> : null}
+      {!showPlan || (choosePlan && !selected) ? (
+        <GoalDetails forecast={forecast} goal={goal} />
+      ) : null}
     </li>
   );
 }
@@ -714,6 +770,13 @@ function GoalMetrics({
             {warning}
           </p>
         ))}
+      {wholeRubles &&
+        goal.goal_type === "passive_income" &&
+        forecast?.passive_income_months_count != null && (
+          <span className="muted tiny">
+            Среднее за {forecast.passive_income_months_count} из 12 закрытых отчётов
+          </span>
+        )}
       <div className="goal-card__values">
         <DataValue label="Сейчас" value={loading ? "…" : current != null ? money(current) : "—"} />
         <DataValue label="Цель" value={money(goal.target_value.amount)} />

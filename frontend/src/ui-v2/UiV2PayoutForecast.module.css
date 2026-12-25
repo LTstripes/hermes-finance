@@ -103,23 +103,24 @@
 
 .totals {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px;
-  margin: 24px 0 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 16px;
+  margin: 0;
 }
 
 .totals dt {
+  font-size: var(--t-sm);
   color: var(--muted);
 }
 
 .totals dd {
-  margin: 8px 0 0;
-  font-size: var(--t-2xl);
+  margin: 4px 0 0;
+  font-size: clamp(20px, 2vw, var(--t-2xl));
   font-weight: var(--w-semibold);
   font-variant-numeric: tabular-nums;
 }
 
-.totals > :first-child dd {
+.totals > :not(:last-child) dd {
   color: var(--fc-ink);
 }
 
@@ -150,48 +151,65 @@
   color: var(--muted);
   font-size: var(--t-sm);
 }
-.chart {
-  margin: 24px 0;
-}
-.bars {
+
+.calendar {
   display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 12px;
-}
-.barColumn {
+  gap: 12px;
   min-width: 0;
-  text-align: center;
-  color: var(--muted);
-  font-size: var(--t-xs);
+  margin: 14px 0 22px;
 }
-.barTrack {
-  height: 120px;
+.calendarGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(240px, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.calendarGrid > * {
+  min-width: 0;
+}
+.calendarGrid > aside {
+  padding: 16px;
+  background: var(--surface-2);
+  border-radius: var(--r-lg);
+}
+.rank,
+.period {
   display: flex;
-  align-items: end;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  justify-content: space-between;
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--line);
 }
-.barTrack > span {
-  width: 100%;
-  border: 1px dashed var(--fc);
-  background: repeating-linear-gradient(135deg, var(--fc-soft) 0 4px, var(--surface) 4px 8px);
+.period select {
+  padding: 6px 10px;
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--field-line);
+  border-radius: var(--r-sm);
 }
-.month {
-  border-top: 1px solid var(--line);
+.rank small {
+  display: block;
+  color: var(--muted);
 }
-.month > summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px 16px;
-  padding: 12px 0;
-  cursor: pointer;
-}
-.month > summary strong {
-  margin-left: auto;
-  color: var(--fc-ink);
-  font-family: var(--f-num);
+.rank > :last-child {
+  text-align: right;
   font-variant-numeric: tabular-nums;
+}
+.leaders {
+  display: grid;
+  margin-top: 18px;
+  font-size: var(--t-sm);
+}
+.leaders p {
+  color: var(--muted);
+}
+@media (max-width: 1240px) {
+  .calendarGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .payments {
   width: 100%;

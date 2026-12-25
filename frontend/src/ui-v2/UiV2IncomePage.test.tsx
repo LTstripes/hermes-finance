@@ -342,15 +342,21 @@ describe("UI v2 Income and plans", () => {
     expect(await screen.findByRole("heading", { name: "Доходы" })).toBeVisible();
     await screen.findByTestId("income-average");
     const headlines = screen.getByRole("region", { name: "Главные показатели дохода" });
-    expect(within(headlines).getByTestId("income-average")).toBeVisible();
-    expect(within(headlines).getByTestId("income-upcoming-passive")).toBeVisible();
-    expect(await within(headlines).findByTestId("income-selected-actual")).toHaveTextContent(
-      "17 500 ₽",
+    expect(within(headlines).getByRole("button", { name: /Доход в месяц/ })).toHaveTextContent(
+      "Среднее за 4 из 12 мес.",
     );
+    expect(within(headlines).getByRole("button", { name: /Покрытие расходов/ })).toHaveTextContent(
+      "25,5%",
+    );
+    expect(screen.getByRole("region", { name: "В среднем за месяц" })).toHaveTextContent(
+      "16,7% дохода · 3 из 12 мес.",
+    );
+    expect(within(headlines).getByTestId("income-upcoming-passive")).toBeVisible();
+    expect(await screen.findByTestId("income-selected-actual")).toHaveTextContent("17 500 ₽");
     expect(screen.getByTestId("income-average")).toHaveTextContent("15 300 ₽");
     expect(screen.getByTestId("income-upcoming-passive")).toHaveTextContent("8 500 ₽");
-    expect(screen.getByTestId("income-upcoming-passive").parentElement).toHaveTextContent(
-      "Возврат основной суммы: 100 000 ₽ · не доход",
+    expect(screen.getByTestId("income-event-provider-702")).toHaveTextContent(
+      "100 000 ₽ · не доход",
     );
     expect(screen.queryByTestId("income-forecast-panel")).toBeNull();
     expect(screen.queryByTestId("income-goals-panel")).toBeNull();
@@ -358,6 +364,63 @@ describe("UI v2 Income and plans", () => {
     expect(screen.getByRole("link", { name: "Доходы" })).toHaveAttribute("aria-current", "page");
     expect(reads.every((read) => read.startsWith("GET "))).toBe(true);
   });
+
+  it.each([false, true])(
+    "shows dated interest independently of deposit snapshots (%s)",
+    async (available) => {
+      const { mount, state } = setup();
+      const month = state.ladder.months[0];
+      const interest = {
+        ...month.items[0],
+        component: "deposit_interest",
+        flow_type: "interest",
+        expected_net_amount: money("500.00"),
+      };
+      month.items = [interest];
+      month.coupon = money("0.00");
+      month.passive_income = month.deposit_interest = money(available ? "700.00" : "0.00");
+      Object.assign(state.ladder.upcoming_30_days, {
+        passive_income: money("500.00"),
+        items: [interest],
+        deposit_interest_estimate: money("0.00"),
+        forecast_passive_income: money("500.00"),
+        deposit_estimates: available
+          ? [
+              {
+                deposit_id: 1,
+                name: "Вклад",
+                account_name: "Банк",
+                included_in_forecast: false,
+                amount: money("700.00"),
+              },
+            ]
+          : [],
+      });
+      mount();
+      await screen.findByTestId("income-upcoming-passive");
+      const forecast = screen.getByRole("button", { name: /Ждём за 30 дней/ });
+      expect(forecast).toHaveTextContent("500 ₽ по датам");
+      if (!available) {
+        expect(forecast).toHaveTextContent("нет снимков вкладов");
+        expect(forecast).not.toHaveTextContent("+ ≈ 0 ₽");
+      }
+      fireEvent.click(forecast);
+      const chart = screen.getByRole("group", { name: "Ожидаемые выплаты" });
+      fireEvent.focus(within(chart).getByRole("button", { name: /Август/ }));
+      const tip = screen.getByRole("tooltip");
+      expect(tip).toHaveTextContent("По датам · 500 ₽");
+      if (available) {
+        expect(tip).toHaveTextContent("Проценты без даты · ≈ 700 ₽");
+        expect(tip).not.toHaveTextContent("1 200 ₽");
+        expect(screen.getByText(/Оценка по вкладам может включать/)).toBeVisible();
+      } else {
+        expect(tip).not.toHaveTextContent("Проценты без даты");
+        expect(screen.getByText(/Нет снимков вкладов/)).toBeVisible();
+      }
+      fireEvent.click(screen.getByRole("button", { name: "12 месяцев" }));
+      expect(screen.getByTestId("income-ladder-panel")).toHaveTextContent("Доход по датам · 500 ₽");
+    },
+  );
 
   it("includes the server period estimate once and leaves dated and monthly amounts intact", async () => {
     const { mount, state } = setup();
@@ -391,14 +454,26 @@ describe("UI v2 Income and plans", () => {
     expect(table).toHaveTextContent("дата выплаты неизвестна");
     expect(table.querySelector("time")).toBeNull();
     expect(screen.getByTestId("income-window-30")).not.toHaveTextContent("пассивно");
-    expect(screen.getByTestId("income-upcoming-passive").parentElement).toHaveTextContent(
-      "выплаты 8 500 ₽ + вклады ≈1 235 ₽",
+    expect(screen.getByRole("button", { name: /Ждём за 30 дней/ })).toHaveTextContent(
+      "8 500 ₽ по датам + ≈ 1 235 ₽ по вкладам",
     );
     fireEvent.click(screen.getByRole("button", { name: "14 дней" }));
     expect(screen.getByTestId("income-upcoming-passive")).toHaveTextContent("9 735 ₽");
     expect(table).toHaveTextContent("30 дней");
-    expect(screen.getByTestId("income-coverage")).toHaveTextContent("По прогнозу");
-    expect(screen.getByTestId("income-coverage")).toHaveTextContent("прогнозный остаток");
+    expect(screen.getByTestId("income-coverage")).toHaveTextContent("44 700 ₽");
+    if (!HTMLDialogElement.prototype.showModal) {
+      HTMLDialogElement.prototype.showModal = function () {
+        this.open = true;
+      };
+      HTMLDialogElement.prototype.close = function () {
+        this.open = false;
+      };
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Факт и прогноз →" }));
+    const panel = await screen.findByRole("dialog");
+    expect(panel).toHaveTextContent("Покрытие по факту25,5%");
+    expect(panel).toHaveTextContent("Покрытие по прогнозу35,0%");
+    expect(panel).toHaveTextContent("Остаток по прогнозу");
   });
 
   it("puts the payout ladder before the plan, has shared tabs and keeps event columns semantic", async () => {
@@ -410,8 +485,8 @@ describe("UI v2 Income and plans", () => {
       document.querySelectorAll<HTMLElement>('[data-testid$="-panel"]'),
     ).map((panel) => panel.dataset.testid);
     expect(panelOrder).toEqual([
-      "income-history-panel",
       "income-ladder-panel",
+      "income-history-panel",
       "income-plan-panel",
     ]);
 
@@ -529,9 +604,7 @@ describe("UI v2 Income and plans", () => {
     planningUnavailable.mount();
     expect(await screen.findByTestId("income-upcoming-passive")).toBeVisible();
     expect(await screen.findByTestId("income-average")).toHaveTextContent("15 300 ₽");
-    expect(
-      within(screen.getByTestId("income-plan-panel")).getByText("Данные временно недоступны"),
-    ).toBeVisible();
+    expect(screen.getByText("Покрытие расходов временно недоступно")).toBeVisible();
     cleanup();
     vi.unstubAllGlobals();
 
@@ -590,6 +663,28 @@ describe("UI v2 Income and plans", () => {
     expect(await screen.findByTestId("income-history-90")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText(/Источники\s+·\s+Май\s+2031/)).toBeVisible();
     expect(screen.getByTestId("income-average")).toHaveTextContent("15 300 ₽");
+  });
+
+  it("switches one chart, preserves facts apart from estimates and hides ratios without a base", async () => {
+    const { mount, state, reads } = setup();
+    state.summary = makeIncomeSummary({ zero: true });
+    mount();
+    const chart = await screen.findByRole("group", { name: "Состав дохода" });
+    const first = within(chart).getAllByRole("button")[0];
+    fireEvent.focus(first);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Данные неполные");
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Зарплата · нет данных");
+    const coverage = screen.getByRole("button", { name: /Покрытие расходов/ });
+    expect(coverage).not.toHaveTextContent("%");
+    fireEvent.click(coverage);
+    expect(screen.queryByRole("group", { name: "Состав дохода" })).toBeNull();
+    expect(screen.getByText("Для расчёта нужны положительные обязательные расходы")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /Ждём за 30 дней/ }));
+    expect(screen.getByRole("link", { name: "Календарь →" })).toHaveAttribute(
+      "href",
+      "/v2/data/payouts?month=91",
+    );
+    expect(reads.filter((read) => read.includes("total-income"))).toHaveLength(1);
   });
 
   it("states plan and fact without calling a missing plan unset", async () => {

@@ -409,6 +409,31 @@ describe("GoalsWorkspace R03-09 cards", () => {
     );
   });
 
+  it("opens the requested goal, moves the single trial plan and leaves stored goals unchanged", async () => {
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={["/v2/income/goals?month=11&goal=2"]}>
+          <LocationProbe />
+          <UiV2GoalsPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(
+      await screen.findByRole("heading", { name: "План взносов · Запасная цель" }),
+    ).toBeVisible();
+    expect(screen.getAllByLabelText("Взнос в месяц")).toHaveLength(1);
+    await user.click(
+      screen.getByRole("button", { name: "План взносов для цели «Пассивный доход»" }),
+    );
+    expect(screen.getByTestId("test-location")).toHaveTextContent(
+      "/v2/income/goals?month=11&goal=1",
+    );
+    expect(screen.getByRole("heading", { name: "План взносов · Пассивный доход" })).toBeVisible();
+    expect(updateGoalMock).not.toHaveBeenCalled();
+    expect(createGoalMock).not.toHaveBeenCalled();
+  });
+
   it("defaults a missing month to the newest report and does not replace an invalid explicit month", async () => {
     const defaultRoute = render(
       <QueryClientProvider client={createQueryClient()}>

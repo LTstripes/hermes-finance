@@ -84,7 +84,7 @@ describe("goal plan presentation", () => {
     vi.mocked(getGoalPlan).mockResolvedValue({ ...base, status, deadline_status });
     render(<GoalPlanBlock goal={goal} monthId={1} />);
     await screen.findByText(text);
-    expect(screen.queryByText("Достигнете")).not.toBeInTheDocument();
+    expect(screen.queryByText("Ориентир")).not.toBeInTheDocument();
     expect(screen.queryByText("Нужно в месяц к сроку")).not.toBeInTheDocument();
   });
 
@@ -101,7 +101,7 @@ describe("goal plan presentation", () => {
     expect(label.closest(".goal-plan-results")).toBeVisible();
     expect(screen.getByText("45 000 ₽")).toBeVisible();
     expect(screen.getByText("Последний взнос: 44 998 ₽")).toBeVisible();
-    expect(screen.queryByText("Достигнете")).not.toBeInTheDocument();
+    expect(screen.queryByText("Ориентир")).not.toBeInTheDocument();
   });
 
   it.each(["contribution_missing", "not_reached"] as const)(
@@ -172,6 +172,45 @@ describe("goal plan presentation", () => {
     render(<GoalPlanBlock goal={{ ...goal, target_date: null }} monthId={1} />);
     await screen.findByText("Срок цели не задан.");
     expect(screen.queryByText("Нужно в месяц к сроку")).not.toBeInTheDocument();
+  });
+
+  it("uses the projected capital target and identifies later income observations separately", async () => {
+    vi.mocked(getGoalPlan).mockResolvedValue({
+      ...base,
+      status: "income_estimate",
+      required_capital: "2000000.00",
+      income_months_count: 2,
+      income_months_used: ["2032-01", "2032-02"],
+      capital_plan: {
+        ...base,
+        status: "projected",
+        achievement_date: "2033-05-01",
+        required_contribution: "91000.00",
+      },
+    });
+    render(
+      <GoalPlanBlock
+        goal={{ ...goal, goal_type: "passive_income" }}
+        monthId={1}
+        currentIncome="10000.00"
+      />,
+    );
+    expect(await screen.findByText("май 2033")).toBeVisible();
+    expect(screen.getByText(/В среднем есть месяцы после даты капитала/)).toBeVisible();
+    expect(screen.getByText("91 000 ₽")).toBeVisible();
+    expect(screen.getByText("1 000 000 ₽")).toBeVisible();
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Взнос в месяц"), "5000");
+    await user.clear(screen.getByLabelText("Доходность в год"));
+    await user.type(screen.getByLabelText("Доходность в год"), "8");
+    await waitFor(() =>
+      expect(getGoalPlan).toHaveBeenLastCalledWith(
+        9,
+        1,
+        { monthly_contribution: "5000.00", annual_rate_pct: "8.00" },
+        expect.any(AbortSignal),
+      ),
+    );
   });
 
   it("shows approximate capital with actual yield and incomplete history once", async () => {
