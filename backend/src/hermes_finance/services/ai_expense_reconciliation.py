@@ -11,13 +11,18 @@ from hermes_finance.services.capital_composition import (
 )
 from hermes_finance.services.capital_reconciliation import reconcile
 from hermes_finance.services.diary_close import expense_comparisons
+from hermes_finance.services.spending_diary import HistoryWindow
 
 
 def expense_reconciliation(
-    session: Session, months: list[ReportingMonth], *, investment_refs: dict[str, str]
+    session: Session,
+    months: list[ReportingMonth],
+    *,
+    investment_refs: dict[str, str],
+    window: HistoryWindow | None = None,
 ) -> dict:
     comparison = closed_report_comparison(session)
-    checked = expense_comparisons(session, months)
+    checked = expense_comparisons(session, months, window)
     rows = []
     for month in sorted(months, key=lambda m: (m.year, m.month)):
         key = f"{month.year:04d}-{month.month:02d}"

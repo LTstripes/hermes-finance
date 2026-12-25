@@ -556,7 +556,7 @@ def _portfolio(session, sections, review, accounts, instruments, summarized):
 
 
 def enrich_investment_review(
-    session, report: dict, *, month, accounts, instruments, overview, overall
+    session, report: dict, *, month, accounts, instruments, overview, overall, inputs=None
 ) -> None:
     """Use the builder's exact month and reference maps for both detail settings."""
     with source_read_snapshot(session):
@@ -566,7 +566,12 @@ def enrich_investment_review(
             if r.get("exclusion_reason") == "source_account_identity_mapping_conflict"
         }
         review = reconcile(
-            session, overview, overall["source_accounts"], month=month, conflicts=conflicts
+            session,
+            overview,
+            overall["source_accounts"],
+            month=month,
+            conflicts=conflicts,
+            inputs=inputs,
         )
         sections = report["sections"]
         clean = sections["clean_returns"]["data"]

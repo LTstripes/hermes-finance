@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from copy import deepcopy
 from datetime import date
 
 from sqlalchemy.orm import Session
@@ -88,20 +89,27 @@ def _gaps(month, periods):
 class DiaryHistory:
     """Use the exact same ledger order, signed amounts and decisions as the two exports."""
 
-    def __init__(self, session: Session, window: diary.HistoryWindow | None = None):
+    def __init__(
+        self,
+        session: Session,
+        window: diary.HistoryWindow | None = None,
+        *,
+        reporting_months: list[ReportingMonth] | None = None,
+    ):
         self.session = session
         if window is None:
             window = diary.HistoryWindow(
                 session,
                 "0001-01",
                 "9999-12",
-                diary._objects(session, ReportingMonth),
+                reporting_months
+                if reporting_months is not None
+                else diary._objects(session, ReportingMonth),
                 diary._objects(session, SpendingUpload),
             )
         self.window = window
         self.month_ids = {_key(*ym): i for i, ym in window.month_keys.items()}
         self.months = sorted(window.uploads.keys() | window.expenses_by_month.keys())
-        self.results = {}
         self.coverages = {}
         self.accounts = {}
         self.incomes = None
@@ -116,9 +124,7 @@ class DiaryHistory:
                     )
 
     def month(self, key):
-        if key not in self.results:
-            self.results[key] = diary.read_month_base(self.session, key, self.window)
-        return self.results[key]
+        return self.window.month(key)
 
     def coverage(self, key):
         if key not in self.coverages:
@@ -369,7 +375,9 @@ class DiaryHistory:
         month_bounds(month)
         if self.life is None:
             self.life = LifeLedger(self)
-        data = {**self.coverage(month), "comparison": self.comparison(month, previous)}
+        # Each report owns its nested labels, limits and account periods.
+        data = deepcopy(self.coverage(month))
+        data["comparison"] = self.comparison(month, previous)
         data["life"] = self.life.summary(month, data["comparison"], local=local, ledger=ledger)
         if local:
             data["editor"] = self.life.editor(month)

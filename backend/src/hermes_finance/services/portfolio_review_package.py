@@ -25,11 +25,11 @@ from hermes_finance.domain.monthly_summary import (
 )
 from hermes_finance.domain.risk_allocation import RiskSupportStatus
 from hermes_finance.domain.values import RubleAmount
-from hermes_finance.persistence import Account, Instrument, ReportingMonth
-from hermes_finance.services.accounts import list_accounts
+from hermes_finance.persistence import Account, Instrument
 from hermes_finance.services.ai_analysis_bundle import (
     ACTIVE_ACCOUNT_SNAPSHOT_MISSING,
     FUTURE_DATED_VALUATION,
+    ReviewInputs,
     assemble_ai_analysis_bundle,
 )
 from hermes_finance.services.ai_analysis_bundle import (
@@ -38,21 +38,17 @@ from hermes_finance.services.ai_analysis_bundle import (
 from hermes_finance.services.ai_analysis_bundle import (
     _slug as _bundle_slug,
 )
-from hermes_finance.services.debts import list_debts
 from hermes_finance.services.deterministic_insights import (
     DETERMINISTIC_INSIGHTS_CONTRACT_VERSION,
     DETERMINISTIC_INSIGHTS_RULESET_VERSION,
-    build_deterministic_insights,
 )
 from hermes_finance.services.freshness_provenance import (
     FreshnessSeverity,
     FreshnessStatus,
     build_freshness_provenance_summary,
 )
-from hermes_finance.services.instruments import list_instruments
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
 from hermes_finance.services.properties import total_mortgage_balance
-from hermes_finance.services.reporting_months import list_reporting_months
 from hermes_finance.services.risk_allocation import (
     DEFAULT_TOP_N,
     risk_allocation_for_month,
@@ -541,7 +537,8 @@ def _position_data(current_portfolio: Mapping[str, object]) -> dict[str, object]
     }
 
 
-def _capital_data(session, month, current_point: Mapping[str, object]) -> dict[str, object]:
+def _capital_data(inputs: ReviewInputs, current_point: Mapping[str, object]) -> dict[str, object]:
+    month = inputs.current
     liquid = current_point["liquid_capital_net"]
     equity = current_point["property_equity"]
     reasons = set(liquid["reason_codes"]) | set(equity["reason_codes"])
@@ -549,13 +546,13 @@ def _capital_data(session, month, current_point: Mapping[str, object]) -> dict[s
         reasons.add("net_worth_component_unavailable")
     if (
         not reasons
-        and total_mortgage_balance(session, month.id).kopecks
+        and total_mortgage_balance(inputs.session, month.id).kopecks
         and any(
             debt.reporting_month_id == month.id
             and debt.debt_type == "other"
             and debt.include_in_liquid_capital
             and debt.current_balance_kopecks > 0
-            for debt in list_debts(session)
+            for debt in inputs.debts
         )
     ):
         reasons.add("mortgage_debt_overlap_unverified")
@@ -1398,7 +1395,7 @@ def assemble_portfolio_review_package(
     forecast_version: str = DEFAULT_FORECAST_VERSION,
     top_n: int = DEFAULT_TOP_N,
     _source_bundle: Mapping[str, object] | None = None,
-    _source_months: list[ReportingMonth] | None = None,
+    _inputs: ReviewInputs | None = None,
     _source_ref_maps: tuple[dict[int, str], dict[int, str]] | None = None,
 ) -> dict[str, object]:
     """Compose the v1 package from existing backend-authoritative read models."""
@@ -1406,11 +1403,13 @@ def assemble_portfolio_review_package(
     if not version:
         raise ValueError("forecast_version must not be empty")
 
+    inputs = _inputs or ReviewInputs(session)
     base = (
         _source_bundle
         if _source_bundle is not None
         else assemble_ai_analysis_bundle(
             session,
+            _inputs=inputs,
             generated_at=generated_at,
             forecast_version=version,
         )
@@ -1418,7 +1417,6 @@ def assemble_portfolio_review_package(
     base_metadata = _mapping(base.get("metadata"), label="AI bundle metadata")
     base_scope = _mapping(base.get("coverage"), label="AI bundle coverage")
     current_portfolio = _mapping(base.get("current_portfolio"), label="AI bundle current portfolio")
-    months = _source_months if _source_months is not None else list_reporting_months(session)
     history = [
         _dynamics_point(item)
         for item in _list(base.get("reporting_history"), label="AI bundle reporting history")
@@ -1427,16 +1425,11 @@ def assemble_portfolio_review_package(
     selection_reason = current_portfolio.get("selection_reason")
     if selection_reason not in {"latest_closed", "latest_available"}:
         raise PortfolioReviewPackageValidationError("bundle selection reason is invalid")
-    current_month = next(
-        (
-            month
-            for month in months
-            if (int(month.year), int(month.month))
-            == (int(current_period["year"]), int(current_period["month"]))
-        ),
-        None,
-    )
-    if current_month is None:
+    current_month = inputs.current
+    if (current_month.year, current_month.month) != (
+        current_period["year"],
+        current_period["month"],
+    ):
         raise PortfolioReviewPackageValidationError(
             "selected current period has no reporting month"
         )
@@ -1467,7 +1460,7 @@ def assemble_portfolio_review_package(
     account_ref_by_id, instrument_ref_by_id = (
         _source_ref_maps
         if _source_ref_maps is not None
-        else _export_ref_maps(list_accounts(session), list_instruments(session))
+        else _export_ref_maps(inputs.accounts, inputs.instruments)
     )
     freshness_summary = build_freshness_provenance_summary(
         session,
@@ -1480,7 +1473,7 @@ def assemble_portfolio_review_package(
     sections: dict[str, dict[str, object]] = {}
     section_reasons: dict[str, list[str]] = {}
     snapshot_missing = _history_point_snapshot_missing(current_point)
-    capital_data = _capital_data(session, current_month, current_point)
+    capital_data = _capital_data(inputs, current_point)
     net_worth = capital_data["total_net_worth"]
     capital_reasons = ["total_net_worth_unavailable"] if net_worth["value"] is None else []
     current_capital_reasons = set()
@@ -1646,16 +1639,11 @@ def assemble_portfolio_review_package(
     )
     section_reasons["context"] = context_reasons
 
-    try:
-        insights_result = build_deterministic_insights(
-            session,
-            current_month.id,
-            evaluated_on=evaluation_day,
-            forecast_version=version,
-            valuation_eligible=not future_dated_valuation,
-        )
-    except LookupError:
-        insights_result = None
+    insights_result = inputs.insights(
+        evaluated_on=evaluation_day,
+        forecast_version=version,
+        valuation_eligible=not future_dated_valuation,
+    )
     if insights_result is None:
         insight_reasons = ["deterministic_insights_unavailable"]
         sections["deterministic_insights"] = _section(
