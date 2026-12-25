@@ -15593,8 +15593,12 @@ Use only the explicit clean percentage of par from «Текущая цена» u
 the delivered XML snapshot, source account, financial account, ISIN, quantity
 and RUB valuation separately on each date. Quantities may differ across dates.
 Keep each document's own snapshot date, including weekends. Never combine a
-single PDF observation with an exchange quote. A known conflict prevents the
-fallback. An unavailable comparison has a null change and a reason.
+single PDF observation with an exchange quote. A conflict with confirmed
+statement terms, a confirmed clean unit or the delivered balance prevents
+the fallback. A standalone market close without a statement convention
+need not match the broker's valuation. Only the primary `-000` row under
+the matching account heading can supply the optional observation.
+An unavailable comparison has a null change and a reason.
 
 The preview field `pdf_bond_price_rows` counts parsed observations. Confirmation
 binds the optional normalized values to the original report and exact XML in
