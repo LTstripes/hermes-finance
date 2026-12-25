@@ -151,6 +151,14 @@ def _scope(session: Session, ids, liquid):
     return scopes
 
 
+def _statement_scope(receipt: dict) -> tuple[int, list[str]]:
+    # Receipts omit account identities. Count each bank once per statement
+    # account, independent of upload order, dates and later diary edits.
+    return receipt["statement_account_count"], sorted(
+        item["source"] for item in receipt["statement_coverage"]
+    )
+
+
 def _periods(session: Session, months, coverage):
     ids = [m.id for m in months]
     liquid = liquid_capital_for_months(session, ids)
@@ -216,13 +224,24 @@ def _periods(session: Session, months, coverage):
         if flow.physical_gold_revaluation.amount is None:
             gaps.add("gold")
         actual = comparisons[key]
+        report_gaps = gaps.copy()
+        prior = window.receipts.get(previous.id)
+        saved = window.receipts.get(current.id)
+        if (prior is None) != (saved is None):
+            report_gaps.add("report_basis")
+        elif (
+            prior is not None
+            and saved is not None
+            and _statement_scope(prior) != _statement_scope(saved)
+        ):
+            report_gaps.add("report_scope")
         if actual["report_partial"]:
-            gaps.add("expenses")
-        report = _growth(amounts, gaps, key)
+            report_gaps.add("expenses")
+        report = _growth(amounts, report_gaps, key)
         diary = None
         delta = actual["expense_delta_kopecks"]
         if delta is not None:
-            diary_gaps = gaps - {"expenses"}
+            diary_gaps = gaps.copy()
             if actual["partial"]:
                 diary_gaps.add("expenses")
             if banks[_key(previous)] != banks[key]:

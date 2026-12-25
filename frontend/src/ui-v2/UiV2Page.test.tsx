@@ -380,6 +380,7 @@ function growthHistory(): CapitalGrowth {
     change: rub("440"),
     report: {
       ...report,
+      limitations: ["market", "report_scope", "report_basis"],
       amounts: { ...report.amounts, personal_savings: rub("200"), assets_known: rub("240") },
     },
   };
@@ -401,6 +402,7 @@ it("loads growth on demand, reuses periods and keeps the diary independent of mo
   expect(calls()).toHaveLength(0);
   fireEvent.click(section.getByRole("button", { name: /Накопления и результат/ }));
   expect(await section.findByText("Итог за период")).toBeVisible();
+  expect(section.getByRole("button", { name: "Те же счета капитала · 1 мес" })).toBeVisible();
   expect(section.queryByText(/впервые превысил/)).toBeNull();
   expect(section.getByText(/не все брокерские/)).toBeVisible();
   expect(section.getByText("Брокерские и ИИС без выплат").nextElementSibling).toHaveTextContent(
@@ -411,6 +413,8 @@ it("loads growth on demand, reuses periods and keeps the diary independent of mo
   expect(section.getByText("Изменение капитала").nextElementSibling).toHaveTextContent("+220 ₽");
   fireEvent.click(section.getByRole("button", { name: "Весь период" }));
   expect(section.queryByRole("button", { name: "По дневнику" })).toBeNull();
+  expect(section.getByText(/в закрытых отчётах изменился набор банковских выписок/)).toBeVisible();
+  expect(section.getByText(/менялся способ учёта расходов/)).toBeVisible();
   expect(section.getByText(/Есть пропуск/)).toBeVisible();
   fireEvent.click(section.getByRole("button", { name: /Июнь.*Накопления/ }));
   expect(screen.getByTestId("test-location")).toHaveTextContent("growthMonth=2031-06");
