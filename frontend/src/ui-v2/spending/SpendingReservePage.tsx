@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { formatApiError } from "../../api/client";
 import type { Purchase } from "../../api/spendingPayments";
 import {
@@ -312,7 +312,10 @@ function ReserveSettings({ data }: { data: ReserveView }) {
 export default function SpendingReservePage() {
   const [params] = useSearchParams();
   const back = useDiaryReturn(params.get("month") ?? "");
-  const [settingsChoice, setSettingsChoice] = useState<boolean | null>(null);
+  const anchor = useLocation().hash;
+  const [settingsChoice, setSettingsChoice] = useState<boolean | null>(
+    anchor === "#reserve-settings" ? true : null,
+  );
   const [candidate, setCandidate] = useState<(Purchase & { ruleId: number }) | null>(null);
   const query = useQuery({ queryKey, queryFn: ({ signal }) => getReserve(signal) });
   const data = query.data;

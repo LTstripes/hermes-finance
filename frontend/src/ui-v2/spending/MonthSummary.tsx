@@ -2,11 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
 import { readAnalysis, type FullAnalysis } from "../../api/diaryAnalysis";
-import {
-  type SpendingMonth,
-  type SpendingComparison,
-  type SpendingOperation,
-} from "../../api/spending";
+import type { SpendingMonth, SpendingComparison, SpendingOperation } from "../../api/spending";
 import { SidePanel } from "../../components/ui/SidePanel";
 import {
   formatMoney,
@@ -18,7 +14,8 @@ import {
 import { fromKopecks, moneySharePercent, rub, toKopecks } from "../../lib/money";
 import { MetricStrip } from "../MetricStrip";
 import sheet from "../ReportSheet.module.css";
-import { spendingComparisonNote, spendingMonthForm } from "../uiV2Copy";
+import { comparisonFor, comparisonNote } from "../spendingComparison";
+import { spendingMonthForm } from "../uiV2Copy";
 import { moneyText } from "../valueFormat";
 import {
   BankCoverage,
@@ -39,38 +36,6 @@ import { PaymentRuleDialog } from "./PaymentRuleDialog";
 import { ReserveCard } from "./ReserveCard";
 import styles from "./Spending.module.css";
 import { operationForms } from "./SpendingOperations";
-
-function comparisonNote(data: SpendingMonth, sample: SpendingComparison) {
-  const accounts = sample.months.some((m) => !m.same_accounts);
-  const entries = data.included_sources.includes("expense_entries");
-  const differentEntries = sample.months.some(
-    (m) => m.included_sources.includes("expense_entries") !== entries,
-  );
-  return [
-    accounts &&
-      (data.has_statement
-        ? "Состав счетов в выписках различается."
-        : "В этом месяце нет банковской выписки."),
-    differentEntries && "Записи отчёта входят не во все итоги.",
-    spendingComparisonNote(data.has_manual, sample.months),
-  ]
-    .filter(Boolean)
-    .join(" ");
-}
-
-export function comparisonFor(data: SpendingMonth) {
-  if (
-    !data.total ||
-    data.partial ||
-    !data.has_statement ||
-    !data.coverage.full ||
-    data.processing_count ||
-    data.open_exceptions.count
-  )
-    return null;
-  const sample = data.comparison?.same_accounts ?? data.comparison;
-  return sample && !comparisonNote(data, sample) ? sample : null;
-}
 
 function Sample({ data, sample }: { data: SpendingMonth; sample: SpendingComparison }) {
   return (
@@ -139,7 +104,7 @@ function Components({ analysis }: { analysis: FullAnalysis }) {
   );
 }
 
-function SourceInfo({ data }: { data: SpendingMonth }) {
+function SourceInfo({ data, onChoose }: { data: SpendingMonth; onChoose: () => void }) {
   const { month } = data;
   return (
     <>
@@ -158,6 +123,7 @@ function SourceInfo({ data }: { data: SpendingMonth }) {
           <Link
             className={styles.between}
             key={source}
+            onClick={onChoose}
             to={`${spendingPath}?month=${month}&source=${source}#spending-operations`}
           >
             {sourceLabels[source]} <strong>{moneyText(data.by_source[source])} ›</strong>
@@ -291,7 +257,7 @@ export function MonthlyBreakdown({
       {coverage?.remaining != null && (
         <Link
           className={styles.queue}
-          to={coverage.remaining_count ? review + "&bucket=unknown" : review}
+          to={coverage.remaining_count ? `${review}&bucket=unknown` : review}
         >
           <span>
             {coverage.remaining_count ? (
@@ -373,7 +339,7 @@ export function MonthlyBreakdown({
           )}
           <ReserveCard month={month} />
           <button
-            className={`${sheet.section} ${styles.actionLink}`}
+            className={`${sheet.section} ${styles.sourceButton}`}
             type="button"
             onClick={() => setDetail("Источники месяца")}
           >
@@ -450,7 +416,9 @@ export function MonthlyBreakdown({
             ))}
           </>
         )}
-        {detail === "Источники месяца" && <SourceInfo data={data} />}
+        {detail === "Источники месяца" && (
+          <SourceInfo data={data} onChoose={() => setDetail(null)} />
+        )}
       </SidePanel>
     </>
   );

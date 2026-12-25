@@ -67,7 +67,7 @@ function QuickReserve({ data }: { data: ReserveView }) {
       {!!data.sources.length && (
         <details>
           <summary>
-            Доступные средства{data.snapshot_date && " · " + shortDate(data.snapshot_date, true)}
+            Доступные средства{data.snapshot_date && ` · ${shortDate(data.snapshot_date, true)}`}
           </summary>
           {data.sources.map((row) => {
             const selected = data.plan.sources.find((item) => item.key === row.key);
@@ -78,7 +78,7 @@ function QuickReserve({ data }: { data: ReserveView }) {
                   <small>
                     {selected
                       ? selected.portion !== null
-                        ? "В резерве " + formatMoney(selected.portion)
+                        ? `В резерве ${formatMoney(selected.portion)}`
                         : "Весь остаток в резерве"
                       : "Вне резерва"}
                   </small>
@@ -133,7 +133,7 @@ export function ReserveCard({ month }: { month: string }) {
         {data && (
           <button type="button" className={styles.actionLink} onClick={() => setOpen(true)}>
             {data.coverage_months !== null
-              ? data.coverage_months.replace(".", ",") + " мес."
+              ? `${data.coverage_months.replace(".", ",")} мес.`
               : "Быстрый расчёт"}{" "}
             →
           </button>
@@ -158,12 +158,12 @@ export function ReserveCard({ month }: { month: string }) {
               )}
             </div>
           )}
-          <Link to={href} state={state}>
+          <Link to={data.plan.sources.length ? href : `${href}#reserve-settings`} state={state}>
             {data.plan.sources.length ? "План и календарь платежей" : "Настроить подушку"} →
           </Link>
           <SidePanel open={open} title="Подушка" onClose={() => setOpen(false)}>
-            <QuickReserve data={data} />
-            <Link to={href} state={state}>
+            {open && <QuickReserve data={data} />}
+            <Link to={`${href}#reserve-settings`} state={state}>
               Изменить состав и цель →
             </Link>
           </SidePanel>

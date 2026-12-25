@@ -244,7 +244,7 @@ test("spending visual matrix @viewport-owned", async ({ browser }, testInfo) => 
         );
         fs.mkdirSync(dir, { recursive: true });
         for (const [slug, route, ready] of [
-          ["month", "/v2/spending?month=2026-10", "Операции"],
+          ["month", "/v2/spending?month=2026-10", "Категории"],
           ["import", "/v2/spending/import?month=2026-10", "Что изменится в октябре 2026"],
           ["rules", "/v2/spending/rules", "Категории"],
         ]) {
@@ -311,6 +311,7 @@ test("spending laptop reserve and annual payment @viewport-owned", async ({ page
     await page.screenshot({ path: path.join(dir, `${name}.png`), animations: "disabled" });
   };
   await page.goto("/v2/spending?month=2026-10");
+  await page.getByRole("link", { name: "Все операции →" }).click();
   await page.getByRole("button", { name: "Тестовый магазин", exact: true }).first().click();
   const card = page.getByRole("dialog", { name: "Карточка покупки" });
   await expect(card.getByLabel("Интервал, месяцев")).toHaveValue("12");

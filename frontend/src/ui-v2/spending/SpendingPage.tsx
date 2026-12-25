@@ -15,7 +15,8 @@ import {
   UiV2WidgetState,
 } from "../UiV2StateBlocks";
 import { fromKopecks, toKopecks } from "../../lib/money";
-import { MonthlyBreakdown, comparisonFor } from "./MonthSummary";
+import { comparisonFor } from "../spendingComparison";
+import { MonthlyBreakdown } from "./MonthSummary";
 import { ReserveCard } from "./ReserveCard";
 import { CategoryTrendChart } from "./CategoryTrendChart";
 import {
@@ -116,7 +117,7 @@ function MonthCategories({
     <>
       <Link
         className={styles.sectionLink}
-        to={`${analysisPath}?month=${data.month}&category=${id}${type ? "&type=" + type : ""}`}
+        to={`${analysisPath}?month=${data.month}&category=${id}${type ? `&type=${type}` : ""}`}
       >
         Разобрать покупки категории →
       </Link>
@@ -332,6 +333,8 @@ export default function SpendingPage() {
       if (value === null) next.delete(key);
       else next.set(key, value);
     }
+    if (location.hash === "#spending-operations" && !("operations" in values))
+      next.set("operations", "all");
     setParams(next, { preventScrollReset: true });
   };
   const selectMonth = (value: string) => update({ month: value });
@@ -349,6 +352,8 @@ export default function SpendingPage() {
       spending?: { month: string; added: number; changed: number; removed: number };
     } | null
   )?.spending;
+  const showOperations =
+    location.hash === "#spending-operations" || !!source || params.get("operations") === "all";
   const operationsLocation =
     !busy &&
     !history.isLoading &&
@@ -359,7 +364,9 @@ export default function SpendingPage() {
       : null;
   useEffect(() => {
     if (operationsLocation) {
-      document.getElementById("spending-operations")?.scrollIntoView({ block: "start" });
+      const section = document.getElementById("spending-operations");
+      section?.scrollIntoView({ block: "start" });
+      section?.querySelector("a")?.focus({ preventScroll: true });
     }
   }, [operationsLocation]);
   const historyView = result && month && (
@@ -481,48 +488,62 @@ export default function SpendingPage() {
                 >
                   {historyView}
                 </MonthlyBreakdown>
-                <Section title="Операции" eyebrow={monthName} id="spending-operations">
-                  <div className={styles.filters}>
-                    <Link to={diaryPath(analysisPath, month, params)}>К разбору →</Link>
-                    <label className={sheet.select} htmlFor="spending-category-filter">
-                      Категория{" "}
-                      <Select
-                        id="spending-category-filter"
-                        value={category ?? ""}
-                        onChange={(event) => update({ category: event.target.value || null })}
+                {showOperations && (
+                  <Section
+                    title="Операции"
+                    eyebrow={monthName}
+                    id="spending-operations"
+                    actions={
+                      <Button
+                        variant="ghost"
+                        onClick={() => update({ operations: null, source: null })}
                       >
-                        <option value="">Все</option>
-                        {result.categories.map((item) => (
-                          <option value={item.id} key={item.id}>
-                            {item.name}
-                          </option>
-                        ))}
-                      </Select>
-                    </label>
-                    <label className={sheet.select} htmlFor="spending-source-filter">
-                      Источник{" "}
-                      <Select
-                        id="spending-source-filter"
-                        value={source ?? ""}
-                        onChange={(event) => update({ source: event.target.value || null })}
-                      >
-                        <option value="">Все</option>
-                        {sources.map((item) => (
-                          <option value={item} key={item}>
-                            {sourceLabels[item]}
-                          </option>
-                        ))}
-                      </Select>
-                    </label>
-                  </div>
-                  <Operations
-                    key={`${month}:${category}:${source}:${categoryType}`}
-                    month={month}
-                    category={category}
-                    source={source}
-                    expenseType={categoryType}
-                  />
-                </Section>
+                        Свернуть операции
+                      </Button>
+                    }
+                  >
+                    <div className={styles.filters}>
+                      <Link to={diaryPath(analysisPath, month, params)}>К разбору →</Link>
+                      <label className={sheet.select} htmlFor="spending-category-filter">
+                        Категория{" "}
+                        <Select
+                          id="spending-category-filter"
+                          value={category ?? ""}
+                          onChange={(event) => update({ category: event.target.value || null })}
+                        >
+                          <option value="">Все</option>
+                          {result.categories.map((item) => (
+                            <option value={item.id} key={item.id}>
+                              {item.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </label>
+                      <label className={sheet.select} htmlFor="spending-source-filter">
+                        Источник{" "}
+                        <Select
+                          id="spending-source-filter"
+                          value={source ?? ""}
+                          onChange={(event) => update({ source: event.target.value || null })}
+                        >
+                          <option value="">Все</option>
+                          {sources.map((item) => (
+                            <option value={item} key={item}>
+                              {sourceLabels[item]}
+                            </option>
+                          ))}
+                        </Select>
+                      </label>
+                    </div>
+                    <Operations
+                      key={`${month}:${category}:${source}:${categoryType}`}
+                      month={month}
+                      category={category}
+                      source={source}
+                      expenseType={categoryType}
+                    />
+                  </Section>
+                )}
               </>
             ) : (
               <>

@@ -24,8 +24,11 @@
   color: var(--accent);
   background: var(--accent-soft);
 }
-.cards h2 a,
-.plan a {
+.actions a {
+  text-decoration: none;
+}
+.plan a,
+.cards h2 a {
   color: var(--ink);
   text-decoration: none;
 }
@@ -57,9 +60,6 @@
   color: var(--accent);
   font: inherit;
   cursor: pointer;
-}
-.actions a {
-  text-decoration: none;
 }
 .actions :is(button, a):hover {
   text-decoration: underline;

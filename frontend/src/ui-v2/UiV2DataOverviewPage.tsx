@@ -128,7 +128,7 @@ export default function UiV2DataOverviewPage() {
     }
   }
 
-  const rulesPath = "/v2/data/rules" + location.search;
+  const rulesPath = `/v2/data/rules${location.search}`;
   const backupPath = `${path("files")}#files-backups-title`;
   const aiPath = `${path("files")}#files-exports-title`;
   const ruleCount = rules.data?.filter((rule) => rule.scope === "merchant").length;

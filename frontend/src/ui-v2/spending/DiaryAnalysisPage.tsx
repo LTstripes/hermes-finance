@@ -293,14 +293,14 @@ export function reconciliation(data: Analysis) {
     !["zero", "recorded"].includes(data.financial.report.state);
   const differences = delta !== null && /[1-9]/.test(delta);
   const label = differences
-    ? "Дневник минус отчёт " + formatMoneyDelta(delta)
+    ? `Дневник минус отчёт ${formatMoneyDelta(delta)}`
     : delta === null
       ? "Нет сопоставимого итога"
       : incomplete
         ? "Учтённые суммы совпадают"
         : "Расходы совпадают";
   return {
-    label: incomplete ? label + " · неполный охват" : label,
+    label: incomplete ? `${label} · неполный охват` : label,
     warn: incomplete || delta === null || differences,
   };
 }
@@ -313,7 +313,7 @@ function Reconciliation({ data, compare }: { data: Analysis; compare: (value: st
     details.current.open = true;
     details.current.querySelector("summary")?.focus({ preventScroll: true });
     details.current.scrollIntoView({ block: "start" });
-  }, [location]);
+  }, [location.hash]);
   const status = reconciliation(data);
   return (
     <details ref={details} className={`${sheet.section} ${styles.reconciliation}`}>
@@ -414,7 +414,7 @@ export default function DiaryAnalysisPage() {
               <UiV2WidgetState title="Расходов для разбора пока нет" />
             )}
             <div className={styles.between}>
-              <Link to={diaryPath(spendingPath, month, params) + "#spending-operations"}>
+              <Link to={`${diaryPath(spendingPath, month, params)}#spending-operations`}>
                 К операциям
               </Link>
               {!data.editor.rows.length && (
