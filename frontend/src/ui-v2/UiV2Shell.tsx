@@ -8,6 +8,7 @@ import {
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, useLocation } from "react-router";
 import { subscribeApiWrites } from "../api/client";
+import type { MonthWorkingStatus } from "../api/types";
 import { Button } from "../components/ui";
 import { queryKeys } from "../queryClient";
 import { headlineKey, isUnfilteredOverviewParams, overviewQuery } from "./returns/overall";
@@ -95,6 +96,7 @@ export function UiV2Shell({
   onRefresh,
   showRefresh = true,
   loadMonthStatus = true,
+  workingStatus,
   sidebarExtra,
 }: {
   /** Explicit section for contextual routes outside a native section. */
@@ -108,6 +110,7 @@ export function UiV2Shell({
   onRefresh?: () => void | Promise<unknown>;
   showRefresh?: boolean;
   loadMonthStatus?: boolean;
+  workingStatus?: MonthWorkingStatus;
   sidebarExtra?: ReactNode;
 }) {
   const { pathname, search, hash } = useLocation();
@@ -244,7 +247,7 @@ export function UiV2Shell({
           ))}
         </nav>
         {sidebarExtra}
-        <UiV2MonthPlate loadStatus={loadMonthStatus} />
+        <UiV2MonthPlate loadStatus={loadMonthStatus} workingStatus={workingStatus} />
       </aside>
       <div className={styles.workspace}>
         <main

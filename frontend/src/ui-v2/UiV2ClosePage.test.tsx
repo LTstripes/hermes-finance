@@ -13,6 +13,8 @@ import { createQueryClient, queryKeys } from "../queryClient";
 import { makeUiV2Checklist, makeUiV2Workflow, uiV2Months } from "../test/uiV2Fixtures";
 import UiV2ClosePage from "./UiV2ClosePage";
 
+vi.unmock("./UiV2MonthPlate");
+
 function LocationProbe() {
   const location = useLocation();
   return <output data-testid="test-location">{`${location.pathname}${location.search}`}</output>;
@@ -67,6 +69,8 @@ function setup(path = "/v2/close") {
     positions: [] as unknown[],
     workflow: structuredClone(makeUiV2Workflow()),
     workflowReads: 0,
+    workingReads: 0,
+    workingCount: 3,
     monthResponse: null as null | (() => MonthCloseWorkflow["month"]),
     writes: [] as string[],
     workflowResponse: null as null | ((read: number) => MonthCloseWorkflow),
@@ -81,6 +85,14 @@ function setup(path = "/v2/close") {
     const url = new URL(String(input), "http://localhost");
     const method = init?.method ?? "GET";
     if (url.pathname === "/api/months" && method === "GET") return jsonResponse(state.months);
+    if (url.pathname === "/api/months/working-status" && method === "GET") {
+      state.workingReads++;
+      return jsonResponse({
+        month: state.months.find((m) => m.id === 12),
+        completed_steps: state.workingCount,
+        total_steps: 9,
+      });
+    }
     if (url.pathname === "/api/positions" && method === "GET") return jsonResponse(state.positions);
     if (url.pathname === `/api/spending/close/${state.workflow.month.id}` && method === "GET") {
       const { id, year, month, status } = state.workflow.month;
@@ -189,6 +201,73 @@ afterEach(() => {
 });
 
 describe("native Monthly Close work mode", () => {
+  it.each(["draft", "closed"] as const)(
+    "uses the confirmed %s working month's checklist without reading readiness twice",
+    async (status) => {
+      const { mount, state } = setup("/v2/close?month=12");
+      if (status === "closed") {
+        state.months = state.months.map((m) => (m.id === 12 ? { ...m, status } : m));
+        state.workflow = closedFrom(state.workflow);
+      }
+      state.workflow.checklist = makeUiV2Checklist({
+        closed: status === "closed",
+        attention: true,
+      });
+      mount();
+      const plate = await screen.findByRole("link", { name: /Рабочий месяц/ });
+      expect(plate).toHaveTextContent(
+        status === "closed" ? "Закрыт · снимок 30.08.2031" : "4 из 9 шагов",
+      );
+      expect(plate).toHaveAttribute("href", "/v2/close?month=12");
+      expect(state.workflowReads).toBe(1);
+      expect(state.workingReads).toBe(0);
+    },
+  );
+
+  it("reads the actual working month when another month is open", async () => {
+    const { mount, state } = setup("/v2/close?month=91");
+    state.workflow = makeUiV2Workflow({ monthId: 91 });
+    state.workflow.checklist = makeUiV2Checklist({ closed: true });
+    mount();
+    const plate = await screen.findByRole("link", { name: /Рабочий месяц/ });
+    expect(plate).toHaveAttribute("href", "/v2/close?month=12");
+    expect(plate).toHaveTextContent("3 из 9 шагов");
+    expect(plate).not.toHaveAttribute("aria-current");
+    expect(state.workingReads).toBe(1);
+  });
+
+  it.each(["missing", "failed", "foreign", "moved"])(
+    "keeps a separate working status when the checklist is %s",
+    async (reason) => {
+      const { mount, state } = setup("/v2/close?month=12");
+      if (reason === "foreign") state.workflow = makeUiV2Workflow({ monthId: 91 });
+      if (reason === "moved") state.workflow.month.snapshot_date = "2031-08-31";
+      if (reason === "failed") state.failedReads = true;
+      if (reason !== "missing") state.workflow.checklist = makeUiV2Checklist();
+      mount();
+      const plate = await screen.findByRole("link", { name: /Рабочий месяц/ });
+      expect(plate).toHaveTextContent("3 из 9 шагов");
+      expect(state.workingReads).toBe(1);
+    },
+  );
+
+  it("retires a retained checklist on a panel write and uses the fresh one after reload", async () => {
+    const { mount, client, state } = setup("/v2/close?month=12&panel=general");
+    state.workflow.checklist = makeUiV2Checklist();
+    mount();
+    const plate = await screen.findByRole("link", { name: /Рабочий месяц/ });
+    expect(plate).toHaveTextContent("5 из 9 шагов");
+    expect(state.workingReads).toBe(0);
+    await act(() => notifyApiWrite("/api/comments", "POST"));
+    await waitFor(() => expect(plate).toHaveTextContent("3 из 9 шагов"));
+    expect(state.workingReads).toBe(1);
+    state.workflow.checklist = makeUiV2Checklist({ attention: true });
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await waitFor(() => expect(plate).toHaveTextContent("4 из 9 шагов"));
+  });
+
   it("links changed prices and explains carried prices without blocking close", async () => {
     const { mount, state } = setup("/v2/close?month=12&panel=close");
     state.workflow = readyForClose();

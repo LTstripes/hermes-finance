@@ -2,20 +2,28 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router";
 
 import { getMonthWorkingStatus } from "../api/months";
+import type { MonthWorkingStatus } from "../api/types";
 import { formatDate, formatMonth } from "../lib/format";
 import { queryKeys } from "../queryClient";
 import { monthWorkspacePath } from "./monthSelection";
 import styles from "./UiV2Page.module.css";
 
 /** Sidebar link to the current working month and its completed section count. */
-export function UiV2MonthPlate({ loadStatus = true }: { loadStatus?: boolean }) {
+export function UiV2MonthPlate({
+  loadStatus = true,
+  workingStatus,
+}: {
+  loadStatus?: boolean;
+  workingStatus?: MonthWorkingStatus;
+}) {
   const { pathname, search } = useLocation();
   const statusQuery = useQuery({
-    enabled: loadStatus,
+    enabled: loadStatus && !workingStatus,
     queryKey: queryKeys.monthWorkingStatus,
     queryFn: ({ signal }) => getMonthWorkingStatus(signal),
   });
-  const status = statusQuery.data;
+  const status =
+    workingStatus ?? (loadStatus && !statusQuery.isError ? statusQuery.data : undefined);
   const requestedMonths = new URLSearchParams(search).getAll("month");
   const selected = requestedMonths.length === 1 ? requestedMonths[0] : null;
   const routeMonth = /^\/v2\/(?:data\/months|reports)\/(\d+)$/.exec(pathname)?.[1];

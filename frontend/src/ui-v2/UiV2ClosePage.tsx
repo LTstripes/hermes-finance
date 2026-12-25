@@ -162,7 +162,8 @@ export default function UiV2ClosePage() {
     queryFn: ({ signal }) => listMonths(signal),
   });
   const months = useMemo(() => sortReportingMonths(monthsQuery.data ?? []), [monthsQuery.data]);
-  const { newestDraft } = selectNewestDraftAfterLatestClosed(months);
+  const { newestDraft, latestClosed } = selectNewestDraftAfterLatestClosed(months);
+  const workingMonth = newestDraft ?? latestClosed;
   const selection = resolveMonthSelection(params.getAll("month"), months);
   const selectedMonth =
     selection.kind === "selected"
@@ -269,6 +270,27 @@ export default function UiV2ClosePage() {
     workflowQuery.refetch,
   ]);
   const workflowReady = isQueryReady(workflowQuery);
+  // The workspace already reads the authoritative checklist. A writer can
+  // invalidate it while a panel keeps the previous result to protect edits.
+  // Only the matching, settled, current read can supply sidebar progress.
+  const onWorkingMonth = selectionIdentityMatches && selectedMonth === workingMonth;
+  const workingStatus =
+    onWorkingMonth &&
+    workingMonth &&
+    isQueryReady(monthsQuery) &&
+    !monthsQuery.isStale &&
+    workflowReady &&
+    !workflowQuery.isStale &&
+    workflowIdentityMatches &&
+    workflow.month.status === workingMonth.status &&
+    workflow.month.snapshot_date === workingMonth.snapshot_date &&
+    workflow.checklist
+      ? {
+          month: workingMonth,
+          completed_steps: workflow.checklist.completed_count,
+          total_steps: workflow.checklist.total_count,
+        }
+      : undefined;
   const { original, session } = useBrokerOriginalSession();
   const { command: journalCommand } = useSourceIntakeRecovery();
   const [uploadPending, setUploadPending] = useState(false);
@@ -649,6 +671,8 @@ export default function UiV2ClosePage() {
   return (
     <UiV2Shell
       busy={monthsQuery.isPending}
+      loadMonthStatus={!monthsQuery.isFetching && !(onWorkingMonth && workflowQuery.isFetching)}
+      workingStatus={workingStatus}
       showRefresh={false}
       header={
         <>
