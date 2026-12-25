@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router";
+import { useEffect, useRef } from "react";
+import { Link, useLocation, useSearchParams } from "react-router";
 import {
   type Analysis,
   type Amount,
@@ -8,20 +9,13 @@ import {
   readAnalysis,
 } from "../../api/diaryAnalysis";
 import { Select } from "../../components/ui";
-import { formatMoney, formatMonthKey } from "../../lib/format";
+import { spendingApi } from "../../api/spending";
+import { formatMoney, formatMoneyDelta, formatMonthKey } from "../../lib/format";
 import sheet from "../ReportSheet.module.css";
 import { UiV2Shell } from "../UiV2Shell";
 import { UiV2Notice, UiV2Skeleton, UiV2WidgetState } from "../UiV2StateBlocks";
-import {
-  currentMonth,
-  monthPath,
-  MonthSelect,
-  rangeText,
-  Section,
-  shortDate,
-  validMonth,
-} from "./common";
-import { ExpenseTabs } from "./ExpenseTabs";
+import { currentMonth, spendingPath, rangeText, Section, shortDate, validMonth } from "./common";
+import { ExpenseHeader, ExpenseTabs, diaryPath, useDiaryContext } from "./ExpenseTabs";
 import { DiaryLife } from "./DiaryLife";
 import styles from "./Spending.module.css";
 
@@ -130,7 +124,9 @@ export function Coverage({ data, compare }: { data: Analysis; compare: (month: s
           />
           {financial.diary_minus_report !== null && (
             <div className={sheet.figure}>
-              <strong className={sheet.figureValue}>{amount(financial.diary_minus_report)}</strong>
+              <strong className={sheet.figureValue}>
+                {formatMoneyDelta(financial.diary_minus_report)}
+              </strong>
               <span className={sheet.figureLabel}>Дневник минус отчёт</span>
             </div>
           )}
@@ -289,11 +285,70 @@ export function MortgageSection({ data }: { data: NonNullable<Analysis["mortgage
   );
 }
 
+export function reconciliation(data: Analysis) {
+  const delta = data.financial.diary_minus_report;
+  const incomplete =
+    !!data.limits.length ||
+    !["zero", "recorded"].includes(data.diary.state) ||
+    !["zero", "recorded"].includes(data.financial.report.state);
+  const differences = delta !== null && /[1-9]/.test(delta);
+  const label = differences
+    ? "Дневник минус отчёт " + formatMoneyDelta(delta)
+    : delta === null
+      ? "Нет сопоставимого итога"
+      : incomplete
+        ? "Учтённые суммы совпадают"
+        : "Расходы совпадают";
+  return {
+    label: incomplete ? label + " · неполный охват" : label,
+    warn: incomplete || delta === null || differences,
+  };
+}
+
+function Reconciliation({ data, compare }: { data: Analysis; compare: (value: string) => void }) {
+  const location = useLocation();
+  const details = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (location.hash !== "#source-check" || !details.current) return;
+    details.current.open = true;
+    details.current.querySelector("summary")?.focus({ preventScroll: true });
+    details.current.scrollIntoView({ block: "start" });
+  }, [location]);
+  const status = reconciliation(data);
+  return (
+    <details ref={details} className={`${sheet.section} ${styles.reconciliation}`}>
+      <summary>
+        <strong>Сверка месяца</strong>
+        <span className={status.warn ? styles.coverageWarning : undefined}>{status.label}</span>
+        <span className={styles.sectionLink}>Подробности</span>
+      </summary>
+      <div className={sheet.sheet}>
+        <Coverage data={data} compare={compare} />
+        {data.mortgage && <MortgageSection data={data.mortgage} />}
+        <Income data={data.financial} />
+      </div>
+    </details>
+  );
+}
+
 export default function DiaryAnalysisPage() {
   const [params, update] = useSearchParams();
   const month = params.get("month") ?? currentMonth();
   const previous = params.get("previous");
-  const invalid = !validMonth(month) || (previous !== null && !validMonth(previous));
+  const invalid =
+    !validMonth(month) ||
+    params.getAll("month").length > 1 ||
+    params.getAll("previous").length > 1 ||
+    (previous !== null && !validMonth(previous));
+  const context = useDiaryContext(month);
+  const category = params.get("category");
+  const source = useQuery({
+    queryKey: ["spending", "month", month],
+    queryFn: ({ signal }) => spendingApi.month(month, signal),
+    enabled: !invalid && category !== null,
+  });
+  const sourceCategory = source.data?.categories.find((item) => String(item.id) === category)?.name;
+  const uploaded = useLocation().state?.spending;
   const query = useQuery({
     queryKey: ["spending", "analysis", month, previous],
     queryFn: ({ signal }) => readAnalysis(month, previous, signal),
@@ -308,14 +363,10 @@ export default function DiaryAnalysisPage() {
       showRefresh={false}
       busy={query.isLoading}
       header={
-        <div className={`${styles.actions} ${styles.screenHeader}`}>
-          <h1>Разбор расходов</h1>
-          <MonthSelect
-            month={invalid ? currentMonth() : month}
-            onChange={(value) => update({ month: value })}
-          />
-          {!invalid && <Link to={monthPath(month)}>К операциям</Link>}
-        </div>
+        <ExpenseHeader
+          month={invalid ? currentMonth() : month}
+          selectMonth={(value) => update({ month: value })}
+        />
       }
     >
       <div className={sheet.sheet}>
@@ -326,17 +377,52 @@ export default function DiaryAnalysisPage() {
           <UiV2Notice title="Не удалось загрузить разбор" retry={() => void query.refetch()}>
             Проверь подключение к приложению.
           </UiV2Notice>
-        ) : !data || data.month !== month ? (
+        ) : !data || data.month !== month || (category !== null && source.isLoading) ? (
           <UiV2Skeleton label="Загружаем разбор" />
         ) : (
           <div key={month} className={sheet.sheet}>
-            {data.life.known !== null && <DiaryLife data={data} previous={previous} />}
-            <Coverage
+            {uploaded?.month === month && (
+              <p role="status">
+                {formatMonthKey(month)} обновлён · добавлено {uploaded.added}, изменено{" "}
+                {uploaded.changed}, удалено {uploaded.removed}.
+              </p>
+            )}
+            <Reconciliation
               data={data}
-              compare={(value) => update({ month, previous: value }, { preventScrollReset: true })}
+              compare={(value) => {
+                const next = new URLSearchParams(params);
+                next.set("month", month);
+                next.set("previous", value);
+                update(next, { preventScrollReset: true });
+              }}
             />
-            {data.mortgage && <MortgageSection data={data.mortgage} />}
-            <Income data={data.financial} />
+            {category !== null && (source.isError || !sourceCategory) ? (
+              <UiV2Notice
+                title="Категория недоступна"
+                retry={source.isError ? () => void source.refetch() : undefined}
+              >
+                <Link to={`${spendingPath}/analysis?month=${month}`}>Все категории →</Link>
+              </UiV2Notice>
+            ) : data.life.known !== null ? (
+              <DiaryLife
+                key={sourceCategory}
+                data={data}
+                previous={previous}
+                sourceCategory={sourceCategory}
+              />
+            ) : (
+              <UiV2WidgetState title="Расходов для разбора пока нет" />
+            )}
+            <div className={styles.between}>
+              <Link to={diaryPath(spendingPath, month, params) + "#spending-operations"}>
+                К операциям
+              </Link>
+              {!data.editor.rows.length && (
+                <Link to={`/v2/data/rules?month=${month}`} state={context}>
+                  Категории и правила →
+                </Link>
+              )}
+            </div>
           </div>
         )}
       </div>

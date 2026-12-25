@@ -108,3 +108,39 @@ dialog.cadenceDialog {
   color: var(--ink);
   background: var(--surface);
 }
+.progress {
+  flex: 1 1 360px;
+}
+.progress progress {
+  width: 100%;
+  height: 12px;
+  accent-color: var(--pos);
+}
+.progress strong {
+  font-weight: var(--w-semibold);
+  font-size: var(--t-lg);
+}
+.table input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.table tr[data-selected="true"] {
+  background: var(--accent-soft);
+}
+.filters input[type="search"] {
+  width: min(100%, 240px);
+}
+.filters select {
+  max-width: min(100%, 260px);
+}
+.filters > div {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+@media (max-width: 1180px) {
+  .table :is(td, th) {
+    padding: 8px 6px;
+  }
+}

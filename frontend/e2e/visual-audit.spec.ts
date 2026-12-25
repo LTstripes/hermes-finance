@@ -264,15 +264,17 @@ test("spending visual matrix @viewport-owned", async ({ browser }, testInfo) => 
             page.getByRole("status").filter({ hasText: /Загружа|Проверяем/ }),
           ).toHaveCount(0);
           if (slug === "month") {
+            await expect(page.getByTestId("spending-history").locator("svg").first()).toBeVisible();
+            await page.getByRole("button", { name: "По дням" }).click();
             await expect(page.getByTestId("spending-daily").locator("svg").first()).toBeVisible();
+            await page.getByRole("button", { name: "По месяцам" }).click();
             const amount = page
-              .getByText("Расходы за октябрь", { exact: true })
-              .locator("..")
+              .getByRole("button", { name: /Расходы в октябре/ })
               .locator("strong .num");
             const fontSize = await amount.evaluate((node) =>
               parseFloat(getComputedStyle(node).fontSize),
             );
-            expect(fontSize, "The hero amount keeps its display size").toBeGreaterThanOrEqual(32);
+            expect(fontSize, "Uses the shared headline metric scale").toBeGreaterThanOrEqual(24);
           }
           await page.evaluate(() => document.fonts.ready.then(() => undefined));
           if (width === 390) {
@@ -355,15 +357,19 @@ test("spending menu opens at the top even with a cached month @viewport-owned", 
       .getByRole("navigation", { name: "Основная навигация" })
       .getByRole("link", { name: "Расходы" })
       .click();
-    await expect(
-      page.getByText("Альфа + ручной файл + записи отчёта", { exact: true }),
-    ).toBeVisible();
-    await expect(page.getByText(/Среднее за 2 месяца · июнь, сентябрь\s2026/)).toBeVisible();
+    await expect(page.getByTestId("spending-history")).toBeVisible();
     await expect(page.getByText(/Пока видны только записи отчёта/)).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Расходы", exact: true })).toBeInViewport();
     await expect(page.getByRole("combobox", { name: "Месяц", exact: true })).toBeInViewport();
-    await page.getByText("Сравнить с месяцами с теми же счетами").click();
+    await page.getByRole("button", { name: /полный месяц/ }).click();
+    await expect(
+      page.getByText("Альфа + ручной файл + записи отчёта", { exact: true }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: /Расходы в октябре/ }).click();
+    await expect(page.getByText(/Среднее за 2 месяца · июнь, сентябрь\s2026/)).toBeVisible();
     await expect(page.getByText(/Среднее за 1 месяц · июнь\s2026/)).toBeVisible();
+    await page.keyboard.press("Escape");
     await page.goBack();
     await expect(page).toHaveURL(capital);
     await expect(page.getByTestId("capital-net")).toBeVisible();

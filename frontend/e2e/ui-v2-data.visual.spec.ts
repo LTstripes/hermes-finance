@@ -63,7 +63,14 @@ async function installDataApi(page: Page, lockedTax = false) {
     let json: unknown;
     let status = 200;
     if (
-      ["/api/health", "/api/backups", "/api/settings"].includes(url.pathname) ||
+      [
+        "/api/health",
+        "/api/backups",
+        "/api/settings",
+        "/api/spending/rules",
+        "/api/spending/categories",
+        "/api/spending/months",
+      ].includes(url.pathname) ||
       /^\/api\/tax-brackets\/\d+$/.test(url.pathname)
     ) {
       const response = syntheticApiResponse(url, request.method(), "content");
@@ -300,7 +307,11 @@ test("ui-v2 settings overview stays bounded at desktop widths and zoom @viewport
       document.documentElement.style.zoom = String(value);
     }, zoom);
     await assertBounded(page);
-    await expect(page.locator("#v2-main h2")).toHaveCount(5);
+    await expect(page.locator("#v2-main section[aria-labelledby^='settings-']")).toHaveCount(6);
+    await expect(page.getByRole("link", { name: "Категории и правила" })).toHaveAttribute(
+      "href",
+      "/v2/data/rules?month=12",
+    );
     await capture(page, testInfo, `settings-overview-${width}-${zoom}`);
   }
   expect(evidence.posts).toEqual([]);

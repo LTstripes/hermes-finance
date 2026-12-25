@@ -327,6 +327,30 @@ export function spendingVisualResponse(
   const content = state === "content";
   if (state === "error")
     return { status: 503, json: { error: { code: "unavailable", message: "Недоступно" } } };
+  if (path === `/api/spending/analysis/${selected}`)
+    return {
+      json: {
+        month: selected,
+        limits: ["pending"],
+        life: {
+          ordinary: "35000.00",
+          events: "6000.00",
+          one_off: "0.00",
+          unknown: "10500.00",
+          known: "51500.00",
+          unclassified_count: 3,
+        },
+        editor: {
+          coverage: {
+            total: "51500.00",
+            covered: "41000.00",
+            remaining: "10500.00",
+            remaining_count: 3,
+            percent: "79.6",
+          },
+        },
+      },
+    };
   if (path === "/api/spending/months")
     return {
       json: {

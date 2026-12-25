@@ -207,6 +207,7 @@ export type AnalysisChange =
   | AliasChange
   | LabelChange
   | { kind: "cadence"; refs: string[]; cadence: ReviewCadence }
+  | { kind: "undo_cadence"; undo_id: string }
   | { kind: "threshold"; amount: string }
   | ({ kind: "mark"; ref: string } & Mark);
 export type GroupPreview = {
@@ -243,10 +244,13 @@ export function previewGroup(data: FullAnalysis, change: AliasChange) {
   });
 }
 export function saveAnalysis(data: FullAnalysis, change: AnalysisChange) {
-  return apiRequest<{ revision: string }>(`/api/spending/analysis/${data.month}`, {
-    method: "PUT",
-    body: { revision: data.editor.revision, ...change },
-  });
+  return apiRequest<{ revision: string; undo_id?: string }>(
+    `/api/spending/analysis/${data.month}`,
+    {
+      method: "PUT",
+      body: { revision: data.editor.revision, ...change },
+    },
+  );
 }
 export function readAnalysis(month: string, previous: string | null, signal?: AbortSignal) {
   return apiRequest<FullAnalysis>(

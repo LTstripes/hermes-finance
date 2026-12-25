@@ -40,6 +40,7 @@ export function ReviewProgress({
           ? `${preview ? "После разметки" : "Разобрано"} ${share} · ${formatMoney(covered)} из ${formatMoney(total)}`
           : "При нулевой сумме доля не рассчитывается"}
       </strong>
+      {percent !== null && <progress aria-label="Разобрано по сумме" value={percent} max="100" />}
       <span>
         {preview ? "Останется" : "Осталось"} разобрать {formatMoney(remaining)} · {count}{" "}
         {pluralRu(count, ["операция", "операции", "операций"])}
@@ -48,28 +49,154 @@ export function ReviewProgress({
   );
 }
 
+export function UndoCadenceDialog({
+  data,
+  receipt,
+  previous,
+  onClose,
+}: {
+  data: FullAnalysis;
+  receipt: CadenceReceipt;
+  previous: string | null;
+  onClose: (status?: string) => void;
+}) {
+  const cache = useQueryClient();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [finished, setFinished] = useState("");
+  const [attempted, setAttempted] = useState(false);
+  const confirmed = useRef(false);
+  const conflictSeen = useRef(false);
+  useLayoutEffect(() => {
+    const node = dialog.current;
+    node?.showModal();
+    return () => node?.close();
+  }, []);
+  useEffect(() => {
+    if (finished) onClose(finished);
+  }, [finished, onClose]);
+  const stale = data.editor.revision !== receipt.revision;
+  async function submit() {
+    if (pending) return;
+    setPending(true);
+    setError("");
+    try {
+      if (!attempted && !stale) {
+        setAttempted(true);
+        try {
+          const result = await saveAnalysis(data, { kind: "undo_cadence", undo_id: receipt.id });
+          confirmed.current = result.revision === receipt.before;
+        } catch (cause) {
+          conflictSeen.current = conflict(cause);
+        }
+      }
+      // Always read, including after a lost PUT acknowledgement. Never repeat the write here.
+      const fresh = await readAnalysis(data.month, previous);
+      if (fresh.month !== data.month || fresh.comparison.previous !== data.comparison.previous)
+        throw new Error();
+      if (!dialog.current?.isConnected) return;
+      const key = ["spending", "analysis", data.month, previous];
+      await cache.cancelQueries({ queryKey: key, exact: true });
+      await cache.invalidateQueries({ queryKey: ["spending", "analysis"], refetchType: "none" });
+      cache.setQueryData(key, fresh);
+      if (!stale && !conflictSeen.current && fresh.editor.revision === receipt.before) {
+        setFinished(
+          confirmed.current
+            ? "Последняя разметка отменена"
+            : "Прежние пометки подтверждены при проверке",
+        );
+      } else if (
+        !conflictSeen.current &&
+        !confirmed.current &&
+        fresh.editor.revision === receipt.revision
+      ) {
+        setAttempted(false);
+        setError("Разметка не изменилась. Можно повторить отмену.");
+      } else setFinished("Разбор изменился. Проверь текущие пометки.");
+    } catch {
+      setError("Не удалось проверить результат отмены. Повтори чтение без повторной записи.");
+    } finally {
+      setPending(false);
+    }
+  }
+  function cancel() {
+    if (pending) return;
+    if (attempted || stale) {
+      void cache.invalidateQueries({ queryKey: ["spending", "analysis"] });
+      onClose("Проверь текущие пометки.");
+    } else onClose();
+  }
+  return (
+    <dialog
+      ref={dialog}
+      className={form.paymentDialog}
+      aria-label="Отмена последней разметки"
+      onCancel={(e) => {
+        e.preventDefault();
+        cancel();
+      }}
+    >
+      <div className={form.paymentForm}>
+        <MonthNavigationGuard dirty={false} pending={pending} />
+        <h2>Отменить последнюю разметку?</h2>
+        <p>
+          {formatMonthKey(data.month)} · {receipt.count}{" "}
+          {pluralRu(receipt.count, ["покупка", "покупки", "покупок"])} на{" "}
+          {formatMoney(receipt.amount)}. Вернётся прежняя регулярность этих покупок.
+        </p>
+        {stale && <p role="alert">Разбор изменился. Перечитай пометки.</p>}
+        {error && <p role="alert">{error}</p>}
+        <div className={form.dialogActions}>
+          <Button disabled={pending} variant="ghost" onClick={cancel}>
+            Закрыть
+          </Button>
+          <Button disabled={pending} onClick={() => void submit()}>
+            {pending
+              ? "Проверяем…"
+              : stale || attempted
+                ? "Проверить результат"
+                : "Подтвердить отмену"}
+          </Button>
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
 function conflict(error: unknown) {
   return error instanceof ApiClientError && error.status === 409;
 }
 
+export type CadenceReceipt = {
+  id: string;
+  revision: string;
+  before: string;
+  count: number;
+  amount: string;
+};
+
 export function DiaryCadenceDialog({
   initial,
   rows,
+  initialSelection,
   currentRevision,
   previous,
   onClose,
 }: {
   initial: FullAnalysis;
   rows: DiaryLine[];
+  initialSelection?: string[];
   currentRevision: string;
   previous: string | null;
-  onClose: (saved: boolean) => void;
+  onClose: (saved: boolean, receipt?: CadenceReceipt) => void;
 }) {
   const cache = useQueryClient();
   const dialog = useRef<HTMLDialogElement>(null);
   const [search, setSearch] = useState("");
   const [onlySelected, setOnlySelected] = useState(false);
-  const [selected, setSelected] = useState(new Set<string>());
+  const [selected, setSelected] = useState(() => new Set(initialSelection));
+  const undo = useRef<CadenceReceipt | undefined>(undefined);
   const [cadence, setCadence] = useState<ReviewCadence | "">("");
   const [pending, setPending] = useState(false);
   const [accepted, setAccepted] = useState<string | null>(null);
@@ -105,7 +232,7 @@ export function DiaryCadenceDialog({
   }, []);
   // Let the navigation guard retire its Back entry before unmounting the dialog.
   useEffect(() => {
-    if (finished !== null) onClose(finished);
+    if (finished !== null) onClose(finished, finished ? undo.current : undefined);
   }, [finished, onClose]);
 
   function cancel() {
@@ -133,6 +260,14 @@ export function DiaryCadenceDialog({
         if (!ack.revision || ack.revision === editor.revision)
           throw new Error("Запись не подтверждена.");
         revision = ack.revision;
+        if (ack.undo_id)
+          undo.current = {
+            id: ack.undo_id,
+            revision,
+            before: editor.revision,
+            count: refs.length,
+            amount: preview.data.amount,
+          };
         setAccepted(revision);
       }
       const fresh = await readAnalysis(month, previous);
@@ -193,7 +328,7 @@ export function DiaryCadenceDialog({
         <header className={form.paymentHeader}>
           <div>
             <h2>Регулярность покупок · {formatMonthKey(month)}</h2>
-            <p>Выбери однотипные покупки из очереди. Изменится только их регулярность.</p>
+            <p>Выбери однотипные покупки. Изменится только их регулярность.</p>
           </div>
         </header>
         <fieldset disabled={locked}>

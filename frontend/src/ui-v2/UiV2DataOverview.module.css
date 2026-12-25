@@ -1,21 +1,93 @@
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
 }
-
 .cards > section {
-  min-width: 0;
+  position: relative;
   overflow-wrap: anywhere;
+  align-content: stretch;
+  grid-template-rows: auto 1fr auto;
+  padding: 19px 21px;
+  gap: 15px;
+  transition: border-color var(--motion-action);
 }
-
-.cards p {
-  margin-bottom: 12px;
+.cards > section:hover,
+.cards > section:focus-within {
+  border-color: var(--accent);
 }
-
+.cards svg {
+  width: 38px;
+  height: 38px;
+  padding: 10px;
+  border-radius: var(--r);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.cards h2 a,
+.plan a {
+  color: var(--ink);
+  text-decoration: none;
+}
+.cards h2 a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--r-lg);
+}
+.cards p,
+.plan span {
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
 .actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 15px;
+  font-size: var(--t-sm);
+}
+.actions > * {
+  position: relative;
+}
+.actions button {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.actions a {
+  text-decoration: none;
+}
+.actions :is(button, a):hover {
+  text-decoration: underline;
+}
+.actions [role="alert"] {
+  color: var(--neg);
+}
+.actions [role="status"] {
+  color: var(--pos);
+}
+.plan {
+  display: grid;
+}
+nav.plan a {
+  display: flex;
+  justify-content: space-between;
+  min-height: 40px;
+  padding: 8px 4px;
+}
+.plan a + a {
+  border-top: 1px solid var(--line-2);
+}
+.plan a:hover {
+  background: var(--surface-2);
+  color: var(--accent);
+}
+@media (max-width: 1150px) {
+  .cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

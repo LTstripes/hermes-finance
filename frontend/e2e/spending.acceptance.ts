@@ -164,7 +164,7 @@ test("spending: CSV and Markdown, disappearance, manual decision, saved review a
     "page",
   );
   await expect(page.getByTestId("spending-history")).toBeVisible();
-  await page.getByRole("button", { name: "По категориям", exact: true }).click();
+  await page.getByRole("button", { name: "История категорий →", exact: true }).click();
   const trends = page.getByTestId("spending-category-trends");
   await expect(trends).toBeVisible();
   await trends.getByText("Таблица по категориям", { exact: true }).click();
@@ -172,7 +172,7 @@ test("spending: CSV and Markdown, disappearance, manual decision, saved review a
   await expect(trends.getByRole("checkbox").first()).toBeChecked();
   await trends.getByRole("checkbox").first().uncheck();
   await expect(trends.getByRole("checkbox").first()).not.toBeChecked();
-  await page.getByRole("button", { name: "По типам", exact: true }).click();
+  await page.getByRole("button", { name: "По месяцам", exact: true }).click();
   await page.getByRole("link", { name: "Загрузить расходы" }).click();
 
   const uploads = page.getByLabel("Выписка Альфа-Банка (CSV) или Сбера (PDF)", { exact: true });
@@ -238,9 +238,15 @@ test("spending: CSV and Markdown, disappearance, manual decision, saved review a
   await expect(page).toHaveURL(/\/v2\/spending\?month=2026-10$/);
   await expect(page.getByRole("status").filter({ hasText: /Октябрь.*обновлён/ })).toBeVisible();
   await expect(page.getByTestId("spending-history")).toBeVisible();
+  await page.getByRole("button", { name: "По дням" }).click();
   await expect(page.getByTestId("spending-daily")).toBeVisible();
+  await page.getByRole("button", { name: "По месяцам" }).click();
+  await page.getByRole("button", { name: /полный месяц/ }).click();
   await expect(page.getByText("Альфа + ручной файл", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: /Расходы в октябре/ }).click();
   await expect(page.getByText(/Среднее за .+сентябрь\s2026/).first()).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Таблица" }).click();
   await expect(page.getByRole("columnheader", { name: "Обязательные" })).toBeVisible();
   const chart = page.getByTestId("spending-history");
@@ -267,7 +273,7 @@ test("spending: CSV and Markdown, disappearance, manual decision, saved review a
   await expect(page).toHaveURL(/source=cash/);
   await expect(page.getByText(/В выборке 1 операция на/)).toBeVisible();
 
-  await page.getByRole("link", { name: "Разобрать" }).click();
+  await page.getByRole("link", { name: /Проверить исключения/ }).click();
   await expect(page).toHaveURL(/review=1/);
   await expect(page.getByRole("heading", { name: "Переводы" })).toBeVisible();
   const transfer = page
@@ -277,7 +283,8 @@ test("spending: CSV and Markdown, disappearance, manual decision, saved review a
   await transfer.getByRole("radio", { name: "Не трата" }).click();
   await expect(page.getByText(/✓ Не трата · запомнится/)).toBeVisible();
   await page.getByRole("link", { name: "← К расходам" }).click();
-  await page.getByRole("link", { name: "Категории и правила" }).click();
+  await page.getByRole("link", { name: "Разбор", exact: true }).click();
+  await page.getByRole("link", { name: /Категории и правила/ }).click();
   await expect(page.getByRole("heading", { name: "Правила по продавцу" })).toBeVisible();
   const categoryType = page.getByRole("combobox", { name: "Тип: Продукты" });
   await categoryType.selectOption("mandatory");

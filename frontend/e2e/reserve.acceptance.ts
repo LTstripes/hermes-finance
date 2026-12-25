@@ -4,7 +4,7 @@ test("reserve saves a category budget, reads the calendar, and returns to the se
   page,
 }) => {
   await page.goto("/v2/spending?month=2026-10");
-  await page.getByRole("link", { name: "Подушка", exact: true }).click();
+  await page.getByRole("link", { name: /Настроить подушку|План и календарь/ }).click();
   await expect(page.getByRole("heading", { name: "Подушка безопасности" })).toBeVisible();
   const setup = page.getByRole("button", { name: /^(Настроить подушку|Свернуть настройки)$/ });
   async function openSettings() {
@@ -28,10 +28,7 @@ test("reserve saves a category budget, reads the calendar, and returns to the se
   await openSettings();
   await expect(page.getByRole("textbox", { name: "Оценка · Продукты" })).toHaveValue("38 000");
   await expect(goal).toContainText(/228\s000/);
-  await page
-    .getByRole("navigation", { name: "Раздел расходов" })
-    .getByRole("link", { name: "Обзор", exact: true })
-    .click();
+  await page.getByRole("link", { name: "← К расходам" }).click();
   await expect(page).toHaveURL(/\/v2\/spending\?month=2026-10$/);
 });
 

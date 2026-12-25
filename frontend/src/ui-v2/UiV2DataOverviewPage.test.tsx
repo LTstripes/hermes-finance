@@ -46,10 +46,18 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-it("shows five cards from existing reads, preserves month and performs no writes on entry", async () => {
+it("shows six cards from existing reads, preserves month and performs no writes on entry", async () => {
   mount();
   expect(await screen.findByText("Резервных копий пока нет")).toBeVisible();
-  expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(5);
+  expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(7);
+  expect(screen.getByRole("link", { name: "Категории и правила" })).toHaveAttribute(
+    "href",
+    "/v2/data/rules?month=12",
+  );
+  expect(screen.getByRole("link", { name: /Сравнение с индексом/ })).toHaveAttribute(
+    "href",
+    "/v2/returns?view=overview#benchmark",
+  );
   expect(
     screen.getByText(`Счетов: ${uiV2Accounts.length} · инструментов: ${uiV2Instruments.length}`),
   ).toBeVisible();

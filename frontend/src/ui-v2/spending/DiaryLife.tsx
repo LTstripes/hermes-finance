@@ -1,14 +1,22 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { Link, useLocation } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import type { DiaryLine, FullAnalysis } from "../../api/diaryAnalysis";
-import { Button, Select, Table, Td } from "../../components/ui";
+import { Button, Input, Select, Table, Td } from "../../components/ui";
 import { formatMoney, formatMonthKey } from "../../lib/format";
 import { sumMoneyAmounts } from "../../lib/money";
 import sheet from "../ReportSheet.module.css";
 import { analysisSources as sources, Section, shortDate, spendingPath, typeLabels } from "./common";
-import { DiaryCadenceDialog, ReviewProgress } from "./DiaryCadenceDialog";
+import {
+  type CadenceReceipt,
+  DiaryCadenceDialog,
+  ReviewProgress,
+  UndoCadenceDialog,
+} from "./DiaryCadenceDialog";
 import { DiaryEditDialog, type EditTarget } from "./DiaryEditDialog";
 import styles from "./DiaryLife.module.css";
+import { useDiaryContext } from "./ExpenseTabs";
+import { types } from "./common";
+import { Segmented } from "../SelectionIndicator";
 
 const buckets = {
   known: "Все расходы",
@@ -57,13 +65,27 @@ function Line({
   row,
   edit,
   queue,
+  chosen,
+  toggle,
 }: {
   row: DiaryLine;
   edit: (row: DiaryLine) => void;
   queue: boolean;
+  chosen: boolean;
+  toggle: () => void;
 }) {
   return (
-    <tr>
+    <tr data-selected={chosen}>
+      <Td>
+        {row.selectable && (
+          <input
+            aria-label={`Отметить покупку ${row.ref.slice(1)}`}
+            type="checkbox"
+            checked={chosen}
+            onChange={toggle}
+          />
+        )}
+      </Td>
       <Td>
         {shortDate(row.date)}
         <small>
@@ -72,9 +94,7 @@ function Line({
       </Td>
       <Td>
         {row.category}
-        {queue && row.description && row.description !== row.category && (
-          <small>{row.description}</small>
-        )}
+        {row.description && row.description !== row.category && <small>{row.description}</small>}
         <small>
           {typeLabels[row.expense_type]}
           {row.group !== "Без группы" && ` · ${row.group}`}
@@ -92,7 +112,7 @@ function Line({
       <Td>
         {labels[row.cadence]}
         <small>{row.recurring_hint ? "Есть похожие платежи" : reasons[row.reason]}</small>
-        {queue && row.edit.refund_of && (
+        {row.edit.refund_of && (
           <small>
             <PurchaseLink purchase={row.edit.refund_of} />
           </small>
@@ -136,11 +156,34 @@ function Line({
   );
 }
 
-export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: string | null }) {
+export function DiaryLife({
+  data,
+  previous,
+  sourceCategory,
+}: {
+  data: FullAnalysis;
+  previous: string | null;
+  sourceCategory?: string;
+}) {
+  const [params] = useSearchParams();
+  const location = useLocation();
+  const context = useDiaryContext(data.month);
+  const saved = location.state?.filters;
+  const preset = params.get("bucket");
+  const start = preset && Object.hasOwn(buckets, preset) ? (preset as Filter) : "known";
+  const [category, setCategory] = useState<string>(saved?.category ?? "");
+  const [base, setBase] = useState<string>(saved?.base ?? sourceCategory ?? "");
+  const [type, setType] = useState<string>(
+    saved?.type ?? types.find((type) => type === params.get("type")) ?? "",
+  );
+  const [needle, setNeedle] = useState<string>(saved?.needle ?? "");
+  const [receipt, setReceipt] = useState<CadenceReceipt>();
+  const [undo, setUndo] = useState(false);
+  const [selection, setSelection] = useState<{ revision: string; refs: string[] }>();
   const { editor, life } = data;
-  const [filter, choose] = useState<Filter>("known");
-  const [group, setGroup] = useState("");
-  const [event, setEvent] = useState("");
+  const [filter, choose] = useState<Filter>(saved?.filter ?? start);
+  const [group, setGroup] = useState<string>(saved?.group ?? "");
+  const [event, setEvent] = useState<string>(saved?.event ?? "");
   const [search, setSearch] = useState("");
   const [order, setOrder] = useState("impact");
   const [limit, setLimit] = useState(25);
@@ -156,16 +199,35 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
   const rowsByRef = new Map(editor.rows.map((r) => [r.ref, r]));
   const queue = order === "impact" ? editor.impact_queue : editor.queue;
   const rows = filter === "queue" ? queue.flatMap((ref) => rowsByRef.get(ref) ?? []) : editor.rows;
+  const find = needle.trim().toLocaleLowerCase("ru");
   const selected = rows.filter(
     (r) =>
       (filter === "known" ||
         filter === "queue" ||
         filter === r.bucket ||
         (filter === "subscriptions" && r.cadence === "subscription")) &&
+      (!category || category === r.category) &&
+      (!base || base === r.base_category) &&
+      (!type || type === r.source_type) &&
+      (!find ||
+        [r.description, r.category, r.original, r.group, r.event].some((text) =>
+          text?.toLocaleLowerCase("ru").includes(find),
+        )) &&
       (!group || group === r.group) &&
       (!event || event === r.event),
   );
-  const candidates = filter === "queue" ? selected.filter((r) => r.selectable) : [];
+  const candidates = selected.filter((r) => r.selectable);
+  const chosen = candidates.filter(
+    (row) => selection?.revision === editor.revision && selection.refs.includes(row.ref),
+  );
+  const filters = { filter, category, base, needle, group, event, type };
+  function toggle(ref: string) {
+    const refs = chosen.map((row) => row.ref);
+    setSelection({
+      revision: editor.revision,
+      refs: refs.includes(ref) ? refs.filter((id) => id !== ref) : [...refs, ref],
+    });
+  }
   const purchase = useLocation().state?.diaryPurchase;
   const purchaseIndex =
     purchase?.month === data.month ? editor.rows.findIndex((r) => r.ref === purchase.ref) : -1;
@@ -174,6 +236,11 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
     choose("known");
     setGroup("");
     setEvent("");
+    setBase("");
+    setType("");
+    setCategory("");
+    setNeedle("");
+    setSelection(undefined);
     setLimit(Math.max(25, purchaseIndex + 1));
     const frame = requestAnimationFrame(() => {
       const button = document.getElementById(`analysis-line-${purchase.ref}`);
@@ -191,6 +258,11 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
     choose("known");
     setEvent("");
     setGroup("");
+    setBase("");
+    setType("");
+    setCategory("");
+    setNeedle("");
+    setSelection(undefined);
     setLimit(25);
   }
   function pick(key: Filter) {
@@ -199,7 +271,7 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
     if (key === "queue") setLimit(8);
     document.getElementById("analysis-lines")?.scrollIntoView({ block: "start" });
   }
-  function closeEdit(saved: boolean) {
+  function closeEdit(saved: boolean, next?: CadenceReceipt) {
     open(null);
     const origin = trigger.current;
     requestAnimationFrame(() => {
@@ -211,12 +283,26 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
     });
     if (saved) {
       setStatus("Изменения сохранены");
-      if (filter !== "queue") reset();
+      setReceipt(next);
+      setSelection(undefined);
     }
   }
   return (
     <>
       <Section title="Обычные расходы" eyebrow={formatMonthKey(data.month)}>
+        {editor.rows.length ? (
+          <div className={styles.filters}>
+            <ReviewProgress value={editor.coverage} />
+            {editor.queue.length > 0 && (
+              <Button variant="secondary" type="button" onClick={() => pick("queue")}>
+                Крупные и неразобранные · {editor.queue.length}
+              </Button>
+            )}
+            {editor.labels.length > 0 && <a href="#diary-export-labels">Названия в выгрузке</a>}
+          </div>
+        ) : (
+          <p className={sheet.muted}>За месяц нет учтённых расходов.</p>
+        )}
         <div className={styles.totals}>
           {(["known", "ordinary", "events", "one_off", "unknown"] as const).map((key) => (
             <button
@@ -236,33 +322,23 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
             </button>
           ))}
         </div>
-        {editor.rows.length ? (
+        <details className={styles.disclosure}>
+          <summary>Как считается доля и что входит в обычные расходы</summary>
           <div className={styles.filters}>
-            <ReviewProgress value={editor.coverage} />
-            {editor.queue.length > 0 && (
-              <Button variant="secondary" type="button" onClick={() => pick("queue")}>
-                Крупные и неразобранные · {editor.queue.length}
+            <span className={sheet.muted}>
+              В обычные входят регулярные расходы вне событий.{" "}
+              {editor.rows.length > 0 &&
+                (hasRefunds
+                  ? "Для доли берём покупки за вычетом связанных возвратов того же месяца. Остальные возвраты считаем по модулю. В расходах каждый возврат идёт в минус в месяце получения."
+                  : "Доля рассчитана по сумме учтённых покупок месяца.")}
+            </span>
+            {hasSubscriptions && (
+              <Button variant="ghost" type="button" onClick={() => pick("subscriptions")}>
+                Подписки · {formatMoney(life.subscriptions)}
               </Button>
             )}
-            {editor.labels.length > 0 && <a href="#diary-export-labels">Названия в выгрузке</a>}
           </div>
-        ) : (
-          <p className={sheet.muted}>За месяц нет учтённых расходов.</p>
-        )}
-        <div className={styles.filters}>
-          <span className={sheet.muted}>
-            В обычные входят регулярные расходы вне событий.{" "}
-            {editor.rows.length > 0 &&
-              (hasRefunds
-                ? "Для доли берём покупки за вычетом связанных возвратов того же месяца. Остальные возвраты считаем по модулю. В расходах каждый возврат идёт в минус в месяце получения."
-                : "Доля рассчитана по сумме учтённых покупок месяца.")}
-          </span>
-          {hasSubscriptions && (
-            <Button variant="ghost" type="button" onClick={() => pick("subscriptions")}>
-              Подписки · {formatMoney(life.subscriptions)}
-            </Button>
-          )}
-        </div>
+        </details>
         {life.ordinary_comparable ? (
           <p>
             Обычные за {formatMonthKey(data.comparison.previous)} ·{" "}
@@ -277,7 +353,8 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
         )}
         {data.limits.length > 0 && (
           <p className={styles.note}>
-            Показана известная часть расходов. <a href="#source-check">Проверить охват</a>
+            Показана известная часть расходов.{" "}
+            <Link to={{ hash: "#source-check", search: location.search }}>Проверить охват</Link>
           </p>
         )}
         {life.event_totals.length > 0 && (
@@ -348,6 +425,195 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
           </details>
         )}
       </Section>
+      {editor.rows.length > 0 && (
+        <Section
+          id="analysis-lines"
+          title="Операции"
+          actions={
+            <Link
+              to={`/v2/data/rules?month=${data.month}`}
+              state={{ diary: { ...context.diary, filters } }}
+            >
+              Категории и правила →
+            </Link>
+          }
+        >
+          <div className={styles.filters}>
+            <Button type="button" variant="ghost" onClick={reset}>
+              Все операции · {editor.rows.length}
+            </Button>
+            <Select
+              aria-label="Категория разбора"
+              value={base ? "base" : category ? "category:" + category : ""}
+              onChange={(e) => {
+                setBase("");
+                setCategory(e.target.value.slice(9));
+                setLimit(25);
+                setSelection(undefined);
+              }}
+            >
+              <option value="">Все категории</option>
+              {base && <option value="base">В дневнике · {base}</option>}
+              {Array.from(new Set(editor.rows.map((row) => row.category)))
+                .sort()
+                .map((name) => (
+                  <option value={"category:" + name} key={name}>
+                    {name}
+                  </option>
+                ))}
+            </Select>
+            {type && (
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setType("");
+                  setSelection(undefined);
+                }}
+              >
+                {typeLabels[type as keyof typeof typeLabels]} ×
+              </Button>
+            )}
+            <Input
+              aria-label="Поиск операций"
+              type="search"
+              placeholder="Найти покупку"
+              value={needle}
+              onChange={(e) => {
+                setNeedle(e.target.value);
+                setSelection(undefined);
+                setLimit(25);
+              }}
+            />
+          </div>
+          <p className={sheet.muted}>
+            Категория и пометки меняют разбор и выгрузку дневника. Суммы и записи отчёта остаются
+            прежними, даже за закрытые месяцы.
+          </p>
+          {filter === "queue" && (
+            <div className={styles.filters}>
+              <Select
+                aria-label="Сортировка очереди"
+                value={order}
+                onChange={(e) => setOrder(e.target.value)}
+              >
+                <option value="impact">По влиянию на остаток</option>
+                <option value="priority">По приоритету</option>
+              </Select>
+              <span className={sheet.muted}>
+                В очереди также покупки от {formatMoney(life.threshold)} и заметные отклонения от
+                обычной суммы.
+              </span>
+            </div>
+          )}
+          <div className={styles.filters}>
+            <Segmented aria-label="Фильтр регулярности">
+              {Object.entries(buckets)
+                .filter(([key]) => key !== "queue")
+                .map(([key, label]) => (
+                  <Button
+                    key={key}
+                    aria-pressed={filter === key}
+                    onClick={() => {
+                      choose(key as Filter);
+                      setLimit(25);
+                      setSelection(undefined);
+                    }}
+                  >
+                    {label}
+                  </Button>
+                ))}
+            </Segmented>
+            <Select
+              aria-label="Аналитическая группа"
+              value={group}
+              onChange={(e) => {
+                setGroup(e.target.value);
+                setSelection(undefined);
+                setLimit(25);
+              }}
+            >
+              <option value="">Все группы</option>
+              {life.groups.map((r) => (
+                <option key={r.name} value={r.name}>
+                  {r.name} · {formatMoney(r.amount)}
+                </option>
+              ))}
+            </Select>
+            {life.event_totals.length > 0 && (
+              <Select
+                aria-label="Событие"
+                value={event}
+                onChange={(e) => {
+                  setEvent(e.target.value);
+                  setSelection(undefined);
+                  setLimit(25);
+                }}
+              >
+                <option value="">Любое событие</option>
+                {life.event_totals.map((r) => (
+                  <option key={r.name} value={r.name}>
+                    {r.name}
+                  </option>
+                ))}
+              </Select>
+            )}
+            <span className={sheet.muted}>
+              В выборке · {selected.length}
+              {selected.length > 0 &&
+                ` на ${formatMoney(sumMoneyAmounts(selected.map((r) => r.amount)))}`}
+            </span>
+          </div>
+          <div className={styles.filters}>
+            {!!candidates.length && (
+              <Button variant="primary" onClick={() => edit(candidates)}>
+                {chosen.length
+                  ? `Разметить выбранные · ${chosen.length} на ${formatMoney(sumMoneyAmounts(chosen.map((r) => r.amount)))}`
+                  : "Разметить несколько"}
+              </Button>
+            )}
+            {status && <p role="status">{status}</p>}
+            {receipt?.revision === editor.revision && (
+              <Button variant="secondary" onClick={() => setUndo(true)}>
+                Отменить последнюю разметку
+              </Button>
+            )}
+          </div>
+          {selected.length ? (
+            <Table className={styles.table}>
+              <thead>
+                <tr>
+                  <th aria-label="Выбор" />
+                  <th>Дата и источник</th>
+                  <th>Категория и тип</th>
+                  <th>Регулярность</th>
+                  <th>Событие</th>
+                  <th className="num">Сумма</th>
+                  <th aria-label="Действия" />
+                </tr>
+              </thead>
+              <tbody>
+                {selected.slice(0, limit).map((row) => (
+                  <Line
+                    key={row.ref}
+                    row={row}
+                    edit={edit}
+                    queue={filter === "queue"}
+                    chosen={chosen.includes(row)}
+                    toggle={() => toggle(row.ref)}
+                  />
+                ))}
+              </tbody>
+            </Table>
+          ) : (
+            <p className={sheet.muted}>Таких операций в выборке нет.</p>
+          )}
+          {selected.length > limit && (
+            <Button variant="secondary" onClick={() => setLimit(limit + 25)}>
+              Показать ещё
+            </Button>
+          )}
+        </Section>
+      )}
       <Section
         title="Крупные покупки"
         actions={
@@ -413,123 +679,6 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
           <p className={sheet.muted}>Покупок на эту сумму нет.</p>
         )}
       </Section>
-      {editor.rows.length > 0 && (
-        <Section
-          id="analysis-lines"
-          title="Состав расходов"
-          actions={
-            <Button type="button" variant="ghost" onClick={reset}>
-              Все операции · {editor.rows.length}
-            </Button>
-          }
-        >
-          <p className={sheet.muted}>
-            Категория и пометки меняют разбор и выгрузку дневника. Суммы и записи отчёта остаются
-            прежними, даже за закрытые месяцы.
-          </p>
-          {filter === "queue" && (
-            <div className={styles.filters}>
-              <Select
-                aria-label="Сортировка очереди"
-                value={order}
-                onChange={(e) => setOrder(e.target.value)}
-              >
-                <option value="impact">По влиянию на остаток</option>
-                <option value="priority">По приоритету</option>
-              </Select>
-              {candidates.length > 0 && (
-                <Button variant="primary" onClick={() => edit(candidates)}>
-                  Разметить несколько
-                </Button>
-              )}
-              <span className={sheet.muted}>
-                В очереди также покупки от {formatMoney(life.threshold)} и заметные отклонения от
-                обычной суммы.
-              </span>
-            </div>
-          )}
-          <div className={styles.filters}>
-            <Select
-              aria-label="Какие расходы показать"
-              value={filter}
-              onChange={(e) => {
-                choose(e.target.value as Filter);
-                setLimit(e.target.value === "queue" ? 8 : 25);
-              }}
-            >
-              {Object.entries(buckets).map(([key, title]) => (
-                <option key={key} value={key}>
-                  {title}
-                </option>
-              ))}
-            </Select>
-            <Select
-              aria-label="Аналитическая группа"
-              value={group}
-              onChange={(e) => {
-                setGroup(e.target.value);
-                setLimit(25);
-              }}
-            >
-              <option value="">Все группы</option>
-              {life.groups.map((r) => (
-                <option key={r.name} value={r.name}>
-                  {r.name} · {formatMoney(r.amount)}
-                </option>
-              ))}
-            </Select>
-            {life.event_totals.length > 0 && (
-              <Select
-                aria-label="Событие"
-                value={event}
-                onChange={(e) => {
-                  setEvent(e.target.value);
-                  setLimit(25);
-                }}
-              >
-                <option value="">Любое событие</option>
-                {life.event_totals.map((r) => (
-                  <option key={r.name} value={r.name}>
-                    {r.name}
-                  </option>
-                ))}
-              </Select>
-            )}
-            <span className={sheet.muted}>
-              В выборке · {selected.length}
-              {selected.length > 0 &&
-                ` на ${formatMoney(sumMoneyAmounts(selected.map((r) => r.amount)))}`}
-            </span>
-          </div>
-          {status && <p role="status">{status}</p>}
-          {selected.length ? (
-            <Table className={styles.table}>
-              <thead>
-                <tr>
-                  <th>Дата и источник</th>
-                  <th>Категория и тип</th>
-                  <th>Регулярность</th>
-                  <th>Событие</th>
-                  <th className="num">Сумма</th>
-                  <th aria-label="Действия" />
-                </tr>
-              </thead>
-              <tbody>
-                {selected.slice(0, limit).map((row) => (
-                  <Line key={row.ref} row={row} edit={edit} queue={filter === "queue"} />
-                ))}
-              </tbody>
-            </Table>
-          ) : (
-            <p className={sheet.muted}>Таких операций в выборке нет.</p>
-          )}
-          {selected.length > limit && (
-            <Button variant="secondary" onClick={() => setLimit(limit + 25)}>
-              Показать ещё
-            </Button>
-          )}
-        </Section>
-      )}
       {editor.labels.length > 0 && (
         <Section title="Названия в выгрузке" id="diary-export-labels">
           <p className={sheet.muted}>
@@ -576,11 +725,27 @@ export function DiaryLife({ data, previous }: { data: FullAnalysis; previous: st
           </details>
         </Section>
       )}
+      {undo && receipt && (
+        <UndoCadenceDialog
+          data={data}
+          previous={previous}
+          receipt={receipt}
+          onClose={(message) => {
+            setUndo(false);
+            if (message) {
+              setReceipt(undefined);
+              setStatus(message);
+              setSelection(undefined);
+            }
+          }}
+        />
+      )}
       {editorState &&
         (Array.isArray(editorState.target) ? (
           <DiaryCadenceDialog
             initial={editorState.initial}
             rows={editorState.target}
+            initialSelection={chosen.map((row) => row.ref)}
             currentRevision={editor.revision}
             previous={previous}
             onClose={closeEdit}
