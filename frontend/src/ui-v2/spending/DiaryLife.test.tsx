@@ -431,6 +431,7 @@ it("previews a mapping with source and sum, then retries readback without writin
 
 it("keeps the subscription, event and individual group independent", async () => {
   const { calls, user } = setup();
+  await user.click(screen.getByText(/Крупные покупки и порог/));
   await user.click(screen.getByRole("button", { name: /Покупка · № 1/ }));
   await user.selectOptions(screen.getByLabelText("Регулярность"), "subscription");
   await user.type(within(screen.getByRole("dialog")).getByLabelText("Событие"), "Поездка");

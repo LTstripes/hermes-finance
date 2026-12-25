@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { formatApiError } from "../../api/client";
 import type { Purchase } from "../../api/spendingPayments";
 import {
@@ -17,7 +18,7 @@ import sheet from "../ReportSheet.module.css";
 import { UiV2Shell } from "../UiV2Shell";
 import { UiV2Loading, UiV2WidgetState } from "../UiV2StateBlocks";
 import { isNonzero, Money, Section, shortDate } from "./common";
-import { ExpenseTabs } from "./ExpenseTabs";
+import { useDiaryReturn } from "./ExpenseTabs";
 import { PaymentRuleDialog } from "./PaymentRuleDialog";
 import styles from "./Reserve.module.css";
 
@@ -309,7 +310,12 @@ function ReserveSettings({ data }: { data: ReserveView }) {
   );
 }
 export default function SpendingReservePage() {
-  const [settingsChoice, setSettingsChoice] = useState<boolean | null>(null);
+  const [params] = useSearchParams();
+  const back = useDiaryReturn(params.get("month") ?? "");
+  const anchor = useLocation().hash;
+  const [settingsChoice, setSettingsChoice] = useState<boolean | null>(
+    anchor === "#reserve-settings" ? true : null,
+  );
   const [candidate, setCandidate] = useState<(Purchase & { ruleId: number }) | null>(null);
   const query = useQuery({ queryKey, queryFn: ({ signal }) => getReserve(signal) });
   const data = query.data;
@@ -332,6 +338,9 @@ export default function SpendingReservePage() {
       header={
         <div className={styles.header}>
           <h1>Подушка безопасности</h1>
+          <Link to={back.to} state={back.state}>
+            ← К расходам
+          </Link>
           {data && !query.isError && (
             <Button
               aria-expanded={settingsOpen}
@@ -345,7 +354,6 @@ export default function SpendingReservePage() {
       }
     >
       <div className={sheet.sheet}>
-        <ExpenseTabs />
         {query.isError ? (
           <UiV2WidgetState retry={() => void query.refetch()} />
         ) : !data ? (

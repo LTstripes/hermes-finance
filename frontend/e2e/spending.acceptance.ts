@@ -164,7 +164,7 @@ test("spending: CSV and Markdown, disappearance, manual decision, saved review a
     "page",
   );
   await expect(page.getByTestId("spending-history")).toBeVisible();
-  await page.getByRole("button", { name: "По категориям", exact: true }).click();
+  await page.getByRole("button", { name: "История категорий →", exact: true }).click();
   const trends = page.getByTestId("spending-category-trends");
   await expect(trends).toBeVisible();
   await trends.getByText("Таблица по категориям", { exact: true }).click();
@@ -172,7 +172,7 @@ test("spending: CSV and Markdown, disappearance, manual decision, saved review a
   await expect(trends.getByRole("checkbox").first()).toBeChecked();
   await trends.getByRole("checkbox").first().uncheck();
   await expect(trends.getByRole("checkbox").first()).not.toBeChecked();
-  await page.getByRole("button", { name: "По типам", exact: true }).click();
+  await page.getByRole("button", { name: "По месяцам", exact: true }).click();
   await page.getByRole("link", { name: "Загрузить расходы" }).click();
 
   const uploads = page.getByLabel("Выписка Альфа-Банка (CSV) или Сбера (PDF)", { exact: true });
@@ -238,9 +238,15 @@ test("spending: CSV and Markdown, disappearance, manual decision, saved review a
   await expect(page).toHaveURL(/\/v2\/spending\?month=2026-10$/);
   await expect(page.getByRole("status").filter({ hasText: /Октябрь.*обновлён/ })).toBeVisible();
   await expect(page.getByTestId("spending-history")).toBeVisible();
+  await page.getByRole("button", { name: "По дням" }).click();
   await expect(page.getByTestId("spending-daily")).toBeVisible();
+  await page.getByRole("button", { name: "По месяцам" }).click();
+  await page.getByRole("button", { name: /полный месяц/ }).click();
   await expect(page.getByText("Альфа + ручной файл", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: /Расходы в октябре/ }).click();
   await expect(page.getByText(/Среднее за .+сентябрь\s2026/).first()).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Таблица" }).click();
   await expect(page.getByRole("columnheader", { name: "Обязательные" })).toBeVisible();
   const chart = page.getByTestId("spending-history");
@@ -263,11 +269,13 @@ test("spending: CSV and Markdown, disappearance, manual decision, saved review a
   await expect(page.getByTestId("spending-category-history")).toBeVisible();
   await page.goBack();
   await expect(category).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("#spending-operations")).toHaveCount(0);
+  await page.getByRole("link", { name: "Все операции →" }).click();
   await page.getByRole("combobox", { name: "Источник", exact: true }).selectOption("cash");
   await expect(page).toHaveURL(/source=cash/);
   await expect(page.getByText(/В выборке 1 операция на/)).toBeVisible();
 
-  await page.getByRole("link", { name: "Разобрать" }).click();
+  await page.getByRole("link", { name: /Проверить исключения/ }).click();
   await expect(page).toHaveURL(/review=1/);
   await expect(page.getByRole("heading", { name: "Переводы" })).toBeVisible();
   const transfer = page
@@ -277,7 +285,8 @@ test("spending: CSV and Markdown, disappearance, manual decision, saved review a
   await transfer.getByRole("radio", { name: "Не трата" }).click();
   await expect(page.getByText(/✓ Не трата · запомнится/)).toBeVisible();
   await page.getByRole("link", { name: "← К расходам" }).click();
-  await page.getByRole("link", { name: "Категории и правила" }).click();
+  await page.getByRole("link", { name: "Разбор", exact: true }).click();
+  await page.getByRole("link", { name: /Категории и правила/ }).click();
   await expect(page.getByRole("heading", { name: "Правила по продавцу" })).toBeVisible();
   const categoryType = page.getByRole("combobox", { name: "Тип: Продукты" });
   await categoryType.selectOption("mandatory");
@@ -291,6 +300,7 @@ test("annual payment note persists, projects a monthly amount and can stop renew
   page,
 }) => {
   await page.goto("/v2/spending?month=2026-09");
+  await page.getByRole("link", { name: "Все операции →" }).click();
   const purchase = page.getByRole("button", { name: "Сентябрьская покупка", exact: true });
   await purchase.focus();
   await page.keyboard.press("Enter");
@@ -344,7 +354,7 @@ test("record next rent against the existing schedule and undo the selection", as
   await rent(10);
   await rent(11);
   async function open(month: string) {
-    await page.goto(`/v2/spending?month=${month}`);
+    await page.goto(`/v2/spending?month=${month}#spending-operations`);
     await page.getByRole("button", { name: "Аренда жилья", exact: true }).click();
     return page.getByRole("dialog", { name: "Карточка покупки" });
   }
@@ -862,10 +872,145 @@ test("Sber PDF to a reviewed draft, then download both reports", async ({ page }
     await button.click();
     const download = await pending;
     expect(download.suggestedFilename()).toMatch(
-      new RegExp("^hermes-ai-reviews-" + mode + "-.*\\.zip$"),
+      new RegExp(`^hermes-ai-reviews-${mode}-.*\\.zip$`),
     );
     expect((await readFile(await download.path())).subarray(0, 2).toString()).toBe("PK");
   }
   await page.goBack();
   await expect(manual).toBeEnabled();
+});
+
+test("category review, grouped cadence and undo preserve a closed diary and recover lost reads", async ({
+  page,
+}) => {
+  const api = page.request;
+  const month = "2020-04";
+  const report = await api.post("/api/months", {
+    data: { year: 2020, month: 4, snapshot_date: "2020-04-30" },
+  });
+  expect(report.ok()).toBe(true);
+  const { id } = await report.json();
+  const preview = await api.post("/api/spending/preview", {
+    multipart: {
+      month,
+      statement: {
+        name: "Statement 01.04.2020 - 30.04.2020.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from(
+          [
+            header.join(","),
+            bankRow("03.04.2020", "Учебная покупка А", "100.25", "Тестовая еда"),
+            bankRow("04.04.2020", "Учебная покупка Б", "200.25", "Тестовая еда"),
+            bankRow("05.04.2020", "Учебный билет", "300.50", "Тестовый транспорт"),
+          ].join("\n"),
+        ),
+      },
+    },
+  });
+  expect(preview.ok()).toBe(true);
+  const applied = await api.post(
+    `/api/spending/preview/${(await preview.json()).preview_id}/apply`,
+    { data: {} },
+  );
+  expect(applied.ok()).toBe(true);
+  const analysis = `/api/spending/analysis/${month}`;
+  const state = async () => (await (await api.get(analysis)).json()).editor;
+  const close = async () => (await api.get(`/api/spending/close/${id}`)).json();
+  await page.goto(`/v2/spending?month=${month}`);
+  await page.getByRole("button", { name: /^Тестовая еда/ }).click();
+  await page.getByRole("link", { name: /Разобрать покупки категории/ }).click();
+  const search = page.getByLabel("Поиск операций");
+  const checkboxes = page.getByRole("checkbox", { name: /Отметить покупку/ });
+  await expect(checkboxes).toHaveCount(2);
+  await search.fill("покупка");
+  await page.getByRole("link", { name: /Категории и правила/ }).click();
+  await expect(page).toHaveURL(/data\/rules\?month=2020-04/);
+  await expect(
+    page
+      .getByRole("navigation", { name: "Основная навигация" })
+      .getByRole("link", { name: "Настройки" }),
+  ).toHaveAttribute("aria-current", "page");
+  await page.getByRole("link", { name: /К разбору/ }).click();
+  await expect(search).toHaveValue("покупка");
+  await page.getByRole("link", { name: "Загрузить расходы" }).click();
+  await page.getByRole("link", { name: /К разбору/ }).click();
+  await expect(search).toHaveValue("покупка");
+  await search.clear();
+  await expect(checkboxes).toHaveCount(2);
+  for (const closed of [false, true]) {
+    if (closed) {
+      const account = await api.post("/api/accounts", {
+        data: { name: "Тестовая касса", account_type: "cash" },
+      });
+      const balance = await api.post("/api/cash-balances", {
+        data: {
+          reporting_month_id: id,
+          account_id: (await account.json()).id,
+          name: "Кошелёк",
+          amount: { amount: "2000.00", currency: "RUB" },
+        },
+      });
+      expect(balance.ok()).toBe(true);
+      const receipt = await close();
+      const accepted = await api.post(`/api/spending/close/${id}`, {
+        data: { basis: "diary", token: receipt.token },
+      });
+      expect(accepted.ok()).toBe(true);
+      expect((await api.post(`/api/months/${id}/close`)).ok()).toBe(true);
+      await page.reload();
+      await expect(checkboxes).toHaveCount(2);
+      await expect(page.locator("summary").filter({ hasText: "Сверка месяца" })).toContainText(
+        "Расходы совпадают",
+      );
+    }
+    const before = await state();
+    const reportState = await close();
+    for (const item of await checkboxes.all()) {
+      await item.focus();
+      await item.press("Space");
+    }
+    await page.getByRole("button", { name: /Разметить выбранные · 2 на 300,5/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Регулярность покупок" });
+    await expect(dialog).toContainText(/Выбрано 2 на 300,5/);
+    await dialog.getByLabel("Регулярность для выбранных").selectOption("regular");
+    await dialog.getByRole("button", { name: "Подтвердить пометки" }).click();
+    const undo = page.getByRole("button", { name: "Отменить последнюю разметку" });
+    await expect(undo).toBeVisible();
+    await expect(page.getByText(/Разобрано 50,0%/)).toBeVisible();
+    const after = await state();
+    expect(after.coverage).toMatchObject({ remaining_count: 1, remaining: "300.50" });
+    expect(
+      after.rows.filter(
+        (row: { edit: { cadence: string | null } }) => row.edit.cadence === "regular",
+      ),
+    ).toHaveLength(2);
+    expect(await close()).toEqual(reportState);
+    await undo.click();
+    const confirm = page.getByRole("dialog", { name: "Отмена последней разметки" });
+    const writes: string[] = [];
+    const pattern = `**${analysis}`;
+    let lost = false;
+    await page.route(pattern, async (route) => {
+      if (route.request().method() === "PUT") writes.push(route.request().postDataJSON().kind);
+      if (!closed && route.request().method() === "GET" && writes.length === 1 && !lost) {
+        lost = true;
+        return route.abort();
+      }
+      return route.continue();
+    });
+    await confirm.getByRole("button", { name: "Подтвердить отмену" }).click();
+    if (!closed) {
+      await expect(confirm.getByRole("alert")).toContainText(
+        "Не удалось проверить результат отмены",
+      );
+      await confirm.getByRole("button", { name: "Проверить результат" }).click();
+    }
+    await expect(confirm).toHaveCount(0);
+    await expect(page.getByText("Последняя разметка отменена")).toBeVisible();
+    await page.unroute(pattern);
+    expect(writes).toEqual(["undo_cadence"]);
+    expect(await state()).toEqual(before);
+    expect(await close()).toEqual(reportState);
+    await expect(undo).toHaveCount(0);
+  }
 });

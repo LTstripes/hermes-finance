@@ -32,6 +32,7 @@ import {
 } from "./common";
 import { previewHeading } from "./previewCopy";
 import styles from "./Spending.module.css";
+import { useDiaryReturn } from "./ExpenseTabs";
 import { type ResolvedException, SpendingExceptions } from "./SpendingExceptions";
 import { type HistoryStep, SpendingHistoryImport } from "./SpendingHistoryImport";
 import {
@@ -255,6 +256,7 @@ type UploadProps = { month: string } & (
 );
 
 function Upload(props: UploadProps) {
+  const back = useDiaryReturn(props.month);
   const { month } = props;
   const history = "history" in props ? props.history : null;
   const navigate = useNavigate();
@@ -422,7 +424,7 @@ function Upload(props: UploadProps) {
       return;
     }
     setLeaving(true);
-    navigate(monthPath(month), { replace: true, state: { spending: { month, ...counts } } });
+    navigate(back.to, { replace: true, state: { ...back.state, spending: { month, ...counts } } });
   }
   async function verifySave() {
     if (!preview || !begin("verify")) return;
@@ -763,13 +765,16 @@ export default function SpendingImportPage() {
   const month = requested ?? shiftMonth(currentMonth(), -1);
   const valid = validMonth(month) && params.getAll("month").length <= 1;
   const review = params.get("review") === "1";
+  const back = useDiaryReturn(month);
   return (
     <UiV2Shell
       showRefresh={false}
       header={
         <div className={`${styles.actions} ${styles.screenHeader}`}>
           <h1>Загрузка расходов</h1>
-          <Link to={valid ? monthPath(month) : "/v2/spending"}>← К расходам</Link>
+          <Link to={valid ? back.to : "/v2/spending"} state={back.state}>
+            {back.review ? "← К разбору" : "← К расходам"}
+          </Link>
         </div>
       }
     >

@@ -30,6 +30,12 @@ Reporting month and snapshot date are separate identities. A month may contain a
 <a id="p2-spending-reserve"></a>
 ### Подушка в разделе расходов (#1235)
 
+В карточке месяца видны сохранённая цель и срок покрытия, если для них есть
+данные. Нажатие на срок или «Быстрый расчёт» открывает состав резерва и
+обязательных расходов. Пробный срок от 1 до 12 месяцев показывает ориентир
+по среднему обязательному бюджету. Проба не сохраняется и не меняет календарь
+платежей. Если бюджет неизвестен или равен нулю, срок оценить нельзя.
+
 Кнопка «Настроить подушку» раскрывает форму. В ней владелец выбирает доступные
 рублёвые остатки последнего закрытого отчёта, целиком или частично, и задаёт
 период цели. В отчёте видны дата остатков, сумма резерва, нормальный
@@ -41,6 +47,22 @@ Reporting month and snapshot date are separate identities. A month may contain a
 
 <a id="p2-spending-diary"></a>
 ### Расходы и единая лента операций (#1227, #1233)
+
+В «Расходах» две вкладки, «Месяц» и «Разбор». Загрузка выписки открывается
+из заголовка с выбранным календарным месяцем. В начале месяца видны факт,
+обычные расходы с отметкой полноты и обязательные с долей. Для сравнения
+факта используются до трёх полных прошлых месяцев. Видны размер выборки,
+состав счетов и ограничения. Несопоставимые итоги и отсутствие базы для
+процента обозначены отдельно. Сумма и количество неразобранных операций
+ведут к их списку. При неполном охвате нулевой остаток относится только
+к известным операциям.
+
+График переключается между месяцами и днями. Из категории открываются
+история, покупки и разбор этой категории. Отклонение можно смотреть в рублях
+или процентах. Из трёх крупнейших покупок открываются их карточки. Ссылка
+«Все операции» раскрывает полную ленту. Ссылки на источник и тип расходов
+открывают её с нужным фильтром. В статусе источников раскрываются банки,
+счета и даты выписок.
 
 В разделе «Категории» выбор типа расходов меняет состав операций, суммы категорий и итог. Если в одной категории есть обязательные и комфортные покупки, каждый фильтр показывает свою часть. На графике истории возвраты могут опустить расходы ниже нуля.
 
@@ -99,9 +121,10 @@ Reporting month and snapshot date are separate identities. A month may contain a
 Повтор того же содержимого, в том числе после переименования, не меняет данные.
 Технические строки сохраняются и показываются свёрнутым количеством.
 После применения экран подтверждает результат отдельным чтением месяца.
-Открытые исключения доступны по действию «Разобрать». На вкладке «Категории
-и правила» можно менять тип и название, объединять категории, удалять правила
-продавцов и отменять связи с записями месяца.
+Открытые исключения доступны по действию «Разобрать». Из разбора можно перейти
+в «Настройки → Категории и правила», изменить тип и название категории,
+объединить категории, удалить правило продавца или отменить связь с записью
+месяца. Обратная ссылка восстанавливает выбранный месяц и фильтры разбора.
 
 Для Сбера подходит исходный PDF с текстовым слоем за один или несколько месяцев.
 Предпросмотр проверяет весь документ, показывает остатки и обороты выбранного
@@ -218,11 +241,13 @@ The Month workspace uses authoritative read models without a second progress led
 
 `/v2/close` is the normal **Month** entry: personal data first, then broker statements before dependent positions and payouts, followed by comments and final review/explicit Close. It reuses the existing editor sections, shared multi-file source-intake upload and saved-source/exception list. The ordinary **Выплаты** entry reuses saved financial DRAFT positions for the existing T-Invest forecast refresh, shows a compact result and links to the saved calendar, alongside accepted actual records. It does not mount a second XML upload/review. Source-only Save does not establish that financial DRAFT. Source observations and quantity-date scenarios remain accessible in **Брокерские выписки**, with payout observations in a separate disclosure; an earlier scenario date never becomes month-end EOD. Source observations are not added to accepted actual totals; unknown tax remains unknown. Manual payout forms are secondary disclosures, retaining existing records and guards. Panel/section/step links, exact month/account/ISIN/quantity date, dirty/pending recovery and Back/Reload remain supported. Each XML has its own Save/readback result; a broken file does not discard valid siblings. Month displays sources bound to that month and unbound sources overlapping its calendar period, with an explicit source-account filter; this display never binds or financially accepts an original. Source review reuses the existing identity/journal/strict-DRAFT controls, with exact originals reselected after reload. Unknown ISINs require explicit review. Account-and-period links open the existing read-only bond/monthly-return reader; source estimates do not establish financial readiness. The backend-owned DRAFT/Close/Reopen workflow and existing routes remain available.
 
-Settings opens an overview at `/v2/data/overview`, with five cards for backups,
-account/instrument counts, sources, the AI report and the application version.
-They reuse existing readers; the detailed source diagnostics stays behind a link.
+Settings opens an overview at `/v2/data/overview` with six cards for accounts
+and instruments, spending categories and rules, sources, backups, the AI report
+and the application. Each card opens its existing action or detail screen.
+The overview also links to planning, taxes and benchmark comparison.
+Source diagnostics, backup confirmation and export choices stay available.
 Unavailable reads never become zero counts or an assertion that no backups exist.
-The five settings tabs are **Обзор**, **Счета и инструменты**, **Источники данных**,
+The existing detail pages keep **Обзор**, **Счета и инструменты**, **Источники данных**,
 **Экспорт и копии**, **Приложение**. Source intake remains at its existing address
 and is linked from **Приложение → Диагностика**. The source page keeps `/v2/data`.
 **Данные отчётного месяца →** links open `/v2/close?month=id`. The separate manual
@@ -1538,8 +1563,8 @@ Every read has explicit loading/error/empty/partial states. Failed or stale refr
 | Портфель | Состав — `/v2/capital`, распределение — `/v2/capital/allocation`, изменение — `/v2/capital#capital-change-title`. Возврат к составу ведёт к началу страницы. |
 | Портфель → Доходность | `/v2/returns` объединяет «По счетам» (прежний обзор), «По составу» (прежний портфель) и «По месяцам» (`/v2/returns/account`). Старые ссылки из Капитала и карточка `/v2/returns/instrument/:isin` сохраняют контекст перехода и возврат. |
 | Доходы | `/v2/income` и его подразделы сохраняют планы, цели, ИИС и сценарии. Выплаты остаются на `/v2/data/payouts`. |
-| Расходы | `/v2/spending` и его подразделы сохраняют свой календарный период, резерв, импорт, правила и анализ. |
-| Настройки | `/v2/data/overview` и страницы данных в `/v2/data`, включая источники, справочники, файлы, копии и приложение. |
+| Расходы | «Месяц» в `/v2/spending` и «Разбор» в `/v2/spending/analysis` сохраняют календарный период. Подушка и импорт доступны по прежним адресам. |
+| Настройки | `/v2/data/overview` и страницы данных в `/v2/data`, включая источники, справочники, файлы, копии и приложение. Старая ссылка `/v2/spending/rules` открывает `/v2/data/rules` с теми же параметрами и якорем. |
 
 Под меню отдельно доступны рабочий месяц (`/v2/close`), «Все месяцы» (`/v2/reports`),
 обновление и переключение темы. Ссылки на отчёт `/v2/reports/:monthId` и редактор
@@ -1795,7 +1820,20 @@ Desktop acceptance for these rules: readable at 1366/1024, a clean 760 fallback,
 
 ### Разбор расходов и сопоставимость месяцев
 
-В «Расходы → Разбор расходов» можно выбрать два месяца. Дневник показывает
+В «Расходах → Разбор» прогресс измеряется суммой и её долей. Остаток
+виден в рублях и количестве строк. При нулевой базе процент не вычисляется.
+В списке доступны фильтры по регулярности, категории, группе и событию,
+поиск и очередь крупных и неразобранных покупок. Для выбранных покупок
+до подтверждения видны количество, сумма и влияние пометок на остаток.
+После записи обновляются итоги. Последнюю групповую разметку можно отменить
+с подтверждением, пока открыт разбор, доступна квитанция и данные совпадают
+с сохранённой версией. Восстанавливаются только прежние пометки регулярности
+выбранных строк. Закрытый отчёт и его принятые суммы остаются прежними.
+После потери ответа отдельная проверка читает результат без повторной записи.
+
+«Сверка месяца» свёрнута. Расхождение дневника с отчётом видно сразу
+со знаком. Неполный охват отмечается и при совпадении известных сумм.
+В подробностях можно выбрать два месяца. Дневник показывает
 учтённые суммы рядом с расходами отчёта, интервалы выписок, пробелы по счетам
 и ручные дополнения. Если состав источников различается, отдельно доступны
 суммы по общим счетам за полные месяцы. Появление счёта в выписке не

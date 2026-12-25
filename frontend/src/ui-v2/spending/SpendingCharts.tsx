@@ -107,6 +107,7 @@ type HistoryProps = {
   selected: string;
   selectMonth: (month: string) => void;
   mini?: boolean;
+  average?: MoneyValue;
 };
 
 function HistoryButtons({
@@ -162,7 +163,13 @@ function HistoryButtons({
     </div>
   );
 }
-export function HistoryChart({ items, selected, selectMonth, mini = false }: HistoryProps) {
+export function HistoryChart({
+  items,
+  selected,
+  selectMonth,
+  mini = false,
+  average,
+}: HistoryProps) {
   const cursor = useChartSelection(items.map((item) => item.month));
   const pattern = useId();
   const [table, setTable] = useState(false);
@@ -196,7 +203,7 @@ export function HistoryChart({ items, selected, selectMonth, mini = false }: His
         className={styles.chartFrame}
         data-testid={mini ? "spending-category-history" : "spending-history"}
       >
-        <CssResponsiveContainer height={mini ? 120 : 270}>
+        <CssResponsiveContainer height={mini ? 120 : 222}>
           <ComposedChart
             stackOffset="sign"
             accessibilityLayer={false}
@@ -233,6 +240,14 @@ export function HistoryChart({ items, selected, selectMonth, mini = false }: His
               domain={([min, max]) => [Math.min(min, 0), Math.max(max, 0)]}
             />
             <ReferenceLine y={0} stroke="var(--line-2)" />
+            {average && (
+              <ReferenceLine
+                y={coordinate(average) ?? 0}
+                ifOverflow="extendDomain"
+                stroke="var(--fc-ink)"
+                strokeDasharray="5 4"
+              />
+            )}
             {keys.map((key, index) => (
               <Bar
                 key={key}
@@ -324,6 +339,12 @@ export function HistoryChart({ items, selected, selectMonth, mini = false }: His
                 {typeLabels[type]}
               </li>
             ))}
+            {average && (
+              <li>
+                <span className={styles.swatch} style={{ background: "var(--fc)" }} />
+                Среднее <Money value={average} />
+              </li>
+            )}
             {items.some((item) => item.partial) && (
               <li>
                 <span className={`${styles.swatch} ${styles.hatch}`} />
@@ -433,7 +454,7 @@ export function DailyChart({ month, daily }: { month: string; daily: SpendingMon
             }))}
           >
             {(active) => (
-              <CssResponsiveContainer height={240}>
+              <CssResponsiveContainer height={222}>
                 <LineChart
                   accessibilityLayer={false}
                   data={points}
