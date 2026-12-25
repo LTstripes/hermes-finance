@@ -7811,7 +7811,11 @@ inclusive), missing CLOSED calendar months, reasons, `totals`, `leaders`
 and `others`. End is the selected calendar month end. A late snapshot does
 not extend it. An independent statement at month end can still support a
 position with a matching price date or without its own saved mark, including
-a proved closure.
+a proved closure. A gold declaration or broker account whose coverage starts
+after month end cannot introduce an earlier position or exclude interest.
+An ISIN first introduced by a later statement does not create an empty
+earlier row. Independent dated snapshots and observed period amounts still
+apply. Unreadable statements cannot prove that coverage starts later.
 `view=summary` stops here. The default `view=detail` also
 returns `positions`, `classes`, `accounts` and `instruments`, without trade,
 purchase or percentage histories.

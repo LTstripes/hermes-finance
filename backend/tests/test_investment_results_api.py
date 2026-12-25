@@ -534,6 +534,108 @@ def test_clean_negative_uses_trade_once_excluding_fees_and_taxes(db):
     assert snapshot(db) == before
 
 
+def _confirm_gold(session, account, instrument, month, fee_state):
+    start = date(2030, month, 1)
+    end = start.replace(day=calendar.monthrange(2030, month)[1])
+    confirm(
+        session,
+        dict(
+            account_id=account,
+            instrument_id=instrument,
+            expected_revision=0,
+            covered_from=start.isoformat(),
+            covered_to=end.isoformat(),
+            complete=True,
+            zero_start=True,
+            current_quantity="10",
+            current_quantity_date=end.isoformat(),
+            provenance_reference="synthetic",
+            events=[
+                dict(
+                    event_id="b",
+                    event_date=start.replace(day=3).isoformat(),
+                    side="BUY",
+                    grams="12",
+                    amount_basis="actual",
+                    amount_rub="120.00",
+                    fee_state=fee_state,
+                ),
+                dict(
+                    event_id="s",
+                    event_date=start.replace(day=17).isoformat(),
+                    side="SELL",
+                    grams="2",
+                    amount_basis="actual",
+                    amount_rub="25.00",
+                    fee_state=fee_state,
+                ),
+            ],
+        ),
+    )
+
+
+@pytest.mark.parametrize("source", ["gold", "broker"])
+def test_future_source_does_not_change_earlier_interest_or_coverage(db, source):
+    with db.session_factory() as session:
+        savings = Account(name="Savings", account_type="savings")
+        session.add(savings)
+        session.flush()
+        account = savings.id
+        april = _month(session)
+        _placement(session, savings, april, 400)
+        april.status = "closed"
+        session.commit()
+    selections = ({}, {"asset_class": "deposit"}, {"scope": f"account:{account}"})
+    months = [1, 3, 12]
+    with TestClient(create_app(db)) as client:
+        before = [_read(client, months=months, **selection) for selection in selections]
+        for window, quarter, year in before:
+            assert _known(window) == _known(window, "payouts") == "400"
+            assert window["totals"]["result"]["coverage"] == "complete"
+            assert _known(quarter) == _known(year) == "400"
+            assert all(w["totals"]["result"]["coverage"] == "partial" for w in (quarter, year))
+    if source == "broker":
+        save(db, 5, stock=("0", "1", "0", "20"), bond=None, trades=((ISIN, "1", "10", "0", "0"),))
+    else:
+        with db.session_factory() as session:
+            metal = Instrument(name="Synthetic gold", instrument_type="gold")
+            session.add(metal)
+            session.commit()
+            _confirm_gold(session, account, metal.id, 5, "known_zero")
+    with TestClient(create_app(db)) as client:
+        assert [_read(client, months=months, **selection) for selection in selections] == before
+
+
+def test_new_instrument_on_an_existing_broker_account_stays_in_its_period(db):
+    save(db, stock=("1", "1", "10", "20"), bond=None, trades=())
+    with db.session_factory() as session:
+        _month(session).status = "closed"
+        session.commit()
+    with TestClient(create_app(db)) as client:
+        before = _read(client, months=1)
+    save(db, 5, stock=("1", "1", "20", "25"), bond=("0", "1", "0", "1050"))
+    with TestClient(create_app(db)) as client:
+        assert _read(client, months=1) == before
+
+
+def test_later_source_sorted_first_does_not_reassign_a_current_holding(database):
+    with database.session_factory() as session:
+        other = _second_account(session)
+        _other_statement(session, _xml([(9, "3", "300")], closing=("3", "330")))
+        april = _month(session)
+        _position(session, april, account_id=other, quantity="3", price="110")
+        april.status = "closed"
+        session.commit()
+    save(database, 5, stock=("0", "1", "0", "20"), bond=None, trades=((ISIN, "1", "10", "0", "0"),))
+    with TestClient(create_app(database)) as client:
+        (window,) = _read(client, months=1)
+        (holding,) = window["positions"]
+        assert holding["scope"].startswith("source:7654321")
+        assert holding["account_id"] == other
+        assert _known(holding) == _known(window) == "3000"
+        _check_sums(window)
+
+
 @pytest.mark.parametrize(
     "day, shared",
     [(29, False), (30, False), (30, True), (None, False)],
@@ -546,41 +648,7 @@ def test_gold_history_keeps_its_actual_date_and_counts_only_comparable_evidence(
         gold.historical_instrument_type = "gold"
         gold.price_date = date(2030, 4, day) if day else date(2030, 3, 31)
         session.commit()
-        confirm(
-            session,
-            dict(
-                account_id=gold.account_id,
-                instrument_id=gold.instrument_id,
-                expected_revision=0,
-                covered_from="2030-04-01",
-                covered_to="2030-04-30",
-                complete=True,
-                zero_start=True,
-                current_quantity="10",
-                current_quantity_date="2030-04-30",
-                provenance_reference="synthetic",
-                events=[
-                    dict(
-                        event_id="b",
-                        event_date="2030-04-03",
-                        side="BUY",
-                        grams="12",
-                        amount_basis="actual",
-                        amount_rub="120.00",
-                        fee_state=fee_state,
-                    ),
-                    dict(
-                        event_id="s",
-                        event_date="2030-04-17",
-                        side="SELL",
-                        grams="2",
-                        amount_basis="actual",
-                        amount_rub="25.00",
-                        fee_state=fee_state,
-                    ),
-                ],
-            ),
-        )
+        _confirm_gold(session, gold.account_id, gold.instrument_id, 4, fee_state)
     before = snapshot(db)
     with TestClient(create_app(db)) as client:
         month, year = _read(client)

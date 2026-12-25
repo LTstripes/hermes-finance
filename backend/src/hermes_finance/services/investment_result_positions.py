@@ -1,6 +1,7 @@
 """Evidence for the period view. Keep clean and booked payment coverage independent."""
 
 from collections import Counter, defaultdict
+from datetime import date
 
 from sqlalchemy import select
 
@@ -14,6 +15,7 @@ from hermes_finance.services.investment_reconciliation import reconcile, summari
 from hermes_finance.services.owner_manual_gold_history import read_gold_histories
 from hermes_finance.services.positions import list_position_snapshots
 from hermes_finance.services.returns_overall import _account_mappings, _identity_conflict
+from hermes_finance.services.source_instrument_returns import _identities
 from hermes_finance.services.source_monthly_returns import _source_read_inputs
 
 
@@ -35,6 +37,26 @@ def amount(value=None, *, partial=False, estimate=False, reasons=(), applicable=
     }
 
 
+def _future_evidence(docs, end):
+    """Identify a later account or new ISINs on an existing one."""
+    prior, later = [], []
+    for original, view, error in docs:
+        if (
+            error
+            or original is None
+            or view is None
+            or original.covered_from is None
+            or {"period_inferred_from_content", "filename_period_mismatch"}.intersection(
+                view["document"].get("warnings", ())
+            )
+        ):
+            return False, set()
+        (later if original.covered_from > end else prior).append(view)
+    if not later or not prior:
+        return bool(later), set()
+    return False, _identities(later).keys() - _identities(prior).keys()
+
+
 class InvestmentInputs:
     """Shared by all windows of one SQL snapshot, including the #1444 checks."""
 
@@ -48,14 +70,26 @@ class InvestmentInputs:
         canonical = returns_view._source_scopes(session)
         catalog = returns_view._accounts(session, canonical)
         self.labels = {a["id"]: a["label"] for a in catalog if a["id"] != "portfolio"}
-        self.sources = [
-            {"scope": a["id"], "account_link": a["account_link"]}
-            for a in catalog
-            if "account_link" in a
-        ]
+        selected = {key: _source_read_inputs(session, key) for key in set(canonical.values())}
+        # Keep identity checks global, but do not invent a missing position
+        # in an earlier report just because a later statement now exists.
+        self.sources = []
+        for entry in catalog:
+            if "account_link" not in entry:
+                continue
+            scope = entry["id"]
+            docs, _ = selected[scope.removeprefix("source:")]
+            future_source, future_isins = _future_evidence(docs, month.period_end)
+            if not future_source:
+                self.sources.append(
+                    {
+                        "scope": scope,
+                        "account_link": entry["account_link"],
+                        "future_isins": future_isins,
+                    }
+                )
         self.conflicts = set()
         mappings, reverse = _account_mappings(session, canonical)
-        selected = {key: _source_read_inputs(session, key) for key in set(canonical.values())}
         # A filename may be shared by multiple independently proved row
         # accounts. The ambiguous alias is not another owner of either file.
         counts = Counter(
@@ -89,7 +123,9 @@ class InvestmentInputs:
             else:
                 self.positions.append(row)
         self.histories = {
-            (h["account_id"], h["instrument_id"]): h for h in read_gold_histories(session)
+            (h["account_id"], h["instrument_id"]): h
+            for h in read_gold_histories(session)
+            if date.fromisoformat(h["declaration"]["covered_from"]) <= month.period_end
         }
         self.deposits = _deposit_items(session, set(self.labels), self.labels, None, None)
         self.movements = list(
@@ -194,6 +230,18 @@ def _securities(session, inputs, start, end, gaps, scopes):
         scope = source["scope"]
         linked = source["account_link"]["financial_account_id"]
         result = read_clean_account(session, scope.removeprefix("source:"), start, end)
+        if source["future_isins"]:
+            # The shared reader enumerates its whole catalogue. Retain an
+            # independently observed period amount, including a zero payout.
+            result = {
+                **result,
+                "instruments": [
+                    item
+                    for item in result["instruments"]
+                    if item["isin"] not in source["future_isins"]
+                    or item["known_result"]["value"] is not None
+                ],
+            }
         if not result["instruments"] and (not scopes or {scope, f"account:{linked}"} & scopes):
             gaps.add("month_instrument_results_unavailable")
         accounts.append(
