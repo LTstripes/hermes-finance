@@ -105,8 +105,9 @@ def _inspect(session, base, month, originals):
         state = "stale" if code in current else "effective"
         result["sections"].append({"section": name, "state": state if name in heads else "missing"})
     blockers.update(errors)
-    if not required:
-        blockers.add("no_sections_to_recheck")
+    if not required and not current and not errors:
+        result.update(state="not_required", recheck_blockers=[])
+        return result
     if not blockers:
         blockers.update(_replay(session, base, required, heads, originals))
     result["recheck_blockers"] = sorted(blockers)

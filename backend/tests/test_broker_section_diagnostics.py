@@ -98,6 +98,14 @@ def test_exact_original_rechecks_delivery_without_renewing_or_granting_authority
     assert _all_month_tables(database) == before
 
 
+def test_clean_source_requires_no_section_receipt(database):
+    _, _, intent, _, _ = _money_setup(database)
+    _close(database, intent.reporting_month_id)
+    (source,) = _review(database)["sources"]
+    assert source["state"] == "not_required" and not source["sections"]
+    assert not source["recheck_blockers"] and not source["current_blockers"]
+
+
 def test_original_bound_bookkeeping_replayed_with_opaque_sections(database, tmp_path):
     with database.session_factory() as session:
         session.get(Instrument, 1).instrument_type = "bond"

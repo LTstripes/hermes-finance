@@ -33,6 +33,7 @@ from test_statement_import_payout_reconciliation import (
 from hermes_finance.domain.instrument_return import CashLeg
 from hermes_finance.persistence import InvestmentCashFlow, ReportingMonth, SecurityRegIsinMapping
 from hermes_finance.services import payment_diagnostics as diag
+from hermes_finance.services.payout_review import Forecast, Plan, Receipt
 
 
 def _dividends(database, tmp_path, *, pairs=1, plans=1, lag=8, unit="113.00"):
@@ -115,6 +116,35 @@ def test_withholding_conflict_and_changed_registration_are_not_matches(database,
         assert row["withholding_kopecks"] is row["credited_kopecks"] is None
 
 
+@pytest.mark.parametrize(
+    "net,reason", [(8700, "withholding_unknown"), (9000, "amount_or_tax_conflict")]
+)
+def test_manual_net_does_not_supply_missing_xml_tax(net, reason):
+    forecast = Forecast(
+        ("ecf", 1),
+        1,
+        1,
+        "dividend",
+        PAY,
+        "RUB",
+        Decimal(87),
+        Decimal(100),
+        Decimal(13),
+        PRIOR,
+        None,
+        None,
+    )
+    plan = Plan("manual", (1, 1, "dividend"), PAY, 10000, None, "gross", forecast=forecast)
+    receipt = Receipt(
+        InvestmentCashFlow(id=1, net_amount_kopecks=net, event_date=PAY - timedelta(days=9)),
+        [],
+        True,
+    )
+    row = diag._dividend({}, plan, receipt, {})
+    assert row["reason"] == reason and row["withholding_kopecks"] is None
+    assert row["status"] == ("review" if net != 8700 else "dividend_candidate")
+
+
 def test_strict_dividend_tax_zero_fraction_and_rejected_free_text():
     text = 'Дивиденды за 2029 год по акциям ПАО "Synthetic stock" (1-01-00000-A). (Удержан налог 0 руб.).'
     assert diag._tax_row("Перевод", text) == ("1-01-00000-A", 0)
@@ -184,6 +214,29 @@ def test_principal_is_separate_from_same_day_coupon_and_requires_clean_proof(dat
         assert diag.payment_diagnostics(s, [])["rows"][0]["status"] == "unknown"
         link["status"] = "linked"
         original = diag._plans
+
+        def taxed(*args):
+            stamp, plans = original(*args)
+            for p in plans:
+                if p.scope[2] == "redemption":
+                    p.forecast = Forecast(
+                        ("ecf", 1),
+                        1,
+                        iid,
+                        "redemption",
+                        PAY,
+                        "RUB",
+                        Decimal(870),
+                        Decimal(1000),
+                        Decimal(130),
+                        PRIOR,
+                        None,
+                        None,
+                    )
+            return stamp, plans
+
+        monkeypatch.setattr(diag, "_plans", taxed)
+        assert diag.payment_diagnostics(s, [])["rows"][0]["reason"] == "principal_conflict"
 
         def competing(*args):
             stamp, plans = original(*args)

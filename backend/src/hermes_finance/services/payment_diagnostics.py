@@ -246,6 +246,17 @@ def _early(session, plan, receipt):
     )
 
 
+def _planned_cash_conflict(plan, net, tax):
+    # A manual forecast can specify both gross and expected net. Its
+    # withholding never supplies a missing fact on the receipt.
+    expected = plan.forecast
+    if not expected or expected.tax is None:
+        return False
+    return (tax is not None and tax != int(expected.tax * 100)) or (
+        expected.gross is not None and net != int(expected.amount * 100)
+    )
+
+
 def _dividend(row, plan, receipt, evidence):
     flow = receipt.flow
     net = flow.net_amount_kopecks
@@ -280,12 +291,7 @@ def _dividend(row, plan, receipt, evidence):
         or (receipt.gross is not None and receipt.gross != plan.amount)
         or net > plan.amount
         or (tax is not None and net + tax != plan.amount)
-        or (
-            tax is not None
-            and plan.forecast
-            and plan.forecast.tax is not None
-            and tax != int(plan.forecast.tax * 100)
-        )
+        or _planned_cash_conflict(plan, net, tax)
     ):
         return row | dict(status="review", reason="amount_or_tax_conflict")
     return row | dict(
@@ -350,7 +356,11 @@ def payment_diagnostics(session: Session, originals: list[Path]) -> dict:
             elif len(legs) == 1:
                 amount, quantity = legs[0]
                 row.update(credited_date=p.day.isoformat(), credited_kopecks=amount)
-                if amount != p.amount or (p.quantity is not None and p.quantity != quantity):
+                if (
+                    amount != p.amount
+                    or _planned_cash_conflict(p, amount, p.amount - amount)
+                    or (p.quantity is not None and p.quantity != quantity)
+                ):
                     row.update(status="review", reason="principal_conflict")
                 else:
                     row.update(status="principal_matched", reason="principal_only")
