@@ -153,9 +153,11 @@ SEMANTIC_MODULES = (
 # and portfolio reads. Snapshot reuse preserves the accepted inputs and math.
 # Optional record dates feed advisory checks only. They do not enter existing
 # proof operands, settlement, prices or the redemption yield cash-flow iterator.
+# Shared broker checks and batched month reads retain the same classification,
+# as-of boundaries, source identities and financial operands in each snapshot.
 SEMANTICS_PIN = (
     "source_investment_semantics_v39",
-    "129e3f040e09795a33a4eea5406967ec54301eb10e8fad35ce137e76bbf60bf7",
+    "8e8b0342edc802dfb2c66204de49d5a015d0a8aeb212814597dbb8591cfec0cb",
 )
 
 
