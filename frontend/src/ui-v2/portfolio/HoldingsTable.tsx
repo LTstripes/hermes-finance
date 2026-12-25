@@ -163,7 +163,7 @@ function ResultCell({
           to={resultHref(month.id, window.months, extra)}
           title={`Открыть доходность · ${label}`}
         >
-          <ResultValue amount={amount} />
+          <ResultValue amount={amount} compact />
         </Link>
       ) : (
         "—"
@@ -295,10 +295,13 @@ export function HoldingsTable({
               const open =
                 params.getAll("open").includes(group.key) !== Boolean(filter && group.rows.length);
               const more = params.getAll("more").includes(group.key);
-              const category = windows
-                .flatMap((w) => w.classes ?? [])
-                .find((g) => riskKey(g.id) === group.key);
-              const color = category ? colors[category.id as keyof typeof colors] : "var(--c-cash)";
+              const asset = group.key === "deposits" ? "deposit" : group.key;
+              const color =
+                mode === "account"
+                  ? "var(--accent)"
+                  : asset === "cash"
+                    ? "var(--c-cash)"
+                    : (colors[asset as keyof typeof colors] ?? "var(--muted)");
               const back = location.pathname + location.search + location.hash;
               return (
                 <tbody key={mode + group.key} data-testid="capital-holding-group">
@@ -456,6 +459,11 @@ export function HoldingsTable({
         <span>
           Стоимость и доли по ликвидным активам до вычета долгов. Результат включает выплаты, в том
           числе по закрытым позициям.
+          {windows.some(
+            (w) =>
+              w.totals.result.coverage === "partial" ||
+              w.positions?.some((p) => p.totals.result.coverage === "partial"),
+          ) && " * — известная часть."}
           {windows.some((w) => w.positions?.some((p) => p.totals.result.estimate)) &&
             " ≈ обозначает оценку."}
         </span>

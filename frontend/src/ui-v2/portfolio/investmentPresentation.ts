@@ -24,7 +24,7 @@ export const colors: Record<InvestmentAssetClass, string> = {
   other: "var(--muted)",
 };
 export function periodName(month: ReportingMonth, count: number) {
-  return count === 1 ? formatMonth(month.year, month.month).split(" ")[0] : `${count} мес.`;
+  return count === 1 ? formatMonth(month.year, month.month).split(/\s+/)[0] : `${count} мес.`;
 }
 export function kopecks(value: string | null | undefined, signed = true, exact = false) {
   const metric = { ...unavailable, value: value ?? null };

@@ -37,6 +37,17 @@
 .footer small {
   font: inherit;
 }
+.coverage {
+  padding: 12px 22px 0;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+.coverage summary {
+  cursor: pointer;
+}
+.coverage[open] summary {
+  margin-bottom: 8px;
+}
 .numeric {
   font-variant-numeric: tabular-nums;
 }

@@ -499,7 +499,7 @@ export default function UiV2ReturnsPage() {
         {data && (
           <Benchmark
             key={scope}
-            expanded={location.hash==="#benchmark"}
+            expanded={location.hash === "#benchmark"}
             initialId={
               accounts.length === 1 ? accounts[0].account_link?.financial_account_id : null
             }

@@ -24,7 +24,7 @@ import { moneyText } from "../valueFormat";
 import { wholeMoneyText } from "../wholeMoney";
 import { classNames, colors, kopecks } from "./investmentPresentation";
 import styles from "./Portfolio.module.css";
-import { priceExplanation, ResultValue } from "./ResultFigures";
+import { priceExplanation, ResultValue, shortPeriodWarning } from "./ResultFigures";
 
 type Snapshot = {
   month: ReportingMonth;
@@ -36,11 +36,11 @@ type Holding = ReturnType<typeof observedHolding>;
 
 function observedHolding(item: InvestmentPosition, snapshot: Snapshot) {
   const { month, deposits, securities, overall } = snapshot;
-  const security = item.isin && overall?.instruments.find((i) => i.isin === item.isin);
-  const broker = security && security.accounts.find((a) => a.scope === item.scope);
+  const security = item.isin ? overall?.instruments.find((i) => i.isin === item.isin) : null;
+  const broker = security?.accounts.find((a) => a.scope === item.scope);
   // Current prices and account rates can have a different history. Never borrow a later date.
   const observed =
-    broker && broker.valuation_date && broker.valuation_date <= month.snapshot_date ? broker : null;
+    broker?.valuation_date && broker.valuation_date <= month.snapshot_date ? broker : null;
   const deposit =
     item.asset_class === "deposit"
       ? deposits.find(
@@ -64,9 +64,7 @@ function observedHolding(item: InvestmentPosition, snapshot: Snapshot) {
   const date = deposit ? month.snapshot_date : (position?.price_date ?? observed?.valuation_date);
   const current = observed?.current_value?.unit === "kopecks" ? observed.current_value : null;
   const xirr =
-    broker && broker.xirr?.value != null && broker.xirr.end_date <= month.snapshot_date
-      ? broker.xirr
-      : null;
+    broker?.xirr?.value != null && broker.xirr.end_date <= month.snapshot_date ? broker.xirr : null;
   const amount = value?.currency === "RUB" ? toKopecks(value.amount).toString() : current?.value;
   return {
     item,
@@ -84,6 +82,13 @@ function observedHolding(item: InvestmentPosition, snapshot: Snapshot) {
       : xirr
         ? `XIRR годовых · ${positionRatePeriod(xirr) ?? "по истории владения"}`
         : null,
+    shortRate:
+      !deposit &&
+      xirr &&
+      (xirr.holding_days != null
+        ? xirr.holding_days < 365
+        : xirr.start_date != null &&
+          Date.parse(xirr.end_date) - Date.parse(xirr.start_date) < 365 * 86400000),
     rateKind: deposit ? "вклад" : "XIRR",
   };
 }
@@ -121,7 +126,10 @@ function HoldingDetail({
         )}
         {holding.rate && (
           <div>
-            <dt>{holding.rateNote}</dt>
+            <dt>
+              {holding.rateNote}
+              {holding.shortRate && <small>{shortPeriodWarning}</small>}
+            </dt>
             <dd>{holding.rate}</dd>
           </div>
         )}
@@ -302,12 +310,12 @@ export function ResultInstruments({
         )}
         {showPayouts && (
           <td>
-            <ResultValue amount={group.totals.payouts} signed={false} />
+            <ResultValue amount={group.totals.payouts} signed={false} compact />
           </td>
         )}
         {showResults && (
           <td>
-            <ResultValue amount={group.totals.result} />
+            <ResultValue amount={group.totals.result} compact />
           </td>
         )}
         {showRates && (
@@ -323,7 +331,10 @@ export function ResultInstruments({
             ) : first.rate ? (
               <span title={first.rateNote ?? undefined}>
                 {first.rate}
-                <small>{first.rateKind}</small>
+                <small>
+                  {first.rateKind}
+                  {first.shortRate && " · короткий период"}
+                </small>
               </span>
             ) : (
               "—"
@@ -385,12 +396,12 @@ export function ResultInstruments({
                     {showCost && <td />}
                     {showPayouts && (
                       <td>
-                        <ResultValue amount={window.totals.payouts} signed={false} />
+                        <ResultValue amount={window.totals.payouts} signed={false} compact />
                       </td>
                     )}
                     {showResults && (
                       <td>
-                        <ResultValue amount={window.totals.result} />
+                        <ResultValue amount={window.totals.result} compact />
                       </td>
                     )}
                     {showRates && <td />}
@@ -410,9 +421,11 @@ export function ResultInstruments({
             )}
             {showRates &&
               "XIRR бумаги относится к истории владения, ставка вклада — к условиям договора. "}
+            {rows.some((r) => r.first?.shortRate) && `${shortPeriodWarning} `}
             {rows.some((r) => r.group.totals.result.estimate) && "≈ обозначает оценку. "}
-            {rows.some((r) => r.group.totals.result.coverage !== "complete") &&
-              "При неполных данных показаны только подтверждённые части."}
+            {[window.totals, ...rows.map((r) => r.group.totals)].some(
+              (t) => t.result.coverage === "partial" || t.payouts.coverage === "partial",
+            ) && "* — известная часть. По остальным данным нет подтверждения."}
           </small>
         )}
         {[securities, deposits, overall].some((q) => q.isError) && (

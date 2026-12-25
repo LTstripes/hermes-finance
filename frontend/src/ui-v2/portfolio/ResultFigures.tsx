@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { MetricStrip } from "../MetricStrip";
 import { useState } from "react";
 import { Link } from "react-router";
 import { apiRequest } from "../../api/client";
 import type { InvestmentAssetClass, InvestmentWindow } from "../../api/investmentResults";
 import { SidePanel } from "../../components/ui/SidePanel";
+import { MetricStrip } from "../MetricStrip";
+import sheet from "../ReportSheet.module.css";
 import { displayCompactRate, periodLabel, samePeriod, unavailable } from "../returns/model";
 import { PortfolioRates, type SelectedRates } from "../returns/PortfolioRates";
 import { StatementReturns, type StatementMonth } from "../returns/StatementReturns";
@@ -18,12 +19,16 @@ export function priceExplanation() {
   return "Изменение цены учитывает переоценку остатка и прибыль или убыток от продаж. Оборот и возврат вложенных денег не считаются доходом.";
 }
 
+export const shortPeriodWarning = "Приведено к году по короткому периоду. Это не прогноз.";
+
 export function ResultValue({
   amount,
   signed = true,
+  compact = false,
 }: {
   amount: InvestmentWindow["totals"]["result"];
   signed?: boolean;
+  compact?: boolean;
 }) {
   const value = amount.known_kopecks;
   const note = amountNote(amount);
@@ -40,9 +45,68 @@ export function ResultValue({
       title={[amountText(amount, signed, true), note].filter(Boolean).join(" · ")}
     >
       {amountText(amount, signed)}
-      {amount.coverage === "partial" && <small className={styles.badge}>частично</small>}
+      {amount.coverage === "partial" &&
+        (compact ? (
+          <>
+            <sup aria-hidden="true">*</sup>
+            <span className={sheet.visuallyHidden}> известная часть</span>
+          </>
+        ) : (
+          <small className={styles.badge}>частично</small>
+        ))}
     </span>
   );
+}
+
+type RateResponse = {
+  performance?: SelectedRates;
+  period: SelectedRates["period"];
+  scopes: { id: string; account_id: number | null }[];
+  classes: { id: InvestmentAssetClass; items: { scope: string; isin: string | null }[] }[];
+};
+
+/** The scope catalogue also includes unselected accounts. Only the grouped items
+ * attest which classes and sources actually contributed to this response. */
+export function matchingRates(
+  data: RateResponse | undefined,
+  window: InvestmentWindow,
+  account: string,
+  asset?: InvestmentAssetClass,
+) {
+  const positions = window.positions ?? [];
+  const rates = data?.performance;
+  if (
+    !data?.period ||
+    !rates?.period ||
+    !samePeriod(data.period, window.period) ||
+    !samePeriod(rates.period, window.period) ||
+    !positions.length
+  )
+    return null;
+  if (asset && (data.classes.length !== 1 || data.classes[0].id !== asset)) return null;
+  const items = data.classes.flatMap((group) =>
+    group.items.map((item) => ({ ...item, asset: group.id })),
+  );
+  if (!items.length || items.length !== positions.length) return null;
+  for (const position of positions) {
+    if (
+      (account && position.account !== account) ||
+      (asset && position.asset_class !== asset) ||
+      !data.scopes.some(
+        (option) => option.id === position.scope && option.account_id === position.account_id,
+      )
+    )
+      return null;
+    const index = items.findIndex(
+      (item) =>
+        item.scope === position.scope &&
+        item.asset === position.asset_class &&
+        item.isin === position.isin,
+    );
+    if (index < 0) return null;
+    items.splice(index, 1);
+  }
+  return rates;
 }
 
 export function ResultFigures({
@@ -69,16 +133,18 @@ export function ResultFigures({
   const rates = useQuery({
     queryKey: key,
     queryFn: ({ signal }) =>
-      apiRequest<{ performance?: SelectedRates }>(`/api/returns/asset-result?${search}`, {
+      apiRequest<RateResponse>(`/api/returns/asset-result?${search}`, {
         signal,
       }),
     enabled: Boolean(scopes.length),
     retry: false,
   });
   const invalidated = useReturnsInvalidated(key);
-  const data = !invalidated && !rates.isError ? rates.data?.performance : null;
-  const matched = data?.period && samePeriod(data.period, period) ? data : null;
+  const matched =
+    !invalidated && !rates.isError ? matchingRates(rates.data, window, account, asset) : null;
   const annual = matched?.xirr.value;
+  const shortPeriod =
+    annual != null && Date.parse(period.end) - Date.parse(period.start) < 365 * 86400000;
   const monthStart = new Date(`${period.end}T00:00:00Z`);
   monthStart.setUTCDate(0);
   const statementSearch = new URLSearchParams({
@@ -126,10 +192,23 @@ export function ResultFigures({
             ),
             note: (
               <>
-                {note && <span className={styles.badge}>{note}</span>}
-                {totals.price_change.coverage !== "not_applicable" && (
-                  <>Изменение цены {amountText(totals.price_change)}</>
+                {note && (
+                  <>
+                    <span className={styles.badge}>{note}</span>{" "}
+                  </>
                 )}
+                {totals.price_change.coverage !== "not_applicable" &&
+                  (totals.price_change.known_kopecks == null ? (
+                    "Нет оценки изменения цены"
+                  ) : (
+                    <>
+                      Изменение цены {amountText(totals.price_change)}
+                      {totals.price_change.coverage === "partial" &&
+                      totals.result.coverage !== "partial"
+                        ? " (частично)"
+                        : ""}
+                    </>
+                  ))}
               </>
             ),
             onSelect: () => setPanel("result"),
@@ -159,7 +238,11 @@ export function ResultFigures({
                 : rates.isFetching
                   ? "…"
                   : "По счетам",
-            note: annual != null ? "Годовых · методы расчёта" : "Ставки и охват расчёта",
+            note: shortPeriod
+              ? shortPeriodWarning
+              : annual != null
+                ? "Годовых · методы расчёта"
+                : "Ставки и охват расчёта",
             onSelect: () => setPanel("rates"),
           },
         ]}
@@ -188,7 +271,10 @@ export function ResultFigures({
           {panel === "rates" ? (
             <>
               {matched ? (
-                <PortfolioRates data={matched} />
+                <>
+                  <PortfolioRates data={matched} />
+                  {shortPeriod && <p>{shortPeriodWarning}</p>}
+                </>
               ) : rates.isFetching ? (
                 <p>Проверяем данные…</p>
               ) : (

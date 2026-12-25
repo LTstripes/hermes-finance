@@ -107,7 +107,15 @@ export function ResultChart({
               {item && (
                 <>
                   <p>Выплаты {amountText(item.totals.payouts, false, true)}</p>
-                  <p>Изменение цены {amountText(item.totals.price_change, true, true)}</p>
+                  {item.totals.price_change.coverage !== "not_applicable" && (
+                    <p>
+                      {item.totals.price_change.known_kopecks == null ? (
+                        "Нет оценки изменения цены"
+                      ) : (
+                        <>Изменение цены {amountText(item.totals.price_change, true, true)}</>
+                      )}
+                    </p>
+                  )}
                 </>
               )}
             </div>
@@ -135,7 +143,12 @@ export function ResultChart({
                       top: `${Math.min(zero, y(bar.value))}%`,
                       height: `${Math.abs(y(bar.value) - zero)}%`,
                       opacity: (active < 0 ? i === bars.length - 1 : active === i) ? 1 : 0.6,
-                      backgroundColor: bar.value < 0 ? "var(--neg)" : "var(--pos)",
+                      backgroundColor:
+                        bar.value === 0
+                          ? "var(--muted)"
+                          : bar.value < 0
+                            ? "var(--neg)"
+                            : "var(--pos)",
                     }}
                   />
                 )}
@@ -145,6 +158,12 @@ export function ResultChart({
           </div>
         )}
       </ChartSelection>
+      {bars.some((bar) => bar.value == null || bar.result?.coverage === "partial") && (
+        <small className={sheet.muted}>
+          {bars.some((bar) => bar.value == null) && "Прочерк — нет данных за месяц. "}
+          {bars.some((bar) => bar.result?.coverage === "partial") && "Штриховка — известная часть."}
+        </small>
+      )}
       {queries.some((q) => q.isError) && (
         <button
           type="button"

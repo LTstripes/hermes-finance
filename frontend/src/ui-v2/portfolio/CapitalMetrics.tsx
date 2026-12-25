@@ -98,6 +98,12 @@ export function CapitalMetrics({
     !capitalUnavailable(comparison?.liquid_capital_net_delta_coverage);
   const partial = incomplete(current?.portfolio_source_coverage);
   const previousCoverage = previous?.portfolio_source_coverage;
+  const partialChange =
+    showDelta &&
+    (incomplete(previousCoverage) ||
+      (!partial && incomplete(comparison?.liquid_capital_net_delta_coverage)));
+  const datedLater =
+    current?.portfolio_source_coverage?.reason_codes.includes("future_dated_valuation");
   const arrow = <span aria-hidden="true">›</span>;
   return (
     <>
@@ -142,7 +148,9 @@ export function CapitalMetrics({
             value: savings.isFetching ? "…" : kopecks(reserve.known?.toString(), false),
             note: (
               <>
-                {reserve.partial && <span className={styles.badge}>Частично</span>}
+                {reserve.partial && reserve.known != null && (
+                  <span className={styles.badge}>Частично</span>
+                )}
                 {reserve.known == null
                   ? "Нет подтверждённого остатка"
                   : parts.length > 0 && parts.length <= 2
@@ -161,7 +169,8 @@ export function CapitalMetrics({
                 {first && top ? (
                   <>
                     {first.short_name ?? first.label} · топ-{top.top_n} занимают{" "}
-                    {formatPercent(top.top_share_pct, { digits: 1, share: true })}
+                    {formatPercent(top.top_share_pct, { digits: 1, share: true })} ликвидных
+                    активов. Без вкладов и денег в рейтинге.
                   </>
                 ) : (
                   (reason ?? "Нет данных о позициях")
@@ -178,29 +187,39 @@ export function CapitalMetrics({
           ) : (
             <UiV2WidgetState retry={retry} />
           ))}
-        {current && (
-          <PortfolioCoverageNote coverage={current.portfolio_source_coverage} month={current} />
+        {current && (partial || partialChange || datedLater) && (
+          <details className={styles.coverage}>
+            <summary>
+              {unavailable
+                ? "Недостаточно данных о капитале"
+                : partial
+                  ? showDelta
+                    ? "Капитал и изменение известны частично"
+                    : "Капитал известен частично"
+                  : partialChange
+                    ? "Изменение известно частично"
+                    : "Уточнение даты оценки"}
+            </summary>
+            <PortfolioCoverageNote coverage={current.portfolio_source_coverage} month={current} />
+            {partialChange && previous && (
+              <p className={sheet.gapNote} data-testid="capital-delta-partial">
+                {partial
+                  ? `Изменение посчитано по известным записям: не хватает данных в отчётах за ${formatMonth(current.year, current.month)} и ${formatMonth(previous.year, previous.month)}`
+                  : `Изменение посчитано по известным записям: в отчёте за ${formatMonth(previous.year, previous.month)} не хватает данных`}
+                {previousCoverage?.reason_codes.includes("active_account_snapshot_missing") && (
+                  <>
+                    {", "}
+                    {previousCoverage.missing_account_ids.length > 1
+                      ? "нет снимков счетов"
+                      : "нет снимка счёта"}
+                    <MissingAccountNames ids={previousCoverage.missing_account_ids} />
+                  </>
+                )}
+                .
+              </p>
+            )}
+          </details>
         )}
-        {showDelta &&
-          current &&
-          (incomplete(previousCoverage) ||
-            (!partial && incomplete(comparison?.liquid_capital_net_delta_coverage))) && (
-            <p className={sheet.gapNote} data-testid="capital-delta-partial">
-              {partial
-                ? `Изменение посчитано по известным записям: не хватает данных в отчётах за ${formatMonth(current.year, current.month)} и ${formatMonth(previous.year, previous.month)}`
-                : `Изменение посчитано по известным записям: в отчёте за ${formatMonth(previous.year, previous.month)} не хватает данных`}
-              {previousCoverage?.reason_codes.includes("active_account_snapshot_missing") && (
-                <>
-                  {"; "}
-                  {previousCoverage.missing_account_ids.length > 1
-                    ? "нет снимков счетов"
-                    : "нет снимка счёта"}
-                  <MissingAccountNames ids={previousCoverage.missing_account_ids} />
-                </>
-              )}
-              .
-            </p>
-          )}
         {children}
       </MetricStrip>
       <SidePanel
@@ -275,6 +294,10 @@ export function CapitalMetrics({
           )}
           {panel === "largest" && (
             <>
+              <p>
+                Рейтинг исключает вклады и деньги. Доля каждой позиции показана от всех ликвидных
+                активов до вычета долгов.
+              </p>
               <TopPositions
                 metric={top}
                 renderLabel={(item) => {

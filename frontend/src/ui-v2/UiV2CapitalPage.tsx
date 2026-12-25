@@ -113,11 +113,13 @@ function CompositionOverTime({
   assetClasses,
   points,
   ready,
+  loading,
   retry,
 }: {
   assetClasses: string[];
   points: CapitalCompositionPoint[];
   ready: boolean;
+  loading: boolean;
   retry: () => void;
 }) {
   const [window, setWindow] = useState<HistoryWindow>(12);
@@ -161,7 +163,9 @@ function CompositionOverTime({
           </Segmented>
         </div>
       </div>
-      {!ready ? (
+      {!ready && loading ? (
+        <UiV2Loading label="Загружаем состав портфеля…" />
+      ) : !ready ? (
         <UiV2WidgetState retry={retry} />
       ) : visible.length === 0 ? (
         <UiV2WidgetState title="История появится после закрытия первого отчёта" />
@@ -254,6 +258,9 @@ function CapitalChange({
               Инвестиционный результат включает оценку по выпискам с совпадающими остатками.
             </p>
           ) : null}
+          <Link to={`/v2/close?month=${current.id}&panel=close#diary-close`}>
+            Сверить расходы, остаток и движение по счетам →
+          </Link>
         </>
       ) : (
         <p className={sheet.muted}>
@@ -732,6 +739,7 @@ export default function UiV2CapitalPage() {
             points={compositionReady ? history : []}
             risk={risk}
             comparison={change}
+            previousId={previousClosedId}
             hasMonthly={!!monthly}
             failed={
               historicalChange
@@ -781,6 +789,7 @@ export default function UiV2CapitalPage() {
                 assetClasses={compositionReady ? (compositionQuery.data?.asset_classes ?? []) : []}
                 points={compositionReady ? history : []}
                 ready={compositionReady}
+                loading={compositionQuery.isFetching}
                 retry={() => void compositionQuery.refetch()}
               />
             </CapitalMetrics>

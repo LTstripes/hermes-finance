@@ -60,6 +60,9 @@ function GrowthBridge({
         <strong>{moneyDeltaText(period.change)}</strong>
       </div>
       <CapitalBridgeChart steps={steps} />
+      {moneyTone(a.debt_effect) !== "neutral" && (
+        <p>Влияние долгов уже в остатках · {moneyDeltaText(a.debt_effect)}</p>
+      )}
       {limits.length > 0 && (
         <p className={sheet.gapNote}>Ограничения расчёта — {limits.join(", ")}.</p>
       )}
@@ -172,6 +175,7 @@ export function PortfolioChange({
   monthly,
   failed,
   hasMonthly,
+  previousId,
   loading,
   retry,
 }: {
@@ -182,6 +186,7 @@ export function PortfolioChange({
   deltas?: AssetAllocationPoint[] | null;
   comparison?: ClosedReportComparison;
   hasMonthly: boolean;
+  previousId: number | null;
   failed: boolean;
   monthly: (basis: ReturnType<typeof useDiaryBasis>) => ReactNode;
   loading: boolean;
@@ -222,7 +227,13 @@ export function PortfolioChange({
   const bars = entries.map((p) => ({ period: p, growth: p[basis] ?? p.report }));
   const picked = bars.find((row) => row.period.end_date.startsWith(selected ?? "x"));
   const openingDate = period?.start_date ?? comparison?.previous?.snapshot_date;
-  const first = points.find((p) => p.snapshot_date === openingDate);
+  const first = monthlyReport
+    ? points.find(
+        (p) =>
+          p.reporting_month_id === previousId &&
+          (!comparison?.previous || comparison.previous.snapshot_date === p.snapshot_date),
+      )
+    : points.find((p) => p.snapshot_date === openingDate);
   const changes = monthlyReport ? deltas : null;
   const classes =
     changes?.map((d) => d.asset_class) ??
