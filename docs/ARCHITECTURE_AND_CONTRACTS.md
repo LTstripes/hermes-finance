@@ -15605,8 +15605,11 @@ binds the optional normalized values to the original report and exact XML in
 the existing investment proof. Earlier receipts have no inferred prices.
 Owners can confirm a fresh check for a closed month without applying a new
 financial import. A mixed batch discloses all superseded confirmations.
-On the files page a replacement requires the same XML, PDF, source account
-and inception setting as the existing check (`same_source_evidence`).
+The files page sends `bond_price_recheck` to preflight. A replacement requires
+the same XML, PDF, source account and inception setting as the existing check
+(`same_source_evidence`). The server preserves the inception declaration
+and issues no confirmation token for a fragment of a previously joint batch.
+The normal monthly upload and Close have no additional prerequisites.
 Neither PDF text nor account identifiers appear in the exported signal.
 Existing 3.20 and 3.21 files retain their original price-source enum.
 

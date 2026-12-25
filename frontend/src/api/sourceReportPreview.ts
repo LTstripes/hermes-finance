@@ -235,11 +235,17 @@ export async function previewSourceReports(
   pdf: File,
   historyFromZero: boolean,
   signal?: AbortSignal,
+  bondPriceRecheck = false,
 ): Promise<SourceReportPreview> {
   const form = new FormData();
   for (const file of xml) form.append("files", file, file.name);
   form.append("income_report", pdf, pdf.name);
-  form.append("intent", JSON.stringify({ history_from_zero: historyFromZero }));
+  form.append(
+    "intent",
+    JSON.stringify(
+      bondPriceRecheck ? { bond_price_recheck: true } : { history_from_zero: historyFromZero },
+    ),
+  );
   const result = await apiMultipart<{ source_return_preview: SourceReportPreview }>(
     "/api/mybroker-preflight/preview",
     form,

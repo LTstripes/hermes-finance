@@ -797,7 +797,7 @@ it("scopes the recheck to the closed table and discards a late response after ch
   expect(path).toBe("/api/mybroker-preflight/preview");
   expect(form.getAll("files")).toEqual(monthlyFiles);
   expect(form.get("income_report")).toEqual(report);
-  expect(form.get("intent")).toBe('{"history_from_zero":false}');
+  expect(form.get("intent")).toBe('{"bond_price_recheck":true}');
   const months = screen.getByLabelText("Снимок облигаций");
   await userEvent.selectOptions(months, "2");
   await screen.findByText(/Облигации · 1 выпуск · 28.02.2030/);
@@ -819,6 +819,7 @@ it.each([
   ["different PDF", /Периоды не совпадают/],
   ["one old XML", /Периоды не совпадают/],
   ["other replacement", /другой счёт или период/],
+  ["incomplete prior batch", /нужны XML всех счетов/],
   ["changed evidence", /Исходные документы или условия расчёта отличаются от прежней сверки/],
   ["missing saved XML", /исходные XML уже загруженных выписок/],
 ] as const)("shows the preview but never offers a save with %s", async (scenario, reason) => {
@@ -828,6 +829,10 @@ it.each([
   if (scenario === "zero prices") preview.pdf_bond_price_rows = 0;
   if (scenario === "different PDF") preview.pdf_period.covered_from = "2029-12-01";
   if (scenario === "one old XML") preview.intervals[1].opening_date = "2029-11-30";
+  if (scenario === "incomplete prior batch") {
+    preview.persistence.available = false;
+    preview.persistence.reason_codes = ["investment_proof_joint_xml_required"];
+  }
   if (scenario === "other replacement")
     preview.persistence.replacements[0].source_account = "other";
   if (scenario === "changed evidence")

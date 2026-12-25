@@ -632,11 +632,48 @@ def _reviewed_account_adjustments(session, view, plan):
     return adjustments
 
 
-def prepare(session, documents, payloads, filenames, report, intervals, comparison, from_zero):
+def bond_recheck_scope(session, documents, report):
+    """Only the optional price form preserves a prior joint statement as one batch."""
+    accounts = {d["filename_account"] for d in documents}
+    period = str(report.start), str(report.end)
+    if not report.bond_prices or any(
+        (d["covered_from"], d["covered_to"]) != period for d in documents
+    ):
+        return False, ["investment_proof_price_period_or_rows_missing"]
+    prior = [
+        plan
+        for _, plan in _report_rows(session)
+        if (plan["covered_from"], plan["covered_to"]) == period
+    ]
+    if any(
+        len(batch := plan.get("batch_accounts", ())) > 1 and set(batch) != accounts
+        for plan in prior
+    ):
+        return False, ["investment_proof_joint_xml_required"]
+    # Do not let a price refresh clear an existing inception declaration or
+    # transfer it to another account. New monthly checks default to false.
+    declared = {p["source_account"] for p in prior if p["from_zero"]} & accounts
+    if declared and declared != accounts:
+        return False, ["investment_proof_price_evidence_changed"]
+    return bool(declared), []
+
+
+def prepare(
+    session,
+    documents,
+    payloads,
+    filenames,
+    report,
+    intervals,
+    comparison,
+    from_zero,
+    *,
+    recheck_errors=None,
+):
     """Offer an explicit source-proof Save only after immutable XML Save exists."""
     from hermes_finance.services.source_report_preview import _native, _unresolved_movements
 
-    plans, reasons, replacements, already = [], [], [], []
+    plans, reasons, replacements, already = [], list(recheck_errors or []), [], []
     if len({d["filename_account"] for d in documents}) != len(documents):
         reasons.append("investment_proof_one_original_per_account_required")
     if any(c.get("kind") or c.get("conflicting_native_trades") for c in comparison):
@@ -741,6 +778,8 @@ def prepare(session, documents, payloads, filenames, report, intervals, comparis
             plans.append(plan)
         except (ProofError, OSError, ProvisionalStaleError) as error:
             reasons.append(str(error))
+    if recheck_errors is not None and any(not r["same_source_evidence"] for r in replacements):
+        reasons.append("investment_proof_price_evidence_changed")
     if reasons:
         return {
             "available": False,

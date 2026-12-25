@@ -173,13 +173,30 @@ def _clean_change(
         ctx.prec = 80
         before, old_gap = _clean(opening, start, old_quote)
         after, new_gap = _clean(pos, basis, new_quote)
-        for gap in (old_gap, new_gap):
+        single_quote = bool(earlier) != bool(later)
+        for gap, quote in ((old_gap, old_quote), (new_gap, new_quote)):
+            if (
+                single_quote
+                and gap == "accrued_interest_missing"
+                and quote
+                and not quote.get("statement_basis")
+            ):
+                continue
             if gap and gap != "dated_quote_missing":
                 return None, None, gap
-        if old_gap or new_gap or bool(earlier) != bool(later):
+        if old_gap or new_gap or single_quote:
             from hermes_finance.services.bond_pdf_prices import pdf_change
 
-            pair = pdf_change(session, inst.isin, (previous, opening, start), (month, pos, basis))
+            # Only an explicit statement convention binds a market quote to the
+            # broker's own observation, even if settlement is still pending.
+            bound_before = before if old_quote and old_quote.get("statement_basis") else None
+            bound_after = after if new_quote and new_quote.get("statement_basis") else None
+            pair = pdf_change(
+                session,
+                inst.isin,
+                (previous, opening, start, bound_before),
+                (month, pos, basis, bound_after),
+            )
             return pair or (None, None, "dated_quote_missing")
         # Never bridge a gap with a price from a different source.
         if start["reason_codes"] or basis["reason_codes"]:

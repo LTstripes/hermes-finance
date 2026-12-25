@@ -34,7 +34,12 @@ function savingRestriction(month: ReportingMonth, files: number, preview: Source
     )
   )
     return "Замена затронет другой счёт или период. Проверь оригиналы.";
-  if (persistence?.replacements.some((p) => p.same_source_evidence === false))
+  if (persistence?.reason_codes.includes("investment_proof_joint_xml_required"))
+    return "Для общей сверки нужны XML всех счетов из прежней сверки за месяц.";
+  if (
+    persistence?.replacements.some((p) => p.same_source_evidence === false) ||
+    persistence?.reason_codes.includes("investment_proof_price_evidence_changed")
+  )
     return "Исходные документы или условия расчёта отличаются от прежней сверки. Проверь оригиналы.";
   if (prices == null || !Number.isSafeInteger(prices) || prices < 1)
     return "В PDF не нашлось подтверждённых цен облигаций. Сверка не сохранена.";

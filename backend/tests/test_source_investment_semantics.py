@@ -146,7 +146,7 @@ SEMANTIC_MODULES = (
 # operands remain readable without a price. The rating reminder has no valuation authority.
 SEMANTICS_PIN = (
     "source_investment_semantics_v39",
-    "02506b4c237837223e3b7522f38c82dd21ed86c574239b5f92f845b59b7759f1",
+    "8f64c5c2b1cf9ecf657fc8bc2381bfdef9a36e1550ecb4ecee522cedee0490ce",
 )
 
 

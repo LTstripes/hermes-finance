@@ -130,9 +130,10 @@ def test_pdf_pair_binds_two_accounts_and_preserves_financial_values(statement_pa
 
 
 @pytest.mark.parametrize("statement_pair", [(SUNDAY, NEXT, FRIDAY)], indirect=True)
-def test_weekend_uses_its_own_pdf_date_only(statement_pair):
+@pytest.mark.parametrize("accrued", [1000, None])
+def test_weekend_uses_its_own_pdf_date_only(statement_pair, accrued):
     client = statement_pair
-    _save(client, quote=_price_quote(NEXT, "84"))
+    _save(client, quote=_price_quote(NEXT, "84", accrued_unit_kopecks=accrued))
     for day in (SUNDAY, NEXT):
         confirm(client, preview(client, day), day.isoformat())
     first, second = signals(client)
@@ -140,6 +141,22 @@ def test_weekend_uses_its_own_pdf_date_only(statement_pair):
     assert first["comparison_basis"] == second["comparison_basis"] == "alfa_pdf_prices"
     assert first["clean_price_change_percent"] == "-15.0000"
     assert second["clean_price_change_percent"] == "-14.0000"
+
+
+@pytest.mark.parametrize("statement_pair", [(SUNDAY, NEXT, FRIDAY)], indirect=True)
+@pytest.mark.parametrize(("price", "pending"), [("84.9996", False), ("80", True)])
+def test_explicit_quote_basis_checks_the_full_clean_amount(
+    statement_pair, monkeypatch, price, pending
+):
+    from hermes_finance.services import flow_values
+
+    client = statement_pair
+    confirm(client, preview(client, SUNDAY), "first")
+    confirm(client, preview(client, NEXT, price=price), "last")
+    _save(client, quote=_price_quote(NEXT, "85", statement_basis="excluded"))
+    if pending:
+        monkeypatch.setattr(flow_values, "statement_confirmed", lambda *args: False)
+    _assert_skipped(signals(client)[0], "alfa_pdf_price_conflict")
 
 
 @pytest.mark.parametrize(
@@ -203,3 +220,49 @@ def test_v38_evidence_stays_current_without_inventing_prices(database, monkeypat
     with database.session_factory() as session:
         assert proofs.read_reports(session) == previous
         assert previous[0]["status"] == "current"
+
+
+def test_price_recheck_keeps_the_whole_v38_batch_and_the_monthly_returns(database, monkeypatch):
+    from dataclasses import replace
+
+    from test_portfolio_dietz_service import END, NAMES, save_joint_month
+    from test_statement_import_mybroker import FILENAME
+    from test_statement_import_mybroker_preflight import investment_original
+
+    from hermes_finance.services import portfolio_dietz, source_report_preview
+
+    with monkeypatch.context() as patch:
+        patch.setattr(proofs, "SEMANTICS_REVISION", proofs._PDF_BOUNDARY_REVISION)
+        old = save_joint_month(database, patch)
+    with database.session_factory() as session:
+        before = portfolio_dietz.build_portfolio_dietz(session, month_end=END)
+    assert before["modified_dietz_return"] and before["xirr_period_return"]
+    updated = replace(old, bond_prices=tuple((a, i, "100") for a, i in old.positions))
+    monkeypatch.setattr(source_report_preview, "extract_pdf_text_layer", lambda _: None)
+    monkeypatch.setattr(source_report_preview, "parse_investment_report", lambda *_: updated)
+    originals = [
+        (
+            FILENAME.replace(NAMES[0], a),
+            investment_original().replace(NAMES[0].encode(), a.encode()),
+        )
+        for a in NAMES
+    ]
+
+    def check(files):
+        result = run(database, files, income_report=b"pdf", bond_price_recheck=True)
+        return result["source_return_preview"]["persistence"]
+
+    partial = check(originals[:1])
+    assert not partial["available"] and "form_token" not in partial
+    assert partial["reason_codes"] == ["investment_proof_joint_xml_required"]
+    full = check(originals)
+    assert full["available"] and len(full["replacements"]) == 2
+    with database.session_factory() as session:
+        proofs.confirm(
+            session,
+            form_token=full["form_token"],
+            preview_digest=full["preview_digest"],
+            request_id="price-recheck",
+            replace_existing=True,
+        )
+        assert portfolio_dietz.build_portfolio_dietz(session, month_end=END) == before

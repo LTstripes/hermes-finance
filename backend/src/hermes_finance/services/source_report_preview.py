@@ -1522,7 +1522,9 @@ def _interval(
     return result if include_xirr else _defer_xirr(result, include_instruments=include_instruments)
 
 
-def preview_source_reports(session, entries, originals, income_report, *, history_from_zero=False):
+def preview_source_reports(
+    session, entries, originals, income_report, *, history_from_zero=False, bond_price_recheck=False
+):
     """Use exact uploads and current saved-source views; never stage or update them."""
     documents = [e["document"] for e in entries]
     accounts = {d["filename_account"] for d in documents}
@@ -1534,6 +1536,7 @@ def preview_source_reports(session, entries, originals, income_report, *, histor
     payloads = {hashlib.sha256(raw).hexdigest(): raw for _, raw in originals}
     money = {d["document_sha256"]: _money(d, payloads[d["document_sha256"]]) for d in documents}
     from hermes_finance.services.source_investment_proofs import (
+        bond_recheck_scope,
         prepare,
         uses_statement_account_adjustments,
     )
@@ -1542,6 +1545,9 @@ def preview_source_reports(session, entries, originals, income_report, *, histor
         statement_account_adjustments,
     )
 
+    recheck_errors = []
+    if bond_price_recheck:
+        history_from_zero, recheck_errors = bond_recheck_scope(session, documents, report)
     adjustments = {}
     for d in documents:
         selected, _ = _selected_sources(session, d["filename_account"])
@@ -1677,6 +1683,7 @@ def preview_source_reports(session, entries, originals, income_report, *, histor
         intervals,
         comparison,
         history_from_zero,
+        recheck_errors=recheck_errors if bond_price_recheck else None,
     )
     return {
         "contract": "xml-pdf-source-return-preview-v1",

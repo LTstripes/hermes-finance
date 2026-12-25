@@ -298,6 +298,7 @@ def preview_batch(
     requested_to: date | None = None,
     income_report: bytes | None = None,
     history_from_zero: bool = False,
+    bond_price_recheck: bool = False,
 ) -> dict:
     """Read-only snapshot, bounded memory; no receipts, sources or month required."""
     if not 1 <= len(originals) <= MAX_DOCUMENTS:
@@ -329,6 +330,7 @@ def preview_batch(
                 originals,
                 income_report,
                 history_from_zero=history_from_zero,
+                bond_price_recheck=bond_price_recheck,
             )
         return result
 

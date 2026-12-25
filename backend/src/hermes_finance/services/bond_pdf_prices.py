@@ -63,7 +63,7 @@ def _monthly_reports(session, month):
     return result
 
 
-def _observation(session, isin, month, position, basis):
+def _observation(session, isin, month, position, basis, statement_clean):
     reports = snapshot_read_result(
         session, "bond_pdf_reports", month.id, lambda: _monthly_reports(session, month)
     )
@@ -100,9 +100,16 @@ def _observation(session, isin, month, position, basis):
         return None, _UNVERIFIED
     clean = percent * basis["nominal_kopecks"] / 100
     # The RUB total can include accrued interest. Never invert it or assume zero NKD.
-    if quote_total(clean, position.quantity) > position.market_value_kopecks or basis[
-        "clean_unit_kopecks"
-    ] not in (None, rounded(clean)):
+    total = quote_total(clean, position.quantity)
+    if total > position.market_value_kopecks or basis["clean_unit_kopecks"] not in (
+        None,
+        rounded(clean),
+    ):
+        return None, _CONFLICT
+    if statement_clean is not None and (
+        rounded(statement_clean) != rounded(clean)
+        or quote_total(statement_clean, position.quantity) != total
+    ):
         return None, _CONFLICT
     identity = (account, plan["native_account"])
     return _Observation(identity, report["sha256"], percent), None
@@ -111,7 +118,7 @@ def _observation(session, isin, month, position, basis):
 def pdf_change(session, isin, first, last):
     """Called after date, currency, nominal, amortization and quote checks."""
     if not isin or any(
-        p.price_source != NATIVE_SOURCE or not p.source_import_id for _, p, _ in (first, last)
+        p.price_source != NATIVE_SOURCE or not p.source_import_id for _, p, _, _ in (first, last)
     ):
         return None
     try:

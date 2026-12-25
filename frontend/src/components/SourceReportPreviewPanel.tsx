@@ -221,7 +221,7 @@ export function SourceReportPreviewPanel({
     request.current = controller;
     setBusy(true);
     try {
-      const next = await previewSourceReports(xml, pdf, fromZero, controller.signal);
+      const next = await previewSourceReports(xml, pdf, fromZero, controller.signal, !!bondReview);
       if (current === generation.current) setResult(next);
     } catch (cause) {
       if (current === generation.current)
