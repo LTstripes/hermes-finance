@@ -11,6 +11,7 @@ function parseMonthId(value: string): number | null {
 
 export default function UiV2GoalsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const goalValues = searchParams.getAll("goal");
   const monthValues = searchParams.getAll("month");
   const rawMonth = monthValues[0];
   const monthContext =
@@ -35,6 +36,18 @@ export default function UiV2GoalsPage() {
   return (
     <GoalsWorkspace
       incomeReturnTo={incomeReturnTo}
+      goalContext={
+        goalValues.length === 0
+          ? undefined
+          : goalValues.length === 1
+            ? parseMonthId(goalValues[0])
+            : null
+      }
+      onGoalChange={(id) => {
+        const next = new URLSearchParams(searchParams);
+        next.set("goal", String(id));
+        setSearchParams(next);
+      }}
       monthContext={monthContext}
       monthContextError={monthContextError}
       onMonthContextChange={updateMonthContext}

@@ -10,7 +10,7 @@ export function instrumentBackTarget(value: string | null): string {
     const url = new URL(value, "http://local.invalid");
     if (
       url.origin !== "http://local.invalid" ||
-      !/^\/v2\/(?:returns(?:\/account)?|capital)$/.test(url.pathname)
+      !/^\/v2\/(?:returns(?:\/account)?|capital|data\/payouts)$/.test(url.pathname)
     )
       return "/v2/returns";
     return url.pathname + url.search + url.hash;

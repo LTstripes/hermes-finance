@@ -289,6 +289,12 @@ function IncomeChart({ data, window }: { data: Income; window: TotalIncomeWindow
 export function TotalIncomeSection({ data }: { data: Income }) {
   const [selected, setSelected] = useState<keyof Income["windows"]>("calendar_year");
   const window = data.windows[selected];
+  const year = data.windows.calendar_year;
+  const rolling = data.windows.rolling_12;
+  const samePeriod =
+    year.months_used.length === rolling.months_used.length &&
+    year.months_used.every((month, i) => rolling.months_used[i] === month) &&
+    year.total_net?.amount === rolling.total_net?.amount;
   return (
     <section
       className={sheet.section}
@@ -319,21 +325,28 @@ export function TotalIncomeSection({ data }: { data: Income }) {
               window,
               selected === "all" ? window.bonus_target_months : 12,
             ],
-            ["С начала года", data.windows.calendar_year.total_net, data.windows.calendar_year, 12],
-            ["За 12 месяцев", data.windows.rolling_12.total_net, data.windows.rolling_12, 12],
+            [
+              samePeriod ? "С начала года и за 12 месяцев" : "С начала года",
+              year.total_net,
+              year,
+              12,
+            ],
+            ["За 12 месяцев", rolling.total_net, rolling, 12],
           ] as const
-        ).map(([label, value, coverage, target], index) => (
-          <div className={sheet.figure} key={label}>
-            <strong
-              className={`${index === 0 ? sheet.hero : sheet.figureValue} num`}
-              title={moneyText(value)}
-            >
-              {whole(value)}
-            </strong>
-            <span className={sheet.figureLabel}>{label}</span>
-            <Coverage window={coverage} target={target} />
-          </div>
-        ))}
+        )
+          .filter((_, index) => index !== 2 || !samePeriod)
+          .map(([label, value, coverage, target], index) => (
+            <div className={sheet.figure} key={label}>
+              <strong
+                className={`${index === 0 ? sheet.hero : sheet.figureValue} num`}
+                title={moneyText(value)}
+              >
+                {whole(value)}
+              </strong>
+              <span className={sheet.figureLabel}>{label}</span>
+              <Coverage window={coverage} target={target} />
+            </div>
+          ))}
       </div>
       {window.months_observed > 0 ? (
         <IncomeChart key={selected} data={data} window={window} />

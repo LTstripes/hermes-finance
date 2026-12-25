@@ -437,3 +437,12 @@
   color: var(--fc-ink);
   background: var(--fc-soft);
 }
+
+.statement {
+  display: grid;
+  gap: 3px;
+}
+.statement small {
+  font: var(--t-sm) var(--f-ui);
+  color: var(--muted);
+}

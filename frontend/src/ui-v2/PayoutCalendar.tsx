@@ -1,7 +1,22 @@
-import { Link } from "react-router";
-import type { PayoutCalendarMonth } from "../api/payouts";
-import type { Instrument, MoneyValue } from "../api/types";
-import { formatDate, formatMoney, formatMonth } from "../lib/format";
+import { useQuery } from "@tanstack/react-query";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
+import { getCashFlowLadder } from "../api/cashFlowLadder";
+import { getRiskAllocation, type RiskConcentrationMetric } from "../api/riskAllocation";
+import { DepositEstimates } from "./DepositEstimates";
+import { IncomeColumns } from "./IncomeColumns";
+import { Segmented } from "./SelectionIndicator";
+import { isQueryReady, UiV2WidgetState, UiV2Loading } from "./UiV2StateBlocks";
+import { moneyText } from "./valueFormat";
+import { validIsin } from "./returns/navigation";
+import type { PayoutCalendarMonth, PayoutCalendarItem } from "../api/payouts";
+import type { Instrument, MoneyValue, ReportingMonth } from "../api/types";
+import {
+  formatDate,
+  formatMoney,
+  formatMonth,
+  shortMonthLabel,
+  formatPercent,
+} from "../lib/format";
 import { ComparisonDetails } from "./PayoutComparison";
 import styles from "./UiV2PayoutForecast.module.css";
 import { wholeMoneyText } from "./wholeMoney";
@@ -37,123 +52,440 @@ function payoutKindLabel(kind: string): string {
   return labels[kind] ?? "Другая выплата";
 }
 
+function payoutCountLabel(count: number) {
+  if (count % 100 >= 11 && count % 100 <= 14) return "выплат";
+  return count % 10 === 1 ? "выплата" : count % 10 >= 2 && count % 10 <= 4 ? "выплаты" : "выплат";
+}
+
+function keyOf(row: { year: number; month: number }) {
+  return `${row.year}-${String(row.month).padStart(2, "0")}`;
+}
+
+function InstrumentName({
+  instrument,
+  accountId,
+  fallback,
+}: {
+  instrument?: Instrument;
+  accountId: number | null;
+  fallback: string;
+}) {
+  const location = useLocation();
+  const back = location.pathname + location.search + location.hash;
+  const params = new URLSearchParams({ back });
+  if (accountId != null) params.set("capital_account", String(accountId));
+  const name = instrument
+    ? instrument.short_name === undefined
+      ? instrument.name
+      : (instrument.short_name ?? "Без названия")
+    : fallback;
+  return instrument?.isin && validIsin(instrument.isin) ? (
+    <Link
+      to={`/v2/returns/instrument/${encodeURIComponent(instrument.isin)}?${params}`}
+      title={instrument.name}
+    >
+      {name}
+    </Link>
+  ) : (
+    <strong>{name}</strong>
+  );
+}
+
+function Concentration({
+  metric,
+  title,
+  instrumentById,
+}: {
+  metric: RiskConcentrationMetric;
+  title: string;
+  instrumentById: ReadonlyMap<number, Instrument>;
+}) {
+  const known = metric.support.status === "supported";
+  if (!metric.items.length && known) return null;
+  return (
+    <section className={styles.leaders}>
+      <h3>{title}</h3>
+      {known ? (
+        <>
+          <p>
+            Топ-{metric.top_n} · {metric.is_approximate && "≈ "}
+            {wholeMoneyText(metric.top_amount)}
+            {" из "}
+            {wholeMoneyText(metric.denominator)} ·{" "}
+            {formatPercent(metric.top_share_pct, { digits: 1, empty: "—" })}
+          </p>
+          {metric.items.map((item) => (
+            <div className={styles.rank} key={item.key}>
+              <div>
+                <InstrumentName
+                  instrument={
+                    item.instrument_id != null ? instrumentById.get(item.instrument_id) : undefined
+                  }
+                  accountId={item.account_id}
+                  fallback={item.short_name ?? item.label}
+                />
+                <small>
+                  {item.account_name}
+                  {item.event_count != null && ` · событий ${item.event_count}`}
+                </small>
+              </div>
+              <div>
+                {item.is_approximate && "≈ "}
+                {wholeMoneyText(item.amount)}
+                <small>{formatPercent(item.share_pct, { digits: 1, empty: "—" })}</small>
+              </div>
+            </div>
+          ))}
+        </>
+      ) : (
+        <p className="muted">Нет подтверждённой базы для сравнения.</p>
+      )}
+      {metric.excluded.length > 0 && (
+        <p className="muted">Не вошло в расчёт · {metric.excluded.length}</p>
+      )}
+    </section>
+  );
+}
+
+function PaymentRows({
+  items,
+  instrumentById,
+  label,
+}: {
+  items: PayoutCalendarItem[];
+  instrumentById: ReadonlyMap<number, Instrument>;
+  label: string;
+}) {
+  return (
+    <table className={styles.payments} aria-label={label}>
+      <thead>
+        <tr>
+          <th scope="col">Дата</th>
+          <th scope="col">Бумага / счёт</th>
+          <th scope="col">Вид</th>
+          <th scope="col">Сумма</th>
+        </tr>
+      </thead>
+      <tbody>
+        {[...items]
+          .sort((a, b) => a.expected_date.localeCompare(b.expected_date))
+          .map((item) => (
+            <tr key={`${item.source_kind}-${item.source_id}-${item.expected_date}`}>
+              <td>{formatDate(item.expected_date)}</td>
+              <td>
+                <InstrumentName
+                  instrument={instrumentById.get(item.instrument_id)}
+                  accountId={item.account_id}
+                  fallback={item.short_name ?? "Без названия"}
+                />
+                <small>{item.account_name}</small>
+              </td>
+              <td>
+                {payoutKindLabel(item.flow_type)}
+                {item.flow_type === "redemption" ? <small>возврат капитала, не доход</small> : null}
+              </td>
+              <td
+                className={styles.paymentAmount}
+                title={calendarTotal([item.expected_net_amount])}
+              >
+                <span className={styles.amount}>
+                  {item.is_approximate ? "≈ " : ""}
+                  {wholeMoneyText(item.expected_net_amount)}
+                </span>
+                {item.payout_comparison && (
+                  <ComparisonDetails data={item.payout_comparison} kind="coupon" />
+                )}
+                {item.dividend_comparison && (
+                  <ComparisonDetails data={item.dividend_comparison} kind="dividend" />
+                )}
+              </td>
+            </tr>
+          ))}
+      </tbody>
+    </table>
+  );
+}
+
 export function PayoutCalendar({
   calendar,
   instrumentById,
+  month,
+  revision,
+  current,
+  version,
 }: {
   calendar: PayoutCalendarMonth[];
   instrumentById: ReadonlyMap<number, Instrument>;
+  month: ReportingMonth;
+  revision: number;
+  current: boolean;
+  version: string;
 }) {
-  const chartMax = Math.max(0, ...calendar.map((entry) => Number(entry.total_net.amount) || 0));
+  const [params] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const short = version === "v1" && params.get("payoutRange") === "30";
+  const key = params.get("payoutMonth");
+  function show(next: string | null) {
+    const query = new URLSearchParams(params);
+    if (next === "30") query.set("payoutRange", "30");
+    else query.delete("payoutRange");
+    if (next && next !== "30") query.set("payoutMonth", next);
+    if (!next) query.delete("payoutMonth");
+    navigate(
+      { search: query.toString(), hash: location.hash },
+      { replace: true, preventScrollReset: true },
+    );
+  }
+  const ladderQuery = useQuery({
+    enabled: version === "v1",
+    queryKey: ["payout-ladder", month.id, version, current, revision],
+    queryFn: ({ signal }) => getCashFlowLadder(month.id, signal, current),
+    staleTime: 0,
+  });
+  const risk = useQuery({
+    queryKey: ["payout-concentration", month.id, version, revision],
+    queryFn: ({ signal }) => getRiskAllocation(month.id, 5, version, signal),
+    staleTime: 0,
+  });
+  const allocation =
+    isQueryReady(risk) &&
+    risk.data?.reporting_month_id === month.id &&
+    risk.data?.as_of_date === month.snapshot_date
+      ? risk.data
+      : null;
+  const ladder =
+    isQueryReady(ladderQuery) &&
+    ladderQuery.data?.as_of_date === month.snapshot_date &&
+    ladderQuery.data.forecast_version === version
+      ? ladderQuery.data
+      : null;
+  const window = ladder?.upcoming_30_days;
+  // The calendar is sparse. The ladder supplies the complete 12-month axis
+  // and estimates. Do not invent event dates, or add an estimate to dated interest.
+  const calendarByKey = new Map(calendar.map((entry) => [keyOf(entry), entry]));
+  const periods = ladder?.months.length ? ladder.months : calendar;
+  const selected = key
+    ? periods.find((row) => keyOf(row) === key)
+    : (periods.find((row) => calendarByKey.get(keyOf(row))?.items.length) ?? periods[0]);
+  const selectedEntry = selected && calendarByKey.get(keyOf(selected));
+  const selectedLabel = selected ? formatMonth(selected.year, selected.month) : "";
+  const label = short ? "за 30 дней" : selectedLabel;
+  const dated = short
+    ? window
+      ? calendar
+          .flatMap((row) => row.items)
+          .filter(
+            (item) => item.expected_date >= window.from_date && item.expected_date < window.to_date,
+          )
+      : []
+    : (selectedEntry?.items ?? []);
+  const passive = dated.filter((item) => item.flow_type !== "redemption");
+  const principal = dated.filter((item) => item.flow_type === "redemption");
+  const estimate = short
+    ? window?.deposit_interest_estimate
+    : selected && "deposit_interest" in selected
+      ? selected.deposit_interest
+      : undefined;
+  const amount = short ? window?.passive_income : selectedEntry?.passive_net;
+  const repayment = short ? window?.redemption_principal : selectedEntry?.redemption;
+  const partial = short
+    ? calendar.some(
+        (entry) =>
+          entry.actual_attribution_coverage === "unknown" &&
+          window &&
+          keyOf(entry) >= window.from_date.slice(0, 7) &&
+          keyOf(entry) <= window.to_date.slice(0, 7),
+      )
+    : selectedEntry?.actual_attribution_coverage === "unknown";
+  const estimates = ladder?.months.some(
+    (row) => !/^-?0(?:\.0+)?$/.test(row.deposit_interest.amount),
+  );
+  const columns = periods.map((row) => {
+    const title = formatMonth(row.year, row.month);
+    const entry = calendarByKey.get(keyOf(row));
+    const deposit = "deposit_interest" in row ? row.deposit_interest : null;
+    const paid = entry?.passive_net;
+    const showEstimate = deposit && !entry?.items.some((item) => item.flow_type === "interest");
+    return {
+      key: keyOf(row),
+      label: title,
+      tick: shortMonthLabel(row.year, row.month, false),
+      values: [paid?.amount ?? null, showEstimate ? deposit.amount : null],
+      content: (
+        <>
+          <b>{title}</b>
+          <strong>{paid ? `≈ ${moneyText(paid)} по датам` : "Нет датированных выплат"}</strong>
+          {showEstimate && estimates && <span>Вклады без даты · ≈ {moneyText(deposit)}</span>}
+          {entry && <span>Возврат капитала · {moneyText(entry.redemption)}</span>}
+          {entry?.actual_attribution_coverage === "unknown" && <span>Известная часть</span>}
+        </>
+      ),
+    };
+  });
   return (
-    <>
-      <figure className={styles.chart} aria-label="Прогноз выплат по месяцам">
-        <figcaption className="muted tiny">
-          Весь денежный поток · включая возврат номинала
-        </figcaption>
-        <div className={styles.bars}>
-          {calendar.map((entry) => {
-            const value = Number(entry.total_net.amount);
-            const height =
-              chartMax > 0 && Number.isFinite(value) ? (Math.max(0, value) / chartMax) * 100 : 0;
-            return (
-              <div className={styles.barColumn} key={`${entry.year}-${entry.month}`}>
-                <span
-                  className={styles.barTrack}
-                  title={`${formatMonth(entry.year, entry.month)}: ${wholeMoneyText(entry.total_net)}`}
-                >
-                  <span style={{ height: `${height}%` }} />
-                </span>
-                <span>{String(entry.month).padStart(2, "0")}</span>
-              </div>
-            );
-          })}
-        </div>
-      </figure>
-      <div className={styles.months}>
-        {calendar.map((entry, index) => (
-          <details className={styles.month} key={`${entry.year}-${entry.month}`} open={index === 0}>
-            <summary>
-              <span>{formatMonth(entry.year, entry.month)}</span>
-              <span className="muted tiny">{entry.items.length} выплат</span>
-              {entry.actual_attribution_coverage === "unknown" ? (
-                <span className="muted tiny">Полнота неизвестна; известная часть</span>
-              ) : null}
-              <strong title={calendarTotal([entry.total_net])}>
-                ≈ {wholeMoneyText(entry.total_net)}
-              </strong>
-            </summary>
-            {entry.items.length ? (
-              <table
-                className={styles.payments}
-                aria-label={`Выплаты ${formatMonth(entry.year, entry.month)}`}
-              >
-                <thead>
-                  <tr>
-                    <th scope="col">Дата</th>
-                    <th scope="col">Бумага / счёт</th>
-                    <th scope="col">Вид</th>
-                    <th scope="col">Сумма</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[...entry.items]
-                    .sort((a, b) => a.expected_date.localeCompare(b.expected_date))
-                    .map((item) => {
-                      const instrument = instrumentById.get(item.instrument_id);
-                      const name = instrument
-                        ? instrument.short_name === undefined
-                          ? instrument.name
-                          : (instrument.short_name ?? "Без названия")
-                        : (item.short_name ?? "Без названия");
-                      return (
-                        <tr key={`${item.source_kind}-${item.source_id}`}>
-                          <td>{formatDate(item.expected_date)}</td>
-                          <td>
-                            {instrument?.isin ? (
-                              <Link
-                                to={`/v2/returns/instrument/${encodeURIComponent(instrument.isin)}`}
-                                title={instrument.name}
-                              >
-                                {name}
-                              </Link>
-                            ) : (
-                              <strong>{name}</strong>
-                            )}
-                            <small>{item.account_name}</small>
-                          </td>
-                          <td>
-                            {payoutKindLabel(item.flow_type)}
-                            {item.flow_type === "redemption" ? (
-                              <small>возврат капитала, не доход</small>
-                            ) : null}
-                          </td>
-                          <td
-                            className={styles.paymentAmount}
-                            title={calendarTotal([item.expected_net_amount])}
-                          >
-                            <span className={styles.amount}>
-                              {item.is_approximate ? "≈ " : ""}
-                              {wholeMoneyText(item.expected_net_amount)}
-                            </span>
-                            {item.payout_comparison && (
-                              <ComparisonDetails data={item.payout_comparison} kind="coupon" />
-                            )}
-                            {item.dividend_comparison && (
-                              <ComparisonDetails data={item.dividend_comparison} kind="dividend" />
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                </tbody>
-              </table>
-            ) : (
-              <p className="muted tiny">Нет сохранённых выплат.</p>
-            )}
-          </details>
-        ))}
+    <div className={styles.calendar}>
+      <div className={styles.heading}>
+        <h3>Ожидаемые выплаты</h3>
+        {version === "v1" && (
+          <Segmented aria-label="Горизонт выплат">
+            <button
+              type="button"
+              aria-pressed={!short}
+              onClick={() => show(selected ? keyOf(selected) : null)}
+            >
+              12 месяцев
+            </button>
+            <button type="button" aria-pressed={short} onClick={() => show("30")}>
+              30 дней
+            </button>
+          </Segmented>
+        )}
       </div>
-    </>
+      {!short && columns.length > 0 && (
+        <IncomeColumns
+          label="Прогноз выплат по месяцам"
+          columns={columns}
+          layers={
+            estimates
+              ? [
+                  ["Доход по датам", "var(--c-bond)"],
+                  ["Проценты без даты · оценка", "var(--c-dep)"],
+                ]
+              : [["Доход по датам, без возврата капитала", "var(--c-bond)"]]
+          }
+          selected={selected && keyOf(selected)}
+          onSelect={(index) => show(columns[index].key)}
+        />
+      )}
+      <div className={styles.calendarGrid}>
+        <section>
+          {!short && periods.length > 0 && (
+            <label className={styles.period}>
+              Месяц выплат
+              <select
+                value={selected ? keyOf(selected) : ""}
+                onChange={(event) => show(event.target.value)}
+              >
+                {!selected && <option value="">Выбери месяц</option>}
+                {periods.map((entry) => (
+                  <option key={keyOf(entry)} value={keyOf(entry)}>
+                    {formatMonth(entry.year, entry.month)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {short && window && (
+            <h3>
+              С {formatDate(window.from_date)} до {formatDate(window.to_date)} без последнего дня
+            </h3>
+          )}
+          {version === "v1" &&
+            !ladder &&
+            (ladderQuery.isFetching ? (
+              <UiV2Loading label="Уточняем проценты и выплаты…" />
+            ) : (
+              <UiV2WidgetState
+                title="Оценка процентов и прогноз на 30 дней недоступны"
+                retry={() => void ladderQuery.refetch()}
+              />
+            ))}
+          {(short ? !!window : !!selected) ? (
+            <>
+              <div className={styles.rank}>
+                <span>
+                  По датам · {passive.length} {payoutCountLabel(passive.length)}
+                </span>
+                {amount && <strong>≈ {wholeMoneyText(amount, "—")}</strong>}
+              </div>
+              {partial && <p className="muted tiny">Полнота неизвестна; известная часть</p>}
+              {passive.length ? (
+                <PaymentRows
+                  label={`Выплаты ${label}`}
+                  items={passive}
+                  instrumentById={instrumentById}
+                />
+              ) : (
+                <p className="muted">Нет сохранённых выплат.</p>
+              )}
+              {estimate && !/^-?0(?:\.0+)?$/.test(estimate.amount) && (
+                <div className={styles.rank}>
+                  <span>
+                    Проценты по вкладам
+                    <small>
+                      Оценка без точной даты
+                      {!short &&
+                        passive.some((item) => item.flow_type === "interest") &&
+                        " · показана отдельно от датированных процентов"}
+                    </small>
+                  </span>
+                  <strong>≈ {wholeMoneyText(estimate)}</strong>
+                </div>
+              )}
+              {short && window && (
+                <>
+                  <DepositEstimates upcoming={window} />
+                  {window.forecast_passive_income && (
+                    <div className={styles.rank}>
+                      <strong>Всего ожидается</strong>
+                      <strong>≈ {wholeMoneyText(window.forecast_passive_income)}</strong>
+                    </div>
+                  )}
+                </>
+              )}
+              {principal.length > 0 && (
+                <>
+                  <div className={styles.rank}>
+                    <h3>Возврат капитала</h3>
+                    <strong>{wholeMoneyText(repayment)}</strong>
+                  </div>
+                  <PaymentRows
+                    label={`Возврат капитала ${label}`}
+                    items={principal}
+                    instrumentById={instrumentById}
+                  />
+                </>
+              )}
+            </>
+          ) : (
+            !short && (
+              <p>
+                {calendar.length
+                  ? "Выбранного месяца нет в календаре."
+                  : "На этом горизонте нет сохранённых выплат."}
+              </p>
+            )
+          )}
+        </section>
+        {allocation?.payout_concentration && allocation.redemption_concentration ? (
+          <aside>
+            <h3>Концентрация выплат</h3>
+            <p className="muted tiny">
+              За 12 месяцев ·{" "}
+              {month.status === "closed" ? "прогноз при закрытии" : "прогноз отчёта"} · без оценок
+              по вкладам
+            </p>
+            <Concentration
+              metric={allocation.payout_concentration}
+              title="Крупнейшие плательщики"
+              instrumentById={instrumentById}
+            />
+            <Concentration
+              metric={allocation.redemption_concentration}
+              title="Крупнейшие погашения"
+              instrumentById={instrumentById}
+            />
+          </aside>
+        ) : risk.isFetching ? (
+          <UiV2Loading label="Проверяем концентрацию…" />
+        ) : (
+          <UiV2WidgetState
+            title="Концентрация выплат недоступна"
+            retry={() => void risk.refetch()}
+          />
+        )}
+      </div>
+    </div>
   );
 }

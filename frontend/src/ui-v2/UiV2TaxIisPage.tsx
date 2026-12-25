@@ -1,4 +1,6 @@
 import { AnnualTaxFacts } from "./AnnualTaxFacts";
+import { MetricStrip } from "./MetricStrip";
+import { wholeMoneyText } from "./wholeMoney";
 import { IncomeTabs } from "./IncomeTabs";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -153,6 +155,13 @@ function PlannerContent({
   const monthMismatch =
     requestedMonthId !== null && reportingMonth !== null && reportingMonth.id !== requestedMonthId;
 
+  const accounts = planner.iis_accounts;
+  const yearContributions = accounts.flatMap((account) =>
+    account.contributions_by_tax_year
+      .filter((row) => row.tax_year === taxYear)
+      .map((row) => ({ name: account.account_name, amount: row.amount })),
+  );
+  const planned = accounts.filter((account) => account.tax_benefits.planned != null);
   return (
     <>
       <div className={styles.context} data-testid="tax-iis-as-of">
@@ -186,6 +195,52 @@ function PlannerContent({
         </UiV2Notice>
       ) : null}
 
+      {!monthMismatch && (
+        <MetricStrip
+          label="Основные показатели налогов и ИИС"
+          items={[
+            {
+              label: "Текущая предельная ставка",
+              value: (
+                <span data-testid="tax-iis-marginal-rate">
+                  {salary.available && rateBps != null ? formatRateBps(rateBps) : "Недоступно"}
+                </span>
+              ),
+              note: (
+                <span data-testid="tax-iis-threshold-distance">
+                  {salary.available && salary.next_threshold === null
+                    ? "У финальной ступени нет следующего порога"
+                    : `До следующего порога · ${distanceValue}`}
+                </span>
+              ),
+            },
+            {
+              label: "Взнос на ИИС",
+              value: yearContributions.length
+                ? yearContributions.map((row) => (
+                    <span className={styles.statement} key={row.name}>
+                      {wholeMoneyText(row.amount)}
+                      {accounts.length > 1 && <small>{row.name}</small>}
+                    </span>
+                  ))
+                : "—",
+              note: taxYear == null ? "Год недоступен" : `В ${taxYear} году`,
+            },
+            {
+              label: "План вычета",
+              value: planned.length
+                ? planned.map((account) => (
+                    <span className={styles.statement} key={account.account_id}>
+                      {wholeMoneyText(account.tax_benefits.planned)}
+                      {accounts.length > 1 && <small>{account.account_name}</small>}
+                    </span>
+                  ))
+                : "—",
+              note: "Запланированные льготы за все годы",
+            },
+          ]}
+        />
+      )}
       <WarningList codes={planner.warnings} />
 
       <UiV2Panel
@@ -212,52 +267,6 @@ function PlannerContent({
                 : unavailableValue(salary.available)
             }
           />
-          <Metric
-            label="Текущая предельная ставка"
-            meta={
-              salary.current_marginal_rate_bps === null && bracket
-                ? "Ставка указана в текущей ступени"
-                : salary.available
-                  ? ""
-                  : "Недоступно по текущему контексту"
-            }
-            testId="tax-iis-marginal-rate"
-            value={rateBps === null ? unavailableValue(salary.available) : formatRateBps(rateBps)}
-          />
-          <Metric
-            label="Расстояние до порога"
-            meta={
-              salary.next_threshold
-                ? ""
-                : salary.available
-                  ? "У финальной ступени нет следующего порога"
-                  : "Не определяется"
-            }
-            testId="tax-iis-threshold-distance"
-            value={distanceValue}
-          />
-          <div className={styles.metric}>
-            <dt>Взнос на ИИС · {taxYear ?? "год недоступен"}</dt>
-            {planner.iis_accounts.length === 0 ? (
-              <dd>Нет профилей ИИС</dd>
-            ) : (
-              planner.iis_accounts.map((account) => {
-                const contribution = account.contributions_by_tax_year.find(
-                  (row) => row.tax_year === taxYear,
-                );
-                return (
-                  <div key={account.account_id}>
-                    <p>{account.account_name}</p>
-                    <dd>
-                      {contribution
-                        ? formatMoney(contribution.amount.amount)
-                        : "Нет сохранённого взноса"}
-                    </dd>
-                  </div>
-                );
-              })
-            )}
-          </div>
         </dl>
 
         <details>

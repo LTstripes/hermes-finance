@@ -1,3 +1,4 @@
+import { Segmented } from "./SelectionIndicator";
 import { IncomeTabs } from "./IncomeTabs";
 import { triggerDownload } from "../lib/download";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -276,7 +277,7 @@ export default function UiV2ScenarioLabPage() {
                     </label>
                   ))}
                 </fieldset>
-                <fieldset className={styles.presets} aria-label="Готовые значения параметра">
+                <Segmented aria-label="Готовые значения параметра">
                   {(scenarioType === "equity_drawdown"
                     ? ["10", "20", "30"]
                     : scenarioType === "deposit_rate_assumption"
@@ -311,7 +312,7 @@ export default function UiV2ScenarioLabPage() {
                       {value}%
                     </button>
                   ))}
-                </fieldset>
+                </Segmented>
                 <div className={styles.fields}>
                   {scenarioType === "equity_drawdown" ? (
                     <label>

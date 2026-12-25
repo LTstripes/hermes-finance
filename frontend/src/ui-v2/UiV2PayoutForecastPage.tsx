@@ -296,7 +296,12 @@ function PayoutForecastTool({
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [instruments, setInstruments] = useState<Instrument[]>([]);
   const [positions, setPositions] = useState<PositionSnapshot[]>([]);
-  const [calendar, setCalendar] = useState<PayoutCalendarMonth[]>([]);
+  const [calendar, updateCalendar] = useState<PayoutCalendarMonth[]>([]);
+  const [calendarRevision, setCalendarRevision] = useState(0);
+  const setCalendar = useCallback((rows: PayoutCalendarMonth[]) => {
+    setCalendarRevision((value) => value + 1);
+    updateCalendar(rows);
+  }, []);
   const [refreshStatus, setRefreshStatus] = useState<PayoutRefreshStatus | null>(null);
   const [mappings, setMappings] = useState<InstrumentMarketMapping[]>([]);
   const [mappingUnavailable, setMappingUnavailable] = useState(false);
@@ -500,7 +505,7 @@ function PayoutForecastTool({
         if (alive.current && generation === readGeneration.current) setLoadingContext(false);
       }
     },
-    [currentForecast],
+    [currentForecast, setCalendar],
   );
 
   useEffect(() => {
@@ -533,7 +538,7 @@ function PayoutForecastTool({
       setRefreshStatus(null);
     }
     void readContext(monthId, version);
-  }, [monthId, version, readContext]);
+  }, [monthId, version, readContext, setCalendar]);
 
   function handleVersionChange(next: string) {
     const value = next || "v1";
@@ -1136,20 +1141,6 @@ function PayoutForecastTool({
           </div>
         </div>
         {readDescription}
-        {(currentForecast || !readOnly) && !close && version === "v1" && (
-          <MonthDraftPayouts
-            monthId={month.id}
-            closed={readOnly}
-            current={currentForecast}
-            disabled={applying}
-            onBusyChange={onApplyingChange}
-            onCalendarRead={(rows, freshStatus) => {
-              setCalendar(rows);
-              setCalendarLoaded(true);
-              if (freshStatus?.reporting_month_id === month.id) setRefreshStatus(freshStatus);
-            }}
-          />
-        )}
         <dl className={styles.totals}>
           <div>
             <dt>Прогноз дохода · купоны и дивиденды</dt>
@@ -1190,14 +1181,31 @@ function PayoutForecastTool({
             </ul>
           </section>
         ) : null}
-        {calendarLoaded && calendar.length > 0 ? (
-          <PayoutCalendar calendar={calendar} instrumentById={instrumentById} />
+        {calendarLoaded ? (
+          <PayoutCalendar
+            calendar={calendar}
+            instrumentById={instrumentById}
+            month={month}
+            revision={calendarRevision}
+            current={currentForecast && version === "v1"}
+            version={version}
+          />
         ) : (
-          <p>
-            {calendarLoaded
-              ? "На этом горизонте нет сохранённых выплат."
-              : "Сохранённые выплаты пока недоступны."}
-          </p>
+          <p>Сохранённые выплаты пока недоступны.</p>
+        )}
+        {(currentForecast || !readOnly) && !close && version === "v1" && (
+          <MonthDraftPayouts
+            monthId={month.id}
+            closed={readOnly}
+            current={currentForecast}
+            disabled={applying}
+            onBusyChange={onApplyingChange}
+            onCalendarRead={(rows, freshStatus) => {
+              setCalendar(rows);
+              setCalendarLoaded(true);
+              if (freshStatus?.reporting_month_id === month.id) setRefreshStatus(freshStatus);
+            }}
+          />
         )}
       </section>
       <div id="payout-forecast-details" hidden={!detailsOpen} className={styles.diagnostics}>
@@ -1612,6 +1620,9 @@ export default function UiV2PayoutForecastPage() {
   const latestClosed =
     month?.status === "closed" && latestClosedMonth(months.data ?? [])?.id === month.id;
   const currentForecast = latestClosed && params.get("forecast") !== "history" && !close;
+  const reportParams = new URLSearchParams(params);
+  reportParams.delete("payoutRange");
+  reportParams.delete("payoutMonth");
   const alternateForecastParams = new URLSearchParams(params);
   if (currentForecast) alternateForecastParams.set("forecast", "history");
   else alternateForecastParams.delete("forecast");
@@ -1649,12 +1660,7 @@ export default function UiV2PayoutForecastPage() {
   }, [months.data]);
 
   return (
-    <UiV2DataFrame
-      active="payouts"
-      title="Выплаты"
-      subtitle="Доход и возврат номинала по сохранённому прогнозу."
-      monthId={month?.id}
-    >
+    <UiV2DataFrame active="payouts" title="Выплаты" monthId={month?.id}>
       <div className={styles.context}>
         <label htmlFor="payout-forecast-month">Отчётный месяц</label>
         <select
@@ -1663,7 +1669,7 @@ export default function UiV2PayoutForecastPage() {
           value={month?.id ?? ""}
           onChange={(event) =>
             navigate(
-              `${location.pathname}?${withSelectedReturnMonth(params, Number(event.target.value))}${location.hash}`,
+              `${location.pathname}?${withSelectedReturnMonth(reportParams, Number(event.target.value))}${location.hash}`,
             )
           }
         >
@@ -1706,7 +1712,7 @@ export default function UiV2PayoutForecastPage() {
           <DataMonthContext month={month} automatic={selection.kind === "automatic"} />
           <div inert={statementWriteActive}>
             <PayoutForecastTool
-              key={`${month.id}:${location.search}`}
+              key={`${month.id}:${reportParams}`}
               monthId={month.id}
               currentForecast={currentForecast}
               onApplyingChange={setPayoutWriteActive}
