@@ -88,6 +88,7 @@ export type Position = {
 export type Schedule = {
   settlement_date: string;
   complete: boolean;
+  end_date_confirmed?: boolean;
   redemption_kopecks?: number | null;
   payments: {
     date: string;
@@ -203,6 +204,11 @@ export function display(key: string, v: unknown): string {
         `${r.value.replace(".", ",")}${r.unit === "percent" ? "% номинала" : " ₽"}`,
         r.basis === "dirty" ? "с НКД" : "без НКД",
         r.accrued_unit_kopecks == null ? "НКД не указан" : `НКД ${rub(r.accrued_unit_kopecks)}`,
+        r.statement_basis === "included"
+          ? "· итог брокера с НКД"
+          : r.statement_basis === "excluded"
+            ? "· итог брокера без НКД"
+            : "· учёт НКД в итоге брокера неизвестен",
       ].join(" ");
     return "—";
   }

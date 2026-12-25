@@ -623,6 +623,20 @@ def test_offer_calendar_excludes_unknown_redemption_from_the_last_total(client):
         assert [p["total_kopecks"] for p in payments] == [5000, None]
 
 
+@pytest.mark.parametrize("complete", [False, True])
+def test_unverified_offer_date_cannot_move_a_buyback_to_the_last_payment(client, complete):
+    terms = _fixed(offer_status="call", offer_date="2031-09-30", maturity_date="2032-01-31")
+    plan = terms.pop("schedule") | dict(complete=complete, redemption_kopecks=97000)
+    _save(client, **terms, offer_schedule=plan)
+    row = _record(client)
+    key = f"offer_schedule.{DAY}"
+    for values in (row["current"], row["known_at_snapshot"]["values"]):
+        assert not values[key]["end_date_confirmed"]
+        assert values[key]["payments"][0]["total_kopecks"] is None
+    assert row["positions"][0]["yields"][1]["percent"] is None
+    assert next(item["value"] for item in row["history"] if item["field"] == key) == plan
+
+
 def test_price_and_accrual_gaps_are_reported_separately_from_coupon_path(client):
     _save(
         client,

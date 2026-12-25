@@ -4,7 +4,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { apiRequest } from "../api/client";
 import { saveThreshold, savedThreshold } from "../lib/bondThreshold";
-import type { Card, Coverage, Position, Schedule } from "./bondReferenceModel";
+import {
+  type Card,
+  type Coverage,
+  display,
+  type Position,
+  type Schedule,
+} from "./bondReferenceModel";
 import { BondReference } from "./BondReference";
 
 vi.mock("../api/client", () => ({ apiRequest: vi.fn(), formatApiError: String }));
@@ -384,6 +390,7 @@ it("shows the applicable offer, historical terms and the planned calendar only o
     payments,
     settlement_date: "2030-01-31",
     complete: true,
+    end_date_confirmed: true,
     redemption_kopecks: 97000,
   };
   const key = "offer_schedule.2030-01-31";
@@ -441,6 +448,44 @@ it("shows the applicable offer, historical terms and the planned calendar only o
   expect(vi.mocked(apiRequest).mock.calls[0][0]).toContain("?isin=RU000SYN0012");
 });
 
+it("withholds a buyback on a date that disagrees with the offer", async () => {
+  const card = bond("Проверка даты", "RU000SYN0012", "12", "2032-01-31", null, null);
+  Object.assign(card.known_at_snapshot.values, {
+    offer_status: "call",
+    offer_date: "2031-09-30",
+    "offer_schedule.2030-01-31": {
+      settlement_date: "2030-01-31",
+      complete: true,
+      end_date_confirmed: false,
+      redemption_kopecks: 97000,
+      payments: [
+        {
+          date: "2031-01-31",
+          coupon_kopecks: 5000,
+          principal_kopecks: 100000,
+          total_kopecks: null,
+        },
+      ],
+    },
+  });
+  card.positions[0].yields[1].reason_codes = ["cash_flow_conflict"];
+  const table = await overview(card);
+  await userEvent.click(table.getByRole("button", { name: "Проверка даты" }));
+  expect(screen.getByText("Проверь дату последнего платежа")).toBeVisible();
+  await userEvent.click(screen.getByText(/дата выкупа не подтверждена/));
+  const calendar = await screen.findByRole("table", { name: "План выплат до оферты" });
+  expect(calendar).not.toHaveTextContent("970 ₽");
+  expect(calendar).not.toHaveTextContent("1 020 ₽");
+});
+
+it("distinguishes all broker conventions for an otherwise identical quote", () => {
+  const key = "quote.2030-01-31";
+  const quote = { price_date: "2030-01-31", value: "100", basis: "clean", unit: "percent" };
+  expect(display(key, quote)).toContain("учёт НКД в итоге брокера неизвестен");
+  expect(display(key, { ...quote, statement_basis: "included" })).toContain("итог брокера с НКД");
+  expect(display(key, { ...quote, statement_basis: "excluded" })).toContain("итог брокера без НКД");
+});
+
 it("sorts known offer yields ahead of unknown terms and confirmed absence", async () => {
   const first = bond("A", "RU000SYN0012", "9.99", "2031-12-31", null, null);
   const second = bond("B", "RU000SYN0020", "10", "2032-01-01", null, null);
@@ -465,40 +510,45 @@ it("sorts known offer yields ahead of unknown terms and confirmed absence", asyn
   expect(table.getAllByRole("row")[1]).toHaveTextContent("0,0%");
 });
 
-it("changes snapshot explicitly, hides previous holdings and leaves other dates reachable if empty", async () => {
-  vi.mocked(apiRequest).mockImplementation(async (path) =>
-    String(path).includes("month_id=1") ? response() : { as_of: "2029-12-31", records: [] },
-  );
-  const months = [
-    {
-      id: 1,
-      year: 2030,
-      month: 1,
-      status: "closed" as const,
-      snapshot_date: "2030-01-31",
-      source: "manual",
-    },
-    {
-      id: 2,
-      year: 2029,
-      month: 12,
-      status: "closed" as const,
-      snapshot_date: "2029-12-31",
-      source: "manual",
-    },
-  ];
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <BondReference monthId={1} months={months} />
-    </QueryClientProvider>,
-  );
-  await userEvent.click(await screen.findByText(/^Облигации ·/));
-  await userEvent.selectOptions(screen.getByLabelText("Снимок облигаций"), "2");
-  expect(await screen.findByText(/в портфеле нет облигаций/)).toBeVisible();
-  expect(screen.queryByRole("table")).not.toBeInTheDocument();
-  await userEvent.selectOptions(screen.getByLabelText("Снимок облигаций"), "1");
-  expect(await screen.findByRole("table", { name: "Сравнение облигаций" })).toBeVisible();
-});
+it.each([false, true])(
+  "keeps other snapshots reachable after empty or failed reads (error %s)",
+  async (fails) => {
+    if (fails) vi.mocked(apiRequest).mockRejectedValueOnce(new Error("Synthetic failure"));
+    vi.mocked(apiRequest).mockImplementation(async (path) =>
+      String(path).includes("month_id=1") ? response() : { as_of: "2029-12-31", records: [] },
+    );
+    const months = [
+      {
+        id: 1,
+        year: 2030,
+        month: 1,
+        status: "closed" as const,
+        snapshot_date: "2030-01-31",
+        source: "manual",
+      },
+      {
+        id: 2,
+        year: 2029,
+        month: 12,
+        status: "closed" as const,
+        snapshot_date: "2029-12-31",
+        source: "manual",
+      },
+    ];
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <BondReference monthId={1} months={months} />
+      </QueryClientProvider>,
+    );
+    await userEvent.click(await screen.findByText(/^Облигации ·/));
+    if (fails) expect(await screen.findByRole("alert")).toHaveTextContent("Не удалось проверить");
+    await userEvent.selectOptions(screen.getByLabelText("Снимок облигаций"), "2");
+    expect(await screen.findByText(/в портфеле нет облигаций/)).toBeVisible();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Снимок облигаций"), "1");
+    expect(await screen.findByRole("table", { name: "Сравнение облигаций" })).toBeVisible();
+  },
+);
 
 it("keeps the import scoped to the chosen ISIN, preserving preview and confirmation", async () => {
   const data = response();

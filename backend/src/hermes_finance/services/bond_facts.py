@@ -645,7 +645,25 @@ def provider_values(observed):
     return result
 
 
-def _facts(rows, private):
+def _display_schedule(schedule, fields, *, offer):
+    """A plan cannot place a redemption on an unverified date."""
+    end = fields.get("offer_date" if offer else "maturity_date")
+    status = fields.get("offer_status")
+    matches = bool(
+        end
+        and fact_value(end) == schedule["payments"][-1]["date"]
+        and (not offer or (status and fact_value(status) in ("put", "call")))
+    )
+    return schedule | {
+        "end_date_confirmed": matches,
+        "payments": [
+            payment | {"total_kopecks": amount if matches else None}
+            for payment, amount in scheduled_payments(schedule, offer=offer)
+        ],
+    }
+
+
+def _facts(rows, private, *, context=None):
     result = {"values": {}, "origins": {}}
     sources = []
     for k, row in sorted(rows.items()):
@@ -655,12 +673,7 @@ def _facts(rows, private):
         result["origins"][k] = sources.index(source)
         value = fact_value(row)
         if private and k.startswith(("schedule.", "offer_schedule.")):
-            value = value | {
-                "payments": [
-                    payment | {"total_kopecks": amount}
-                    for payment, amount in scheduled_payments(value, offer=k.startswith("offer_"))
-                ]
-            }
+            value = _display_schedule(value, context or rows, offer=k.startswith("offer_"))
         result["values"][k] = value
     return result | {"sources": sources}
 
@@ -935,7 +948,7 @@ def bond_report(
             if drop_threshold_percent == "off"
             else drop_threshold_percent,
             "known_at_snapshot": past,
-            "subsequent_observations": _facts(later, private),
+            "subsequent_observations": _facts(later, private, context=latest),
             "provider_checked_on": str(provider.last_success_at.date()) if observed else None,
             "provider_available": bool(observed),
             "provider_ratings": observed.get("ratings", []),

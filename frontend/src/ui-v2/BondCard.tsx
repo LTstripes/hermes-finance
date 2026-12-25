@@ -302,15 +302,17 @@ export function BondCard({ row, asOf, ready }: { row: BondRow; asOf: string; rea
             {plan && (plan === offerSchedule ? " до оферты" : " до погашения")}
           </dt>
           <dd>
-            {first
-              ? [
-                  formatDate(first.date),
-                  first.total_kopecks != null ? rub(first.total_kopecks) : "сумма неизвестна",
-                  !plan.complete && "неполный график",
-                ]
-                  .filter(Boolean)
-                  .join(" · ")
-              : "Нет графика"}
+            {plan?.end_date_confirmed === false
+              ? "Проверь дату последнего платежа"
+              : first
+                ? [
+                    formatDate(first.date),
+                    first.total_kopecks != null ? rub(first.total_kopecks) : "сумма неизвестна",
+                    !plan.complete && "неполный график",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                : "Нет графика"}
           </dd>
         </div>
         <div>

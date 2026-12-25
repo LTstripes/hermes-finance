@@ -26,10 +26,16 @@ export function BondCalendar({
   const title = [
     offer ? "План выплат до оферты" : "План выплат до погашения",
     `на ${formatDate(plan.settlement_date)}`,
-    plan.complete ? "полный" : "неполный",
+    plan.end_date_confirmed === false
+      ? offer
+        ? "дата выкупа не подтверждена"
+        : "дата погашения не подтверждена"
+      : plan.complete
+        ? "полный"
+        : "неполный",
     `дат · ${plan.payments.length}`,
     offer &&
-      (plan.redemption_kopecks != null
+      (plan.redemption_kopecks
         ? `выкуп ${rub(plan.redemption_kopecks)}`
         : "цена выкупа не указана"),
   ]
@@ -48,7 +54,7 @@ export function BondCalendar({
                 <th scope="col">Дата по плану</th>
                 <th scope="col">Купон</th>
                 <th scope="col">Возврат номинала</th>
-                {offer && <th scope="col">Цена выкупа</th>}
+                {offer && !original && <th scope="col">Цена выкупа</th>}
                 {!original && <th scope="col">Итого на бумагу</th>}
               </tr>
             </thead>
@@ -60,7 +66,13 @@ export function BondCalendar({
                     <td>{formatDate(p.date)}</td>
                     <td>{rub(p.coupon_kopecks)}</td>
                     <td>{lastOffer && !original ? "—" : rub(p.principal_kopecks)}</td>
-                    {offer && <td>{lastOffer ? rub(plan.redemption_kopecks) : "—"}</td>}
+                    {offer && !original && (
+                      <td>
+                        {lastOffer && plan.end_date_confirmed && plan.redemption_kopecks
+                          ? rub(plan.redemption_kopecks)
+                          : "—"}
+                      </td>
+                    )}
                     {!original && <td>{rub(p.total_kopecks)}</td>}
                   </tr>
                 );

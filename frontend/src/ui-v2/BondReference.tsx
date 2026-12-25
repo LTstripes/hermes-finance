@@ -107,7 +107,7 @@ export function BondReference({
       </button>
     </div>
   );
-  if (!open && query.isError) return retry;
+  if (!open && query.isError && months.length <= 1) return retry;
   return (
     <details
       className={`${styles.compact} ${layout.panel}`}
@@ -115,6 +115,7 @@ export function BondReference({
     >
       <summary>
         {heading}
+        {query.isError && " · не удалось загрузить снимок"}
         {!isin &&
           !query.isError &&
           data &&
