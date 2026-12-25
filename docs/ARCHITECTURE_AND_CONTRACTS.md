@@ -13814,7 +13814,10 @@ unverified even when each requested date window succeeds.
 `GET /api/months/{month_id}/payout-review` compares a single forecast vintage
 with events on the same account, instrument and payment kind. It reads the
 selected draft or closed month without changing the durable settlement
-described below. Preserve the original plan and date separately from the
+described below. Use the latest snapshot before the month, with an explicit
+same-month fallback for the first report. The candidate window spans three
+calendar days on each side of the event. Retain confirmed links outside
+that window. Preserve the original plan and date separately from the
 amount computed on the entitlement date. An accepted depository record can
 supply the quantity. Otherwise verify delivery dates and quantities against
 the source positions and the confirmed record date. A schedule may include
