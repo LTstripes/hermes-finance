@@ -1,3 +1,4 @@
+import json
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -5,6 +6,7 @@ from decimal import Decimal
 import pytest
 
 from hermes_finance.database import create_database
+from hermes_finance.history_review import main
 from hermes_finance.persistence import Account, Base, Instrument, PositionSnapshot, ReportingMonth
 from hermes_finance.services import portfolio_diagnostics as review
 from hermes_finance.statement_snapshot import statement_snapshot
@@ -221,7 +223,7 @@ def test_display_group_does_not_replace_forward_units_or_change_source_id():
     assert review._legacy_preview(a, b, pos, points) == ("card_conflict", [])
 
 
-def test_multiple_targets_or_other_references_never_disappear(db):
+def test_multiple_targets_never_disappear(db):
     with statement_snapshot(db) as session:
         pos = defaultdict(list, {1: [(month(), position(1))]})
         source = card(1, is_active=False)
@@ -229,3 +231,29 @@ def test_multiple_targets_or_other_references_never_disappear(db):
         candidates = review._cards(session, {1: source}, pos, {}, {1: possible}, {1: "in_scope"})
         assert candidates[0]["state"] == "ambiguous"
         assert review._display_groups(pos, candidates)[0]["instrument_id"] == source.id
+
+
+def test_local_history_cli_one_read_no_raw_files_or_database_creation(db, tmp_path, capsys):
+    private = tmp_path / "private-name.xml"
+    private.write_bytes(b"<private>must-not-appear</private>")
+    child = tmp_path / "child"
+    child.mkdir()
+    (child / "other.xml").write_bytes(b"skip")
+    before = db.read_bytes()
+    assert main(["--database", str(db), "--xml-folder", str(tmp_path)]) == 0
+    result = capsys.readouterr()
+    report = json.loads(result.out)
+    assert report["scope"] == dict(
+        mode="diagnostic_only", months={"2024-02": "closed"}, xml_count=1
+    )
+    assert report["sections"]["financial_authority"] == "none"
+    assert report["sections"]["unmatched_files"] == 1
+    assert report["payments"]["rows"] == []
+    assert report["cash"] == dict(cashback=[], deposit_rates=[])
+    assert len(report["portfolio"]["price_review"]) == 2
+    assert not result.err and "private" not in result.out and "must-not-appear" not in result.out
+    assert db.read_bytes() == before
+    missing = child / "secret-name.db"
+    assert main(["--database", str(missing)]) == 1
+    result = capsys.readouterr()
+    assert "secret-name" not in result.err and not result.out and not missing.exists()
