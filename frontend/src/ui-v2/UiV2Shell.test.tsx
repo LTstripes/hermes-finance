@@ -134,6 +134,40 @@ describe("UiV2Shell native navigation", () => {
     }
   });
 
+  it("restarts a pending investment projection after a write, preserving it across backup creation", async () => {
+    const client = createQueryClient();
+    const key = ["returns", "investment-results", "report=11"];
+    let pending: AbortSignal | undefined;
+    const queryFn = vi
+      .fn()
+      .mockImplementationOnce(({ signal }) => {
+        pending = signal;
+        return new Promise(() => {});
+      })
+      .mockResolvedValue("fresh");
+    const observer = new QueryObserver(client, { queryKey: key, queryFn });
+    const stop = observer.subscribe(() => {});
+    const view = render(
+      withClient(
+        <MemoryRouter>
+          <UiV2Shell header={<h1>Обзор</h1>}>Контент</UiV2Shell>
+        </MemoryRouter>,
+        client,
+      ),
+    );
+    try {
+      await act(() => notifyApiWrite("/api/backups", "POST"));
+      expect(pending?.aborted).toBe(false);
+      await act(() => notifyApiWrite("/api/positions/1", "PATCH"));
+      expect(pending?.aborted).toBe(true);
+      await vi.waitFor(() => expect(client.getQueryData(key)).toBe("fresh"));
+    } finally {
+      stop();
+      view.unmount();
+      client.clear();
+    }
+  });
+
   it("invalidates active writer reads without restarting them before the writer readback", async () => {
     const client = createQueryClient();
     const key = queryKeys.months;

@@ -29,7 +29,8 @@
 }
 
 .panel[open] {
-  transform: translateX(0);
+  /* Keep fixed tooltips in viewport coordinates after the entry transition. */
+  transform: none;
   transition: transform var(--motion-open);
 }
 

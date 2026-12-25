@@ -10793,7 +10793,8 @@ current_level = latest_closed_salary_net
 
 - `latest_closed_report_id`, `configured_start_month` (`YYYY-MM | null`);
 - `points[]`: `reporting_month_id`, `year`, `month`, `salary_net`,
-  `salary_is_estimate`, `bonus_net`, `passive_actual`, `other_net`;
+  `salary_is_estimate`, `salary_actual`, `total_actual`, `bonus_net`,
+  `passive_actual`, `other_net`;
 - `windows.{calendar_year,rolling_12,all}`: `from`, `to` (`YYYY-MM | null`),
   `months_observed`, `months_used[]`, `salary_months`, `passive_months`,
   `bonus_months`, `bonus_target_months` (12, или длина окна `all` длиннее года), `estimate_months`, `salary_sum`,
@@ -10808,7 +10809,16 @@ current_level = latest_closed_salary_net
 `passive_monthly_average / monthly_average × 100`, Decimal / ROUND_HALF_UP.
 Если любая часть неизвестна или `monthly_average <= 0`, поле равно `null`.
 Используются опубликованные округлённые средние; frontend долю не пересчитывает.
-«Мои финансы» показывают долю окна `calendar_year`.
+«Обзор» показывает долю окна `rolling_12`.
+
+В точке закрытого месяца `salary_actual` хранит сумму сохранённых net-зарплат
+до аналитической подстановки. При отсутствии строк SALARY она равна `null`,
+явный ноль остаётся нулём. `total_actual` складывает в копейках
+`salary_actual + bonus_net + passive_actual` за месяц выплаты. Неизвестная
+зарплата или пассивный доход за границей доступной истории дают `null`.
+Премия входит в месяц выплаты целиком, C02 учитывается один раз.
+`other_net` показывается отдельно и может пересекаться с C02.
+Эти поля не меняют аналитические окна, расчёт капитала и экспорт.
 
 `months_used` — точные наблюдаемые календарные ключи; `from`/`to` — границы
 выбранного окна. Пустая история даёт `points=[]`, id/границы/суммы/средние

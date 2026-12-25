@@ -40,6 +40,8 @@ export function totalIncomeFixture(latestClosedReportId = 91): TotalIncome {
       month,
       salary_net: m("100000.00"),
       salary_is_estimate: index === 0,
+      salary_actual: index === 0 ? null : m("100000.00"),
+      total_actual: index === 0 ? null : m("120000.00"),
       bonus_net: m("0.00"),
       passive_actual: index === 0 ? null : m("20000.00"),
       other_net: m("225.00"),
