@@ -8,6 +8,7 @@ import {
 import { type MouseEvent, type ReactNode, useEffect, useRef } from "react";
 import { Link, useLocation } from "react-router";
 import { subscribeApiWrites } from "../api/client";
+import { investmentResultsKey } from "../api/investmentResults";
 import type { MonthWorkingStatus } from "../api/types";
 import { UiV2Tabs } from "./UiV2Tabs";
 import { ThemeButton } from "./ThemeButton";
@@ -157,7 +158,14 @@ export function UiV2Shell({
   useEffect(
     () =>
       subscribeApiWrites(({ pathname, method }) => {
-        const returnsKeys = [headlineKey, overviewQuery.queryKey];
+        const returnsKeys = [
+          headlineKey,
+          overviewQuery.queryKey,
+          ...queryClient
+            .getQueryCache()
+            .findAll({ queryKey: investmentResultsKey })
+            .map((query) => query.queryKey),
+        ];
         // Creation changes no figures and has no reload to replace a cancelled
         // GET. Preserve both pending and settled projections, never on restore.
         if (method === "POST" && pathname === "/api/backups") {

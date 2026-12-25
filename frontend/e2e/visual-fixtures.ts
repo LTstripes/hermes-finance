@@ -1,4 +1,6 @@
 import { spendingVisualResponse } from "./spending-visual-fixtures";
+import type { InvestmentAssetClass, InvestmentMonths } from "../src/api/investmentResults";
+import { investmentResultsFixture } from "../src/test/investmentResultsFixture";
 import { totalIncomeFixture } from "../src/test/totalIncomeFixture";
 import type { Route } from "@playwright/test";
 import { homeSummaryFixture, overallFixture } from "../src/ui-v2/returns/overallFixtures";
@@ -584,6 +586,19 @@ export function syntheticApiResponse(
   const spending = spendingVisualResponse(url, method, state);
   if (spending) return spending;
   const path = url.pathname;
+  if (path === "/api/returns/investment-results" && method === "GET") {
+    const params = url.searchParams;
+    const months = params.getAll("months").map(Number) as InvestmentMonths[];
+    return {
+      json: investmentResultsFixture({
+        reportingMonthId: Number(params.get("reporting_month_id")),
+        view: params.get("view") === "summary" ? "summary" : "detail",
+        months: months.length ? months : undefined,
+        scopes: params.getAll("scope"),
+        assetClasses: params.getAll("asset_class") as InvestmentAssetClass[],
+      }),
+    };
+  }
   if (path === "/api/returns/home-summary" && method === "GET")
     return { json: homeSummaryFixture() };
   if (path === "/api/returns/overall" && method === "GET") return { json: overallFixture() };
