@@ -1,0 +1,402 @@
+"""Evidence for the period view. Keep clean and booked payment coverage independent."""
+
+from collections import Counter, defaultdict
+
+from sqlalchemy import select
+
+from hermes_finance.persistence import InKindMovement
+from hermes_finance.services import returns_view
+from hermes_finance.services.asset_result import SECURITIES, _deposit_items
+from hermes_finance.services.asset_result_gold import gold_item
+from hermes_finance.services.clean_instrument_return import read_clean_account
+from hermes_finance.services.instruments import list_instruments
+from hermes_finance.services.investment_reconciliation import reconcile, summarize
+from hermes_finance.services.owner_manual_gold_history import read_gold_histories
+from hermes_finance.services.positions import list_position_snapshots
+from hermes_finance.services.returns_overall import _account_mappings, _identity_conflict
+from hermes_finance.services.source_monthly_returns import _source_read_inputs
+
+
+def amount(value=None, *, partial=False, estimate=False, reasons=(), applicable=True):
+    codes = set(reasons)
+    if not applicable:
+        coverage = "not_applicable"
+    elif value is None:
+        coverage = "unavailable"
+        if not codes:
+            codes.add("investment_components_missing")
+    else:
+        coverage = "partial" if partial else "complete"
+    return {
+        "known_kopecks": str(value) if value is not None else None,
+        "coverage": coverage,
+        "estimate": value is not None and estimate,
+        "reason_codes": sorted(codes),
+    }
+
+
+class InvestmentInputs:
+    """Shared by all windows of one SQL snapshot, including the #1444 checks."""
+
+    def __init__(self, session, month):
+        self.month = month
+        self.months = [
+            m
+            for m in returns_view._months(session)
+            if m.status == "closed" and m.period_end <= month.period_end
+        ]
+        canonical = returns_view._source_scopes(session)
+        catalog = returns_view._accounts(session, canonical)
+        self.labels = {a["id"]: a["label"] for a in catalog if a["id"] != "portfolio"}
+        self.sources = [
+            {"scope": a["id"], "account_link": a["account_link"]}
+            for a in catalog
+            if "account_link" in a
+        ]
+        self.conflicts = set()
+        mappings, reverse = _account_mappings(session, canonical)
+        selected = {key: _source_read_inputs(session, key) for key in set(canonical.values())}
+        # A filename may be shared by multiple independently proved row
+        # accounts. The ambiguous alias is not another owner of either file.
+        counts = Counter(
+            doc.id
+            for key, (docs, identities) in selected.items()
+            if identities == {key}
+            for doc, _, _ in docs
+            if doc is not None
+        )
+        for key, (docs, identities) in selected.items():
+            if (
+                _identity_conflict(key, mappings, reverse)
+                or identities != {key}
+                or any(doc is None or counts[doc.id] != 1 for doc, _, _ in docs)
+            ):
+                self.conflicts.add(f"source:{key}")
+        self.instruments = list_instruments(session)
+        self.catalogue = {i.id: i for i in self.instruments}
+        by_id = {m.id: m for m in self.months}
+        self.positions = []
+        self.metals = defaultdict(list)
+        self.current = {}
+        for row in list_position_snapshots(session):
+            if row.reporting_month_id not in by_id:
+                continue
+            key = row.account_id, row.instrument_id
+            if row.reporting_month_id == month.id:
+                self.current[key] = row
+            if self.catalogue[row.instrument_id].instrument_type == "gold":
+                self.metals[key].append((row, by_id[row.reporting_month_id]))
+            else:
+                self.positions.append(row)
+        self.histories = {
+            (h["account_id"], h["instrument_id"]): h for h in read_gold_histories(session)
+        }
+        self.deposits = _deposit_items(session, set(self.labels), self.labels, None, None)
+        self.movements = list(
+            session.scalars(
+                select(InKindMovement).where(InKindMovement.event_date <= month.period_end)
+            )
+        )
+
+
+def _part(metric, *, blocked=()):
+    reasons = {*metric["reason_codes"], *metric["assumptions"], *blocked}
+    return amount(
+        None if blocked else metric["value"],
+        partial=metric["status"] == "partial",
+        estimate=metric["status"] == "provisional" or bool(metric["assumptions"]),
+        reasons=reasons,
+    )
+
+
+def _security(row, source, inputs, start, end, transfers):
+    item = row.item
+    instrument = inputs.catalogue.get(row.instrument_id)
+    scope = source["scope"] if source else f"account:{row.account_id}"
+    account = f"account:{row.account_id}" if row.account_id is not None else scope
+    kind = item.get("instrument_type") or (instrument.instrument_type if instrument else None)
+    if row.snapshot_conflict:
+        row.reasons.add("instrument_currency_or_type_conflict")
+    if source and source["result"]["currency"] != "RUB":
+        row.reasons.add("instrument_currency_or_type_conflict")
+    if not item:
+        row.reasons.add("account_return_missing")
+    elif row.period != (start, end):
+        row.reasons.add("instrument_result_date_mismatch")
+    if row.key in transfers or (row.account_id, None) in transfers:
+        row.result_gaps.add("in_kind_value_unverified")
+    if inputs.month.snapshot_date != end:
+        row.result_gaps.add("month_end_snapshot_required")
+    if row.snapshot and row.snapshot.price_date != end:
+        row.result_gaps.add("position_result_date_mismatch")
+    # Reuse the card's exact metric rules separately on each account so its
+    # included amounts are the ONLY leaves of all four breakdowns.
+    summary = summarize([row], inputs.month)
+    clean = summary["total_result"]
+    booked = summary["payouts"]
+    assumptions = item.get("known_result", {}).get("assumptions", ())
+    result = amount(
+        clean["known_kopecks"],
+        partial=clean["value"] is None,
+        estimate=bool(assumptions),
+        reasons=(*clean["reason_codes"], *assumptions),
+    )
+    payouts = amount(
+        booked["known_kopecks"],
+        partial=booked["value"] is None,
+        reasons=booked["reason_codes"],
+    )
+    price = (
+        _part(item["valuation_and_trades"], blocked=row.reasons | row.result_gaps)
+        if item
+        else amount(reasons=row.reasons)
+    )
+    return {
+        "id": f"{scope}:{row.isin}",
+        "label": item.get("name") or (instrument.name if instrument else row.isin),
+        "asset_class": kind if kind in ("stock", "bond") else "other",
+        "account": account,
+        "scope": scope,
+        "account_id": row.account_id,
+        "instrument_id": row.instrument_id,
+        "snapshot_id": row.snapshot.id if row.snapshot else None,
+        "isin": row.isin,
+        "period": returns_view.bounds(*row.period) if item else None,
+        "valuation_date": row.period[1]
+        if item.get("closing_value", {}).get("value") is not None
+        else None,
+        "price_date": row.snapshot.price_date if row.snapshot else None,
+        "method": "clean_instrument_return_v1",
+        "totals": {"result": result, "payouts": payouts, "price_change": price},
+        "components": {
+            **{
+                f"observed_{key}": item[key]["value"] if item and not row.reasons else None
+                for key in ("coupons", "dividends")
+            },
+            **{f"booked_{key}": summary[key]["known_kopecks"] for key in ("coupons", "dividends")},
+        },
+    }
+
+
+def _securities(session, inputs, start, end, gaps, scopes):
+    accounts = []
+    for source in inputs.sources:
+        scope = source["scope"]
+        linked = source["account_link"]["financial_account_id"]
+        result = read_clean_account(session, scope.removeprefix("source:"), start, end)
+        if not result["instruments"] and (not scopes or {scope, f"account:{linked}"} & scopes):
+            gaps.add("month_instrument_results_unavailable")
+        accounts.append(
+            {
+                "scope": scope,
+                "result": result,
+                "period": returns_view.bounds(start, end),
+            }
+        )
+    # Check all accounts before applying a filter. Hiding a competing
+    # observation must not make a previously ambiguous booking unique.
+    review = reconcile(
+        session,
+        {"accounts": accounts},
+        inputs.sources,
+        month=inputs.month,
+        conflicts=inputs.conflicts,
+        inputs=inputs,
+    )
+    by_ref = {f"source-account-{i}": a for i, a in enumerate(accounts, 1)}
+    transfers = {
+        (account, movement.instrument_id)
+        for movement in inputs.movements
+        if start < movement.event_date <= end
+        for account in (movement.source_account_id, movement.destination_account_id)
+        if account is not None
+    }
+    rows = [
+        _security(row, by_ref.get(row.ref), inputs, start, end, transfers)
+        for row in review.holdings.values()
+    ]
+    # Unlinked legacy and non-RUB positions may have no #1444 row at all.
+    # Keep their coverage visible without joining by a name or ticker.
+    for key, snap in review.snapshots.items():
+        if key in review.linked:
+            continue
+        instrument = inputs.catalogue[snap.instrument_id]
+        reason = (
+            "instrument_currency_or_type_conflict"
+            if key in review.rejected_snapshots
+            else "instrument_mapping_unconfirmed"
+        )
+        missing = amount(reasons=[reason])
+        kind = snap.historical_instrument_type or instrument.instrument_type
+        rows.append(
+            {
+                "id": f"snapshot:{snap.id}",
+                "label": instrument.name,
+                "asset_class": kind if kind in ("stock", "bond") else "other",
+                "account": f"account:{snap.account_id}",
+                "scope": f"account:{snap.account_id}",
+                "account_id": snap.account_id,
+                "instrument_id": snap.instrument_id,
+                "snapshot_id": snap.id,
+                "isin": None,
+                "period": None,
+                "valuation_date": None,
+                "price_date": snap.price_date,
+                "method": "clean_instrument_return_v1",
+                "totals": dict.fromkeys(("result", "payouts", "price_change"), missing),
+                "components": {},
+            }
+        )
+    return rows
+
+
+def _excluded(value, reasons):
+    if value is None or not reasons:
+        return None
+    return {"amount_kopecks": str(value), "included": False, "reason_codes": sorted(reasons)}
+
+
+def _deposit(item, overlap, *, incomplete):
+    scope = item["scope"]
+    value = item["amount_kopecks"]
+    reasons = set(overlap)
+    if value is None:
+        reasons.add("calendar_month_missing_or_not_closed")
+    if incomplete:
+        reasons.add("deposit_snapshot_missing")
+    received = amount(None if overlap else value, partial=incomplete, reasons=reasons)
+    return {
+        "id": item["id"],
+        "label": item["label"],
+        "asset_class": "deposit",
+        "account": scope,
+        "scope": scope,
+        "account_id": int(scope.removeprefix("account:")),
+        "instrument_id": None,
+        "snapshot_id": int(item["id"].removeprefix("deposit:")),
+        "isin": None,
+        "period": item["period"],
+        "valuation_date": None,
+        "price_date": None,
+        "method": "deposit_received_interest",
+        "totals": {
+            "result": received,
+            "payouts": received,
+            "price_change": amount(applicable=False),
+        },
+        "components": {"interest": value},
+        "excluded_result": _excluded(value, overlap),
+    }
+
+
+def _gold(inputs, key, start, end, overlap):
+    account, instrument_id = key
+    instrument = inputs.catalogue[instrument_id]
+    history = inputs.histories.get(key)
+    positions = inputs.metals[key]
+    value, period, partial, parts = gold_item(history, positions, start, end)
+    reasons = set(overlap)
+    if instrument.currency != "RUB" or instrument.instrument_type != "gold":
+        reasons.add("instrument_currency_or_type_conflict")
+        value, parts = None, {}
+    if not period:
+        reasons.add("physical_gold_period_evidence_unavailable")
+        if history:
+            reasons.update(history["reason_codes"])
+    elif period != returns_view.bounds(start, end):
+        reasons.add("instrument_result_date_mismatch")
+    excluded = _excluded(value, reasons)
+    if reasons:
+        value = None
+    elif partial:
+        reasons.add("gold_partial_result")
+    snapshot = inputs.current.get(key)
+    quote = period and any(
+        p.price_date == period["end"]
+        and p.historical_instrument_type == "gold"
+        and p.price_date <= m.snapshot_date <= end
+        for p, m in positions
+    )
+    result = amount(value, partial=partial, estimate=partial, reasons=reasons)
+    return {
+        "id": f"gold:{account}:{instrument_id}",
+        "label": instrument.name,
+        "asset_class": "gold",
+        "account": f"account:{account}",
+        "scope": f"account:{account}",
+        "account_id": account,
+        "instrument_id": instrument_id,
+        "snapshot_id": snapshot.id if snapshot else None,
+        "isin": None,
+        "period": period,
+        "valuation_date": period["end"] if quote else None,
+        "price_date": snapshot.price_date if snapshot else None,
+        "method": "clean_gold_history",
+        "excluded_result": excluded,
+        "totals": {"result": result, "payouts": amount(applicable=False), "price_change": result},
+        "components": {k: str(v) if v is not None else None for k, v in parts.items()},
+    }
+
+
+def read_positions(session, inputs, start, end, classes, scopes):
+    gaps = set()
+
+    def selected(scope):
+        return not scopes or scope in scopes
+
+    rows = (
+        [
+            row
+            for row in _securities(session, inputs, start, end, gaps, scopes)
+            if row["asset_class"] in classes
+            and (selected(row["account"]) or selected(row["scope"]))
+        ]
+        if classes & SECURITIES
+        else []
+    )
+    covered = {
+        row["account_id"] for row in rows if row["totals"]["result"]["known_kopecks"] is not None
+    }
+    deposits = (
+        [
+            d
+            for d in inputs.deposits
+            if selected(d["scope"]) and start <= d["period"]["start"] and d["period"]["end"] <= end
+        ]
+        if "deposit" in classes
+        else []
+    )
+    metals = (
+        [
+            key
+            for key in sorted(inputs.histories.keys() | inputs.metals.keys())
+            if selected(f"account:{key[0]}")
+        ]
+        if "gold" in classes
+        else []
+    )
+    shared = {a for a, _ in metals} & {int(d["scope"].removeprefix("account:")) for d in deposits}
+
+    def overlap(account):
+        if None in covered:
+            return ["source_snapshot_overlap_unproven"]
+        if account in covered:
+            return ["snapshot_account_already_covered_by_source"]
+        if account in shared:
+            return ["canonical_snapshot_overlap_unproven"]
+        return []
+
+    # Two placements in one month do not make up for a missing month. Names
+    # and balances cannot establish that two snapshots are the same placement.
+    observed = defaultdict(set)
+    for item in deposits:
+        if item["amount_kopecks"] is not None:
+            observed[item["scope"]].add(item["period"]["end"])
+    expected = (end.year - start.year) * 12 + end.month - start.month
+    for item in deposits:
+        account = int(item["scope"].removeprefix("account:"))
+        incomplete = len(observed[item["scope"]]) != expected
+        rows.append(_deposit(item, overlap(account), incomplete=incomplete))
+    for key in metals:
+        rows.append(_gold(inputs, key, start, end, overlap(key[0])))
+    return rows, gaps

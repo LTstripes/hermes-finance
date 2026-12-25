@@ -7793,6 +7793,94 @@ For #1401, nullable `performance.membership_review` carries only the calculation
 
 The optional savings schedule is created atomically with a confirmed complete Alfa month. It records signed dated own transfers, reconciled opening/closing RUB balances, credited interest, snapshot and mapping identity. Capitalized interest stays in the balance. Unsupported classifications, incomplete months or ambiguous deposit identity cannot supply a rate. Existing/manual snapshots have no implied schedule. Editing economic facts invalidates affected evidence. No bank account number, transaction description or source CSV is copied into the schedule.
 
+#### Investment amounts for Home and Portfolio (#1519)
+
+`GET /api/returns/investment-results?reporting_month_id=7&months=1&months=12`
+reads one coherent snapshot, with `Cache-Control: no-store`. The report must be
+CLOSED (missing ID gives 404, draft or invalid selection gives 422). Repeat
+`months` for distinct 1, 3 or 12 month windows, in request order. Omitting it
+selects 1 and 12 together. Optional repeated `scope` and `asset_class` narrow
+the selection. Duplicate values and unknown keys are invalid.
+
+The typed `investment_results_v1` response carries `reporting_month_id`,
+`snapshot_date`, `currency=RUB`, `unit=integer_kopecks` and `windows[]`.
+Each window gives its month count, EOD `period` (start exclusive, end
+inclusive), missing CLOSED calendar months, reasons, `totals`, `leaders`
+and `others`. End is the selected calendar month end. A late snapshot does
+not extend it. `view=summary` stops here. The default `view=detail` also
+returns `positions`, `classes`, `accounts` and `instruments`, without trade,
+purchase or percentage histories.
+
+- Each `totals` object has independent `result`, `payouts` and `price_change`
+  amounts. Each has signed decimal-string `known_kopecks` or null, `coverage`
+  (complete, partial, unavailable or not_applicable), `estimate` and
+  `reason_codes`. No eligible operand gives null. An observed zero survives
+  aggregation. Complete describes the stated components on their own evidence.
+  A full portfolio monthly return remains unsupported. The known subtotal
+  can omit losses. Capital growth, personal savings, whole-account results,
+  passive income and unexplained differences never fill a gap.
+- All breakdowns reference the same leaves by `position_ids`. Sum one
+  breakdown only. Use `account` for the account group, `scope` for Returns
+  (`source:<native>` or `account:<id>`), and `account_id`, `instrument_id`
+  and `snapshot_id` for explicit links to the month. A missing link stays
+  null. Classes follow asset-result (`stock`, `bond`, `other`, `deposit`,
+  `gold`). Allocation's stocks, bonds and deposits correspond to the first,
+  second and fourth respectively. Its gold_other can include more than
+  physical gold. Cash balances have no investment result here.
+- Securities use clean period evidence with the accepted execution guards
+  and [monetary ISIN checks](#executions-position-evidence-and-monetary-isin-totals-1443-1444-1446).
+  `isin:<ISIN>` identifies one instrument contribution across its account
+  positions. Compare only equal periods, compatible RUB instruments and
+  unambiguous identities. Keep the separate account rates and dates on
+  their existing readers. No combined ISIN percentage is returned.
+  `price_change` copies `valuation_and_trades`, including the effect of
+  sales and any recognized redemption against its basis exactly once.
+  Turnover and principal are never received income. Clean security
+  economics exclude separate commissions and taxes and reuse the existing
+  trade and valuation NKD basis. Coupon and dividend cash is already net.
+  `components.observed_coupons` and `observed_dividends` explain clean
+  result. `payouts` requires a unique booked credit under #1444, reported as
+  `booked_coupons` and `booked_dividends`. A difference between observed and
+  booked coverage stays visible. It never changes price or adds another
+  payment. Unverified in-kind movements block affected price economics.
+- Deposits use actual interest from distinct CLOSED placements
+  (`deposit:<snapshot_id>`). Their own monthly periods stay visible even
+  after maturity. A missing month limits account and class coverage. Two
+  identically named snapshots do not prove a continuing placement. Interest
+  is already in result and payouts, with no price component. Physical
+  `gold:<account_id>:<instrument_id>` reuses the dated declaration and
+  valuation reader, including its limited realized-only case. A shorter
+  quote interval cannot fill the selected period. Keep actual
+  `valuation_date`, saved `price_date` and interval distinct. Snapshot
+  overlaps follow the mixed-result exclusions. A supported but excluded
+  snapshot amount appears only as evidence in `excluded_result` with
+  `included=false` and reasons. Its components cannot enter totals.
+- At most two positive and two negative complete, unestimated contributions
+  with the requested interval rank by descending absolute kopecks within
+  each sign, then ascending ID. `others.amount_kopecks` sums all remaining
+  known contributions directly, including unranked partial amounts and
+  signed offsets. `count` counts those known contributions and
+  `unranked_count` identifies how many lacked comparable coverage. No
+  remainder gives null. The leaders plus known remainder reproduce result.
+
+Synthetic Home example in kopecks for April. One ISIN sells out on account A
+for a gain of `2000` and gains `3000` on account B. One leader has `5000`.
+If a placement adds `400` of actual interest, the period result is `5400`,
+price change `5000` and received payouts `400`. Neither payout nor account
+detail is added again.
+
+Synthetic Portfolio example with another ISIN. Price contributes `20000`.
+Two observed net dividends of `8701` each give a known clean result of
+`37402`. If one booking has a currency conflict, confirmed payouts show only
+`8701` with partial coverage. The discrepancy remains outside price. A
+separate savings account with only two monthly receipts of `55` and `45`
+in a 12-month period contributes `100` with partial coverage. A single
+confirmed monthly receipt of `0` remains zero.
+
+The all-history `mixed_result`, `/api/returns/home-summary`, selected
+`asset-result`, instrument card, XIRR, TWRR, Modified Dietz and source
+authority remain unchanged. This read grants no financial or Close authority.
+
 `GET /api/returns/basket?start=...&end=...&categories=brokerage,iis,deposits,gold`
 implements the bounded first panel from [#963 D](https://github.com/LTstripes/hermes-finance/issues/963#issuecomment-6448489993).
 The four checkboxes default ON. The URL retains the exact period and category

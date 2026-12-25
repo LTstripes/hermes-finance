@@ -1,0 +1,182 @@
+"""One set of dated operands, projected by class, account and instrument.
+
+No account return, capital bridge, cash balance or percentage enters these sums.
+"""
+
+from collections import defaultdict
+from datetime import date, timedelta
+
+from hermes_finance.services import returns_view
+from hermes_finance.services.asset_result import CLASSES, _sum
+from hermes_finance.services.investment_result_positions import (
+    InvestmentInputs,
+    amount,
+    read_positions,
+)
+from hermes_finance.services.reporting_months import get_reporting_month
+from hermes_finance.services.source_monthly_returns import source_read_snapshot
+
+
+class InvestmentSelectionError(ValueError):
+    pass
+
+
+def _start(end, months):
+    year, month = divmod(end.year * 12 + end.month - months, 12)
+    return date(year, month + 1, 1) - timedelta(days=1)
+
+
+def _subtotal(parts, gaps):
+    relevant = [p for p in parts if p["coverage"] != "not_applicable"]
+    if parts and not relevant:
+        return amount(applicable=False)
+    reasons = {reason for p in relevant for reason in p["reason_codes"]}
+    reasons.update(gaps)
+    return amount(
+        _sum(p["known_kopecks"] for p in relevant),
+        partial=bool(gaps) or any(p["coverage"] != "complete" for p in relevant),
+        estimate=any(p["estimate"] for p in relevant),
+        reasons=reasons,
+    )
+
+
+def _totals(rows, gaps=()):
+    return {
+        key: _subtotal([row["totals"][key] for row in rows], gaps)
+        for key in ("result", "payouts", "price_change")
+    }
+
+
+def _breakdown(rows, key, labels=None):
+    groups = defaultdict(list)
+    for row in rows:
+        groups[key(row)].append(row)
+    return [
+        {
+            "id": identity,
+            "label": labels[identity] if labels else items[0]["label"],
+            "position_ids": [row["id"] for row in items],
+            "totals": _totals(items),
+        }
+        for identity, items in sorted(groups.items())
+    ]
+
+
+def _instrument(row):
+    return f"isin:{row['isin']}" if row["isin"] else row["id"]
+
+
+def _leaders(instruments, rows, period):
+    """Rank only complete comparable contributions. Never manufacture a residual."""
+    periods = {row["id"]: row["period"] for row in rows}
+    known, positive, negative = {}, [], []
+    unranked = 0
+    for group in instruments:
+        identity = group["id"]
+        result = group["totals"]["result"]
+        value = result["known_kopecks"]
+        if value is None:
+            continue
+        known[identity] = value
+        if (
+            result["coverage"] != "complete"
+            or result["estimate"]
+            or any(periods[k] != period for k in group["position_ids"])
+        ):
+            unranked += 1
+            continue
+        if int(value):
+            side = positive if int(value) > 0 else negative
+            side.append({"id": identity, "label": group["label"], "amount_kopecks": value})
+
+    def top(side):
+        return sorted(side, key=lambda row: (-abs(int(row["amount_kopecks"])), row["id"]))[:2]
+
+    leaders = top(positive) + top(negative)
+    for leader in leaders:
+        del known[leader["id"]]
+    return leaders, {
+        "count": len(known),
+        "unranked_count": unranked,
+        "amount_kopecks": _sum(known.values()),
+    }
+
+
+def _window(session, inputs, months, *, summary, classes, scopes):
+    end = inputs.month.period_end
+    start = _start(end, months)
+    period = returns_view.bounds(start, end)
+    closed = {m.period_end for m in inputs.months}
+    missing = [
+        day.isoformat()[:7]
+        for day in (_start(end, i) for i in reversed(range(months)))
+        if day not in closed
+    ]
+    positions, gaps = read_positions(session, inputs, start, end, classes, scopes)
+    if not positions:
+        gaps.add("investment_components_missing")
+    instruments = _breakdown(positions, _instrument)
+    leaders, others = _leaders(instruments, positions, period)
+    totals = _totals(positions, gaps)
+    reasons = set(gaps)
+    if missing:
+        # The calendar is an independent coverage axis. In particular, an
+        # exact dated statement may cover a period with no saved reports.
+        reasons.add("calendar_month_missing_or_not_closed")
+    # A complete instrument breakdown is still not a full portfolio P&L.
+    reasons.add(
+        "portfolio_monthly_return_not_supported"
+        if months == 1
+        else "portfolio_period_return_not_supported"
+    )
+    if others["unranked_count"]:
+        reasons.add("contributions_not_comparable")
+    window = {
+        "months": months,
+        "period": period,
+        "missing_closed_months": missing,
+        "reason_codes": sorted(reasons),
+        "totals": totals,
+        "leaders": leaders,
+        "others": others,
+    }
+    if not summary:
+        window.update(
+            positions=positions,
+            classes=_breakdown(positions, lambda p: p["asset_class"], {k: k for k in CLASSES}),
+            accounts=_breakdown(positions, lambda p: p["account"], inputs.labels),
+            instruments=instruments,
+        )
+    return window
+
+
+def read_investment_results(
+    session, *, reporting_month_id, months=(1, 12), summary=False, asset_classes=None, scopes=None
+):
+    with source_read_snapshot(session):
+        month = get_reporting_month(session, reporting_month_id)
+        if month.status != "closed":
+            raise InvestmentSelectionError("closed_reporting_month_required")
+        if not months or set(months) - {1, 3, 12} or month.year <= 1:
+            raise InvestmentSelectionError("returns_selection_invalid")
+        inputs = InvestmentInputs(session, month)
+        if scopes and set(scopes) - inputs.labels.keys():
+            raise InvestmentSelectionError("unknown_account_selection")
+        return {
+            "contract_version": "investment_results_v1",
+            "reporting_month_id": month.id,
+            "snapshot_date": month.snapshot_date,
+            "currency": "RUB",
+            "unit": "integer_kopecks",
+            "windows": [
+                _window(
+                    session,
+                    inputs,
+                    n,
+                    summary=summary,
+                    classes=set(asset_classes or CLASSES),
+                    scopes=set(scopes or ()),
+                )
+                for n in months
+            ],
+        }
