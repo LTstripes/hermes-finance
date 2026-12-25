@@ -424,7 +424,8 @@ it("shows the applicable offer, historical terms and the planned calendar only o
   expect(details).toHaveTextContent("28.12.2039 · по требованию держателя");
   expect(details).toHaveTextContent("Без НКД—НКД на бумагу—Полная цена1 000 ₽");
   expect(details).toHaveTextContent("11,1000%");
-  expect(details).toHaveTextContent("нужно подтвердить отсутствие оферты");
+  expect(details).toHaveTextContent("есть оферта, расчёт только до выкупа");
+  expect(details).not.toHaveTextContent("подтвердить отсутствие оферты");
   expect(screen.queryByRole("table", { hidden: true })).not.toBeInTheDocument();
   await userEvent.click(screen.getByText(/^План выплат до оферты/));
   const table = within(await screen.findByRole("table", { name: "План выплат до оферты" }));

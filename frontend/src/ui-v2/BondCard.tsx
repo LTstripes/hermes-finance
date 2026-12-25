@@ -65,11 +65,13 @@ function Account({
   asOf,
   threshold,
   ready,
+  buyback,
 }: {
   position: Position;
   asOf: string;
   threshold: number | null;
   ready: boolean;
+  buyback: boolean;
 }) {
   const { basis, confirmed_quote: quote, yields } = position;
   const conflict = basis.reason_codes.some(
@@ -85,7 +87,10 @@ function Account({
   function rate(type: YieldType) {
     const item = result(position, type);
     if (item?.percent != null) return <strong>{formatPercent(item.percent, { digits: 4 })}</strong>;
-    const specific = gaps(item?.reason_codes.filter((code) => !common.includes(code)) ?? []);
+    const specific = gaps(
+      item?.reason_codes.filter((code) => !common.includes(code)) ?? [],
+      buyback,
+    );
     return <span className={styles.meta}>{specific || "—"}</span>;
   }
   const source =
@@ -341,6 +346,7 @@ export function BondCard({ row, asOf, ready }: { row: BondRow; asOf: string; rea
         <Account
           key={p.holding}
           position={p}
+          buyback={row.buyback}
           asOf={asOf}
           ready={ready}
           threshold={card.drop_threshold_percent}

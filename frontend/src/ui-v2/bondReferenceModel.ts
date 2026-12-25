@@ -211,10 +211,13 @@ export function display(key: string, v: unknown): string {
   return key === "nominal_kopecks" ? rub(String(v)) : (values[String(v)] ?? String(v));
 }
 
-export function gaps(codes: string[]) {
-  return [...new Set(codes.map((code) => reasonCopy(code, { surface: "bond" }).message))].join(
-    ", ",
+export function gaps(codes: string[], buyback = false) {
+  const messages = codes.map((code) =>
+    buyback && code === "offer_absence_unconfirmed"
+      ? "есть оферта, расчёт только до выкупа"
+      : reasonCopy(code, { surface: "bond" }).message,
   );
+  return [...new Set(messages)].join(", ");
 }
 export function ratings(card: Card, scope: Rating["object"]) {
   return Object.entries(card.current)
@@ -230,7 +233,7 @@ export function result(position: Position, type: YieldType) {
   return position.yields.find((y) => y.type === type);
 }
 
-function coverage(card: Card, metric: YieldType | "change") {
+function coverage(card: Card, metric: YieldType | "change", buyback = false) {
   const entries = card.positions.map((p) =>
     metric === "change"
       ? {
@@ -258,7 +261,7 @@ function coverage(card: Card, metric: YieldType | "change") {
     count: known.length,
     unavailable:
       metric === "offer" && entries.every((y) => y?.reason_codes.includes("offer_not_applicable")),
-    reason: reason ? gaps([reason]) : "",
+    reason: reason ? gaps([reason], buyback) : "",
   };
 }
 
@@ -271,7 +274,7 @@ export function bondRow(card: Card) {
     name: card.name,
     card,
     terms,
-    maturity: coverage(card, "maturity"),
+    maturity: coverage(card, "maturity", buyback),
     offer: coverage(card, "offer"),
     change: coverage(card, "change"),
     coupon: terms.coupon_rate_percent ?? null,
