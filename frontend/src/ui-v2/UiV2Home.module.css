@@ -1,36 +1,3 @@
-/* "Мои финансы" in direction A "Clear sheet" (#1079 stage 3): no cards, air and thin rules. */
-
-.head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 14px;
-}
-
-.head h1 {
-  margin: 0 !important;
-}
-
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 12px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--ink-2);
-  font-size: var(--t-sm);
-}
-
-.chip::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--pos);
-}
-
 .kicker {
   color: var(--muted);
   font-size: var(--t-xs);
@@ -57,10 +24,6 @@
   text-decoration: underline;
 }
 
-.head .link {
-  margin-left: auto;
-}
-
 .visuallyHidden {
   position: absolute;
   width: 1px;
@@ -79,8 +42,13 @@
 .hero {
   display: grid;
   grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
-  gap: 40px;
-  padding: 4px 0 26px;
+  gap: 24px;
+  padding: 20px;
+  margin-bottom: 16px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-soft);
 }
 
 .heroFacts {
@@ -249,64 +217,25 @@
   border-radius: 0;
 }
 
-.segmented {
-  display: inline-flex;
-  margin: 0;
-  padding: 3px;
-  border: 0;
-  border-radius: var(--r);
-  background: var(--line);
-}
-
-.segmented button {
-  min-height: 30px;
-  padding: 4px 12px;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--t-sm);
-}
-
-.segmented button[aria-pressed="true"] {
-  background: var(--surface);
-  color: var(--ink);
-  font-weight: var(--w-semibold);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
-}
-
 .chart {
   min-width: 0;
 }
 
-.tooltip {
-  display: grid;
-  gap: 2px;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  box-shadow: var(--shadow-soft);
-  font-size: var(--t-xs);
-}
-
-.tooltip span {
-  color: var(--muted);
-}
-
-/* Blocks below the hero: a 12-column sheet with rules between rows. */
+/* The existing widgets retain their grid spans and individual loading states. */
 .grid {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: 0 40px;
+  gap: 16px;
+  margin-top: 16px;
 }
 
 .block {
   min-width: 0;
-  padding: 26px 0;
-  border-top: 1px solid var(--line);
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-soft);
 }
 
 .s7 {
@@ -608,7 +537,7 @@
   height: 76px;
   border-radius: 50%;
   background:
-    radial-gradient(closest-side, var(--bg) 78%, transparent 79%),
+    radial-gradient(closest-side, var(--surface) 78%, transparent 79%),
     conic-gradient(var(--accent) calc(var(--goal-progress) * 1%), var(--line) 0);
 }
 
@@ -659,13 +588,5 @@
   .allocRows li {
     gap: var(--mobile-card-space);
     font-size: var(--t-sm);
-  }
-  .head {
-    gap: var(--mobile-card-space);
-    font-size: var(--t-xs);
-  }
-  .chip {
-    max-width: 100%;
-    font-size: var(--t-xs);
   }
 }

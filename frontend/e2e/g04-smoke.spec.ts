@@ -9,12 +9,12 @@ test("G04 smoke: retired v1 entry redirects to the native UI", async ({ page }) 
   await page.goto("/v1");
   expect((await months).ok()).toBe(true);
   await expect(page).toHaveURL(/\/v2$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Мои финансы" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Обзор" })).toBeVisible();
   await expect(page.getByRole("main")).toHaveAttribute("aria-busy", "false");
 
-  await page.getByRole("link", { name: "Капитал", exact: true }).click();
+  await page.getByRole("link", { name: "Портфель", exact: true }).click();
   await expect(page).toHaveURL(/\/v2\/capital$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Капитал" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Портфель" })).toBeVisible();
   await expect(page.getByRole("main")).toHaveAttribute("aria-busy", "false");
 
   // Capture the body as soon as it arrives; Chromium may discard it during navigation.
@@ -71,7 +71,7 @@ test("G04 smoke: broker accounts are ready after returning to the month", async 
   await page.goto(url);
   await openBrokerReview(page, account.id);
 
-  await page.getByRole("link", { name: "Капитал", exact: true }).click();
+  await page.getByRole("link", { name: "Портфель", exact: true }).click();
   await expect(page).toHaveURL(/\/v2\/capital$/);
   await page.goBack();
   await expect(page).toHaveURL((value) => value.pathname + value.search === url);

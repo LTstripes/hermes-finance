@@ -404,7 +404,7 @@ test("ui-v2 Income and plans desktop: passive figures, bars, ladder and planning
   const evidence = await installIncomeApi(page);
   await page.goto("/v2/income");
   expect(evidence.errors, evidence.errors.join(" | ")).toEqual([]);
-  await expect(page.getByRole("heading", { level: 1, name: "Доход и планы" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Доходы" })).toBeVisible();
   const figures = page.getByRole("region", { name: "Главные показатели дохода" });
   await expect(figures.getByTestId("income-selected-actual")).toHaveText("17 500 ₽");
   await expect(page.getByTestId("income-average")).toHaveText("15 300 ₽");

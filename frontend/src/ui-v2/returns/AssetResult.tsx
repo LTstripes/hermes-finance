@@ -1,3 +1,4 @@
+import { Segmented } from "../SelectionIndicator";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { StatementReturns, type StatementMonth } from "./StatementReturns";
@@ -236,8 +237,8 @@ export default function AssetResult() {
         <UiV2Tabs
           label="Разделы доходности"
           tabs={[
-            { label: "Обзор", to: "/v2/returns?view=overview", active: false },
-            { label: "Портфель", to: location.pathname + location.search, active: true },
+            { label: "По счетам", to: "/v2/returns?view=overview", active: false },
+            { label: "По составу", to: location.pathname + location.search, active: true },
             { label: "По месяцам", to: "/v2/returns/account", active: false },
           ]}
         />
@@ -251,7 +252,7 @@ export default function AssetResult() {
               apply={(a, b) => change({ start: a ? [a] : [], end: b ? [b] : [] })}
             />
           </div>
-          <fieldset className={sheet.segmented} aria-label="Состав портфеля">
+          <Segmented aria-label="Состав портфеля">
             {Object.entries(portfolioModes).map(([key, label]) => (
               <button
                 key={key}
@@ -262,7 +263,7 @@ export default function AssetResult() {
                 {label}
               </button>
             ))}
-          </fieldset>
+          </Segmented>
           {mode === "custom" && (
             <>
               <fieldset className={styles.filters}>

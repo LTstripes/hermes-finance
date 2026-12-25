@@ -23,7 +23,7 @@ export function ClosedReportTitle({
       {month ? (
         <span className={styles.chip} data-context="current" data-testid="v2-report-context">
           <span className={styles.visuallyHidden}>Закрытый отчёт: </span>
-          {formatMonth(month.year, month.month)} закрыт · снимок {formatDate(month.snapshot_date)}
+          {formatMonth(month.year, month.month)} · закрыт · снимок {formatDate(month.snapshot_date)}
         </span>
       ) : null}
       {links ? <span className={styles.titleLinks}>{links}</span> : null}

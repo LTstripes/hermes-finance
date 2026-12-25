@@ -5,11 +5,11 @@ import {
   CartesianGrid,
   ReferenceDot,
   ReferenceLine,
-  Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
 import type { Goal, GoalPlanWithBase } from "../api/goals";
+import { ChartSelection } from "../components/charts/ChartSelection";
 import { CssResponsiveContainer } from "../components/charts/CssResponsiveContainer";
 import { formatDate, formatMoney } from "../lib/format";
 import { moneyToChartNumber } from "../lib/money";
@@ -50,104 +50,128 @@ export function GoalPlanChart({ plan, goal }: { plan: GoalPlanWithBase; goal: Go
           <strong>{formatMoney(end.capital)}</strong>
         </span>
       </figcaption>
-      <CssResponsiveContainer height={260}>
-        <AreaChart data={data} margin={{ left: 0, right: 15, top: 35, bottom: 8 }}>
-          <defs>
-            <linearGradient id={fillId} x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.2} />
-              <stop offset="100%" stopColor="var(--accent)" stopOpacity={0} />
-            </linearGradient>
-          </defs>
-          <CartesianGrid stroke="var(--line-2)" vertical={false} />
-          <XAxis
-            dataKey="time"
-            type="number"
-            scale="time"
-            domain={[start.time, domainEnd]}
-            ticks={dates}
-            tickFormatter={(value: number) =>
-              new Intl.DateTimeFormat("ru-RU", { month: "short", year: "numeric", timeZone: "UTC" })
-                .format(value)
-                .replace(/\s*г\.$/, "")
-            }
-            tick={tick}
-            axisLine={false}
-            tickLine={false}
-            tickMargin={10}
-            minTickGap={16}
-          />
-          <YAxis
-            tick={tick}
-            tickFormatter={rubleAxisTick}
-            width={60}
-            axisLine={false}
-            tickLine={false}
-            domain={["auto", "auto"]}
-          />
-          <Tooltip
-            content={({ active, payload }) => {
-              const point = payload?.[0]?.payload as (typeof data)[number] | undefined;
-              return active && point ? (
-                <div className="goal-plan-tooltip">
-                  {formatDate(point.date)}
-                  <strong>{formatMoney(point.capital)}</strong>
-                </div>
-              ) : null;
-            }}
-          />
-          <ReferenceLine
-            y={target}
-            ifOverflow="extendDomain"
-            stroke="var(--muted)"
-            strokeDasharray="5 5"
-            label={{
-              value: `Цель ${formatMoney(goal.target_value.amount)}`,
-              position: "insideTopLeft",
-              ...tick,
-            }}
-          />
-          {showDeadline ? (
-            <ReferenceLine
-              x={deadline}
-              stroke="var(--faint)"
-              strokeDasharray="3 3"
-              label={{ value: "Срок", position: "insideTopRight", ...tick }}
-            />
-          ) : null}
-          <Area
-            type="linear"
-            dataKey="value"
-            stroke="var(--accent)"
-            strokeWidth={2.5}
-            fill={`url(#${fillId})`}
-            isAnimationActive={false}
-          />
-          <ReferenceDot
-            x={start.time}
-            y={start.value}
-            r={4}
-            fill="var(--surface)"
-            stroke="var(--accent)"
-            strokeWidth={2}
-          />
-          {achievement ? (
-            <ReferenceDot
-              x={achievement.time}
-              y={achievement.value}
-              r={5}
-              fill="var(--pos)"
-              stroke="var(--surface)"
-              strokeWidth={2}
-              label={{
-                value: "Достигнете",
-                position: "top",
-                fill: "var(--pos)",
-                fontSize: "var(--t-xs)",
-              }}
-            />
-          ) : null}
-        </AreaChart>
-      </CssResponsiveContainer>
+      <ChartSelection
+        label="Прогноз капитала"
+        inset={{ left: 60, right: 15, top: 35, bottom: 38 }}
+        marks={data.map((point) => ({
+          key: point.date,
+          label: formatDate(point.date),
+          x: domainEnd === start.time ? 0.5 : (point.time - start.time) / (domainEnd - start.time),
+          content: (
+            <>
+              <span>{formatDate(point.date)} · прогноз</span>
+              <strong>{formatMoney(point.capital)}</strong>
+            </>
+          ),
+        }))}
+      >
+        {(active) => (
+          <CssResponsiveContainer height={260}>
+            <AreaChart
+              accessibilityLayer={false}
+              data={data}
+              margin={{ left: 0, right: 15, top: 35, bottom: 8 }}
+            >
+              <defs>
+                <linearGradient id={fillId} x1="0" x2="0" y1="0" y2="1">
+                  <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.2} />
+                  <stop offset="100%" stopColor="var(--accent)" stopOpacity={0} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid stroke="var(--line-2)" vertical={false} />
+              <XAxis
+                dataKey="time"
+                type="number"
+                scale="time"
+                domain={[start.time, domainEnd]}
+                ticks={dates}
+                tickFormatter={(value: number) =>
+                  new Intl.DateTimeFormat("ru-RU", {
+                    month: "short",
+                    year: "numeric",
+                    timeZone: "UTC",
+                  })
+                    .format(value)
+                    .replace(/\s*г\.$/, "")
+                }
+                tick={tick}
+                axisLine={false}
+                tickLine={false}
+                tickMargin={10}
+                minTickGap={16}
+              />
+              <YAxis
+                tick={tick}
+                tickFormatter={rubleAxisTick}
+                width={60}
+                axisLine={false}
+                tickLine={false}
+                domain={["auto", "auto"]}
+              />
+              {data[active] && (
+                <ReferenceDot
+                  x={data[active].time}
+                  y={data[active].value}
+                  r={4}
+                  fill="var(--accent)"
+                  stroke="var(--surface)"
+                />
+              )}
+              <ReferenceLine
+                y={target}
+                ifOverflow="extendDomain"
+                stroke="var(--muted)"
+                strokeDasharray="5 5"
+                label={{
+                  value: `Цель ${formatMoney(goal.target_value.amount)}`,
+                  position: "insideTopLeft",
+                  ...tick,
+                }}
+              />
+              {showDeadline ? (
+                <ReferenceLine
+                  x={deadline}
+                  stroke="var(--faint)"
+                  strokeDasharray="3 3"
+                  label={{ value: "Срок", position: "insideTopRight", ...tick }}
+                />
+              ) : null}
+              <Area
+                type="linear"
+                dataKey="value"
+                stroke="var(--accent)"
+                strokeWidth={2.5}
+                fill={`url(#${fillId})`}
+                isAnimationActive={false}
+              />
+              <ReferenceDot
+                x={start.time}
+                y={start.value}
+                r={4}
+                fill="var(--surface)"
+                stroke="var(--accent)"
+                strokeWidth={2}
+              />
+              {achievement ? (
+                <ReferenceDot
+                  x={achievement.time}
+                  y={achievement.value}
+                  r={5}
+                  fill="var(--pos)"
+                  stroke="var(--surface)"
+                  strokeWidth={2}
+                  label={{
+                    value: "Достигнете",
+                    position: "top",
+                    fill: "var(--pos)",
+                    fontSize: "var(--t-xs)",
+                  }}
+                />
+              ) : null}
+            </AreaChart>
+          </CssResponsiveContainer>
+        )}
+      </ChartSelection>
       {goal.target_date ? (
         <p className="goal-plan-note">Срок цели · {formatDate(goal.target_date)}</p>
       ) : null}

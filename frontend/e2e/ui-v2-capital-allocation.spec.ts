@@ -174,7 +174,7 @@ for (const viewport of [{ name: "desktop", width: 1366, height: 900 }]) {
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
     await syntheticApi(page);
     await page.goto("/v2/capital/allocation?month=2");
-    await expect(page.getByRole("heading", { level: 1, name: "Капитал" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Портфель" })).toBeVisible();
     await expect(page.getByLabel("Отчётный месяц")).toHaveValue("2");
     const classes = page
       .locator("details")

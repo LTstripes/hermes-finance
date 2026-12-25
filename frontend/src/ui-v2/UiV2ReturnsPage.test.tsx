@@ -1456,7 +1456,7 @@ test("composition remembers the mode and scope, and keeps independent zero and u
   setup();
   expect(await screen.findByLabelText("Вклады")).toBeChecked();
   expect(screen.getByTestId("location")).toHaveTextContent("asset_class=deposit");
-  fireEvent.click(screen.getByRole("link", { name: "Обзор" }));
+  fireEvent.click(screen.getByRole("link", { name: "По счетам" }));
   const custom = await screen.findByRole("link", { name: "Свой состав" });
   expect(custom.getAttribute("href")).toContain("asset_class=deposit");
   fireEvent.click(custom);

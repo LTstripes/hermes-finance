@@ -1,6 +1,7 @@
+import { Segmented } from "./SelectionIndicator";
 import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type Ref, useMemo, useState } from "react";
+import { type ReactNode, type Ref, useEffect, useMemo, useRef, useState } from "react";
 import { useNearViewport } from "./useNearViewport";
 import { Link, useLocation, useSearchParams } from "react-router";
 
@@ -59,7 +60,6 @@ import sheet from "./ReportSheet.module.css";
 import capitalStyles from "./UiV2Capital.module.css";
 import { UiV2Shell } from "./UiV2Shell";
 import { isQueryReady, UiV2Loading, UiV2Notice, UiV2WidgetState } from "./UiV2StateBlocks";
-import { UiV2Tabs } from "./UiV2Tabs";
 import { moneyDeltaText, moneyText as money, moneyTone } from "./valueFormat";
 import { wholeMoneyText as whole, wholeMoneyDeltaText as wholeDelta } from "./wholeMoney";
 
@@ -280,7 +280,7 @@ function CompositionOverTime({
           Состав по закрытым отчётам
         </p>
         <div className={sheet.sectionActions}>
-          <fieldset className={sheet.segmented} aria-label="Показатель состава">
+          <Segmented aria-label="Показатель состава">
             <button
               aria-pressed={mode === "amount"}
               onClick={() => setMode("amount")}
@@ -291,8 +291,8 @@ function CompositionOverTime({
             <button aria-pressed={mode === "share"} onClick={() => setMode("share")} type="button">
               Доли
             </button>
-          </fieldset>
-          <fieldset className={sheet.segmented} aria-label="Период состава">
+          </Segmented>
+          <Segmented aria-label="Период состава">
             {([3, 12, "all"] as const).map((value) => (
               <button
                 aria-pressed={window === value}
@@ -303,7 +303,7 @@ function CompositionOverTime({
                 {value === 3 ? "3 мес" : value === 12 ? "12 мес" : "Всё"}
               </button>
             ))}
-          </fieldset>
+          </Segmented>
         </div>
       </div>
       {!ready ? (
@@ -326,15 +326,9 @@ function CompositionOverTime({
   );
 }
 
-function CapitalChange({ comparison }: { comparison: ClosedReportComparison | undefined }) {
-  const change = comparison?.capital_change;
-  if (
-    !comparison?.current ||
-    !change ||
-    change.reporting_month_id !== comparison?.current?.reporting_month_id ||
-    change.previous_reporting_month_id !== (comparison?.previous?.reporting_month_id ?? null)
-  )
-    return null;
+function CapitalChange({ comparison }: { comparison: ClosedReportComparison }) {
+  const change = comparison.capital_change;
+  if (!comparison.current || !change) return null;
   const flow = change.flow_breakdown;
   if (flow) {
     const month = `${comparison.current.year}-${String(comparison.current.month).padStart(2, "0")}`;
@@ -927,7 +921,7 @@ export default function UiV2CapitalPage() {
     queryFn: ({ signal }) => listMonths(signal),
   });
   const months = useMemo(() => sortReportingMonths(monthsQuery.data ?? []), [monthsQuery.data]);
-  const { latestClosed, newestDraft: newerDraft } = selectNewestDraftAfterLatestClosed(months);
+  const { latestClosed } = selectNewestDraftAfterLatestClosed(months);
   const closedId = latestClosed?.id ?? null;
   const closed = closedId !== null;
   const previousClosedId = months.filter((month) => month.status === "closed")[1]?.id ?? null;
@@ -1002,11 +996,44 @@ export default function UiV2CapitalPage() {
   const explanation = useNearViewport(
     comparisonReady && !compositionQuery.isPending && !accountsQuery.isPending,
   );
+  const { hash, search } = useLocation();
+  const allocationQuery = new URLSearchParams(search);
+  if (latestClosed && !allocationQuery.has("month"))
+    allocationQuery.set("month", String(latestClosed.id));
+  const showChange = hash === "#capital-change-title";
   const capitalChangeQuery = useQuery({
-    enabled: explanation.near && closed && monthsReady && comparisonReady,
+    enabled: (showChange || explanation.near) && closed && monthsReady && comparisonReady,
     queryKey: queryKeys.closedReportComparison,
     queryFn: ({ signal }) => getClosedReportComparison(signal),
   });
+  const change =
+    comparisonReady &&
+    isQueryReady(capitalChangeQuery) &&
+    capitalChangeQuery.data?.comparison_basis === "latest_closed_to_previous_closed" &&
+    capitalChangeQuery.data.current?.reporting_month_id === closedId &&
+    (capitalChangeQuery.data.previous?.reporting_month_id ?? null) === previousClosedId &&
+    capitalChangeQuery.data.capital_change?.reporting_month_id === closedId &&
+    capitalChangeQuery.data.capital_change?.previous_reporting_month_id === previousClosedId
+      ? capitalChangeQuery.data
+      : undefined;
+  const loadingChange =
+    comparisonQuery.isFetching || (comparisonReady && capitalChangeQuery.isFetching);
+  const lastHash = useRef(hash);
+  useEffect(() => {
+    if (!monthsReady || (showChange && loadingChange)) return;
+    if (showChange) {
+      const heading = document.getElementById("capital-change-title");
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+        heading.scrollIntoView?.({ block: "start" });
+      }
+    } else if (!hash && lastHash.current === "#capital-change-title") {
+      document.getElementById("v2-main")?.scrollIntoView?.({ block: "start" });
+    }
+    lastHash.current = hash;
+  }, [showChange, loadingChange, hash, monthsReady]);
+
   const cashReady =
     accountsReady && isQueryReady(cashQuery) && rowsMatchMonth(cashQuery.data, closedId);
   const depositsReady =
@@ -1083,17 +1110,26 @@ export default function UiV2CapitalPage() {
         {accountsReady ? (
           <CapitalDraftValuation months={months} accounts={accountsQuery.data ?? []} />
         ) : null}
-        <CapitalChange
-          comparison={
-            comparisonReady &&
-            isQueryReady(capitalChangeQuery) &&
-            capitalChangeQuery.data?.comparison_basis === "latest_closed_to_previous_closed" &&
-            capitalChangeQuery.data.current?.reporting_month_id === closedId &&
-            (capitalChangeQuery.data.previous?.reporting_month_id ?? null) === previousClosedId
-              ? capitalChangeQuery.data
-              : undefined
-          }
-        />
+        {change ? (
+          <CapitalChange comparison={change} />
+        ) : showChange ? (
+          <div id="capital-change-title">
+            {loadingChange ? (
+              <UiV2Loading label="Загружаем изменение капитала…" />
+            ) : (
+              <UiV2WidgetState
+                title={
+                  comparisonQuery.isError || capitalChangeQuery.isError
+                    ? "Не удалось загрузить изменение капитала"
+                    : "Нет данных для сравнения месяцев"
+                }
+                retry={() =>
+                  void (comparisonReady ? capitalChangeQuery.refetch() : comparisonQuery.refetch())
+                }
+              />
+            )}
+          </div>
+        ) : null}
         <SheetSection
           sectionRef={explanation.ref}
           eyebrow="Структура · ликвидные активы"
@@ -1158,23 +1194,22 @@ export default function UiV2CapitalPage() {
       busy={!monthsReady}
       header={
         <>
-          <ClosedReportTitle month={latestClosed} title="Капитал" />
-          {latestClosed ? (
-            <Link to={monthReturnsPath(latestClosed)}>Доходность за месяц →</Link>
-          ) : null}
-          <UiV2Tabs
-            label="Капитал"
-            tabs={[
-              { label: "Обзор", to: "/v2/capital", active: true },
-              { label: "Распределение", to: "/v2/capital/allocation", active: false },
-            ]}
+          <ClosedReportTitle
+            title="Портфель"
+            month={monthsReady ? latestClosed : null}
+            links={
+              <>
+                <Link
+                  to={`/v2/capital/allocation${allocationQuery.size ? "?" + allocationQuery : ""}`}
+                >
+                  Распределение
+                </Link>
+                {latestClosed && (
+                  <Link to={monthReturnsPath(latestClosed)}>Доходность за месяц →</Link>
+                )}
+              </>
+            }
           />
-          {newerDraft ? (
-            <p className={sheet.draftNote} data-testid="capital-draft-note">
-              {formatMonth(newerDraft.year, newerDraft.month)} ещё не закрыт — картина остаётся по
-              последнему закрытому отчёту. <Link to="/v2">Черновик месяца в «Мои финансы» →</Link>
-            </p>
-          ) : null}
         </>
       }
     >

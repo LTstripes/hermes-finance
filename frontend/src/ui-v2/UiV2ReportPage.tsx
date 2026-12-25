@@ -1,3 +1,4 @@
+import { Segmented } from "./SelectionIndicator";
 import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
@@ -126,14 +127,14 @@ function CompositionBlock({
   return (
     <Panel
       action={
-        <fieldset className={styles.segmented} aria-label="Показатель состава отчёта">
+        <Segmented aria-label="Показатель состава отчёта">
           <button aria-pressed={mode === "amount"} onClick={() => setMode("amount")} type="button">
             Суммы
           </button>
           <button aria-pressed={mode === "share"} onClick={() => setMode("share")} type="button">
             Доли
           </button>
-        </fieldset>
+        </Segmented>
       }
       eyebrow="Состав закрытого отчёта"
       id="report-composition-title"
@@ -230,7 +231,7 @@ function HistoryBlock({
     <Panel
       action={
         <div className={reportStyles.controls}>
-          <fieldset className={styles.segmented} aria-label="Показатель истории">
+          <Segmented aria-label="Показатель истории">
             <button
               aria-pressed={mode === "amount"}
               onClick={() => setMode("amount")}
@@ -241,8 +242,8 @@ function HistoryBlock({
             <button aria-pressed={mode === "share"} onClick={() => setMode("share")} type="button">
               Доли
             </button>
-          </fieldset>
-          <fieldset className={styles.segmented} aria-label="Период истории">
+          </Segmented>
+          <Segmented aria-label="Период истории">
             {HISTORY_WINDOWS.map((value) => (
               <button
                 aria-pressed={window === value}
@@ -253,7 +254,7 @@ function HistoryBlock({
                 {historyWindowLabel(value)}
               </button>
             ))}
-          </fieldset>
+          </Segmented>
         </div>
       }
       eyebrow="Место в истории"
@@ -525,14 +526,14 @@ export default function UiV2ReportPage() {
     content = (
       <UiV2Notice title="Отчёт не найден">
         Такого отчёта в архиве нет. <Link to={REPORTS_PATH}>Все отчёты →</Link> ·{" "}
-        <Link to="/v2">Мои финансы →</Link>
+        <Link to="/v2">Обзор →</Link>
       </UiV2Notice>
     );
   } else if (target.kind === "draft") {
     content = (
       <UiV2Notice title="Этот месяц ещё не закрыт">
         {formatMonth(target.month.year, target.month.month)} — черновик, не исторический отчёт.{" "}
-        <Link to="/v2">Мои финансы →</Link> ·{" "}
+        <Link to="/v2">Обзор →</Link> ·{" "}
         <Link to={`/v2/close?month=${target.month.id}&step=final_review_close`}>
           Закрытие месяца →
         </Link>
@@ -541,9 +542,9 @@ export default function UiV2ReportPage() {
   } else if (target.kind === "current") {
     content = (
       <UiV2Notice title="Это текущий отчёт">
-        {formatMonth(target.month.year, target.month.month)} — последний закрытый отчёт: он открыт в
-        «Мои финансы» и не показывается как история. <Link to="/v2">Мои финансы →</Link> ·{" "}
-        <Link to="/v2/capital">Капитал →</Link> · <Link to={REPORTS_PATH}>Все отчёты →</Link>
+        {formatMonth(target.month.year, target.month.month)} — последний закрытый отчёт. Он доступен
+        в разделе «Обзор». <Link to="/v2">Обзор →</Link> · <Link to="/v2/capital">Портфель →</Link>{" "}
+        · <Link to={REPORTS_PATH}>Все отчёты →</Link>
       </UiV2Notice>
     );
   } else if (!compositionReady) {
@@ -574,8 +575,8 @@ export default function UiV2ReportPage() {
                 Последний закрытый месяц: {formatMonth(latestClosed.year, latestClosed.month)} →
               </Link>
             ) : null}
-            <Link to="/v2">Мои финансы</Link>
-            <Link to="/v2/capital">Капитал</Link>
+            <Link to="/v2">Обзор</Link>
+            <Link to="/v2/capital">Портфель</Link>
           </span>
         </UiV2ReportContext>
         <p className={reportStyles.caveat} data-testid="report-methodology-caveat">

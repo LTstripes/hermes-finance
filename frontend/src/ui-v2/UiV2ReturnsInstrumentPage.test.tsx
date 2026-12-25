@@ -1534,7 +1534,7 @@ test("Capital entry highlights exact identity but keeps both accounts and its Ba
   );
   expect(screen.getByRole("link", { name: "Учебный счёт Б" })).toBeVisible();
   expect(fetch).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole("button", { name: "К капиталу" }));
+  fireEvent.click(screen.getByRole("button", { name: "К портфелю" }));
   expect(screen.getByTestId("location")).toHaveTextContent("/v2/capital?month=91");
 });
 

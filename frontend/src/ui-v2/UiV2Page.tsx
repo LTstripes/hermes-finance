@@ -1,3 +1,4 @@
+import { Segmented } from "./SelectionIndicator";
 import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { useQuery } from "@tanstack/react-query";
 import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
@@ -22,14 +23,13 @@ import type {
 import { isGuidedCloseStepId } from "../components/month-close/navigation";
 import { PortfolioCoverageNote } from "../components/PortfolioCoverageNote";
 import { HelpTip } from "../components/ui";
-import { formatDate, formatMonth, shortMonthLabel } from "../lib/format";
+import { formatMonth, shortMonthLabel } from "../lib/format";
 import { moneySharePercent, moneyToChartNumber, toKopecks } from "../lib/money";
 import { queryKeys } from "../queryClient";
 import { classMeta } from "./assetClasses";
 import { CapitalGrowthHistory } from "./CapitalGrowthHistory";
 import { uiV2GoalsPath } from "./goalRoute";
 import {
-  monthWorkspacePath,
   reportIndex,
   selectNewestDraftAfterLatestClosed,
   sortReportingMonths,
@@ -49,6 +49,8 @@ import {
   type WaterfallStep,
 } from "./UiV2HomeCharts";
 import pageStyles from "./UiV2Page.module.css";
+import { ClosedReportTitle } from "./ClosedReportTitle";
+import { UiV2MonthPlate } from "./UiV2MonthPlate";
 import { UiV2Shell } from "./UiV2Shell";
 import { isQueryReady, UiV2Notice, UiV2WidgetState } from "./UiV2StateBlocks";
 import { accountingStartLabel, comparedToLabel } from "./uiV2Copy";
@@ -110,47 +112,37 @@ function AverageHelp({ average }: { average: PassiveIncomeAverage }) {
   );
 }
 
-function DraftAction({ draft }: { draft: ReportingMonth }) {
+function DraftPlate({ draft }: { draft: ReportingMonth }) {
   const workflowQuery = useMonthCloseWorkflow(draft.id);
   const ready = isQueryReady(workflowQuery);
   const workflow = ready ? workflowQuery.data : undefined;
   const valid =
     workflow?.contract_version === "monthly_close_workflow_v1" &&
     workflow.month.id === draft.id &&
-    workflow.month.status === "draft";
+    workflow.month.status === "draft" &&
+    workflow.month.year === draft.year &&
+    workflow.month.month === draft.month &&
+    workflow.month.snapshot_date === draft.snapshot_date;
   const recommended =
     valid && isGuidedCloseStepId(workflow.recommended_step_id)
       ? workflow.recommended_step_id
       : null;
 
-  if (workflowQuery.isError) {
-    return (
-      <div className={pageStyles.draftAction} data-state="unavailable">
-        <span>{formatMonth(draft.year, draft.month)} ещё не закрыт</span>
-        <button onClick={() => void workflowQuery.refetch()} type="button">
-          Проверить снова
-        </button>
-      </div>
-    );
-  }
-  if (!ready) {
-    return (
-      <div className={pageStyles.draftAction} data-state="loading" role="status">
-        Проверяем незакрытый {formatMonth(draft.year, draft.month).toLocaleLowerCase("ru-RU")}…
-      </div>
-    );
-  }
-  if (!recommended) return null;
-
   return (
-    <Link
-      className={pageStyles.draftAction}
-      data-testid="v2-draft-action"
-      to={monthWorkspacePath(draft.id, recommended)}
-    >
-      <span>{formatMonth(draft.year, draft.month)} ещё не закрыт</span>
-      <strong>Продолжить →</strong>
-    </Link>
+    <>
+      <UiV2MonthPlate
+        recommendation={recommended ? { id: draft.id, step: recommended } : undefined}
+      />
+      {workflowQuery.isError && (
+        <button
+          className={pageStyles.retryStep}
+          type="button"
+          onClick={() => void workflowQuery.refetch()}
+        >
+          Проверить следующий шаг
+        </button>
+      )}
+    </>
   );
 }
 
@@ -327,7 +319,7 @@ function CapitalHero({
               </span>
             ) : null}
           </span>
-          <fieldset className={styles.segmented} aria-label="Период динамики капитала">
+          <Segmented aria-label="Период динамики капитала">
             {([3, 12, "all"] as const).map((value) => (
               <button
                 aria-label={value === 3 ? "3 месяца" : value === 12 ? "12 месяцев" : "Всё время"}
@@ -339,7 +331,7 @@ function CapitalHero({
                 {value === 3 ? "3 мес" : value === 12 ? "12 мес" : "Всё"}
               </button>
             ))}
-          </fieldset>
+          </Segmented>
         </div>
         {!historyReady ? (
           <UiV2WidgetState retry={retryHistory} />
@@ -551,7 +543,7 @@ function AllocationBlock({
       <BlockHead
         aside={
           <Link className={styles.link} to="/v2/capital">
-            Капитал →
+            Портфель →
           </Link>
         }
         id="composition-title"
@@ -624,6 +616,7 @@ function ChangeBlock({
       kind: "start",
       value: moneyToChartNumber(previous.liquid_capital_net.amount),
       text: shortWholeRub(previous.liquid_capital_net.amount),
+      detail: money(previous.liquid_capital_net),
     });
     const push = (key: string, label: string, chartLabel: string, amount: MoneyValue) => {
       const value = moneyToChartNumber(amount.amount);
@@ -634,6 +627,7 @@ function ChangeBlock({
         kind: "step",
         value,
         text: shortWholeRub(amount.amount, true),
+        detail: moneyDeltaText(amount),
       });
     };
     for (const item of explanation.residual_asset_class_deltas) {
@@ -649,6 +643,7 @@ function ChangeBlock({
         kind: "step",
         value,
         text: shortWholeRub(pair.net_contribution_delta.amount, true),
+        detail: moneyDeltaText(pair.net_contribution_delta),
       });
     }
     steps.push({
@@ -657,6 +652,7 @@ function ChangeBlock({
       kind: "end",
       value: moneyToChartNumber(current.liquid_capital_net.amount),
       text: shortWholeRub(current.liquid_capital_net.amount),
+      detail: money(current.liquid_capital_net),
     });
   }
   return (
@@ -676,7 +672,6 @@ function ChangeBlock({
       ) : (
         <>
           <div
-            aria-hidden="true"
             className={styles.chart}
             data-step-count={steps.length}
             data-testid="v2-capital-waterfall"
@@ -913,7 +908,6 @@ export default function UiV2Page() {
   } else if (!latestClosed) {
     content = (
       <>
-        {newerDraft ? <DraftAction draft={newerDraft} /> : null}
         <UiV2Notice title="Закрой первый отчёт">
           <Link to="/v2/close">Закрой первый месяц →</Link>
         </UiV2Notice>
@@ -922,7 +916,6 @@ export default function UiV2Page() {
   } else {
     content = (
       <>
-        {newerDraft ? <DraftAction draft={newerDraft} /> : null}
         <CapitalHero
           growth={growth}
           capitalGoal={capitalGoal}
@@ -970,22 +963,8 @@ export default function UiV2Page() {
     <UiV2Shell
       active="home"
       busy={loading}
-      header={
-        <div className={styles.head}>
-          <h1>Мои финансы</h1>
-          {latestClosed ? (
-            <span className={styles.chip} data-testid="v2-report-context">
-              {formatMonth(latestClosed.year, latestClosed.month)} · закрыт · снимок{" "}
-              {formatDate(latestClosed.snapshot_date)}
-            </span>
-          ) : null}
-          {latestClosed ? (
-            <Link className={styles.link} to="/v2/reports">
-              Все месяцы →
-            </Link>
-          ) : null}
-        </div>
-      }
+      monthPlate={monthsReady && newerDraft ? <DraftPlate draft={newerDraft} /> : undefined}
+      header={<ClosedReportTitle title="Обзор" month={monthsReady ? latestClosed : null} />}
     >
       {content}
     </UiV2Shell>

@@ -80,7 +80,7 @@ describe("App", () => {
       "true",
     );
     expect(screen.getByRole("navigation", { name: "Основная навигация" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Мои финансы" })).toHaveAttribute("href", "/v2");
+    expect(screen.getByRole("link", { name: "Обзор" })).toHaveAttribute("href", "/v2");
   });
 
   it.each([
@@ -244,7 +244,7 @@ describe("App", () => {
     );
     await act(async () => finishMonths());
     await waitFor(() => expect(window.location.pathname + window.location.search).toBe(returns));
-    await screen.findByRole("link", { name: "Обзор" });
+    await screen.findByRole("link", { name: "По счетам" });
     await act(async () => window.history.back());
     await waitFor(() => expect(window.location.pathname + window.location.search).toBe(calendar));
     view.unmount();
@@ -468,10 +468,10 @@ describe("App", () => {
     render(<App />);
 
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Капитал" }, { timeout: 5_000 }),
+      await screen.findByRole("heading", { level: 1, name: "Портфель" }, { timeout: 5_000 }),
     ).toBeVisible();
     expect(await screen.findByLabelText("Отчётный месяц", {}, { timeout: 5_000 })).toHaveValue("1");
-    expect(screen.getByRole("link", { name: /^Обзор$/ })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: /^Состав$/ })).toHaveAttribute(
       "href",
       "/v2/capital?month=1",
     );
@@ -490,11 +490,13 @@ describe("App", () => {
 
     render(<App />);
 
-    expect(await screen.findByRole("heading", { level: 1, name: "Доход и планы" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Обзор" })).toHaveAttribute(
-      "href",
-      "/v2/income?month=1",
-    );
+    expect(await screen.findByRole("heading", { level: 1, name: "Доходы" })).toBeVisible();
+    expect(
+      within(screen.getByRole("navigation", { name: "Разделы дохода и планов" })).getByRole(
+        "link",
+        { name: "Обзор" },
+      ),
+    ).toHaveAttribute("href", "/v2/income?month=1");
   });
 
   it("registers the native Tax/IIS deep-link route with its selected report month", async () => {
@@ -537,8 +539,8 @@ describe("App", () => {
 
     render(<App />);
 
-    expect(await screen.findByRole("heading", { level: 1, name: "Доход и планы" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "← Доход и планы" })).toHaveAttribute(
+    expect(await screen.findByRole("heading", { level: 1, name: "Доходы" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "← Доходы" })).toHaveAttribute(
       "href",
       "/v2/income?month=1",
     );

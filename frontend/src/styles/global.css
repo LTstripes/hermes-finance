@@ -1723,14 +1723,70 @@ td.num {
   }
 }
 
+:where(button, a, summary, input, select, textarea, tbody tr) {
+  transition:
+    color var(--motion-action),
+    border-color var(--motion-action),
+    background-color var(--motion-action),
+    box-shadow var(--motion-action);
+}
+:where(button, summary, a):enabled:hover {
+  color: var(--accent);
+}
+:where(tbody tr:hover) {
+  background: var(--accent-soft);
+}
+:where(summary) {
+  cursor: pointer;
+}
+:where(summary:hover) {
+  color: var(--accent);
+}
+
+@keyframes reveal-content {
+  from {
+    opacity: 0.58;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(
+    #v2-main > :not(header, nav, dialog),
+    #v2-main details[open] > :not(summary),
+    .help-tip__bubble
+  ) {
+    animation: reveal-content var(--motion-tab);
+  }
+  :where(#v2-main button[aria-expanded="true"] svg) {
+    transition: transform var(--motion-action);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     scroll-behavior: auto !important;
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
+    transition: none !important;
+    animation: none !important;
   }
+}
+
+[data-chart-mark],
+.recharts-bar-rectangle path {
+  transition:
+    fill var(--motion-action),
+    opacity var(--motion-action);
+}
+button[data-preview="false"] [data-chart-mark] {
+  opacity: 0.55;
+}
+.recharts-cartesian-axis-tick-value {
+  fill: var(--muted);
 }
 
 .chart-tooltip {

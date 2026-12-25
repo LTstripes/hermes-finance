@@ -47,7 +47,7 @@ test("ui-v2: retired v1 entry redirects to the native UI without passive writes"
   const requests = await installReadOnlyApiFixtures(page);
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1, name: "Мои финансы" })).toBeVisible({
+  await expect(page.getByRole("heading", { level: 1, name: "Обзор" })).toBeVisible({
     timeout: 20_000,
   });
   await expect(page.getByRole("link", { name: /предыдущий интерфейс/ })).toHaveCount(0);
@@ -55,11 +55,11 @@ test("ui-v2: retired v1 entry redirects to the native UI without passive writes"
   await expect(page).toHaveURL(/\/v2$/);
   await page.reload();
   await expect(page).toHaveURL(/\/v2$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Мои финансы" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Обзор" })).toBeVisible();
 
   await page.goBack();
   await expect(page).toHaveURL(/\/$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Мои финансы" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Обзор" })).toBeVisible();
   await page.goForward();
   await expect(page).toHaveURL(/\/v2$/);
 
@@ -77,7 +77,7 @@ test("ui-v2: retains deep-link query and fragment on hard reload", async ({ page
 
   await page.goto(deepLink);
   await expectPathAndSearch(page, deepLink);
-  await expect(page.getByRole("heading", { level: 1, name: "Мои финансы" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Обзор" })).toBeVisible();
   await page.reload();
   await expectPathAndSearch(page, deepLink);
 });
@@ -91,7 +91,7 @@ test("ui-v2: failed lazy load can retry without a legacy escape", async ({ page 
   await expect(page.getByRole("link", { name: /UI v1/ })).toHaveCount(0);
   await page.unroute(chunk);
   await page.getByRole("button", { name: "Повторить загрузку" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "Мои финансы" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Обзор" })).toBeVisible();
 });
 
 test("ui-v2: keeps native Close visible and keyboard-operable on desktop", {
@@ -100,7 +100,7 @@ test("ui-v2: keeps native Close visible and keyboard-operable on desktop", {
   await installReadOnlyApiFixtures(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
-  const close = page.getByRole("complementary").getByRole("link", { name: /Месяц/i });
+  const close = page.getByRole("complementary").getByRole("link", { name: /^Рабочий месяц/i });
   await expect(close).toBeVisible();
   await expect(close).toHaveAttribute("href", /^\/v2\/close/);
   await close.focus();

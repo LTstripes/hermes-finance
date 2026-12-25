@@ -1,3 +1,4 @@
+import { Segmented } from "./SelectionIndicator";
 import { useAccountName } from "./returns/useAccountName";
 import { useReturnsPrefetch } from "./returns/useReturnsPrefetch";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -289,13 +290,13 @@ export default function UiV2ReturnsAccountPage() {
         <UiV2Tabs
           label="Разделы доходности"
           tabs={[
-            { label: "Обзор", to: "/v2/returns?view=overview", active: false },
-            { label: "Портфель", to: portfolioLink(), active: false },
+            { label: "По счетам", to: "/v2/returns?view=overview", active: false },
+            { label: "По составу", to: portfolioLink(), active: false },
             { label: "По месяцам", to: `/v2/returns/account?${params}`, active: true },
           ]}
         />
         <div className={styles.controls}>
-          <fieldset className={sheet.segmented} aria-label="Счета">
+          <Segmented aria-label="Счета">
             {currentAccount && !selectableAccounts.includes(currentAccount) && (
               <button
                 type="button"
@@ -343,7 +344,7 @@ export default function UiV2ReturnsAccountPage() {
                 {accountName(account.account_link, account.label)}
               </button>
             ))}
-          </fieldset>
+          </Segmented>
           <details className={styles.dates}>
             <summary>Свой интервал</summary>
             <form

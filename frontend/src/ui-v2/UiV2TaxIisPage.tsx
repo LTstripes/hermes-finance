@@ -538,7 +538,7 @@ export default function UiV2TaxIisPage() {
       active="income"
       busy={monthsLoading || plannerLoading}
       onRefresh={() => setRefreshSequence((sequence) => sequence + 1)}
-      header={<h1>Доход и планы</h1>}
+      header={<h1>Доходы</h1>}
     >
       <IncomeTabs active="tax" monthId={selectedMonthId} />
       <section className={styles.page}>
@@ -575,7 +575,7 @@ export default function UiV2TaxIisPage() {
             <span className={sharedStyles.loading}>Нет отчётных месяцев в списке.</span>
           )}
           <Link className={styles.backLink} to={incomeReturnTo}>
-            ← Доход и планы
+            ← Доходы
           </Link>
         </div>
 

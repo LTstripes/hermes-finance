@@ -79,6 +79,7 @@
 }
 
 .plot {
+  position: relative;
   display: flex;
   min-width: max-content;
   padding: 0;

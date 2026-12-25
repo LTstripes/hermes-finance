@@ -1,3 +1,5 @@
+import type { MouseEvent } from "react";
+import type { GuidedCloseStepId } from "../api/monthCloseWorkflow";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router";
 
@@ -13,9 +15,13 @@ import { isQueryReady } from "./UiV2StateBlocks";
 export function UiV2MonthPlate({
   loadStatus = true,
   workingStatus,
+  recommendation,
+  onNavigate,
 }: {
   loadStatus?: boolean;
   workingStatus?: MonthWorkingStatus;
+  recommendation?: { id: number; step: GuidedCloseStepId };
+  onNavigate?: (event: MouseEvent<HTMLAnchorElement>, to: string) => void;
 }) {
   const { pathname, search } = useLocation();
   const client = useQueryClient();
@@ -46,27 +52,43 @@ export function UiV2MonthPlate({
       : undefined;
   if (!status?.month) {
     return (
-      <Link aria-current={ariaCurrent} className={styles.monthPlate} to="/v2/close">
+      <Link
+        aria-current={ariaCurrent}
+        className={styles.monthPlate}
+        to="/v2/close"
+        onClick={(e) => onNavigate?.(e, "/v2/close")}
+      >
         <strong>Месяц</strong>
+        {statusQuery.isError && <span>Статус недоступен</span>}
       </Link>
     );
   }
   const { month } = status;
   const closed = month.status === "closed";
   const title = formatMonth(month.year, month.month);
+  const step = !closed && recommendation?.id === month.id ? recommendation.step : undefined;
+  const to = monthWorkspacePath(month.id, step);
   const progress = `${status.completed_steps} из ${status.total_steps} шагов`;
   const state = closed ? `Закрыт · снимок ${formatDate(month.snapshot_date)}` : progress;
   return (
     <Link
       aria-current={ariaCurrent}
-      aria-label={`Рабочий месяц: ${title}, ${state}`}
+      aria-label={`Рабочий месяц: ${title}, ${state}. ${closed ? "Открыть" : "Продолжить"}`}
       className={styles.monthPlate}
-      to={monthWorkspacePath(month.id)}
+      to={to}
+      onClick={(e) => onNavigate?.(e, to)}
+      data-testid={step ? "v2-draft-action" : undefined}
     >
       <span className={styles.monthPlateLabel}>Рабочий месяц</span>
       <strong>{title}</strong>
+      {!closed && status.total_steps > 0 && (
+        <progress aria-hidden="true" max={status.total_steps} value={status.completed_steps} />
+      )}
       <span className={styles.monthPlateStatus} data-state={closed ? "closed" : "progress"}>
         {state}
+      </span>
+      <span className={styles.next}>
+        {closed ? "Открыть" : "Продолжить"} <span aria-hidden="true">→</span>
       </span>
       <span className={styles.monthPlateCompact} aria-hidden="true">
         {title} · {closed ? "Закрыт" : progress}

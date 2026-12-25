@@ -1,0 +1,63 @@
+.segmented {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 3px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--line-2);
+}
+
+.segmented :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 4px 11px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font: 500 var(--t-sm) / 1.4 var(--f-ui);
+  text-decoration: none;
+}
+
+.segmented :is(button, a):hover {
+  color: var(--accent);
+  background: var(--accent-ring);
+}
+
+.segmented :is([aria-pressed="true"], [aria-current="page"]) {
+  color: var(--accent);
+  background: var(--surface);
+  box-shadow: var(--shadow-soft);
+}
+
+.segmented[data-selection] [aria-pressed="true"] {
+  background: transparent;
+  box-shadow: none;
+}
+
+.segmented[data-selection]::before {
+  content: "";
+  position: absolute;
+  top: var(--selection-top);
+  left: var(--selection-left);
+  width: var(--selection-width);
+  height: var(--selection-height);
+  z-index: -1;
+  background: var(--surface);
+  border-radius: var(--r-sm);
+  box-shadow: var(--shadow-soft);
+  transition:
+    left var(--motion-tab),
+    top var(--motion-tab),
+    width var(--motion-tab),
+    height var(--motion-tab);
+}

@@ -5,11 +5,12 @@ import {
   useIsFetching,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useRef } from "react";
 import { Link, useLocation } from "react-router";
 import { subscribeApiWrites } from "../api/client";
 import type { MonthWorkingStatus } from "../api/types";
-import { Button } from "../components/ui";
+import { UiV2Tabs } from "./UiV2Tabs";
+import { ThemeButton } from "./ThemeButton";
 import { queryKeys } from "../queryClient";
 import { headlineKey, isUnfilteredOverviewParams, overviewQuery } from "./returns/overall";
 
@@ -24,13 +25,13 @@ export type UiV2Section = "home" | "capital" | "returns" | "data" | "income" | "
 const NATIVE_SECTIONS: Array<{ id: UiV2Section; label: string; icon: ReactNode; to: string }> = [
   {
     id: "home",
-    label: "Мои финансы",
+    label: "Обзор",
     icon: <path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />,
     to: "/v2",
   },
   {
     id: "capital",
-    label: "Капитал",
+    label: "Портфель",
     icon: (
       <>
         <rect height="18" rx="2" width="8" x="3" y="3" />
@@ -41,14 +42,8 @@ const NATIVE_SECTIONS: Array<{ id: UiV2Section; label: string; icon: ReactNode; 
     to: "/v2/capital",
   },
   {
-    id: "returns",
-    label: "Доходность",
-    icon: <path d="M3 17l6-6 4 4 8-8M15 7h6v6" />,
-    to: "/v2/returns",
-  },
-  {
     id: "income",
-    label: "Доход и планы",
+    label: "Доходы",
     icon: (
       <>
         <rect height="16" rx="2" width="18" x="3" y="5" />
@@ -83,10 +78,41 @@ const NATIVE_SECTIONS: Array<{ id: UiV2Section; label: string; icon: ReactNode; 
   },
 ];
 
-/**
- * Shared UI v2 shell: dark sidebar, one native section marked as the current
- * page and the working month plate.
- */
+/** The URL still belongs to the existing screen. Grouping it never rewrites a deep link. */
+export function primarySection(pathname: string, active?: UiV2Section): UiV2Section | undefined {
+  if (pathname === "/" || pathname === "/v2" || pathname === "/v2/") return "home";
+  if (/^\/v2\/(?:capital|returns)(?:\/|$)/.test(pathname)) return "capital";
+  if (/^\/v2\/(?:income|data\/payouts)(?:\/|$)/.test(pathname)) return "income";
+  if (/^\/v2\/spending(?:\/|$)/.test(pathname)) return "spending";
+  if (/^\/v2\/(?:close|reports|data\/months)(?:\/|$)/.test(pathname)) return undefined;
+  if (/^\/v2\/data(?:\/|$)/.test(pathname)) return "data";
+  return active === "returns" ? "capital" : active;
+}
+
+type GuardLink = (event: MouseEvent<HTMLAnchorElement>, to: string) => void;
+
+function PortfolioTabs({ onNavigate }: { onNavigate?: GuardLink }) {
+  const { pathname, search, hash } = useLocation();
+  const returns = pathname.startsWith("/v2/returns");
+  const change = pathname === "/v2/capital" && hash === "#capital-change-title";
+  const capital = "/v2/capital" + (returns ? "" : search);
+  return (
+    <UiV2Tabs
+      label="Разделы портфеля"
+      inheritMonth={false}
+      onNavigate={onNavigate}
+      tabs={[
+        { label: "Состав", to: capital, active: !returns && !change },
+        {
+          label: "Доходность",
+          to: returns ? pathname + search + hash : "/v2/returns",
+          active: returns,
+        },
+        { label: "Изменение", to: capital + "#capital-change-title", active: change },
+      ]}
+    />
+  );
+}
 export function UiV2Shell({
   active,
   busy = false,
@@ -98,6 +124,8 @@ export function UiV2Shell({
   loadMonthStatus = true,
   workingStatus,
   sidebarExtra,
+  monthPlate,
+  onNavigate,
 }: {
   /** Explicit section for contextual routes outside a native section. */
   active?: UiV2Section;
@@ -106,12 +134,14 @@ export function UiV2Shell({
   localBusyRegion?: boolean;
   children: ReactNode;
   header: ReactNode;
-  /** Optional page-specific refresh action, displayed in the shared header position. */
+  /** Optional page-specific refresh action, displayed in the sidebar. */
   onRefresh?: () => void | Promise<unknown>;
   showRefresh?: boolean;
   loadMonthStatus?: boolean;
   workingStatus?: MonthWorkingStatus;
   sidebarExtra?: ReactNode;
+  monthPlate?: ReactNode;
+  onNavigate?: GuardLink;
 }) {
   const { pathname, search, hash } = useLocation();
   const main = useRef<HTMLElement>(null);
@@ -199,23 +229,21 @@ export function UiV2Shell({
       }),
     [queryClient, search],
   );
-  const current =
-    NATIVE_SECTIONS.find((section) =>
-      section.id === "home"
-        ? pathname === "/v2" || pathname === "/"
-        : section.id === "data"
-          ? (pathname === "/v2/data" || pathname.startsWith("/v2/data/")) &&
-            !pathname.startsWith("/v2/data/months") &&
-            pathname !== "/v2/data/payouts"
-          : pathname === section.to || pathname.startsWith(`${section.to}/`),
-    )?.id ?? active;
+  const current = primarySection(pathname, active);
+  const portfolio = current === "capital" && !pathname.startsWith("/v2/returns/instrument/");
+  function refresh() {
+    if (showRefresh && !onRefresh) return queryClient.invalidateQueries();
+    // A screen with its own refresh policy (e.g. an import in progress) retains it.
+    if (showRefresh) void onRefresh?.();
+    return queryClient.invalidateQueries({ queryKey: queryKeys.monthWorkingStatus, exact: true });
+  }
   return (
     <div className={styles.shell}>
       <a className={styles.skipLink} href="#v2-main">
         К содержанию
       </a>
       <aside className={styles.sidebar}>
-        <Link className={styles.brand} to="/v2">
+        <Link className={styles.brand} to="/v2" onClick={(e) => onNavigate?.(e, "/v2")}>
           <span className={styles.brandMark} aria-hidden="true">
             H
           </span>
@@ -232,6 +260,7 @@ export function UiV2Shell({
               aria-current={current === section.id ? "page" : undefined}
               key={section.id}
               to={section.to}
+              onClick={(e) => onNavigate?.(e, section.to)}
             >
               <svg
                 aria-hidden="true"
@@ -247,7 +276,36 @@ export function UiV2Shell({
           ))}
         </nav>
         {sidebarExtra}
-        <UiV2MonthPlate loadStatus={loadMonthStatus} workingStatus={workingStatus} />
+        {monthPlate ?? (
+          <UiV2MonthPlate
+            loadStatus={loadMonthStatus}
+            workingStatus={workingStatus}
+            onNavigate={onNavigate}
+          />
+        )}
+        <div className={styles.sideActions}>
+          <Link
+            to="/v2/reports"
+            aria-current={pathname === "/v2/reports" ? "page" : undefined}
+            onClick={(e) => onNavigate?.(e, "/v2/reports")}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4" />
+            </svg>
+            Все месяцы →
+          </Link>
+          <button
+            type="button"
+            disabled={busy || fetching > 0 || (!showRefresh && !loadMonthStatus)}
+            onClick={() => void refresh()}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7" />
+            </svg>
+            {showRefresh ? "Обновить" : "Обновить месяц"}
+          </button>
+          <ThemeButton />
+        </div>
       </aside>
       <div className={styles.workspace}>
         <main
@@ -262,18 +320,8 @@ export function UiV2Shell({
           id="v2-main"
           tabIndex={-1}
         >
-          <header className={styles.header}>
-            {header}
-            {showRefresh ? (
-              <Button
-                type="button"
-                disabled={busy || fetching > 0}
-                onClick={() => void (onRefresh ? onRefresh() : queryClient.invalidateQueries())}
-              >
-                Обновить
-              </Button>
-            ) : null}
-          </header>
+          {header && <header className={styles.header}>{header}</header>}
+          {portfolio && <PortfolioTabs onNavigate={onNavigate} />}
           {children}
         </main>
         <UiV2BackToTop targetId="v2-main" />

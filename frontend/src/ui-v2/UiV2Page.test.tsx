@@ -27,6 +27,8 @@ import { m } from "./returns/fixtures";
 import { brokerageResult } from "./returns/dashboard";
 import { displayWhole } from "./returns/model";
 
+vi.unmock("./UiV2MonthPlate");
+
 function LocationProbe() {
   const location = useLocation();
   return <output data-testid="test-location">{`${location.pathname}${location.search}`}</output>;
@@ -65,7 +67,13 @@ function setup(path = "/v2") {
       if (method !== "GET") throw new Error(`Unexpected write: ${method}`);
       let data: unknown;
       let failed = false;
-      if (url.pathname === "/api/months") {
+      if (url.pathname === "/api/months/working-status") {
+        data = {
+          month: state.months.find((m) => m.status === "draft") ?? state.months[0] ?? null,
+          completed_steps: 4,
+          total_steps: 9,
+        };
+      } else if (url.pathname === "/api/months") {
         data = state.months;
         failed = state.monthsError;
       } else if (url.pathname === "/api/returns/home-summary") {
@@ -291,7 +299,7 @@ it("leads Home with one capital figure, its change and a few secondary facts", a
   state.comparison.liquid_capital_net_delta_pct = "1.54";
   mount();
 
-  expect(await screen.findByRole("heading", { name: "Мои финансы" })).toBeVisible();
+  expect(await screen.findByRole("heading", { name: "Обзор" })).toBeVisible();
   expect(await screen.findByTestId("v2-capital")).toBeVisible();
   expect(screen.getByTestId("v2-report-context")).toHaveTextContent(
     /Июль\s+2031 · закрыт · снимок 31\.07\.2031/,
@@ -953,7 +961,7 @@ it("rejects a comparison whose previous CLOSED endpoint is stale", async () => {
   if (!state.comparison.previous) throw new Error("Missing previous endpoint");
   state.comparison.previous.reporting_month_id = 89;
   mount();
-  await screen.findByRole("heading", { name: "Мои финансы" });
+  await screen.findByRole("heading", { name: "Обзор" });
   await waitFor(() => expect(screen.getByTestId("v2-capital-history")).toBeVisible());
   expect(screen.queryByText("Вклад обязательств")).toBeNull();
   expect(screen.queryByTestId("v2-capital-change")).toBeNull();
@@ -996,7 +1004,9 @@ it("keeps a newer draft separate and routes its single CTA to the server recomme
     "href",
     "/v2/close?month=12&step=market_quotes",
   );
-  expect(screen.getByTestId("v2-draft-action")).toHaveTextContent("Август 2031 ещё не закрыт");
+  expect(screen.getByTestId("v2-draft-action")).toHaveAccessibleName(
+    /Рабочий месяц: Август.2031, 4 из 9 шагов. Продолжить/,
+  );
   expect(screen.getByTestId("v2-capital")).toHaveTextContent("2 803 900 ₽");
   // The Month checklist is a Month page read; Home keeps the lighter workflow read.
   const workflowUrls = vi
@@ -1295,7 +1305,7 @@ describe("UI v2 isolation", () => {
       "true",
     );
     expect(screen.getByRole("navigation", { name: "Основная навигация" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Мои финансы" })).toHaveAttribute("href", "/v2");
+    expect(screen.getByRole("link", { name: "Обзор" })).toHaveAttribute("href", "/v2");
   });
 
   it("offers a reload when the lazy Home crashes", () => {

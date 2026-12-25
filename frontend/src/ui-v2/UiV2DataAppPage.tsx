@@ -250,7 +250,7 @@ function SettingsPanel({
               Цель пассивного дохода: {formatMoney(settings.passive_income_goal.amount)}
             </strong>
             <div className={styles.goalActions}>
-              <Link to="/v2/income">Открыть «Доход и планы» →</Link>
+              <Link to="/v2/income">Открыть «Доходы» →</Link>
               <Link to="/v2/income/goals">Открыть цели →</Link>
             </div>
           </div>

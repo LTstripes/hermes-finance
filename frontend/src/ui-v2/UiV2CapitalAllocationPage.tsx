@@ -28,7 +28,6 @@ import { sortReportingMonths } from "./monthSelection";
 import styles from "./UiV2CapitalAllocation.module.css";
 import { UiV2Shell } from "./UiV2Shell";
 import { isQueryReady, UiV2Loading, UiV2Notice, UiV2WidgetState } from "./UiV2StateBlocks";
-import { UiV2Tabs } from "./UiV2Tabs";
 
 const TOP_N = 5;
 
@@ -451,14 +450,7 @@ export default function UiV2CapitalAllocationPage() {
       busy={!monthsReady || (month !== null && !riskReady)}
       header={
         <>
-          <h1>Капитал</h1>
-          <UiV2Tabs
-            label="Капитал"
-            tabs={[
-              { label: "Обзор", to: "/v2/capital", active: false },
-              { label: "Распределение", to: "/v2/capital/allocation", active: true },
-            ]}
-          />
+          <h1>Портфель</h1>
         </>
       }
     >

@@ -53,19 +53,6 @@
   stroke-linejoin: round;
 }
 .tooltip {
-  position: absolute;
-  top: 4px;
-  width: max-content;
-  max-width: min(250px, 95%);
-  padding: 10px 12px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  box-shadow: var(--shadow-soft);
-  font-size: var(--t-sm);
-  pointer-events: none;
-}
-.tooltip dl {
   display: grid;
   grid-template-columns: auto auto;
   gap: 3px 12px;

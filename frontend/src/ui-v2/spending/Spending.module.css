@@ -200,15 +200,6 @@
 .monthButtons button[aria-describedby] {
   background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
-.monthTip {
-  position: absolute;
-  top: var(--tip-y, 50%);
-  transform: translateY(calc(0% - var(--tip-y, 50%)));
-  width: max-content;
-  max-width: 46%;
-  z-index: 2;
-  pointer-events: none;
-}
 .warning {
   padding: 12px;
   border: 1px solid var(--fc);

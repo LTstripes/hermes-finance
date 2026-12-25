@@ -372,11 +372,13 @@ describe("GoalsWorkspace R03-09 cards", () => {
     );
 
     await screen.findByRole("heading", { level: 3, name: "Пассивный доход" });
-    expect(screen.getByRole("heading", { level: 1, name: "Доход и планы" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Обзор" })).toHaveAttribute(
-      "href",
-      "/v2/income?month=10",
-    );
+    expect(screen.getByRole("heading", { level: 1, name: "Доходы" })).toBeVisible();
+    expect(
+      within(screen.getByRole("navigation", { name: "Разделы дохода и планов" })).getByRole(
+        "link",
+        { name: "Обзор" },
+      ),
+    ).toHaveAttribute("href", "/v2/income?month=10");
     expect(await screen.findByTestId("test-location")).toHaveTextContent(
       "/v2/income/goals?month=10",
     );
