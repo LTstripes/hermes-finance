@@ -3,18 +3,15 @@
 import argparse
 import hashlib
 import json
-import sqlite3
 import sys
 from collections import defaultdict
 from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
 
-from sqlalchemy import URL, create_engine, event, select
-from sqlalchemy.orm import Session
+from sqlalchemy import select
 
 from hermes_finance.alfa_csv import parse_alfa_csv
-from hermes_finance.database import coherent_read_snapshot
 from hermes_finance.persistence import (
     AlfaSavingsLink,
     DepositSnapshot,
@@ -30,7 +27,6 @@ from hermes_finance.services.alfa_expense_review import review_recurring_expense
 from hermes_finance.services.alfa_funding_review import broker_debit, review_alfa_funding
 from hermes_finance.services.alfa_savings import _ACCOUNT_NUMBER
 from hermes_finance.services.spending_previews import PreviewStore
-from hermes_finance.source_proof_file import file_incarnation
 from hermes_finance.spending_files import (
     MAX_HISTORY_STATEMENT_BYTES,
     alfa_operations,
@@ -38,6 +34,7 @@ from hermes_finance.spending_files import (
     month_bounds,
     statement_period,
 )
+from hermes_finance.statement_snapshot import statement_snapshot
 
 
 def _snapshots(session, month):
@@ -340,36 +337,10 @@ def review(
 
 
 def review_file(database: Path, statement: Path, **options):
-    path = database.resolve(strict=True)
-    identity = file_incarnation(path)
-    if not path.is_file() or not identity:
-        raise ValueError("database identity unavailable")
-    with statement.open("rb") as stream:
-        content = stream.read(MAX_HISTORY_STATEMENT_BYTES + 1)
-
-    def connect():
-        conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
-        conn.execute("PRAGMA query_only=ON")
-        return conn
-
-    engine = create_engine(
-        URL.create("sqlite", database=str(path)), creator=connect, hide_parameters=True
-    )
-
-    @event.listens_for(engine, "connect")
-    def stamp(conn, record):
-        if file_incarnation(path) != identity:
-            raise ValueError("database replaced")
-        record.info["source_proof_incarnation"] = identity
-
-    try:
-        with Session(engine, autoflush=False) as session, coherent_read_snapshot(session):
-            result = review(session, statement.name, content, **options)
-            if file_incarnation(path) != identity:
-                raise ValueError("database replaced")
-            return result
-    finally:
-        engine.dispose()
+    with statement_snapshot(database) as session:
+        with statement.open("rb") as stream:
+            content = stream.read(MAX_HISTORY_STATEMENT_BYTES + 1)
+        return review(session, statement.name, content, **options)
 
 
 def _named_rollover(stream):
