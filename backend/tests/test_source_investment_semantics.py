@@ -57,12 +57,15 @@ SEMANTIC_MODULES = (
     "domain/xirr_roots.py",
     "services/broker_internal_funding.py",
     "services/broker_money.py",
+    "services/broker_month_journal.py",
     "services/broker_dividends.py",
     "services/broker_proof_scopes.py",
     "services/broker_money_lifecycle.py",
     "services/payout_reconciliation.py",
     "services/applied_statement_events.py",
     "services/mybroker_identity.py",
+    "services/mybroker_corrections.py",
+    "services/mybroker_dispositions.py",
     "broker_scope_schema.py",
     "services/broker_money_ownership.py",
     "services/broker_statement_money.py",
@@ -144,9 +147,11 @@ SEMANTIC_MODULES = (
 # The shared payment iterator preserves verified yield cash flows and v38 statement proofs.
 # V39 persists optional clean bond prices only on new confirmations. Unchanged V38
 # operands remain readable without a price. The rating reminder has no valuation authority.
+# The same V39 release also batches journal classification, binding revisions
+# and portfolio reads. Snapshot reuse preserves the accepted inputs and math.
 SEMANTICS_PIN = (
     "source_investment_semantics_v39",
-    "8f64c5c2b1cf9ecf657fc8bc2381bfdef9a36e1550ecb4ecee522cedee0490ce",
+    "ccea619368462a9b1457389c6713c4cba27b614caf80ca7b9add208ef01859b0",
 )
 
 
