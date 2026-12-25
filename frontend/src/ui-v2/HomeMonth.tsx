@@ -30,7 +30,13 @@ function comparison(data: SpendingMonth) {
   return `На ${percentText(delta.replace(/^-/, ""), 1)} ${delta.startsWith("-") ? "ниже" : "выше"} среднего ${period}`;
 }
 
-function MonthFacts({ month, point }: { month: ReportingMonth; point?: TotalIncomePoint }) {
+type MonthFactsProps = {
+  month: ReportingMonth;
+  point?: TotalIncomePoint;
+  loadingIncome: boolean;
+};
+
+function MonthFacts({ month, point, loadingIncome }: MonthFactsProps) {
   const key = `${month.year}-${String(month.month).padStart(2, "0")}`;
   const query = useQuery({
     queryKey: ["spending", "month", key],
@@ -47,13 +53,24 @@ function MonthFacts({ month, point }: { month: ReportingMonth; point?: TotalInco
           Календарь →
         </Link>
       </div>
-      <button type="button" className={styles.quick} onClick={() => setOpen(true)}>
+      <button
+        type="button"
+        className={styles.quick}
+        aria-busy={loadingIncome}
+        onClick={() => setOpen(true)}
+      >
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M4 19h16M5 14l5-5 3 3 6-7m-6 0h6v6" />
         </svg>
         <span>
           Доходы
-          <small>{point?.total_actual ? "Зарплата, премии и выплаты" : "Данные неполные"}</small>
+          <small>
+            {loadingIncome
+              ? "Загружаем…"
+              : point?.total_actual
+                ? "Зарплата, премии и выплаты"
+                : "Данные неполные"}
+          </small>
         </span>
         <strong className="money">{whole(point?.total_actual, "—")}</strong>
         <span aria-hidden="true">›</span>
@@ -77,7 +94,8 @@ function MonthFacts({ month, point }: { month: ReportingMonth; point?: TotalInco
         </button>
       )}
       <SidePanel title={`Доходы · ${title}`} open={open} onClose={() => setOpen(false)}>
-        {open && (
+        {open && loadingIncome && <UiV2WidgetState title="Загружаем доходы…" />}
+        {open && !loadingIncome && (
           <>
             <strong>{moneyText(point?.total_actual, "Нет полного итога")}</strong>
             <div className={styles.pair}>
@@ -124,26 +142,29 @@ function goalProgress(goal: GoalSummary) {
 export function HomeMonth({
   month,
   point,
+  loadingIncome,
+  loadingGoals,
   goals,
   retry,
-}: {
-  month: ReportingMonth;
-  point?: TotalIncomePoint;
+}: MonthFactsProps & {
+  loadingGoals: boolean;
   goals: GoalSummary[] | null;
   retry: () => void;
 }) {
   const path = uiV2GoalsPath(month.id);
   return (
     <div className={styles.aside}>
-      <MonthFacts month={month} point={point} />
-      <section className={styles.block} aria-labelledby="goals-title">
+      <MonthFacts month={month} point={point} loadingIncome={loadingIncome} />
+      <section className={styles.block} aria-labelledby="goals-title" aria-busy={loadingGoals}>
         <div className={styles.blockHead}>
           <h2 id="goals-title">Цели</h2>
           <Link to={path} className={styles.link}>
             План →
           </Link>
         </div>
-        {!goals ? (
+        {loadingGoals ? (
+          <UiV2WidgetState title="Загружаем цели…" />
+        ) : !goals ? (
           <UiV2WidgetState retry={retry} />
         ) : !goals.length ? (
           <p className={styles.note}>Для активных целей пока нет оценки.</p>
