@@ -18,10 +18,11 @@ from hermes_finance.persistence import (
     ReportingMonth,
     SpendingUpload,
 )
-from hermes_finance.services.cash_balance import cash_balance_for_month
+from hermes_finance.services.cash_balance import cash_balances_for_history
 from hermes_finance.services.diary_close import expense_comparisons
 from hermes_finance.services.liquid_capital import liquid_capital_for_months
-from hermes_finance.services.monthly_capital_change import capital_flow_for_pair
+from hermes_finance.services.monthly_capital_change import capital_flows_for_months
+from hermes_finance.services.passive_income import passive_income_for_months
 from hermes_finance.services.portfolio_source_coverage import portfolio_source_coverage_for_months
 from hermes_finance.services.settings import parse_passive_income_history_start_month
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
@@ -186,11 +187,14 @@ def _periods(session: Session, months, coverage):
         session, _key(months[1]), last, list(session.scalars(select(ReportingMonth))), uploads
     )
     comparisons = expense_comparisons(session, months[1:], window)
+    passive = passive_income_for_months(session, ids[1:])
+    balances = cash_balances_for_history(session, ids[1:], passive, window)
+    flows = capital_flows_for_months(session, accounts, months, liquid, balances, passive, scope)
     for previous, current in zip(months, months[1:], strict=False):
         before, after = liquid[previous.id], liquid[current.id]
         key = _key(current)
-        cash = cash_balance_for_month(session, current.id)
-        flow = capital_flow_for_pair(session, accounts, current, previous, after, before, cash)
+        cash = balances[current.id]
+        flow = flows[current.id]
         breakdown = cash.breakdown
         expenses = breakdown.mandatory_expenses.kopecks + breakdown.other_expenses.kopecks
         amounts = Contributions(

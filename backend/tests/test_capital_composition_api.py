@@ -1888,6 +1888,82 @@ def test_growth_history_six_twelve_and_all_periods_keep_offsetting_gaps(client):
     assert full["report"]["limitations"] == ["unexplained"]
 
 
+def test_growth_history_shares_account_and_cash_reads_for_longer_windows(client):
+    from calendar import monthrange
+    from datetime import UTC, date, datetime
+
+    from sqlalchemy import event
+    from test_source_monthly_returns_service import ACCOUNT, save_month
+
+    from hermes_finance.persistence import Account, BrokerIdentityMapping, ReportingMonth
+    from hermes_finance.statement_import.mybroker import PROVIDER
+
+    db = client.app.state.database
+    for i in (4, 5, 7):
+        save_month(db, i, candidate_count=0)
+    ids = []
+    with db.session_factory() as session:
+        broker = Account(name="Synthetic", account_type="brokerage")
+        session.add(broker)
+        session.flush()
+        session.add(
+            BrokerIdentityMapping(
+                provider=PROVIDER,
+                subject_kind="account",
+                provider_identity=ACCOUNT,
+                hermes_account_id=broker.id,
+                status="effective",
+                confirmed_at=datetime.now(UTC),
+            )
+        )
+        for i in range(14):
+            year, month = 2030 + (i + 2) // 12, (i + 2) % 12 + 1
+            end = date(year, month, monthrange(year, month)[1])
+            row = ReportingMonth(
+                year=year,
+                month=month,
+                period_start=end.replace(day=1),
+                period_end=end,
+                snapshot_date=end,
+                status="closed",
+            )
+            session.add(row)
+            session.flush()
+            ids.append(row.id)
+            session.add(
+                CashBalance(
+                    reporting_month_id=row.id,
+                    name="Synthetic",
+                    account_id=broker.id,
+                    amount_kopecks=100000 + i,
+                )
+            )
+        session.commit()
+
+    def measured(mid):
+        reads = []
+
+        def collect(conn, cursor, statement, *args):
+            if statement.startswith("SELECT"):
+                reads.append(statement)
+
+        event.listen(db.engine, "before_cursor_execute", collect)
+        try:
+            return _growth_history(client, mid), len(reads)
+        finally:
+            event.remove(db.engine, "before_cursor_execute", collect)
+
+    short, six_reads = measured(ids[6])
+    long, all_reads = measured(ids[-1])
+    assert [w["months"] for w in long["windows"]] == [6, 12, 13]
+    assert short["points"] == long["points"][:6]
+    # Same underlying source set. More monthly rows must not re-read every input.
+    assert all_reads <= six_reads + 2
+    market = [p["report"]["amounts"]["market"] for p in short["points"]]
+    assert [m is not None for m in market] == [True, True, False, True, False, False]
+    assert long["windows"][-1]["report"]["first_ahead"] is None
+
+
 def test_growth_history_gold_perimeter_and_missing_month_end(client):
     account = client.post(
         "/api/accounts", json={"name": "Synthetic", "account_type": "other"}
