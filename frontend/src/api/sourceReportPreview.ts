@@ -54,6 +54,7 @@ export type SourceReportPreview = {
       proof_id: number;
       covered_from: string;
       covered_to: string;
+      same_source_evidence?: boolean;
     }[];
     proof_ids?: number[];
   };
@@ -61,6 +62,7 @@ export type SourceReportPreview = {
   financial_apply_available: false;
   close_available: false;
   pdf_period: { covered_from: string; covered_to: string };
+  pdf_bond_price_rows?: number;
   pdf_payout_rows: number;
   pdf_linked_payout_rows: number;
   source_accounts: string[];

@@ -76,7 +76,7 @@ export type Position = {
   price_signal: {
     clean_price_drop_percent: string | null;
     clean_price_change_percent: string | null;
-    comparison_basis: "independent_quotes" | "position_prices" | null;
+    comparison_basis: "independent_quotes" | "position_prices" | "alfa_pdf_prices" | null;
     previous_price_date: string | null;
     status: string;
     evaluated_on: string;
@@ -257,6 +257,7 @@ function coverage(card: Card, metric: YieldType | "change", buyback = false) {
       [
         "quote_conflict",
         "position_value_conflict",
+        "alfa_pdf_price_conflict",
         "offer_not_confirmed",
         "offer_conflict",
       ].includes(code),

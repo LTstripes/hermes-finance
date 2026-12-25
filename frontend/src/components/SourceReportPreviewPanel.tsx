@@ -12,24 +12,32 @@ import {
 import { SourceReportResults } from "./SourceReportResults";
 import { Button, Field } from "./ui";
 
-const pendingKey = "hermes-investment-proof-pending-v1";
+const pendingBase = "hermes-investment-proof-pending-v1";
 export function SourceReportPreviewPanel({
   xmlFiles,
   onPendingChange,
   onSaved,
   monthPdf,
+  bondReview,
 }: {
   xmlFiles: File[];
   onPendingChange?: (pending: boolean) => void;
   onSaved?: () => void;
   monthPdf?: File | null;
+  bondReview?: {
+    scope: string;
+    restriction: (preview: SourceReportPreview) => string | null;
+  };
 }) {
+  // Recovery belongs to the original snapshot, independently of the open month uploader.
+  const pendingKey = bondReview ? `${pendingBase}:bond:${bondReview.scope}` : pendingBase;
   const xml = xmlFiles;
   const [selectedPdf, setPdf] = useState<File | null>(null);
   const monthly = monthPdf !== undefined;
   const pdf = monthly ? monthPdf : selectedPdf;
   const [fromZero, setFromZero] = useState(false);
   const [result, setResult] = useState<SourceReportPreview | null>(null);
+  const restriction = result && bondReview?.restriction(result);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<{ request_id: string; preview_digest: string } | null>(
@@ -47,10 +55,11 @@ export function SourceReportPreviewPanel({
   useEffect(() => {
     onPendingChange?.(pending !== null);
   }, [pending, onPendingChange]);
-  function hold(value: typeof pending) {
-    if (value) sessionStorage.setItem(pendingKey, JSON.stringify(value));
-    else sessionStorage.removeItem(pendingKey);
-    setPending(value);
+  function release(intent: NonNullable<typeof pending>) {
+    // A late response from a previous mount must not clear a newer request.
+    if (sessionStorage.getItem(pendingKey) === JSON.stringify(intent))
+      sessionStorage.removeItem(pendingKey);
+    setPending(null);
   }
   async function acknowledged(ack: InvestmentProofAck, intent: NonNullable<typeof pending>) {
     if (
@@ -64,10 +73,12 @@ export function SourceReportPreviewPanel({
       );
     const readback = await getInvestmentReports();
     if (!ack.current) {
-      hold(null);
+      release(intent);
       setResult(null);
       setError(
-        "Сохранение подтверждено, но свидетельство уже устарело или заменено. Числа скрыты; повтори Preview оригиналов.",
+        bondReview
+          ? "Сверка сохранена, но уже устарела или заменена. Проверь оригиналы заново."
+          : "Сохранение подтверждено, но свидетельство уже устарело или заменено. Числа скрыты; повтори Preview оригиналов.",
       );
       onSaved?.();
       return;
@@ -82,7 +93,7 @@ export function SourceReportPreviewPanel({
       throw new Error(
         "Сохранено, но повторное чтение не подтвердило результат. Повтори чтение статуса.",
       );
-    hold(null);
+    release(intent);
     setSaved(true);
     setResult(null);
     onSaved?.();
@@ -99,13 +110,15 @@ export function SourceReportPreviewPanel({
         cause.status === 404 &&
         cause.code === "investment_proof_request_not_found"
       ) {
-        hold(null);
+        release(intent);
         setResult(null);
         setReplaceExisting(false);
         setError(
-          "При чтении сохранённой записи запроса не найдено. Старый Preview сброшен; выполни новую явную проверку оригиналов. Это не отмена ранее отправленного запроса.",
+          bondReview
+            ? "Запрос пока не найден. Проверь оригиналы заново. Прежний запрос не отменён."
+            : "При чтении сохранённой записи запроса не найдено. Старый Preview сброшен; выполни новую явную проверку оригиналов. Это не отмена ранее отправленного запроса.",
         );
-      } else setError(formatApiError(cause));
+      } else setError(bondReview ? "Не удалось проверить статус сверки." : formatApiError(cause));
     } finally {
       saving.current = false;
     }
@@ -123,6 +136,7 @@ export function SourceReportPreviewPanel({
       !p?.available ||
       !p.form_token ||
       !p.preview_digest ||
+      restriction ||
       pending ||
       saving.current ||
       (p.replacements.length > 0 && !replaceExisting)
@@ -132,7 +146,13 @@ export function SourceReportPreviewPanel({
       request_id: crypto.randomUUID().replaceAll("-", ""),
       preview_digest: p.preview_digest,
     };
-    hold(intent);
+    try {
+      sessionStorage.setItem(pendingKey, JSON.stringify(intent));
+      setPending(intent);
+    } catch {
+      setError("Не удалось запомнить запрос в браузере. Сверка не отправлена.");
+      return;
+    }
     saving.current = true;
     setError(null);
     try {
@@ -146,7 +166,7 @@ export function SourceReportPreviewPanel({
         intent,
       );
     } catch (cause) {
-      setError(formatApiError(cause));
+      setError(bondReview ? "Не удалось подтвердить сохранение сверки." : formatApiError(cause));
       if (
         cause instanceof ApiClientError &&
         cause.status === 409 &&
@@ -154,8 +174,9 @@ export function SourceReportPreviewPanel({
           cause.message,
         )
       ) {
-        hold(null);
+        release(intent);
         setResult(null);
+        if (bondReview) setError("Данные изменились. Повтори сверку оригиналов.");
       }
     } finally {
       saving.current = false;
@@ -205,9 +226,11 @@ export function SourceReportPreviewPanel({
     } catch (cause) {
       if (current === generation.current)
         setError(
-          monthly
-            ? "Не удалось сверить выплаты. Проверь, что в инвестиционном отчёте Альфы есть счета из выписок и совпадает дата окончания. Исправленный файл можно добавить в разделе «Брокерские выписки» этого месяца."
-            : formatApiError(cause),
+          bondReview
+            ? "Не удалось сверить файлы. Проверь, что в инвестиционном PDF Альфы есть счета из XML и совпадает период."
+            : monthly
+              ? "Не удалось сверить выплаты. Проверь, что в инвестиционном отчёте Альфы есть счета из выписок и совпадает дата окончания. Исправленный файл можно добавить в разделе «Брокерские выписки» этого месяца."
+              : formatApiError(cause),
         );
     } finally {
       if (current === generation.current) setBusy(false);
@@ -221,7 +244,7 @@ export function SourceReportPreviewPanel({
   );
   const content = (
     <>
-      {monthly ? (
+      {bondReview ? null : monthly ? (
         pdf ? (
           <p>
             {pdf.name}
@@ -277,20 +300,30 @@ export function SourceReportPreviewPanel({
           </p>
         </>
       )}
-      {(!monthly || pdf) && !saved && (
+      {(!monthly || pdf || bondReview) && !saved && (
         <Button
           disabled={!pdf || !xml.length || xml.length > 8 || busy || pending !== null}
           onClick={() => void inspect()}
         >
-          {busy ? "Проверяем…" : monthly ? "Сверить выплаты" : "Проверить XML и PDF"}
+          {busy
+            ? "Проверяем…"
+            : bondReview
+              ? "Сверить выплаты и цены"
+              : monthly
+                ? "Сверить выплаты"
+                : "Проверить XML и PDF"}
         </Button>
       )}
       {error && <p role="alert">{error}</p>}
-      {pending && (
-        <p role="status">
-          Сохранение ещё не подтверждено. Повторять отправку нельзя.{" "}
-          <Button onClick={() => void recover()}>Проверить статус сохранения</Button>
-        </p>
+      {pending && bondReview && !error ? (
+        <p role="status">Проверяем сохранение сверки…</p>
+      ) : (
+        pending && (
+          <p role="status">
+            Сохранение ещё не подтверждено. Повторять отправку нельзя.{" "}
+            <Button onClick={() => void recover()}>Проверить статус сохранения</Button>
+          </p>
+        )
       )}
       {saved && (
         <p role="status">
@@ -299,13 +332,20 @@ export function SourceReportPreviewPanel({
             : "PDF-связи сохранены и перечитаны. Доходность доступна после Reload, без повторных выплат и изменения CLOSED."}
         </p>
       )}
+      {result && bondReview && (
+        <p role="status">
+          Строк выплат в PDF · {result.pdf_payout_rows}. Строк с ценами облигаций ·{" "}
+          {result.pdf_bond_price_rows ?? "нет данных"}.
+        </p>
+      )}
       {result &&
         (monthly ? (
           reportDetails(<SourceReportResults result={result} />)
         ) : (
           <SourceReportResults result={result} />
         ))}
-      {result?.persistence && (
+      {restriction && <p role="status">{restriction}</p>}
+      {!restriction && result?.persistence && (
         <>
           {result.persistence.replacements.length > 0 && (
             <label>
