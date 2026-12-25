@@ -56,7 +56,7 @@ function sampleWindow(months: InvestmentMonths, selection: InvestmentSelection):
     .map<InvestmentPosition>(
       ([number, accountId, label, result, payouts, yearResult, yearPayouts]) => {
         const scope = `account:${accountId}`;
-        const isin = `RU000SYN0000${number}`;
+        const isin = `RU000SYN000${number}`;
         const received = months === 12 ? yearPayouts : payouts;
         const components =
           number % 2
