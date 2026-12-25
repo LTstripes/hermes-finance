@@ -740,7 +740,7 @@ export default function ReturnsPerformanceDiagnostics() {
       </section>
       {context?.view === "accounts" && (
         <FlowReview
-          key={[context.start, context.end, context.accountId].join(":")}
+          key={["flow-review", context.start, context.end, context.accountId].join(":")}
           context={context}
           onDates={selectWindow}
         />
@@ -748,7 +748,7 @@ export default function ReturnsPerformanceDiagnostics() {
       {content}
       {context ? (
         <InstrumentCashIncome
-          key={`${context.start}:${context.end}:${context.accountId}`}
+          key={`instrument-cash-income:${context.start}:${context.end}:${context.accountId}`}
           accounts={accounts}
           start={context.start}
           end={context.end}

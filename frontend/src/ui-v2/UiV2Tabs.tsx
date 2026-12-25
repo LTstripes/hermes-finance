@@ -2,6 +2,7 @@ import type { MouseEvent } from "react";
 import { Link, useLocation } from "react-router";
 
 import { useSelectionIndicator } from "./SelectionIndicator";
+import { sectionEntry } from "./sectionEntry";
 import styles from "./UiV2Tabs.module.css";
 
 /** Section navigation keeps the selected reporting month on every destination. */
@@ -12,7 +13,7 @@ export function UiV2Tabs({
   inheritMonth = true,
 }: {
   label: string;
-  tabs: { label: string; to: string; active: boolean }[];
+  tabs: { label: string; to: string; active: boolean; startAtTop?: boolean }[];
   onNavigate?: (event: MouseEvent<HTMLAnchorElement>, to: string) => void;
   /** Callers with an exact query already built can retain invalid/repeated values. */
   inheritMonth?: boolean;
@@ -36,6 +37,7 @@ export function UiV2Tabs({
             aria-current={tab.active ? "page" : undefined}
             key={tab.to}
             to={to}
+            {...(tab.startAtTop && sectionEntry(to))}
             onClick={(event) => {
               onNavigate?.(event, to);
               if (

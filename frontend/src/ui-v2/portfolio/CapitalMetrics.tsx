@@ -1,0 +1,363 @@
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useState } from "react";
+import { Link } from "react-router";
+import { getSavingsAtDate } from "../../api/incomeRoutes";
+import type { RiskAllocationResponse } from "../../api/riskAllocation";
+import type {
+  CapitalCompositionPoint,
+  ClosedReportComparison,
+  PortfolioSourceCoverage,
+  ReportingMonth,
+} from "../../api/types";
+import { MissingAccountNames, PortfolioCoverageNote } from "../../components/PortfolioCoverageNote";
+import { SidePanel } from "../../components/ui/SidePanel";
+import { formatDate, formatMonth, formatPercent } from "../../lib/format";
+import { capitalUnavailable } from "../../lib/portfolioCoverage";
+import { unsupportedMetricReason } from "../../lib/riskSupportCopy";
+import { availableReserve } from "../availableReserve";
+import { TopPositions } from "../CapitalAllocationSheet";
+import { holdingReturnsNavigation, type HoldingRow } from "../capitalHoldings";
+import { MetricStrip } from "../MetricStrip";
+import sheet from "../ReportSheet.module.css";
+import { isQueryReady, UiV2Loading, UiV2WidgetState } from "../UiV2StateBlocks";
+import { moneyText, moneyTone } from "../valueFormat";
+import { wholeMoneyText as whole, wholeMoneyDeltaText as delta } from "../wholeMoney";
+import { kopecks } from "./investmentPresentation";
+import styles from "./Portfolio.module.css";
+
+const dative = [
+  "январю",
+  "февралю",
+  "марту",
+  "апрелю",
+  "маю",
+  "июню",
+  "июлю",
+  "августу",
+  "сентябрю",
+  "октябрю",
+  "ноябрю",
+  "декабрю",
+];
+function incomplete(coverage?: PortfolioSourceCoverage | null) {
+  return (
+    coverage != null &&
+    (coverage.status !== "complete" ||
+      coverage.source_account_financial_coverage?.status === "partial")
+  );
+}
+
+export function CapitalMetrics({
+  month,
+  current,
+  comparison,
+  loading,
+  retry,
+  risk,
+  riskLoading,
+  depositsLoading,
+  positionsLoading,
+  rows,
+  children,
+}: {
+  month: ReportingMonth;
+  current?: CapitalCompositionPoint | null;
+  comparison?: ClosedReportComparison;
+  loading: boolean;
+  retry: () => void;
+  risk?: RiskAllocationResponse;
+  riskLoading: boolean;
+  depositsLoading: boolean;
+  positionsLoading: boolean;
+  rows: HoldingRow[];
+  children: ReactNode;
+}) {
+  const [panel, setPanel] = useState<"capital" | "reserve" | "largest" | null>(null);
+  const savings = useQuery({
+    queryKey: ["income-reserve", month.id],
+    queryFn: ({ signal }) => getSavingsAtDate(month.id, signal),
+    retry: false,
+  });
+  const savingsReady = isQueryReady(savings) && savings.data?.as_of === month.snapshot_date;
+  const reserve = availableReserve(savingsReady ? savings.data : undefined);
+  const parts = reserve.items.map((item) => ({
+    ...item,
+    name:
+      rows.find(
+        (r) =>
+          r.kind === "deposit" &&
+          r.key === `deposit-${item.depositId}` &&
+          r.accountId === item.accountId,
+      )?.name ?? (item.obligation ? "После обязательств" : "Доступный резерв"),
+  }));
+  const top = risk?.top_positions;
+  const reason = top ? unsupportedMetricReason(top.support.status, top.support.reason_codes) : null;
+  const first = reason ? null : top?.items[0];
+  const difference = comparison?.liquid_capital_net_delta;
+  const previous = comparison?.previous;
+  const unavailable = capitalUnavailable(current?.portfolio_source_coverage);
+  const showDelta =
+    difference != null &&
+    previous &&
+    !unavailable &&
+    !capitalUnavailable(comparison?.liquid_capital_net_delta_coverage);
+  const partial = incomplete(current?.portfolio_source_coverage);
+  const previousCoverage = previous?.portfolio_source_coverage;
+  const partialChange =
+    showDelta &&
+    (incomplete(previousCoverage) ||
+      (!partial && incomplete(comparison?.liquid_capital_net_delta_coverage)));
+  const datedLater =
+    current?.portfolio_source_coverage?.reason_codes.includes("future_dated_valuation");
+  const details = (name: NonNullable<typeof panel>, enabled: boolean) =>
+    enabled ? { icon: <span aria-hidden="true">›</span>, onSelect: () => setPanel(name) } : {};
+  const pendingNames = depositsLoading && parts.length > 0;
+  return (
+    <>
+      <MetricStrip
+        label="Главные показатели капитала"
+        items={[
+          {
+            label: "Ликвидный капитал",
+            ...details("capital", !!current),
+            value: current ? (
+              <span
+                data-testid="capital-net"
+                title={unavailable ? undefined : moneyText(current.liquid_capital_net)}
+              >
+                {unavailable ? "—" : whole(current.liquid_capital_net, "—")}
+              </span>
+            ) : loading ? (
+              "…"
+            ) : (
+              "—"
+            ),
+            note: (
+              <>
+                {partial && <span className={styles.badge}>Известная часть</span>}
+                {showDelta ? (
+                  <>
+                    <span className={styles.numeric} data-tone={moneyTone(difference)}>
+                      {delta(difference)}
+                    </span>{" "}
+                    к {dative[previous.month - 1]} {previous.year}
+                  </>
+                ) : (
+                  "Активы за вычетом долгов"
+                )}
+              </>
+            ),
+          },
+          {
+            label: "Доступно сразу",
+            ...details("reserve", savingsReady && !pendingNames),
+            value: savings.isFetching ? "…" : kopecks(reserve.known?.toString(), false),
+            note: savings.isFetching ? (
+              "Загружаем резерв…"
+            ) : !savingsReady ? (
+              <>
+                <span role="alert">Не удалось загрузить резерв</span>
+                <button
+                  type="button"
+                  className={styles.action}
+                  onClick={() => void savings.refetch()}
+                >
+                  Повторить
+                </button>
+              </>
+            ) : pendingNames ? (
+              "Загружаем состав резерва…"
+            ) : (
+              <>
+                {reserve.partial && reserve.known != null && (
+                  <span className={styles.badge}>Частично</span>
+                )}
+                {reserve.known == null
+                  ? "Нет подтверждённого остатка"
+                  : parts.length > 0 && parts.length <= 2
+                    ? parts.map((p) => p.name).join(" · ")
+                    : "Свободный резерв после обязательств"}
+              </>
+            ),
+          },
+          {
+            label: "Крупнейшая позиция",
+            ...details("largest", !!risk && !positionsLoading),
+            value: riskLoading
+              ? "…"
+              : first
+                ? formatPercent(first.share_pct, { digits: 1, share: true })
+                : "—",
+            note: (
+              <span data-testid="capital-top-summary">
+                {riskLoading ? (
+                  "Загружаем позиции…"
+                ) : !risk ? (
+                  "Рейтинг временно недоступен"
+                ) : first && top ? (
+                  <>
+                    {first.short_name ?? first.label} · топ-{top.top_n} занимают{" "}
+                    {formatPercent(top.top_share_pct, { digits: 1, share: true })} ликвидных
+                    активов. Без вкладов и денег в рейтинге.
+                  </>
+                ) : (
+                  (reason ?? "Нет данных о позициях")
+                )}
+              </span>
+            ),
+          },
+        ]}
+      >
+        {!current &&
+          (loading ? (
+            <UiV2Loading label="Загружаем показатели…" />
+          ) : (
+            <UiV2WidgetState retry={retry} />
+          ))}
+        {current && (partial || partialChange || datedLater) && (
+          <details className={styles.coverage}>
+            <summary>
+              {unavailable
+                ? "Недостаточно данных о капитале"
+                : partial
+                  ? showDelta
+                    ? "Капитал и изменение известны частично"
+                    : "Капитал известен частично"
+                  : partialChange
+                    ? "Изменение известно частично"
+                    : "Уточнение даты оценки"}
+            </summary>
+            <PortfolioCoverageNote coverage={current.portfolio_source_coverage} month={current} />
+            {partialChange && previous && (
+              <p className={sheet.gapNote} data-testid="capital-delta-partial">
+                {partial
+                  ? `Изменение посчитано по известным записям: не хватает данных в отчётах за ${formatMonth(current.year, current.month)} и ${formatMonth(previous.year, previous.month)}`
+                  : `Изменение посчитано по известным записям: в отчёте за ${formatMonth(previous.year, previous.month)} не хватает данных`}
+                {previousCoverage?.reason_codes.includes("active_account_snapshot_missing") && (
+                  <>
+                    {", "}
+                    {previousCoverage.missing_account_ids.length > 1
+                      ? "нет снимков счетов"
+                      : "нет снимка счёта"}
+                    <MissingAccountNames ids={previousCoverage.missing_account_ids} />
+                  </>
+                )}
+                .
+              </p>
+            )}
+          </details>
+        )}
+        {children}
+      </MetricStrip>
+      <SidePanel
+        open={panel !== null}
+        title={
+          panel === "capital"
+            ? "Ликвидный капитал"
+            : panel === "reserve"
+              ? "Доступно сразу"
+              : "Крупнейшие позиции"
+        }
+        onClose={() => setPanel(null)}
+      >
+        <div className={styles.lines}>
+          <strong>Снимок на {formatDate(month.snapshot_date)}</strong>
+          {panel === "capital" && current && (
+            <>
+              <dl className={styles.facts}>
+                <div>
+                  <dt>Ликвидные активы</dt>
+                  <dd data-testid="capital-assets" title={moneyText(current.liquid_assets_total)}>
+                    {whole(current.liquid_assets_total, "—")}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Включённые обязательства</dt>
+                  <dd data-testid="capital-debts" title={moneyText(current.included_debts)}>
+                    −{whole(current.included_debts)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Ликвидный капитал</dt>
+                  <dd>{unavailable ? "—" : whole(current.liquid_capital_net, "—")}</dd>
+                </div>
+              </dl>
+              <p>
+                Ликвидные активы минус включённые обязательства = ликвидный капитал. Жильё и ипотека
+                в ликвидный капитал не входят.
+              </p>
+              <Link to={`/v2/capital?month=${month.id}#capital-change-title`}>
+                Объяснить изменение →
+              </Link>
+            </>
+          )}
+          {panel === "reserve" &&
+            !savingsReady &&
+            (savings.isFetching ? (
+              <UiV2Loading label="Загружаем резерв…" />
+            ) : (
+              <UiV2WidgetState retry={() => void savings.refetch()} />
+            ))}
+          {panel === "reserve" && savingsReady && (
+            <>
+              <p>
+                В резерв входят доступные сразу сбережения после подтверждённых обязательств. Вклады
+                с ограничениями, целевые средства и остатки без условий сюда не входят.
+              </p>
+              <dl className={styles.facts}>
+                {parts.map((part) => (
+                  <div key={part.depositId ?? part.name}>
+                    <dt>
+                      {part.name}
+                      {part.obligation && <small>За вычетом обязательств</small>}
+                    </dt>
+                    <dd>{kopecks(part.amount.toString(), false, true)}</dd>
+                  </div>
+                ))}
+                <div>
+                  <dt>{reserve.partial ? "Известная часть" : "Доступно"}</dt>
+                  <dd>{kopecks(reserve.known?.toString(), false, true)}</dd>
+                </div>
+              </dl>
+              {reserve.partial && (
+                <p>По части вкладов не подтверждены условия или сумма обязательств.</p>
+              )}
+              <Link to={`/v2/close?month=${month.id}&panel=assets`}>Проверить активы →</Link>
+            </>
+          )}
+          {panel === "largest" && (
+            <>
+              <p>
+                Рейтинг исключает вклады и деньги. Доля каждой позиции показана от всех ликвидных
+                активов до вычета долгов.
+              </p>
+              <TopPositions
+                metric={top}
+                renderLabel={(item) => {
+                  const row = rows.find(
+                    (r) =>
+                      r.kind === "position" &&
+                      r.key === `position-${item.position_id}` &&
+                      r.accountId === item.account_id &&
+                      r.instrumentId === item.instrument_id,
+                  );
+                  const href = row
+                    ? holdingReturnsNavigation(row, `/v2/capital?month=${month.id}`).href
+                    : null;
+                  return href ? (
+                    <Link to={href}>{row?.name}</Link>
+                  ) : (
+                    (item.short_name ?? item.label)
+                  );
+                }}
+              />
+              <Link to={`/v2/capital/allocation?month=${month.id}`}>
+                Доли, выплаты и погашения →
+              </Link>
+            </>
+          )}
+        </div>
+      </SidePanel>
+    </>
+  );
+}

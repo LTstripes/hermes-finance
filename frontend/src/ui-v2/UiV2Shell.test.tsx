@@ -1,13 +1,14 @@
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { MemoryRouter, useLocation } from "react-router";
+import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiRequest, notifyApiWrite } from "../api/client";
 import type { MonthWorkingStatus } from "../api/types";
 import { createQueryClient, queryKeys } from "../queryClient";
 import { UiV2DataSubnav } from "./UiV2DataShell";
+import { MonthNavigationGuard } from "./MonthNavigationGuard";
 import { UiV2Shell } from "./UiV2Shell";
 
 vi.unmock("./UiV2MonthPlate");
@@ -75,6 +76,104 @@ afterEach(() => {
 });
 
 describe("UiV2Shell native navigation", () => {
+  it("starts a new section at the top from the menu or brand only, leaving POP and ordinary links alone", async () => {
+    const user = userEvent.setup();
+    const scroll = vi.fn();
+    vi.stubGlobal("scrollTo", scroll);
+    function Controls() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button type="button" onClick={() => navigate(-1)}>
+            Назад
+          </button>
+          <button type="button" onClick={() => navigate(1)}>
+            Вперёд
+          </button>
+          <Link to="/v2">Обычная ссылка</Link>
+          <Link to="/v2/income?month=91#details">Уточнить</Link>
+        </>
+      );
+    }
+    render(
+      withClient(
+        <MemoryRouter initialEntries={["/v2/capital?month=91#capital-change-title"]}>
+          <UiV2Shell header={null} loadMonthStatus={false}>
+            <Controls />
+          </UiV2Shell>
+          <LocationProbe />
+        </MemoryRouter>,
+      ),
+    );
+    const menu = within(screen.getByRole("navigation", { name: "Основная навигация" }));
+    const income = menu.getByRole("link", { name: "Доходы" });
+    for (const modifier of ["ctrlKey", "metaKey", "shiftKey", "altKey"]) {
+      let handled = true;
+      // Observe what reaches the browser, then prevent jsdom from opening another document.
+      window.addEventListener(
+        "click",
+        (event) => {
+          handled = event.defaultPrevented;
+          event.preventDefault();
+        },
+        { once: true },
+      );
+      fireEvent.click(income, { [modifier]: true });
+      expect(handled).toBe(false);
+    }
+    expect(screen.getByTestId("location")).toHaveTextContent(
+      "/v2/capital?month=91#capital-change-title",
+    );
+    expect(scroll).not.toHaveBeenCalled();
+    income.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/v2\/income$/);
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 0, behavior: "instant" });
+    await user.click(screen.getByRole("link", { name: "Уточнить" }));
+    expect(screen.getByTestId("location")).toHaveTextContent("/v2/income?month=91#details");
+    await user.click(screen.getByRole("link", { name: "Обычная ссылка" }));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    await user.click(menu.getByRole("link", { name: "Настройки" }));
+    await user.click(screen.getByRole("link", { name: /Finance/ }));
+    expect(scroll).toHaveBeenCalledTimes(3);
+    await user.click(screen.getByRole("button", { name: "Назад" }));
+    expect(screen.getByTestId("location")).toHaveTextContent("/v2/data/overview");
+    await user.click(screen.getByRole("button", { name: "Вперёд" }));
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/v2$/);
+    expect(scroll).toHaveBeenCalledTimes(3);
+  });
+
+  it("leaves a dirty month in place until the confirmed menu navigation commits", async () => {
+    const scroll = vi.fn();
+    vi.stubGlobal("scrollTo", scroll);
+    const discard = vi.fn();
+    render(
+      withClient(
+        <MemoryRouter initialEntries={["/v2/close"]}>
+          <UiV2Shell header={null} loadMonthStatus={false}>
+            <Routes>
+              <Route
+                path="/v2/close"
+                element={<MonthNavigationGuard dirty pending={false} onDiscard={discard} />}
+              />
+              <Route path="/v2" element={<h1>Новый раздел</h1>} />
+            </Routes>
+          </UiV2Shell>
+        </MemoryRouter>,
+      ),
+    );
+    const home = screen.getByRole("link", { name: "Обзор" });
+    fireEvent.click(home);
+    fireEvent.click(screen.getByRole("button", { name: "Остаться" }));
+    expect(scroll).not.toHaveBeenCalled();
+    expect(discard).not.toHaveBeenCalled();
+    fireEvent.click(home);
+    fireEvent.click(screen.getByRole("button", { name: "Перейти без сохранения" }));
+    expect(await screen.findByRole("heading", { name: "Новый раздел" })).toBeVisible();
+    expect(discard).toHaveBeenCalledWith("/v2");
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 0, behavior: "instant" });
+  });
+
   it.each([
     "/api/broker-months/apply",
     "/api/broker-months/intakes",

@@ -18,7 +18,7 @@ import {
   instrumentCardFixture,
   overallFixture,
 } from "../src/ui-v2/returns/overallFixtures";
-import { fulfillMonthPlate } from "./visual-fixtures";
+import { fulfillMonthPlate, syntheticApiResponse } from "./visual-fixtures";
 
 function instrumentReferenceFixture(isin: string) {
   return {
@@ -113,7 +113,7 @@ for (const provisional of [false, true]) {
     );
     for (const zoom of [1, 1.25]) {
       await page.setViewportSize({ width: 1280, height: 900 });
-      await page.goto("/v2/returns");
+      await page.goto("/v2/returns?view=overview");
       await page.evaluate((scale) => {
         document.documentElement.style.zoom = String(scale);
       }, zoom);
@@ -674,7 +674,7 @@ test("ui-v2 returns leaders: long names and exact amounts stay aligned @viewport
   );
   for (const width of [1440, 1100]) {
     await page.setViewportSize({ width, height: 1000 });
-    await page.goto("/v2/returns");
+    await page.goto("/v2/returns?view=overview");
     if (width === 1440) {
       const result = page.getByRole("region", { name: "Результат" });
       await expect(result.locator("strong")).toHaveText(
@@ -725,7 +725,7 @@ test("ui-v2 returns leaders: long names and exact amounts stay aligned @viewport
   // A single supported side uses the entire card, without an empty second block.
   body.instruments = body.instruments.slice(0, 3);
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto("/v2/returns");
+  await page.goto("/v2/returns?view=overview");
   const single = page.getByRole("region", { name: "Вклад инструментов" });
   await expect(single.locator("ol")).toHaveCount(1);
   await expect(single.locator("li")).toHaveCount(3);
@@ -757,6 +757,8 @@ for (const retired of ["performance", "monthly-returns", "monthly-result", "stat
         if (await fulfillMonthPlate(route)) return;
         expect(route.request().method()).toBe("GET");
         if (await fulfillReturnsNeighbour(route)) return;
+        if (new URL(route.request().url()).pathname === "/api/months")
+          return route.fulfill({ json: [] });
         expect(new URL(route.request().url()).pathname).toBe("/api/returns/overall");
         await route.fulfill({ json: overallFixture() });
       },
@@ -792,7 +794,7 @@ test("ui-v2 instrument return restores table scroll and screen titles @viewport-
         await route.fulfill({ status: 404, json: {} });
     },
   );
-  await page.goto("/v2/returns");
+  await page.goto("/v2/returns?view=overview");
   await expect(page).toHaveTitle("Доходность — Finance");
   const accounts = page.getByRole("group", { name: "Счета", exact: true });
   await expect(accounts).toHaveAttribute("data-selection", "");
@@ -946,7 +948,7 @@ test("ui-v2 returns instrument results: separate accounts, assumptions and narro
   let cardReads = 0;
   for (const width of [1440, 1280]) {
     await page.setViewportSize({ width, height: 1000 });
-    await page.goto("/v2/returns");
+    await page.goto("/v2/returns?view=overview");
     const instruments = page.getByRole("region", { name: /^Все бумаги/ });
     const rows = instruments.getByRole("row").filter({ hasText: "Учебная акция" });
     const a = instruments.getByRole("row", { name: /^Учебный счёт А/ });
@@ -1224,7 +1226,7 @@ test("canonical security name and gold FIFO parts remain visible with exact tool
     },
   );
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/v2/returns");
+  await page.goto("/v2/returns?view=overview");
   await page.getByRole("searchbox", { name: "Поиск" }).fill("Короткая");
   await expect(page.getByRole("link", { name: "Короткая бумага", exact: true })).toBeVisible();
   await expect(page.getByText("Long source label (SYN)", { exact: true })).toHaveCount(0);
@@ -1244,4 +1246,154 @@ test("canonical security name and gold FIFO parts remain visible with exact tool
       { exact: true },
     ),
   ).toBeVisible();
+});
+test("ui-v2 Portfolio results keep filters, keyboard focus and the two-account card @viewport-owned", async ({
+  page,
+}, info) => {
+  test.setTimeout(60000);
+  const errors: string[] = [];
+  const calls: string[] = [];
+  let failResults = false;
+  page.on("pageerror", (err) => errors.push(err.message));
+  await page.route(
+    (url) => url.pathname.startsWith("/api/"),
+    async (route) => {
+      const url = new URL(route.request().url());
+      calls.push(url.pathname + url.search);
+      expect(route.request().method()).toBe("GET");
+      if (url.pathname === "/api/returns/asset-result")
+        return route.fulfill({ json: { performance: null } });
+      if (url.pathname.startsWith("/api/instruments/reference/by-isin/"))
+        return route.fulfill({
+          json: instrumentReferenceFixture(url.pathname.split("/").at(-1) ?? ""),
+        });
+      if (url.pathname === "/api/returns/instrument-card")
+        return route.fulfill({
+          json: instrumentCardFixture(url.searchParams.get("isin") ?? undefined),
+        });
+      if (
+        failResults &&
+        url.pathname === "/api/returns/investment-results" &&
+        url.searchParams.get("view") === "detail"
+      )
+        return route.fulfill({ status: 503, json: {} });
+      const body = syntheticApiResponse(url, "GET");
+      if (
+        body &&
+        url.pathname === "/api/returns/investment-results" &&
+        url.searchParams.get("view") === "summary" &&
+        !url.searchParams.get("asset_class")
+      ) {
+        const month = Number(url.searchParams.get("reporting_month_id"));
+        const data = body.json as import("../src/api/investmentResults").InvestmentResults;
+        const amount = data.windows[0].totals.result;
+        amount.known_kopecks = [
+          "805000",
+          "-310000",
+          "591000",
+          "0",
+          "250000",
+          "1140000",
+          "348000",
+          "-502000",
+          "739000",
+          "555000",
+          "1260000",
+        ][month - 1];
+        if (month === 6) amount.coverage = "partial";
+      }
+      if (body) return route.fulfill(body);
+      if (await fulfillReturnsNeighbour(route)) return;
+      errors.push(url.pathname);
+      await route.fulfill({ status: 404, json: {} });
+    },
+  );
+  await page.goto("/v2/returns");
+  const table = page.getByRole("table", { name: "Результат по инструментам" });
+  const report = page.getByRole("combobox", { name: "Отчётный месяц" });
+  await expect(table).toContainText("290 000");
+  await expect(report).toHaveValue("11");
+  const chart = page.getByRole("group", { name: "Результат по месяцам" });
+  const point = chart.getByRole("button").last();
+  await expect(point).toHaveAccessibleName(/Ноябрь.*12\s600/i);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const mark = page.locator("[data-chart-mark]").last();
+  await expect(mark).toHaveCSS("transition-duration", "0s");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(mark).not.toHaveCSS("transition-duration", "0s");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  for (const [width, theme] of [
+    [1440, "light"],
+    [1280, "dark"],
+    [1024, "light"],
+  ] as const) {
+    await page.setViewportSize({ width, height: 820 });
+    if (width !== 1440)
+      await page
+        .getByRole("button", { name: theme === "dark" ? "Тёмная тема" : "Светлая тема" })
+        .click();
+    const before = calls.length;
+    await chart.getByRole("button").nth(6).hover();
+    await expect(page.getByRole("tooltip")).toBeVisible();
+    await point.focus();
+    await expect(page.getByRole("tooltip")).toContainText(/Ноябрь/i);
+    expect(calls.length).toBe(before);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+      true,
+    );
+    await page.screenshot({
+      path: info.outputPath(`returns-${width}-${theme}.png`),
+      animations: "disabled",
+      fullPage: true,
+    });
+    await point.press("Enter");
+    const panel = page.getByRole("dialog");
+    await expect(panel).toContainText("Выплаты");
+    await page.keyboard.press("Escape");
+    await expect(point).toBeFocused();
+  }
+  await report.selectOption("10");
+  await expect(page).toHaveURL(/view=results/);
+  await expect(table).toBeVisible();
+  await page.getByRole("button", { name: "3 мес.", exact: true }).click();
+  await page.getByRole("combobox", { name: "Класс активов" }).selectOption("bond");
+  await page.getByRole("combobox", { name: "Сортировать по" }).selectOption("name");
+  await expect(table).not.toContainText("Юг");
+  const north = table.getByRole("button", { name: /Север/ });
+  await north.focus();
+  await north.press("Enter");
+  const panel = page.getByRole("dialog");
+  await expect(panel).toContainText("Вместе по счетам");
+  await expect(panel).toContainText("25 000");
+  await expect(page).toHaveURL(/months=3&asset_class=bond&order=name&asc=1&instrument=/);
+  await expect(panel).not.toContainText("%");
+  await page.screenshot({ path: info.outputPath("two-accounts.png"), animations: "disabled" });
+  await page.keyboard.press("Escape");
+  await expect(north).toBeFocused();
+  await north.press("Enter");
+  const cardUrl = page.url();
+  const scroll = await page.evaluate(() => window.scrollY);
+  await panel.getByRole("link", { name: /Карточка бумаги/ }).click();
+  await expect(page.getByRole("table", { name: "Инструмент по счетам" })).toBeVisible();
+  await page.getByRole("button", { name: /К доходности/ }).click();
+  await expect(page).toHaveURL(cardUrl);
+  await expect(panel).toContainText("Вместе по счетам");
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeCloseTo(scroll, 0);
+  await page.reload();
+  await expect(panel).toContainText("Вместе по счетам");
+  await page.keyboard.press("Escape");
+  await expect(report).toHaveValue("10");
+  await expect(page.getByRole("combobox", { name: "Сортировать по" })).toHaveValue("name");
+  await expect(page.getByRole("combobox", { name: "Класс активов" })).toHaveValue("bond");
+  await page.getByRole("combobox", { name: "Счёт" }).selectOption("account:2");
+  await expect(table).toContainText("6 000");
+  await expect(table).not.toContainText("2 счёта");
+  failResults = true;
+  await page.reload();
+  await expect(page.getByText("Не удалось загрузить результат инвестиций")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("retry.png") });
+  failResults = false;
+  await page.getByRole("button", { name: "Повторить", exact: true }).click();
+  await expect(table).toContainText("6 000");
+  expect(errors).toEqual([]);
 });

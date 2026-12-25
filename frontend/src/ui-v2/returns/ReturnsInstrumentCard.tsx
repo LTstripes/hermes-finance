@@ -491,11 +491,11 @@ export function ReturnsInstrumentCard({
               <div className={styles.bridge}>
                 <h3 className={styles.bridgeTitle}>Из чего сложился результат</h3>
                 <div className={styles.equation}>
-                  <Figure label="Стоимость и сделки" metric={data.summary.valuation_and_trades}>
+                  <Figure label="Изменение цены" metric={data.summary.valuation_and_trades}>
                     <small>
                       {nonzeroAmount(data.summary.redemption)
-                        ? `Погашение включено в стоимость и сделки: ${displayMetric(data.summary.redemption, true)}`
-                        : "покупки, продажи и стоимость сейчас"}
+                        ? `Учтены переоценка, результат продаж и погашение ${displayMetric(data.summary.redemption, true)}`
+                        : "Переоценка остатка и прибыль или убыток от продаж"}
                     </small>
                   </Figure>
                   {bridgeAdds && (

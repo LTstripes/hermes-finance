@@ -51,7 +51,7 @@ function calendar(p: GrowthPeriod) {
 
 type ChartItem = { period: GrowthPeriod; growth: Growth };
 
-function GrowthBars({
+export function GrowthBars({
   items,
   active,
   select,
@@ -133,7 +133,7 @@ function GrowthBars({
   );
 }
 
-function HistoryDetail({
+export function HistoryDetail({
   period,
   growth,
   selected,

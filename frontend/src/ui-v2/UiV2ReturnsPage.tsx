@@ -7,6 +7,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { ConfirmDialog } from "../components/ui";
 import { reasonCopy } from "../lib/reasonCopy";
 import { rememberInstrumentScroll } from "./instrumentScroll";
+import { guardedDestination } from "./sectionEntry";
 import segments from "./SelectionIndicator.module.css";
 import sheet from "./ReportSheet.module.css";
 import { cleanMetric, positionRateMetric, positionRatePeriod } from "./returns/cards";
@@ -108,7 +109,7 @@ export default function UiV2ReturnsPage() {
   const [goldEditorTarget, setGoldEditorTarget] = useState<GoldTarget | null>(null);
   const [goldNavigation, setGoldNavigation] = useState({ dirty: false, pending: false });
   const [nextParams, setNextParams] = useState<URLSearchParams | null>(null);
-  const [nextHref, setNextHref] = useState<string | null>(null);
+  const [nextHref, setNextHref] = useState<ReturnType<typeof guardedDestination> | null>(null);
   const scope =
     params.getAll("accounts").length > 1 ? "invalid" : (params.get("accounts") ?? "all");
   const invalidated = useReturnsInvalidated(overviewQuery.queryKey);
@@ -323,7 +324,8 @@ export default function UiV2ReturnsPage() {
     return `/v2/returns?${next}`;
   };
   const openInstrument = (isin: string) => {
-    if (goldNavigation.dirty || goldNavigation.pending) setNextHref(instrumentHref(isin));
+    if (goldNavigation.dirty || goldNavigation.pending)
+      setNextHref(guardedDestination(instrumentHref(isin)));
     else {
       rememberInstrumentScroll();
       navigate(instrumentHref(isin), {
@@ -334,7 +336,7 @@ export default function UiV2ReturnsPage() {
   const guardLink = (event: MouseEvent<HTMLAnchorElement>, href: string) => {
     if (goldNavigation.dirty || goldNavigation.pending) {
       event.preventDefault();
-      setNextHref(href);
+      setNextHref(guardedDestination(href, event.currentTarget));
     }
   };
   // Leaders and laggards share one chart: only full results are ranked, partial ones stay in the table.
@@ -499,6 +501,7 @@ export default function UiV2ReturnsPage() {
         {data && (
           <Benchmark
             key={scope}
+            expanded={location.hash === "#benchmark"}
             initialId={
               accounts.length === 1 ? accounts[0].account_link?.financial_account_id : null
             }
@@ -1159,7 +1162,7 @@ export default function UiV2ReturnsPage() {
               setGoldEditorTarget(null);
               setGoldNavigation({ dirty: false, pending: false });
               if (nextParams) setParams(nextParams);
-              else if (nextHref) navigate(nextHref);
+              else if (nextHref) navigate(nextHref.to, { state: nextHref.state });
             }
             setNextParams(null);
             setNextHref(null);
