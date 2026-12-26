@@ -24,6 +24,7 @@ import { listPositions } from "../api/positions";
 import type { CloseReadiness, PositionSnapshot, ReportingMonth } from "../api/types";
 import { createQueryClient } from "../queryClient";
 import UiV2PayoutForecastPage from "./UiV2PayoutForecastPage";
+import { localDay } from "./payoutPeriod";
 
 vi.mock("../api/accounts", () => ({ listAccounts: vi.fn() }));
 vi.mock("../api/instrumentMappings", () => ({ getInstrumentMapping: vi.fn() }));
@@ -1403,15 +1404,24 @@ it.each(["?month=8", "?month=8&from=monthly-close-v2&monthId=8&step=future_payou
     show(query);
     const calendar = await screen.findByRole("region", { name: "Основной прогноз" });
     expect(calendar).toBeVisible();
-    expect(within(calendar).getByText("Полнота неизвестна; известная часть")).toBeVisible();
+    expect(
+      within(calendar).getByText("Полнота неизвестна. Показаны только известные выплаты."),
+    ).toBeVisible();
     expect(calendar).toHaveTextContent("Июль 2026");
     expect(calendar).toHaveTextContent("0 выплат");
-    expect(calendar).toHaveTextContent("Прогноз дохода · купоны и дивиденды≈ 0");
-    expect(calendar).toHaveTextContent("≈ 0 ₽");
+    expect(calendar).toHaveTextContent("Прогноз дохода · купоны и дивиденды—");
+    expect(calendar).not.toHaveTextContent("≈ 0 ₽");
     expect(calendar).not.toHaveTextContent("999");
     if (query.includes("from="))
       expect(listPayoutCalendar).toHaveBeenCalledWith(closedMonth.id, "v1");
-    else expect(listPayoutCalendar).toHaveBeenCalledWith(closedMonth.id, "v1", undefined, true);
+    else
+      expect(listPayoutCalendar).toHaveBeenCalledWith(
+        closedMonth.id,
+        "v1",
+        undefined,
+        true,
+        localDay(),
+      );
     expect(screen.getByRole("button", { name: "Подробности" })).toHaveAttribute(
       "aria-expanded",
       "false",

@@ -332,3 +332,75 @@ def test_ladder_api_short_name_is_catalogue_metadata_only(tmp_path):
     finally:
         session.close()
         database.engine.dispose()
+
+
+def test_calendar_period_has_exact_edges_and_no_thirteenth_estimate(tmp_path):
+    session, database = session_for(tmp_path)
+    try:
+        month, account, instrument, _ = build_environment(session)
+        other = create_account(session, name="IIS", account_type=AccountType.IIS)
+        create_deposit_snapshot(
+            session,
+            reporting_month_id=month,
+            account_id=account,
+            name="Deposit",
+            deposit_type="deposit",
+            balance="120000.00",
+            annual_rate="12.00",
+        )
+        for day, owner, kind in [
+            (date(2030, 12, 19), account, "dividend"),
+            (date(2030, 12, 20), account, "coupon"),
+            (date(2030, 12, 20), other.id, "coupon"),
+            (date(2031, 1, 2), account, "redemption"),
+            (date(2031, 1, 3), account, "interest"),
+            (date(2031, 1, 18), account, "dividend"),
+            (date(2031, 1, 19), account, "other"),
+            (date(2031, 12, 19), account, "coupon"),
+            (date(2031, 12, 20), account, "dividend"),
+        ]:
+            expected_flow(
+                session,
+                month_id=month,
+                account_id=owner,
+                instrument_id=instrument,
+                flow_type=ExpectedCashFlowType(kind),
+                expected_date=day,
+                amount="12.34",
+            )
+        session.commit()
+        result = build_cash_flow_ladder(session, month, from_date=date(2030, 12, 20))
+        assert result.as_of_date == date(2030, 5, 12)
+        short, full = result.upcoming_14_days, result.upcoming_30_days
+        assert short.to_date == date(2031, 1, 3)
+        assert full.to_date == date(2031, 1, 19)
+        assert [row.account_id for row in short.items] == [account, other.id, account]
+        assert [row.flow_type for row in full.items] == [
+            "coupon",
+            "coupon",
+            "redemption",
+            "interest",
+            "dividend",
+        ]
+        assert short.deposit_estimates[0].included_in_forecast
+        assert not full.deposit_estimates[0].included_in_forecast
+        assert full.forecast_passive_income.kopecks == 4 * 1234
+        assert full.forecast_total_cash_flow.kopecks == 5 * 1234
+        year = result.period
+        assert year.from_date == full.from_date == short.from_date
+        assert year.to_date == date(2031, 12, 20)
+        assert year.source_to_date == date(2031, 5, 12)
+        assert year.passive_income.kopecks == 6 * 1234
+        assert year.redemption_principal.kopecks == 1234
+        assert year.deposit_interest.kopecks == 12 * 120000
+        assert len(result.months) == 12
+        assert [item.expected_date for item in year.final_month_items] == [date(2031, 12, 19)]
+        assert [item.expected_date for item in year.earlier_items] == [date(2030, 12, 19)]
+        assert year.earlier_items[0].expected_tax_amount is None
+        leap = build_cash_flow_ladder(session, month, from_date=date(2032, 2, 29))
+        assert leap.upcoming_30_days.to_date == date(2032, 3, 30)
+        assert leap.period.to_date == date(2033, 2, 28)
+        assert not session.new and not session.dirty and not session.deleted
+    finally:
+        session.close()
+        database.engine.dispose()

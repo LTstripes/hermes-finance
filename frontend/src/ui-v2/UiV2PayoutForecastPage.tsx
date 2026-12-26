@@ -61,6 +61,8 @@ import { queryKeys } from "../queryClient";
 import { MonthDraftPayouts } from "./MonthDraftPayouts";
 import { latestClosedMonth, resolveMonthSelection } from "./monthSelection";
 import { calendarTotal, PayoutCalendar } from "./PayoutCalendar";
+import { payoutLink, payoutSelection, type PayoutSelection } from "./payoutPeriod";
+import { PayoutPeriodControls } from "./PayoutPeriodControls";
 import {
   executePayoutSelection,
   type FrozenPayoutGroup,
@@ -271,11 +273,15 @@ const PAYOUT_ATTENTION: Record<string, string> = {
 };
 
 function PayoutForecastTool({
+  period,
+  writeActive,
   monthId,
   close,
   onApplyingChange,
   currentForecast,
 }: {
+  period: PayoutSelection;
+  writeActive: boolean;
   currentForecast: boolean;
   onApplyingChange: (active: boolean) => void;
   monthId: number;
@@ -283,7 +289,6 @@ function PayoutForecastTool({
 }) {
   const client = useQueryClient();
   const alive = useRef(true);
-  const [params] = useSearchParams();
   const readHint = useId();
   const readDescription = (
     <p id={readHint} className={styles.readHint}>
@@ -312,6 +317,7 @@ function PayoutForecastTool({
   const [diagnosticsPending, setDiagnosticsPending] = useState(true);
   const [savedConflict, setSavedConflict] = useState<boolean | null>(null);
   const [calendarLoaded, setCalendarLoaded] = useState(false);
+  const [calendarStart, setCalendarStart] = useState<string>();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [expectedCount, setExpectedCount] = useState<number | null>(null);
 
@@ -349,6 +355,8 @@ function PayoutForecastTool({
 
   const readOnly = month?.status === "closed";
   const version = forecastVersion.trim() || "v1";
+  const fromDate = version === "v1" && !period.report ? period.from : undefined;
+  const calendarReady = calendarLoaded && calendarStart === fromDate;
 
   const accountById = useMemo(
     () => new Map(accounts.map((account) => [account.id, account])),
@@ -405,9 +413,11 @@ function PayoutForecastTool({
           listInstruments({ active: true }),
           listPositions(target),
           Promise.allSettled([
-            currentForecast && targetVersion === "v1"
-              ? listPayoutCalendar(target, targetVersion, undefined, true)
-              : listPayoutCalendar(target, targetVersion),
+            fromDate
+              ? listPayoutCalendar(target, targetVersion, undefined, currentForecast, fromDate)
+              : currentForecast && targetVersion === "v1"
+                ? listPayoutCalendar(target, targetVersion, undefined, true)
+                : listPayoutCalendar(target, targetVersion),
             getPayoutRefreshStatus(target),
           ]),
           listExpectedFlows(target, targetVersion),
@@ -434,6 +444,7 @@ function PayoutForecastTool({
         setPositions(positionRows);
         if (calendarRead.status === "fulfilled") {
           setCalendar(calendarRead.value);
+          setCalendarStart(fromDate);
           setCalendarLoaded(true);
         }
         // Date and status must describe the same successful calendar read.
@@ -509,7 +520,7 @@ function PayoutForecastTool({
         if (alive.current && generation === readGeneration.current) setLoadingContext(false);
       }
     },
-    [currentForecast, setCalendar],
+    [currentForecast, setCalendar, fromDate],
   );
 
   useEffect(() => {
@@ -907,7 +918,10 @@ function PayoutForecastTool({
           setSavedConflict(
             readiness.items.some((item) => item.code === "unresolved_payout_reconciliation"),
           );
-          setCalendar(rereadCalendar);
+          if (fromDate) {
+            setCalendarLoaded(false);
+            void readContext(monthId, version);
+          } else setCalendar(rereadCalendar);
           setRefreshStatus(rereadRefresh);
           setExpectedCount(rereadExpected.length);
           await client.invalidateQueries({ refetchType: "none" });
@@ -1004,7 +1018,7 @@ function PayoutForecastTool({
   const attention: string[] = [];
   if (contextError || automatic?.status === "error") {
     attention.push(
-      `Обновление недоступно. ${calendarLoaded ? "Показан прежний прогноз." : "Сохранённый прогноз не загружен."} ${dateLabel}`,
+      `Обновление недоступно. ${calendarReady ? "Показан прежний прогноз." : "Сохранённый прогноз не загружен."} ${dateLabel}`,
     );
   } else if (automatic?.status === "pending" || automatic?.status === "running") {
     attention.push("Прогноз обновляется. Пока показаны сохранённые выплаты.");
@@ -1053,7 +1067,7 @@ function PayoutForecastTool({
           : "требуется сопоставление с T-Invest";
     attention.push(`${name}: ${problem}.`);
   }
-  if (calendar.some((entry) => entry.actual_attribution_coverage === "unknown")) {
+  if (calendarReady && calendar.some((entry) => entry.actual_attribution_coverage === "unknown")) {
     attention.push("Полнота выплат неизвестна. В итогах показана известная часть.");
   }
   const reviewedPreviews = [
@@ -1124,8 +1138,8 @@ function PayoutForecastTool({
         <div className={styles.heading}>
           <div>
             <h2>
-              {version === "v1" && params.get("payoutRange") === "30"
-                ? "Прогноз на 30 дней"
+              {version === "v1" && period.range !== 12
+                ? `Прогноз на ${period.range} дней`
                 : "Прогноз на 12 месяцев"}
             </h2>
           </div>
@@ -1148,9 +1162,12 @@ function PayoutForecastTool({
             </Button>
           </div>
         </div>
+        {version === "v1" && (
+          <PayoutPeriodControls selection={period} disabled={applying || writeActive} />
+        )}
         <p className="muted tiny">
-          Приблизительно · от снимка {formatDate(month.snapshot_date)} ·{" "}
-          {currentForecast ? "" : dateLabel} без вычета личного налога.
+          {currentForecast && version === "v1" ? "" : dateLabel} В суммах Т-Инвест личный налог не
+          вычтен.
         </p>
         {attention.length ? (
           <section className={styles.attention} aria-label="Требует внимания" role="status">
@@ -1162,8 +1179,9 @@ function PayoutForecastTool({
             </ul>
           </section>
         ) : null}
-        {calendarLoaded ? (
+        {calendarReady ? (
           <PayoutCalendar
+            selection={period}
             calendar={calendar}
             instrumentById={instrumentById}
             month={month}
@@ -1171,6 +1189,8 @@ function PayoutForecastTool({
             current={currentForecast && version === "v1"}
             version={version}
           />
+        ) : loadingContext ? (
+          <UiV2Loading label="Загружаем локальный календарь…" />
         ) : (
           <p>Сохранённые выплаты пока недоступны.</p>
         )}
@@ -1182,6 +1202,11 @@ function PayoutForecastTool({
             disabled={applying}
             onBusyChange={onApplyingChange}
             onCalendarRead={(rows, freshStatus) => {
+              if (fromDate) {
+                setCalendarLoaded(false);
+                void readContext(monthId, version);
+                return;
+              }
               setCalendar(rows);
               setCalendarLoaded(true);
               if (freshStatus?.reporting_month_id === month.id) setRefreshStatus(freshStatus);
@@ -1194,9 +1219,13 @@ function PayoutForecastTool({
         {readDescription}
         <p className={styles.composition}>
           За 12 месяцев · купоны{" "}
-          {calendarLoaded ? calendarTotal(calendar.map((entry) => entry.coupon)) : "Не определён"}
+          {calendarReady && calendar.length
+            ? calendarTotal(calendar.map((entry) => entry.coupon))
+            : "Не определён"}
           {" / "}дивиденды{" "}
-          {calendarLoaded ? calendarTotal(calendar.map((entry) => entry.dividend)) : "Не определён"}
+          {calendarReady && calendar.length
+            ? calendarTotal(calendar.map((entry) => entry.dividend))
+            : "Не определён"}
         </p>
         <p>Личный налог по выплатам T-Invest не учтён.</p>
         <p>
@@ -1609,10 +1638,13 @@ export default function UiV2PayoutForecastPage() {
   const latestClosed =
     month?.status === "closed" && latestClosedMonth(months.data ?? [])?.id === month.id;
   const currentForecast = latestClosed && params.get("forecast") !== "history" && !close;
+  const period = payoutSelection(params, month, !currentForecast, 12);
   const reportParams = new URLSearchParams(params);
   reportParams.delete("payoutRange");
   reportParams.delete("payoutMonth");
+  reportParams.delete("payoutStart");
   const alternateForecastParams = new URLSearchParams(params);
+  alternateForecastParams.delete("payoutStart");
   if (currentForecast) alternateForecastParams.set("forecast", "history");
   else alternateForecastParams.delete("forecast");
   const returnPath = close && close.monthId === month?.id ? monthlyCloseReturnPath(close) : null;
@@ -1676,7 +1708,13 @@ export default function UiV2PayoutForecastPage() {
         </ReportHeader>
       }
     >
-      <IncomeTabs active="payouts" monthId={month?.id} />
+      <IncomeTabs
+        active="payouts"
+        monthId={month?.id}
+        overviewLink={
+          month?.status === "closed" ? payoutLink("/v2/income", month.id, period) : undefined
+        }
+      />
       <section aria-label="Выплаты">
         <div className={styles.context}>
           {latestClosed && !close && (
@@ -1710,6 +1748,8 @@ export default function UiV2PayoutForecastPage() {
             <div inert={statementWriteActive}>
               <PayoutForecastTool
                 key={`${month.id}:${reportParams}`}
+                period={period}
+                writeActive={payoutWriteActive}
                 monthId={month.id}
                 currentForecast={currentForecast}
                 onApplyingChange={setPayoutWriteActive}

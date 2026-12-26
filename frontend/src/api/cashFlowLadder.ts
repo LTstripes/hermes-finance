@@ -5,9 +5,11 @@ export function getCashFlowLadder(
   monthId: number,
   signal?: AbortSignal,
   current = false,
+  fromDate?: string,
 ): Promise<CashFlowLadder> {
   const params = new URLSearchParams({ forecast_version: "v1" });
   if (current) params.set("current", "true");
+  if (fromDate) params.set("from_date", fromDate);
   return apiRequest<CashFlowLadder>(
     `/api/months/${monthId}/cash-flow-ladder?${params.toString()}`,
     { method: "GET", signal },

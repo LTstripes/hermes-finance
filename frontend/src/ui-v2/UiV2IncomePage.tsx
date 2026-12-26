@@ -1,5 +1,14 @@
 import { datedMonthlyIncome, hasDatedInterest } from "./incomeForecast";
 import { DepositEstimates } from "./DepositEstimates";
+import {
+  eventStatus,
+  localDay,
+  payoutLink,
+  payoutSelection,
+  periodInfo,
+  type PayoutSelection,
+} from "./payoutPeriod";
+import { EarlierPayments, PayoutDates, PayoutPeriodControls } from "./PayoutPeriodControls";
 import { Segmented } from "./SelectionIndicator";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState, useEffect } from "react";
@@ -23,7 +32,6 @@ import type {
   PlanVsActualRow,
   ReportingMonth,
   SavingAllocation,
-  UpcomingEventsWindow,
 } from "../api/types";
 import { HelpTip } from "../components/ui";
 import { formatDate, formatMonth } from "../lib/format";
@@ -53,8 +61,6 @@ type FactSelection = {
   month: ReportingMonth | null;
   valid: boolean;
 };
-
-type LadderWindow = 14 | 30 | 12;
 
 /** Passive sources in display order, each with its asset-class colour. */
 const PASSIVE_SOURCE_META = [
@@ -395,6 +401,7 @@ function EventRow({ event, showSource }: { event: CashFlowLadderEvent; showSourc
           {event.account_name}
           {showSource ? ` · ${ownerSourceLabel(event.source_kind)}` : ""}
         </small>
+        <small className={incomeStyles.eventAccount}>{eventStatus(event, localDay())}</small>
       </span>
       <strong
         className={incomeStyles.eventAmount}
@@ -435,16 +442,47 @@ function EventList({ events }: { events: CashFlowLadderEvent[] }) {
   );
 }
 
-function WindowSummary({ window: selected }: { window: UpcomingEventsWindow }) {
+function WindowSummary({
+  ladder,
+  selection,
+}: {
+  ladder: CashFlowLadder;
+  selection: PayoutSelection;
+}) {
+  const { items, income, principal, window, missing } = periodInfo(ladder, selection.range);
+  const dated = window?.passive_income ?? ladder.period?.passive_income;
   return (
-    <div className={incomeStyles.windowSummary} data-testid={`income-window-${selected.days}`}>
+    <div className={incomeStyles.windowSummary} data-testid={`income-window-${selection.range}`}>
+      <PayoutDates selection={selection} ladder={ladder} />
       <p className={incomeStyles.windowTotals}>
-        <span className={sheet.muted}>
-          С {formatDate(selected.from_date)} до {formatDate(selected.to_date)} исключая конечную
-          дату
+        <span>
+          {window ? "Прогноз дохода" : "Доход по датам"}{" "}
+          <strong title={money(income)}>{income ? `≈ ${whole(income)}` : "—"}</strong>
         </span>
+        {window &&
+          !missing &&
+          window.deposit_interest_estimate &&
+          !isZeroMoney(window.deposit_interest_estimate) && (
+            <span>
+              {whole(dated)} по датам + ≈ {whole(window.deposit_interest_estimate)} по вкладам
+            </span>
+          )}
+        {!window && ladder.period && ladder.upcoming_30_days.deposit_estimates?.length ? (
+          <span>Вклады отдельно · ≈ {whole(ladder.period.deposit_interest)}</span>
+        ) : null}
+        {principal && !isZeroMoney(principal) && (
+          <span>
+            Возврат номинала ·{" "}
+            <strong data-principal title={money(principal)}>
+              {whole(principal)}
+            </strong>
+          </span>
+        )}
+        {items.length > 5 && <span>Первые 5 из {items.length}</span>}
       </p>
-      <EventList events={selected.items} />
+      <EventList events={items.slice(0, 5)} />
+      {window && <DepositEstimates upcoming={window} />}
+      <EarlierPayments ladder={ladder} today={selection.today} />
     </div>
   );
 }
@@ -504,65 +542,53 @@ function LadderMonth({ month, max }: { month: CashFlowLadderMonth; max: number }
 }
 
 function LadderSection({
-  monthId,
+  calendar,
+  selection,
   ladder,
-  ready,
+  loading,
   retry,
 }: {
-  monthId: number;
+  calendar: string;
+  selection: PayoutSelection;
   ladder: CashFlowLadder | undefined;
-  ready: boolean;
+  loading: boolean;
   retry: () => void;
 }) {
-  const [window, setWindow] = useState<LadderWindow>(30);
-  const selectedWindow = window === 14 ? ladder?.upcoming_14_days : ladder?.upcoming_30_days;
   const monthMax = Math.max(
     0,
     ...(ladder?.months.map((month) => coordinate(month.passive_income) ?? 0) ?? []),
   );
   return (
     <Section
-      actions={
-        ready && ladder ? (
-          <>
-            <Link to={`/v2/data/payouts?month=${monthId}${window === 12 ? "" : "&payoutRange=30"}`}>
-              Все выплаты →
-            </Link>
-            <Segmented aria-controls="income-ladder-content" aria-label="Окно ожидаемых выплат">
-              {([14, 30, 12] as const).map((value) => (
-                <button
-                  aria-pressed={window === value}
-                  key={value}
-                  onClick={() => setWindow(value)}
-                  type="button"
-                >
-                  {value === 12 ? "12 месяцев" : `${value} дней`}
-                </button>
-              ))}
-            </Segmented>
-          </>
-        ) : null
-      }
+      actions={<Link to={calendar}>Все выплаты →</Link>}
       testId="income-ladder-panel"
-      title="Ближайшие выплаты"
+      title={selection.historical || selection.report ? "План выплат" : "Ближайшие выплаты"}
       titleId="income-ladder-title"
     >
-      {!ready || !ladder ? (
+      <PayoutPeriodControls selection={selection} income />
+      {loading ? (
+        <UiV2Loading label="Загружаем ближайшие выплаты…" />
+      ) : !ladder ? (
         <UiV2WidgetState retry={retry} />
       ) : (
         <>
           <div id="income-ladder-content">
-            {window !== 12 && selectedWindow ? (
-              <WindowSummary window={selectedWindow} />
-            ) : (
-              <ul aria-label="Выплаты по месяцам" className={incomeStyles.monthList}>
-                {ladder.months.map((month) => (
-                  <LadderMonth key={`${month.year}-${month.month}`} max={monthMax} month={month} />
-                ))}
-              </ul>
+            <WindowSummary ladder={ladder} selection={selection} />
+            {selection.range === 12 && (
+              <details className={incomeStyles.earlier}>
+                <summary>Прогноз по месяцам</summary>
+                <ul aria-label="Выплаты по месяцам" className={incomeStyles.monthList}>
+                  {ladder.months.map((month) => (
+                    <LadderMonth
+                      key={`${month.year}-${month.month}`}
+                      max={monthMax}
+                      month={month}
+                    />
+                  ))}
+                </ul>
+              </details>
             )}
           </div>
-          <DepositEstimates upcoming={ladder.upcoming_30_days} />
           {ladder.warnings.length > 0 ? (
             <ul className={incomeStyles.warningList}>
               {ladder.warnings.map((warning) => (
@@ -719,7 +745,15 @@ export default function UiV2IncomePage() {
   const factSelection = resolveFactSelection(params.getAll("month"), closedMonths);
   const factId = factSelection.month?.id ?? null;
 
-  const overview = useQuery(incomeOverview(planningId));
+  const historical = params.get("forecast") === "history";
+  const payoutMonth = historical ? factSelection.month : latestClosed;
+  const selection = payoutSelection(params, payoutMonth, historical, 30);
+  const calendar = payoutMonth
+    ? payoutLink("/v2/data/payouts", payoutMonth.id, selection)
+    : undefined;
+  const overview = useQuery(
+    incomeOverview(planningId, payoutSelection(params, latestClosed, historical, 30).from),
+  );
   const total = useQuery(incomeTotal(planningId));
   const income =
     isQueryReady(total) && total.data?.latest_closed_report_id === planningId
@@ -742,9 +776,10 @@ export default function UiV2IncomePage() {
     queryFn: ({ signal }) => getPassiveIncomeHistory(factId as number, signal),
   });
   const ladderFallback = useQuery({
-    enabled: planningId !== null && overview.isError,
-    queryKey: queryKeys.cashFlowLadder(planningId),
-    queryFn: ({ signal }) => getCashFlowLadder(planningId as number, signal, true),
+    enabled: !!payoutMonth && (historical || overview.isError),
+    queryKey: [...queryKeys.cashFlowLadder(payoutMonth?.id ?? null), !historical, selection.from],
+    queryFn: ({ signal }) =>
+      getCashFlowLadder(payoutMonth?.id as number, signal, !historical, selection.from),
   });
   const budgetQuery = useQuery({
     enabled: planningId !== null,
@@ -758,9 +793,9 @@ export default function UiV2IncomePage() {
   });
 
   const summaryQuery = overview.isError ? summaryFallback : overview;
-  const ladderQuery = overview.isError ? ladderFallback : overview;
+  const ladderQuery = historical || overview.isError ? ladderFallback : overview;
   const summaryData = overview.isError ? summaryFallback.data : overview.data?.summary;
-  const ladder = overview.isError ? ladderFallback.data : overview.data?.ladder;
+  const ladder = historical || overview.isError ? ladderFallback.data : overview.data?.ladder;
   const monthsReady = isQueryReady(monthsQuery);
   const summaryReady =
     planningId !== null &&
@@ -782,7 +817,8 @@ export default function UiV2IncomePage() {
     planningId !== null &&
     isQueryReady(ladderQuery) &&
     ladder?.forecast_version === "v1" &&
-    ladder.as_of_date === latestClosed?.snapshot_date;
+    ladder.as_of_date === payoutMonth?.snapshot_date &&
+    (!ladder.period || ladder.period.from_date === selection.from);
   const budgetReady = isQueryReady(budgetQuery);
   const savingsReady =
     isQueryReady(savingsQuery) &&
@@ -823,7 +859,9 @@ export default function UiV2IncomePage() {
     content = (
       <div className={sheet.sheet}>
         <IncomeOverview
-          key={location.key}
+          key={latestClosed.id}
+          selection={selection}
+          calendar={calendar}
           month={latestClosed}
           data={income}
           history={headlineHistoryReady ? headlineHistoryQuery.data?.average : undefined}
@@ -835,15 +873,18 @@ export default function UiV2IncomePage() {
           retry={() => void total.refetch()}
         />
         <div className={incomeStyles.columns}>
-          {ladderQuery.isFetching ? (
-            <UiV2Loading label="Загружаем ближайшие выплаты…" />
-          ) : (
+          {calendar ? (
             <LadderSection
-              monthId={latestClosed.id}
+              calendar={calendar}
+              selection={selection}
               ladder={ladderReady ? ladder : undefined}
-              ready={ladderReady}
+              loading={ladderQuery.isFetching}
               retry={() => void ladderQuery.refetch()}
             />
+          ) : (
+            <UiV2Notice title="Прогноз недоступен">
+              Выбери закрытый отчёт для исторического прогноза.
+            </UiV2Notice>
           )}
           <div className={sheet.sheet}>
             {income && <AverageCard window={income.windows.rolling_12} />}
@@ -924,7 +965,7 @@ export default function UiV2IncomePage() {
         />
       }
     >
-      <IncomeTabs active="overview" monthId={factId ?? planningId} />
+      <IncomeTabs active="overview" monthId={factId ?? planningId} payoutLink={calendar} />
       {content}
     </UiV2Shell>
   );

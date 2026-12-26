@@ -344,7 +344,9 @@ async function installPayoutApi(
       }
       if (
         request.method() === "GET" &&
-        [calendarUrl, historicalCalendarUrl].includes(pathname + url.search)
+        [calendarUrl, historicalCalendarUrl, `${calendarUrl}&from_date=2031-08-01`].includes(
+          pathname + url.search,
+        )
       ) {
         if (offline) {
           await route.abort();
@@ -352,7 +354,10 @@ async function installPayoutApi(
         }
         await route.fulfill({
           json:
-            refreshed && pathname + url.search === calendarUrl ? updatedCalendar : payoutCalendar,
+            refreshed &&
+            (pathname + url.search === calendarUrl || url.searchParams.get("current") === "true")
+              ? updatedCalendar
+              : payoutCalendar,
         });
         return;
       }
@@ -680,6 +685,7 @@ for (const scope of ["draft", "current"] as const) {
   test(`ui-v2 payout forecast: explicit keyboard refresh for ${scope} confirms calendar readback`, async ({
     page,
   }) => {
+    await page.clock.setFixedTime(new Date("2031-08-01T12:00:00Z"));
     const api = await installPayoutApi(page, "normal", scope);
     const isCurrent = scope === "current";
     const monthId = isCurrent ? 91 : 12;

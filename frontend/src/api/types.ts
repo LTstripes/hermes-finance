@@ -547,6 +547,8 @@ export type DashboardLiquidCapital = {
 };
 
 export type CashFlowLadderEvent = {
+  expected_tax_amount?: MoneyValue | null;
+  is_confirmed?: boolean | null;
   short_name?: string | null;
   source_kind: "manual" | "provider" | "deposit_forecast" | string;
   source_id: number;
@@ -611,6 +613,18 @@ export type UpcomingEventsWindow = {
 };
 
 export type CashFlowLadder = {
+  period?: {
+    from_date: string;
+    to_date: string;
+    source_to_date: string;
+    last_checked_at: string | null;
+    unknown_months: string[];
+    passive_income: MoneyValue;
+    redemption_principal: MoneyValue;
+    deposit_interest: MoneyValue;
+    final_month_items: CashFlowLadderEvent[];
+    earlier_items: CashFlowLadderEvent[];
+  } | null;
   as_of_date: string;
   forecast_version: string;
   months: CashFlowLadderMonth[];

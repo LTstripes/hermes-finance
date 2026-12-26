@@ -558,6 +558,39 @@ def test_income_plan_overview_builds_one_calendar_and_matches_both_panels(
     forecast_builder.assert_called_once()
 
 
+def test_payout_view_date_keeps_closed_snapshot_and_matches_both_reads(client: TestClient) -> None:
+    _, month = _seed_two_months(client)
+    url = f"/api/months/{month}"
+    closed = client.post(f"{url}/close")
+    assert closed.status_code == 200, closed.text
+    calendar_url = f"/api/payouts/calendar?month_id={month}&forecast_version=v1"
+    original = client.get(calendar_url).json()
+    before = client.get(f"{url}/income-plan-overview").json()
+    for day, count in [("2031-03-15", 1), ("2031-03-16", 0), ("2031-02-28", 1)]:
+        params = {"from_date": day}
+        view = client.get(f"{url}/income-plan-overview", params=params).json()
+        ladder = client.get(f"{url}/cash-flow-ladder?current=true", params=params).json()
+        calendar = client.get(f"{calendar_url}&current=true&from_date={day}").json()
+        assert view["summary"] == before["summary"]
+        assert view["ladder"] == ladder
+        assert ladder["as_of_date"] == "2031-02-28"
+        assert ladder["period"]["from_date"] == day
+        assert ladder["period"]["source_to_date"] == "2032-02-28"
+        assert len(ladder["period"]["earlier_items"]) == 1 - count
+        assert len(calendar) == len(ladder["upcoming_30_days"]["items"]) == count
+        if count:
+            plan = ladder["upcoming_30_days"]["items"][0]
+            event = calendar[0]["items"][0]
+            assert plan["source_as_of_date"] == event["source_as_of_date"] == "2031-02-28"
+            assert plan["expected_tax_amount"] == event["expected_tax_amount"] == _rub("130.00")
+            assert plan["is_confirmed"] is event["is_confirmed"] is False
+            assert plan["expected_net_amount"] == calendar[0]["passive_net"] == _rub("870.00")
+    assert client.get(f"{url}/income-plan-overview?from_date=9999-12-30").status_code == 422
+    assert client.get(f"{url}/cash-flow-ladder?from_date=2031-02-29").status_code == 422
+    assert client.get(calendar_url).json() == original
+    assert client.get(f"{url}/income-plan-overview").json() == before
+
+
 def test_income_plan_summary_closed_month_matches_summary_components(client: TestClient) -> None:
     m1_id, _m2_id = _seed_two_months(client)
 

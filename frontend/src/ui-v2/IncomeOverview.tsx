@@ -19,6 +19,7 @@ import {
 } from "./incomeForecast";
 import { fromKopecks, moneySharePercent, rub, toKopecks } from "../lib/money";
 import { IncomeColumns, type IncomeColumn } from "./IncomeColumns";
+import { type PayoutSelection, periodInfo } from "./payoutPeriod";
 import { MetricStrip } from "./MetricStrip";
 import { Segmented } from "./SelectionIndicator";
 import { UiV2Loading, UiV2WidgetState } from "./UiV2StateBlocks";
@@ -262,7 +263,17 @@ function historyColumns(
     });
 }
 
+function payoutMonthLink(calendar: string, month: string) {
+  const [path, query] = calendar.split("?");
+  const params = new URLSearchParams(query);
+  params.set("payoutMonth", month);
+  params.set("payoutRange", "12");
+  return `${path}?${params}`;
+}
+
 export function IncomeOverview({
+  selection,
+  calendar,
   month,
   data,
   history,
@@ -273,6 +284,8 @@ export function IncomeOverview({
   coverageLoading,
   retry,
 }: {
+  selection: PayoutSelection;
+  calendar?: string;
   month: ReportingMonth;
   data?: TotalIncome;
   history?: PassiveIncomeAverage;
@@ -286,15 +299,15 @@ export function IncomeOverview({
   const [mode, setMode] = useState<keyof typeof titles>("income");
   const [months, setMonths] = useState<number>(12);
   const window = data?.windows.rolling_12;
-  const upcoming = ladder?.upcoming_30_days;
+  const period = ladder && periodInfo(ladder, selection.range);
+  const upcoming = period?.window;
   const hasSnapshots = hasDepositSnapshots(ladder);
   const hasInterest = !!ladder?.months.some(hasDatedInterest);
-  const expected = upcoming?.forecast_passive_income ?? upcoming?.passive_income;
+  const expected = period?.income;
   const base = expenseBase(coverage);
   const actualPct = observedCoverage(coverage, history);
   const covering = mode === "coverage";
   const forecast = mode === "forecast";
-  const calendar = `/v2/data/payouts?month=${month.id}`;
   const columns: IncomeColumn[] = forecast
     ? (ladder?.months ?? []).map((row) => {
         const label = formatMonth(row.year, row.month);
@@ -316,7 +329,7 @@ export function IncomeOverview({
           detail: (
             <>
               {content}
-              <Link to={`${calendar}&payoutMonth=${key}`}>Выплаты за месяц →</Link>
+              {calendar && <Link to={payoutMonthLink(calendar, key)}>Выплаты за месяц →</Link>}
             </>
           ),
         };
@@ -356,7 +369,10 @@ export function IncomeOverview({
             : `Обязательных · прогноз ${pct(base ? coverage?.coverage_pct : null)}`,
         },
         {
-          label: "Ждём за 30 дней",
+          label:
+            selection.range === 12
+              ? "По датам за 12 месяцев"
+              : `${selection.report || selection.historical ? "План" : "Ждём"} за ${selection.range} дней`,
           icon: (
             <svg
               aria-hidden="true"
@@ -379,17 +395,23 @@ export function IncomeOverview({
           ) : (
             "—"
           ),
-          note: upcoming
-            ? whole(upcoming.passive_income) +
-              " по датам" +
-              (upcoming.deposit_estimates?.length === 0
-                ? " · нет снимков вкладов"
-                : upcoming.deposit_interest_estimate
-                  ? ` + ≈ ${whole(upcoming.deposit_interest_estimate)} по вкладам`
-                  : "")
-            : ladderLoading
-              ? "Загружаем выплаты…"
-              : "Нет данных",
+          note: period?.missing
+            ? expected
+              ? "Только оценка процентов по вкладам"
+              : "Нет подтверждённого прогноза"
+            : upcoming
+              ? whole(upcoming.passive_income) +
+                " по датам" +
+                (upcoming.deposit_estimates?.length === 0
+                  ? " · нет снимков вкладов"
+                  : upcoming.deposit_interest_estimate
+                    ? ` + ≈ ${whole(upcoming.deposit_interest_estimate)} по вкладам`
+                    : "")
+              : expected
+                ? "Без возврата капитала и оценок по вкладам"
+                : ladderLoading
+                  ? "Загружаем выплаты…"
+                  : "Нет данных",
         },
       ]}
     >
@@ -397,7 +419,7 @@ export function IncomeOverview({
         <div className={sheet.sectionHead}>
           <h2>{caption}</h2>
           {forecast ? (
-            <Link to={calendar}>Календарь →</Link>
+            calendar && <Link to={calendar}>Календарь →</Link>
           ) : (
             <Segmented aria-label="Период графика доходов">
               {ranges.map(([value, label]) => (
