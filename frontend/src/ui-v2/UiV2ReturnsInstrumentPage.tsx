@@ -1,6 +1,6 @@
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { instrumentBackTarget } from "./returns/cardPresentation";
-import { validIsin } from "./returns/navigation";
+import { validDetailPeriod, validIsin } from "./returns/navigation";
 import { ReturnsInstrumentCard } from "./returns/ReturnsInstrumentCard";
 import { UiV2Shell } from "./UiV2Shell";
 
@@ -17,6 +17,10 @@ export default function UiV2ReturnsInstrumentPage({
   const back = instrumentBackTarget(params.get("back"));
   const selection = (key: string) =>
     params.getAll(key).length > 1 ? "invalid-duplicate" : params.get(key);
+  const resultPeriod = {
+    start: selection("result_start") ?? "",
+    end: selection("result_end") ?? "",
+  };
   return (
     <UiV2Shell active="returns" header={null} showRefresh={false}>
       {validIsin(isin) ? (
@@ -38,6 +42,7 @@ export default function UiV2ReturnsInstrumentPage({
           selectedScope={selection("detail_scope")}
           selectedStart={selection("detail_start")}
           selectedEnd={selection("detail_end")}
+          resultPeriod={validDetailPeriod(resultPeriod) ? resultPeriod : undefined}
           backLabel={
             back.startsWith("/v2/data/payouts")
               ? "К выплатам"

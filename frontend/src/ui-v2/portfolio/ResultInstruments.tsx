@@ -1,32 +1,31 @@
 import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { listDeposits } from "../../api/deposits";
+import { listInstruments } from "../../api/instruments";
 import type { InvestmentPosition, InvestmentWindow } from "../../api/investmentResults";
 import { listPositions } from "../../api/positions";
 import type { DepositSnapshot, PositionSnapshot, ReportingMonth } from "../../api/types";
 import { SidePanel } from "../../components/ui/SidePanel";
-import { formatDate, formatPercent } from "../../lib/format";
+import { formatDate, formatPercent, pluralRu } from "../../lib/format";
 import { toKopecks } from "../../lib/money";
 import { queryKeys } from "../../queryClient";
 import sheet from "../ReportSheet.module.css";
 import { positionRateMetric, positionRatePeriod } from "../returns/cards";
-import {
-  compareDecimal,
-  displayCompactRate,
-  displayMetric,
-  displayWhole,
-  periodLabel,
-} from "../returns/model";
+import { displayCompactRate, displayMetric, displayWhole, periodLabel } from "../returns/model";
 import { validIsin } from "../returns/navigation";
 import { overviewQuery, type Overall } from "../returns/overall";
 import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
+import { sectionEntry } from "../sectionEntry";
 import { UiV2Loading } from "../UiV2StateBlocks";
 import { moneyText } from "../valueFormat";
 import { wholeMoneyText } from "../wholeMoney";
 import { classNames, colors, kopecks } from "./investmentPresentation";
 import styles from "./Portfolio.module.css";
 import { InvestmentStatus } from "./InvestmentStatus";
+import { ResultControls } from "./ResultControls";
 import { priceExplanation, ResultValue, shortPeriodWarning } from "./ResultFigures";
+import { selectResults } from "./resultTable";
 
 type Snapshot = {
   month: ReportingMonth;
@@ -35,6 +34,11 @@ type Snapshot = {
   overall?: Overall;
 };
 type Holding = ReturnType<typeof observedHolding>;
+
+function cardLink(isin: string, params: URLSearchParams) {
+  const to = `/v2/returns/instrument/${isin}?${params}`;
+  return { to, ...sectionEntry(to) };
+}
 
 function observedHolding(item: InvestmentPosition, snapshot: Snapshot) {
   const { month, deposits, securities, overall } = snapshot;
@@ -112,16 +116,16 @@ function exclusionReason(codes: string[]) {
 function HoldingDetail({
   holding,
   account,
-  back,
+  cardParams,
 }: {
   holding: Holding;
   account: string;
-  back: string;
+  cardParams: URLSearchParams;
 }) {
   const { item: p } = holding;
   const components = p.components;
-  const security = validIsin(p.isin);
-  const params = new URLSearchParams({ back, detail_scope: p.scope });
+  const params = new URLSearchParams(cardParams);
+  params.set("detail_scope", p.scope);
   const booked = [
     ["Купоны", components.booked_coupons, components.observed_coupons],
     ["Дивиденды", components.booked_dividends, components.observed_dividends],
@@ -131,6 +135,7 @@ function HoldingDetail({
     <div className={styles.lines}>
       <h3>
         {account} · {classNames[p.asset_class]}
+        {p.closed && " · Позиция закрыта"}
       </h3>
       {p.period && <span>{periodLabel(p.period)}</span>}
       <dl className={styles.facts}>
@@ -200,10 +205,8 @@ function HoldingDetail({
           )}
         </>
       )}
-      {security && (
-        <Link to={`/v2/returns/instrument/${p.isin}?${params}`}>
-          История владения и сделки на счёте →
-        </Link>
+      {validIsin(p.isin) && (
+        <Link {...cardLink(p.isin, params)}>История владения и сделки на счёте →</Link>
       )}
     </div>
   );
@@ -221,8 +224,28 @@ export function ResultInstruments({
   const [params] = useSearchParams();
   const location = useLocation();
   const back = location.pathname + location.search + location.hash;
+  const cardParams = new URLSearchParams({
+    back,
+    result_start: window.period.start,
+    result_end: window.period.end,
+  });
+  const section = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (location.hash === "#result-table" && !params.has("instrument")) {
+      section.current?.focus({ preventScroll: true });
+      section.current?.scrollIntoView?.({ block: "start" });
+    }
+  }, [location.hash, params]);
   const positions = window.positions ?? [];
   const hasSecurities = positions.some((p) => p.isin != null);
+  const catalogue = useQuery({
+    queryKey: queryKeys.instruments,
+    queryFn: ({ signal }) => listInstruments({}, signal),
+    enabled:
+      !!params.get("q")?.trim() && positions.some((p) => p.instrument_id != null || p.isin != null),
+  });
+  const searching = catalogue.isEnabled && catalogue.isPending;
+  const searchLimited = catalogue.isEnabled && catalogue.isError;
   const deposits = useQuery({
     queryKey: queryKeys.deposits(month.id),
     queryFn: ({ signal }) => listDeposits(month.id, signal),
@@ -249,8 +272,9 @@ export function ResultInstruments({
     securities: securities.isSuccess ? securities.data : [],
     overall: !stale && overall.isSuccess ? overall.data : undefined,
   };
+  const byId = new Map(positions.map((p) => [p.id, p]));
   const rows = (window.instruments ?? []).map((group) => {
-    const members = positions.filter((p) => group.position_ids.includes(p.id));
+    const members = group.position_ids.map((id) => byId.get(id)).filter((p) => p !== undefined);
     const holdings = members.map((p) => observedHolding(p, snapshot));
     const first = holdings[0];
     const shared = holdings.length > 1;
@@ -272,32 +296,36 @@ export function ResultInstruments({
       : first?.value;
     const amount = shared ? aggregate?.value : first?.amount;
     const account = shared
-      ? `${holdings.length} счёта`
+      ? `${holdings.length} ${pluralRu(holdings.length, ["счёт", "счёта", "счетов"])}`
       : (window.accounts?.find((a) => a.id === first?.item.account)?.label ?? "Счёт не определён");
     return { group, holdings, first, shared, account, value, amount };
   });
-  const sort = params.get("order") ?? "result";
-  const ascending = params.get("asc") === "1";
-  const key = (row: (typeof rows)[number]) =>
-    sort === "value"
-      ? row.amount
-      : sort === "payouts"
-        ? row.group.totals.payouts.known_kopecks
-        : row.group.totals.result.known_kopecks;
-  rows.sort((a, b) => {
-    const x = key(a),
-      y = key(b);
-    const byName = a.group.label.localeCompare(b.group.label, "ru");
-    if (sort === "name") return byName * (ascending ? 1 : -1);
-    if (x == null || y == null) return x == null && y == null ? byName : x == null ? 1 : -1;
-    return compareDecimal(x, y) * (ascending ? 1 : -1) || byName;
-  });
-  const current = rows.find((r) => r.group.id === params.get("instrument"));
-  const showRates = rows.some((r) => r.holdings.some((h) => h.rate));
-  const showCost = rows.some((r) => r.value != null || r.holdings.some((h) => h.value != null));
-  const showPayouts = rows.some((r) => r.group.totals.payouts.known_kopecks != null);
-  const showResults = rows.some((r) => r.group.totals.result.known_kopecks != null);
-  const showRows = rows.map(({ group, holdings, first, shared, account, value }) => {
+  const table = selectResults(
+    rows,
+    params,
+    catalogue.isEnabled && catalogue.isSuccess ? catalogue.data : [],
+  );
+  const { current, selected } = table;
+  const showRates = selected.some((r) => r.holdings.some((h) => h.rate));
+  const showCost = selected.some((r) => r.value != null || r.holdings.some((h) => h.value != null));
+  const showPayouts =
+    window.totals.payouts.known_kopecks != null ||
+    selected.some((r) => r.group.totals.payouts.known_kopecks != null);
+  const datedDeposits =
+    window.months > 1 && selected.some((r) => r.first?.item.asset_class === "deposit");
+  const totals = [
+    ...(table.totals
+      ? [
+          {
+            label: `Итог выборки · ${table.total} ${pluralRu(table.total, ["строка", "строки", "строк"])}`,
+            // Missing reports may limit the window even when every present row is complete.
+            amounts: table.total === rows.length ? window.totals : table.totals,
+          },
+        ]
+      : []),
+    { label: "Итог периода", amounts: window.totals },
+  ];
+  const showRows = table.visible.map(({ group, holdings, first, shared, account, value }) => {
     if (!first) return null;
     const item = first.item;
     const date = item.asset_class === "deposit" ? item.period?.end : first.date;
@@ -307,7 +335,7 @@ export function ResultInstruments({
         ? [...rateSources, securities]
         : rateSources;
     return (
-      <tr key={group.id}>
+      <tr key={group.id} data-unrated={group.sign === "unknown" ? true : undefined}>
         <th scope="row">
           <button
             className={styles.open}
@@ -318,6 +346,7 @@ export function ResultInstruments({
             <i style={{ backgroundColor: colors[item.asset_class] }} />
             {group.label} ›
           </button>
+          {group.closed && <small>Позиция закрыта</small>}
           {!shared && date && (item.asset_class === "deposit" || date !== month.snapshot_date) && (
             <small>
               {item.asset_class === "deposit" ? "Отчёт " : "Цена "}
@@ -337,11 +366,13 @@ export function ResultInstruments({
             <ResultValue amount={group.totals.payouts} signed={false} compact />
           </td>
         )}
-        {showResults && (
-          <td>
+        <td>
+          {group.sign === "unknown" ? (
+            "Без оценки"
+          ) : (
             <ResultValue amount={group.totals.result} compact />
-          </td>
-        )}
+          )}
+        </td>
         {showRates && (
           <td>
             {shared ? (
@@ -370,42 +401,60 @@ export function ResultInstruments({
   });
   return (
     <>
-      <section className={sheet.section}>
-        <div className={sheet.sectionHead}>
-          <h2>Активы и выплаты</h2>
-          <div className={styles.toolbar}>
-            <select
-              value={sort}
-              aria-label="Сортировать по"
-              onChange={(e) =>
-                change({ order: e.target.value, asc: e.target.value === "name" ? "1" : null })
-              }
-            >
-              <option value="result">По результату</option>
-              <option value="value">По стоимости</option>
-              <option value="payouts">По выплатам</option>
-              <option value="name">По названию</option>
-            </select>
+      <section
+        className={sheet.section}
+        id="result-table"
+        ref={section}
+        tabIndex={-1}
+        aria-label="Активы и выплаты"
+      >
+        <ResultControls table={table} change={change} searching={searching} />
+        {searchLimited && (
+          <div role="alert">
+            Поиск по тикерам и названиям из справочника недоступен.{" "}
             <button
               type="button"
-              className="btn btn--sm"
-              aria-label="Изменить направление сортировки"
-              onClick={() => change({ asc: ascending ? null : "1" })}
+              className={styles.action}
+              onClick={() => void catalogue.refetch()}
             >
-              {ascending ? "↑" : "↓"}
+              Повторить
             </button>
           </div>
-        </div>
-        {rows.length > 0 && (
+        )}
+        {!searching && table.total > 0 && (
           <InvestmentStatus
-            amounts={[window.totals, ...rows.map((r) => r.group.totals)].flatMap((t) => [
-              ...(showResults ? [t.result] : []),
-              ...(showPayouts ? [t.payouts] : []),
-            ])}
+            amounts={[
+              ...totals.map((t) => t.amounts),
+              ...selected.map((r) => r.group.totals),
+            ].flatMap((t) => [t.result, ...(showPayouts ? [t.payouts] : [])])}
           />
         )}
-        {rows.length === 0 ? (
-          <p>Нет позиций за этот период.</p>
+        {searching ? (
+          <UiV2Loading label="Ищем в справочнике бумаг…" />
+        ) : table.total === 0 ? (
+          <div role="status">
+            {rows.length
+              ? searchLimited
+                ? "В отчёте совпадений нет."
+                : "Совпадений нет."
+              : "Нет позиций за этот период."}{" "}
+            {(table.active || params.has("account") || params.has("asset_class")) && (
+              <button
+                type="button"
+                className={styles.action}
+                onClick={() =>
+                  change({
+                    filter: null,
+                    q: null,
+                    page: null,
+                    ...(!rows.length ? { account: null, asset_class: null } : {}),
+                  })
+                }
+              >
+                {rows.length ? "Сбросить поиск и фильтр" : "Показать все счета и активы"}
+              </button>
+            )}
+          </div>
         ) : (
           <div className={styles.scroll}>
             <table className={styles.table} aria-label="Результат по инструментам">
@@ -415,36 +464,35 @@ export function ResultInstruments({
                   <th scope="col">Счёт</th>
                   {showCost && <th scope="col">Стоимость</th>}
                   {showPayouts && <th scope="col">Выплаты</th>}
-                  {showResults && <th scope="col">Результат</th>}
+                  <th scope="col">Результат</th>
                   {showRates && <th scope="col">Годовых</th>}
                 </tr>
               </thead>
               <tbody>{showRows}</tbody>
-              {(showPayouts || showResults) && (
-                <tfoot>
-                  <tr>
-                    <th scope="row">Итого</th>
+              <tfoot>
+                {totals.map(({ label, amounts }) => (
+                  <tr key={label}>
+                    <th scope="row">{label}</th>
                     <td />
                     {showCost && <td />}
                     {showPayouts && (
                       <td>
-                        <ResultValue amount={window.totals.payouts} signed={false} compact />
+                        <ResultValue amount={amounts.payouts} signed={false} compact />
                       </td>
                     )}
-                    {showResults && (
-                      <td>
-                        <ResultValue amount={window.totals.result} compact />
-                      </td>
-                    )}
+                    <td>
+                      <ResultValue amount={amounts.result} compact />
+                    </td>
                     {showRates && <td />}
                   </tr>
-                </tfoot>
-              )}
+                ))}
+              </tfoot>
             </table>
           </div>
         )}
-        {(showCost || showRates) && (
+        {!searching && (showCost || showRates || datedDeposits) && (
           <small className={sheet.muted}>
+            {datedDeposits && "По вкладам каждая запись на дату отчёта считается отдельно. "}
             {showCost && (
               <>
                 Стоимость на {formatDate(month.snapshot_date)}, если у позиции не указана другая
@@ -453,7 +501,7 @@ export function ResultInstruments({
             )}
             {showRates &&
               "XIRR бумаги относится к истории владения, ставка вклада — к условиям договора. "}
-            {rows.some((r) => r.first?.shortRate) && `${shortPeriodWarning} `}
+            {selected.some((r) => r.first?.shortRate) && `${shortPeriodWarning} `}
           </small>
         )}
         {loading && <UiV2Loading label="Загружаем стоимость и ставки…" />}
@@ -473,13 +521,15 @@ export function ResultInstruments({
       </section>
       <SidePanel
         title={current?.group.label ?? "Позиция недоступна"}
-        open={params.has("instrument")}
+        open={params.has("instrument") && !searching}
         fallbackFocusId={current && `result-row-${current.group.id}`}
-        onClose={() => change({ instrument: null })}
+        onClose={() =>
+          change({ instrument: null, page: table.page > 1 ? String(table.page) : null })
+        }
       >
         {current ? (
           <div className={styles.lines}>
-            <strong>{periodLabel(window.period)}</strong>
+            <strong>Выбранный период · {periodLabel(window.period)}</strong>
             {current.shared && (
               <>
                 <h3>Вместе по счетам</h3>
@@ -513,15 +563,13 @@ export function ResultInstruments({
                   window.accounts?.find((a) => a.id === h.item.account)?.label ??
                   "Счёт не определён"
                 }
-                back={back}
+                cardParams={cardParams}
               />
             ))}
             {current.first.item.asset_class !== "deposit" && <p>{priceExplanation()}</p>}
             {validIsin(current.first.item.isin) && (
-              <Link
-                to={`/v2/returns/instrument/${current.first.item.isin}?${new URLSearchParams({ back })}`}
-              >
-                Карточка бумаги и сделки →
+              <Link {...cardLink(current.first.item.isin, cardParams)}>
+                Карточка бумаги и сделки за всю историю →
               </Link>
             )}
           </div>

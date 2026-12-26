@@ -1430,6 +1430,7 @@ test("ui-v2 Portfolio results keep filters, keyboard focus and the two-account c
   const scroll = await page.evaluate(() => window.scrollY);
   await panel.getByRole("link", { name: /Карточка бумаги/ }).click();
   await expect(page.getByRole("table", { name: "Инструмент по счетам" })).toBeVisible();
+  await expect(page.getByText(/В таблице выбран период 31.07.2031 — 31.10.2031/)).toBeVisible();
   await page.getByRole("button", { name: /К доходности/ }).click();
   await expect(page).toHaveURL(cardUrl);
   await expect(panel).toContainText("Вместе по счетам");
@@ -1452,4 +1453,133 @@ test("ui-v2 Portfolio results keep filters, keyboard focus and the two-account c
   await page.getByRole("button", { name: "Повторить", exact: true }).click();
   await expect(table).toContainText("6 000");
   expect(errors).toEqual([]);
+});
+
+test("ui-v2 Portfolio results restore search, impact order and the second page on Back @viewport-owned", async ({
+  page,
+}, info) => {
+  test.setTimeout(60000);
+  let catalogueReads = 0;
+  await page.route(
+    (url) => url.pathname.startsWith("/api/"),
+    async (route) => {
+      const url = new URL(route.request().url());
+      expect(route.request().method()).toBe("GET");
+      if (url.pathname === "/api/returns/asset-result")
+        return route.fulfill({ json: { performance: null } });
+      if (url.pathname === "/api/instruments") {
+        catalogueReads++;
+        return route.fulfill({
+          json: [{ id: 101, ticker: "SEVR", isin: "RU000SYN0001", name: "Север" }],
+        });
+      }
+      if (url.pathname.startsWith("/api/instruments/reference/by-isin/"))
+        return route.fulfill({
+          json: instrumentReferenceFixture(url.pathname.split("/").at(-1) ?? ""),
+        });
+      if (url.pathname === "/api/returns/instrument-card")
+        return route.fulfill({
+          json: instrumentCardFixture(url.searchParams.get("isin") ?? undefined),
+        });
+      const body = syntheticApiResponse(url, "GET");
+      if (body && url.pathname === "/api/returns/investment-results") {
+        const data = body.json as import("../src/api/investmentResults").InvestmentResults;
+        const year = data.windows.find((w) => w.months === 12);
+        if (year?.instruments && year.positions) {
+          const position = year.positions[2];
+          const group = year.instruments[1];
+          for (let i = 10; i < 34; i++) {
+            const isin = `RU000SYN00${i}`;
+            const label = `Акция ${i}`;
+            const id = `${position.scope}:${isin}`;
+            year.positions.push({ ...position, label, id, isin, instrument_id: 100 + i });
+            year.instruments.push({ ...group, id: `isin:${isin}`, label, position_ids: [id] });
+          }
+          year.sign_counts.positive += 24;
+          year.totals.result.known_kopecks = "390500000";
+          year.totals.payouts.known_kopecks = "304500000";
+          year.totals.price_change.known_kopecks = "86000000";
+        }
+      }
+      if (body) return route.fulfill(body);
+      if (await fulfillReturnsNeighbour(route)) return;
+      throw new Error(`Missing synthetic route ${url.pathname}`);
+    },
+  );
+  const table = page.getByRole("table", { name: "Результат по инструментам" });
+  const input = page.getByRole("searchbox", { name: /тикеру/ });
+  const entry =
+    "/v2/returns?view=results&month=11&months=12&filter=positive&order=impact#result-table";
+  await page.goto(entry);
+  await expect(page.getByRole("button", { name: "В плюсе 27" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(input).toBeInViewport();
+  expect(catalogueReads).toBe(0);
+  const subtotal = table.getByRole("row", { name: /Итог выборки/ });
+  await expect(subtotal).toContainText(/3\s950\s000/);
+  await expect(table.locator("tbody tr")).toHaveCount(25);
+  await input.pressSequentially("sevr");
+  await expect(input).toHaveValue("sevr");
+  await expect(subtotal).toContainText(/290\s000/);
+  await input.fill("нет совпадений");
+  await page.getByRole("button", { name: "Сбросить поиск и фильтр" }).press("Enter");
+  await expect(input).toHaveValue("");
+  await input.fill("syn");
+  await page.getByRole("button", { name: "В плюсе 27" }).press("Space");
+  await page.getByRole("button", { name: "Изменить направление сортировки" }).press("Enter");
+  await page.getByRole("button", { name: "Следующая страница" }).press("Enter");
+  await expect(table.locator("tbody tr")).toHaveCount(2);
+  await expect(subtotal).toContainText(/3\s950\s000/);
+  await expect(table.getByRole("row", { name: /Итог периода/ })).toContainText(/3\s905\s000/);
+  expect(catalogueReads).toBe(1);
+  const north = table.getByRole("button", { name: /Север/ });
+  for (const width of [1280, 1440]) {
+    await page.setViewportSize({ width, height: 820 });
+    for (const theme of ["light", "dark"]) {
+      const toggle = page.getByRole("button", {
+        name: theme === "dark" ? "Тёмная тема" : "Светлая тема",
+      });
+      if (await toggle.isVisible()) await toggle.click();
+      await north.hover();
+      await expect(north).toBeInViewport();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+      ).toBe(true);
+      await page.screenshot({
+        path: info.outputPath(`filtered-${width}-${theme}.png`),
+        animations: "disabled",
+        fullPage: true,
+      });
+    }
+  }
+  await north.press("Enter");
+  const panel = page.getByRole("dialog");
+  const card = panel.getByRole("link", { name: /Карточка бумаги/ });
+  await expect(card).toBeVisible();
+  const scroll = await page.evaluate(() => window.scrollY);
+  const selected = page.url();
+  expect(selected).toContain("page=2");
+  await card.click();
+  await expect(page.getByText(/В таблице выбран период 30.11.2030 — 30.11.2031/)).toBeInViewport();
+  await page.goBack();
+  await expect(page).toHaveURL(selected);
+  await expect(card).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeCloseTo(scroll, 0);
+  await page.keyboard.press("Escape");
+  await expect(north).toBeFocused();
+  await expect(north).toBeInViewport();
+  await expect(input).toHaveValue("syn");
+  await expect(page.getByRole("combobox", { name: "Сортировать по" })).toHaveValue("impact");
+  await page.reload();
+  await expect(table.locator("tbody tr")).toHaveCount(2);
+  await expect(north).toBeVisible();
+  await expect(page.getByRole("button", { name: "В плюсе 27" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await input.fill("RU000SYN0001");
+  await expect(table.locator("tbody tr")).toHaveCount(1);
+  await expect(page).not.toHaveURL(/page=/);
 });

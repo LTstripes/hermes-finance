@@ -72,7 +72,7 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
     setParams(next, { replace, preventScrollReset: true });
   };
   const update = (name: string, value: string) =>
-    change({ [name]: value, instrument: null }, false);
+    change({ [name]: value, instrument: null, page: null }, false);
   return (
     <UiV2Shell
       active="returns"
