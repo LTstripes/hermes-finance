@@ -83,6 +83,12 @@ def test_review_pair_is_one_consistent_snapshot_and_two_readable_files(db):
         assert compact["pair_scope"]["mode"] == "overview"
         month = first["sections"]["returns_summary"]["data"]["statement_month"]
         assert compact["sections"]["returns_summary"]["data"]["statement_month"] == month
+        for key in ("statement_calendar", "monthly_class_prices"):
+            assert (
+                compact["sections"]["returns_summary"]["data"][key]
+                == first["sections"]["returns_summary"]["data"][key]
+            )
+            assert key in compact["reading_notes"]["guide"]
         assert month is None or (
             month["status"] == "unavailable" and month["modified_dietz_return"] is None
         )
@@ -610,12 +616,94 @@ def _read_zip(response):
         financial, spending = [json.loads(bundle.read(name)) for name in bundle.namelist()]
     schemas = Path(__file__).resolve().parents[2] / "docs" / "schemas"
     for data, schema in (
-        (financial, "ai_financial_review.v3_22"),
+        (financial, "ai_financial_review.v3_24"),
         (spending, "ai_spending_review.v1_4"),
     ):
         spec = json.loads((schemas / (schema + ".schema.json")).read_text(encoding="utf-8"))
         Draft202012Validator(spec, format_checker=FormatChecker()).validate(data)
     return financial, spending
+
+
+def test_pair_calendar_uses_portfolio_scopes_and_local_prices(db, monkeypatch, tmp_path):
+    from test_ai_analysis_bundle_export import _seed_history
+
+    from hermes_finance.services import statement_calendar
+    from hermes_finance.services.ai_financial_review import (
+        AiFinancialReviewValidationError,
+        validate_ai_financial_review,
+    )
+
+    app = create_app(db)
+    path = tmp_path / "settled-closes.json"
+    app.state.daily_close_prices_path = path
+    path.write_bytes(b"local-only")
+    with TestClient(app) as client:
+        ids = _seed_history(client)
+        with db.session_factory() as session:
+            named_upload(session, csv_file(bank_row(amount="42")))
+            session.commit()
+        accounts = {"private-A": ids["brokerage"], "private-B": ids["iis"]}
+
+        def scopes(_session):
+            yield "private-all", accounts
+            for name, key in accounts.items():
+                yield name, {name: key}
+
+        def read(_session, selected, start, end, prices, *, calendar):
+            assert calendar
+            assert prices.raw == b"local-only"
+            missing = start.month == 3
+            return {
+                "method": "daily_twrr",
+                "status": "unavailable" if missing else "estimated",
+                "reason": "missing_price" if missing else None,
+                "value": None if missing else "0.0123455",
+                "warnings": ["assumed_flow"],
+                "missing_date": "2026-04-02" if missing else None,
+                "missing_account_id": next(iter(selected.values())) if missing else None,
+                "pnl_kopecks": "0" if len(selected) == 2 else "-17",
+                "net_funding_kopecks": "100",
+                "gifts_kopecks": "7",
+                "xirr_period": "0",
+                "modified_dietz": "-0.0000005",
+            }
+
+        monkeypatch.setattr(statement_calendar, "_selections", scopes)
+        monkeypatch.setattr(statement_calendar, "statement_daily_twrr", read)
+        with _forbid_sql_writes(db.engine):
+            full, _ = _read_zip(client.get("/api/export/ai-reviews/zip?include_purchases=true"))
+            brief, _ = _read_zip(client.get("/api/export/ai-reviews/zip?overview=true"))
+
+    summary = full["sections"]["returns_summary"]["data"]
+    calendar = summary["statement_calendar"]
+    assert calendar == brief["sections"]["returns_summary"]["data"]["statement_calendar"]
+    assert calendar["end"] == "2026-04-30" and calendar["rate_unit"] == "fraction"
+    assert "private-" not in str(calendar) and "account_id" not in str(calendar)
+    combined, a, b = calendar["groups"]
+    assert combined["scope"] == "combined" and a["scope"] == b["scope"] == "account"
+    assert (
+        combined["portfolio_account_refs"]
+        == a["portfolio_account_refs"] + b["portfolio_account_refs"]
+    )
+    year, q1, q2, *months = combined["rows"]
+    assert [year["kind"], q1["kind"], q2["kind"]] == ["year", "quarter", "quarter"]
+    assert len(months) == 4 and q2["end"] == months[-1]["end"] == calendar["end"]
+    assert year["daily_twrr"]["value"] == "0.012346"
+    assert year["pnl_kopecks"] == "0" and a["rows"][0]["pnl_kopecks"] == "-17"
+    assert year["warnings"] == ["assumed_flow"]
+    assert q2["daily_twrr"] == {
+        "value": None,
+        "status": "unavailable",
+        "reason": "missing_price",
+        "missing_date": "2026-04-02",
+        "missing_account_ref": a["portfolio_account_refs"][0],
+    }
+    assert q2["xirr_period"] == "0" and q2["modified_dietz"] == "-0.000001"
+    assert q2["net_funding_kopecks"] == "100" and q2["gifts_kopecks"] == "7"
+    assert q2["opening_kopecks"] is None
+    q2["daily_twrr"]["value"] = "0"
+    with pytest.raises(AiFinancialReviewValidationError):
+        validate_ai_financial_review(full)
 
 
 def test_pair_interleaved_write_and_failed_second_assembly(db, monkeypatch):

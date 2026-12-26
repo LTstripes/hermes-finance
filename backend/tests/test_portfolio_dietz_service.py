@@ -118,9 +118,12 @@ def _proof(i, opening, closing, *flows):
     }
 
 
-@pytest.mark.parametrize("missing_opening", [False, True])
+@pytest.mark.parametrize(
+    ("missing_opening", "snapshot_date"),
+    [(False, END), (True, END), (False, date(2030, 2, 1))],
+)
 def test_both_pairs_compare_only_identical_statement_accounts(
-    database, monkeypatch, missing_opening
+    database, monkeypatch, missing_opening, snapshot_date
 ):
     from fastapi.testclient import TestClient
     from test_ai_analysis_bundle_export import _forbid_sql_writes
@@ -140,7 +143,10 @@ def test_both_pairs_compare_only_identical_statement_accounts(
     with database.session_factory() as session:
         for day in (START, END):
             month = create_reporting_month(
-                session, year=day.year, month=day.month, snapshot_date=day
+                session,
+                year=day.year,
+                month=day.month,
+                snapshot_date=snapshot_date if day == END else day,
             )
             for account_id in (1, second):
                 if day == START and missing_opening and account_id == second:
@@ -158,10 +164,28 @@ def test_both_pairs_compare_only_identical_statement_accounts(
             session.commit()
     with TestClient(create_app(database)) as client, _forbid_sql_writes(database.engine):
         url = "/api/export/ai-reviews/zip"
+        expected = client.get("/api/returns/statement-periods", params={"end": str(END)}).json()
         full, _ = _read_zip(client.get(url, params={"include_purchases": True}))
         overview, _ = _read_zip(client.get(url, params={"overview": True}))
     for report in (full, overview):
-        statement = report["sections"]["returns_summary"]["data"]["statement_month"]
+        summary = report["sections"]["returns_summary"]["data"]
+        calendar = summary["statement_calendar"]
+        assert calendar["end"] == expected["end"] == str(END)
+        assert len(calendar["groups"]) == len(expected["groups"]) == 3
+        for group, live in zip(calendar["groups"], expected["groups"], strict=True):
+            for row, original in zip(group["rows"], live["rows"], strict=True):
+                assert row["pnl_kopecks"] == original["estimate"]["pnl_kopecks"]
+                assert row["warnings"] == original["estimate"]["warnings"]
+                assert row["daily_twrr"]["reason"] == original["estimate"]["reason"]
+        combined = calendar["groups"][0]["rows"][0]
+        assert combined["pnl_kopecks"] == "18000"
+        assert combined["daily_twrr"]["reason"] == "missing_price"
+        assert combined["modified_dietz"] == "0.099643" and combined["xirr_period"] == "0.102374"
+        statement = summary["statement_month"]
+        if snapshot_date != END:
+            assert statement is None
+            assert summary["monthly_class_prices"]["reason"] == "period_mismatch"
+            continue
         assert statement["pnl_kopecks"] == "18000", statement
         assert statement["modified_dietz_return"] and statement["xirr_period_return"]
         cash = statement["cash_reconciliation"]

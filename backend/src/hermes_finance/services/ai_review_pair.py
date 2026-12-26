@@ -21,6 +21,7 @@ from hermes_finance.services.ai_spending_review import assemble_ai_spending_revi
 from hermes_finance.services.benchmark import ExportInput
 from hermes_finance.services.bond_ratings import DropThreshold
 from hermes_finance.services.source_monthly_returns import source_read_snapshot
+from hermes_finance.services.statement_closes import ClosePrices
 
 
 class NoSpendingHistory(LookupError):
@@ -125,6 +126,7 @@ def assemble_review_pair(
     session: Session,
     *,
     evaluated_on: date,
+    prices: ClosePrices | None = None,
     include_purchases: bool = False,
     detailed_reference: bool = False,
     benchmark_selection: ExportInput | None = None,
@@ -139,6 +141,7 @@ def assemble_review_pair(
     with source_read_snapshot(session):
         financial = assemble_ai_financial_review(
             session,
+            prices=prices,
             _inputs=inputs,
             evaluated_on=evaluated_on,
             include_purchases=include_purchases,

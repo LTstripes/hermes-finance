@@ -16023,9 +16023,9 @@ Existing 3.20 and 3.21 files retain their original price-source enum.
 ### Financial review composition and consumer constraints
 
 **Current generation** uses `GET /api/export/ai-financial-review/json` for
-the ordinary read-only `3.22.0` download. With a selected [index comparison](#c7-single-account-comparison),
+the ordinary read-only `3.24.0` download. With a selected [index comparison](#c7-single-account-comparison),
 POST to the same route with the same input and `revision`. This emits
-[`3.23.0`](schemas/ai_financial_review.v3_23.schema.json) with
+[`3.25.0`](schemas/ai_financial_review.v3_25.schema.json) with
 `sections.returns_summary.data.benchmark` containing the same backend comparison
 and a file-local `account_ref`. The report excludes raw CSV, revision, database
 and source account IDs. Recompute in the report snapshot and return 409 when
@@ -16051,7 +16051,9 @@ No migration, provider refresh, cloud upload, LLM call or persisted export is ad
 
 **Schema name:** `hermes.finance.ai_financial_review`
 
-**Ordinary download schema** [`3.22.0`](schemas/ai_financial_review.v3_22.schema.json).
+**Ordinary download schema** [`3.24.0`](schemas/ai_financial_review.v3_24.schema.json).
+Earlier [3.22.0](schemas/ai_financial_review.v3_22.schema.json) and
+[3.23.0](schemas/ai_financial_review.v3_23.schema.json) retain their original contracts.
 Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
 [3.19.0](schemas/ai_financial_review.v3_19.schema.json),
 [3.16.0](schemas/ai_financial_review.v3_16.schema.json),
@@ -16094,6 +16096,27 @@ Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
   pending delivery indices. Build the concentration text from the masked
   leading label and its structured share, including partial coverage.
 
+- In both pairs and single downloads, `sections.returns_summary.data.statement_calendar`
+  uses the same reporting month end, statement calendar reader and local closing
+  prices as Portfolio. Require a closed report with a snapshot on or after
+  that date. A later snapshot does not move the calendar or support either
+  `statement_month` or class attribution for another month. Group by portfolio
+  account refs joined via `account_links`.
+  Use the combined group as supplied. Year and quarter stop at the report end.
+  Opening and closing amounts, net funding excluding gifts, broker gifts and
+  P&L are nullable integer kopeck strings. Daily TWRR, period XIRR and Modified
+  Dietz are fractions rounded half-up to six decimal places. The status and
+  reason under `daily_twrr` apply only to that estimate. Period warnings retain
+  direct Dietz and period XIRR reason codes from the domain. Keep available
+  endpoint results when intermediate prices are missing. Preserve the exact portfolio
+  `period_twrr`, history, inception XIRR and separate joint month as distinct scopes.
+- `monthly_class_prices` in the same summary projects the report month's
+  stock and bond price changes from Portfolio. Ignore archived instruments,
+  payments and estimated or incomplete rows. Match the closed interval and
+  every market account, amount and known subtotal before using
+  `market_breakdown`. The roles `comparison_only` and `partial` never reclassify
+  the capital residual. Missing amounts stay null. Do not add price contributions
+  to statement P&L or to the existing market step.
 - `sections.returns_summary.data.statement_month` in both pairs and
   `GET /api/returns/asset-result?mode=broker` share a separate calendar-month estimate.
   Use all accounts in one current joint XML/PDF proof batch (at least two). Never infer

@@ -1685,7 +1685,7 @@ already saved XML for a closed month and confirm the evidence. A price gap
 leaves the reminder unavailable. No new evidence is required to import or
 close a month. The comparison changes neither holdings nor investment results.
 
-The recommended portfolio JSON is a full-history financial review in format `3.22.0`,
+The recommended portfolio JSON is a full-history financial review in format `3.24.0`,
 served by `GET /api/export/ai-financial-review/json`. The default keeps every
 account and instrument with the same finance totals, dates, units and coverage,
 without the FIFO purchase rows. Select «Включить историю покупок» for the same
@@ -1699,6 +1699,11 @@ freshness, event coverage and limitations, and omits provider UIDs. It never
 refreshes T‑Invest. Previous v3.4.0 files remain valid under their unchanged schema.
 The separate `capital_flow_twrr` section provides the existing exact period return for the
 portfolio and each catalogue account between the selected and previous closed snapshots.
+Both AI pairs include Portfolio's statement calendar by linked account and together.
+Year-to-date, quarterly and monthly rows distinguish estimated daily TWRR, period
+XIRR and Modified Dietz. Available results remain visible when an intermediate
+price is missing. The monthly stock and bond price contributions identify whether
+they reconcile with the market step or are available only for comparison.
 Accounts frozen or closed later retain their historical period result.
 Each value includes its availability, dates via the shared window, currency and
 percentage-point unit. Missing evidence has its own explanation for each scope.
