@@ -146,6 +146,13 @@ test.each(["closed", "unknown", "missing"])(
     const other = card.accounts[1];
     if (unknown && other.clean && other.detail) {
       other.clean.is_open = null;
+      other.clean.closing_value = { ...other.clean.closing_value, value: "0" };
+      other.clean.current_value = {
+        ...other.clean.closing_value,
+        value: null,
+        status: "unavailable",
+        reason_codes: ["snapshot_return_quantity_conflict"],
+      };
       other.detail.closing_quantity = null;
       card.summary.quantity.partial = true;
     }
@@ -157,6 +164,12 @@ test.each(["closed", "unknown", "missing"])(
     );
     setup("/v2/returns/instrument/RU000A000002");
     const result = await screen.findByRole("region", { name: "Позиции и результат по счетам" });
+    if (unknown) {
+      const accounts = within(result).getByRole("table", { name: "Инструмент по счетам" });
+      const value = accounts.querySelector("tbody tr:nth-child(2) td:nth-child(3)");
+      expect(value).toHaveTextContent("—");
+      expect(value).not.toHaveAttribute("title");
+    }
     if (state !== "closed") {
       expect(result).toHaveTextContent("Не по всем счетам подтверждён остаток");
       expect(result).not.toHaveTextContent("Позиция закрыта");

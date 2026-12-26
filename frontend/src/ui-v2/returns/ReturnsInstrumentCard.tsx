@@ -587,6 +587,8 @@ export function ReturnsInstrumentCard({
                   <tbody>
                     {data.accounts.map((account) => {
                       const clean = account.clean;
+                      // A dated statement value can coexist with a disputed current balance.
+                      const currentValue = clean?.current_value ?? clean?.closing_value;
                       const historyRow = clean?.pnl.value === null ? clean.historical_result : null;
                       const pnl = clean
                         ? cleanMetric(
@@ -623,8 +625,12 @@ export function ReturnsInstrumentCard({
                               ? formatQuantity(account.detail.closing_quantity)
                               : "—"}
                           </td>
-                          <td title={clean ? money(clean.closing_value.value) : undefined}>
-                            {clean ? displayWhole(cleanMetric(clean.closing_value)) : "—"}
+                          <td
+                            title={
+                              currentValue?.value != null ? money(currentValue.value) : undefined
+                            }
+                          >
+                            {currentValue ? displayWhole(cleanMetric(currentValue)) : "—"}
                           </td>
                           <td data-tone={tone(pnl)} title={displayMetric(pnl, true)}>
                             {historyRow ? displayMetric(pnl, true) : displayWhole(pnl, true)}
