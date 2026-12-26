@@ -24,6 +24,8 @@ SEMANTIC_MODULES = (
     "services/ai_statement_cash.py",
     "services/ai_review_overview.py",
     "services/investment_reconciliation.py",
+    "services/investment_result_positions.py",
+    "services/investment_results.py",
     "services/investment_executions.py",
     "services/investment_review.py",
     "services/flow_authority.py",
@@ -169,9 +171,12 @@ SEMANTIC_MODULES = (
 # Period comparison composes estimates over the same external ledger only.
 # Calendar returns and closed amounts reproject current proofs. Their inputs,
 # dependencies, interpretation and saved version remain unchanged.
+# Archive flags, snapshot conflicts and compensation attribution affect
+# read projections only. They consume existing V40 account evidence without
+# changing proof inputs, calculation or validity.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "2821342e96fb36818b5fee27291ee015bf297651609918e3aae7ac5352809915",
+    "81013e8c2df8cc86662004b9186d5794c29314dd15b1c7d084c9b58f6e09f12c",
 )
 
 
