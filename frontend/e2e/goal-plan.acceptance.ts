@@ -152,16 +152,28 @@ test("passive goal projects the existing capital estimate without changing actua
 test("income separates estimates, dated payments and principal across New Year and returns from the instrument", async ({
   page,
 }) => {
+  // One day after the fixture snapshot, the Jan 19 coupon becomes day 30.
+  await page.clock.setFixedTime(new Date("2031-12-21T12:00:00Z"));
   await page.goto("/v2/income?month=5");
   const strip = page.getByRole("region", { name: "Главные показатели дохода" });
   await expect(strip.getByRole("button", { name: /Доход в месяц/ })).toContainText("159 900 ₽");
   await expect(strip).toContainText("4 из 12 мес.");
   await expect(strip).toContainText("16,8%");
   await expect(strip).toContainText("22,4%");
+  const window = page.getByTestId("income-window-30");
+  const boundary = window.locator('time[datetime="2032-01-19"]');
+  await expect(window).toContainText("21.12.2031 — 19.01.2032 включительно");
+  await expect(boundary).toBeVisible();
+  await expect(window).toContainText("9 360 ₽ по датам");
+  await page.getByRole("button", { name: "От даты отчёта" }).click();
+  const reportDates = "20.12.2031 — 18.01.2032 включительно";
+  await expect(window).toContainText(reportDates);
+  await expect(boundary).toHaveCount(0);
   await expect(strip).toContainText("15 107 ₽");
   await page.getByRole("link", { name: "Все выплаты →" }).click();
-  await expect(page).toHaveURL(/month=5&payoutRange=30/);
+  await expect(page).toHaveURL(/month=5&payoutRange=30&payoutStart=report/);
   const forecast = page.getByRole("region", { name: "Основной прогноз" });
+  await expect(forecast).toContainText(reportDates);
   await expect(forecast.locator("dl").first().locator("dd")).toHaveText([
     "≈ 5 260 ₽",
     "≈ 9 847 ₽",
