@@ -793,6 +793,44 @@ def test_archived_only_after_proved_disposal_without_any_period_activity(databas
     assert snapshot(database) == before
 
 
+def test_an_execution_with_both_legs_after_the_period_is_still_activity(database):
+    def settle_in_may(root):
+        row = root.find(".//m:Details[@trade_no]", NS)
+        row.attrib.update(save_settlement_date="02.05.2030", save_depo_settlement_date="02.05.2030")
+
+    save(
+        database,
+        stock=("0", "0", "0", "0"),
+        bond=None,
+        trades=((ISIN, "1", "100", "0", "0"),),
+        mutate=settle_in_may,
+    )
+    with database.session_factory() as session:
+        _month(session).status = "closed"
+        session.commit()
+    with TestClient(create_app(database)) as client:
+        (window,) = _read(client, months=1)
+        assert not window["instruments"][0]["archived"]
+
+
+def test_extra_snapshot_only_account_keeps_card_quantity_partial(database):
+    with database.session_factory() as session:
+        other = _second_account(session)
+        _accept(session, _xml([(9, "2", "200"), (10, "-2", "220")], closing=("0", "0")))
+        report = _month(session)
+        _position(session, report, account_id=other, quantity="1")
+        report.status = "closed"
+        session.commit()
+    with TestClient(create_app(database)) as client:
+        card = client.get("/api/returns/instrument-card", params={"isin": ISIN}).json()
+        assert len(card["isin_summary"]["account_refs"]) == 2
+        assert card["accounts"][0]["clean"]["is_open"] is False
+        assert card["accounts"][0]["clean"]["pnl"]["value"] == "2000"
+        assert card["aggregate"]["is_open"] is None
+        assert card["summary"]["quantity"]["partial"]
+        assert card["summary"]["quantity"]["value"] is None
+
+
 def test_one_uncovered_account_blocks_archive_of_the_whole_isin(database):
     with database.session_factory() as session:
         _second_account(session)

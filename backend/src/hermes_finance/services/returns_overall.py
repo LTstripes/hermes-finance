@@ -1333,6 +1333,17 @@ def read_clean_instrument_card(session, isin):
             if positions
             else None
         )
+        # A saved position on another account may have no statement history.
+        # It cannot enter the source P&L or be silently counted as zero units.
+        summary = card["isin_summary"]
+        if (
+            card["aggregate"]
+            and summary
+            and set(summary["account_refs"]) != {ai_refs[scope] for scope in by_scope}
+        ):
+            card["aggregate"].update(
+                is_open=None, position_reason_codes=["instrument_accounts_incomplete"]
+            )
         for item in positions:
             item.pop("_position_inputs", None)
         for account in card["accounts"]:

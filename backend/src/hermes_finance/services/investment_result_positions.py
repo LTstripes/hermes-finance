@@ -81,6 +81,7 @@ class InvestmentInputs:
         # Keep identity checks global, but do not invent a missing position
         # in an earlier report just because a later statement now exists.
         self.sources = []
+        self.executed_on = defaultdict(set)
         for entry in catalog:
             if "account_link" not in entry:
                 continue
@@ -88,6 +89,13 @@ class InvestmentInputs:
             docs, _ = selected[scope.removeprefix("source:")]
             future_source, future_isins = _future_evidence(docs, month.period_end)
             if not future_source:
+                # A trade executed inside the window can settle entirely
+                # afterwards and be absent from its cash and delivery events.
+                for _, view, error in docs:
+                    if not error and view:
+                        for trade in view["document"].get("trades", ()):
+                            core = trade["core"]
+                            self.executed_on[scope, core["isin"]].add(core["trade_time"][:10])
                 self.sources.append(
                     {
                         "scope": scope,
@@ -185,6 +193,10 @@ def _archived(session, row, scope, inputs, start, end, disposals):
         or row.unmatched_income
         or row.period != (start, end)
         or (analysis.opening_date, analysis.closing_date) != (start, end)
+        or any(
+            start.isoformat() < day <= end.isoformat()
+            for day in inputs.executed_on[scope, row.isin]
+        )
         or any(start <= day <= end for day in inputs.held_on[row.key])
         or any(
             row.item[key]["value"] not in (None, "0")
@@ -229,7 +241,7 @@ def _archived(session, row, scope, inputs, start, end, disposals):
         return True
     # An omitted row alone says nothing. Only a complete, reconciled history
     # with its last delivery before the window can fill the missing evidence.
-    if not analysis.history_start < start or analysis.history_end < end:
+    if analysis.history_start >= start or analysis.history_end < end:
         return False
     if scope not in disposals:
         disposals[scope] = read_disposal_dates(
