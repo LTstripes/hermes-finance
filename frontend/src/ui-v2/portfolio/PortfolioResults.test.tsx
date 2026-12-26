@@ -1,14 +1,23 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router";
+import {
+  MemoryRouter,
+  Router,
+  UNSAFE_createBrowserHistory as createBrowserHistory,
+  useLocation,
+} from "react-router";
 import { it, afterEach, beforeEach, vi, expect } from "vitest";
 import type {
   InvestmentMonths,
   InvestmentAssetClass,
   InvestmentWindow,
 } from "../../api/investmentResults";
-import { investmentResultsFixture, mixedResults } from "../../test/investmentResultsFixture";
+import {
+  investmentResultsFixture,
+  mixedResults,
+  pagedResults,
+} from "../../test/investmentResultsFixture";
 import { availableReserve } from "../availableReserve";
 import { overallFixture } from "../returns/overallFixtures";
 import { UiV2ReturnsEntry } from "../UiV2Entry";
@@ -113,8 +122,7 @@ afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
 });
-function setup(
-  path = "/v2/returns",
+function setupApi(
   modify?: (w: InvestmentWindow) => void,
   monthly?: (data: unknown[]) => Promise<Response>,
   catalogue?: () => Promise<Response>,
@@ -172,6 +180,10 @@ function setup(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 10000 } },
   });
+  return { client, reads };
+}
+function setup(path = "/v2/returns", ...options: Parameters<typeof setupApi>) {
+  const { client, reads } = setupApi(...options);
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
@@ -329,6 +341,60 @@ it("preserves the newly selected period while filters and sorting change in the 
   expect(await screen.findByRole("table", { name: "Результат по инструментам" })).toHaveTextContent(
     "25 000",
   );
+});
+
+it("keeps search, sign, order and page when the browser has moved ahead of two intermediate renders", async () => {
+  const { client } = setupApi(pagedResults);
+  const original = { state: history.state, href: location.href };
+  try {
+    history.replaceState(null, "", "/v2/returns?view=results&month=11&months=12&order=impact");
+    const browser = createBrowserHistory();
+    // Commit older locations on purpose, independently of how fast React runs on CI.
+    const route = (entry = browser.location) => (
+      <QueryClientProvider client={client}>
+        <Router navigator={browser} location={entry} navigationType={browser.action}>
+          <UiV2ReturnsEntry />
+        </Router>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(route());
+    const input = await screen.findByRole("searchbox", { name: /тикеру/ }, { timeout: 4000 });
+    const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    fireEvent.change(input, { target: { value: "syn" } });
+    const search = browser.location;
+    click("В плюсе 27");
+    const filtered = browser.location;
+    rerender(route(search));
+    click("Изменить направление сортировки");
+    rerender(route(filtered));
+    await screen.findByRole("button", { name: "Следующая страница" });
+    click("Следующая страница");
+    expect(Object.fromEntries(new URLSearchParams(browser.location.search))).toMatchObject({
+      q: "syn",
+      filter: "positive",
+      order: "impact",
+      asc: "1",
+      page: "2",
+    });
+    rerender(route());
+    expect(screen.getByRole("button", { name: /Север/ })).toBeVisible();
+    // An outgoing control must not overwrite an unrelated report link already in history.
+    const linked = "?view=results&month=10&months=1&filter=negative";
+    browser.replace(`/v2/returns${linked}`);
+    click("Изменить направление сортировки");
+    expect(browser.location.search).toBe(linked);
+    rerender(route());
+    expect(await screen.findByRole("button", { name: "В минусе 2" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("searchbox")).toHaveValue("");
+    browser.replace("/v2/income?month=10");
+    click("Изменить направление сортировки");
+    expect(browser.location).toMatchObject({ pathname: "/v2/income", search: "?month=10" });
+  } finally {
+    history.replaceState(original.state, "", original.href);
+  }
 });
 
 it.each([

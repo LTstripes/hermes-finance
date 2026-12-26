@@ -25,7 +25,7 @@ type Read = ReturnType<typeof usePortfolioRead>;
 
 function SelectedResults({ month, read }: { month: ReportingMonth; read: Read }) {
   const [params, setParams] = useSearchParams();
-  const { hash } = useLocation();
+  const { pathname, search, hash } = useLocation();
   const { reports, account, asset, months, invalid, unfiltered } = read;
   const stale = useReturnsInvalidated(read.key);
   const available =
@@ -56,13 +56,19 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
   const isins = [
     ...new Set(window?.positions?.flatMap((p) => (validIsin(p.isin) ? [p.isin] : [])) ?? []),
   ];
-  // BrowserRouter can still be rendering the first selection when the next control
-  // fires. Compose changes from that same render, then let Back own the next URL.
+  // BrowserRouter writes history synchronously, but can commit an older render
+  // between two clicks. Keep composing from our latest URL until it catches up.
+  const browserRoute = useRef(document.location.pathname === pathname);
   const pending = useRef<{ from: URLSearchParams; to: URLSearchParams } | null>(null);
   const change = (values: Record<string, string | null>, replace = true) => {
-    const next = new URLSearchParams(
-      pending.current?.from === params ? pending.current.to : params,
-    );
+    const last = pending.current;
+    const live = document.location;
+    const latest =
+      last && (browserRoute.current ? live.search === `?${last.to}` : last.from === params);
+    // Another navigation (e.g. Back or a month change) has already taken over.
+    if (browserRoute.current && (live.pathname !== pathname || (live.search !== search && !latest)))
+      return;
+    const next = new URLSearchParams(latest ? last.to : params);
     next.set("view", "results");
     next.set("month", String(month.id));
     for (const [name, value] of Object.entries(values))
