@@ -3,7 +3,7 @@
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal, localcontext
 from functools import cached_property
 
@@ -53,6 +53,7 @@ class Holding:
     executions: list = field(default_factory=list)
     snapshot: object | None = None
     snapshot_conflict: bool = False
+    last_positive_on: date | None = None
     reconciliation: dict | None = None
     month_analysis: object | None = None
     unmatched_income: set = field(default_factory=set)
@@ -716,6 +717,12 @@ def reconcile(
                 rejected_snapshots.add(key)
             if not issue or issue not in exact or (isin and issue != isin):
                 continue
+            if key in linked and snap.quantity > 0:
+                # A stale or type-conflicting observation can contradict a
+                # claimed zero without supplying a current price or quantity.
+                linked[key].last_positive_on = (
+                    month.snapshot_date if key in snapshots else earlier[snap.reporting_month_id][0]
+                )
             if key not in snapshots and (key in linked or not snap.quantity):
                 continue
             if key not in linked:

@@ -835,6 +835,19 @@ def read_home_securities(session):
     return _clean_overview_projection(session, True, True, securities_only=True)
 
 
+def _withhold_inventory(position, reason):
+    """Neither valuation nor the unrealized part has a proved closing inventory."""
+    position.update(is_open=None, position_reason_codes=[reason])
+    for field in ("current_value", "unrealized_result"):
+        metric = position[field]
+        position[field] = {
+            **metric,
+            "value": None,
+            "status": "unavailable",
+            "reason_codes": sorted({*metric["reason_codes"], reason}),
+        }
+
+
 def _guard_closures(review):
     """Keep the account result, but never certify a zero against saved inventory."""
     gaps = {}
@@ -846,12 +859,11 @@ def _guard_closures(review):
             gaps.setdefault(holding.isin, "instrument_accounts_incomplete")
         elif (
             item.get("is_open") is False
-            and holding.snapshot is not None
-            and holding.snapshot.quantity > 0
-            and review.month.snapshot_date >= item["closing_date"]
+            and holding.last_positive_on is not None
+            and holding.last_positive_on >= item["closing_date"]
         ):
             reason = "snapshot_return_quantity_conflict"
-            item.update(is_open=None, position_reason_codes=[reason])
+            _withhold_inventory(item, reason)
             gaps[holding.isin] = reason
     return gaps
 
@@ -1103,7 +1115,7 @@ def _clean_overview_projection(
                 or len(identities) != len(set(identities)),
             )
             if reason := inventory_gaps.get(row["isin"]):
-                row["aggregate"].update(is_open=None, position_reason_codes=[reason])
+                _withhold_inventory(row["aggregate"], reason)
         legacy["instruments"] = [instruments[key] for key in sorted(instruments)]
         return legacy
 
@@ -1376,7 +1388,7 @@ def read_clean_instrument_card(session, isin):
             else None
         )
         if card["aggregate"] and (reason := inventory_gaps.get(isin)):
-            card["aggregate"].update(is_open=None, position_reason_codes=[reason])
+            _withhold_inventory(card["aggregate"], reason)
         for item in positions:
             item.pop("_position_inputs", None)
         for account in card["accounts"]:
