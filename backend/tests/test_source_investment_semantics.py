@@ -155,9 +155,11 @@ SEMANTIC_MODULES = (
 # proof operands, settlement, prices or the redemption yield cash-flow iterator.
 # Shared broker checks and batched month reads retain the same classification,
 # as-of boundaries, source identities and financial operands in each snapshot.
+# V40 seals the exact reviewed promotional cash references separately from the
+# saved classifications. Existing receipts never infer a new gift approval.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v39",
-    "9b4c3549a8a9e9ed6ed43fc332a9ef372f7cb7c6b3d36c49b10bbe176e227d8e",
+    "source_investment_semantics_v40",
+    "9bdb1ed83dbf19d6104ab263f86957d72e0daa64546d1d2de9337f6752d8471d",
 )
 
 

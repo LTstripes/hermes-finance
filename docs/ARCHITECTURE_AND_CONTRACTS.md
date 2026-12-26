@@ -7283,6 +7283,22 @@ flow-dependent metrics with `currency_unsupported` and `unknown_flow`. No FX
 conversion or financial authority is implied. New uploads persist this assumed
 default; an explicit new Save refreshes existing assumed defaults while preserving
 manual PUT choices through the same classification lifecycle.
+
+The local return reconciliation service accepts an optional explicit selection
+of reviewed promotional Money references for XML/PDF preview. Each reference
+must match the saved confirmed Owner UNKNOWN, the original XML row, the
+preserved operation and narrative, and a positive RUB promotional deposit.
+The preview rejects changed, excluded, repeated, or unrelated occurrences.
+Confirmation seals the selection inside the corresponding investment report
+(semantics v40). Current exact evidence then supplies an external cash gift
+for returns, separately from personal funding. A stale or retired report grants
+no such treatment. Prior receipts carry no implicit selection. This does not
+change the saved classification, post income, edit a month or grant Close
+authority. No amount-only rule assigns a gift or resolves a missing flow.
+Statement cash separates rule-based promotional deposits as broker bonuses
+with assumed status until supported. Explicit funding, transfer or settlement
+evidence takes precedence over promotional wording.
+
 A changed Money extraction count refuses with
 `source_intake_parser_revision_changed` before capturing any classifications.
 

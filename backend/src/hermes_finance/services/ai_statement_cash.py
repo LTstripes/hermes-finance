@@ -7,8 +7,8 @@ from hermes_finance.services import flow_authority
 from hermes_finance.services import source_investment_proofs as proofs
 from hermes_finance.services.broker_money_ownership import owners
 from hermes_finance.services.source_money_classifications import (
-    _is_promo_gift,
     is_broker_transfer,
+    is_promo_deposit,
 )
 from hermes_finance.services.source_monthly_returns import _source_read_inputs
 from hermes_finance.services.source_report_preview import _minor
@@ -65,14 +65,17 @@ def _flow(row, saved, personal):
     ):
         return "internal_transfer", "reciprocal_postings", "confirmed"
     if row["classification"] == "external_gift":
+        if row.get("reviewed_promo"):
+            return "broker_bonus", "promo_rule", "confirmed"
         return "broker_bonus", "broker_bonus_receipt", "confirmed"
     if row["ordinal"] in personal:
         return "personal_deposit", "owner_flow_receipt", "confirmed"
     kind = "other_deposit" if row["minor"] > 0 else "withdrawal"
     if saved["status"] == "confirmed" and saved["classification"] == row["classification"]:
         return kind, saved["origin"], "confirmed"
-    promo = kind == "other_deposit" and _is_promo_gift(row["operation"], row["narrative"])
-    return kind, "promo_rule" if promo else "default_rule", "assumed"
+    if kind == "other_deposit" and is_promo_deposit(row):
+        return "broker_bonus", "promo_rule", "assumed"
+    return kind, "default_rule", "assumed"
 
 
 def _posting_kind(row, repo_refs):
@@ -113,7 +116,9 @@ def _account_cash(session, plan, interval, ref, funding):
     if original.id != plan["intake_id"]:
         return None
     document = view["document"]
-    money = proofs._captured_money(session, document, view)
+    money = proofs._captured_money(
+        session, document, view, reviewed_gift_refs=plan.get("reviewed_gift_refs", ())
+    )
     personal = _owner_deposits(session, view, funding)
     adjustments = plan.get("account_adjustments", {})
     # A confirmed REPO can have non-numeric trade identifiers. Use the

@@ -299,8 +299,11 @@ def preview_batch(
     income_report: bytes | None = None,
     history_from_zero: bool = False,
     bond_price_recheck: bool = False,
+    reviewed_gift_refs: tuple[str, ...] = (),
 ) -> dict:
     """Read-only snapshot, bounded memory; no receipts, sources or month required."""
+    if reviewed_gift_refs and income_report is None:
+        raise MyBrokerError("investment_proof_classification_conflict")
     if not 1 <= len(originals) <= MAX_DOCUMENTS:
         raise MyBrokerError("preflight_batch_size_invalid")
     if sum(len(raw) for _, raw in originals) > MAX_BATCH_BYTES or any(
@@ -331,6 +334,7 @@ def preview_batch(
                 income_report,
                 history_from_zero=history_from_zero,
                 bond_price_recheck=bond_price_recheck,
+                reviewed_gift_refs=reviewed_gift_refs,
             )
         return result
 
