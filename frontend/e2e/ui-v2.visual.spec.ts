@@ -2212,10 +2212,25 @@ test.describe("ui-v2 Capital snapshot @viewport-owned", () => {
     await expect(page.getByTestId("capital-holding-position-502")).toHaveCount(0);
     await page.goBack();
     await expect(stocks).toHaveAttribute("aria-pressed", "false");
-    const ring = await panel.locator("svg").boundingBox();
-    if (!ring) throw new Error("Missing chart");
-    // At 45° clockwise from the top, the first quarter belongs to cash.
-    await page.touchscreen.tap(ring.x + ring.width * 0.8, ring.y + ring.height * 0.2);
+    // Back can leave the holdings in view. Wait for the ring and tap the painted
+    // cash arc 45° clockwise from the top, relative to the circle's own bounds.
+    const ring = panel.locator("svg");
+    await ring.scrollIntoViewIfNeeded();
+    await expect(ring).toBeInViewport({ ratio: 1 });
+    const cash = sectors.first();
+    const position = await cash.evaluate((circle) => {
+      const { width, height } = circle.getBoundingClientRect();
+      return { x: (width / 2) * (1 + Math.SQRT1_2), y: (height / 2) * (1 - Math.SQRT1_2) };
+    });
+    await expect
+      .poll(() =>
+        cash.evaluate((circle, { x, y }) => {
+          const rect = circle.getBoundingClientRect();
+          return document.elementFromPoint(rect.left + x, rect.top + y) === circle;
+        }, position),
+      )
+      .toBe(true);
+    await cash.tap({ position });
     await expect(page.getByText("Фильтр: Деньги")).toBeVisible();
     await page.goBack();
     await expect(page.getByText("Фильтр: Деньги")).toHaveCount(0);
@@ -2249,7 +2264,17 @@ test.describe("ui-v2 Capital snapshot @viewport-owned", () => {
     await expect(sectors).toHaveCount(0);
     await expect(panel).not.toContainText("%");
     await expect(stocks).toContainText("610 000 ₽");
+    const largest = page.getByRole("button", { name: /Крупнейшая позиция/ });
+    await expect(largest).toContainText("Известная часть");
+    await expect(largest).toContainText("790 000 ₽");
+    await expect(largest).not.toContainText("%");
     await page.screenshot({ path: info.outputPath("composition-partial.png") });
+    await largest.press("Enter");
+    const details = page.getByRole("dialog", { name: "Крупнейшие позиции" });
+    await expect(details).toContainText("Полная база долей неизвестна");
+    await expect(details).toContainText("1 400 000 ₽");
+    await expect(details).not.toContainText("%");
+    await page.screenshot({ path: info.outputPath("largest-partial.png") });
     expect(evidence.unexpected).toEqual([]);
     expect(evidence.errors).toEqual([]);
     expect(evidence.reads.every((read) => read.startsWith("GET "))).toBeTruthy();

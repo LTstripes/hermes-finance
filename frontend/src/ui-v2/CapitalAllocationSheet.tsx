@@ -220,9 +220,11 @@ export function AccountAllocation({
 /** Largest positions as a ranked table with share bars. */
 export function TopPositions({
   metric,
+  showShares,
   renderLabel,
 }: {
   metric: RiskConcentrationMetric | undefined;
+  showShares: boolean;
   renderLabel: (item: RiskConcentrationItem) => ReactNode;
 }) {
   if (!metric) return <UiV2WidgetState title="Крупнейшие позиции: нет данных" />;
@@ -232,8 +234,8 @@ export function TopPositions({
   return (
     <div className={styles.block} data-testid="capital-top-positions">
       <p className={sheet.muted}>
-        Топ-{metric.top_n}: <strong className={sheet.amount}>{money(metric.top_amount)}</strong> ·{" "}
-        {percent(metric.top_share_pct)} ликвидных активов
+        Топ-{metric.top_n}: <strong className={sheet.amount}>{money(metric.top_amount)}</strong>
+        {showShares && ` · ${percent(metric.top_share_pct)} ликвидных активов`}
       </p>
       <table className={styles.positions}>
         <caption className={sheet.visuallyHidden}>Крупнейшие позиции</caption>
@@ -241,7 +243,7 @@ export function TopPositions({
           <tr>
             <th scope="col">Позиция</th>
             <th scope="col">Сумма</th>
-            <th scope="col">Доля ликвидных активов</th>
+            {showShares && <th scope="col">Доля ликвидных активов</th>}
           </tr>
         </thead>
         <tbody>
@@ -262,12 +264,14 @@ export function TopPositions({
                 ) : null}
                 {money(item.amount)}
               </td>
-              <td className={styles.shareCell}>
-                <span className={sheet.share}>{percent(item.share_pct)}</span>
-                <span aria-hidden="true" className={sheet.track}>
-                  <span className={sheet.fill} style={{ width: width(item.share_pct) }} />
-                </span>
-              </td>
+              {showShares && (
+                <td className={styles.shareCell}>
+                  <span className={sheet.share}>{percent(item.share_pct)}</span>
+                  <span aria-hidden="true" className={sheet.track}>
+                    <span className={sheet.fill} style={{ width: width(item.share_pct) }} />
+                  </span>
+                </td>
+              )}
             </tr>
           ))}
         </tbody>

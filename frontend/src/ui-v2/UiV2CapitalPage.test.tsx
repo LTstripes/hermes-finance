@@ -440,6 +440,13 @@ it("marks a change against an incomplete previous report once, in plain words", 
   expect(screen.getByTestId("capital-net")).toHaveTextContent("2 803 900 ₽");
   expect(screen.getByText("+42 600 ₽", { exact: false })).toBeVisible();
   expect(screen.queryByTestId("portfolio-coverage-note")).toBeNull();
+  const largest = await screen.findByRole("button", { name: /Крупнейшая позиция/ });
+  expect(largest).toHaveTextContent("24,7%");
+  expect(largest).toHaveTextContent("43,7%");
+  fireEvent.click(largest);
+  const details = screen.getByRole("dialog", { name: "Крупнейшие позиции" });
+  expect(details).toHaveTextContent("43,7%");
+  expect(details).toHaveTextContent("19,0%");
 });
 
 it("names both reports once when the current and the previous are incomplete", async () => {
@@ -501,6 +508,35 @@ it("explains a partial current report once when the previous report is complete"
     ),
   );
   expect(screen.queryByTestId("capital-delta-partial")).toBeNull();
+});
+
+it("keeps ranked amounts and links without shares when only the current report flags a missing account", async () => {
+  const { mount, state } = setup();
+  if (!state.comparison.current) throw new Error("Missing current comparison fixture");
+  state.comparison.current.portfolio_source_coverage = {
+    status: "partial",
+    reason_codes: ["active_account_snapshot_missing"],
+    missing_account_ids: [2],
+  };
+  state.instruments = state.instruments.map((instrument) => ({
+    ...instrument,
+    isin: instrument.id === 10 ? "RU000A000010" : null,
+  }));
+  mount();
+  const largest = await screen.findByRole("button", { name: /Крупнейшая позиция/ });
+  expect(largest).toHaveTextContent("Известная часть");
+  expect(largest).toHaveTextContent("790 000 ₽");
+  expect(largest).toHaveTextContent("доли неизвестны");
+  expect(largest).not.toHaveTextContent("%");
+  fireEvent.click(largest);
+  const details = screen.getByRole("dialog", { name: "Крупнейшие позиции" });
+  expect(details).toHaveTextContent("Полная база долей неизвестна");
+  expect(details).toHaveTextContent("1 400 000 ₽");
+  expect(details).toHaveTextContent("790 000 ₽");
+  expect(details).toHaveTextContent("610 000 ₽");
+  expect(details).not.toHaveTextContent(/%|от всех ликвидных активов/);
+  expect(within(details).getAllByRole("columnheader")).toHaveLength(2);
+  expect(within(details).getByRole("link", { name: "Синтетическая акция" })).toBeVisible();
 });
 
 it("shows overview sums in whole rubles and keeps kopecks in holdings and on hover", async () => {
@@ -725,8 +761,12 @@ it.each(["missing account", "unallocated", "absent base", "unknown coverage", "p
       expect(snapshot).toHaveTextContent("Неизвестный класс активов");
       expect(snapshot).toHaveTextContent("19,0%");
       expect(snapshot).toHaveTextContent("неполное");
+      expect(screen.getByTestId("capital-top-summary")).toHaveTextContent("43,7%");
     } else {
       expect(snapshot).not.toHaveTextContent("%");
+      const largest = await screen.findByRole("button", { name: /Крупнейшая позиция/ });
+      expect(largest).toHaveTextContent("790 000 ₽");
+      expect(largest).not.toHaveTextContent("%");
     }
   },
 );
