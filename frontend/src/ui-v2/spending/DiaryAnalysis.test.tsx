@@ -1,7 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { it, expect, vi } from "vitest";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
+import { it, expect, vi, afterEach } from "vitest";
 import type { Analysis, Fact } from "../../api/diaryAnalysis";
+import { createQueryClient } from "../../queryClient";
+import { SpendingEntry } from "../UiV2Entry";
 import { Coverage, Income, MortgageSection, reconciliation } from "./DiaryAnalysisPage";
 
 const unknown: Fact = { state: "missing", source: "report_rows", amount: null };
@@ -22,6 +26,75 @@ const evidence = {
   bank_salary: unknown,
   checks: ["tax_history_gap"],
 } satisfies Analysis["financial"];
+
+afterEach(() => vi.unstubAllGlobals());
+
+function Back() {
+  const navigate = useNavigate();
+  return (
+    <button type="button" onClick={() => navigate(-1)}>
+      Назад
+    </button>
+  );
+}
+
+it("keeps reconciliation during a delayed category read and retries after Back without a write", async () => {
+  const user = userEvent.setup();
+  const month = "2025-09";
+  const data = {
+    month,
+    months: [month],
+    diary: unknown,
+    limits: ["no_upload"],
+    accounts: [],
+    additions: [],
+    financial: evidence,
+    life: { known: null },
+    editor: { rows: [] },
+    comparison: { limits: [], previous: "2025-08", current_bank: null },
+  };
+  let finish!: (response: Response) => void;
+  let reads = 0;
+  const fetcher = vi.fn(async (path: string, _init?: RequestInit) => {
+    if (path.startsWith("/api/spending/analysis/")) {
+      reads++;
+      return Response.json(reads === 2 ? { ...data, month: "2025-08" } : data);
+    }
+    if (path.startsWith("/api/spending/months/")) {
+      if (reads === 1)
+        return new Promise<Response>((resolve) => {
+          finish = resolve;
+        });
+      return Response.json({ month, categories: [{ id: 2, name: "Связь" }] });
+    }
+    return Response.json({ month: null });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <MemoryRouter initialEntries={[`/v2/spending/analysis?month=${month}&category=2`]}>
+        <Routes>
+          <Route path="/v2/spending/analysis" element={<SpendingEntry screen="analysis" />} />
+          <Route path="/v2/spending" element={<Back />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(
+    await screen.findByText("Загружаем категорию расходов…", {}, { timeout: 4000 }),
+  ).toBeVisible();
+  expect(screen.getByText("Сверка месяца")).toBeVisible();
+  expect(screen.queryByText("Расходов для разбора пока нет")).toBeNull();
+  const tabs = within(screen.getByRole("navigation", { name: "Раздел расходов" }));
+  await user.click(tabs.getByRole("link", { name: "Месяц" }));
+  await act(async () => finish(Response.json({ month, categories: [] })));
+  await user.click(screen.getByRole("button", { name: "Назад" }));
+  const error = await screen.findByRole("alert");
+  expect(error).toHaveTextContent("Не удалось загрузить разбор");
+  await user.click(within(error).getByRole("button", { name: "Повторить" }));
+  expect(await screen.findByText("Расходов для разбора пока нет")).toBeVisible();
+  expect(fetcher.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+});
 
 it("distinguishes reported, missing, explicit and ambiguous zero values", () => {
   render(<Income data={evidence} />);

@@ -243,7 +243,9 @@ export function ResultFigures({
                   displayCompactRate({ ...unavailable, value: annual, unit: "fraction" }, false)
                 : rates.isFetching
                   ? "…"
-                  : "По счетам",
+                  : rates.isError
+                    ? "Ставка недоступна"
+                    : "По счетам",
             note: shortPeriod
               ? shortPeriodWarning
               : annual != null
@@ -285,7 +287,11 @@ export function ResultFigures({
                 <p>Проверяем данные…</p>
               ) : (
                 <UiV2WidgetState
-                  title="Для XIRR и TWRR нужны подтверждённые оценки и движения выбранных счетов на эти даты."
+                  title={
+                    rates.isError
+                      ? "Не удалось загрузить ставки"
+                      : "Для XIRR и TWRR нужны подтверждённые оценки и движения выбранных счетов на эти даты."
+                  }
                   retry={rates.isError ? () => void rates.refetch() : undefined}
                 />
               )}
@@ -301,7 +307,9 @@ export function ResultFigures({
                   title={
                     statement.isFetching
                       ? "Проверяем выписки…"
-                      : "Для Дитца нужны сверенные выписки за полный месяц."
+                      : statement.isError
+                        ? "Не удалось загрузить выписки"
+                        : "Для Дитца нужны сверенные выписки за полный месяц."
                   }
                   retry={statement.isError ? () => void statement.refetch() : undefined}
                 />
