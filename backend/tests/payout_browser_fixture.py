@@ -1,5 +1,6 @@
 """Loopback-only synthetic browser fixture; never resolves a real provider or DB."""
 
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
@@ -16,6 +17,7 @@ from hermes_finance.main import create_app
 from hermes_finance.market_data.payout import PayoutEvent, PayoutEventKind, PayoutEventStatus
 from hermes_finance.market_data.payout_protocol import PayoutFetchResult
 from hermes_finance.persistence import Base, Instrument
+from hermes_finance.services.database_admission import database_admission
 from hermes_finance.services.expected_cash_flows import create_expected_cash_flow
 from hermes_finance.services.instruments import create_instrument
 from hermes_finance.services.positions import create_position_snapshot
@@ -143,8 +145,23 @@ def create_browser_app():
                 events=(*result.events, principal),
             )
 
-    return create_app(
+    app = create_app(
         database,
         static_dir=Path(__file__).resolve().parents[2] / "frontend" / "dist",
         payout_provider=SyntheticProvider(),
     )
+    original_lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(application):
+        # Uvicorn runs this fixture via --factory. As in the CLI, concurrent
+        # connections borrow one admission until the server's pool is disposed.
+        with database_admission(database.database_path):
+            try:
+                async with original_lifespan(application) as state:
+                    yield state
+            finally:
+                database.engine.dispose()
+
+    app.router.lifespan_context = lifespan
+    return app
