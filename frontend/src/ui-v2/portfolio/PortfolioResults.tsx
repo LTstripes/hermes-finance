@@ -18,6 +18,7 @@ import styles from "./Portfolio.module.css";
 import { PortfolioTitle } from "./PortfolioTitle";
 import { periods, type usePortfolioRead } from "./usePortfolioRead";
 import { ResultChart } from "./ResultChart";
+import { StatementCalendar } from "./StatementCalendar";
 import { ResultFigures } from "./ResultFigures";
 import { ResultInstruments } from "./ResultInstruments";
 
@@ -79,6 +80,20 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
   };
   const update = (name: string, value: string) =>
     change({ [name]: value, instrument: null, page: null }, false);
+  const regular = new URLSearchParams(params);
+  regular.delete("statement_year");
+  const calendar = new URLSearchParams(regular);
+  calendar.set("statement_year", "1");
+  if (params.get("statement_year") === "1")
+    return (
+      <UiV2Shell active="returns" header={<PortfolioTitle month={month} months={reports} />}>
+        <StatementCalendar
+          key={month.id}
+          end={month.snapshot_date}
+          back={`${pathname}?${regular}`}
+        />
+      </UiV2Shell>
+    );
   return (
     <UiV2Shell
       active="returns"
@@ -115,6 +130,7 @@ function SelectedResults({ month, read }: { month: ReportingMonth; read: Read })
                 </option>
               ))}
             </select>
+            <Link to={`${pathname}?${calendar}`}>Год по выпискам →</Link>
           </div>
           <Segmented aria-label="Период доходности">
             {periods.map((value) => (

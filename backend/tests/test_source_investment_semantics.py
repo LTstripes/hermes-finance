@@ -45,6 +45,9 @@ SEMANTIC_MODULES = (
     "services/portfolio_annual_return.py",
     "services/portfolio_dietz.py",
     "services/statement_closes.py",
+    "services/statement_calendar.py",
+    "services/statement_period.py",
+    "services/closed_statement_result.py",
     "services/statement_daily_twrr.py",
     "domain/daily_twrr.py",
     "domain/daily_return_period.py",
@@ -164,9 +167,11 @@ SEMANTIC_MODULES = (
 # Daily TWRR only reads current V40 reports. Optional closing quotes cannot
 # change persisted statement proofs or the exact performance register.
 # Period comparison composes estimates over the same external ledger only.
+# Calendar returns and closed amounts reproject current proofs. Their inputs,
+# dependencies, interpretation and saved version remain unchanged.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "9119a5376e580b46ef311a46d5a1ffd8f3458907586e4f2bf0f89388e512b0f6",
+    "f278dcc65f0c60a129b01f78114154214f6498292d4970c8cae90b12adefc3f8",
 )
 
 

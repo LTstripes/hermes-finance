@@ -7,7 +7,12 @@ import { SidePanel } from "../../components/ui/SidePanel";
 import { MetricStrip } from "../MetricStrip";
 import sheet from "../ReportSheet.module.css";
 import { displayCompactRate, periodLabel, samePeriod, unavailable } from "../returns/model";
-import { estimatedTwrr, PortfolioRates, selectedRateReason, type SelectedRates } from "../returns/PortfolioRates";
+import {
+  estimatedTwrr,
+  PortfolioRates,
+  selectedRateReason,
+  type SelectedRates,
+} from "../returns/PortfolioRates";
 import { StatementReturns, type StatementMonth } from "../returns/StatementReturns";
 import { accountHref } from "../returns/overall";
 import { useReturnsInvalidated } from "../returns/useReturnsInvalidated";
@@ -125,6 +130,17 @@ export function matchingRates(
   // The historical selection can include an account with no instrument lines.
   // Legacy responses lack this field. They still undergo all item checks below.
   const members = new Set(positions.map((position) => position.account_id));
+  const daily = estimatedTwrr(rates);
+  if (
+    daily &&
+    (members.has(null) ||
+      !daily.account_ids ||
+      daily.account_count !== members.size ||
+      daily.account_ids.length !== members.size ||
+      new Set(daily.account_ids).size !== members.size ||
+      daily.account_ids.some((id) => !members.has(id)))
+  )
+    return null;
   if (rates.twrr.value != null && rates.account_ids === null) return null;
   if (
     rates.account_ids &&
@@ -142,7 +158,7 @@ export function matchingRates(
     if (
       (account && position.account !== account) ||
       (asset && position.asset_class !== asset) ||
-      (rates.twrr.value != null &&
+      ((rates.twrr.value != null || daily) &&
         position.asset_class !== "deposit" &&
         (!position.period || !samePeriod(position.period, window.period))) ||
       !data.scopes.some(
@@ -208,11 +224,15 @@ export function ResultFigures({
   const valuationNote =
     coverage?.parts.some((part) => part.status === "valuation_mismatch") &&
     (twrr != null || annual != null)
-      ? matched?.security_basis === "statement"
-        ? "Оценка бумаг для ставок взята из выписок"
-        : matched?.security_basis === "snapshot"
-          ? "Оценка бумаг для ставок взята из закрытых отчётов"
-          : "Оценки бумаг в отчёте и выписке различаются"
+      ? daily
+        ? annual && matched?.security_basis === "snapshot"
+          ? "Дневная TWRR по выпискам, XIRR по закрытым отчётам"
+          : "Дневная TWRR по выпискам"
+        : matched?.security_basis === "statement"
+          ? "Оценка бумаг для ставок взята из выписок"
+          : matched?.security_basis === "snapshot"
+            ? "Оценка бумаг для ставок взята из закрытых отчётов"
+            : "Оценки бумаг в отчёте и выписке различаются"
       : null;
   const annualText =
     annual == null
@@ -312,14 +332,16 @@ export function ResultFigures({
             onSelect: () => setPanel("payouts"),
           },
           {
-            label:
-              daily ? "Дневная TWRR за период" : twrr == null && annualText
+            label: daily
+              ? "Дневная TWRR за период"
+              : twrr == null && annualText
                 ? "Доходность · XIRR годовых"
                 : "Доходность за период · TWRR",
             icon: <span aria-hidden="true">›</span>,
             value:
               twrr != null
-                ? (daily ? "≈ " : "") + displayCompactRate({ ...unavailable, value: twrr, unit: "fraction" })
+                ? (daily ? "≈ " : "") +
+                  displayCompactRate({ ...unavailable, value: twrr, unit: "fraction" })
                 : (annualText ?? (rates.isFetching ? "…" : "—")),
             note: (
               <>

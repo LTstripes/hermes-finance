@@ -15,7 +15,14 @@ import { portfolioSelectionQuery } from "./portfolioSelection";
 import { Info } from "./ReturnsInfo";
 
 type Rate = { value: string | null; reason: string | null };
-type DailyTwrr = Rate & {
+export type DailyTwrr = Rate & {
+  account_ids?: number[] | null;
+  pnl_kopecks?: string | null;
+  opening_kopecks?: string | null;
+  closing_kopecks?: string | null;
+  xirr_period?: string | null;
+  xirr_annualized?: string | null;
+  modified_dietz?: string | null;
   method: "daily_twrr";
   status: "estimated" | "unavailable";
   account_count: number;
@@ -109,7 +116,7 @@ export function estimatedTwrr(data?: SelectedRates | null) {
     : null;
 }
 
-function dailyGap(daily: DailyTwrr) {
+export function dailyGap(daily: DailyTwrr) {
   const day = daily.missing_date ? ` на ${dateLabel(daily.missing_date)}` : "";
   switch (daily.reason) {
     case "invalid_prices":
@@ -127,7 +134,7 @@ function dailyGap(daily: DailyTwrr) {
     case "twrr_base":
       return "Для дневной TWRR нужна положительная стоимость в начале каждого интервала.";
     case "statement_month_missing":
-      return "Для дневной TWRR выбери границы одной сверенной выписки.";
+      return "Для этого периода нужны сверенные выписки за все выбранные даты.";
     case "statement_accounts_incomplete":
     case "statement_scope_ambiguous":
       return "Для дневной TWRR нужны выписки за одни даты по неизменному составу счетов.";
@@ -198,8 +205,15 @@ export function PortfolioRates({
   const missingId = data.daily_twrr?.missing_account_id;
   const missingAccount =
     missingId != null ? scopes?.find((s) => s.account_id === missingId)?.label : null;
+  const periodXirr = daily?.xirr_period;
   const fields = [
-    ["XIRR годовых", data.xirr, "Годовая доходность с учётом дат и сумм вводов и выводов денег."],
+    [
+      periodXirr != null ? "XIRR за период" : "XIRR годовых",
+      periodXirr != null ? { value: periodXirr, reason: null } : data.xirr,
+      periodXirr != null
+        ? "Расчёт по выпискам с учётом суммы и даты каждого внешнего движения."
+        : "Годовая доходность с учётом дат и сумм вводов и выводов денег.",
+    ],
     [
       daily ? "Дневная TWRR · оценка" : "TWRR за период",
       daily ?? data.twrr,
@@ -219,7 +233,7 @@ export function PortfolioRates({
               <strong>
                 {metric.value === null
                   ? "—"
-                  : i === 1 && daily
+                  : (i === 1 && daily) || (i === 0 && periodXirr != null)
                     ? "≈ " +
                       displayMetric({ ...unavailable, value: metric.value, unit: "fraction" })
                     : (i === 0 && data.estimate ? "≈ " : "") +
@@ -259,7 +273,13 @@ export function PortfolioRates({
             : "Внешних движений по выписке не было. Оценка по стоимости на начало и конец периода."}
         </small>
       )}
-      {sharedMembership && (
+      {daily?.modified_dietz != null && (
+        <small className={styles.meta}>
+          Модифицированный Дитц за период ≈{" "}
+          {displayMetric({ ...unavailable, unit: "fraction", value: daily.modified_dietz })}
+        </small>
+      )}
+      {sharedMembership && periodXirr == null && (
         <div className={styles.meta}>
           Для XIRR и точной TWRR нужно подтвердить историю участия счетов.
         </div>

@@ -1,5 +1,6 @@
 """Daily estimate for an explicit, fixed set of current RUB statement accounts."""
 
+from calendar import monthrange
 from collections import Counter, defaultdict
 from datetime import date
 
@@ -18,7 +19,7 @@ from hermes_finance.services.source_monthly_returns import _source_read_inputs
 from hermes_finance.services.statement_closes import ClosePrices, statement_close
 
 
-def _selected(session, accounts, start, end):
+def _check_scope(session, accounts, start, end):
     if _performance_currency(session) != ("RUB", set()):
         raise _Incomplete("incompatible_basis")
     # No historical assertion is created from a present-day account flag. A
@@ -38,6 +39,10 @@ def _selected(session, accounts, start, end):
             for r in rows
         ):
             raise _Incomplete("statement_scope_ambiguous")
+
+
+def _selected(session, accounts, start, end):
+    _check_scope(session, accounts, start, end)
     reports = proofs.read_reports(session, opening_date=start, closing_date=end, include_xirr=False)
     if not reports:
         raise _Incomplete("statement_month_missing")
@@ -63,7 +68,7 @@ def _selected(session, accounts, start, end):
     return selected
 
 
-def _statement(session, plan, schedule):
+def _statement(session, plan, schedule, *, promo=None):
     native = plan["native_account"]
     inputs, scope = _source_read_inputs(session, native)
     if scope != {native}:
@@ -78,6 +83,7 @@ def _statement(session, plan, schedule):
     # never upgrades an unknown, adds another inflow or edits an Owner decision.
     remaining = Counter(schedule)
     gifts = 0
+    personal = None
     for row, saved in zip(money, view["money_classifications"], strict=True):
         key = (row["day"], row["minor"])
         if row["classification"] == "external_gift" or (
@@ -85,11 +91,45 @@ def _statement(session, plan, schedule):
             and saved["origin"] == "default_rule"
             and is_promo_deposit(row)
         ):
+            if row["classification"] == "external_deposit":
+                from hermes_finance.services.ai_statement_cash import _flow, _owner_deposits
+                from hermes_finance.services.flow_authority import history
+
+                if personal is None:
+                    events = history(
+                        session,
+                        date.fromisoformat(view["covered_from"]),
+                        date.fromisoformat(view["covered_to"]),
+                    )
+                    personal = _owner_deposits(
+                        session,
+                        view,
+                        {
+                            e["flow_id"]: e
+                            for e in events
+                            if e["direction"] == "contribution" and not e["reasons"]
+                        },
+                    )
+                if _flow(row, saved, personal)[0] != "broker_bonus":
+                    continue
             if remaining[key] <= 0:
                 raise _Incomplete("unknown_flow")
             remaining[key] -= 1
+            if promo is not None:
+                promo.append(key)
             gifts += row["minor"]
     return view, gifts
+
+
+def _net_basis(plan, adjustment):
+    # Only a reconciled positive add-back of actual fees is reversible.
+    # The estimate always measures the settled balance after commissions.
+    # A gift exclusion or any other adjustment is a different flow schedule.
+    adjustments = plan.get("account_adjustments", {})
+    if (adjustments or adjustment) and not (
+        adjustment > 0 and set(adjustments.values()) == {"broker_fee_excluded"}
+    ):
+        raise _Incomplete("incompatible_basis")
 
 
 def statement_daily_twrr(session, accounts, start: date, end: date, prices: ClosePrices):
@@ -101,6 +141,7 @@ def statement_daily_twrr(session, accounts, start: date, end: date, prices: Clos
         reason=None,
         warnings=[],
         account_count=len(accounts),
+        account_ids=sorted(x for x in accounts.values() if x is not None),
         flow_dates=[],
         priced_dates=[],
         missing_date=None,
@@ -115,14 +156,20 @@ def statement_daily_twrr(session, accounts, start: date, end: date, prices: Clos
             or len(set(accounts.values())) != len(accounts)
         ):
             raise _Incomplete("statement_scope_ambiguous")
-        selected = _selected(session, accounts, start, end)
+        try:
+            selected = _selected(session, accounts, start, end)
+        except _Incomplete as exc:
+            if str(exc) != "statement_month_missing":
+                raise
+            from hermes_finance.services.statement_period import statement_period
+
+            return statement_period(session, accounts, start, end, prices, result)
         opening = closing = gifts = 0
         views, warnings, movements = {}, set(), []
         for plan, interval in selected:
             native = plan["native_account"]
             first, last, adjustment, schedule = _account(interval, start, end, warnings)
-            if adjustment:
-                raise _Incomplete("incompatible_basis")
+            _net_basis(plan, adjustment)
             opening += first
             closing += last
             views[native], promo = _statement(session, plan, schedule)
@@ -157,6 +204,24 @@ def statement_daily_twrr(session, accounts, start: date, end: date, prices: Clos
         rate = daily_twrr(start, end, opening, closing, flows, closes)
         if rate is None:
             raise _Incomplete("twrr_base")
+        from hermes_finance.services.statement_period import _metrics
+
+        if (
+            all(d.day == monthrange(d.year, d.month)[1] for d in (start, end))
+            and (end.year - start.year) * 12 + end.month - start.month == 1
+        ):
+            # The existing monthly reader already verified the same complete
+            # composition at both ends. Compute cash-weighted methods directly.
+            from hermes_finance.domain.monthly_return_chain import calculate_monthly_return_chain
+
+            chain = calculate_monthly_return_chain(
+                [(start, opening), (end, closing)],
+                [
+                    (d, v, "assumed" if "assumed_flow" in warnings else "confirmed")
+                    for d, v in flows
+                ],
+            )
+            result.update(_metrics(chain.months[0], chain.period))
         return {**result, "status": "estimated", "value": format(rate, "f")}
     except _Incomplete as error:
         return {**result, "reason": str(error)}
