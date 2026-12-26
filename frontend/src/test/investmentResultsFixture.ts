@@ -183,6 +183,22 @@ export function investmentResultsFixture(
   };
 }
 
+// 27 positive contributions. The largest ("Север") moves between pages when order flips.
+export function pagedResults(year: InvestmentWindow) {
+  if (year.months !== 12 || !year.instruments || !year.positions) return;
+  const position = year.positions[2];
+  const group = year.instruments[1];
+  for (let i = 10; i < 34; i++) {
+    const isin = `RU000SYN00${i}`;
+    const label = `Акция ${i}`;
+    const id = `${position.scope}:${isin}`;
+    year.positions.push({ ...position, label, id, isin, instrument_id: 100 + i });
+    year.instruments.push({ ...group, id: `isin:${isin}`, label, position_ids: [id] });
+  }
+  year.sign_counts.positive += 24;
+  year.totals = subtotal(year.positions);
+}
+
 // Six annual contributions, seven account positions. Both deposits have the same name.
 export function mixedResults(w: InvestmentWindow, noLeaders = false) {
   if (w.months !== 12 || !w.instruments || !w.positions) return;

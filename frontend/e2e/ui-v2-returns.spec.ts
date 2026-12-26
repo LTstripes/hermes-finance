@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, type Page, type Route, test } from "@playwright/test";
+import { pagedResults } from "../src/test/investmentResultsFixture";
 import {
   april,
   basketFixture,
@@ -1466,22 +1467,7 @@ test("ui-v2 Portfolio results restore search, impact order and the second page o
       const body = syntheticApiResponse(url, "GET");
       if (body && url.pathname === "/api/returns/investment-results") {
         const data = body.json as import("../src/api/investmentResults").InvestmentResults;
-        const year = data.windows.find((w) => w.months === 12);
-        if (year?.instruments && year.positions) {
-          const position = year.positions[2];
-          const group = year.instruments[1];
-          for (let i = 10; i < 34; i++) {
-            const isin = `RU000SYN00${i}`;
-            const label = `Акция ${i}`;
-            const id = `${position.scope}:${isin}`;
-            year.positions.push({ ...position, label, id, isin, instrument_id: 100 + i });
-            year.instruments.push({ ...group, id: `isin:${isin}`, label, position_ids: [id] });
-          }
-          year.sign_counts.positive += 24;
-          year.totals.result.known_kopecks = "390500000";
-          year.totals.payouts.known_kopecks = "304500000";
-          year.totals.price_change.known_kopecks = "86000000";
-        }
+        data.windows.forEach(pagedResults);
       }
       if (body) return route.fulfill(body);
       if (await fulfillReturnsNeighbour(route)) return;
@@ -1513,6 +1499,14 @@ test("ui-v2 Portfolio results restore search, impact order and the second page o
   await page.getByRole("button", { name: "Изменить направление сортировки" }).press("Enter");
   await page.getByRole("button", { name: "Следующая страница" }).press("Enter");
   await expect(table.locator("tbody tr")).toHaveCount(2);
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toMatchObject({
+    q: "syn",
+    filter: "positive",
+    order: "impact",
+    asc: "1",
+    page: "2",
+  });
+  await expect(table.locator("tbody th button")).toHaveText([/Восток/, /Север/]);
   await expect(subtotal).toContainText(/3\s950\s000/);
   await expect(table.getByRole("row", { name: /Итог периода/ })).toContainText(/3\s905\s000/);
   expect(catalogueReads).toBe(1);
