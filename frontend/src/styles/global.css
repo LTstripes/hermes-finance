@@ -191,7 +191,7 @@ a {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 40px;
+  min-height: var(--report-control-height);
   padding: 0 16px;
   border: 1px solid var(--line);
   border-radius: var(--r);
@@ -1779,6 +1779,7 @@ td.num {
 [data-chart-mark],
 .recharts-bar-rectangle path {
   transition:
+    background-color var(--motion-action),
     fill var(--motion-action),
     opacity var(--motion-action);
 }

@@ -7,14 +7,12 @@ import type {
   FreshnessItem,
   FreshnessProvenanceSummary,
   FreshnessStatus,
-  ReportingMonth,
 } from "../api/types";
 import { monthlyCloseReturnPath } from "../components/month-close/navigation";
 import { formatDate, formatDateTime, formatMonth } from "../lib/format";
 import {
   FRESHNESS_STATUS_LABELS,
   labelOf,
-  MONTH_STATUS_LABELS,
   SOURCE_LABELS,
   SOURCE_TIMESTAMP_KIND_LABELS,
 } from "../lib/labels";
@@ -243,35 +241,6 @@ export function FreshnessTechnical({ summary }: { summary: FreshnessProvenanceSu
         ))}
       </div>
     </>
-  );
-}
-
-export function MonthToolbar({
-  months,
-  selected,
-  onSelect,
-}: {
-  months: ReportingMonth[];
-  selected: ReportingMonth;
-  onSelect: (id: number) => void;
-}) {
-  return (
-    <div className={dataStyles.toolbar}>
-      <div className={dataStyles.field}>
-        <label htmlFor="data-sources-month">Отчётный месяц</label>
-        <select
-          id="data-sources-month"
-          value={selected.id}
-          onChange={(event) => onSelect(Number(event.target.value))}
-        >
-          {months.map((month) => (
-            <option key={month.id} value={month.id}>
-              {formatMonth(month.year, month.month)} · {labelOf(MONTH_STATUS_LABELS, month.status)}
-            </option>
-          ))}
-        </select>
-      </div>
-    </div>
   );
 }
 

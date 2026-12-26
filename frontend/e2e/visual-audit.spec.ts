@@ -3,7 +3,12 @@ import path from "node:path";
 
 import { expect, type Page, test } from "@playwright/test";
 
-import { type AuditState, syntheticApiResponse, syntheticXirrReasonCode } from "./visual-fixtures";
+import {
+  type AuditState,
+  syntheticApiResponse,
+  syntheticMonths,
+  syntheticXirrReasonCode,
+} from "./visual-fixtures";
 
 type AuditRoute = {
   slug: string;
@@ -176,6 +181,71 @@ async function assertAuditState(page: Page, unhandled: string[], pageErrors: str
       .not.toMatch(forbidden);
   }
 }
+
+test.describe("ui-v2 report controls @viewport-owned", () => {
+  test.use({ hasTouch: true });
+  test("keeps a long local month list, warnings and Back separate from the working month", async ({
+    page,
+  }, info) => {
+    test.setTimeout(60000);
+    const unhandled = await installSyntheticApi(page);
+    const history = Array.from({ length: 10 }, (_, year) =>
+      syntheticMonths.map((month) => ({
+        ...month,
+        id: month.id + (year + 1) * 12,
+        year: 2030 - year,
+        snapshot_date: month.snapshot_date.replace("2031", String(2030 - year)),
+        status: "closed",
+      })),
+    ).flat();
+    await page.route("**/api/months", (route) =>
+      route.fulfill({ json: [...syntheticMonths, ...history] }),
+    );
+    const report = page.locator("main header").getByRole("combobox", { name: "Отчётный месяц" });
+    const working = page.getByRole("link", { name: /Рабочий месяц.*Декабрь.2031/ });
+    for (const width of [1280, 1440]) {
+      await page.setViewportSize({ width, height: 720 });
+      for (const colorScheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme });
+        await page.goto("/v2/income/tax-iis?month=12");
+        await expect(
+          page.getByRole("button", {
+            name: colorScheme === "dark" ? "Светлая тема" : "Тёмная тема",
+          }),
+        ).toBeVisible();
+        await expect(working).toBeVisible();
+        await expect(report).toHaveValue("12");
+        const tax = await report.boundingBox();
+        await page.screenshot({ path: info.outputPath(`tax-${width}-${colorScheme}.png`) });
+        const warning = page.getByText("Ограничения налогового расчёта");
+        await warning.press("Enter");
+        const reason = page.getByText(/История зарплатного НДФЛ неполна/);
+        await expect(reason).toBeVisible();
+        await warning.tap();
+        await expect(reason).toBeHidden();
+        await page.getByRole("link", { name: "Сценарии" }).click();
+        await expect(report).toHaveValue("12");
+        await expect(report.locator("option")).toHaveCount(132);
+        expect(await report.boundingBox()).toEqual(tax);
+        await report.click();
+        await expect(report.locator("option").first()).toBeInViewport();
+        await expect(report.locator("option").last()).not.toBeInViewport();
+        await page.keyboard.press("End");
+        await expect(report.locator("option").last()).toBeInViewport();
+        await page.screenshot({ path: info.outputPath(`months-${width}-${colorScheme}.png`) });
+        await page.keyboard.press("Enter");
+        await expect(report).toHaveValue("121");
+        await expect(working).toBeVisible();
+        await page.reload();
+        await expect(report).toHaveValue("121");
+        await page.goBack();
+        await expect(report).toHaveValue("12");
+        await expect(page).toHaveURL(/scenario-lab\?month=12/);
+      }
+    }
+    expect(unhandled).toEqual([]);
+  });
+});
 
 for (const route of routes) {
   test(`${route.slug}: synthetic layout and owner copy`, async ({ page }, testInfo) => {

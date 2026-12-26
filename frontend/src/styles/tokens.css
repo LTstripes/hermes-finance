@@ -19,6 +19,8 @@
 
   --returns-content-max: 1120px;
   --action-target-min: 24px;
+  --report-control-height: 40px;
+  --report-amount: var(--w-semibold) var(--t-2xl) / 1.1 var(--f-num);
   --mobile-header-height: 48px;
   --mobile-nav-height: 64px;
   --mobile-page-space: 12px;

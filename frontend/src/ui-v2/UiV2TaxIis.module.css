@@ -4,41 +4,8 @@
   min-width: 0;
 }
 
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 16px 18px;
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-  background: var(--surface);
-}
-
-.monthField {
-  display: grid;
-  flex: 1 1 260px;
-  gap: 5px;
-  min-width: min(100%, 260px);
-  color: var(--muted);
-  font-size: var(--t-xs);
-  font-weight: var(--w-semibold);
-}
-
-.monthSelect {
-  min-height: 42px;
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--field-line);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-}
-
 .toolbarButton {
-  min-height: 42px;
+  min-height: var(--report-control-height);
   padding: 8px 14px;
   border: 1px solid var(--field-line);
   border-radius: var(--r-sm);
@@ -55,7 +22,6 @@
   opacity: 0.65;
 }
 
-.monthSelect:focus-visible,
 .toolbarButton:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 3px;
@@ -76,13 +42,6 @@
 
 .context strong {
   color: var(--ink);
-}
-
-.backLink {
-  margin-left: auto;
-  color: var(--accent);
-  font-weight: var(--w-semibold);
-  text-underline-offset: 3px;
 }
 
 .warnings {
@@ -111,7 +70,7 @@
 
 .salaryGrid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 11px;
   margin: 0;
 }
@@ -124,6 +83,19 @@
   background: var(--surface-2);
 }
 
+.salaryGrid:has(.metric:only-child) {
+  margin-block: 10px;
+}
+
+.metric:only-child {
+  --metric-offset: 0px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 8px;
+}
+
 .metric dt {
   color: var(--muted);
   font-size: var(--t-xs);
@@ -131,7 +103,7 @@
 }
 
 .metric dd {
-  margin: 8px 0 0;
+  margin: var(--metric-offset, 8px) 0 0;
   color: var(--ink);
   font-size: clamp(var(--t-lg), 1.8vw, var(--t-xl));
   font-variant-numeric: tabular-nums;
@@ -335,16 +307,6 @@
 }
 
 @media (max-width: 550px) {
-  .toolbar {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .monthField {
-    flex: 0 1 auto;
-    min-width: 0;
-  }
-
   .toolbarButton {
     width: 100%;
   }
@@ -352,10 +314,6 @@
   .context {
     align-items: flex-start;
     flex-direction: column;
-  }
-
-  .backLink {
-    margin-left: 0;
   }
 
   .salaryGrid,
@@ -388,7 +346,7 @@
 }
 .factFields input,
 .factFields select {
-  min-height: 42px;
+  min-height: var(--report-control-height);
   min-width: 0;
   max-width: 100%;
   border: 1px solid var(--field-line);

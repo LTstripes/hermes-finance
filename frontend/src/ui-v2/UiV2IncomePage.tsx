@@ -28,6 +28,7 @@ import type {
 import { HelpTip } from "../components/ui";
 import { formatDate, formatMonth } from "../lib/format";
 import { queryKeys } from "../queryClient";
+import { ReportMonthSelect } from "./ReportMonthSelect";
 import { ClosedReportTitle } from "./ClosedReportTitle";
 import { IncomeFactBars } from "./IncomeFactBars";
 import { IncomeRoutesPanel } from "./IncomeRoutes";
@@ -304,21 +305,19 @@ function PassiveSection({
               </button>
             </Segmented>
           ) : null}
-          <label className={sheet.select}>
-            <span>Месяц</span>
-            <select
-              aria-label="Отчёт для разбивки фактического дохода"
-              onChange={(event) => onSelect(Number(event.target.value))}
-              value={selectedMonth ? String(selectedMonth.id) : ""}
-            >
-              {!selectionValid ? <option value="">Выбери закрытый отчёт</option> : null}
-              {closedMonths.map((month) => (
-                <option key={month.id} value={month.id}>
-                  {formatMonth(month.year, month.month)}
-                </option>
-              ))}
-            </select>
-          </label>
+          <ReportMonthSelect
+            label="Месяц"
+            aria-label="Отчёт для разбивки фактического дохода"
+            onChange={(event) => onSelect(Number(event.target.value))}
+            value={selectedMonth ? String(selectedMonth.id) : ""}
+          >
+            {!selectionValid ? <option value="">Выбери закрытый отчёт</option> : null}
+            {closedMonths.map((month) => (
+              <option key={month.id} value={month.id}>
+                {formatMonth(month.year, month.month)}
+              </option>
+            ))}
+          </ReportMonthSelect>
         </>
       }
       eyebrow="Получено · факт закрытых отчётов"

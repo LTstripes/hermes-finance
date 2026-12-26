@@ -516,21 +516,15 @@ details > summary.sectionLink {
   margin: 0;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 2px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: var(--r);
+  gap: 6px;
+  padding: 0;
+  border: 0;
 }
 .monthControl button {
-  min-inline-size: 32px;
-}
-.monthControl label {
-  gap: 4px;
-}
-.monthControl select {
-  border: 0;
-  background: transparent;
+  min-inline-size: var(--report-control-height);
+  min-height: var(--report-control-height);
+  font-size: var(--t-lg);
+  padding: 0;
 }
 .linkFact {
   display: block;

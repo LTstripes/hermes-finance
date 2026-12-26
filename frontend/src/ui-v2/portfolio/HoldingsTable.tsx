@@ -36,6 +36,7 @@ import {
   resultHref,
 } from "./investmentPresentation";
 import styles from "./Portfolio.module.css";
+import { InvestmentStatus } from "./InvestmentStatus";
 import { ResultValue } from "./ResultFigures";
 
 type Mode = "account" | "risk_class";
@@ -270,6 +271,17 @@ export function HoldingsTable({
           </button>
         </Segmented>
       </div>
+      {windows.length > 0 && groups.length > 0 && (
+        <InvestmentStatus
+          amounts={windows.flatMap((w) => [
+            w.totals.result,
+            ...(mode === "account" ? (w.accounts ?? []) : (w.classes ?? [])).map(
+              (g) => g.totals.result,
+            ),
+            ...(w.positions ?? []).map((p) => p.totals.result),
+          ])}
+        />
+      )}
       {filter && (
         <div className={styles.toolbar}>
           <span>Фильтр: {filter.label}</span>
@@ -468,13 +480,6 @@ export function HoldingsTable({
         <span>
           Стоимость и доли по ликвидным активам до вычета долгов. Результат включает выплаты, в том
           числе по закрытым позициям.
-          {windows.some(
-            (w) =>
-              w.totals.result.coverage === "partial" ||
-              w.positions?.some((p) => p.totals.result.coverage === "partial"),
-          ) && " * — известная часть."}
-          {windows.some((w) => w.positions?.some((p) => p.totals.result.estimate)) &&
-            " ≈ обозначает оценку."}
         </span>
         <Link to={resultHref(month.id, 12)}>К доходности →</Link>
       </div>

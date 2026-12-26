@@ -16,6 +16,8 @@ import { Badge, Button, DataValue, Panel, Table, Td, Th } from "../components/ui
 import { formatMoney, formatMoneyDelta, formatMonthKey, formatPercent } from "../lib/format";
 import { labelOf } from "../lib/labels";
 
+import { DataStatus } from "./DataStatus";
+
 const FX_TRANSLATION_BASIS_UNAVAILABLE = "fx_translation_basis_unavailable";
 const FX_STRESS_UNAVAILABLE_TITLE = "Недоступен точный пересчёт";
 const FX_UNKNOWN_DATA_TITLE = "Нет данных для точного пересчёта";
@@ -252,7 +254,13 @@ function MainAnswer({ evaluation }: { evaluation: ScenarioLabEvaluation }) {
         </span>
       </div>
       {delta !== null ? <p className="scenario-lab__delta">{formatMoneyDelta(delta)}</p> : null}
-      {stressed === null && type !== "inflation_real_value" ? (
+      {type === "fx_translation_shock" ? (
+        <FxStatus evaluation={evaluation as FxEvaluation} />
+      ) : type === "equity_drawdown" && support?.status === "partial" ? (
+        <DataStatus partial>
+          {support.reason_codes.length > 0 && supportReasonsText(support)}
+        </DataStatus>
+      ) : stressed === null && type !== "inflation_real_value" ? (
         <p className="muted tiny">
           {support?.status === "unknown"
             ? "Нет данных для точного результата"
@@ -597,73 +605,69 @@ function InflationRealValueDetail({ evaluation }: { evaluation: InflationEvaluat
   );
 }
 
+function FxStatus({ evaluation }: { evaluation: FxEvaluation }) {
+  const support =
+    metricSupportFor(evaluation, "liquid_assets") ??
+    metricSupportFor(evaluation, "liquid_capital_net") ??
+    metricSupportFor(evaluation, "per_position");
+  if (support?.status === "supported") {
+    const { applied, candidate_target_currency, unknown } = evaluation.coverage;
+    if (
+      applied !== 0 ||
+      candidate_target_currency !== 0 ||
+      unknown !== 0 ||
+      evaluation.impact.known_scope_impact_kopecks !== 0
+    ) {
+      return null;
+    }
+    return (
+      <div className="scenario-lab__empty-scope" role="status" aria-label={FX_EMPTY_SCOPE_TITLE}>
+        <strong>{FX_EMPTY_SCOPE_TITLE}</strong>
+        <p>
+          Нет позиций в выбранной валюте {evaluation.normalized_shock_input.target_currency}.
+          Изменение капитала — 0 ₽.
+        </p>
+      </div>
+    );
+  }
+  const partial = support?.status === "partial";
+  const unknown = support?.status === "unknown";
+  return (
+    <DataStatus
+      partial={partial}
+      label={partial ? undefined : unknown ? FX_UNKNOWN_DATA_TITLE : FX_STRESS_UNAVAILABLE_TITLE}
+    >
+      {partial && support.reason_codes.length > 0 && <p>{supportReasonsText(support)}</p>}
+      {!partial && (
+        <p>
+          {unknown
+            ? "У части позиций отсутствует или неверно указана валюта."
+            : "Валюта инструмента сама по себе не определяет, как изменится его стоимость в рублях. Для точного пересчёта не хватает подтверждённых данных."}
+        </p>
+      )}
+      {support?.reason_codes.length ? (
+        <details>
+          <summary>Коды ограничений</summary>
+          <span className="scenario-lab__reason-chips">
+            {[...new Set(support.reason_codes)].map((code) => (
+              <code key={code}>{code}</code>
+            ))}
+          </span>
+        </details>
+      ) : null}
+    </DataStatus>
+  );
+}
+
 function FxTranslationDetail({ evaluation }: { evaluation: FxEvaluation }) {
   const [showAll, setShowAll] = useState(false);
   const coverage = evaluation.coverage;
   const names = evaluation.presentation_metadata?.instrument_names ?? {};
   const accounts = evaluation.presentation_metadata?.account_names ?? {};
   const positionIds = strongestFirst(evaluation.impact.per_position);
-  // Relevant aggregate support comes from the server envelope (#334): the
-  // backend maps candidate/unknown row coverage to liquid_assets (and the
-  // sibling capital aggregates) as unavailable / unknown / supported.
-  // Fall back across the sibling aggregates defensively; when in doubt the
-  // UI fails closed to the conservative unavailable presentation (#332).
-  const liquidSupport = metricSupportFor(evaluation, "liquid_assets");
-  const fxSupport =
-    liquidSupport ??
-    metricSupportFor(evaluation, "liquid_capital_net") ??
-    metricSupportFor(evaluation, "per_position");
-  const fxStatus = fxSupport?.status ?? "unavailable";
-  const targetCurrency = evaluation.normalized_shock_input.target_currency;
 
   return (
     <Panel label="Валютный шок" title="Кандидаты и доступность пересчёта">
-      {fxStatus === "supported" || fxStatus === "partial" ? (
-        <div className="scenario-lab__empty-scope" role="status" aria-label={FX_EMPTY_SCOPE_TITLE}>
-          <strong>{FX_EMPTY_SCOPE_TITLE}</strong>
-          <p>
-            Ни одна позиция не совпала с выбранной валютой {targetCurrency}: затронутый скоуп пуст,
-            поэтому точный эффект сценария для этого снимка — 0, а ликвидные активы и капитал
-            остаются на базовом уровне.
-          </p>
-        </div>
-      ) : fxStatus === "unknown" ? (
-        <div className="scenario-lab__limitation" role="note" aria-label={FX_UNKNOWN_DATA_TITLE}>
-          <strong>{FX_UNKNOWN_DATA_TITLE}</strong>
-          <p>
-            По части позиций валюта отсутствует или некорректна, поэтому точный эффект в рублях
-            неизвестен и не выдаётся за уверенный ноль.
-          </p>
-          {fxSupport && fxSupport.reason_codes.length > 0 ? (
-            <span className="scenario-lab__reason-chips">
-              {fxSupport.reason_codes.map((code) => (
-                <code key={code}>{code}</code>
-              ))}
-            </span>
-          ) : null}
-        </div>
-      ) : (
-        <div
-          className="scenario-lab__limitation"
-          role="note"
-          aria-label={FX_STRESS_UNAVAILABLE_TITLE}
-        >
-          <strong>{FX_STRESS_UNAVAILABLE_TITLE}</strong>
-          <p>
-            Валюта инструмента — только кандидатный признак. Авторитетная база валютного пересчёта
-            отсутствует, поэтому точное стрессовое значение в рублях не рассчитывается и не выдаётся
-            за успешный нулевой эффект.
-          </p>
-          {liquidSupport && liquidSupport.reason_codes.length > 0 ? (
-            <span className="scenario-lab__reason-chips">
-              {liquidSupport.reason_codes.map((code) => (
-                <code key={code}>{code}</code>
-              ))}
-            </span>
-          ) : null}
-        </div>
-      )}
-
       <div className="scenario-lab__coverage-line">
         <span>
           Применено: <strong>{coverage.applied}</strong>

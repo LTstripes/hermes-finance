@@ -61,11 +61,17 @@
   top: 12px;
 }
 
-.sidebar {
+.sidebarDock {
   position: sticky;
   top: 0;
   align-self: start;
   height: 100dvh;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  background: var(--side-bg);
+}
+
+.sidebar {
   overflow-y: auto;
   overscroll-behavior: contain;
   min-width: 0;
@@ -302,29 +308,22 @@
 }
 
 .backToTop {
-  position: fixed;
-  right: max(16px, env(safe-area-inset-right, 0px));
-  bottom: max(88px, calc(env(safe-area-inset-bottom, 0px) + 72px));
-  z-index: 20;
-  min-width: 44px;
   min-height: 44px;
-  max-width: calc(100vw - 32px);
-  padding: 10px 14px;
-  border: 1px solid var(--field-line);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--accent);
-  box-shadow: 0 8px 24px rgb(23 40 60 / 16%);
+  border: 0;
+  border-top: 1px solid var(--side-line);
+  background: var(--side-raised);
+  color: var(--side-bright);
   cursor: pointer;
-  font: inherit;
-  font-size: var(--t-xs);
-  font-weight: var(--w-semibold);
-  white-space: nowrap;
+  font: var(--w-semibold) var(--t-sm) var(--f-ui);
 }
 
 .backToTop:hover {
-  border-color: var(--field-line);
-  background: var(--surface-2);
+  background: var(--side-active);
+}
+
+.sidebarDock .backToTop:focus-visible {
+  outline-color: var(--side-marker);
+  outline-offset: -3px;
 }
 
 .header {
@@ -412,7 +411,6 @@
 }
 
 .metric {
-  min-height: 168px;
   padding: 21px;
 }
 
@@ -424,12 +422,9 @@
 .metricValue {
   margin-top: 13px !important;
   color: var(--ink);
-  font-family: var(--f-num);
-  font-size: clamp(var(--t-xl), 2.45vw, var(--t-2xl));
+  font: var(--report-amount);
   font-variant-numeric: tabular-nums;
-  font-weight: var(--w-medium);
   letter-spacing: -0.02em;
-  line-height: 1.18;
   overflow-wrap: anywhere;
 }
 
@@ -457,6 +452,7 @@
 
 .homeGrid {
   display: grid;
+  align-items: start;
   grid-template-columns: minmax(0, 1.4fr) minmax(320px, 0.8fr);
   gap: 17px;
 }
@@ -470,14 +466,13 @@
 }
 
 .panelHeader {
-  min-height: 42px;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
 }
 
-.panelHeader h2 {
+.panelHeader .eyebrow + h2 {
   margin-top: 5px;
 }
 
@@ -940,8 +935,10 @@
     display: block;
   }
 
+  .sidebarDock {
+    display: contents;
+  }
   .sidebar {
-    position: relative;
     height: auto;
     overflow-y: visible;
     padding: 14px 18px;
@@ -1025,14 +1022,6 @@
 }
 
 @media (max-width: 550px) {
-  .backToTop {
-    right: max(12px, env(safe-area-inset-right, 0px));
-    bottom: max(88px, calc(env(safe-area-inset-bottom, 0px) + 72px));
-    max-width: calc(100vw - 24px);
-    padding-right: 13px;
-    padding-left: 13px;
-  }
-
   .contextDivider {
     display: none;
   }
@@ -1276,13 +1265,6 @@
   }
   .header:has(h1:only-child) {
     margin-bottom: 0;
-  }
-  .backToTop {
-    bottom: calc(
-      var(--mobile-nav-height) +
-      var(--mobile-page-space) +
-      env(safe-area-inset-bottom, 0px)
-    );
   }
   .main :is(input, select, textarea) {
     max-width: 100%;

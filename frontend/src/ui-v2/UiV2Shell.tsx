@@ -270,77 +270,82 @@ export function UiV2Shell({
       <a className={styles.skipLink} href="#v2-main">
         К содержанию
       </a>
-      <aside className={styles.sidebar}>
-        <Link
-          className={styles.brand}
-          to="/v2"
-          {...(current !== "home" && sectionEntry("/v2"))}
-          onClick={(e) => onNavigate?.(e, "/v2")}
-        >
-          <span className={styles.brandMark} aria-hidden="true">
-            H
-          </span>
-          <span>
-            Finance
-            <small>
-              {window.location.port === "18869" ? "Test · порт 18869" : "Только на этом компьютере"}
-            </small>
-          </span>
-        </Link>
-        <nav aria-label="Основная навигация" className={styles.navigation}>
-          {NATIVE_SECTIONS.map((section) => (
-            <Link
-              aria-current={current === section.id ? "page" : undefined}
-              key={section.id}
-              to={section.to}
-              {...(current !== section.id && sectionEntry(section.to))}
-              onClick={(e) => onNavigate?.(e, section.to)}
-            >
-              <svg
-                aria-hidden="true"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                viewBox="0 0 24 24"
-              >
-                {section.icon}
-              </svg>
-              {section.label}
-            </Link>
-          ))}
-        </nav>
-        {sidebarExtra}
-        {monthPlate ?? (
-          <UiV2MonthPlate
-            loadStatus={loadMonthStatus}
-            workingStatus={workingStatus}
-            onNavigate={onNavigate}
-          />
-        )}
-        <div className={styles.sideActions}>
+      <div className={styles.sidebarDock}>
+        <aside className={styles.sidebar}>
           <Link
-            to="/v2/reports"
-            aria-current={pathname === "/v2/reports" ? "page" : undefined}
-            onClick={(e) => onNavigate?.(e, "/v2/reports")}
+            className={styles.brand}
+            to="/v2"
+            {...(current !== "home" && sectionEntry("/v2"))}
+            onClick={(e) => onNavigate?.(e, "/v2")}
           >
-            <svg aria-hidden="true" viewBox="0 0 24 24">
-              <path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4" />
-            </svg>
-            Все месяцы →
+            <span className={styles.brandMark} aria-hidden="true">
+              H
+            </span>
+            <span>
+              Finance
+              <small>
+                {window.location.port === "18869"
+                  ? "Test · порт 18869"
+                  : "Только на этом компьютере"}
+              </small>
+            </span>
           </Link>
-          <button
-            type="button"
-            disabled={busy || fetching > 0 || (!showRefresh && !loadMonthStatus)}
-            onClick={() => void refresh()}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24">
-              <path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7" />
-            </svg>
-            {showRefresh ? "Обновить" : "Обновить месяц"}
-          </button>
-          <ThemeButton />
-        </div>
-      </aside>
+          <nav aria-label="Основная навигация" className={styles.navigation}>
+            {NATIVE_SECTIONS.map((section) => (
+              <Link
+                aria-current={current === section.id ? "page" : undefined}
+                key={section.id}
+                to={section.to}
+                {...(current !== section.id && sectionEntry(section.to))}
+                onClick={(e) => onNavigate?.(e, section.to)}
+              >
+                <svg
+                  aria-hidden="true"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  viewBox="0 0 24 24"
+                >
+                  {section.icon}
+                </svg>
+                {section.label}
+              </Link>
+            ))}
+          </nav>
+          {sidebarExtra}
+          {monthPlate ?? (
+            <UiV2MonthPlate
+              loadStatus={loadMonthStatus}
+              workingStatus={workingStatus}
+              onNavigate={onNavigate}
+            />
+          )}
+          <div className={styles.sideActions}>
+            <Link
+              to="/v2/reports"
+              aria-current={pathname === "/v2/reports" ? "page" : undefined}
+              onClick={(e) => onNavigate?.(e, "/v2/reports")}
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4" />
+              </svg>
+              Все месяцы →
+            </Link>
+            <button
+              type="button"
+              disabled={busy || fetching > 0 || (!showRefresh && !loadMonthStatus)}
+              onClick={() => void refresh()}
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7" />
+              </svg>
+              {showRefresh ? "Обновить" : "Обновить месяц"}
+            </button>
+            <ThemeButton />
+          </div>
+        </aside>
+        <UiV2BackToTop targetId="v2-main" />
+      </div>
       <div className={styles.workspace}>
         <main
           ref={main}
@@ -358,7 +363,6 @@ export function UiV2Shell({
           {portfolio && <PortfolioTabs onNavigate={onNavigate} />}
           {children}
         </main>
-        <UiV2BackToTop targetId="v2-main" />
       </div>
     </div>
   );

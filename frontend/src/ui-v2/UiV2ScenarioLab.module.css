@@ -27,8 +27,8 @@
 .fields input,
 .fields select {
   max-width: 100%;
-  min-height: 42px;
-  padding: 9px 12px;
+  min-height: var(--report-control-height);
+  padding: 8px 12px;
   border: 1px solid var(--field-line);
   border-radius: var(--r-sm);
   background: var(--surface);
@@ -92,8 +92,8 @@
   margin-top: 20px;
 }
 .actions button {
-  min-height: 42px;
-  padding: 9px 16px;
+  min-height: var(--report-control-height);
+  padding: 8px 16px;
   border: 1px solid var(--accent);
   border-radius: var(--r-sm);
   background: var(--accent);
@@ -121,6 +121,7 @@
 }
 .result {
   display: grid;
+  align-content: start;
   gap: 16px;
 }
 .result :global(.panel),
@@ -153,7 +154,7 @@
   color: var(--muted);
 }
 .result :global(.scenario-lab__comparison) strong {
-  font: var(--w-semibold) var(--t-2xl) var(--f-num);
+  font: var(--report-amount);
   overflow-wrap: anywhere;
 }
 .result :global(.scenario-lab__delta) {

@@ -783,7 +783,10 @@ test("ui-v2 back to top desktop: appears after meaningful scroll and restores ma
   expect(box).not.toBeNull();
   if (!box) throw new Error("Back-to-top button has no visible bounding box");
   expect(box.x).toBeGreaterThanOrEqual(0);
-  expect(box.x + box.width).toBeLessThanOrEqual(1440);
+  const main = await page.locator("#v2-main").boundingBox();
+  if (!main) throw new Error("Missing main content");
+  expect(box.x + box.width).toBeLessThanOrEqual(main.x);
+  expect(box.y + box.height).toBeLessThanOrEqual(561);
   await assertBounded(page);
 
   await capture(page, testInfo, "ui-v2-back-to-top-desktop");
@@ -2684,6 +2687,11 @@ test.describe("ui-v2 shared desktop shell @viewport-owned", () => {
     const incomeTip = bars.getByRole("tooltip");
     await expect(incomeTip).toContainText(/Июль.2031/);
     await expect(incomeTip).toHaveCSS("transition-duration", "0.4s");
+    await expect(incomeTip).toHaveCSS("animation-duration", "0.145s");
+    await expect(buttons.last()).toHaveCSS("transition-duration", "0.145s");
+    const mutedBar = bars.locator(".recharts-bar-rectangle path").first();
+    await expect(mutedBar).toHaveCSS("opacity", "0.5");
+    await expect(mutedBar).not.toHaveCSS("transition-duration", "0s");
     expect(await measures()).toEqual(before);
     expect(evidence.reads).toHaveLength(initialReads);
     await buttons.last().press("Enter");
@@ -2713,6 +2721,8 @@ test.describe("ui-v2 shared desktop shell @viewport-owned", () => {
       for (const target of [first, latest]) {
         await target.hover();
         await expect(tip).toHaveCSS("transition-duration", "0s");
+        await expect(tip).toHaveCSS("animation-duration", "0s");
+        await expect(target).toHaveCSS("transition-duration", "0s");
         const rect = await tip.boundingBox(),
           bounds = await chart.boundingBox();
         if (!rect || !bounds) throw Error("Missing tooltip bounds");

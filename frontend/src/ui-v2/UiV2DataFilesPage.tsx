@@ -26,8 +26,8 @@ import {
   OverflowMenuItem,
 } from "../components/ui";
 import { triggerDownload } from "../lib/download";
-import { formatDate, formatMonth, formatMonthKey } from "../lib/format";
-import { labelOf, MONTH_STATUS_LABELS } from "../lib/labels";
+import { formatDate, formatMonthKey } from "../lib/format";
+import { ReportMonthOptions, ReportMonthSelect } from "./ReportMonthSelect";
 import { queryKeys } from "../queryClient";
 import { BondReference } from "./BondReference";
 import { latestClosedMonth, sortReportingMonths } from "./monthSelection";
@@ -237,25 +237,17 @@ function MonthExportState({
         <p className={styles.muted}>Закрытых месяцев пока нет. Выбери месяц для отчёта.</p>
       )}
       <div className={styles.monthToolbar}>
-        <div className={styles.field}>
-          <label htmlFor="files-export-month">Месяц отчёта</label>
-          <select
-            className={styles.monthSelect}
-            id="files-export-month"
-            onChange={(event) => selectMonth(event.currentTarget.value)}
-            value={selectedMonth?.id ?? ""}
-          >
-            <option disabled value="">
-              Выбери месяц
-            </option>
-            {(monthsQuery.data ?? []).map((month) => (
-              <option key={month.id} value={month.id}>
-                {formatMonth(month.year, month.month)} ·{" "}
-                {labelOf(MONTH_STATUS_LABELS, month.status)}
-              </option>
-            ))}
-          </select>
-        </div>
+        <ReportMonthSelect
+          label="Месяц отчёта"
+          id="files-export-month"
+          onChange={(event) => selectMonth(event.currentTarget.value)}
+          value={selectedMonth?.id ?? ""}
+        >
+          <option disabled value="">
+            Выбери месяц
+          </option>
+          <ReportMonthOptions months={monthsQuery.data ?? []} />
+        </ReportMonthSelect>
       </div>
       <div className={styles.buttonRow}>
         <Button

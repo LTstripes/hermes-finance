@@ -68,6 +68,7 @@ import {
   type PayoutExecutionResult,
 } from "./payoutExecution";
 import { DataMonthContext } from "./UiV2DataShell";
+import { ReportHeader, ReportMonthSelect } from "./ReportMonthSelect";
 import { UiV2Shell } from "./UiV2Shell";
 import { IncomeTabs } from "./IncomeTabs";
 import styles from "./UiV2PayoutForecast.module.css";
@@ -1648,12 +1649,12 @@ export default function UiV2PayoutForecastPage() {
   }, [months.data]);
 
   return (
-    <UiV2Shell showRefresh={false} active="income" header={<h1>Доходы</h1>}>
-      <IncomeTabs active="payouts" monthId={month?.id} />
-      <section aria-label="Выплаты">
-        <div className={styles.context}>
-          <label htmlFor="payout-forecast-month">Отчётный месяц</label>
-          <select
+    <UiV2Shell
+      showRefresh={false}
+      active="income"
+      header={
+        <ReportHeader title="Доходы">
+          <ReportMonthSelect
             disabled={payoutWriteActive || statementWriteActive}
             id="payout-forecast-month"
             value={month?.id ?? ""}
@@ -1671,7 +1672,13 @@ export default function UiV2PayoutForecastPage() {
                 {formatMonth(row.year, row.month)}
               </option>
             ))}
-          </select>
+          </ReportMonthSelect>
+        </ReportHeader>
+      }
+    >
+      <IncomeTabs active="payouts" monthId={month?.id} />
+      <section aria-label="Выплаты">
+        <div className={styles.context}>
           {latestClosed && !close && (
             <Link to={`${location.pathname}?${alternateForecastParams}`}>
               {currentForecast ? "Прогноз на момент закрытия" : "Текущий прогноз"}

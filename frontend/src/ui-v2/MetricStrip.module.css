@@ -82,7 +82,7 @@ button.metric:hover .label {
   color: var(--accent);
 }
 .value {
-  font: var(--w-semibold) var(--t-2xl) / 1.1 var(--f-num);
+  font: var(--report-amount);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
 }

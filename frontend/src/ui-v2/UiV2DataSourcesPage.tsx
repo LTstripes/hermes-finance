@@ -17,9 +17,9 @@ import {
   CapabilitiesDisclosure,
   FreshnessBody,
   FreshnessTechnical,
-  MonthToolbar,
 } from "./UiV2DataFreshnessPanels";
 import { isQueryReady, UiV2Loading, UiV2Notice } from "./UiV2StateBlocks";
+import { ReportMonthOptions, ReportMonthSelect } from "./ReportMonthSelect";
 import { sortReportingMonths } from "./monthSelection";
 
 export default function UiV2DataSourcesPage() {
@@ -100,7 +100,6 @@ export default function UiV2DataSourcesPage() {
     content = (
       <>
         <DataMonthContext automatic={resolution.automatic} month={month} />
-        <MonthToolbar months={months} onSelect={selectMonth} selected={month} />
         {!freshnessReady ? (
           freshnessQuery.isError ? (
             <UiV2Notice
@@ -155,6 +154,17 @@ export default function UiV2DataSourcesPage() {
       active="sources"
       busy={!monthsReady}
       monthId={monthId ?? undefined}
+      monthSelect={
+        monthId !== null && (
+          <ReportMonthSelect
+            id="data-sources-month"
+            value={monthId}
+            onChange={(event) => selectMonth(Number(event.target.value))}
+          >
+            <ReportMonthOptions months={months} />
+          </ReportMonthSelect>
+        )
+      }
       subtitle="Откуда числа, чем подтверждены и насколько актуальны сохранённые данные."
       title="Источники и актуальность"
     >

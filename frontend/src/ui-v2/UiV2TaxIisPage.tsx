@@ -1,3 +1,5 @@
+import { ReportHeader, ReportMonthOptions, ReportMonthSelect } from "./ReportMonthSelect";
+import { DataStatus } from "./DataStatus";
 import { AnnualTaxFacts } from "./AnnualTaxFacts";
 import { MetricStrip } from "./MetricStrip";
 import { wholeMoneyText } from "./wholeMoney";
@@ -80,7 +82,7 @@ function Metric({
   value,
 }: {
   label: string;
-  meta: string;
+  meta?: string;
   testId: string;
   value: string;
 }) {
@@ -94,24 +96,30 @@ function Metric({
 }
 
 function WarningList({ codes }: { codes: string[] }) {
-  if (codes.length === 0) return null;
-  const occurrences = new Map<string, number>();
+  if (!codes.length) return null;
+  const messages = new Map<string, Set<string>>();
+  for (const code of codes) {
+    const text = warningText(code);
+    const diagnostics = messages.get(text) ?? new Set<string>();
+    diagnostics.add(code);
+    messages.set(text, diagnostics);
+  }
   return (
-    <ul className={styles.warnings} role="status">
-      {codes.map((code) => {
-        const occurrence = occurrences.get(code) ?? 0;
-        occurrences.set(code, occurrence + 1);
-        return (
-          <li key={`${code}-${occurrence}`}>
-            {warningText(code)}
+    <DataStatus label="Ограничения налогового расчёта">
+      <ul className={styles.warnings}>
+        {[...messages].map(([text, diagnostics]) => (
+          <li key={text}>
+            {text}
             <details>
               <summary>Код предупреждения</summary>
-              <code>{code}</code>
+              {[...diagnostics].map((code) => (
+                <code key={code}>{code}</code>
+              ))}
             </details>
           </li>
-        );
-      })}
-    </ul>
+        ))}
+      </ul>
+    </DataStatus>
   );
 }
 
@@ -208,9 +216,11 @@ function PlannerContent({
               ),
               note: (
                 <span data-testid="tax-iis-threshold-distance">
-                  {salary.available && salary.next_threshold === null
-                    ? "У финальной ступени нет следующего порога"
-                    : `До следующего порога · ${distanceValue}`}
+                  {!salary.available && !salary.distance_to_next_threshold
+                    ? "Следующий порог не определён"
+                    : salary.available && salary.next_threshold === null
+                      ? "У финальной ступени нет следующего порога"
+                      : `До следующего порога · ${distanceValue}`}
                 </span>
               ),
             },
@@ -241,7 +251,7 @@ function PlannerContent({
           ]}
         />
       )}
-      <WarningList codes={planner.warnings} />
+      <WarningList codes={[...planner.warnings, ...salary.warning_codes]} />
 
       <UiV2Panel
         eyebrow="НДФЛ"
@@ -253,13 +263,6 @@ function PlannerContent({
         <dl className={styles.salaryGrid}>
           <Metric
             label="Облагаемый доход с начала года"
-            meta={
-              salary.available
-                ? "Накоплено в текущем налоговом году"
-                : salary.warning_codes.includes(SALARY_TAX_HISTORY_INCOMPLETE)
-                  ? "Недоступно при неполной истории"
-                  : "Недоступно по текущему контексту"
-            }
             testId="tax-iis-taxable-gross-ytd"
             value={
               salary.taxable_gross_ytd
@@ -302,9 +305,6 @@ function PlannerContent({
             </span>
           </div>
         </details>
-        <WarningList
-          codes={salary.warning_codes.filter((code) => !planner.warnings.includes(code))}
-        />
       </UiV2Panel>
 
       <UiV2Panel
@@ -547,47 +547,37 @@ export default function UiV2TaxIisPage() {
       active="income"
       busy={monthsLoading || plannerLoading}
       onRefresh={() => setRefreshSequence((sequence) => sequence + 1)}
-      header={<h1>Доходы</h1>}
-    >
-      <IncomeTabs active="tax" monthId={selectedMonthId} />
-      <section className={styles.page}>
-        <div className={styles.toolbar}>
+      header={
+        <ReportHeader title="Доходы" actions={<Link to={incomeReturnTo}>← Доходы</Link>}>
           {monthsLoading ? (
             <span className={sharedStyles.loading} role="status">
               Загружаем отчётные месяцы…
             </span>
           ) : months.length > 0 ? (
-            <label className={styles.monthField} htmlFor="tax-iis-reporting-month">
-              Отчётный месяц
-              <select
-                className={styles.monthSelect}
-                id="tax-iis-reporting-month"
-                onChange={(event) => {
-                  const monthId = parseMonthId(event.target.value);
-                  if (monthId !== null) updateMonthContext(monthId);
-                }}
-                value={selectedMonthId ?? ""}
-              >
-                {selectedMonthId === null ? <option value="">Выбери отчётный месяц</option> : null}
-                {selectedMonthIsUnavailable ? (
-                  <option value={selectedMonthId ?? ""}>Выбранный месяц недоступен в списке</option>
-                ) : null}
-                {months.map((month) => (
-                  <option key={month.id} value={month.id}>
-                    {formatMonth(month.year, month.month)} ·{" "}
-                    {labelOf(MONTH_STATUS_LABELS, month.status)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <ReportMonthSelect
+              id="tax-iis-reporting-month"
+              onChange={(event) => {
+                const monthId = parseMonthId(event.target.value);
+                if (monthId !== null) updateMonthContext(monthId);
+              }}
+              value={selectedMonthId ?? ""}
+            >
+              {selectedMonthId === null && <option value="">Выбери отчётный месяц</option>}
+              {selectedMonthIsUnavailable && (
+                <option value={selectedMonthId ?? ""}>Выбранный месяц недоступен в списке</option>
+              )}
+              <ReportMonthOptions months={months} />
+            </ReportMonthSelect>
           ) : (
-            <span className={sharedStyles.loading}>Нет отчётных месяцев в списке.</span>
+            !monthsError && (
+              <span className={sharedStyles.loading}>Нет отчётных месяцев в списке.</span>
+            )
           )}
-          <Link className={styles.backLink} to={incomeReturnTo}>
-            ← Доходы
-          </Link>
-        </div>
-
+        </ReportHeader>
+      }
+    >
+      <IncomeTabs active="tax" monthId={selectedMonthId} />
+      <section className={styles.page}>
         {monthsError ? (
           <UiV2Notice title="Не удалось загрузить отчётные месяцы">
             Список месяцев недоступен: {monthsError}. Данные планировщика остаются привязаны к

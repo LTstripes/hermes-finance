@@ -31,20 +31,26 @@ export function ResultValue({
   compact?: boolean;
 }) {
   const value = amount.known_kopecks;
+  if (amount.coverage === "not_applicable") return <span>Не применимо</span>;
+  if (value == null)
+    return compact ? (
+      <span>
+        —<span className={sheet.visuallyHidden}> нет данных</span>
+      </span>
+    ) : (
+      <span>Нет данных</span>
+    );
   const note = amountNote(amount);
   return (
     <span
       className={styles.numeric}
       data-tone={
-        signed && value != null && value !== "0"
-          ? value.startsWith("-")
-            ? "negative"
-            : "positive"
-          : undefined
+        signed && value !== "0" ? (value.startsWith("-") ? "negative" : "positive") : undefined
       }
       title={[amountText(amount, signed, true), note].filter(Boolean).join(" · ")}
     >
       {amountText(amount, signed)}
+      {amount.estimate && <span className={sheet.visuallyHidden}> оценка</span>}
       {amount.coverage === "partial" &&
         (compact ? (
           <>
@@ -305,6 +311,9 @@ export function ResultFigures({
           ) : (
             <>
               <p>{priceExplanation()}</p>
+              {(totals.result.estimate ||
+                totals.payouts.estimate ||
+                totals.price_change.estimate) && <p>≈ — оценка с допущениями.</p>}
               <p>
                 В результате учтены купоны, дивиденды и проценты. «Получено выплат» показывает
                 подтверждённые зачисления. При разном охвате эти суммы могут отличаться.

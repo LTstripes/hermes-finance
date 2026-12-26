@@ -106,6 +106,14 @@ const COPY: Record<
     "Подтверждённый денежный мост счёта не является P&L этой корзины; историческая категория также не подтверждена.",
   source_inventory_unproven: "Состав счетов по выпискам не подтверждён.",
   deposit_inventory_unproven: "Нет наблюдений, доказывающих состав депозитов за период.",
+  booked_income_incomplete: "Подтверждены не все выплаты.",
+  instrument_result_date_mismatch: "Даты расчёта по инструменту расходятся с границами периода.",
+  position_result_date_mismatch: "Оценка позиции относится к другому периоду.",
+  canonical_snapshot_overlap_unproven: "Сведения по счёту могут пересекаться с уже учтёнными.",
+  source_snapshot_overlap_unproven: "Сведения по счёту могут пересекаться с уже учтёнными.",
+  snapshot_account_already_covered_by_source: "Данные счёта уже учтены по выписке.",
+  instrument_currency_or_type_conflict: "Расходятся валюта или тип инструмента.",
+  investment_components_missing: "Нет данных для расчёта результата активов.",
   deposit_snapshot_missing:
     "В этом месяце нет наблюдения по депозитам этого счёта. Это не нулевые проценты.",
   calendar_month_missing_or_not_closed:

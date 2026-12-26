@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router";
 import { it, afterEach, beforeEach, vi, expect } from "vitest";
 import type {
@@ -166,6 +167,7 @@ it("keeps the new screen on a bare entry and uses server totals with opposite pe
       w.totals.result.known_kopecks = "-12345";
       w.totals.result.coverage = "partial";
       w.totals.result.estimate = true;
+      w.totals.result.reason_codes = ["booked_income_incomplete", "booked_income_incomplete"];
       w.totals.price_change = {
         ...w.totals.price_change,
         known_kopecks: null,
@@ -186,7 +188,12 @@ it("keeps the new screen on a bare entry and uses server totals with opposite pe
   expect(metrics).toHaveTextContent("−123");
   expect(metrics).toHaveTextContent("Нет оценки изменения цены");
   expect(metrics).toHaveTextContent("известная часть");
-  expect(screen.getByText(/\* — известная часть/)).toBeVisible();
+  const legend = screen.getByText(/\* — известная часть/);
+  expect(legend).toHaveTextContent("≈ — оценка");
+  expect(screen.getByText("Подтверждены не все выплаты.")).not.toBeVisible();
+  await userEvent.setup().click(legend);
+  expect(screen.getByText("Подтверждены не все выплаты.")).toBeVisible();
+  expect(screen.getByText(/0 ₽ означает/)).toBeVisible();
   expect(screen.queryByText("Результат по месяцам")).toBeNull();
   expect(reads.every((r) => r.startsWith("GET "))).toBe(true);
 });
