@@ -1014,6 +1014,7 @@ export function makeUiV2RiskAllocation({
     as_of_date: "2031-07-31",
     base_currency: "RUB",
     liquid_assets_total: money("3203900.00"),
+    portfolio_source_coverage: { status: "complete", reason_codes: [], missing_account_ids: [] },
     allocation_by_asset_class: {
       support: { status: "supported", reason_codes: [] },
       denominator: money("3203900.00"),

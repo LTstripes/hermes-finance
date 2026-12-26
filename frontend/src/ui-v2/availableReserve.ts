@@ -1,31 +1,44 @@
 import type { SavingsAtDate } from "../api/incomeRoutes";
 
+export type SavingRecord = SavingsAtDate["records"][number];
+
+export function savedKopecks(value: string | number | null | undefined) {
+  if (
+    value == null ||
+    !(typeof value === "string" ? /^\d+$/.test(value) : Number.isSafeInteger(value))
+  )
+    return null;
+  return BigInt(value);
+}
+
 /** The same confirmed, immediately accessible reserve in Income and Portfolio. */
 export function availableReserve(data?: SavingsAtDate) {
   let known = 0n;
   let partial = false;
-  const items: { depositId?: number; accountId?: number; amount: bigint; obligation: boolean }[] =
-    [];
+  const items: { row: SavingRecord; amount: bigint; obligation: boolean }[] = [];
+  const excluded: SavingRecord[] = [];
   for (const row of data?.records ?? []) {
     if (row.purpose === "unknown" || row.access === "unknown") {
       partial = true;
+      excluded.push(row);
       continue;
     }
-    if (row.access !== "immediate" || !["obligation", "liquid_reserve"].includes(row.purpose))
+    if (row.access !== "immediate" || !["obligation", "liquid_reserve"].includes(row.purpose)) {
+      excluded.push(row);
       continue;
+    }
     const obligation = row.purpose === "obligation";
-    const free = obligation ? row.free_after_obligation_kopecks : row.balance_kopecks;
-    if (
-      free == null ||
-      !(typeof free === "string" ? /^\d+$/.test(free) : Number.isSafeInteger(free))
-    ) {
+    const amount = savedKopecks(
+      obligation ? row.free_after_obligation_kopecks : row.balance_kopecks,
+    );
+    if (amount === null) {
       partial = true;
+      excluded.push(row);
       continue;
     }
-    const amount = BigInt(free);
     known += amount;
-    items.push({ depositId: row.deposit_id, accountId: row.account_id, amount, obligation });
+    items.push({ row, amount, obligation });
   }
   const missing = !data?.as_of || !data.records.length || (partial && !items.length);
-  return { known: missing ? null : known, partial, items };
+  return { known: missing ? null : known, partial, items, excluded };
 }

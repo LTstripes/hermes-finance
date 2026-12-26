@@ -1,6 +1,7 @@
 import { Segmented } from "./SelectionIndicator";
 import { CapitalMetrics } from "./portfolio/CapitalMetrics";
 import { HoldingsTable } from "./portfolio/HoldingsTable";
+import { SnapshotAllocation } from "./portfolio/SnapshotAllocation";
 import { PortfolioChange } from "./portfolio/PortfolioChange";
 import { PortfolioTitle, selectedReport } from "./portfolio/PortfolioTitle";
 import { useQuery } from "@tanstack/react-query";
@@ -110,19 +111,29 @@ function SheetSection({
   );
 }
 
-function CompositionOverTime({
+function Composition({
   assetClasses,
   points,
   ready,
   loading,
   retry,
+  snapshot,
 }: {
   assetClasses: string[];
   points: CapitalCompositionPoint[];
   ready: boolean;
   loading: boolean;
   retry: () => void;
+  snapshot: ReactNode;
 }) {
+  const [params, setParams] = useSearchParams();
+  const atDate = params.get("composition") === "snapshot";
+  function switchView(snapshot: boolean) {
+    const next = new URLSearchParams(params);
+    if (snapshot) next.set("composition", "snapshot");
+    else next.delete("composition");
+    setParams(next, { replace: true, preventScrollReset: true });
+  }
   const [window, setWindow] = useState<HistoryWindow>(12);
   const [mode, setMode] = useState<CapitalCompositionMode>("amount");
   const end = points.at(-1);
@@ -136,35 +147,53 @@ function CompositionOverTime({
       data-testid="capital-panel-capital-composition-title"
     >
       <div className={capitalStyles.compositionHead}>
-        <h2 id="capital-composition-title">Состав портфеля</h2>
         <div className={sheet.sectionActions}>
-          <Segmented aria-label="Показатель состава">
-            <button
-              aria-pressed={mode === "amount"}
-              onClick={() => setMode("amount")}
-              type="button"
-            >
-              Суммы
+          <h2 id="capital-composition-title">Состав портфеля</h2>
+          <Segmented aria-label="Вид состава">
+            <button aria-pressed={!atDate} onClick={() => switchView(false)} type="button">
+              История
             </button>
-            <button aria-pressed={mode === "share"} onClick={() => setMode("share")} type="button">
-              Доли
+            <button aria-pressed={atDate} onClick={() => switchView(true)} type="button">
+              На дату
             </button>
-          </Segmented>
-          <Segmented aria-label="Период состава">
-            {([3, 12, "all"] as const).map((value) => (
-              <button
-                aria-pressed={window === value}
-                key={value}
-                onClick={() => setWindow(value)}
-                type="button"
-              >
-                {value === 3 ? "3 мес" : value === 12 ? "12 мес" : "Всё"}
-              </button>
-            ))}
           </Segmented>
         </div>
+        {!atDate && (
+          <div className={sheet.sectionActions}>
+            <Segmented aria-label="Показатель состава">
+              <button
+                aria-pressed={mode === "amount"}
+                onClick={() => setMode("amount")}
+                type="button"
+              >
+                Суммы
+              </button>
+              <button
+                aria-pressed={mode === "share"}
+                onClick={() => setMode("share")}
+                type="button"
+              >
+                Доли
+              </button>
+            </Segmented>
+            <Segmented aria-label="Период состава">
+              {([3, 12, "all"] as const).map((value) => (
+                <button
+                  aria-pressed={window === value}
+                  key={value}
+                  onClick={() => setWindow(value)}
+                  type="button"
+                >
+                  {value === 3 ? "3 мес" : value === 12 ? "12 мес" : "Всё"}
+                </button>
+              ))}
+            </Segmented>
+          </div>
+        )}
       </div>
-      {!ready && loading ? (
+      {atDate ? (
+        snapshot
+      ) : !ready && loading ? (
         <UiV2Loading label="Загружаем состав портфеля…" />
       ) : !ready ? (
         <UiV2WidgetState retry={retry} />
@@ -791,6 +820,7 @@ export default function UiV2CapitalPage() {
               risk={risk}
               riskLoading={riskQuery.isFetching}
               depositsLoading={accountsQuery.isFetching || depositsQuery.isFetching}
+              missingReserveDetails={!accountsReady || !depositsReady || !cashReady}
               positionsLoading={
                 accountsQuery.isFetching || instrumentsQuery.isFetching || positionsQuery.isFetching
               }
@@ -798,7 +828,15 @@ export default function UiV2CapitalPage() {
               loading={latest ? comparisonQuery.isFetching : compositionQuery.isFetching}
               retry={() => void (latest ? comparisonQuery : compositionQuery).refetch()}
             >
-              <CompositionOverTime
+              <Composition
+                snapshot={
+                  <SnapshotAllocation
+                    risk={risk}
+                    coverage={current?.portfolio_source_coverage}
+                    loading={riskQuery.isFetching}
+                    retry={() => void riskQuery.refetch()}
+                  />
+                }
                 assetClasses={compositionReady ? (compositionQuery.data?.asset_classes ?? []) : []}
                 points={compositionReady ? history : []}
                 ready={compositionReady}
@@ -809,6 +847,7 @@ export default function UiV2CapitalPage() {
             <HoldingsTable
               filter={filter}
               risk={risk}
+              coverage={current?.portfolio_source_coverage}
               retryRisk={() => void riskQuery.refetch()}
               loading={riskQuery.isFetching || sources.some(({ query }) => query.isFetching)}
               errors={sources

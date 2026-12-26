@@ -2203,6 +2203,124 @@ test("ui-v2 Portfolio loading waits for reads and recovers a failed catalogue @v
   );
 });
 
+test.describe("ui-v2 Capital snapshot @viewport-owned", () => {
+  test.use({ hasTouch: true });
+  test("uses the same class data for pointer, keyboard, touch and Back", async ({ page }, info) => {
+    test.setTimeout(60000);
+    const evidence = await installCapitalApi(page);
+    await page.goto("/v2/capital?month=91");
+    await page.getByRole("button", { name: "На дату", exact: true }).press("Enter");
+    const panel = page.getByTestId("capital-snapshot");
+    const legend = panel.getByRole("group", { name: "Показать позиции по классу" });
+    const stocks = legend.getByRole("button", { name: /Акции/ });
+    const sectors = panel.locator("circle");
+    await expect(sectors).toHaveCount(4);
+    for (const width of [1280, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const theme of ["light", "dark"]) {
+        await page.emulateMedia({ reducedMotion: theme === "light" ? "no-preference" : "reduce" });
+        if (theme === "dark") await page.getByRole("button", { name: "Тёмная тема" }).click();
+        await expect(stocks).toContainText("610 000 ₽");
+        await expect(stocks).toContainText("19,0%");
+        await expect(page.getByTestId("capital-class-stock")).toContainText("19,0%");
+        await stocks.hover();
+        await expect(sectors.nth(2)).toHaveAttribute("stroke-width", "30");
+        await expect(sectors.nth(2)).toHaveCSS(
+          "stroke",
+          await stocks.locator("i").evaluate((el) => getComputedStyle(el).backgroundColor),
+        );
+        if (theme === "dark") await expect(sectors.first()).toHaveCSS("transition-duration", "0s");
+        else await expect(sectors.first()).not.toHaveCSS("transition-duration", "0s");
+        await page.mouse.move(1, 1);
+        await stocks.focus();
+        await page.keyboard.press("ArrowLeft");
+        await expect(legend.getByRole("button", { name: /Депозиты/ })).toBeFocused();
+        await expect(sectors.nth(1)).toHaveAttribute("stroke-width", "30");
+        await page.keyboard.press("Escape");
+        await expect(sectors.nth(1)).toHaveAttribute("stroke-width", "25");
+        await assertBounded(page);
+        await page.screenshot({
+          path: info.outputPath(`composition-${width}-${theme}.png`),
+          animations: "disabled",
+        });
+        if (theme === "dark") await page.getByRole("button", { name: "Светлая тема" }).click();
+      }
+    }
+    await stocks.press("Enter");
+    await expect(page.getByRole("heading", { name: "Счета и позиции" })).toBeFocused();
+    await expect(page.getByTestId("capital-holding-position-501")).toBeVisible();
+    await expect(page.getByTestId("capital-holding-position-502")).toHaveCount(0);
+    await page.goBack();
+    await expect(stocks).toHaveAttribute("aria-pressed", "false");
+    // Back can leave the holdings in view. Wait for the ring and tap the painted
+    // cash arc 45° clockwise from the top, relative to the circle's own bounds.
+    const ring = panel.locator("svg");
+    await ring.scrollIntoViewIfNeeded();
+    await expect(ring).toBeInViewport({ ratio: 1 });
+    const cash = sectors.first();
+    const position = await cash.evaluate((circle) => {
+      const { width, height } = circle.getBoundingClientRect();
+      return { x: (width / 2) * (1 + Math.SQRT1_2), y: (height / 2) * (1 - Math.SQRT1_2) };
+    });
+    await expect
+      .poll(() =>
+        cash.evaluate((circle, { x, y }) => {
+          const rect = circle.getBoundingClientRect();
+          return document.elementFromPoint(rect.left + x, rect.top + y) === circle;
+        }, position),
+      )
+      .toBe(true);
+    await cash.tap({ position });
+    await expect(page.getByText("Фильтр: Деньги")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByText("Фильтр: Деньги")).toHaveCount(0);
+    await legend.getByRole("button", { name: /Облигации/ }).tap();
+    await expect(page.getByTestId("capital-holding-position-502")).toBeVisible();
+    await page.reload();
+    await expect(page.getByText("Фильтр: Облигации")).toBeVisible();
+    const archive = page.getByRole("button", { name: /Закрытые и пустые позиции/ });
+    await archive.press("Space");
+    await expect(page.getByRole("row", { name: /Север/ })).toHaveCount(2);
+    await page.getByRole("button", { name: "По счетам" }).click();
+    await expect(archive).toHaveAttribute("aria-expanded", "true");
+    await page.reload();
+    await expect(archive).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByRole("row", { name: /Север/ })).toHaveCount(2);
+    await page.screenshot({ path: info.outputPath("composition-archive.png"), fullPage: true });
+    evidence.state.riskError = true;
+    await page.reload();
+    const failed = page.getByTestId("capital-panel-capital-composition-title");
+    await expect(failed.getByRole("alert")).toBeVisible();
+    evidence.state.riskError = false;
+    await failed.getByRole("button", { name: "Повторить" }).click();
+    await expect(sectors).toHaveCount(4);
+    evidence.state.risk.portfolio_source_coverage = {
+      status: "partial",
+      reason_codes: ["active_account_snapshot_missing"],
+      missing_account_ids: [3],
+    };
+    await page.reload();
+    await expect(panel).toContainText("Полная база долей неизвестна");
+    await expect(sectors).toHaveCount(0);
+    await expect(panel).not.toContainText("%");
+    await expect(stocks).toContainText("610 000 ₽");
+    const largest = page.getByRole("button", { name: /Крупнейшая позиция/ });
+    await expect(largest).toContainText("Известная часть");
+    await expect(largest).toContainText("790 000 ₽");
+    await expect(largest).not.toContainText("%");
+    await page.screenshot({ path: info.outputPath("composition-partial.png") });
+    await largest.press("Enter");
+    const details = page.getByRole("dialog", { name: "Крупнейшие позиции" });
+    await expect(details).toContainText("Полная база долей неизвестна");
+    await expect(details).toContainText("1 400 000 ₽");
+    await expect(details).not.toContainText("%");
+    await page.screenshot({ path: info.outputPath("largest-partial.png") });
+    expect(evidence.unexpected).toEqual([]);
+    expect(evidence.errors).toEqual([]);
+    expect(evidence.reads.every((read) => read.startsWith("GET "))).toBeTruthy();
+  });
+});
+
 test("ui-v2 Portfolio composition shows both periods, reserve, annual bridge and exact report @viewport-owned", async ({
   page,
 }, info) => {

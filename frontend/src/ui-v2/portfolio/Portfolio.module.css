@@ -302,6 +302,36 @@
 .group button:disabled {
   cursor: default;
 }
+.archive {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-weight: var(--w-medium);
+  cursor: pointer;
+}
+.archive > span:first-child {
+  transition: transform var(--motion-action);
+}
+.archive[aria-expanded="true"] > span:first-child {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .archived {
+    animation: show-archive var(--motion-tab);
+  }
+}
+@keyframes show-archive {
+  from {
+    opacity: 0;
+  }
+}
 .table .subrow[hidden] {
   display: none;
 }
