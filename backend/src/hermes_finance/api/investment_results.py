@@ -101,12 +101,16 @@ class Remainder(DTO):
     unranked_count: int
 
 
-MissingValue = Literal["missing_value", "date_mismatch", "conflict", "bond_basis"]
+MissingValue = Literal[
+    "missing_value", "date_mismatch", "conflict", "bond_basis", "valuation_mismatch"
+]
 
 
 class CapitalPart(DTO):
     position_id: str
     value_kopecks: str | None
+    basis: Literal["snapshot", "statement"] | None = None
+    return_value_kopecks: str | None = None
     status: MissingValue | Literal["closed", "included", "partial", "estimate", "missing_result"]
 
 

@@ -7795,7 +7795,17 @@ nullable when the evidence cannot establish that selection. The catalogue in
 `scopes` also contains unselected accounts. The Portfolio summary matches the
 actual participants, requested period, performance dates and the complete set
 of class, scope, account and item identities with their evidenced intervals.
-An extra account without items can therefore invalidate a match. TWRR remains
+An extra account without items can therefore invalidate a match. A scope or
+quantity conflict in the investment window also withholds both rates in that
+summary, even for matching IDs. This includes a disagreement with accepted
+movements or a statement quantity. Compare the selected window's own
+opening and closing quantities to matching dated CLOSED snapshots when
+both are observed. The last month's movement check alone cannot establish a
+quarter's opening. A gap in income alone does not change
+the scope. When available, `performance.security_basis` identifies the
+security marks used by the selection reader (`snapshot` or `statement`).
+Mixed or unknown bases leave this field null. These checks do not change
+the rate reader's independent calculation. TWRR remains
 the confirmed period fraction and XIRR remains annualized. The monetary subtotal,
 the coverage share and a Modified Dietz estimate never supply a missing TWRR.
 
@@ -7967,7 +7977,12 @@ the value is reliable. For deposits include each final placement once and
 require complete actual interest on its account in each selected calendar
 month. Multiple placements in a month cannot fill a gap. A first report
 after the first month leaves that account's history incomplete, even for a
-recent opening. No cross-month placement identity is inferred.
+recent opening. No cross-month placement identity is inferred. For a selected
+active capital account of type savings or deposit, or with a placement in a
+CLOSED month through this report, require a deposit snapshot in this report.
+Linked cash of any amount establishes account presence only. A missing
+deposit balance gives `incomplete_scope`, including in a one-month window
+without any interest row on that account.
 
 Use dated CLOSED marks with the existing position valuation checks, including
 currency, native receipt and full bond value. A linked, reconciled statement
@@ -7981,6 +7996,16 @@ An unresolved scope, conflicting evidence, unsupported or stale mark gives
 a `reason` and null totals and percentage. `missing_accounts` identifies
 missing expected accounts by display name. An empty selection is distinct
 from a known zero base. Neither yields a percentage.
+
+For an observed mark, `parts[].basis` identifies a CLOSED `snapshot` or an
+independent `statement`. Compare unestimated supported RUB stock or fund
+marks only for the same linked account, instrument, date and delivered
+quantity. If the two amounts differ, `valuation_mismatch` withholds the
+aggregate and share. The part retains the snapshot in `value_kopecks` and
+the return's statement mark in `return_value_kopecks`. Show both and the
+basis of any supported rates. The price difference alone does not invalidate
+the independently supported result or change the holdings. Do not compare
+bond marks this way or infer accrued interest from a difference.
 
 For a reliable positive base, `share_percent` is 100 times covered over
 total, rounded to two decimal places with ROUND_HALF_UP. When rounding

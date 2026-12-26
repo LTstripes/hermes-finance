@@ -10,6 +10,7 @@ import { Info } from "./ReturnsInfo";
 type Rate = { value: string | null; reason: string | null };
 export type SelectedRates = {
   account_ids?: number[] | null;
+  security_basis?: "snapshot" | "statement" | null;
   membership_review?: { scope: "account" | "portfolio"; account_ids: number[] } | null;
   period: Period | null;
   xirr: Rate;

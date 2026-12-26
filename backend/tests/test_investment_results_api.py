@@ -32,13 +32,14 @@ from hermes_finance.main import create_app
 from hermes_finance.persistence import (
     Account,
     BrokerIdentityMapping,
+    CashBalance,
     DepositSnapshot,
     Instrument,
     PositionSnapshot,
 )
 from hermes_finance.services.clean_instrument_return import project_clean_analysis
 from hermes_finance.services.in_kind_boundary_coverage import create_in_kind_movement
-from hermes_finance.services.investment_capital import _percentage
+from hermes_finance.services.investment_capital import _different_statement_value, _percentage
 from hermes_finance.services.investment_reconciliation import Holding
 from hermes_finance.services.investment_result_positions import _security, amount
 from hermes_finance.services.investment_results import _instrument_rows, _leaders
@@ -284,6 +285,48 @@ def test_missing_expected_broker_limits_only_affected_coverage(db):
             (single,) = _read(client, months=1, **selection)
             assert single["capital_coverage"]["share_percent"] == "100.00"
             assert single["capital_coverage"]["missing_accounts"] == []
+
+
+@pytest.mark.parametrize("kind,cash", [("deposit", 0), ("savings", 1200), ("other", 0)])
+def test_linked_cash_does_not_replace_a_missing_final_deposit(db, kind, cash):
+    with db.session_factory() as session:
+        bank = Account(name="Current", account_type="savings")
+        missing = Account(name="Missing balance", account_type=kind)
+        session.add_all([bank, missing])
+        session.flush()
+        for n in (1, 2, 3):
+            month = _month(session, n)
+            _placement(session, bank, month, 5, 10000)
+            if n < 3:
+                _placement(session, missing, month, 10, 2000000)
+            else:
+                session.add(
+                    CashBalance(
+                        reporting_month_id=month.id,
+                        account_id=missing.id,
+                        name="Free cash",
+                        amount_kopecks=cash,
+                    )
+                )
+            month.status = "closed"
+        session.commit()
+    with TestClient(create_app(db)) as client:
+        m, q = _read(client, 3, months=[1, 3], asset_class="deposit")
+        assert _known(m) == "5" and _known(q) == "35"
+        assert "deposit_snapshot_missing" in q["totals"]["result"]["reason_codes"]
+        for window in (m, q):
+            share = window["capital_coverage"]
+            assert share["reason"] == "incomplete_scope"
+            assert share["missing_accounts"] == ["Missing balance"]
+            assert (
+                share["total_kopecks"] is share["covered_kopecks"] is share["share_percent"] is None
+            )
+            (current,) = share["parts"]
+            assert current["value_kopecks"] == "10000"
+        for single in _read(client, 3, months=[1, 3], scope=f"account:{bank.id}"):
+            assert single["capital_coverage"]["share_percent"] == "100.00"
+        (stock,) = _read(client, 3, months=1, asset_class="stock")
+        assert stock["capital_coverage"]["reason"] == "no_positions"
 
 
 def test_deposit_coverage_uses_current_balances_and_all_months_per_account(db):
@@ -542,6 +585,109 @@ def test_conflicting_security_never_enters_ranking_or_amount(database, conflict)
         _check_sums(period)
 
 
+@pytest.mark.parametrize(
+    "opening,closing,price,issue",
+    [
+        ("1", "1", "110", None),
+        ("1", "3", "110", "snapshot_return_quantity_conflict"),
+        ("3", "1", "110", "accepted_quantity_mismatch"),
+        ("1", "1", "900", "valuation_mismatch"),
+    ],
+)
+def test_stock_statement_rates_and_snapshot_comparability(database, opening, closing, price, issue):
+    with database.session_factory() as session:
+        save_intake(
+            session,
+            document=_xml([], beginning=("1", "100"), closing=("1", "110")),
+            filename=FILENAME_APRIL,
+            request_id="synthetic",
+        )
+        prior = _month(session, 3)
+        month = _month(session)
+        _position(session, prior, quantity=opening, price="100")
+        _position(session, month, quantity=closing, price=price)
+        prior.status = month.status = "closed"
+        session.commit()
+    with TestClient(create_app(database)) as client:
+        (window,) = _read(client, 2, months=1, asset_class="stock")
+        rates = client.get(
+            "/api/returns/asset-result", params={"asset_class": "stock", **window["period"]}
+        ).json()["performance"]
+        # The source rate itself concerns one share. Matching for this specific
+        # investment window must also respect the reconciliation of quantities.
+        assert rates["account_ids"] == [1]
+        assert rates["twrr"]["value"] == "0.1" and rates["xirr"]["value"] is not None
+        share = window["capital_coverage"]
+        if opening != closing:
+            assert issue in window["totals"]["result"]["reason_codes"]
+            assert _known(window) is None
+            assert share["reason"] == "conflict" and share["share_percent"] is None
+        else:
+            assert rates["security_basis"] == "statement"
+            assert _known(window) == "1000"
+            (part,) = share["parts"]
+            assert part["basis"] == "snapshot"
+            assert share["reason"] == issue
+            if issue:
+                assert (
+                    share["share_percent"]
+                    is share["total_kopecks"]
+                    is share["covered_kopecks"]
+                    is None
+                )
+                assert part["status"] == issue
+                assert part["value_kopecks"] == "90000" and part["return_value_kopecks"] == "11000"
+            else:
+                assert share["share_percent"] == "100.00"
+                assert share["total_kopecks"] == "11000"
+
+
+def test_quarter_checks_its_own_opening_quantity_without_invalidating_the_month(database):
+    for n in (2, 3, 4):
+        save(database, n, stock=("1", "1", "100", "100" if n < 4 else "110"), bond=None, trades=())
+    with database.session_factory() as session:
+        for n in (1, 2, 3, 4):
+            month = _month(session, n)
+            _position(
+                session, month, quantity="3" if n == 1 else "1", price="100" if n < 4 else "110"
+            )
+            month.status = "closed"
+        session.commit()
+    with TestClient(create_app(database)) as client:
+        m, q = _read(client, 4, months=[1, 3], asset_class="stock")
+        assert _known(m) == _known(q) == "1000"
+        assert m["capital_coverage"]["share_percent"] == "100.00"
+        assert q["capital_coverage"]["reason"] == "conflict"
+        assert q["capital_coverage"]["share_percent"] is None
+
+
+def test_statement_comparison_requires_the_same_unestimated_share_basis():
+    end = date(2030, 4, 30)
+    snap = SimpleNamespace(
+        historical_instrument_type="fund", quantity=2, market_value_kopecks=22200
+    )
+    mark = {"status": "supported", "assumptions": ()}
+    holding = SimpleNamespace(
+        item={"instrument_type": "fund", "closing_value": mark},
+        analysis=SimpleNamespace(closing=SimpleNamespace(quantity=2), closing_date=end),
+        reconciliation={
+            "closing_basis": "snapshot",
+            "return_value_date": end,
+            "return_value_kopecks": "22000",
+        },
+    )
+    assert _different_statement_value(holding, snap, end) == "22000"
+    assert _different_statement_value(holding, snap, date(2030, 4, 29)) is None
+    mark["assumptions"] = ("provisional",)
+    assert _different_statement_value(holding, snap, end) is None
+    mark["assumptions"] = ()
+    snap.quantity = 3
+    assert _different_statement_value(holding, snap, end) is None
+    snap.quantity = 2
+    snap.historical_instrument_type = holding.item["instrument_type"] = "bond"
+    assert _different_statement_value(holding, snap, end) is None
+
+
 def test_unsupported_cross_account_type_choice_stays_blocked_after_selection(database):
     with database.session_factory() as session:
         other = _second_account(session)
@@ -667,6 +813,7 @@ def test_late_report_keeps_independent_month_end_evidence(database, late_price):
         else:
             assert window["capital_coverage"]["total_kopecks"] == "33000"
             assert window["capital_coverage"]["share_percent"] == "100.00"
+            assert any(p.get("basis") == "statement" for p in window["capital_coverage"]["parts"])
             assert _known(late) == "3000" and late["price_date"] == "2030-04-30"
             assert _known(window) == "5000"
             assert [r["amount_kopecks"] for r in window["leaders"]] == ["5000"]

@@ -105,6 +105,71 @@ function draw(window: InvestmentWindow, data: unknown) {
   return fetch;
 }
 
+it.each(["snapshot_return_quantity_conflict", "accepted_quantity_mismatch"])(
+  "withholds both rates despite matching dates and account IDs for %s",
+  async (reason) => {
+    const { window, data } = fixture();
+    const row = window.positions?.[0];
+    if (!row) throw new Error("Expected a position");
+    row.totals.result.reason_codes = [reason];
+    expect(matchingRates(data, window, "")).toBeNull();
+    row.totals.result.reason_codes = [];
+    window.totals.result.reason_codes = [reason];
+    draw(window, data);
+    await screen.findByText("Нужно сверить количество бумаг");
+    const rate = screen.getByRole("button", { name: /TWRR/ });
+    expect(rate).not.toHaveTextContent("%");
+    fireEvent.click(rate);
+    const panel = screen.getByRole("dialog");
+    expect(panel).not.toHaveTextContent("%");
+    expect(panel).toHaveTextContent("Нужно сверить количество бумаг");
+  },
+);
+
+it("distinguishes a composition conflict from a gap in income evidence", () => {
+  const { window, data } = fixture();
+  const coverage = window.capital_coverage;
+  if (!coverage) throw new Error("Expected coverage");
+  window.totals.result.coverage = "partial";
+  window.totals.result.reason_codes = ["booked_income_incomplete"];
+  expect(matchingRates(data, window, "")).toBe(data.performance);
+  coverage.reason = "conflict";
+  expect(matchingRates(data, window, "")).toBeNull();
+  coverage.reason = "date_mismatch";
+  coverage.parts[1].status = "conflict";
+  expect(matchingRates(data, window, "")).toBeNull();
+});
+
+it.each([
+  ["statement", "из выписок"],
+  ["snapshot", "из закрытых отчётов"],
+])("shows the %s rate basis, both conflicting marks and no share", async (basis, label) => {
+  const { window, data } = fixture();
+  const coverage = window.capital_coverage;
+  if (!coverage) throw new Error("Expected coverage");
+  coverage.reason = "valuation_mismatch";
+  coverage.share_percent = coverage.covered_kopecks = coverage.total_kopecks = null;
+  Object.assign(coverage.parts[2], {
+    basis: "snapshot",
+    status: "valuation_mismatch",
+    value_kopecks: "90000",
+    return_value_kopecks: "11000",
+  });
+  Object.assign(data.performance, { security_basis: basis });
+  draw(window, data);
+  const rate = await screen.findByRole("button", { name: /TWRR.*XIRR годовых/ });
+  expect(rate).toHaveTextContent(label);
+  expect(rate).toHaveTextContent(/13,7\s*%/);
+  const share = screen.getByRole("button", { name: /Доля вложений/ });
+  expect(share).toHaveTextContent("Оценки в отчёте и выписке различаются");
+  expect(share).not.toHaveTextContent("%");
+  fireEvent.click(share);
+  const detail = screen.getByRole("dialog");
+  expect(detail).toHaveTextContent(/В закрытом отчёте\s*900 ₽/);
+  expect(detail).toHaveTextContent(/В выписке для результата\s*110 ₽/);
+  expect(detail).not.toHaveTextContent("%");
+});
+
 it("presents exact period TWRR, annual XIRR and value coverage separately", async () => {
   const { window, data } = fixture();
   const fetch = draw(window, data);

@@ -80,6 +80,28 @@ type RateResponse = {
   }[];
 };
 
+function compositionGap(window: InvestmentWindow) {
+  // The same ISIN and account can still describe different quantities.
+  // Partial income alone says nothing about which holdings were valued.
+  const reasons = new Set(window.totals.result.reason_codes);
+  for (const position of window.positions ?? []) {
+    for (const code of position.totals.result.reason_codes) reasons.add(code);
+  }
+  if (reasons.has("snapshot_return_quantity_conflict") || reasons.has("accepted_quantity_mismatch"))
+    return "Нужно сверить количество бумаг";
+  if (reasons.has("gold_quantity_mismatch") || reasons.has("gold_negative_running_quantity"))
+    return "Нужно сверить количество золота";
+  const coverage = window.capital_coverage;
+  if (
+    reasons.has("instrument_currency_or_type_conflict") ||
+    reasons.has("source_account_identity_mapping_conflict") ||
+    coverage?.reason === "conflict" ||
+    coverage?.parts.some((part) => part.status === "conflict")
+  )
+    return "Нужно сверить состав позиций";
+  return null;
+}
+
 /** The catalogue also includes unselected accounts. Match the calculation's
  * actual participants and the items in the requested classes and sources. */
 export function matchingRates(
@@ -95,7 +117,8 @@ export function matchingRates(
     !rates?.period ||
     !samePeriod(data.period, window.period) ||
     !samePeriod(rates.period, window.period) ||
-    !positions.length
+    !positions.length ||
+    compositionGap(window)
   )
     return null;
   if (asset && (data.classes.length !== 1 || data.classes[0].id !== asset)) return null;
@@ -181,6 +204,15 @@ export function ResultFigures({
     !invalidated && !rates.isError ? matchingRates(rates.data, window, account, asset) : null;
   const annual = matched?.xirr.value;
   const twrr = matched?.twrr.value;
+  const valuationNote =
+    coverage?.parts.some((part) => part.status === "valuation_mismatch") &&
+    (twrr != null || annual != null)
+      ? matched?.security_basis === "statement"
+        ? "Оценка бумаг для ставок взята из выписок"
+        : matched?.security_basis === "snapshot"
+          ? "Оценка бумаг для ставок взята из закрытых отчётов"
+          : "Оценки бумаг в отчёте и выписке различаются"
+      : null;
   const annualText =
     annual == null
       ? null
@@ -191,7 +223,7 @@ export function ResultFigures({
     : matched
       ? selectedRateReason(matched.twrr)
       : scopes.length
-        ? "Не совпадают состав или даты расчёта"
+        ? (compositionGap(window) ?? "Не совпадают состав или даты расчёта")
         : "Нет позиций за период";
   const shortPeriod =
     annual != null && Date.parse(period.end) - Date.parse(period.start) < 365 * 86400000;
@@ -292,6 +324,7 @@ export function ResultFigures({
               <>
                 <span>{periodLabel(period)}</span>
                 {twrr != null && annualText && <span>· XIRR годовых {annualText}</span>}
+                {valuationNote && <span>{valuationNote}</span>}
                 {twrr == null && !rates.isFetching && (
                   <span>{annualText ? "TWRR за период недоступна" : rateGap}</span>
                 )}
@@ -338,6 +371,7 @@ export function ResultFigures({
               {matched ? (
                 <>
                   <PortfolioRates data={matched} />
+                  {valuationNote && <p>{valuationNote}.</p>}
                   {shortPeriod && <p>{shortPeriodWarning}</p>}
                 </>
               ) : rates.isFetching ? (
@@ -347,7 +381,8 @@ export function ResultFigures({
                   title={
                     rates.isError
                       ? "Не удалось загрузить ставки"
-                      : "Для XIRR и TWRR нужны подтверждённые оценки и движения выбранных счетов на эти даты."
+                      : (compositionGap(window) ??
+                        "Для XIRR и TWRR нужны подтверждённые оценки и движения выбранных счетов на эти даты.")
                   }
                   retry={rates.isError ? () => void rates.refetch() : undefined}
                 />

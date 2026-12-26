@@ -59,7 +59,12 @@ export type InvestmentInstrument = InvestmentBreakdown & {
   closed: boolean | null;
 };
 export type InvestmentContribution = { id: string; label: string; amount_kopecks: string };
-type MissingValue = "missing_value" | "date_mismatch" | "conflict" | "bond_basis";
+type MissingValue =
+  | "missing_value"
+  | "date_mismatch"
+  | "conflict"
+  | "bond_basis"
+  | "valuation_mismatch";
 export type CapitalCoverage = {
   valuation_date: string;
   covered_kopecks: string | null;
@@ -71,6 +76,8 @@ export type CapitalCoverage = {
   parts: {
     position_id: string;
     value_kopecks: string | null;
+    basis?: "snapshot" | "statement" | null;
+    return_value_kopecks?: string | null;
     status: MissingValue | "closed" | "included" | "partial" | "estimate" | "missing_result";
   }[];
 };

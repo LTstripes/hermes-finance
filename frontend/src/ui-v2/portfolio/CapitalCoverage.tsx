@@ -10,6 +10,7 @@ const reasons = {
   incomplete_scope: "Не подтверждён состав вложений",
   missing_value: "Не хватает стоимости на эту дату",
   conflict: "Нужно сверить состав и оценки позиций",
+  valuation_mismatch: "Оценки в отчёте и выписке различаются",
   date_mismatch: "Даты оценок не совпадают",
   bond_basis: "Не подтверждена стоимость облигаций с НКД",
 };
@@ -93,9 +94,28 @@ export function CoverageDetails({
               <div key={row.id}>
                 <dt>
                   {row.label} · {accounts.get(row.account)}
-                  <small>{statuses[part.status]}</small>
+                  {(coverage.parts.length > 1 || part.status !== coverage.reason) && (
+                    <small>{statuses[part.status]}</small>
+                  )}
                 </dt>
-                <dd>{kopecks(part.value_kopecks, false, true)}</dd>
+                <dd>
+                  {part.basis && (
+                    <small>
+                      {part.basis === "statement"
+                        ? "По выписке"
+                        : row.asset_class === "bond"
+                          ? "В отчёте с НКД"
+                          : "В закрытом отчёте"}
+                    </small>
+                  )}
+                  {kopecks(part.value_kopecks, false, true)}
+                  {part.return_value_kopecks != null && (
+                    <>
+                      <small>В выписке для результата</small>
+                      {kopecks(part.return_value_kopecks, false, true)}
+                    </>
+                  )}
+                </dd>
               </div>
             );
           })}

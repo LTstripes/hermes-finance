@@ -53,6 +53,27 @@ def _statement_value(holding, end):
     return int(mark["value"])
 
 
+def _different_statement_value(holding, snap, end):
+    """Only compare two full RUB marks for the same dated, delivered shares."""
+    if not holding or not holding.analysis or not holding.reconciliation:
+        return None
+    check = holding.reconciliation
+    mark = holding.item.get("closing_value", {})
+    if (
+        holding.item.get("instrument_type") in ("stock", "fund")
+        and holding.item["instrument_type"] == snap.historical_instrument_type
+        and check["closing_basis"] == "snapshot"
+        and check["return_value_date"] == holding.analysis.closing_date == end
+        and holding.analysis.closing.quantity == snap.quantity
+        and mark.get("status") == "supported"
+        and not mark.get("assumptions")
+        and check["return_value_kopecks"] is not None
+        and int(check["return_value_kopecks"]) != snap.market_value_kopecks
+    ):
+        return check["return_value_kopecks"]
+    return None
+
+
 def _status(row, period, incomplete_deposits):
     result = row["totals"]["result"]
     if result["known_kopecks"] is None:
@@ -73,6 +94,14 @@ class InvestmentCapital:
         self.session = session
         self.inputs = inputs
         self.marks = {}
+        # Reconciliation of accepted movements covers the report month.
+        # A quarter or year's opening may be a different CLOSED snapshot.
+        exact_dates = {m.id: m.period_end for m in inputs.months if m.snapshot_date == m.period_end}
+        self.quantities = {
+            (exact_dates[p.reporting_month_id], p.account_id, p.instrument_id): p.quantity
+            for p in inputs.positions
+            if p.reporting_month_id in exact_dates
+        }
         # An expected account can be missing entirely from the investment
         # rows. Use the same account-presence evidence as Capital, once per
         # report, before narrowing to the requested accounts and classes.
@@ -87,19 +116,39 @@ class InvestmentCapital:
             return not scopes or account in selected or f"account:{account}" in scopes
 
         self.missing = set()
-        if evidence.missing_account_ids:
-            for account, kind in session.execute(
-                select(Account.id, Account.account_type).where(
-                    Account.id.in_(evidence.missing_account_ids)
-                )
+        self.missing_deposits = set()
+        # Linked cash establishes account presence only. A selected savings
+        # account or a previous placement needs its own final deposit balance.
+        closed = {m.period_end for m in inputs.months}
+        deposits = {d["scope"] for d in inputs.deposits if d["period"]["end"] in closed}
+        current = {
+            d["scope"] for d in inputs.deposits if d["period"]["end"] == inputs.month.period_end
+        }
+        for account, kind in session.execute(
+            select(Account.id, Account.account_type).where(
+                Account.status == "active", Account.include_in_capital.is_(True)
+            )
+        ):
+            scope = f"account:{account}"
+            bank = kind in ("deposit", "savings")
+            if (
+                "deposit" in classes
+                and (not scopes or scope in scopes)
+                and (bank or scope in deposits)
+                and scope not in current
             ):
-                if not includes(account) or kind == "cash":
-                    continue
-                if kind in ("brokerage", "iis") and not classes & SECURITIES:
-                    continue
-                if kind in ("deposit", "savings") and "deposit" not in classes:
-                    continue
-                self.missing.add(account)
+                self.missing_deposits.add(account)
+            if (
+                account not in evidence.missing_account_ids
+                or not includes(account)
+                or kind == "cash"
+            ):
+                continue
+            if kind in ("brokerage", "iis") and not classes & SECURITIES:
+                continue
+            if bank and "deposit" not in classes:
+                continue
+            self.missing.add(account)
         source = evidence.source_account_financial_coverage
         self.source_incomplete = False
         if source and source["status"] == "partial" and classes & SECURITIES:
@@ -118,38 +167,61 @@ class InvestmentCapital:
             else {}
         )
 
-    def _value(self, row, holdings):
+    def _quantity_conflict(self, holding, period):
+        if (
+            not holding
+            or not holding.analysis
+            or holding.period != (period["start"], period["end"])
+        ):
+            return False
+        analysis = holding.analysis
+        for day, quantity in (
+            (analysis.opening_date, analysis.opening.quantity),
+            (analysis.closing_date, analysis.closing.quantity),
+        ):
+            saved = self.quantities.get((day, *holding.key))
+            if quantity is not None and saved is not None and saved != quantity:
+                return True
+        return False
+
+    def _value(self, row, holdings, period):
         month = self.inputs.month
         end = month.period_end
-        if _CONFLICTS.intersection(row["totals"]["result"]["reason_codes"]):
-            return None, "conflict"
+        key = row["account_id"], row["instrument_id"]
+        holding = holdings.get(key)
+        if _CONFLICTS.intersection(
+            row["totals"]["result"]["reason_codes"]
+        ) or self._quantity_conflict(holding, period):
+            return None, "conflict", {}
         if row["closed"]:
-            return 0, "closed"
+            return 0, "closed", {}
         if row["asset_class"] == "deposit":
             if month.snapshot_date != end:
-                return None, "date_mismatch"
-            return self.balances.get(row["snapshot_id"]), None
-        key = row["account_id"], row["instrument_id"]
+                return None, "date_mismatch", {}
+            return self.balances.get(row["snapshot_id"]), None, {"basis": "snapshot"}
         snap = self.inputs.current.get(key)
         if month.snapshot_date < end or (snap and snap.price_date != end):
-            return None, "date_mismatch"
+            return None, "date_mismatch", {}
         # A late snapshot cannot supply a mark, but a matching independent
         # statement can still establish the requested calendar endpoint.
         if snap is None or month.snapshot_date > end:
-            return _statement_value(holdings.get(key), end), None
+            return _statement_value(holding, end), None, {"basis": "statement"}
         instrument = self.inputs.catalogue[snap.instrument_id]
         if (
             snap.id != row["snapshot_id"]
             or instrument.currency != "RUB"
             or snap.historical_instrument_type not in (None, instrument.instrument_type)
         ):
-            return None, "conflict"
+            return None, "conflict", {}
         if key not in self.marks:
             self.marks[key] = position_value(self.session, snap, month)
         value, error = self.marks[key]
         if error == "bond_basis_unknown":
-            return None, "bond_basis"
-        return value, None
+            return None, "bond_basis", {}
+        other = _different_statement_value(holding, snap, end)
+        if value is not None and other is not None:
+            return value, "valuation_mismatch", {"basis": "snapshot", "return_value_kopecks": other}
+        return value, None, {"basis": "snapshot"}
 
     def coverage(self, rows, holdings, period, gaps):
         parts = []
@@ -170,10 +242,14 @@ class InvestmentCapital:
         for row in rows:
             if row["asset_class"] == "deposit" and row["period"]["end"] != period["end"]:
                 continue
-            value, status = self._value(row, holdings)
+            value, status, evidence = self._value(row, holdings, period)
             if type(value) is not int or value < 0:
                 value = None
+                evidence = {}
                 status = status or "missing_value"
+                reason = reason or status
+            elif status == "valuation_mismatch":
+                # Keep both observations for inspection, with no combined basis.
                 reason = reason or status
             else:
                 status = status or _status(row, period, incomplete_deposits)
@@ -188,8 +264,10 @@ class InvestmentCapital:
                     position_id=row["id"],
                     value_kopecks=str(value) if value is not None else None,
                     status=status,
+                    **evidence,
                 )
             )
+        missing.update(self.missing_deposits)
         if missing:
             reason = reason or "incomplete_scope"
         if not parts:

@@ -90,6 +90,7 @@ def test_rates_expose_actual_historical_members_without_the_unselected_catalogue
                     "/api/returns/asset-result", params={"start": START, "end": END, **selection}
                 ).json()
                 assert report["performance"]["account_ids"] == expected
+                assert report["performance"]["security_basis"] == "snapshot"
                 assert report["performance"]["twrr"]["value"] is not None
                 assert len(report["scopes"]) == 2
     finally:
