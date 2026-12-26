@@ -835,10 +835,32 @@ def read_home_securities(session):
     return _clean_overview_projection(session, True, True, securities_only=True)
 
 
+def _guard_closures(review):
+    """Keep the account result, but never certify a zero against saved inventory."""
+    gaps = {}
+    for holding in review.holdings.values():
+        item = holding.item
+        if not item:
+            # A snapshot-only account affects the combined state, not the
+            # proved closure on an account with its own statement history.
+            gaps.setdefault(holding.isin, "instrument_accounts_incomplete")
+        elif (
+            item.get("is_open") is False
+            and holding.snapshot is not None
+            and holding.snapshot.quantity > 0
+            and review.month.snapshot_date >= item["closing_date"]
+        ):
+            reason = "snapshot_return_quantity_conflict"
+            item.update(is_open=None, position_reason_codes=[reason])
+            gaps[holding.isin] = reason
+    return gaps
+
+
 def _clean_overview_projection(
     session, include_instrument_details, home_summary, *, securities_only=False
 ):
     from hermes_finance.services.clean_instrument_return import read_clean_overview
+    from hermes_finance.services.investment_reconciliation import reconcile
     from hermes_finance.services.position_results import aggregate_positions
 
     with source_read_snapshot(session):
@@ -871,6 +893,17 @@ def _clean_overview_projection(
             for row in legacy["mixed_result"]["components"]
             if row["coverage"]["status"] == "conflict"
         }
+        inventory_gaps = {}
+        if not home_summary and clean["accounts"]:
+            inventory_gaps = _guard_closures(
+                reconcile(
+                    session,
+                    clean,
+                    legacy["source_accounts"],
+                    conflicts=conflicts,
+                    inventory_only=True,
+                )
+            )
         for component in legacy["mixed_result"]["components"]:
             if component["id"].startswith("source:") or component["category"] == "gold":
                 component.update(
@@ -1069,6 +1102,8 @@ def _clean_overview_projection(
                 identity_conflict=any(a["scope"] in conflicts for a in row["accounts"])
                 or len(identities) != len(set(identities)),
             )
+            if reason := inventory_gaps.get(row["isin"]):
+                row["aggregate"].update(is_open=None, position_reason_codes=[reason])
         legacy["instruments"] = [instruments[key] for key in sorted(instruments)]
         return legacy
 
@@ -1252,6 +1287,12 @@ def _card_quantity(card):
         detail = account["detail"]
         quantity = detail.get("closing_quantity") if detail else None
         is_open = (account["clean"] or {}).get("is_open")
+        if "snapshot_return_quantity_conflict" in (account["clean"] or {}).get(
+            "position_reason_codes", ()
+        ):
+            if detail:
+                detail["closing_quantity"] = None
+            continue
         # A current statement chain can prove disposal even when the last
         # native statement no longer prints the position. Keep its raw analysis.
         if is_open is False and quantity is None:
@@ -1317,6 +1358,7 @@ def read_clean_instrument_card(session, isin):
             session, clean, card["accounts"], isin=isin, conflicts=identity_conflicts
         )
         card["isin_summary"] = review.summaries.get(isin)
+        inventory_gaps = _guard_closures(review)
         positions = [pair[1] for pair in by_scope.values()]
         identities = [
             a["canonical_account_id"]
@@ -1333,17 +1375,8 @@ def read_clean_instrument_card(session, isin):
             if positions
             else None
         )
-        # A saved position on another account may have no statement history.
-        # It cannot enter the source P&L or be silently counted as zero units.
-        summary = card["isin_summary"]
-        if (
-            card["aggregate"]
-            and summary
-            and set(summary["account_refs"]) != {ai_refs[scope] for scope in by_scope}
-        ):
-            card["aggregate"].update(
-                is_open=None, position_reason_codes=["instrument_accounts_incomplete"]
-            )
+        if card["aggregate"] and (reason := inventory_gaps.get(isin)):
+            card["aggregate"].update(is_open=None, position_reason_codes=[reason])
         for item in positions:
             item.pop("_position_inputs", None)
         for account in card["accounts"]:

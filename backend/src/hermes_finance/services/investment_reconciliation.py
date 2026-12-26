@@ -131,7 +131,18 @@ def exact_instruments(session, catalogue):
     return result, blocked, pairs
 
 
-def _holdings(session, overview, sources, exact, months, month, *, isin=None, conflicts=()):
+def _holdings(
+    session,
+    overview,
+    sources,
+    exact,
+    months,
+    month,
+    *,
+    isin=None,
+    conflicts=(),
+    inventory_only=False,
+):
     links = {row["scope"]: row.get("account_link") or {} for row in sources}
     settings = session.get(AppSettings, APP_SETTINGS_ID)
     start = settings.passive_income_history_start_month if settings else None
@@ -140,14 +151,16 @@ def _holdings(session, overview, sources, exact, months, month, *, isin=None, co
         for m in months
         if not start or m.period_start.isoformat()[:7] >= start
     }
-    check = PayoutReconciliation(session, history_month_ids=income_months)
+    check = (
+        None if inventory_only else PayoutReconciliation(session, history_month_ids=income_months)
+    )
     rows = {}
     for index, raw in enumerate(overview["accounts"], 1):
         scope = raw["scope"]
         link = links.get(scope, {})
         ref = f"source-account-{index}"
         account_id = link.get("financial_account_id") if link.get("status") == "linked" else None
-        details = _account_details(session, raw)
+        details = {} if inventory_only else _account_details(session, raw)
         begin = raw["period"]["start"] + timedelta(days=1)
         end = raw["period"]["end"]
         months_needed = (end.year - begin.year) * 12 + end.month - begin.month + 1
@@ -155,7 +168,7 @@ def _holdings(session, overview, sources, exact, months, month, *, isin=None, co
             (begin.year, begin.month) <= period <= (end.year, end.month) for period in income_months
         )
         monthly = details
-        if month:
+        if month and not inventory_only:
             period = {
                 "start": month.period_start - timedelta(days=1),
                 "end": _quantity_cutoff(month),
@@ -199,6 +212,8 @@ def _holdings(session, overview, sources, exact, months, month, *, isin=None, co
                 month_analysis=monthly.get(code, {}).get("analysis"),
                 income_history_complete=covered == months_needed,
             )
+    if inventory_only:
+        return rows
     check.totals()
     for row in rows.values():
         if not row.analysis:
@@ -603,7 +618,18 @@ def summarize(rows, month):
     }
 
 
-def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=(), inputs=None):
+def reconcile(
+    session,
+    overview,
+    sources,
+    *,
+    month=None,
+    isin=None,
+    conflicts=(),
+    inputs=None,
+    inventory_only=False,
+):
+    """The all-history list needs only the same dated snapshot joins as the card."""
     months = inputs.months if inputs is not None else list_reporting_months(session)
     if month is None and months:
         month = _select_current(months)[0]
@@ -619,7 +645,15 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
     catalogue = {i.id: i for i in instruments}
     exact, blocked, mapping_pairs = exact_instruments(session, catalogue)
     holdings = _holdings(
-        session, overview, sources, exact, months, month, isin=isin, conflicts=conflicts
+        session,
+        overview,
+        sources,
+        exact,
+        months,
+        month,
+        isin=isin,
+        conflicts=conflicts,
+        inventory_only=inventory_only,
     )
     linked = {}
     for row in holdings.values():
@@ -701,6 +735,22 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
                 linked[key].snapshot_conflict = True
             else:
                 linked[key].snapshot = snap
+    result = Review(
+        month,
+        previous,
+        catalogue,
+        snapshots,
+        prior,
+        holdings,
+        linked,
+        trades,
+        {},
+        mapping_pairs,
+        rejected_snapshots,
+    )
+    if inventory_only:
+        return result
+    if month:
         for i, trade in enumerate(
             monthly_executions(session, month.period_start, month.period_end), 1
         ):
@@ -726,23 +776,10 @@ def reconcile(session, overview, sources, *, month=None, isin=None, conflicts=()
     groups = defaultdict(list)
     for row in holdings.values():
         groups[row.isin].append(row)
-    summaries = {}
     for code, rows in groups.items():
         if len(rows) > 1:
             for row in rows:
                 if row.account_id is None:
                     row.reasons.add("source_account_mapping_missing")
-        summaries[code] = summarize(rows, month)
-    return Review(
-        month,
-        previous,
-        catalogue,
-        snapshots,
-        prior,
-        holdings,
-        linked,
-        trades,
-        summaries,
-        mapping_pairs,
-        rejected_snapshots,
-    )
+        result.summaries[code] = summarize(rows, month)
+    return result

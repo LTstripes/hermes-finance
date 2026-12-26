@@ -1,7 +1,7 @@
 """Evidence for the period view. Keep clean and booked payment coverage independent."""
 
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -21,7 +21,7 @@ from hermes_finance.services.investment_reconciliation import reconcile, summari
 from hermes_finance.services.owner_manual_gold_history import read_gold_histories
 from hermes_finance.services.positions import list_position_snapshots
 from hermes_finance.services.returns_overall import _account_mappings, _identity_conflict
-from hermes_finance.services.source_instrument_returns import _identities
+from hermes_finance.services.source_instrument_returns import _identities, _minor, _quantity
 from hermes_finance.services.source_monthly_internal_evidence import verified_account_compensation
 from hermes_finance.services.source_monthly_returns import _source_read_inputs
 
@@ -82,6 +82,7 @@ class InvestmentInputs:
         # in an earlier report just because a later statement now exists.
         self.sources = []
         self.executed_on = defaultdict(set)
+        self.statement_gaps = defaultdict(set)
         for entry in catalog:
             if "account_link" not in entry:
                 continue
@@ -96,6 +97,20 @@ class InvestmentInputs:
                         for trade in view["document"].get("trades", ()):
                             core = trade["core"]
                             self.executed_on[scope, core["isin"]].add(core["trade_time"][:10])
+                        # A quarter or year can have two empty endpoints while
+                        # an intermediate statement shows a holding or a gap.
+                        first = date.fromisoformat(view["covered_from"]) - timedelta(days=1)
+                        last = date.fromisoformat(view["covered_to"])
+                        for position in view["document"].get("positions", ()):
+                            for day, quantity, amount in (
+                                (first, "beginning_actual_quantity", "beginning_value"),
+                                (last, "actual_quantity", "ending_value"),
+                            ):
+                                if _quantity(position.get(quantity)) != 0 or (
+                                    position.get(amount) is not None
+                                    and _minor(position[amount]) != 0
+                                ):
+                                    self.statement_gaps[scope, position["isin"]].add(day)
                 self.sources.append(
                     {
                         "scope": scope,
@@ -220,6 +235,7 @@ def _archived(session, row, scope, inputs, start, end, disposals):
             for day in inputs.executed_on[scope, row.isin]
         )
         or any(start <= day <= end for day in inputs.held_on[row.key])
+        or any(start < day < end for day in inputs.statement_gaps[scope, row.isin])
         or any(
             row.item[key]["value"] not in (None, "0")
             for key in ("known_result", "buys", "sells", "payouts", "redemption")
@@ -228,7 +244,7 @@ def _archived(session, row, scope, inputs, start, end, disposals):
         return False
     # Any movement, even an offsetting purchase and sale or a late payment,
     # belongs in the selected history. Ambiguous attribution also blocks hiding.
-    ignored = {"unallocated_instrument_cost"}
+    ignored = set()
     if verified_account_compensation(analysis):
         ignored.add("unallocated_compensation")
     if any(

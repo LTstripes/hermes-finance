@@ -794,7 +794,9 @@ def test_archived_only_after_proved_disposal_without_any_period_activity(databas
     assert snapshot(database) == before
 
 
-@pytest.mark.parametrize("case", ["confirmed", "unidentified", "issue", "late_dividend"])
+@pytest.mark.parametrize(
+    "case", ["confirmed", "unidentified", "assumed_fee", "issue", "late_dividend"]
+)
 def test_only_confirmed_account_adjustments_leave_a_disposed_security_in_archive(
     database, monkeypatch, case
 ):
@@ -808,12 +810,14 @@ def test_only_confirmed_account_adjustments_leave_a_disposed_security_in_archive
         ("Комиссия", ISIN if case == "issue" else "Synthetic fee", "-2"),
         ("Перевод", "Synthetic promotion", "7"),
     ]
+    if case == "assumed_fee":
+        extra = extra[:1]
     if case == "late_dividend":
         extra.append(("Дивиденды", ISIN, "10"))
     save(database, 5, stock=None, bond=None, trades=(), extra=extra)
 
     def adjustment(session, source, row, **kwargs):
-        if case != "unidentified":
+        if case not in {"unidentified", "assumed_fee"}:
             return {-2: "broker_fee_excluded", 7: "broker_promo_gift_excluded"}.get(
                 Decimal(row["amount"])
             )
@@ -833,6 +837,25 @@ def test_only_confirmed_account_adjustments_leave_a_disposed_security_in_archive
                 "reason_codes": [],
             }
             assert card["accounts"][0]["clean"]["pnl"]["value"] == "2000"
+
+
+@pytest.mark.parametrize("middle", ["1", "0"])
+def test_archive_checks_intermediate_statement_balances_without_saved_snapshots(database, middle):
+    value = "100" if middle == "1" else "0"
+    for month, balances in (
+        (4, ("0", middle, "0", value)),
+        (5, (middle, "0", value, "0")),
+        (6, ("0", "0", "0", "0")),
+    ):
+        save(database, month, stock=balances, bond=None, trades=())
+        with database.session_factory() as session:
+            _month(session, month).status = "closed"
+            session.commit()
+    with TestClient(create_app(database)) as client:
+        month, quarter = _read(client, month=3, months=[1, 3])
+        assert month["instruments"][0]["archived"]
+        assert quarter["instruments"][0]["archived"] == (middle == "0")
+        assert _known(quarter) == "0"
 
 
 def test_an_execution_with_both_legs_after_the_period_is_still_activity(database):
@@ -855,7 +878,15 @@ def test_an_execution_with_both_legs_after_the_period_is_still_activity(database
         assert not window["instruments"][0]["archived"]
 
 
-def test_extra_snapshot_only_account_keeps_card_quantity_partial(database):
+def _overall_security(client):
+    response = client.get("/api/returns/overall")
+    assert response.status_code == 200, response.text
+    return next(row for row in response.json()["instruments"] if row["isin"] == ISIN)
+
+
+def test_extra_snapshot_only_account_keeps_card_quantity_partial(database, monkeypatch):
+    from hermes_finance.services import investment_reconciliation
+
     with database.session_factory() as session:
         other = _second_account(session)
         _accept(session, _xml([(9, "2", "200"), (10, "-2", "220")], closing=("0", "0")))
@@ -871,6 +902,58 @@ def test_extra_snapshot_only_account_keeps_card_quantity_partial(database):
         assert card["aggregate"]["is_open"] is None
         assert card["summary"]["quantity"]["partial"]
         assert card["summary"]["quantity"]["value"] is None
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("overall should only reconcile saved positions")
+
+        for name in ("_account_details", "PayoutReconciliation", "monthly_executions"):
+            monkeypatch.setattr(investment_reconciliation, name, unexpected)
+        instrument = _overall_security(client)
+        assert instrument["aggregate"]["is_open"] is None
+        assert instrument["aggregate"]["position_reason_codes"] == [
+            "instrument_accounts_incomplete"
+        ]
+        assert instrument["accounts"][0]["is_open"] is False
+
+
+@pytest.mark.parametrize("case", ["omitted", "explicit", "older_snapshot"])
+def test_snapshot_on_closure_date_vetoes_only_the_conflicting_inventory(database, case):
+    with database.session_factory() as session:
+        _accept(session, _xml([(9, "2", "200"), (10, "-2", "220")], closing=("0", "0")))
+        report = _month(session, 3 if case == "older_snapshot" else 5)
+        _position(session, report, quantity="2")
+        report.status = "closed"
+        session.commit()
+    save(
+        database,
+        5,
+        stock=("0", "0", "0", "0") if case == "explicit" else None,
+        bond=None,
+        trades=(),
+    )
+    with TestClient(create_app(database)) as client:
+        card = client.get("/api/returns/instrument-card", params={"isin": ISIN}).json()
+        account = card["accounts"][0]
+        instrument = _overall_security(client)
+        assert (
+            card["aggregate"]["pnl"]["value"] == instrument["aggregate"]["pnl"]["value"] == "2000"
+        )
+        assert account["detail"]["events"]
+        if case == "older_snapshot":
+            assert card["aggregate"]["is_open"] is instrument["aggregate"]["is_open"] is False
+            assert card["summary"]["quantity"]["value"] == "0"
+            assert not card["summary"]["quantity"]["partial"]
+            return
+        assert card["isin_summary"]["current_value"]["value"] == "24000"
+        assert card["aggregate"]["is_open"] is instrument["aggregate"]["is_open"] is None
+        for result in (card, instrument):
+            assert result["aggregate"]["position_reason_codes"] == [
+                "snapshot_return_quantity_conflict"
+            ]
+        assert account["clean"]["is_open"] is instrument["accounts"][0]["is_open"] is None
+        assert card["summary"]["quantity"]["partial"]
+        assert card["summary"]["quantity"]["value"] is None
+        assert account["detail"]["closing_quantity"] is None
 
 
 def test_one_uncovered_account_blocks_archive_of_the_whole_isin(database):
