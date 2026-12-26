@@ -9,10 +9,13 @@ export const incomeMonths = queryOptions({
   queryFn: ({ signal }) => listMonths(signal),
 });
 
-export function incomeOverview(monthId: number | null) {
+export function incomeOverview(monthId: number | null, fromDate?: string) {
   return queryOptions({
-    queryKey: queryKeys.incomePlanOverview(monthId),
-    queryFn: monthId === null ? skipToken : ({ signal }) => getIncomePlanOverview(monthId, signal),
+    queryKey: [...queryKeys.incomePlanOverview(monthId), fromDate],
+    queryFn:
+      monthId === null
+        ? skipToken
+        : ({ signal }) => getIncomePlanOverview(monthId, signal, fromDate),
   });
 }
 

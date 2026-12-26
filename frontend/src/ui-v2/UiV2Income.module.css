@@ -49,6 +49,32 @@
 }
 
 /* Dated payout timeline */
+.periodControls,
+.dates {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.dates {
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+.dates strong {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.earlier summary {
+  cursor: pointer;
+  color: var(--ink-2);
+  font-size: var(--t-sm);
+  font-weight: var(--w-semibold);
+}
+.earlier p {
+  margin: 6px 0;
+  font-size: var(--t-sm);
+  color: var(--muted);
+}
 .windowSummary {
   display: grid;
   gap: 10px;

@@ -15,6 +15,7 @@ import type {
 import { createQueryClient } from "../queryClient";
 import { makeUiV2Goals, makeUiV2PassiveHistory, uiV2Months } from "../test/uiV2Fixtures";
 import UiV2IncomePage from "./UiV2IncomePage";
+import { localDay } from "./payoutPeriod";
 
 const money = (amount: string) => ({ amount, currency: "RUB" });
 
@@ -71,7 +72,7 @@ function makeLadder(zero = false): CashFlowLadder {
   const event = {
     source_kind: "provider" as const,
     source_id: 701,
-    expected_date: "2031-08-15",
+    expected_date: "2031-08-14",
     flow_type: "income",
     component: "coupon" as const,
     account_id: 3,
@@ -99,7 +100,7 @@ function makeLadder(zero = false): CashFlowLadder {
   const window = {
     days: 30,
     from_date: "2031-08-01",
-    to_date: "2031-08-30",
+    to_date: "2031-08-31",
     passive_income: eventAmount,
     redemption_principal: principal,
     total_cash_flow: money(zero ? "0.00" : "108500.00"),
@@ -123,7 +124,7 @@ function makeLadder(zero = false): CashFlowLadder {
         items: [event, redemption],
       },
     ],
-    upcoming_14_days: { ...window, days: 14, to_date: "2031-08-14", items: [event] },
+    upcoming_14_days: { ...window, days: 14, to_date: "2031-08-15", items: [event] },
     upcoming_30_days: window,
     warnings: [],
   };
@@ -234,7 +235,7 @@ function setup(path = "/v2/income") {
         data = selectedHistory(monthId, state.history);
         failed = state.historyError;
       } else if (url.pathname === "/api/months/91/cash-flow-ladder") {
-        expect(url.searchParams.get("forecast_version")).toBe("v1");
+        expect(url.searchParams.get("forecast_version")).toBe(state.ladder.forecast_version);
         data = state.ladder;
         failed = state.ladderError;
       } else if (url.pathname === "/api/goals/summary") {
@@ -282,6 +283,7 @@ function setup(path = "/v2/income") {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -333,6 +335,243 @@ describe("UI v2 Income and plans", () => {
     expect(within(details).getByRole("cell", { name: "Вклад А" })).toBeVisible();
     expect(within(details).queryByText("Нулевой вклад")).toBeNull();
     expect(details).not.toHaveTextContent("Вклад А · Вклад А");
+  });
+
+  it.each([
+    [0, "0.00"],
+    [1, "12.00"],
+    [5, "60.00"],
+    [6, "72.00"],
+  ] as const)(
+    "shows up to five dated payments out of %i and the full total",
+    async (count, total) => {
+      const { mount, state, reads } = setup();
+      const ladder = state.ladder;
+      const selected = ladder.upcoming_30_days;
+      const day = localDay();
+      const sample = selected.items[0];
+      selected.items = Array.from({ length: count }, (_, index) => ({
+        ...sample,
+        source_id: 400 + index,
+        expected_date: day,
+        expected_net_amount: money("12.00"),
+      }));
+      selected.passive_income = selected.forecast_passive_income = money(total);
+      selected.redemption_principal = money("0.00");
+      mount();
+      const panel = await screen.findByTestId("income-window-30");
+      expect(within(panel).queryAllByTestId(/^income-event-/)).toHaveLength(Math.min(count, 5));
+      if (count) {
+        expect(screen.getByTestId("income-upcoming-passive").title).toContain(total.split(".")[0]);
+        expect(panel).toHaveTextContent(`Прогноз дохода ≈ ${total.split(".")[0]} ₽`);
+      } else {
+        expect(screen.queryByTestId("income-upcoming-passive")).toBeNull();
+        expect(panel).toHaveTextContent("Нет известных событий");
+        expect(panel).not.toHaveTextContent("0 ₽");
+      }
+      expect(panel.textContent?.includes("Первые 5 из 6")).toBe(count === 6);
+      expect(reads.some((url) => url.includes(`from_date=${day}`))).toBe(true);
+      expect(screen.getByRole("button", { name: "От сегодня" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      expect(screen.getByRole("link", { name: "Все выплаты →" })).toHaveAttribute(
+        "href",
+        "/v2/data/payouts?month=91&payoutRange=30&payoutStart=today",
+      );
+    },
+  );
+
+  it.each(["unresolved", "expired", "estimated", "zero"] as const)(
+    "separates principal, missing income and real zero for a %s selection",
+    async (mode) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(2031, 7, 1, 12));
+      const { mount, state } = setup("/v2/income?payoutRange=14");
+      const ladder = state.ladder;
+      const window = ladder.upcoming_14_days;
+      window.items = [
+        mode === "zero"
+          ? { ...window.items[0], expected_net_amount: money("0.00") }
+          : ladder.upcoming_30_days.items[1],
+      ];
+      window.passive_income = money("0.00");
+      if (mode === "zero") window.redemption_principal = money("0.00");
+      if (mode === "estimated") {
+        window.forecast_passive_income = window.deposit_interest_estimate = money("80.00");
+        window.deposit_estimates = [
+          {
+            deposit_id: 1,
+            name: "Вклад",
+            account_name: "Банк",
+            included_in_forecast: true,
+            amount: money("80.00"),
+          },
+        ];
+      }
+      ladder.period = {
+        from_date: "2031-08-01",
+        to_date: "2032-08-01",
+        source_to_date: mode === "expired" ? "2031-08-05" : "2032-07-31",
+        last_checked_at: null,
+        unknown_months: mode === "expired" ? [] : ["2031-08"],
+        passive_income: window.passive_income,
+        redemption_principal: window.redemption_principal,
+        deposit_interest: money("0.00"),
+        final_month_items: [],
+        earlier_items: [],
+      };
+      mount();
+      const panel = await screen.findByTestId("income-window-14");
+      if (mode === "zero") {
+        expect(screen.getByTestId("income-upcoming-passive")).toHaveTextContent("≈ 0 ₽");
+        expect(panel).toHaveTextContent("Возврат номинала · —");
+      } else {
+        expect(panel).toHaveTextContent("Возврат номинала · 100 000 ₽");
+        expect(panel).not.toHaveTextContent("≈ 0 ₽");
+        if (mode === "estimated")
+          expect(panel).toHaveTextContent("Только оценка процентов по вкладам ≈ 80 ₽");
+        else {
+          expect(screen.queryByTestId("income-upcoming-passive")).toBeNull();
+          expect(panel).toHaveTextContent("Прогноз дохода —");
+        }
+      }
+    },
+  );
+
+  it("limits unresolved dates to the selected days and keeps past issues visible without amounts", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2031, 7, 1, 12));
+    const { mount, state } = setup("/v2/income?payoutRange=14");
+    const ladder = state.ladder;
+    ladder.period = {
+      from_date: "2031-08-01",
+      to_date: "2032-08-01",
+      source_to_date: "2032-07-31",
+      last_checked_at: null,
+      unknown_months: ["2031-08"],
+      unresolved_dates: ["2031-08-15"],
+      earlier_unresolved_dates: ["2031-07-31"],
+      passive_income: money("8500.00"),
+      redemption_principal: money("100000.00"),
+      deposit_interest: money("0.00"),
+      final_month_items: [],
+      earlier_items: [],
+    };
+    mount();
+    const panel = await screen.findByTestId("income-window-14");
+    expect(panel).toHaveTextContent("Прошлые выплаты требуют сверки с поступлениями за 31.07.2031");
+    expect(panel).not.toHaveTextContent("Часть выплат требует сверки");
+    fireEvent.click(screen.getByRole("button", { name: "30 дней" }));
+    expect(await screen.findByTestId("income-window-30")).toHaveTextContent(
+      "Часть выплат требует сверки",
+    );
+  });
+
+  it("opens a named saved version with the same start, horizon and calendar link", async () => {
+    const { mount, state, reads } = setup(
+      "/v2/income?month=91&payoutRange=14&payoutStart=today&payoutVersion=v2",
+    );
+    state.ladder.forecast_version = "v2";
+    mount();
+    expect(await screen.findByTestId("income-window-14")).toHaveTextContent("версия «v2»");
+    expect(reads).toContain(
+      `GET /api/months/91/cash-flow-ladder?forecast_version=v2&from_date=${localDay()}`,
+    );
+    expect(screen.getByRole("link", { name: "Все выплаты →" })).toHaveAttribute(
+      "href",
+      "/v2/data/payouts?month=91&payoutRange=14&payoutStart=today&forecast=history&payoutVersion=v2",
+    );
+  });
+
+  it("includes the final partial month in the dated annual total and chart", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2031, 7, 2, 12));
+    const { mount, state } = setup("/v2/income?payoutRange=12");
+    const { ladder } = state;
+    const final = {
+      ...ladder.months[0].items[0],
+      source_id: 800,
+      expected_date: "2032-08-01",
+      expected_net_amount: money("789.00"),
+    };
+    ladder.period = {
+      from_date: "2031-08-02",
+      to_date: "2032-08-02",
+      source_to_date: "2032-07-31",
+      last_checked_at: null,
+      unknown_months: [],
+      passive_income: money("9289.00"),
+      redemption_principal: money("100000.00"),
+      deposit_interest: money("0.00"),
+      final_month_items: [final],
+      earlier_items: [],
+    };
+    mount();
+    const panel = await screen.findByTestId("income-window-12");
+    expect(panel).toHaveTextContent("Доход по датам ≈ 9 289 ₽");
+    expect(panel).toHaveTextContent("01.08.2032");
+    expect(panel).toHaveTextContent("Дальше видны только сохранённые выплаты");
+    fireEvent.click(screen.getByRole("button", { name: /По датам за 12 месяцев/ }));
+    const chart = screen.getByRole("group", { name: "Ожидаемые выплаты" });
+    fireEvent.focus(within(chart).getByRole("button", { name: /Август.*2032/ }));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("По датам · 789 ₽");
+    expect(screen.getByRole("tooltip")).not.toHaveTextContent("Проценты без даты");
+  });
+
+  it("separates overdue plans from an empty window beyond the saved horizon", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2033, 0, 2, 12));
+    const { mount, state } = setup();
+    const ladder = makeLadder(true);
+    state.ladder = ladder;
+    ladder.period = {
+      from_date: "2033-01-02",
+      to_date: "2034-01-02",
+      source_to_date: "2032-07-31",
+      last_checked_at: null,
+      unknown_months: [],
+      passive_income: money("0.00"),
+      redemption_principal: money("0.00"),
+      deposit_interest: money("0.00"),
+      final_month_items: [],
+      earlier_items: [{ ...makeLadder().upcoming_30_days.items[0], is_confirmed: true }],
+    };
+    ladder.months = [];
+    ladder.upcoming_30_days = {
+      ...ladder.upcoming_30_days,
+      from_date: "2033-01-02",
+      to_date: "2033-02-01",
+      items: [],
+    };
+    mount();
+    const panel = await screen.findByTestId("income-window-30");
+    expect(panel).toHaveTextContent("02.01.2033 — 31.01.2033 включительно");
+    expect(panel).toHaveTextContent("Срок прогноза по снимку истёк 30.07.2032");
+    expect(panel).toHaveTextContent("Прогноз дохода —");
+    expect(panel).toHaveTextContent("Дата прошла, поступление не подтверждено · 1");
+    expect(screen.queryByTestId("income-upcoming-passive")).toBeNull();
+    expect(within(panel).queryAllByTestId(/^income-event-/)).toHaveLength(0);
+    fireEvent.click(within(panel).getByText(/Дата прошла/));
+    expect(within(panel).getByText("8 500 ₽")).toBeVisible();
+  });
+
+  it("keeps a historical report, its explicit period and its source on the calendar link", async () => {
+    const { mount, reads } = setup("/v2/income?month=91&forecast=history&payoutRange=14");
+    mount();
+    await screen.findByTestId("income-window-14");
+    expect(screen.getByRole("button", { name: "От даты отчёта" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("link", { name: "Все выплаты →" })).toHaveAttribute(
+      "href",
+      "/v2/data/payouts?month=91&payoutRange=14&payoutStart=report&forecast=history",
+    );
+    expect(reads).toContain(
+      "GET /api/months/91/cash-flow-ladder?forecast_version=v1&from_date=2031-07-31",
+    );
+    expect(reads.every((url) => url.startsWith("GET "))).toBe(true);
   });
 
   it("renders the passive income figures, removes forecast/goals and keeps principal separate", async () => {
@@ -458,8 +697,12 @@ describe("UI v2 Income and plans", () => {
       "8 500 ₽ по датам + ≈ 1 235 ₽ по вкладам",
     );
     fireEvent.click(screen.getByRole("button", { name: "14 дней" }));
-    expect(screen.getByTestId("income-upcoming-passive")).toHaveTextContent("9 735 ₽");
-    expect(table).toHaveTextContent("30 дней");
+    expect(screen.getByTestId("income-upcoming-passive")).toHaveTextContent("8 500 ₽");
+    expect(table).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Все выплаты →" })).toHaveAttribute(
+      "href",
+      "/v2/data/payouts?month=91&payoutRange=14&payoutStart=today",
+    );
     expect(screen.getByTestId("income-coverage")).toHaveTextContent("44 700 ₽");
     if (!HTMLDialogElement.prototype.showModal) {
       HTMLDialogElement.prototype.showModal = function () {
@@ -558,6 +801,11 @@ describe("UI v2 Income and plans", () => {
     ).toBe(1);
     expect(reads.some((read) => /income-plan-summary|cash-flow-ladder/.test(read))).toBe(false);
     expect(reads.some((read) => read.includes("reporting_month_id=90"))).toBe(true);
+    const tabs = within(screen.getByRole("navigation", { name: "Разделы дохода и планов" }));
+    expect(tabs.getByRole("link", { name: "Выплаты" })).toHaveAttribute(
+      "href",
+      screen.getByRole("link", { name: "Все выплаты →" }).getAttribute("href"),
+    );
   });
 
   it.each(["12", "999"])(
@@ -682,7 +930,7 @@ describe("UI v2 Income and plans", () => {
     fireEvent.click(screen.getByRole("button", { name: /Ждём за 30 дней/ }));
     expect(screen.getByRole("link", { name: "Календарь →" })).toHaveAttribute(
       "href",
-      "/v2/data/payouts?month=91",
+      "/v2/data/payouts?month=91&payoutRange=30&payoutStart=today",
     );
     expect(reads.filter((read) => read.includes("total-income"))).toHaveLength(1);
   });

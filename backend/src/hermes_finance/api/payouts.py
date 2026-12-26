@@ -332,6 +332,8 @@ class PayoutCalendarItemOut(BaseModel):
     short_name: str | None = None
     expected_net_amount: MoneyValue
     is_confirmed: bool | None
+    expected_tax_amount: MoneyValue | None
+    source_as_of_date: date | None
     is_approximate: bool
     manual_source: str | None
     provider: str | None
@@ -1229,6 +1231,12 @@ def _calendar_response(session, month_id, forecast_version, from_date, *, curren
                     ),
                     expected_net_amount=_money_amount(item.expected_net_amount),
                     is_confirmed=item.is_confirmed,
+                    expected_tax_amount=(
+                        _money_amount(item.expected_tax_amount)
+                        if item.expected_tax_amount is not None
+                        else None
+                    ),
+                    source_as_of_date=item.source_as_of_date,
                     is_approximate=item.is_approximate,
                     manual_source=item.manual_source,
                     provider=item.provider,

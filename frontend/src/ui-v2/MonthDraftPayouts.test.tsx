@@ -10,7 +10,7 @@ import {
   listPayoutCalendar,
   refreshDraftPayouts,
 } from "../api/payouts";
-import { queryKeys } from "../queryClient";
+import { createQueryClient, queryKeys } from "../queryClient";
 import { MonthDraftPayouts } from "./MonthDraftPayouts";
 
 vi.mock("../api/payouts", () => ({
@@ -519,6 +519,42 @@ test("refreshes current CLOSED forecast and confirms an empty calendar", async (
   expect(onCalendarRead).toHaveBeenCalledWith([], undefined);
 });
 
+test.each(["lost-ack", "lost-get"])(
+  "retires all affected dates and late GETs after %s",
+  async (failure) => {
+    const client = createQueryClient();
+    const prior = [...queryKeys.cashFlowLadder(1), false, "2030-02-01", "v1", 1];
+    const pending = [...queryKeys.cashFlowLadder(1), false, "2030-01-31", "v1", 2];
+    const sibling = [...queryKeys.cashFlowLadder(2), false, "2030-02-01", "v1", 1];
+    client.setQueryData(prior, "100");
+    client.setQueryData(sibling, "100");
+    let finish!: (value: string) => void;
+    const late = client.prefetchQuery({
+      queryKey: pending,
+      queryFn: () =>
+        new Promise<string>((resolve) => {
+          finish = resolve;
+        }),
+    });
+    if (failure === "lost-ack")
+      vi.mocked(refreshDraftPayouts).mockRejectedValueOnce(new Error("lost ACK"));
+    else
+      vi.mocked(listPayoutCalendar)
+        .mockResolvedValueOnce([])
+        .mockRejectedValueOnce(new Error("lost GET"));
+    show({}, client);
+    await waitFor(() => expect(screen.getByRole("button", { name: cta })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: cta }));
+    await screen.findByText(/Не удалось подтвердить результат/);
+    finish("100");
+    await late;
+    expect(client.getQueryState(prior)?.isInvalidated).toBe(true);
+    expect(client.getQueryData(pending)).toBeUndefined();
+    expect(client.getQueryState(sibling)?.isInvalidated).toBe(false);
+    expect(refreshDraftPayouts).toHaveBeenCalledTimes(1);
+  },
+);
+
 test("refreshing current draft payouts invalidates incomePlanOverview alongside summary and ladder", async () => {
   vi.mocked(getDraftPayoutContext).mockResolvedValue({
     ...context,
@@ -531,7 +567,16 @@ test("refreshing current draft payouts invalidates incomePlanOverview alongside 
   await waitFor(() => expect(screen.getByRole("button", { name: cta })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: cta }));
   expect(await screen.findByText(/Обновлено позиций: 2/)).toBeVisible();
-  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.incomePlanOverview(1) });
-  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.incomePlanSummary(1) });
-  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.cashFlowLadder(1) });
+  expect(invalidateSpy).toHaveBeenCalledWith({
+    queryKey: queryKeys.incomePlanOverview(1),
+    refetchType: "active",
+  });
+  expect(invalidateSpy).toHaveBeenCalledWith({
+    queryKey: queryKeys.incomePlanSummary(1),
+    refetchType: "active",
+  });
+  expect(invalidateSpy).toHaveBeenCalledWith({
+    queryKey: queryKeys.cashFlowLadder(1),
+    refetchType: "none",
+  });
 });

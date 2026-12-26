@@ -1,7 +1,9 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { DraftPayoutContext, DraftPayoutResult } from "../src/api/payouts";
+import { totalIncomeFixture } from "../src/test/totalIncomeFixture";
 
 import {
+  makeUiV2PassiveHistory,
   makeUiV2Workflow,
   uiV2Accounts,
   uiV2Instruments,
@@ -344,7 +346,9 @@ async function installPayoutApi(
       }
       if (
         request.method() === "GET" &&
-        [calendarUrl, historicalCalendarUrl].includes(pathname + url.search)
+        [calendarUrl, historicalCalendarUrl, `${calendarUrl}&from_date=2031-08-01`].includes(
+          pathname + url.search,
+        )
       ) {
         if (offline) {
           await route.abort();
@@ -352,7 +356,10 @@ async function installPayoutApi(
         }
         await route.fulfill({
           json:
-            refreshed && pathname + url.search === calendarUrl ? updatedCalendar : payoutCalendar,
+            refreshed &&
+            (pathname + url.search === calendarUrl || url.searchParams.get("current") === "true")
+              ? updatedCalendar
+              : payoutCalendar,
         });
         return;
       }
@@ -676,10 +683,94 @@ test("ui-v2 payout forecast: saved calendar without eligible positions @viewport
   await assertNoPageOverflow(page);
 });
 
+test("returning through Income after refresh keeps the new 14/30-day totals on one client", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2031-08-01T12:00:00Z"));
+  const api = await installPayoutApi(page, "normal", "current");
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    const amount = money(api.posts.length ? "300.00" : "100.00");
+    const item = {
+      ...payoutCalendar[0].items[2],
+      expected_date: "2031-08-10",
+      expected_net_amount: amount,
+      component: "coupon",
+    };
+    const bucket = {
+      ...payoutCalendar[0],
+      month: 8,
+      items: [item],
+      coupon: amount,
+      dividend: money("0.00"),
+      redemption: money("0.00"),
+      passive_net: amount,
+      total_net: amount,
+    };
+    const window = {
+      from_date: "2031-08-01",
+      items: [item],
+      passive_income: amount,
+      redemption_principal: money("0.00"),
+      deposit_estimates: [],
+    };
+    const ladder = {
+      as_of_date: "2031-07-31",
+      forecast_version: "v1",
+      months: [],
+      warnings: [],
+      upcoming_14_days: { ...window, days: 14, to_date: "2031-08-15" },
+      upcoming_30_days: { ...window, days: 30, to_date: "2031-08-31" },
+    };
+    switch (url.pathname) {
+      case "/api/payouts/calendar":
+        return route.fulfill({ json: [bucket] });
+      case "/api/months/91/cash-flow-ladder":
+        return route.fulfill({ json: ladder });
+      case "/api/months/91/income-plan-overview":
+        return route.fulfill({ json: { summary: null, ladder } });
+      case "/api/analytics/total-income":
+        return route.fulfill({ json: totalIncomeFixture() });
+      case "/api/analytics/passive-income":
+        return route.fulfill({ json: makeUiV2PassiveHistory() });
+      case "/api/planned-budget/comparison":
+      case "/api/savings":
+        return route.fulfill({ json: [] });
+      default:
+        return route.fallback();
+    }
+  });
+  const main = page.getByRole("region", { name: "Основной прогноз" });
+  const overview = page
+    .getByRole("navigation", { name: "Разделы дохода и планов" })
+    .getByRole("link", { name: "Обзор" });
+  const all = page.getByRole("link", { name: "Все выплаты →" });
+  await page.goto("/v2/income?payoutRange=14");
+  await expect(page.getByTestId("income-upcoming-passive")).toHaveText("≈ 100 ₽");
+  await all.click();
+  await expect(main.locator("dd").first()).toHaveText("≈ 100 ₽");
+  await main.getByRole("button", { name: refreshLabel }).click();
+  await expect(main.locator("dd").first()).toHaveText("≈ 300 ₽");
+  await overview.click();
+  await expect(page.getByTestId("income-upcoming-passive")).toHaveText("≈ 300 ₽");
+  await all.click();
+  for (const days of [14, 30]) {
+    await main.getByRole("button", { name: `${days} дней` }).click();
+    await expect(main.getByRole("table", { name: `Выплаты за ${days} дней` })).toContainText(
+      "300 ₽",
+    );
+    await expect(main.locator("dd").first()).toHaveText("≈ 300 ₽");
+  }
+  expect(api.posts).toEqual(["POST /api/months/91/current-payouts/refresh"]);
+  expect(api.errors).toEqual([]);
+  expect(api.unhandled).toEqual([]);
+});
+
 for (const scope of ["draft", "current"] as const) {
   test(`ui-v2 payout forecast: explicit keyboard refresh for ${scope} confirms calendar readback`, async ({
     page,
   }) => {
+    await page.clock.setFixedTime(new Date("2031-08-01T12:00:00Z"));
     const api = await installPayoutApi(page, "normal", scope);
     const isCurrent = scope === "current";
     const monthId = isCurrent ? 91 : 12;

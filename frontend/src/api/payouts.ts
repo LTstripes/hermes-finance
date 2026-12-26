@@ -219,6 +219,8 @@ export function bookedPayoutComparison(month: number, flow: number, signal: Abor
 }
 
 export type PayoutCalendarItem = {
+  expected_tax_amount?: MoneyValue | null;
+  source_as_of_date?: string | null;
   dividend_comparison?: DividendComparison | null;
   payout_comparison?: DividendComparison | null;
   short_name?: string | null;
@@ -377,12 +379,14 @@ export function listPayoutCalendar(
   forecastVersion: string,
   signal?: AbortSignal,
   current = false,
+  fromDate?: string,
 ): Promise<PayoutCalendarMonth[]> {
   const query = new URLSearchParams({
     month_id: String(monthId),
     forecast_version: forecastVersion,
   });
   if (current) query.set("current", "true");
+  if (fromDate) query.set("from_date", fromDate);
   return apiRequest<PayoutCalendarMonth[]>(`/api/payouts/calendar?${query.toString()}`, {
     method: "GET",
     signal,

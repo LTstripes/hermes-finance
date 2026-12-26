@@ -63,9 +63,11 @@ export function getIncomePlanSummary(
 }
 
 /** Shared calendar and planning summary from one database snapshot. */
-export function getIncomePlanOverview(monthId: number, signal?: AbortSignal) {
+export function getIncomePlanOverview(monthId: number, signal?: AbortSignal, fromDate?: string) {
+  const params = new URLSearchParams({ forecast_version: "v1" });
+  if (fromDate) params.set("from_date", fromDate);
   return apiRequest<{ summary: IncomePlanSummary; ladder: CashFlowLadder }>(
-    `/api/months/${monthId}/income-plan-overview?forecast_version=v1`,
+    `/api/months/${monthId}/income-plan-overview?${params}`,
     { signal },
   );
 }

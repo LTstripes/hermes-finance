@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from hermes_finance.api.analytics import MonthlyCapitalChangeOut, capital_change_to_out
 from hermes_finance.api.cash_flow_ladder import (
     CashFlowLadderOut,
+    PayoutStart,
     cash_flow_ladder_to_out,
     with_event_short_names,
 )
@@ -654,16 +655,21 @@ def get_income_plan_summary(
 def get_income_plan_overview(
     month_id: int,
     forecast_version: str = Query(default=DEFAULT_FORECAST_VERSION, min_length=1, max_length=32),
+    from_date: PayoutStart = None,
     session: Session = Depends(session_for_request),
 ) -> IncomePlanOverviewOut:
-    """Read both planning panels against the same committed payout calendar."""
+    """Read the report summary and selected payout interval in one committed snapshot."""
     with coherent_read_snapshot(session):
         current = True
         summary = income_plan_summary(
             session, month_id, forecast_version=forecast_version, current=current
         )
         ladder = build_cash_flow_ladder(
-            session, month_id, forecast_version=forecast_version, current=current
+            session,
+            month_id,
+            forecast_version=forecast_version,
+            current=current,
+            from_date=from_date,
         )
         return IncomePlanOverviewOut(
             summary=_income_plan_summary_out(summary),

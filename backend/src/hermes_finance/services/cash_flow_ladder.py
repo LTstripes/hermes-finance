@@ -12,18 +12,26 @@ date.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from hermes_finance.database import coherent_read_operation
 from hermes_finance.domain import ExpectedCashFlowType, RubleAmount
 from hermes_finance.domain.deposits import estimate_deposit_interest_kopecks
-from hermes_finance.persistence import Account, DepositSnapshot, ReportingMonth
+from hermes_finance.persistence import (
+    Account,
+    CurrentPayoutForecast,
+    DepositSnapshot,
+    PositionSnapshot,
+    ReportingMonth,
+)
 from hermes_finance.services.payout_calendar import (
     INCOMPLETE_PAYOUT_WARNING,
+    MergedPayoutCalendarItem,
+    _one_year_after,
     merged_payout_calendar,
 )
 from hermes_finance.services.reporting_months import ReportingMonthNotFoundError
@@ -57,6 +65,8 @@ class CashFlowLadderEvent:
     linked_manual_id: int | None = None
     linked_provider_payout_id: int | None = None
     source_as_of_date: date | None = None
+    is_confirmed: bool | None = None
+    expected_tax_amount: RubleAmount | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +109,24 @@ class UpcomingEventsWindow:
 
 
 @dataclass(frozen=True, slots=True)
+class PayoutPeriod:
+    """Viewing dates are independent of quantity, source and settlement dates."""
+
+    from_date: date
+    to_date: date
+    source_to_date: date
+    last_checked_at: datetime | None
+    unknown_months: tuple[str, ...]
+    unresolved_dates: tuple[date, ...]
+    earlier_unresolved_dates: tuple[date, ...]
+    passive_income: RubleAmount
+    redemption_principal: RubleAmount
+    deposit_interest: RubleAmount
+    final_month_items: tuple[CashFlowLadderEvent, ...]
+    earlier_items: tuple[CashFlowLadderEvent, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class CashFlowLadderResult:
     as_of_date: date
     forecast_version: str
@@ -106,6 +134,7 @@ class CashFlowLadderResult:
     upcoming_14_days: UpcomingEventsWindow
     upcoming_30_days: UpcomingEventsWindow
     warnings: tuple[str, ...]
+    period: PayoutPeriod | None = None
 
 
 def _month_add(year: int, month: int, offset: int) -> tuple[int, int]:
@@ -121,6 +150,34 @@ def _event_component(flow_type: str) -> str:
     if flow_type == ExpectedCashFlowType.OTHER.value:
         return "other_capital_income"
     return flow_type
+
+
+def _event(item: MergedPayoutCalendarItem) -> CashFlowLadderEvent:
+    flow_type = ExpectedCashFlowType(item.flow_type).value
+    return CashFlowLadderEvent(
+        source_kind=CashFlowLadderSource(item.source_kind.value),
+        source_id=item.source_id,
+        expected_date=item.expected_date,
+        flow_type=flow_type,
+        component=_event_component(flow_type),
+        account_id=item.account_id,
+        account_name=item.account_name,
+        instrument_id=item.instrument_id,
+        instrument_name=item.instrument_name,
+        expected_net_amount=item.expected_net_amount,
+        is_approximate=item.is_approximate,
+        source=item.manual_source or item.provider or item.source_kind.value,
+        provider=item.provider,
+        provider_instrument_uid=item.provider_instrument_uid,
+        provider_identity_key=item.provider_identity_key,
+        reconciliation_id=item.reconciliation_id,
+        counting_decision=item.counting_decision,
+        linked_manual_id=item.linked_manual_id,
+        linked_provider_payout_id=item.linked_provider_payout_id,
+        source_as_of_date=item.source_as_of_date,
+        is_confirmed=item.is_confirmed,
+        expected_tax_amount=item.expected_tax_amount,
+    )
 
 
 def _window(
@@ -184,6 +241,7 @@ def build_cash_flow_ladder(
     *,
     forecast_version: str = "v1",
     current: bool = False,
+    from_date: date | None = None,
 ) -> CashFlowLadderResult:
     """Build a twelve-month ladder and deterministic upcoming-event windows."""
     month = session.get(ReportingMonth, reporting_month_id)
@@ -194,47 +252,28 @@ def build_cash_flow_ladder(
         raise ValueError("forecast_version must not be empty")
 
     as_of_date = month.snapshot_date
+    start = from_date or as_of_date
     merged = merged_payout_calendar(
         session,
         reporting_month_id=reporting_month_id,
         forecast_version=version,
+        from_date=start if start != as_of_date else None,
         current=current,
     )
-    events: list[CashFlowLadderEvent] = []
-    for calendar_month in merged:
-        for item in calendar_month.items:
-            flow_type = ExpectedCashFlowType(item.flow_type).value
-            events.append(
-                CashFlowLadderEvent(
-                    source_kind=CashFlowLadderSource(item.source_kind.value),
-                    source_id=item.source_id,
-                    expected_date=item.expected_date,
-                    flow_type=flow_type,
-                    component=_event_component(flow_type),
-                    account_id=item.account_id,
-                    account_name=item.account_name,
-                    instrument_id=item.instrument_id,
-                    instrument_name=item.instrument_name,
-                    expected_net_amount=item.expected_net_amount,
-                    is_approximate=item.is_approximate,
-                    source=item.manual_source or item.provider or item.source_kind.value,
-                    provider=item.provider,
-                    provider_instrument_uid=item.provider_instrument_uid,
-                    provider_identity_key=item.provider_identity_key,
-                    reconciliation_id=item.reconciliation_id,
-                    counting_decision=item.counting_decision,
-                    linked_manual_id=item.linked_manual_id,
-                    linked_provider_payout_id=item.linked_provider_payout_id,
-                    source_as_of_date=item.source_as_of_date,
-                )
-            )
+    events = [_event(item) for bucket in merged for item in bucket.items]
 
-    deposit_rows = session.execute(
-        select(DepositSnapshot, Account.name)
-        .join(Account, DepositSnapshot.account_id == Account.id)
-        .where(DepositSnapshot.reporting_month_id == reporting_month_id)
-        .order_by(DepositSnapshot.id)
-    ).all()
+    # A draft may have a future snapshot. Its rate and balance cannot support
+    # an estimate that starts before the observation.
+    deposit_rows = (
+        session.execute(
+            select(DepositSnapshot, Account.name)
+            .join(Account, DepositSnapshot.account_id == Account.id)
+            .where(DepositSnapshot.reporting_month_id == reporting_month_id)
+            .order_by(DepositSnapshot.id)
+        ).all()
+        if start >= as_of_date
+        else []
+    )
     deposit_interest = RubleAmount(
         sum(snapshot.expected_monthly_interest_kopecks for snapshot, _ in deposit_rows)
     )
@@ -247,7 +286,7 @@ def build_cash_flow_ladder(
 
     ladder_months: list[CashFlowLadderMonth] = []
     for offset in range(12):
-        year, month_number = _month_add(as_of_date.year, as_of_date.month, offset)
+        year, month_number = _month_add(start.year, start.month, offset)
         items = tuple(by_month.get((year, month_number), ()))
         amounts = {
             "coupon": sum(
@@ -287,9 +326,15 @@ def build_cash_flow_ladder(
         )
 
     warnings: list[str] = []
-    if any(bucket.actual_attribution_coverage == "unknown" for bucket in merged):
+    # Explicit periods carry dates so a year-wide caveat won't be shown for
+    # a 14/30-day selection that does not contain the unresolved payment.
+    if from_date is None and any(
+        bucket.actual_attribution_coverage == "unknown" for bucket in merged
+    ):
         warnings.append(INCOMPLETE_PAYOUT_WARNING)
-    if deposit_rows:
+    if start < as_of_date:
+        warnings.append("Снимок позже начала периода. Оценка процентов недоступна.")
+    elif deposit_rows:
         warnings.append(
             "Проценты по вкладам — приблизительная оценка по снимкам выбранного месяца; "
             "срок и изменение ставки не моделируются."
@@ -299,16 +344,64 @@ def build_cash_flow_ladder(
             "Оценка процентов по вкладам недоступна: в выбранном месяце нет снимков вкладов."
         )
 
+    period = None
+    if from_date is not None:
+        # Reuse C04's calendar within the original year. For older snapshots
+        # extend just this read to include later manual plans in a single pass.
+        source_end = _one_year_after(as_of_date)
+        earlier = (
+            merged_payout_calendar(
+                session,
+                reporting_month_id=reporting_month_id,
+                forecast_version=version,
+                before_date=start if start > source_end else None,
+                current=current,
+            )
+            if start > as_of_date
+            else ()
+        )
+        checked = None
+        if current:
+            checked = session.scalar(
+                select(func.max(CurrentPayoutForecast.checked_at))
+                .join(PositionSnapshot, PositionSnapshot.id == CurrentPayoutForecast.position_id)
+                .where(
+                    PositionSnapshot.reporting_month_id == reporting_month_id,
+                    CurrentPayoutForecast.forecast_version == version,
+                    CurrentPayoutForecast.position_quantity == PositionSnapshot.quantity,
+                )
+            )
+        period = PayoutPeriod(
+            from_date=start,
+            to_date=_one_year_after(start),
+            source_to_date=source_end,
+            last_checked_at=checked,
+            unknown_months=tuple(
+                f"{row.year:04}-{row.month:02}"
+                for row in merged
+                if row.actual_attribution_coverage == "unknown"
+            ),
+            unresolved_dates=tuple(day for row in merged for day in row.unresolved_dates),
+            earlier_unresolved_dates=tuple(
+                day for row in earlier for day in row.unresolved_dates if day < start
+            ),
+            passive_income=RubleAmount(sum(row.passive_net.kopecks for row in merged)),
+            redemption_principal=RubleAmount(sum(row.redemption.kopecks for row in merged)),
+            deposit_interest=RubleAmount(
+                sum(row.deposit_interest.kopecks for row in ladder_months)
+            ),
+            final_month_items=tuple(by_month.get(_month_add(start.year, start.month, 12), ())),
+            earlier_items=tuple(
+                _event(item) for row in earlier for item in row.items if item.expected_date < start
+            ),
+        )
     return CashFlowLadderResult(
         as_of_date=as_of_date,
+        period=period,
         forecast_version=version,
         months=tuple(ladder_months),
-        upcoming_14_days=_window(
-            all_events, as_of_date=as_of_date, days=14, deposit_rows=deposit_rows
-        ),
-        upcoming_30_days=_window(
-            all_events, as_of_date=as_of_date, days=30, deposit_rows=deposit_rows
-        ),
+        upcoming_14_days=_window(all_events, as_of_date=start, days=14, deposit_rows=deposit_rows),
+        upcoming_30_days=_window(all_events, as_of_date=start, days=30, deposit_rows=deposit_rows),
         warnings=tuple(warnings),
     )
 
