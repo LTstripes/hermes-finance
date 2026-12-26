@@ -15,7 +15,7 @@ import {
   UiV2WidgetState,
 } from "../UiV2StateBlocks";
 import { fromKopecks, toKopecks } from "../../lib/money";
-import { comparisonFor } from "../spendingComparison";
+import { comparisonFor, comparisonPercent } from "../spendingComparison";
 import { MonthChange, MonthlyBreakdown } from "./MonthSummary";
 import { ReserveCard } from "./ReserveCard";
 import { CategoryTrendChart } from "./CategoryTrendChart";
@@ -173,6 +173,7 @@ function MonthCategories({
           {categories.map((category) => {
             const open = String(category.id) === selected;
             const difference = delta(category);
+            const percentage = comparisonPercent(category);
             return (
               <div key={category.id}>
                 <button
@@ -202,7 +203,7 @@ function MonthCategories({
                         difference === null || difference === 0n ? undefined : difference > 0n
                       }
                     >
-                      {difference !== null && (!percent || category.delta_percent !== null) && (
+                      {difference !== null && (!percent || percentage !== null) && (
                         <i aria-hidden="true">
                           <i
                             style={{
@@ -212,11 +213,7 @@ function MonthCategories({
                         </i>
                       )}
                       {percent
-                        ? category.delta_percent === null ||
-                          !category.average_3m ||
-                          toKopecks(category.average_3m.amount) === 0n
-                          ? "Нет базы"
-                          : formatPercent(category.delta_percent, { signed: true })
+                        ? formatPercent(percentage, { signed: true, empty: "Нет базы" })
                         : difference === null
                           ? "—"
                           : formatMoneyDelta(fromKopecks(difference))}

@@ -1,5 +1,12 @@
-import type { SpendingComparison, SpendingMonth } from "../api/spending";
+import type { CategoryAmount, SpendingComparison, SpendingMonth } from "../api/spending";
+import { toKopecks } from "../lib/money";
 import { spendingComparisonNote } from "./uiV2Copy";
+
+// The server uses the unrounded mean. A fraction of a kopeck can display as zero.
+export function comparisonPercent(row: SpendingComparison | CategoryAmount) {
+  const average = "average_total" in row ? row.average_total : row.average_3m;
+  return average && toKopecks(average.amount) !== 0n ? row.delta_percent : null;
+}
 
 export function comparisonNote(data: SpendingMonth, sample: SpendingComparison) {
   const accounts = sample.months.some((m) => !m.same_accounts);

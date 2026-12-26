@@ -1291,6 +1291,25 @@ it("uses only comparable months and suppresses the percentage for unrelated acco
   expect(spending).not.toHaveTextContent("%");
 });
 
+it.each([null, "29900.00"])(
+  "hides spending change %s when the visible average is zero",
+  async (delta) => {
+    const { mount, state } = setup();
+    const sample = state.spending.comparison;
+    Object.assign(state.spending, { total: rub("1"), known_subtotal: rub("1") });
+    Object.assign(sample, {
+      average_total: rub("0.00"),
+      delta_percent: delta,
+      months: ["2031-04", "2031-05", "2031-06"].map((month) => ({ ...sample.months[0], month })),
+    });
+    mount();
+    const spending = await screen.findByRole("link", { name: /Расходы Нет базы для %/ });
+    expect(spending).toHaveTextContent("за 3 мес.");
+    expect(spending).toHaveTextContent("1 ₽");
+    expect(spending).not.toHaveTextContent(/29\s?900/);
+  },
+);
+
 it("keeps a partial spending month out of the comparison", async () => {
   const { mount, state } = setup();
   Object.assign(state.spending, { total: null, processing_count: 1 });

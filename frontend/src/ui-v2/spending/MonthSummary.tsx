@@ -14,7 +14,7 @@ import {
 import { fromKopecks, moneySharePercent, rub, toKopecks } from "../../lib/money";
 import { MetricStrip } from "../MetricStrip";
 import sheet from "../ReportSheet.module.css";
-import { comparisonFor, comparisonNote } from "../spendingComparison";
+import { comparisonFor, comparisonNote, comparisonPercent } from "../spendingComparison";
 import { spendingMonthForm } from "../uiV2Copy";
 import { moneyText } from "../valueFormat";
 import {
@@ -77,7 +77,7 @@ function Sample({ data, sample }: { data: SpendingMonth; sample: SpendingCompari
           К среднему{" "}
           <strong>
             {totalChange(data.total.amount, sample)} ·{" "}
-            {formatPercent(sample.delta_percent, { signed: true, empty: "нет базы для %" })}
+            {formatPercent(comparisonPercent(sample), { signed: true, empty: "нет базы для %" })}
           </strong>
         </div>
       )}
@@ -222,6 +222,7 @@ export function MonthlyBreakdown({
       ? moneySharePercent(mandatory.amount, data.total.amount)
       : null;
   const sample = comparisonFor(data);
+  const percent = sample && comparisonPercent(sample);
   const review = `${analysisPath}?month=${month}`;
   const banks = new Set(data.statement_coverage?.map((item) => item.source)).size;
   const arrow = <span aria-hidden="true">›</span>;
@@ -244,8 +245,8 @@ export function MonthlyBreakdown({
               <span className={styles.badge}>Известная часть</span>
             ) : sample ? (
               <>
-                <span className={styles.change} data-down={sample.delta_percent?.startsWith("-")}>
-                  {formatPercent(sample.delta_percent, { signed: true, empty: "Нет базы для %" })}
+                <span className={styles.change} data-down={percent?.startsWith("-")}>
+                  {formatPercent(percent, { signed: true, empty: "Нет базы для %" })}
                 </span>{" "}
                 к среднему за {sample.months.length} мес.
               </>

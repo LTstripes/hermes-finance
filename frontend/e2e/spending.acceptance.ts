@@ -1087,3 +1087,60 @@ month: ${selected}
   await expect(all).toContainText("900 ₽");
   await expect(page.getByRole("button", { name: /Разобрать операцию/ })).toHaveCount(2);
 });
+
+test("spending: zero and sub-kopeck averages keep the sample and ruble changes", async ({
+  page,
+}) => {
+  // Net expenses in RUB: 0, 0, 0, 0.01, 1. The last mean is one third of a kopeck.
+  for (const [number, last, amount] of [
+    ["01", "31", "1"],
+    ["02", "29", "1"],
+    ["03", "31", "1"],
+    ["04", "30", "1.01"],
+    ["05", "31", "2"],
+  ]) {
+    const statement = {
+      name: `Statement 01.${number}.2016 - ${last}.${number}.2016.csv`,
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        [
+          header.join(","),
+          bankRow(`01.${number}.2016`, "Покупка", amount),
+          bankRow(`02.${number}.2016`, "Возврат", "1", "Продукты", "Пополнение"),
+        ].join("\n"),
+      ),
+    };
+    const preview = await page.request.post("/api/spending/preview", {
+      multipart: { month: `2016-${number}`, statement },
+    });
+    const { preview_id, exceptions } = await preview.json();
+    const { fingerprint, ordinal } = exceptions[0];
+    const url = `/api/spending/preview/${preview_id}`;
+    const resolved = await page.request.post(`${url}/decisions`, {
+      data: { choices: [{ fingerprint, ordinal, action: "refund", category: "Продукты" }] },
+    });
+    expect(resolved.ok()).toBe(true);
+    expect((await page.request.post(`${url}/apply`, { data: {} })).ok()).toBe(true);
+  }
+  for (const [month, percent, delta] of [
+    ["2016-04", null, "+0,01 ₽"],
+    ["2016-05", "29900.00", "+1 ₽"],
+  ] as const) {
+    const sample = (await (await page.request.get(`/api/spending/months/${month}`)).json())
+      .comparison;
+    expect(sample.average_total.amount).toBe("0.00");
+    expect(sample.delta_percent).toBe(percent);
+    await page.goto(`/v2/spending?month=${month}`);
+    const total = page.getByRole("button", { name: /Расходы в (апреле|мае)/ });
+    await expect(total).toContainText("Нет базы для %");
+    await expect(total).toContainText("за 3 мес.");
+    await expect(page.getByText(/Изменение итога/)).toContainText(delta);
+    await total.press("Enter");
+    await expect(page.getByRole("dialog")).toContainText(`${delta} · нет базы для %`);
+    await page.keyboard.press("Escape");
+    await expect(total).toBeFocused();
+    await page.getByRole("button", { name: "%", exact: true }).click();
+    await expect(page.getByRole("button", { name: /^Продукты/ })).toContainText("Нет базы");
+    await expect(page.locator("body")).not.toContainText(/29\s?900/);
+  }
+});
