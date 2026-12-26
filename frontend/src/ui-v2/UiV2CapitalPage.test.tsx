@@ -24,7 +24,6 @@ import {
   uiV2Months,
 } from "../test/uiV2Fixtures";
 import UiV2CapitalPage from "./UiV2CapitalPage";
-import type { SavingsAtDate } from "../api/incomeRoutes";
 
 function LocationProbe() {
   const location = useLocation();
@@ -123,9 +122,13 @@ async function showHolding(testId: string) {
 function setup(path = "/v2/capital") {
   const client = createQueryClient();
   const reads: string[] = [];
+  const savings: import("../api/incomeRoutes").SavingsAtDate = {
+    as_of: "2031-07-31",
+    records: [],
+  };
   const state = {
     investments: investmentResultsFixture({ reportingMonthId: 7, scopes: ["account:3"] }),
-    savings: { as_of: "2031-07-31", records: [] } as SavingsAtDate,
+    savings,
     months: uiV2Months,
     brokerMonths: [] as BrokerMonthReadback[],
     comparison: makeUiV2Comparison(),
@@ -658,6 +661,19 @@ it("switches the composition window and mode over closed reports with visible ga
   fireEvent.click(screen.getByRole("button", { name: "История" }));
   expect(screen.getByTestId("capital-composition")).toHaveAttribute("data-point-count", "2");
   expect(screen.getByRole("button", { name: "Доли" })).toHaveAttribute("aria-pressed", "true");
+});
+
+it("waits for the touch click before scrolling to avoid activating a row under the sector", async () => {
+  const { mount } = setup("/v2/capital?composition=snapshot");
+  mount();
+  const snapshot = await screen.findByTestId("capital-snapshot");
+  const sector = snapshot.querySelectorAll("circle")[0];
+  const heading = screen.getByRole("heading", { name: "Счета и позиции" });
+  fireEvent.pointerUp(sector, { button: 0, pointerType: "touch" });
+  expect(heading).not.toHaveFocus();
+  fireEvent.click(sector);
+  expect(heading).toHaveFocus();
+  expect(screen.getByText("Фильтр: Деньги")).toBeVisible();
 });
 
 it.each(["missing account", "unallocated", "absent base", "unknown coverage", "partial source"])(

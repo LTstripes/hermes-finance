@@ -78,6 +78,7 @@ function AllocationLegend({
               const start = offset;
               offset += length;
               return (
+                // biome-ignore lint/a11y/noStaticElementInteractions: The legend buttons provide keyboard access to these same sectors.
                 <circle
                   key={key}
                   cx="100"
@@ -92,9 +93,7 @@ function AllocationLegend({
                   strokeWidth={current?.key === key ? 30 : 25}
                   onPointerEnter={bind(index).onPointerEnter}
                   onPointerLeave={dismiss}
-                  onPointerUp={(event) => {
-                    if (event.button === 0) showPositions(key);
-                  }}
+                  onClick={() => showPositions(key)}
                 />
               );
             })}
