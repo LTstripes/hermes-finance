@@ -1,5 +1,4 @@
 import type { CashFlowLadder, CashFlowLadderEvent, ReportingMonth } from "../api/types";
-import { formatDate } from "../lib/format";
 import { moneyText } from "./valueFormat";
 
 export type PayoutRange = 14 | 30 | 12;
@@ -101,7 +100,7 @@ export function eventStatus(
   item: Pick<
     CashFlowLadderEvent,
     "expected_date" | "expected_tax_amount" | "is_confirmed" | "is_approximate"
-  > & { source_as_of_date?: string | null },
+  >,
   today: string,
 ) {
   return [
@@ -113,7 +112,6 @@ export function eventStatus(
           ? "Оценка"
           : "План",
     item.expected_tax_amount ? `Налог ${moneyText(item.expected_tax_amount)}` : "Налог неизвестен",
-    item.source_as_of_date && `Источник от ${formatDate(item.source_as_of_date)}`,
   ]
     .filter(Boolean)
     .join(" · ");

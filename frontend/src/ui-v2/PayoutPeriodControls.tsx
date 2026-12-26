@@ -90,10 +90,14 @@ export function PayoutDates({
             ? ` · Последняя проверка Т-Инвест ${formatDate(period.last_checked_at)}`
             : " · Дата проверки Т-Инвест неизвестна")}
       </span>
+      {selection.report && !selection.historical && (
+        <span>В текущий прогноз входят события после даты закрытия.</span>
+      )}
       {outside && period && (
         <span>
-          График Т-Инвест до {formatDate(lastDay(period.source_to_date))} включительно. За весь
-          период известна только часть выплат.
+          {from >= period.source_to_date
+            ? `Срок прогноза по снимку истёк ${formatDate(lastDay(period.source_to_date))}. Актуальные выплаты неизвестны.`
+            : `Горизонт источника до ${formatDate(lastDay(period.source_to_date))} включительно. Дальше видны только сохранённые выплаты.`}
         </span>
       )}
       {unresolved && <span>Часть выплат требует сверки с поступлениями.</span>}

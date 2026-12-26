@@ -569,7 +569,7 @@ def test_payout_view_date_keeps_closed_snapshot_and_matches_both_reads(client: T
     for day, count in [("2031-03-15", 1), ("2031-03-16", 0), ("2031-02-28", 1)]:
         params = {"from_date": day}
         view = client.get(f"{url}/income-plan-overview", params=params).json()
-        ladder = client.get(f"{url}/cash-flow-ladder?current=true", params=params).json()
+        ladder = client.get(f"{url}/cash-flow-ladder?current=true&from_date={day}").json()
         calendar = client.get(f"{calendar_url}&current=true&from_date={day}").json()
         assert view["summary"] == before["summary"]
         assert view["ladder"] == ladder

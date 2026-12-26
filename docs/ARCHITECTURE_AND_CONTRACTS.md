@@ -16758,9 +16758,34 @@ as the reader approaches that part of the page.
 
 `GET /api/months/{month_id}/income-plan-overview` returns the planning summary
 and cash-flow ladder for one forecast version in one committed SQLite snapshot.
-Both use the same merged payout calendar. The individual summary and ladder
-endpoints remain available for independent reads and retries. The income page
-starts the latest closed month's overview and total income as its route loads.
+The individual summary and ladder endpoints remain available for independent
+reads and retries. The income page starts the latest closed month's overview
+and total income as its route loads.
+
+The optional `from_date` on the overview and `cash-flow-ladder` GETs selects
+the first day of the payout view. It never changes C04, `as_of_date`, the
+quantity snapshot, tax or receipt evidence. Omitting it preserves the original
+snapshot-based ladder. C04 and the ladder reuse C9 for identical dates. A
+shifted window reads the selected interval and the original schedule in the
+same committed snapshot. The calendar uses the same C9 interval and forecast
+version. Changing the view does not refresh providers or write anything.
+
+With an explicit start the ladder returns `period`. Its `to_date` is the
+exclusive rolling-year boundary. The 14- and 30-day windows also exclude their
+upper bounds. The UI displays the preceding day as the inclusive end date.
+The annual dated totals include `final_month_items` from a possible thirteenth
+calendar month. Deposit estimates cover the twelve ladder buckets separately.
+An interval starting before the selected snapshot cannot use its deposit
+estimate. Unsettled plans before the selected start in the original schedule
+are listed in `earlier_items`, outside all selected totals.
+
+`source_to_date` is the exclusive boundary of the original snapshot year.
+Neither that boundary nor the most recent matching position check in
+`last_checked_at` proves full coverage. `unknown_months` reflects C9's
+attribution gaps. `is_confirmed` describes the plan only. An unknown
+`expected_tax_amount` stays null. The chosen forecast, origin and horizon
+travel with the route in `forecast`, `payoutStart` and `payoutRange`.
+`payoutMonth` preserves the detailed month within the calendar.
 
 <a id="returns-month-projection-reuse"></a>
 ### Returns and Month projection reuse

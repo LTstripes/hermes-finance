@@ -183,7 +183,15 @@ function PaymentRows({
                   fallback={item.short_name ?? "Без названия"}
                 />
                 <small>{item.account_name}</small>
-                <small>{eventStatus(item, localDay())}</small>
+                <small
+                  title={
+                    item.source_as_of_date
+                      ? `Источник от ${formatDate(item.source_as_of_date)}`
+                      : undefined
+                  }
+                >
+                  {eventStatus(item, localDay())}
+                </small>
               </td>
               <td>
                 {payoutKindLabel(item.flow_type)}
@@ -322,7 +330,7 @@ export function PayoutCalendar({
     const title = formatMonth(row.year, row.month);
     const entry = calendarByKey.get(keyOf(row));
     const deposit = "deposit_interest" in row ? row.deposit_interest : null;
-    const paid = entry?.passive_net;
+    const paid = entry?.items.length ? entry.passive_net : null;
     return {
       key: keyOf(row),
       label: title,
@@ -333,7 +341,7 @@ export function PayoutCalendar({
           <b>{title}</b>
           <strong>{paid ? `≈ ${moneyText(paid)} по датам` : "Нет датированных выплат"}</strong>
           {deposit && estimates && <span>Вклады без даты · ≈ {moneyText(deposit)}</span>}
-          {entry && <span>Возврат капитала · {moneyText(entry.redemption)}</span>}
+          {!!entry?.items.length && <span>Возврат капитала · {moneyText(entry.redemption)}</span>}
           {entry?.actual_attribution_coverage === "unknown" && <span>Известная часть</span>}
         </>
       ),
@@ -344,16 +352,16 @@ export function PayoutCalendar({
     : short
       ? window?.deposit_interest_estimate && [window.deposit_interest_estimate]
       : ladder?.months.map((row) => row.deposit_interest);
-  const datedIncome = broader
-    ? calendar.map((entry) => entry.passive_net)
-    : calendar.flatMap((entry) => [entry.coupon, entry.dividend]);
-  const redemptions = calendar.map((entry) => entry.redemption);
-  const unknown = short
-    ? info?.missing || (partial && !dated.length)
-    : !calendar.some((entry) => entry.items.length) &&
-      (info?.missing ||
-        !ladder?.period?.last_checked_at ||
-        calendar.some((entry) => entry.actual_attribution_coverage === "unknown"));
+  const datedIncome = window
+    ? [window.passive_income]
+    : broader
+      ? calendar.map((entry) => entry.passive_net)
+      : calendar.flatMap((entry) => [entry.coupon, entry.dividend]);
+  const redemptions = window
+    ? [window.redemption_principal]
+    : calendar.map((entry) => entry.redemption);
+  const unknown = short ? !dated.length : !calendar.some((entry) => entry.items.length);
+  const separateEstimate = window?.deposit_estimates?.some((row) => !row.included_in_forecast);
   const range = ladder?.months;
   const coverage = range?.length
     ? formatMonth(range[0].year, range[0].month) +
@@ -367,30 +375,16 @@ export function PayoutCalendar({
         {(!short || window) && (
           <div>
             <dt>{short || broader ? "Доход по датам" : "Прогноз дохода · купоны и дивиденды"}</dt>
-            <dd
-              title={
-                unknown
-                  ? undefined
-                  : short
-                    ? window
-                      ? moneyText(window.passive_income)
-                      : undefined
-                    : calendarTotal(datedIncome)
-              }
-            >
-              {unknown
-                ? "—"
-                : short
-                  ? window
-                    ? `≈ ${wholeMoneyText(window.passive_income)}`
-                    : "—"
-                  : `≈ ${calendarTotal(datedIncome, true)}`}
+            <dd title={unknown ? undefined : calendarTotal(datedIncome)}>
+              {unknown ? "—" : `≈ ${calendarTotal(datedIncome, true)}`}
             </dd>
           </div>
         )}
         {ladder && (
           <div>
-            <dt>Вклады · оценка без даты</dt>
+            <dt>
+              {separateEstimate ? "Вклады · добавлено к прогнозу" : "Вклады · оценка без даты"}
+            </dt>
             <dd title={deposits?.length ? calendarTotal(deposits) : undefined}>
               {deposits?.length ? `≈ ${calendarTotal(deposits, true)}` : "—"}
             </dd>
@@ -399,33 +393,33 @@ export function PayoutCalendar({
         {(!short || window) && (
           <div>
             <dt>Возврат номинала · не доход</dt>
-            <dd
-              title={
-                unknown
-                  ? undefined
-                  : short
-                    ? window
-                      ? moneyText(window.redemption_principal)
-                      : undefined
-                    : calendarTotal(redemptions)
-              }
-            >
-              {unknown
-                ? "—"
-                : short
-                  ? wholeMoneyText(window?.redemption_principal, "—")
-                  : calendarTotal(redemptions, true)}
+            <dd title={unknown ? undefined : calendarTotal(redemptions)}>
+              {unknown ? "—" : calendarTotal(redemptions, true)}
             </dd>
           </div>
         )}
       </dl>
-      {short && window && info?.income && (
-        <div className={styles.rank}>
-          <strong>{unknown ? "Только оценка процентов по вкладам" : "Прогноз дохода"}</strong>
-          <strong title={moneyText(info.income)}>≈ {wholeMoneyText(info.income)}</strong>
-        </div>
+      {separateEstimate && (
+        <p className="muted tiny">
+          Для счетов с процентами по датам оценку повторно не прибавляем.
+        </p>
       )}
-      {ladder && !hasSnapshots && <p className="muted tiny">{noDepositSnapshots}</p>}
+      {short &&
+        window &&
+        info?.income &&
+        window.deposit_estimates?.some((row) => row.included_in_forecast) && (
+          <div className={styles.rank}>
+            <strong>{unknown ? "Только оценка процентов по вкладам" : "Прогноз дохода"}</strong>
+            <strong title={moneyText(info.income)}>≈ {wholeMoneyText(info.income)}</strong>
+          </div>
+        )}
+      {ladder && !hasSnapshots && (
+        <p className="muted tiny">
+          {info && info.from < ladder.as_of_date
+            ? "Снимок позже начала периода. Оценка процентов недоступна."
+            : noDepositSnapshots}
+        </p>
+      )}
       {!short && coverage && estimates && (
         <p className="muted tiny">Оценка по вкладам · {coverage} · при неизменных условиях</p>
       )}

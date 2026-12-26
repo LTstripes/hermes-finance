@@ -16,7 +16,7 @@ export function hasDepositSnapshots(ladder: CashFlowLadder | null | undefined) {
   );
 }
 
-export function hasDatedInterest(month: CashFlowLadderMonth) {
+export function hasDatedInterest(month: Pick<CashFlowLadderMonth, "items">) {
   return month.items.some(
     (row) => row.component === "deposit_interest" || row.flow_type === "interest",
   );
@@ -24,7 +24,7 @@ export function hasDatedInterest(month: CashFlowLadderMonth) {
 
 // The server's monthly forecast substitutes the deposit estimate for all dated
 // interest. For the dates series use only calendar events, excluding principal.
-export function datedMonthlyIncome(month: CashFlowLadderMonth) {
+export function datedMonthlyIncome(month: Pick<CashFlowLadderMonth, "items">) {
   return rub(
     fromKopecks(
       month.items.reduce(

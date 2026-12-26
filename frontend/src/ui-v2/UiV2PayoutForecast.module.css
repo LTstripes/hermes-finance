@@ -80,6 +80,14 @@
   min-width: 0;
 }
 
+.overview > p {
+  margin: 8px 0 14px;
+}
+
+.calendarGrid details > summary {
+  padding-block: 8px;
+}
+
 .heading {
   display: flex;
   flex-wrap: wrap;

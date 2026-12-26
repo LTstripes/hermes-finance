@@ -260,12 +260,18 @@ def build_cash_flow_ladder(
     )
     events = [_event(item) for bucket in merged for item in bucket.items]
 
-    deposit_rows = session.execute(
-        select(DepositSnapshot, Account.name)
-        .join(Account, DepositSnapshot.account_id == Account.id)
-        .where(DepositSnapshot.reporting_month_id == reporting_month_id)
-        .order_by(DepositSnapshot.id)
-    ).all()
+    # A draft may have a future snapshot. Its rate and balance cannot support
+    # an estimate that starts before the observation.
+    deposit_rows = (
+        session.execute(
+            select(DepositSnapshot, Account.name)
+            .join(Account, DepositSnapshot.account_id == Account.id)
+            .where(DepositSnapshot.reporting_month_id == reporting_month_id)
+            .order_by(DepositSnapshot.id)
+        ).all()
+        if start >= as_of_date
+        else []
+    )
     deposit_interest = RubleAmount(
         sum(snapshot.expected_monthly_interest_kopecks for snapshot, _ in deposit_rows)
     )
@@ -320,7 +326,9 @@ def build_cash_flow_ladder(
     warnings: list[str] = []
     if any(bucket.actual_attribution_coverage == "unknown" for bucket in merged):
         warnings.append(INCOMPLETE_PAYOUT_WARNING)
-    if deposit_rows:
+    if start < as_of_date:
+        warnings.append("Снимок позже начала периода. Оценка процентов недоступна.")
+    elif deposit_rows:
         warnings.append(
             "Проценты по вкладам — приблизительная оценка по снимкам выбранного месяца; "
             "срок и изменение ставки не моделируются."

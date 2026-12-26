@@ -212,7 +212,27 @@ previews and actual payout reconciliation retain their existing authority.
 
 В деталях ожидаемого дивиденда объявленная сумма сравнивается со стоимостью покупки оставшихся акций по FIFO и с последней сопоставимой рыночной оценкой на дату снимка. Для каждой базы нужны тот же счёт и количество. Проценты относятся к одной выплате. Дата оценки и дата количества показаны отдельно. Для свежих данных выберите «Проверить в Т-Инвестициях». Для купона и полученной выплаты также можно посмотреть долю к подтверждённой стоимости покупки и долю к рыночной оценке на указанную дату. Сравниваются позиции на одном счёте в одной валюте. Отдельная комиссия исключена. Учёт НКД в покупке и рыночной оценке показывается раздельно. При недоказанном составе суммы покупки процент относится к подтверждённой сумме сделки с пометкой о неизвестном учёте НКД. У каждой выплаты видны её статус и доступность данных для расчёта.
 
-Under **Доходы → Выплаты**, the saved calendar keeps all dated income and principal repayments in the rolling year starting on the snapshot date. The last partial month remains selectable even if the year spans thirteen calendar months. The ladder supplies estimates for its own twelve monthly buckets only. Dated interest and monthly deposit estimates stay separate where they may overlap. An absent deposit snapshot is distinct from a known zero rate. The 30-day view uses the backend window with its exclusive upper bound and account-level estimate exclusions. The selected month or 30-day view survives a visit to a linked instrument. Concentration and largest payers use the report's twelve-month schedule. The caveat names the snapshot date and tax limitation. Without an explicit month, the page selects the latest CLOSED report; invalid explicit month parameters never fall back silently. **Требует внимания** lists missing mappings, conflicts, incomplete or unavailable forecasts; the last forecast date comes from backend evidence and stays explicitly unknown when absent. Failed reloads retain the previously loaded calendar and its date in the same month/version. **Обновить прогноз Т-Инвест** uses eligible saved positions from the latest CLOSED snapshot or the selected DRAFT. It shows the quantity date, last successful check and position-specific issues. A verified calendar with no events is a valid result. The latest CLOSED page opens the current reference forecast by default and links to the forecast saved at Close. Current Income planning and the cash-flow ladder use the reference schedule. **Перечитать календарь** reloads saved data locally; provider preview, explicit selected-row Apply, diagnostics and manual editing live in the one-click disclosure. Monthly broker statements and payout PDFs are uploaded only through the Month workspace's **Брокерские выписки** intake. The forecast page retains its separate multi-month statement preview and selected-row apply at #statement-import; this route is not a second monthly upload point. The importer keeps its explicit month scope and CLOSED protection.
+Under **Доходы → Выплаты**, the latest CLOSED reference forecast starts on
+the browser's local day by default. Opening an archived forecast starts on the
+report's snapshot date. **От сегодня** and **От даты отчёта** change only the
+viewing interval. Both pages display its first and last calendar days, the source
+snapshot and available evidence of freshness. Overdue plans without evidence
+of receipt remain available separately. A confirmed plan or a past due date
+does not establish payment. An empty schedule with uncertain coverage has no
+known amount. Any part of the interval beyond the saved forecast horizon is flagged.
+
+The Income overview defaults to 30 days and shows up to five nearest dated
+payments. **Все выплаты** opens the same forecast, start and range. Both views
+total the entire selection and keep principal separate. The 14- and 30-day
+windows count the first day and use the backend's account-level exclusions for
+estimated interest. The standalone calendar defaults to a rolling year. Its
+last partial month remains selectable even if the year spans thirteen calendar
+months. The ladder supplies estimates for its own twelve monthly buckets only.
+Dated interest and monthly deposit estimates stay separate where they may
+overlap. An absent deposit snapshot is distinct from a known zero rate. Explicit
+selections survive navigation between views and a visit to a linked instrument.
+
+Concentration and largest payers use the report's twelve-month schedule. The caveat names the snapshot date and tax limitation. Without an explicit month, the page selects the latest CLOSED report; invalid explicit month parameters never fall back silently. **Требует внимания** lists missing mappings, conflicts, incomplete or unavailable forecasts; the last forecast date comes from backend evidence and stays explicitly unknown when absent. Failed reloads retain the previously loaded calendar and its date in the same month/version. **Обновить прогноз Т-Инвест** uses eligible saved positions from the latest CLOSED snapshot or the selected DRAFT. It shows the quantity date, last successful check and position-specific issues. A verified calendar with no events is a valid result. The latest CLOSED page opens the current reference forecast by default and links to the forecast saved at Close. Current Income planning and the cash-flow ladder use the reference schedule. **Перечитать календарь** reloads saved data locally; provider preview, explicit selected-row Apply, diagnostics and manual editing live in the one-click disclosure. Monthly broker statements and payout PDFs are uploaded only through the Month workspace's **Брокерские выписки** intake. The forecast page retains its separate multi-month statement preview and selected-row apply at #statement-import; this route is not a second monthly upload point. The importer keeps its explicit month scope and CLOSED protection.
 
 Start with the selected reporting month and its snapshot date. Manual facts, full source documents and provider observations have different authority. The supported source flow is: unchanged original → zero-write Preview → explicit identity/mapping review or durable non-economic journal → strict financial DRAFT Apply → ACK → independent GET → readiness review → explicit Close. A journal Save preserves observations and decisions; it creates no financial positions, cash, income, flows or accepted financial receipt.
 
@@ -776,7 +796,7 @@ keyboard navigation, exact tooltips and drill-downs. Coverage compares actual
 passive income with mandatory expenses in the latest closed month. The panel
 separates actual C03 coverage, projected coverage and the monthly shortfall.
 The passive-income history retains its average and goal lines, month selection
-and sources. The 30-day total separates dated income from estimates included
+and sources. The selected payout total separates dated income from estimates included
 by the backend. Principal stays separate. The monthly forecast uses the ladder's
 snapshot-based estimate in place of dated interest. Its detail states the
 dated amount independently. Overview, payouts, goals, tax/IIS and scenarios

@@ -271,6 +271,34 @@ function payoutMonthLink(calendar: string, month: string) {
   return `${path}?${params}`;
 }
 
+function forecastNote(
+  period: ReturnType<typeof periodInfo> | undefined,
+  snapshot: string | undefined,
+  loading: boolean,
+) {
+  if (!period) return loading ? "Загружаем выплаты…" : "Нет данных";
+  if (period.missing)
+    return period.income ? "Только оценка процентов по вкладам" : "Нет подтверждённого прогноза";
+  const upcoming = period.window;
+  if (!upcoming) return "Без возврата капитала и оценок по вкладам";
+  const dated = `${whole(upcoming.passive_income)} по датам`;
+  if (snapshot && upcoming.from_date < snapshot) return `${dated} · нет снимка на начало периода`;
+  if (upcoming.deposit_estimates?.length === 0) return `${dated} · нет снимков вкладов`;
+  return upcoming.deposit_interest_estimate &&
+    upcoming.deposit_estimates?.some((row) => row.included_in_forecast)
+    ? `${dated} + ≈ ${whole(upcoming.deposit_interest_estimate)} по вкладам`
+    : dated;
+}
+
+function forecastMonths(ladder?: CashFlowLadder) {
+  const months = ladder?.months ?? [];
+  const items = ladder?.period?.final_month_items;
+  if (!items?.length) return months;
+  // Dated payments can spill into a thirteenth month without a deposit estimate.
+  const [year, month] = items[0].expected_date.split("-").map(Number);
+  return [...months, { year, month, items, deposit_interest: null }];
+}
+
 export function IncomeOverview({
   selection,
   calendar,
@@ -300,31 +328,36 @@ export function IncomeOverview({
   const [months, setMonths] = useState<number>(12);
   const window = data?.windows.rolling_12;
   const period = ladder && periodInfo(ladder, selection.range);
-  const upcoming = period?.window;
+  const forecastRows = forecastMonths(ladder);
   const hasSnapshots = hasDepositSnapshots(ladder);
-  const hasInterest = !!ladder?.months.some(hasDatedInterest);
+  const hasInterest = forecastRows.some(hasDatedInterest);
   const expected = period?.income;
   const base = expenseBase(coverage);
   const actualPct = observedCoverage(coverage, history);
   const covering = mode === "coverage";
   const forecast = mode === "forecast";
   const columns: IncomeColumn[] = forecast
-    ? (ladder?.months ?? []).map((row) => {
+    ? forecastRows.map((row) => {
         const label = formatMonth(row.year, row.month);
         const key = `${row.year}-${String(row.month).padStart(2, "0")}`;
-        const dated = datedMonthlyIncome(row);
+        const dated = row.items.length ? datedMonthlyIncome(row) : null;
         const content = (
           <>
             <b>{label}</b>
-            <strong>По датам · {moneyText(dated)}</strong>
-            {hasSnapshots && <span>Проценты без даты · ≈ {moneyText(row.deposit_interest)}</span>}
+            <strong>{dated ? `По датам · ${moneyText(dated)}` : "Нет датированных выплат"}</strong>
+            {hasSnapshots && row.deposit_interest && (
+              <span>Проценты без даты · ≈ {moneyText(row.deposit_interest)}</span>
+            )}
           </>
         );
         return {
           key,
           label,
           tick: shortMonthLabel(row.year, row.month, false),
-          values: [dated.amount, hasSnapshots ? row.deposit_interest.amount : null],
+          values: [
+            dated?.amount ?? null,
+            hasSnapshots ? (row.deposit_interest?.amount ?? null) : null,
+          ],
           content,
           detail: (
             <>
@@ -395,23 +428,7 @@ export function IncomeOverview({
           ) : (
             "—"
           ),
-          note: period?.missing
-            ? expected
-              ? "Только оценка процентов по вкладам"
-              : "Нет подтверждённого прогноза"
-            : upcoming
-              ? whole(upcoming.passive_income) +
-                " по датам" +
-                (upcoming.deposit_estimates?.length === 0
-                  ? " · нет снимков вкладов"
-                  : upcoming.deposit_interest_estimate
-                    ? ` + ≈ ${whole(upcoming.deposit_interest_estimate)} по вкладам`
-                    : "")
-              : expected
-                ? "Без возврата капитала и оценок по вкладам"
-                : ladderLoading
-                  ? "Загружаем выплаты…"
-                  : "Нет данных",
+          note: forecastNote(period, ladder?.as_of_date, ladderLoading),
         },
       ]}
     >
@@ -474,7 +491,11 @@ export function IncomeOverview({
           <UiV2WidgetState title="Нет данных за этот период" />
         )}
         {forecast && ladder && !hasSnapshots && (
-          <p className={styles.caption}>{noDepositSnapshots}</p>
+          <p className={styles.caption}>
+            {period && period.from < ladder.as_of_date
+              ? "Снимок позже начала периода. Оценка процентов недоступна."
+              : noDepositSnapshots}
+          </p>
         )}
         {forecast && hasInterest && hasSnapshots && (
           <p className={styles.caption}>{interestNote}</p>

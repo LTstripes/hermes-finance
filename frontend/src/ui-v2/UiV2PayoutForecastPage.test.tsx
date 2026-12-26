@@ -365,6 +365,55 @@ it("does not call the provider on mount; local calendar loads without preview", 
   expect(screen.getByRole("button", { name: "Проверить выплаты T-Invest" })).toBeInTheDocument();
 });
 
+it("keeps the selected range but starts another saved report on its own date", async () => {
+  show("?month=8&payoutRange=14&payoutStart=today");
+  await screen.findByRole("region", { name: "Основной прогноз" });
+  fireEvent.change(screen.getByLabelText("Отчётный месяц"), { target: { value: "7" } });
+  await waitFor(() => expect(listPayoutCalendar).toHaveBeenLastCalledWith(7, "v1"));
+  expect(await screen.findByRole("button", { name: "14 дней" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(screen.getByRole("button", { name: "От даты отчёта" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+});
+
+it("ignores a late report-date calendar after returning to today", async () => {
+  vi.mocked(getPayoutRefreshStatus).mockResolvedValue({
+    reporting_month_id: 8,
+    positions_changed: 0,
+    items: [],
+  });
+  show("?month=8");
+  await screen.findByRole("table", { name: /^Выплаты/ });
+  let finish!: (rows: Awaited<ReturnType<typeof listPayoutCalendar>>) => void;
+  vi.mocked(listPayoutCalendar)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce([]);
+  fireEvent.click(screen.getByRole("button", { name: "От даты отчёта" }));
+  await waitFor(() =>
+    expect(listPayoutCalendar).toHaveBeenLastCalledWith(8, "v1", undefined, true),
+  );
+  expect(screen.queryByRole("table", { name: /^Выплаты/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "От сегодня" }));
+  await waitFor(() => expect(listPayoutCalendar).toHaveBeenCalledTimes(3));
+  expect(listPayoutCalendar).toHaveBeenLastCalledWith(8, "v1", undefined, true, localDay());
+  await act(async () => finish(structuredClone(calendarFixture) as never));
+  expect(screen.getByRole("button", { name: "От сегодня" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(screen.queryByRole("table", { name: /^Выплаты/ })).toBeNull();
+  expect(previewPayouts).not.toHaveBeenCalled();
+  expect(applyPayouts).not.toHaveBeenCalled();
+});
+
 it("shows payments while status is pending and ignores it after a report change", async () => {
   let finish!: (value: Awaited<ReturnType<typeof getPayoutRefreshStatus>>) => void;
   vi.mocked(getPayoutRefreshStatus)

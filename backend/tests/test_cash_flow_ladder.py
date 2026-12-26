@@ -400,6 +400,9 @@ def test_calendar_period_has_exact_edges_and_no_thirteenth_estimate(tmp_path):
         leap = build_cash_flow_ladder(session, month, from_date=date(2032, 2, 29))
         assert leap.upcoming_30_days.to_date == date(2032, 3, 30)
         assert leap.period.to_date == date(2033, 2, 28)
+        earlier = build_cash_flow_ladder(session, month, from_date=date(2030, 5, 11))
+        assert not earlier.upcoming_30_days.deposit_estimates
+        assert any("Снимок позже" in warning for warning in earlier.warnings)
         assert not session.new and not session.dirty and not session.deleted
     finally:
         session.close()

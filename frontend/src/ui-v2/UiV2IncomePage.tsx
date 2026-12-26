@@ -401,7 +401,16 @@ function EventRow({ event, showSource }: { event: CashFlowLadderEvent; showSourc
           {event.account_name}
           {showSource ? ` · ${ownerSourceLabel(event.source_kind)}` : ""}
         </small>
-        <small className={incomeStyles.eventAccount}>{eventStatus(event, localDay())}</small>
+        <small
+          className={incomeStyles.eventAccount}
+          title={
+            event.source_as_of_date
+              ? `Источник от ${formatDate(event.source_as_of_date)}`
+              : undefined
+          }
+        >
+          {eventStatus(event, localDay())}
+        </small>
       </span>
       <strong
         className={incomeStyles.eventAmount}
@@ -456,7 +465,11 @@ function WindowSummary({
       <PayoutDates selection={selection} ladder={ladder} />
       <p className={incomeStyles.windowTotals}>
         <span>
-          {window ? "Прогноз дохода" : "Доход по датам"}{" "}
+          {missing && income
+            ? "Только оценка процентов по вкладам"
+            : window
+              ? "Прогноз дохода"
+              : "Доход по датам"}{" "}
           <strong title={money(income)}>{income ? `≈ ${whole(income)}` : "—"}</strong>
         </span>
         {window &&
@@ -487,7 +500,15 @@ function WindowSummary({
   );
 }
 
-function LadderMonth({ month, max }: { month: CashFlowLadderMonth; max: number }) {
+function LadderMonth({
+  month,
+  max,
+  estimates,
+}: {
+  month: CashFlowLadderMonth;
+  max: number;
+  estimates: boolean;
+}) {
   const withInterest = hasDatedInterest(month);
   const value = coordinate(month.passive_income) ?? 0;
   const width = max > 0 ? `${(Math.max(0, value) / max) * 100}%` : "0%";
@@ -503,7 +524,7 @@ function LadderMonth({ month, max }: { month: CashFlowLadderMonth; max: number }
             ≈{" "}
           </abbr>
         ) : null}
-        {money(month.passive_income)}
+        {month.items.length || estimates ? money(month.passive_income) : "—"}
         {withInterest && <small> · прогноз</small>}
       </strong>
       <span className={incomeStyles.monthPrincipal}>
@@ -577,12 +598,19 @@ function LadderSection({
             {selection.range === 12 && (
               <details className={incomeStyles.earlier}>
                 <summary>Прогноз по месяцам</summary>
+                {!!ladder.period?.final_month_items.length && (
+                  <p className={sheet.muted}>
+                    Оценка по вкладам рассчитана на 12 месяцев. Выплаты за часть следующего месяца
+                    входят в итог по датам и видны в календаре.
+                  </p>
+                )}
                 <ul aria-label="Выплаты по месяцам" className={incomeStyles.monthList}>
                   {ladder.months.map((month) => (
                     <LadderMonth
                       key={`${month.year}-${month.month}`}
                       max={monthMax}
                       month={month}
+                      estimates={!!ladder.upcoming_30_days.deposit_estimates?.length}
                     />
                   ))}
                 </ul>

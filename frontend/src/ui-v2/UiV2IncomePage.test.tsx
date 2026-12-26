@@ -283,6 +283,7 @@ function setup(path = "/v2/income") {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -336,9 +337,14 @@ describe("UI v2 Income and plans", () => {
     expect(details).not.toHaveTextContent("Вклад А · Вклад А");
   });
 
-  it.each([0, 1, 5, 6])(
+  it.each([
+    [0, "0.00"],
+    [1, "12.00"],
+    [5, "60.00"],
+    [6, "72.00"],
+  ] as const)(
     "shows up to five dated payments out of %i and the full total",
-    async (count) => {
+    async (count, total) => {
       const { mount, state, reads } = setup();
       const ladder = state.ladder;
       const selected = ladder.upcoming_30_days;
@@ -350,7 +356,6 @@ describe("UI v2 Income and plans", () => {
         expected_date: day,
         expected_net_amount: money("12.00"),
       }));
-      const total = ["0.00", "12.00", "", "", "", "60.00", "72.00"][count];
       selected.passive_income = selected.forecast_passive_income = money(total);
       selected.redemption_principal = money("0.00");
       mount();
@@ -376,6 +381,78 @@ describe("UI v2 Income and plans", () => {
       );
     },
   );
+
+  it("includes the final partial month in the dated annual total and chart", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2031, 7, 2, 12));
+    const { mount, state } = setup("/v2/income?payoutRange=12");
+    const { ladder } = state;
+    const final = {
+      ...ladder.months[0].items[0],
+      source_id: 800,
+      expected_date: "2032-08-01",
+      expected_net_amount: money("789.00"),
+    };
+    ladder.period = {
+      from_date: "2031-08-02",
+      to_date: "2032-08-02",
+      source_to_date: "2032-07-31",
+      last_checked_at: null,
+      unknown_months: [],
+      passive_income: money("9289.00"),
+      redemption_principal: money("100000.00"),
+      deposit_interest: money("0.00"),
+      final_month_items: [final],
+      earlier_items: [],
+    };
+    mount();
+    const panel = await screen.findByTestId("income-window-12");
+    expect(panel).toHaveTextContent("Доход по датам ≈ 9 289 ₽");
+    expect(panel).toHaveTextContent("01.08.2032");
+    expect(panel).toHaveTextContent("Дальше видны только сохранённые выплаты");
+    fireEvent.click(screen.getByRole("button", { name: /По датам за 12 месяцев/ }));
+    const chart = screen.getByRole("group", { name: "Ожидаемые выплаты" });
+    fireEvent.focus(within(chart).getByRole("button", { name: /Август.*2032/ }));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("По датам · 789 ₽");
+    expect(screen.getByRole("tooltip")).not.toHaveTextContent("Проценты без даты");
+  });
+
+  it("separates overdue plans from an empty window beyond the saved horizon", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2033, 0, 2, 12));
+    const { mount, state } = setup();
+    const ladder = makeLadder(true);
+    state.ladder = ladder;
+    ladder.period = {
+      from_date: "2033-01-02",
+      to_date: "2034-01-02",
+      source_to_date: "2032-07-31",
+      last_checked_at: null,
+      unknown_months: [],
+      passive_income: money("0.00"),
+      redemption_principal: money("0.00"),
+      deposit_interest: money("0.00"),
+      final_month_items: [],
+      earlier_items: [{ ...makeLadder().upcoming_30_days.items[0], is_confirmed: true }],
+    };
+    ladder.months = [];
+    ladder.upcoming_30_days = {
+      ...ladder.upcoming_30_days,
+      from_date: "2033-01-02",
+      to_date: "2033-02-01",
+      items: [],
+    };
+    mount();
+    const panel = await screen.findByTestId("income-window-30");
+    expect(panel).toHaveTextContent("02.01.2033 — 31.01.2033 включительно");
+    expect(panel).toHaveTextContent("Срок прогноза по снимку истёк 30.07.2032");
+    expect(panel).toHaveTextContent("Прогноз дохода —");
+    expect(panel).toHaveTextContent("Дата прошла, поступление не подтверждено · 1");
+    expect(screen.queryByTestId("income-upcoming-passive")).toBeNull();
+    expect(within(panel).queryAllByTestId(/^income-event-/)).toHaveLength(0);
+    fireEvent.click(within(panel).getByText(/Дата прошла/));
+    expect(within(panel).getByText("8 500 ₽")).toBeVisible();
+  });
 
   it("keeps a historical report, its explicit period and its source on the calendar link", async () => {
     const { mount, reads } = setup("/v2/income?month=91&forecast=history&payoutRange=14");

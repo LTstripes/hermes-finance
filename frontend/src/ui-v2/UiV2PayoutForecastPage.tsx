@@ -1166,13 +1166,13 @@ function PayoutForecastTool({
             </Button>
           </div>
         </div>
+        <p className="muted tiny">
+          Приблизительно · {currentForecast && version === "v1" ? "" : dateLabel} В суммах Т-Инвест
+          личный налог не вычтен.
+        </p>
         {version === "v1" && (
           <PayoutPeriodControls selection={period} disabled={applying || writeActive} />
         )}
-        <p className="muted tiny">
-          {currentForecast && version === "v1" ? "" : dateLabel} В суммах Т-Инвест личный налог не
-          вычтен.
-        </p>
         {attention.length ? (
           <section className={styles.attention} aria-label="Требует внимания" role="status">
             <h3>Требует внимания</h3>
@@ -1223,11 +1223,11 @@ function PayoutForecastTool({
         {readDescription}
         <p className={styles.composition}>
           За 12 месяцев · купоны{" "}
-          {calendarReady && calendar.length
+          {calendarReady && calendar.some((row) => row.items.length)
             ? calendarTotal(calendar.map((entry) => entry.coupon))
             : "Не определён"}
           {" / "}дивиденды{" "}
-          {calendarReady && calendar.length
+          {calendarReady && calendar.some((row) => row.items.length)
             ? calendarTotal(calendar.map((entry) => entry.dividend))
             : "Не определён"}
         </p>
@@ -1644,9 +1644,10 @@ export default function UiV2PayoutForecastPage() {
   const currentForecast = latestClosed && params.get("forecast") !== "history" && !close;
   const period = payoutSelection(params, month, !currentForecast, 12);
   const reportParams = new URLSearchParams(params);
-  reportParams.delete("payoutRange");
   reportParams.delete("payoutMonth");
   reportParams.delete("payoutStart");
+  const contextParams = new URLSearchParams(reportParams);
+  contextParams.delete("payoutRange");
   const alternateForecastParams = new URLSearchParams(params);
   alternateForecastParams.delete("payoutStart");
   if (currentForecast) alternateForecastParams.set("forecast", "history");
@@ -1751,7 +1752,7 @@ export default function UiV2PayoutForecastPage() {
             <DataMonthContext month={month} automatic={selection.kind === "automatic"} />
             <div inert={statementWriteActive}>
               <PayoutForecastTool
-                key={`${month.id}:${reportParams}`}
+                key={`${month.id}:${contextParams}`}
                 period={period}
                 writeActive={payoutWriteActive}
                 monthId={month.id}
