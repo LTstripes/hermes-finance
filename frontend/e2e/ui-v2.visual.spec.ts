@@ -3156,6 +3156,62 @@ test.describe("ui-v2 shared desktop shell with touch", () => {
   });
 });
 
+test("ui-v2 Capital prices partition only a confirmed step @viewport-owned", async ({
+  page,
+}, testInfo) => {
+  const { state, errors, unexpected } = await installCapitalApi(page);
+  const rub = (amount: string) => ({ amount, currency: "RUB" });
+  const zero = { amount: rub("0.00"), known_subtotal: rub("0.00"), items: [], reason_codes: [] };
+  const flow = {
+    basis: "monthly_flow_v1" as const,
+    start: rub("2739600.00"),
+    end: rub("2803900.00"),
+    monthly_flow: rub("81700.00"),
+    physical_gold_revaluation: zero,
+    investment_market_change: {
+      ...zero,
+      amount: rub("-18600.00"),
+      known_subtotal: rub("-18600.00"),
+      items: [1, 2].map((account_id) => ({
+        account_id,
+        instrument_id: null,
+        amount: rub(account_id === 1 ? "-13800.00" : "-4800.00"),
+        reason_codes: [],
+      })),
+    },
+    unexplained: rub("1200.00"),
+  };
+  state.comparison.capital_change = {
+    reporting_month_id: 91,
+    previous_reporting_month_id: 90,
+    period_start: "2031-07-01",
+    period_end: "2031-07-31",
+    component_basis: "known_subtotals",
+    reason_codes: [],
+    breakdown: null,
+    flow_breakdown: flow,
+  };
+  await page.goto("/v2/capital?month=91#capital-change-title");
+  const chart = page.locator("ol").filter({ hasText: "Начало месяца" });
+  await expect(chart).toContainText("Акции");
+  await expect(chart).toContainText("Облигации");
+  await expect(chart).not.toContainText("Рынок");
+  await assertBounded(page);
+  await capture(page, testInfo, "capital-confirmed-classes");
+  // A one-kopeck mismatch on each account must not cancel across accounts.
+  flow.investment_market_change.items[0].amount = rub("-13800.01");
+  flow.investment_market_change.items[1].amount = rub("-4799.99");
+  await page.reload();
+  const prices = page.getByRole("complementary", { name: "Изменение цены по бумагам" });
+  await expect(prices).toContainText("Акции");
+  await expect(prices).toContainText("Облигации");
+  await expect(chart).toContainText("Рынок");
+  await expect(chart).not.toContainText("Акции");
+  await assertBounded(page);
+  await capture(page, testInfo, "capital-separate-classes");
+  expect([...errors, ...unexpected]).toEqual([]);
+});
+
 test("ui-v2 shared desktop shell preserves capital filters and scrolls to change and back @viewport-owned", async ({
   page,
 }, testInfo) => {
