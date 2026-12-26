@@ -33,6 +33,13 @@ def current_chain(session, account, start, end):
     reports = proofs.read_reports(
         session, source_account=account, analyses=captured, include_xirr=False
     )
+    from hermes_finance.services.statement_daily_twrr import _net_basis
+
+    plans = {
+        row.id: p
+        for row, p in proofs._report_rows(session, account)
+        if p.get("native_account") == account
+    }
     parts = []
     cursor = start
     previous = 0
@@ -47,26 +54,16 @@ def current_chain(session, account, start, end):
             or stop <= cursor
         ):
             return None
+        plan = plans.get(report["proof_id"])
+        if plan is None:
+            return None
         try:
             opening, closing, adjustment, _ = _account(interval, cursor, stop, set())
+            # Audit the reasons even if excluded amounts cancel out. Only
+            # account fees leave the settlement and the security legs intact.
+            _net_basis(plan, adjustment)
         except _Incomplete:
             return None
-        if adjustment:
-            from hermes_finance.services.statement_daily_twrr import _net_basis
-
-            # Account fees do not change custody or a particular security's
-            # cash legs. Chain the actual settled balances only.
-            plans = [
-                p
-                for row, p in proofs._report_rows(session, account)
-                if row.id == report["proof_id"] and p.get("native_account") == account
-            ]
-            if len(plans) != 1:
-                return None
-            try:
-                _net_basis(plans[0], adjustment)
-            except _Incomplete:
-                return None
         if opening != previous:
             return None
         parts.append((cursor, stop, captured[report["proof_id"]]))

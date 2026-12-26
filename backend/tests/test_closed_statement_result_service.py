@@ -233,10 +233,10 @@ def test_current_chain_requires_contiguous_reports_from_zero(monkeypatch):
         return [row]
 
     monkeypatch.setattr(closed.proofs, "read_reports", read)
-    assert closed.current_chain(None, ACCOUNT, START, END)
-
-    plan = {"native_account": ACCOUNT, "account_adjustments": {"x": "broker_fee_excluded"}}
+    plan = {"native_account": ACCOUNT, "account_adjustments": {}}
     monkeypatch.setattr(closed.proofs, "_report_rows", lambda *_: [(SimpleNamespace(id=1), plan)])
+    assert closed.current_chain(None, ACCOUNT, START, END)
+    plan["account_adjustments"]["x"] = "broker_fee_excluded"
     row["interval"] = {
         **interval,
         "analytical_closing_adjustment_kopecks": "10",
@@ -246,6 +246,10 @@ def test_current_chain_requires_contiguous_reports_from_zero(monkeypatch):
     plan["account_adjustments"]["y"] = "broker_promo_gift_excluded"
     assert closed.current_chain(None, ACCOUNT, START, END) is None
     row["interval"] = interval
+    # An excluded gift could cancel the fee without leaving a net adjustment.
+    assert closed.current_chain(None, ACCOUNT, START, END) is None
+    plan["account_adjustments"].clear()
+    assert closed.current_chain(None, ACCOUNT, START, END)
     for change in (
         {"status": "stale"},
         {"history_from_zero": False},
