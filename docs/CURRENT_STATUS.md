@@ -5,13 +5,11 @@
 <a id="s1"></a>
 ## 1. Code, release, installation and UAT
 
-26 декабря 2026 года выпущена [Finance 1.46.0](https://github.com/LTstripes/hermes-finance/releases/tag/v1.46.0) из коммита `5c97709ebcc987c2d36c9deaf33a6b569fc08f74`. Все шесть частей [#1515](https://github.com/LTstripes/hermes-finance/issues/1515) вошли в выпуск. Пройдены независимое ревью, [CI выпуска #1537](https://github.com/LTstripes/hermes-finance/actions/runs/51904806210), [сравнение интерфейса](https://github.com/LTstripes/hermes-finance/actions/runs/51904806114), [полный CI main](https://github.com/LTstripes/hermes-finance/actions/runs/51906893536) и [Guarded Release](https://github.com/LTstripes/hermes-finance/actions/runs/51909061840). Сверены аннотированный тег, коммит и [текст публикации](release-notes-1.46.0.md).
+26 декабря 2026 года опубликована [Finance 1.47.0](https://github.com/LTstripes/hermes-finance/releases/tag/v1.47.0) из коммита [70164651](https://github.com/LTstripes/hermes-finance/commit/7016465124348c574c4c3943c381e5e428749c99). В [#1572](https://github.com/LTstripes/hermes-finance/pull/1572) собраны интерфейс, доходность по выпискам и проверка истории. Пройдены независимое ревью, [CI кандидата](https://github.com/LTstripes/hermes-finance/actions/runs/51956626640), [сравнение интерфейса](https://github.com/LTstripes/hermes-finance/actions/runs/51956626611), [полный CI main](https://github.com/LTstripes/hermes-finance/actions/runs/51958294079) и [Guarded Release](https://github.com/LTstripes/hermes-finance/actions/runs/51960871959). Аннотированный тег, коммит и [описание выпуска](release-notes-1.47.0.md) сверены.
 
-Test и Stable запущены на коммите выпуска 1.46.0, каждый со своей базой. Test подготовлен через OPS03. Для Stable после предварительной проверки выполнено обновление через OPS02 с созданием и проверкой резервной копии до смены версии. На обоих стендах проверены процессы, версии, доступность страницы Обзора и соответствие основного файла интерфейса сборке.
+Test установлен через OPS03, Stable через OPS02 с проверенной резервной копией до обновления. Оба стенда запущены на коммите выпуска с отдельными базами. На каждом проверены версия API, загруженная сборка и переходы в календаре доходности. При обновлении кода содержимое таблиц не изменилось. Проверки целостности и внешних ключей прошли. Схема осталась `0090_diary_labels`, миграций нет.
 
-В каждой базе содержимое всех 112 таблиц совпало с её состоянием до обновления. Резервная копия Stable также совпала с исходной базой. Проверки целостности и внешних ключей прошли. Схема осталась `0090_diary_labels`, миграций нет.
-
-После просмотра в Test владелец одобрил установку в Stable. Общая приёмка пяти разделов [#1515](https://github.com/LTstripes/hermes-finance/issues/1515) остаётся открытой. Также предстоят проверка закрытия декабря и проверка первого реального периода точной TWRR по #1432.
+Личная приёмка [#1540](https://github.com/LTstripes/hermes-finance/issues/1540) остаётся открытой. Дневная TWRR по ценам закрытия является оценкой. Для [#1432](https://github.com/LTstripes/hermes-finance/issues/1432) нужны подтверждённые оценки вокруг внешних движений.
 
 <a id="s2"></a>
 ## 2. Integrated code and limitations
