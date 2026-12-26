@@ -3,14 +3,13 @@ import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { getCapitalGrowth } from "../api/capitalGrowth";
 import type { CapitalCompositionPoint, ClosedReportComparison, MoneyValue } from "../api/types";
-import { PortfolioCoverageNote } from "../components/PortfolioCoverageNote";
-import { HelpTip } from "../components/ui";
 import { SidePanel } from "../components/ui/SidePanel";
 import { formatDate, formatMonth } from "../lib/format";
 import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { queryKeys } from "../queryClient";
-import { classMeta } from "./assetClasses";
-import { assetPartial, reasons } from "./CapitalGrowthHistory";
+import { CapitalReconciliation } from "./CapitalReconciliation";
+import { CapitalScope, SavingsInputs } from "./CapitalContributions";
+import { assetPartial, reasons, reconciled } from "./CapitalGrowthHistory";
 import { Segmented } from "./SelectionIndicator";
 import styles from "./UiV2Home.module.css";
 import { isQueryReady, UiV2WidgetState } from "./UiV2StateBlocks";
@@ -21,80 +20,11 @@ import {
   moneyWholeDeltaText as whole,
 } from "./valueFormat";
 
-function Reconciliation({ comparison }: { comparison: ClosedReportComparison }) {
-  const { current, previous, explanation } = comparison;
-  if (!current || !previous) return null;
-  if (!explanation?.reconciles) return <p>Разложение изменения недоступно</p>;
-  return (
-    <section aria-labelledby="change-title">
-      <h3 id="change-title">Сверка по классам и счетам</h3>
-      <dl>
-        {explanation.residual_asset_class_deltas.map((item) => (
-          <div key={item.asset_class} className={styles.pair}>
-            <dt>{classMeta(item.asset_class).label}</dt>
-            <dd data-tone={tone(item.amount)}>{delta(item.amount)}</dd>
-          </div>
-        ))}
-        <div className={styles.pair}>
-          <dt>Вклад обязательств</dt>
-          <dd data-tone={tone(explanation.residual_debt_contribution_delta)}>
-            {delta(explanation.residual_debt_contribution_delta)}
-          </dd>
-        </div>
-      </dl>
-      {explanation.pairs.length > 0 ? (
-        <ul className={styles.pairs}>
-          {explanation.pairs.map((pair) => (
-            <li key={pair.account_id}>
-              <details>
-                <summary>{pair.account_name}</summary>
-                <p>Связанный счёт и кредитка — изменение чистого вклада.</p>
-                <p>
-                  {formatMonth(previous.year, previous.month)}: счёт{" "}
-                  {money(pair.previous.account_balance)}, {pair.previous.debt_name}{" "}
-                  {money(pair.previous.debt_balance)}, чистый вклад{" "}
-                  {money(pair.previous.net_contribution)}
-                </p>
-                <p>
-                  {formatMonth(current.year, current.month)}: счёт{" "}
-                  {money(pair.current.account_balance)}, {pair.current.debt_name}{" "}
-                  {money(pair.current.debt_balance)}, чистый вклад{" "}
-                  {money(pair.current.net_contribution)}
-                </p>
-              </details>
-              <strong className="money" data-tone={tone(pair.net_contribution_delta)}>
-                {delta(pair.net_contribution_delta)}
-              </strong>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      <div className={styles.changeTotal}>
-        <span>Изменение ликвидного капитала</span>
-        <strong className="money" data-tone={tone(comparison.liquid_capital_net_delta)}>
-          {capitalUnavailable(comparison.liquid_capital_net_delta_coverage)
-            ? "—"
-            : delta(comparison.liquid_capital_net_delta)}
-        </strong>
-        <PortfolioCoverageNote
-          coverage={comparison.liquid_capital_net_delta_coverage}
-          relatedCoverages={[previous.portfolio_source_coverage, current.portfolio_source_coverage]}
-        />
-        {explanation.noncomparable_account_ids.length > 0 ? (
-          <HelpTip label="Почему часть счетов не объединена">
-            Для части счетов нет явной связи на обоих отчётах: изменение пары недоступно, суммы
-            сохранены в остальных строках.
-          </HelpTip>
-        ) : null}
-      </div>
-    </section>
-  );
-}
-
 export function HomeCapitalStrip({
   current,
   previous,
   comparison,
+  total = comparison?.liquid_capital_net_delta,
   savings,
   assets,
   residual,
@@ -108,6 +38,7 @@ export function HomeCapitalStrip({
   current: CapitalCompositionPoint;
   previous?: CapitalCompositionPoint | null;
   comparison?: ClosedReportComparison;
+  total?: MoneyValue | null;
   savings?: MoneyValue | null;
   assets?: MoneyValue | null;
   residual?: MoneyValue | null;
@@ -122,8 +53,8 @@ export function HomeCapitalStrip({
   const label = formatMonth(current.year, current.month);
   const unavailable = capitalUnavailable(current.portfolio_source_coverage);
   const debts = current.included_debts;
-  const change =
-    residual && tone(residual) === "neutral" && !partial && comparison?.liquid_capital_net_delta;
+  const change = residual && tone(residual) === "neutral" && total;
+  const deposits = comparison?.asset_class_deltas?.find((row) => row.asset_class === "deposits");
   return (
     <>
       <div className={styles.strip}>
@@ -196,7 +127,16 @@ export function HomeCapitalStrip({
               </dl>
             ) : null}
             {children}
-            {comparison && <Reconciliation comparison={comparison} />}
+            {deposits && comparison?.explanation?.pairs.length && !unavailable ? (
+              <div className={styles.pair}>
+                <span>Депозиты до вычета долгов</span>
+                <strong data-tone={tone(deposits.amount)}>{delta(deposits.amount, "—")}</strong>
+              </div>
+            ) : null}
+            {comparison && <CapitalReconciliation comparison={comparison} />}
+            <Link to={`/v2/close?month=${current.reporting_month_id}&panel=close#diary-close`}>
+              Сверить с расходами месяца →
+            </Link>
             <Link to={`/v2/capital?month=${current.reporting_month_id}#capital-change-title`}>
               Подробности изменения в Портфеле →
             </Link>
@@ -276,6 +216,7 @@ export function HistoricalCapitalStrip({
       savings={a.personal_savings}
       assets={a.assets_known}
       residual={a.unexplained}
+      total={period.change}
     >
       {period.diary && (
         <Segmented aria-label="Расходы для объяснения капитала">
@@ -287,6 +228,9 @@ export function HistoricalCapitalStrip({
           </button>
         </Segmented>
       )}
+      <div className={styles.growth}>
+        <SavingsInputs amounts={a} />
+      </div>
       {(
         [
           [partialExpenses ? "Накопления · частично" : "Накопления", a.personal_savings],
@@ -295,7 +239,7 @@ export function HistoricalCapitalStrip({
           ["Брокерские счета без выплат", a.market],
           ["Переоценка золота", a.gold],
           ["Разница оценки", a.valuation_difference],
-          ["Не объяснено", a.unexplained],
+          ...(tone(a.unexplained) !== "neutral" ? [["Не объяснено", a.unexplained] as const] : []),
           [
             partialCapital ? "Изменение капитала · известная часть" : "Изменение капитала",
             period.change,
@@ -308,6 +252,8 @@ export function HistoricalCapitalStrip({
         </div>
       ))}
       {note && <p role="status">Ограничения расчёта — {note}.</p>}
+      {reconciled(growth) && <p>Суммы сходятся.</p>}
+      <CapitalScope />
     </HomeCapitalStrip>
   );
 }

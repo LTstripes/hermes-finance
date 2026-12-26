@@ -79,6 +79,17 @@
   color: var(--pos);
 }
 
+.growthPart {
+  padding-left: 14px;
+  color: var(--muted);
+}
+
+.growthTotal {
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+  font-weight: var(--w-semibold);
+}
+
 .growthDetails {
   margin-top: 8px;
   font-size: var(--t-sm);
@@ -89,6 +100,10 @@
   color: var(--accent);
   font-weight: var(--w-semibold);
   cursor: pointer;
+}
+
+.growthDetails[open] > summary {
+  margin-bottom: 8px;
 }
 
 .growth p {

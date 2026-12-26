@@ -748,7 +748,7 @@ export default function UiV2CapitalPage() {
             risk={risk}
             comparison={change}
             previousId={previousClosedId}
-            hasMonthly={!!monthly}
+            monthlyChange={monthly}
             failed={
               historicalChange
                 ? dashboardQuery.isError

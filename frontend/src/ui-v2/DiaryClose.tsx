@@ -9,7 +9,7 @@ import {
 } from "../api/diaryClose";
 import { formatApiError } from "../api/client";
 import { Button, Table, Td, Th } from "../components/ui";
-import { formatDate, formatMoney } from "../lib/format";
+import { formatDate, formatMoney, formatMoneyDelta } from "../lib/format";
 import { PRICE_CARRY_LABELS } from "../lib/labels";
 import { fromKopecks } from "../lib/money";
 import { queryKeys } from "../queryClient";
@@ -18,9 +18,11 @@ import styles from "./UiV2MonthWorkspace.module.css";
 
 const amount = (value: number | null | undefined) =>
   value == null ? "—" : formatMoney(fromKopecks(BigInt(value)));
+const delta = (value: number | null | undefined) =>
+  value == null ? "—" : formatMoneyDelta(fromKopecks(BigInt(value)));
 const classes = {
   cash: "Деньги",
-  deposits: "Вклады",
+  deposits: "Депозиты до вычета долгов",
   positions: "Позиции без золота",
   gold: "Золото",
   debts: "Вклад долгов",
@@ -36,8 +38,12 @@ function CapitalCheck({ capital: c }: { capital: CapitalReconciliation }) {
   return (
     <details className={styles.closeDetails}>
       <summary>
-        Изменение капитала {amount(c.change_kopecks)} · необъяснённый остаток{" "}
-        {amount(c.report_residual_kopecks)}
+        Изменение капитала {delta(c.change_kopecks)} ·{" "}
+        {c.report_residual_kopecks !== 0
+          ? `не объяснено ${delta(c.report_residual_kopecks)}`
+          : c.partial || c.steps.some((step) => step.partial)
+            ? "сверка по известным суммам"
+            : "суммы сходятся"}
       </summary>
       <p>
         С {formatDate(c.start_date)} по {formatDate(c.end_date)} капитал изменился с{" "}
@@ -47,13 +53,13 @@ function CapitalCheck({ capital: c }: { capital: CapitalReconciliation }) {
       <p>
         {(Object.keys(classes) as (keyof typeof classes)[])
           .filter((k) => c.classes[k] != null)
-          .map((k) => `${classes[k]} ${amount(c.classes[k])}`)
+          .map((k) => `${classes[k]} ${delta(c.classes[k])}`)
           .join(" · ")}
       </p>
       <p>
-        Из изменения капитала по очереди вычитаем известные суммы. Внутренние переводы и
-        распределение накоплений сохраняют капитал. Расход возникает при покупке по кредитке,
-        погашение уменьшает деньги и долг одновременно.
+        В доходах уже учтены проценты вкладов, купоны и дивиденды. Из изменения капитала по очереди
+        вычитаем известные суммы. Внутренние переводы и распределение накоплений сохраняют капитал.
+        Расход возникает при покупке по кредитке, погашение уменьшает деньги и долг одновременно.
       </p>
       <Table aria-label="Уточнение остатка капитала">
         <thead>

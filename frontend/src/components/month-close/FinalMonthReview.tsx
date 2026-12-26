@@ -159,9 +159,12 @@ function cardSummary(card: ManualReviewCard) {
     case "debts_property":
       return (
         <>
-          <DataValue label="Долги" value={summaryMoney(summary, "debt_total")} />
-          <DataValue label="Недвижимость" value={summaryMoney(summary, "property_value")} />
-          <DataValue label="Ипотека" value={summaryMoney(summary, "mortgage_balance")} />
+          <DataValue label="Долги без ипотеки" value={summaryMoney(summary, "debt_total")} />
+          <DataValue
+            label="Стоимость недвижимости"
+            value={summaryMoney(summary, "property_value")}
+          />
+          <DataValue label="Остаток ипотеки" value={summaryMoney(summary, "mortgage_balance")} />
           <DataValue label="Объектов" value={summaryCount(summary, "property_row_count")} />
         </>
       );
@@ -548,7 +551,7 @@ export function FinalMonthReview({
             size="lg"
           />
           <DataValue
-            label="Долги"
+            label="Долги без ипотеки"
             value={moneyValue(review.debts_and_property.debt_total)}
             size="lg"
           />
@@ -561,7 +564,7 @@ export function FinalMonthReview({
             value={moneyValue(review.kpis.mandatory_expenses)}
           />
           <DataValue
-            label="Ипотека"
+            label="Остаток ипотеки"
             value={moneyValue(review.debts_and_property.mortgage_balance)}
           />
         </div>

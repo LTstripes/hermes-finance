@@ -3,7 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrokerMonthReadback } from "../api/brokerMonths";
-import { createQueryClient } from "../queryClient";
+import { rub } from "../lib/money";
+import { createQueryClient, queryKeys } from "../queryClient";
 import { investmentResultsFixture } from "../test/investmentResultsFixture";
 import { makeCapitalDraft } from "../test/capitalDraftFixtures";
 import {
@@ -1030,6 +1031,110 @@ it.each(["position", "account", "instrument"])(
     ).toBeVisible();
   },
 );
+
+it("keeps a known gold balance change when the revaluation is unavailable", async () => {
+  const { client, state, mount } = setup("/v2/capital#capital-change-title");
+  const { comparison, composition } = state;
+  if (!comparison.previous || !comparison.current) throw new Error("Missing snapshots");
+  const start = rub("2803800");
+  const end = rub("2803900");
+  const startDate = "2031-06-30";
+  const endDate = "2031-07-31";
+  const previous = composition.points.at(-2);
+  Object.assign(comparison.previous, {
+    snapshot_date: startDate,
+    month: 6,
+    liquid_capital_net: start,
+  });
+  if (previous) Object.assign(previous, comparison.previous);
+  const empty = { amount: rub("0"), known_subtotal: rub("0"), items: [], reason_codes: [] };
+  comparison.asset_class_deltas = [{ asset_class: "gold_other", amount: rub("100") }];
+  if (comparison.explanation) {
+    comparison.explanation.residual_asset_class_deltas = comparison.asset_class_deltas;
+    comparison.explanation.residual_debt_contribution_delta = rub("0");
+  }
+  comparison.liquid_capital_net_delta = rub("100");
+  comparison.growth_sources = {
+    personal_savings: rub("40"),
+    passive_income_in_flow: rub("10"),
+    investment_and_passive_income_known_subtotal: rub("10"),
+  };
+  comparison.capital_change = {
+    reporting_month_id: 91,
+    previous_reporting_month_id: 90,
+    period_start: "2031-07-01",
+    period_end: endDate,
+    component_basis: "known_subtotals",
+    breakdown: null,
+    reason_codes: [],
+    flow_breakdown: {
+      basis: "monthly_flow_v1",
+      start,
+      end,
+      monthly_flow: rub("50"),
+      investment_market_change: empty,
+      investment_valuation_difference: empty,
+      physical_gold_revaluation: {
+        ...empty,
+        amount: null,
+        items: [
+          {
+            account_id: 3,
+            instrument_id: 12,
+            amount: null,
+            reason_codes: ["capital_gold_quantity_changed_history_unproven"],
+          },
+        ],
+      },
+      unexplained: rub("50"),
+    },
+  };
+  client.setQueryData([...queryKeys.closedReportComparison, "growth-history", 91], {
+    reporting_month_id: 91,
+    windows: [],
+    points: [
+      {
+        start_date: startDate,
+        end_date: endDate,
+        start,
+        end,
+        months: 1,
+        change: rub("100"),
+        diary: null,
+        report: {
+          limitations: ["unexplained", "gold"],
+          amounts: {
+            earned: rub("60"),
+            cashback: rub("0"),
+            other_income: rub("4.01"),
+            expenses: rub("24.01"),
+            personal_savings: rub("40"),
+            passive_income: rub("10"),
+            market: rub("0"),
+            gold: null,
+            assets_known: rub("10"),
+            valuation_difference: rub("0"),
+            unexplained: rub("50"),
+            debt_effect: rub("0"),
+          },
+        },
+      },
+    ],
+  });
+  mount();
+  expect(await screen.findByTestId("capital-unexplained")).toHaveTextContent("+50 ₽");
+  await waitFor(() =>
+    expect(screen.getAllByText("Золото и прочие активы")[0].nextElementSibling).toHaveTextContent(
+      "+100 ₽",
+    ),
+  );
+  const summary = screen.getByText(/Личные накопления.*От активов/, { selector: "summary" });
+  expect(summary).toHaveTextContent("От активов (частично) +10 ₽");
+  fireEvent.click(summary);
+  expect(screen.getByText("Переоценка золота").nextElementSibling).toHaveTextContent("—");
+  expect(screen.getByText("Прочие поступления").nextElementSibling).toHaveTextContent("4,01 ₽");
+  expect(screen.queryByText("Суммы сходятся.")).toBeNull();
+});
 
 it("shows the unexplained residual separately from other capital changes", async () => {
   const { state, mount } = setup("/v2/capital#capital-change-title");

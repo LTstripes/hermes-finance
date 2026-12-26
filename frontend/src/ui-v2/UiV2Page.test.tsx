@@ -576,6 +576,54 @@ function growthSetup() {
   return { ...app, sources: basic.growth_sources, change: basic.capital_change, rub };
 }
 
+it("opens the matching report's income and spending on demand, retaining kopecks", async () => {
+  const { state, mount, reads, sources, change } = growthSetup();
+  const history = growthHistory();
+  const point = history.points[1];
+  point.start = rub("2763900");
+  point.change = rub("40000");
+  const a = point.report.amounts;
+  a.earned = rub("60000");
+  a.other_income = rub("30.01");
+  a.expenses = rub("10035.01");
+  a.personal_savings = sources.personal_savings;
+  a.assets_known = sources.investment_and_passive_income_known_subtotal;
+  a.passive_income = rub("0");
+  a.gold = rub("0");
+  a.market = rub("-10000");
+  a.valuation_difference = rub("0");
+  point.report.limitations = [];
+  state.history = { ...history, points: [point] };
+  mount();
+  await waitFor(() => expect(reads).toContain(fullRead));
+  expect(reads.some((url) => url.includes("capital-growth-history"))).toBe(false);
+  const detail = await breakdown();
+  expect((await detail.findByText("Прочие поступления")).nextElementSibling).toHaveTextContent(
+    "30,01 ₽",
+  );
+  expect(detail.getByText("Минус расходы").nextElementSibling).toHaveTextContent("10 035,01 ₽");
+  expect(detail.getByText("Изменение капитала").nextElementSibling).toHaveTextContent("+40 000 ₽");
+  expect(detail.getByText("Суммы сходятся.")).toBeVisible();
+  expect(detail.getByRole("link", { name: "Сверить с расходами месяца →" })).toHaveAttribute(
+    "href",
+    `/v2/close?month=${change.reporting_month_id}&panel=close#diary-close`,
+  );
+});
+
+it("rejects mismatched savings despite matching month, dates and endpoint values", async () => {
+  const { state, mount } = growthSetup();
+  const history = growthHistory();
+  history.points[1].start = rub("2763900");
+  history.points[1].change = rub("40000");
+  state.history = history;
+  mount();
+  const detail = await breakdown();
+  expect(await detail.findByText(/Данные месяца изменились/)).toBeVisible();
+  expect(detail.queryByText("Суммы сходятся.")).toBeNull();
+  expect(detail.queryByText("Прочие поступления")).toBeNull();
+  expect(detail.getByText("Накопления").nextElementSibling).toHaveTextContent("+50 000 ₽");
+});
+
 it("separates positive payouts from negative gold and an unknown broker revaluation", async () => {
   const { sources, change, mount, rub } = growthSetup();
   sources.passive_income_in_flow = rub("4000.00");
@@ -1051,6 +1099,52 @@ it("renders a backend pair once, with gross endpoints and a zero net delta", asy
   fireEvent.click(screen.getByRole("button", { name: "Почему часть счетов не объединена" }));
   expect(screen.getByRole("tooltip")).toHaveTextContent("Для части счетов нет явной связи");
   expect(screen.queryByText(/Связь не устанавливает источник погашения/)).toBeNull();
+});
+
+it("distinguishes a positive deposit delta from negative deposits outside a linked pair", async () => {
+  const { mount, state } = setup();
+  const { explanation, asset_class_deltas: deltas } = state.comparison;
+  if (!explanation || !deltas) throw new Error("Missing comparison");
+  // Deposits +50 = linked +100 and remaining −50. The card fell by 40,
+  // so the pair contributes +140. Only −50 + 140 enters the net change.
+  state.comparison.asset_class_deltas = [{ asset_class: "deposits", amount: rub("50") }];
+  state.comparison.liquid_capital_net_delta = rub("90");
+  explanation.residual_asset_class_deltas = [{ asset_class: "deposits", amount: rub("-50") }];
+  explanation.residual_debt_contribution_delta = rub("0");
+  explanation.pairs = [
+    {
+      account_id: 1,
+      account_name: "Связанный вклад",
+      previous: {
+        debt_id: 1,
+        debt_name: "Карта",
+        account_balance: rub("300"),
+        debt_balance: rub("40"),
+        net_contribution: rub("260"),
+      },
+      current: {
+        debt_id: 2,
+        debt_name: "Карта",
+        account_balance: rub("400"),
+        debt_balance: rub("0"),
+        net_contribution: rub("400"),
+      },
+      net_contribution_delta: rub("140"),
+    },
+  ];
+  mount();
+  const panel = await breakdown();
+  expect(panel.getByText("Депозиты до вычета долгов").nextElementSibling).toHaveTextContent(
+    "+50 ₽",
+  );
+  expect(panel.getByText("Депозиты без связанных счетов").nextElementSibling).toHaveTextContent(
+    "−50 ₽",
+  );
+  expect(panel.getByText("Связанный вклад").closest("li")).toHaveTextContent("+140 ₽");
+  expect(panel.getAllByText("+140 ₽")).toHaveLength(1);
+  expect(panel.getByText("Изменение ликвидного капитала").nextElementSibling).toHaveTextContent(
+    "+90 ₽",
+  );
 });
 
 it("withholds an unavailable or unreconciled explanation", async () => {
