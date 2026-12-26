@@ -113,7 +113,7 @@ describe("Month overview (#1079 stage 2)", () => {
     expect(row).toHaveTextContent("Долг по кредитке 0 ₽");
     expect(row).not.toHaveTextContent(/недвижимость\s*0/);
     expect(row).toHaveTextContent("Остаток ипотеки 1 700 000 ₽");
-    expect(row).toHaveTextContent("Платёж за месяц 45 000 ₽");
+    expect(row).toHaveTextContent("Платёж по договору 45 000 ₽");
     expect(row).toHaveTextContent("Стоимость недвижимости 3 500 000 ₽");
   });
 
@@ -134,7 +134,7 @@ describe("Month overview (#1079 stage 2)", () => {
     const row = screen.getByRole("link", { name: /Долги, кредитка/ });
     expect(row).toHaveTextContent("Долги без ипотеки 120 000 ₽");
     expect(row).toHaveTextContent("Из них по кредитке 0 ₽");
-    expect(row).toHaveTextContent("Платёж за месяц —");
+    expect(row).toHaveTextContent("Платёж по договору —");
     expect(row).not.toHaveTextContent("45 000 ₽");
   });
 

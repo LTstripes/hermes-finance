@@ -468,7 +468,7 @@ function ClosedLiabilities({
       {totals.property_row_count > 0 && (
         <>
           {fact("Остаток ипотеки", totals.mortgage_balance)}
-          {fact("Платёж за месяц", payments, properties.isFetching)}
+          {fact("Платёж по договору", payments, properties.isFetching)}
           {fact("Стоимость недвижимости", totals.property_value)}
         </>
       )}
