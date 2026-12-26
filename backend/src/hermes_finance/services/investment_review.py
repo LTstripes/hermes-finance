@@ -502,6 +502,9 @@ def _portfolio(session, sections, review, accounts, instruments, summarized):
             no_summary.append(snap.market_value_kopecks)
         if lacks_summary and lacks_result:
             overlap.append(snap.market_value_kopecks)
+    # The shared ref map also numbers unused archived cards. Only list refs
+    # actually present in this export, without narrowing the evidence catalogue.
+    visible = {row["ref"] for row in portfolio["instruments"]}
     portfolio["investment_coverage"] = {
         "snapshot_account_links": [
             {"account_ref": ref, "portfolio_account_ref": accounts[account_id]}
@@ -510,8 +513,12 @@ def _portfolio(session, sections, review, accounts, instruments, summarized):
             )
         ],
         "active_instruments": sorted(active),
-        "historical_instruments": sorted(set(instruments.values()) - active),
-        "review_pairs": _identity_pairs(review.catalogue, instruments, review.mapping_pairs),
+        "historical_instruments": sorted(visible - active),
+        "review_pairs": [
+            pair
+            for pair in _identity_pairs(review.catalogue, instruments, review.mapping_pairs)
+            if pair["left_ref"] in visible and pair["right_ref"] in visible
+        ],
         "positions_without_account_result_kopecks": str(sum(no_result))
         if no_result or not missing
         else None,

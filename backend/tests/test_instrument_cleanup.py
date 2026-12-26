@@ -13,13 +13,16 @@ from hermes_finance.persistence import (
     BrokerIdentityMapping,
     Instrument,
     InstrumentMarketMapping,
+    PositionSnapshot,
 )
 from hermes_finance.services.accounts import create_account
+from hermes_finance.services.ai_analysis_bundle import assemble_ai_analysis_bundle
 from hermes_finance.services.instruments import (
     InstrumentDeletionBlockedError,
     create_instrument,
     delete_instrument,
     get_instrument_cleanup,
+    update_instrument,
 )
 from hermes_finance.services.positions import create_position_snapshot
 from hermes_finance.services.reporting_months import (
@@ -65,6 +68,111 @@ def _instrument_with_position(session: Session, *, closed: bool) -> tuple[Instru
     if closed:
         close_reporting_month(session, month.id)
     return instrument, month.id
+
+
+def test_archive_filter_keeps_references_and_original_card_after_supplement(tmp_path: Path):
+    session, database = session_for(tmp_path)
+    try:
+        history, _ = _instrument_with_position(session, closed=True)
+        empty = _instrument(session, name="A 001Р")
+        current = create_instrument(session, name="A 001P", instrument_type=InstrumentType.BOND)
+        assert get_instrument_cleanup(session, empty.id).active_duplicates == ()
+        update_instrument(session, current.id, isin="RU000A123456", ticker="SYN")
+        result = assemble_ai_analysis_bundle(session)["current_portfolio"]
+        cards = {row["name"]: row for row in result["instruments"]}
+        assert set(cards) == {history.name, current.name}
+        assert cards[current.name]["isin"] == "RU000A123456"
+        assert result["positions"][0]["instrument_ref"] == cards[history.name]["ref"]
+        assert history.isin is None
+        assert session.get(Instrument, empty.id) is not None
+        assert get_instrument_cleanup(session, empty.id).active_duplicates == ()
+    finally:
+        session.close()
+        database.engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "match",
+        "type",
+        "currency",
+        "isin",
+        "ticker",
+        "venue",
+        "excluded",
+        "overlap",
+        "ambiguous",
+        "broker",
+    ],
+)
+def test_market_identity_advice_requires_unambiguous_compatible_cards(tmp_path: Path, case: str):
+    session, database = session_for(tmp_path)
+    try:
+        old, month = _instrument_with_position(session, closed=False)
+        current = create_instrument(
+            session,
+            name="New",
+            instrument_type=InstrumentType.STOCK if case == "type" else InstrumentType.BOND,
+            isin="RU000A123456",
+            ticker="SYN",
+        )
+        if case == "currency":
+            old.currency = "USD"
+        if case == "isin":
+            old.isin = "RU000A123457"
+        if case == "ticker":
+            old.ticker = "OTHER"
+        if case == "overlap":
+            create_position_snapshot(
+                session,
+                reporting_month_id=month,
+                account_id=session.query(PositionSnapshot).one().account_id,
+                instrument_id=current.id,
+                quantity="2",
+                average_cost_per_unit=RubleAmount.from_api("1000.00"),
+                market_price_per_unit=RubleAmount.from_api("1010.00"),
+                price_date=date(2026, 8, 31),
+            )
+        if case == "broker":
+            session.add(
+                BrokerIdentityMapping(
+                    provider="alfa_pro",
+                    subject_kind="instrument",
+                    provider_identity="RU000A123457",
+                    observed_isin="RU000A123457",
+                    hermes_instrument_id=old.id,
+                    status="effective",
+                    confirmed_at=datetime(2026, 8, 31, tzinfo=UTC),
+                )
+            )
+        rows = [old, current]
+        if case == "ambiguous":
+            rows.append(
+                create_instrument(session, name="Other", instrument_type=InstrumentType.BOND)
+            )
+        for row in rows:
+            session.add(
+                InstrumentMarketMapping(
+                    instrument_id=row.id,
+                    provider="moex_iss",
+                    provider_instrument_id="SYN",
+                    provider_venue_id="other"
+                    if case == "venue" and row is old
+                    else "stock/bonds/TQOB",
+                    excluded=case == "excluded" and row is current,
+                )
+            )
+        session.commit()
+        cleanup = get_instrument_cleanup(session, old.id)
+        assert not cleanup.can_delete
+        assert [item.instrument_id for item in cleanup.active_duplicates] == (
+            [current.id] if case == "match" else []
+        )
+        assert session.query(PositionSnapshot).filter_by(instrument_id=old.id).count() == 1
+    finally:
+        session.close()
+        database.engine.dispose()
 
 
 def test_unused_inactive_duplicate_is_deletable_without_fuzzy_merge(tmp_path: Path) -> None:

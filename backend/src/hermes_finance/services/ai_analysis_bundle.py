@@ -54,7 +54,7 @@ from hermes_finance.services.deterministic_insights import (
 from hermes_finance.services.forecast_passive_income import forecast_passive_income
 from hermes_finance.services.goal_achievement import build_goal_achievement_summary
 from hermes_finance.services.iis_result import iis_result
-from hermes_finance.services.instruments import list_instruments
+from hermes_finance.services.instruments import list_instruments, unused_archived_ids
 from hermes_finance.services.liquid_capital import liquid_capital_for_month
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
 from hermes_finance.services.passive_income import passive_income_for_month
@@ -1284,6 +1284,8 @@ def assemble_ai_analysis_bundle(
         )
     accounts_out.sort(key=lambda item: item["ref"])
 
+    # Keep the original numbering shared with trades, returns and both linked exports.
+    unused = unused_archived_ids(session, instrument_rows)
     instruments_out = [
         {
             "ref": instrument_refs[row.id],
@@ -1294,6 +1296,7 @@ def assemble_ai_analysis_bundle(
             "currency": "RUB",
         }
         for row in instrument_rows
+        if row.id not in unused
     ]
     instruments_out.sort(key=lambda item: item["ref"])
 

@@ -204,10 +204,18 @@ def test_legacy_security_without_code_remains_separate_and_overlap_is_identified
         legacy = create_instrument(session, name="SYNTHETIC SECURITY", instrument_type="stock")
         _position(session, month, instrument_id=legacy.id, quantity="1", price="98.08")
         create_instrument(
+            session, name="SYNTHETIC SECURITY", instrument_type="stock", is_active=False
+        )
+        create_instrument(
             session, name="SYNTHETIC SECURITY", isin="RU000A000009", instrument_type="stock"
         )
         sections = _report(session, month, purchases=False)
         coverage = sections["current_portfolio"]["data"]["investment_coverage"]
+        visible = {i["ref"] for i in sections["current_portfolio"]["data"]["instruments"]}
+        assert len(visible) == 3
+        assert all(
+            {pair["left_ref"], pair["right_ref"]} <= visible for pair in coverage["review_pairs"]
+        )
         assert len(coverage["active_instruments"]) == 2
         assert len(coverage["historical_instruments"]) == 1
         assert len(coverage["review_pairs"]) == 3
