@@ -171,7 +171,7 @@ SEMANTIC_MODULES = (
 # dependencies, interpretation and saved version remain unchanged.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "dc290066fa1c21624decc284e12f6820807b3e48b624c62db1b7619b5a30d026",
+    "1432cbb0988877536c799c2a1a384195ace638dc9799bc44a96ddfb82f1c2581",
 )
 
 

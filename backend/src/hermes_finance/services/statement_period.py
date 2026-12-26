@@ -432,6 +432,7 @@ def statement_period(session, accounts, start, end, book, result, *, needs=None)
     for d in ends - {start, end} - required:
         if d in values and all(v is None for v in values[d].values()):
             del values[d]
+    missing = [(d, aid) for d, aid in missing if d in values]
     calculation = compare_daily_period(start, end, frozenset(accounts.values()), values, flows)
     if (
         calculation.direct.opening_kopecks is not None
