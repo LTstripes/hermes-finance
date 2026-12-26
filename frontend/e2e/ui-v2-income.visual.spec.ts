@@ -1,4 +1,4 @@
-import { totalIncomeFixture } from "../src/test/totalIncomeFixture";
+import { incomeSeriesFixture } from "../src/test/totalIncomeFixture";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -20,7 +20,7 @@ test("ui-v2 income: distinguish salary estimates and monthly bonus by keyboard @
 }, testInfo) => {
   await page.setViewportSize({ width: 1024, height: 682 });
   await installIncomeApi(page);
-  const data = totalIncomeFixture();
+  const data = incomeSeriesFixture(makeUiV2PassiveHistory());
   data.windows.rolling_12.bonus_smoothed_monthly = { amount: "2000.00", currency: "RUB" };
   await page.route("**/api/analytics/total-income?*", (route) => route.fulfill({ json: data }));
   await page.goto("/v2/income");
@@ -56,7 +56,7 @@ test("ui-v2 total income desktop and narrow laptop @viewport-owned", async ({ pa
   await page.goto("/v2/income");
   await page.getByText(/Как рассчитан средний доход/).click();
   const section = page.getByTestId("total-income-section");
-  await expect(section.getByText("120 000 ₽", { exact: true })).toBeVisible();
+  await expect(section.getByRole("strong").filter({ hasText: /^115\s300\s₽$/ })).toBeVisible();
   await expect(section.getByText("за 4 из 12 мес", { exact: true })).toHaveCount(2);
   await expect(section.getByTestId("total-income-month-88")).toHaveAttribute(
     "data-estimate",
@@ -121,7 +121,7 @@ test("ui-v2 total income retry recovers without showing stale values", async ({ 
       status: failed ? 503 : 200,
       json: failed
         ? { error: { code: "unavailable", message: "Synthetic" } }
-        : totalIncomeFixture(),
+        : incomeSeriesFixture(makeUiV2PassiveHistory()),
     });
   });
   await page.goto("/v2/income");
@@ -377,7 +377,7 @@ async function installIncomeApi(page: Page, scene: IncomeScene = "normal") {
       expect(url.searchParams.get("forecast_version")).toBe("v1");
       json = state.summary;
     } else if (url.pathname === "/api/analytics/total-income") {
-      json = totalIncomeFixture();
+      json = incomeSeriesFixture(state.history);
     } else if (url.pathname === "/api/analytics/passive-income") {
       json = state.history;
     } else if (url.pathname === "/api/months/91/cash-flow-ladder") {

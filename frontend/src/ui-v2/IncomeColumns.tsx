@@ -3,6 +3,7 @@ import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, XAxis, YAxis } from 
 import { ChartSelection } from "../components/charts/ChartSelection";
 import { CssResponsiveContainer } from "../components/charts/CssResponsiveContainer";
 import { rubleAxisTick } from "./rubleAxis";
+import { formatPercent } from "../lib/format";
 import styles from "./UiV2Income.module.css";
 
 export type IncomeColumn = {
@@ -22,6 +23,7 @@ export function IncomeColumns({
   columns,
   layers,
   reference,
+  projection,
   percent,
   selected,
   onSelect,
@@ -31,6 +33,7 @@ export function IncomeColumns({
   columns: IncomeColumn[];
   layers: readonly (readonly [string, string])[];
   reference?: string | null;
+  projection?: string | null;
   percent?: boolean;
   selected?: string;
   onSelect?: (index: number) => void;
@@ -104,6 +107,15 @@ export function IncomeColumns({
               {reference != null && (
                 <ReferenceLine
                   y={Number(reference)}
+                  stroke={percent ? "var(--accent)" : "var(--fc)"}
+                  ifOverflow="extendDomain"
+                  strokeWidth={1.5}
+                  strokeDasharray={percent ? undefined : "5 4"}
+                />
+              )}
+              {projection != null && (
+                <ReferenceLine
+                  y={Number(projection)}
                   stroke="var(--fc)"
                   ifOverflow="extendDomain"
                   strokeWidth={1.5}
@@ -121,6 +133,17 @@ export function IncomeColumns({
             {name}
           </span>
         ))}
+        {percent && reference != null && (
+          <span>
+            <i className={styles.averageLine} />В среднем · {formatPercent(reference)}
+          </span>
+        )}
+        {projection != null && (
+          <span>
+            <i className={styles.forecastLine} />
+            Прогноз · {formatPercent(projection)}
+          </span>
+        )}
       </div>
     </>
   );

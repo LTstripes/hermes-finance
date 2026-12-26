@@ -47,7 +47,8 @@ import { IncomeTabs } from "./IncomeTabs";
 import { sortReportingMonths } from "./monthSelection";
 import sheet from "./ReportSheet.module.css";
 import { TotalIncomeSection } from "./TotalIncome";
-import { AverageCard, CoverageCard, IncomeOverview } from "./IncomeOverview";
+import { AverageCard, IncomeOverview } from "./IncomeOverview";
+import { CoverageCard, coverageView } from "./IncomeCoverage";
 import incomeStyles from "./UiV2Income.module.css";
 import { UiV2Shell } from "./UiV2Shell";
 import { isQueryReady, UiV2Loading, UiV2Notice, UiV2WidgetState } from "./UiV2StateBlocks";
@@ -856,7 +857,12 @@ export default function UiV2IncomePage() {
     summaryData?.month.id === planningId &&
     summaryData.month.status === "closed" &&
     summaryData.forecast_version === "v1";
-  const coverageReady = summaryReady && summaryData?.coverage !== undefined;
+  const coverageReady =
+    summaryReady &&
+    summaryData?.coverage !== undefined &&
+    summaryData.month.snapshot_date === latestClosed?.snapshot_date &&
+    summaryData.month.year === latestClosed.year &&
+    summaryData.month.month === latestClosed.month;
   const headlineHistoryReady =
     planningId !== null &&
     isQueryReady(headlineHistoryQuery) &&
@@ -908,6 +914,15 @@ export default function UiV2IncomePage() {
     );
   } else {
     const summary = summaryReady ? summaryData : undefined;
+    const comparison =
+      coverageReady && summary
+        ? coverageView(
+            summary,
+            headlineHistoryReady ? headlineHistoryQuery.data : undefined,
+            budgetReady ? budgetQuery.data : undefined,
+            income,
+          )
+        : undefined;
     const goal = summary?.coverage.goal_target ?? null;
     content = (
       <div className={sheet.sheet}>
@@ -917,8 +932,7 @@ export default function UiV2IncomePage() {
           calendar={calendar}
           month={latestClosed}
           data={income}
-          history={headlineHistoryReady ? headlineHistoryQuery.data?.average : undefined}
-          coverage={summary?.coverage}
+          comparison={comparison}
           ladder={ladderReady ? ladder : undefined}
           loading={total.isFetching}
           coverageLoading={coverageLoading}
@@ -943,11 +957,8 @@ export default function UiV2IncomePage() {
             {income && <AverageCard window={income.windows.rolling_12} />}
             {coverageLoading ? (
               <UiV2Loading label="Проверяем покрытие расходов…" />
-            ) : coverageReady && summary ? (
-              <CoverageCard
-                coverage={summary.coverage}
-                history={headlineHistoryReady ? headlineHistoryQuery.data?.average : undefined}
-              />
+            ) : comparison ? (
+              <CoverageCard view={comparison} />
             ) : (
               <UiV2WidgetState
                 title="Покрытие расходов временно недоступно"

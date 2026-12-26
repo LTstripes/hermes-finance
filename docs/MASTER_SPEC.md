@@ -857,11 +857,18 @@ Home keeps reconciliation in «Разбор» and
 shows readable RUB vertical axes on portfolio/passive-income graphs, including
 zero and negative observations with unchanged exact tooltips.
 
-Income opens with **Доход в месяц**, **Покрытие расходов** and **Ждём за 30 дней**.
+Income opens with **Доход в месяц**, **Покрытие обязательных расходов** and **Ждём за 30 дней**.
 The selection switches one chart. Monthly facts, coverage and payments share
-keyboard navigation, exact tooltips and drill-downs. Coverage compares actual
-passive income with mandatory expenses in the latest closed month. The panel
-separates actual C03 coverage, projected coverage and the monthly shortfall.
+keyboard navigation, exact tooltips and drill-downs. Coverage compares passive
+income with recorded mandatory expenses in the latest closed month. **За месяц**
+uses one monthly fact, **В среднем** the actual C03 window and **Прогноз** the
+monthly C04 estimate. The headline shows the average and the monthly shortfall
+or surplus. A missing mandatory fact is shown as a dash. A recorded zero or
+offsetting adjustments show zero. Neither gives a coverage percentage.
+Statement dates alone do not establish complete expense classification.
+When diary expenses include other items, coverage refers only to those marked
+mandatory. Detail lists the reporting months, categories, matching monthly
+sources and annual forecast components as of the snapshot.
 The passive-income history retains its average and goal lines, month selection
 and sources. The selected payout total separates dated income from estimates included
 by the backend. Principal stays separate. The monthly forecast uses the ladder's
@@ -1524,6 +1531,13 @@ After preparing an Alfa depository income-payment PDF, the owner sees confirmed 
 
 Keep actual, forecast and hypothetical values visibly separate. Passive-income goal progress uses actual C03 eligible CLOSED-month rolling average; forecast shocks do not rewrite it. Goal target dates are deadlines, not evidence of a future trajectory; unchanged current value cannot justify an invented future achievement date. C8 owns formulas, eligibility, support states and scenario matrices.
 
+If C03 includes months after the selected snapshot, the passive-income card
+identifies the later observations and avoids dating attainment to the snapshot.
+Active capital and passive-income cards show the contribution needed by the
+deadline. A trial monthly amount on a card shares the same scenario with its
+calculator. Only a supplied amount can give a conditional date or difference
+from the required payment. Without a deadline a trial date is still possible.
+The inputs remain local to each card for the current report and reset on reload.
 The single contribution plan for an active capital or passive-income goal opens
 from its card or `/v2/income/goals?month=<report>&goal=<goal>`. It shows the selected-month base and
 snapshot, monthly payment (blank differs from zero), first date and explicit

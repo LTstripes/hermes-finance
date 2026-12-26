@@ -19,6 +19,7 @@ from hermes_finance.domain.forecast_passive_income import ForecastPassiveIncomeR
 from hermes_finance.persistence import ReportingMonth
 from hermes_finance.services.cash_balance import cash_balance_for_month
 from hermes_finance.services.coverage_goals import coverage_from_forecast
+from hermes_finance.services.expenses import diary_receipt
 from hermes_finance.services.forecast_passive_income import forecast_passive_income
 from hermes_finance.services.monthly_summary import DEFAULT_FORECAST_VERSION
 from hermes_finance.services.passive_income_average import passive_income_average
@@ -33,6 +34,7 @@ class IncomePlanSummaryResult:
     forecast_version: str
     forecast: ForecastPassiveIncomeResult
     coverage: CoverageGoalsResult
+    expense_report_partial: bool | None
     cash_balance: CashBalanceResult
     warnings: tuple[str, ...]
 
@@ -54,6 +56,8 @@ def income_plan_summary(
         session, reporting_month_id, forecast, passive_income_average(session).average
     )
     cash_balance = cash_balance_for_month(session, reporting_month_id)
+    # Only the approved receipt can qualify the report. The live diary may have changed.
+    receipt = diary_receipt(session, reporting_month_id)
 
     # Coverage is the canonical planning warning aggregate: it carries the
     # forecast warnings and adds only its own denominator warnings.
@@ -62,6 +66,7 @@ def income_plan_summary(
         forecast_version=forecast_version,
         forecast=forecast,
         coverage=coverage,
+        expense_report_partial=receipt.get("partial") if receipt is not None else None,
         cash_balance=cash_balance,
         warnings=coverage.warnings,
     )

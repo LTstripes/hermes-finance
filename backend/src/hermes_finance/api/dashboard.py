@@ -256,6 +256,7 @@ class IncomePlanSummaryOut(BaseModel):
     forecast_version: str
     forecast: ForecastOut
     coverage: CoverageOut
+    expense_report_partial: bool | None
     cash_balance: CashBalanceOut
     warnings: list[str]
 
@@ -576,6 +577,7 @@ def _income_plan_summary_out(result: IncomePlanSummaryResult) -> IncomePlanSumma
     coverage = result.coverage
     cash = result.cash_balance
     return IncomePlanSummaryOut(
+        expense_report_partial=result.expense_report_partial,
         month=MonthRefOut(
             id=result.month.id,
             year=result.month.year,
