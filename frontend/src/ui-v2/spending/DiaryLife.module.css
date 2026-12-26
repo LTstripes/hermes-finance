@@ -93,6 +93,19 @@ dialog.cadenceDialog {
   font-weight: var(--w-semibold);
   font-size: var(--t-lg);
 }
+.refunds {
+  font-size: var(--t-sm);
+  color: var(--ink-2);
+}
+.refunds summary {
+  color: var(--accent);
+  cursor: pointer;
+  width: fit-content;
+}
+.refunds p {
+  margin: 6px 0 0;
+  max-inline-size: 82ch;
+}
 .table input[type="checkbox"] {
   width: 17px;
   height: 17px;

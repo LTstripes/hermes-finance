@@ -2,7 +2,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiClientError, formatApiError } from "../../api/client";
 import {
-  type DiaryCoverage,
   type DiaryLine,
   type FullAnalysis,
   previewCadence,
@@ -11,43 +10,12 @@ import {
   saveAnalysis,
 } from "../../api/diaryAnalysis";
 import { Button, Input, Select, Table, Td } from "../../components/ui";
-import { formatMoney, formatMonthKey, formatPercent, pluralRu } from "../../lib/format";
+import { formatMoney, formatMonthKey, pluralRu } from "../../lib/format";
 import { MonthNavigationGuard } from "../MonthNavigationGuard";
 import { analysisSources, shortDate } from "./common";
 import styles from "./DiaryLife.module.css";
+import { ReviewProgress } from "./ReviewProgress";
 import form from "./Spending.module.css";
-
-export function ReviewProgress({
-  value,
-  preview = false,
-}: {
-  value: DiaryCoverage;
-  preview?: boolean;
-}) {
-  const { covered, total, remaining, remaining_count: count, percent } = value;
-  if (total === null) return null;
-  const rounded = formatPercent(percent, { share: true });
-  const share =
-    rounded === "100,0%" && remaining !== "0.00"
-      ? ">99,9%"
-      : rounded === "0,0%" && covered !== "0.00"
-        ? "<0,1%"
-        : rounded;
-  return (
-    <div className={styles.progress}>
-      <strong>
-        {percent !== null
-          ? `${preview ? "После разметки" : "Разобрано"} ${share} · ${formatMoney(covered)} из ${formatMoney(total)}`
-          : "При нулевой сумме доля не рассчитывается"}
-      </strong>
-      {percent !== null && <progress aria-label="Разобрано по сумме" value={percent} max="100" />}
-      <span>
-        {preview ? "Останется" : "Осталось"} разобрать {formatMoney(remaining)} · {count}{" "}
-        {pluralRu(count, ["операция", "операции", "операций"])}
-      </span>
-    </div>
-  );
-}
 
 export function UndoCadenceDialog({
   data,

@@ -6,15 +6,11 @@ import { formatMoney, formatMonthKey } from "../../lib/format";
 import { sumMoneyAmounts } from "../../lib/money";
 import sheet from "../ReportSheet.module.css";
 import { analysisSources as sources, Section, shortDate, spendingPath, typeLabels } from "./common";
-import {
-  type CadenceReceipt,
-  DiaryCadenceDialog,
-  ReviewProgress,
-  UndoCadenceDialog,
-} from "./DiaryCadenceDialog";
+import { type CadenceReceipt, DiaryCadenceDialog, UndoCadenceDialog } from "./DiaryCadenceDialog";
 import { DiaryEditDialog, type EditTarget } from "./DiaryEditDialog";
 import styles from "./DiaryLife.module.css";
 import { useDiaryContext } from "./ExpenseTabs";
+import { remainingLabel, ReviewProgress } from "./ReviewProgress";
 import { types } from "./common";
 import { Segmented } from "../SelectionIndicator";
 
@@ -64,13 +60,11 @@ function PurchaseLink({ purchase }: { purchase: string }) {
 function Line({
   row,
   edit,
-  queue,
   chosen,
   toggle,
 }: {
   row: DiaryLine;
   edit: (row: DiaryLine) => void;
-  queue: boolean;
   chosen: boolean;
   toggle: () => void;
 }) {
@@ -110,8 +104,14 @@ function Line({
         )}
       </Td>
       <Td>
-        {labels[row.cadence]}
-        <small>{row.recurring_hint ? "Есть похожие платежи" : reasons[row.reason]}</small>
+        {row.bucket === "events" && row.cadence === "unknown" ? "Не указана" : labels[row.cadence]}
+        <small>
+          {row.bucket === "events" && row.reason === "unclassified"
+            ? "Учтено как событие"
+            : row.recurring_hint
+              ? "Есть похожие платежи"
+              : reasons[row.reason]}
+        </small>
         {row.edit.refund_of && (
           <small>
             <PurchaseLink purchase={row.edit.refund_of} />
@@ -131,8 +131,8 @@ function Line({
       <Td>{row.event || "—"}</Td>
       <Td numeric>
         {formatMoney(row.amount)}
-        {queue && row.bucket === "unknown" && row.amount !== row.impact && (
-          <small>Влияние {formatMoney(row.impact)}</small>
+        {row.bucket === "unknown" && row.amount !== row.impact && (
+          <small>К разбору {formatMoney(row.impact)}</small>
         )}
         {row.usual ? (
           <small>Обычно {formatMoney(row.usual)}</small>
@@ -194,18 +194,16 @@ export function DiaryLife({
   } | null>(null);
   const [status, setStatus] = useState("");
   const trigger = useRef<HTMLElement | null>(null);
+  const linkedFilter = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    linkedFilter.current?.focus();
+  }, []);
   const hasRefunds = editor.rows.some((r) => r.amount.startsWith("-"));
   const partial = life.unclassified_count > 0 || data.limits.length > 0;
-  const rowsByRef = new Map(editor.rows.map((r) => [r.ref, r]));
-  const queue = order === "impact" ? editor.impact_queue : editor.queue;
-  const rows = filter === "queue" ? queue.flatMap((ref) => rowsByRef.get(ref) ?? []) : editor.rows;
   const find = needle.trim().toLocaleLowerCase("ru");
-  const selected = rows.filter(
-    (r) =>
-      (filter === "known" ||
-        filter === "queue" ||
-        filter === r.bucket ||
-        (filter === "subscriptions" && r.cadence === "subscription")) &&
+  const narrowed = Boolean(category || base || find || group || event || type);
+  function matches(r: DiaryLine) {
+    return (
       (!category || category === r.category) &&
       (!base || base === r.base_category) &&
       (!type || type === r.source_type) &&
@@ -214,8 +212,41 @@ export function DiaryLife({
           text?.toLocaleLowerCase("ru").includes(find),
         )) &&
       (!group || group === r.group) &&
-      (!event || event === r.event),
-  );
+      (!event || event === r.event)
+    );
+  }
+  const scope = narrowed ? editor.rows.filter(matches) : editor.rows;
+  const rowsByRef = new Map(scope.map((r) => [r.ref, r]));
+  const queue = order === "impact" ? editor.impact_queue : editor.queue;
+  const queued = narrowed ? queue.filter((ref) => rowsByRef.has(ref)) : queue;
+  function rowsFor(key: Filter) {
+    if (key === "known") return scope;
+    if (key === "queue") return queued.flatMap((ref) => rowsByRef.get(ref) ?? []);
+    return scope.filter((r) =>
+      key === "subscriptions" ? r.cadence === "subscription" : r.bucket === key,
+    );
+  }
+  function bucketLabel(key: Exclude<Filter, "queue">) {
+    if (!narrowed) {
+      return key === "unknown"
+        ? remainingLabel(editor.coverage.remaining, editor.coverage.remaining_count)
+        : formatMoney(life[key]);
+    }
+    const rows = rowsFor(key);
+    return key === "unknown"
+      ? remainingLabel(sumMoneyAmounts(rows.map((r) => r.impact)), rows.length)
+      : formatMoney(sumMoneyAmounts(rows.map((r) => r.amount)));
+  }
+  const selected = rowsFor(filter);
+  const reviewing = filter === "unknown" || filter === "queue";
+  const signed =
+    narrowed || filter === "queue" ? sumMoneyAmounts(selected.map((r) => r.amount)) : life[filter];
+  const remaining =
+    narrowed && reviewing
+      ? sumMoneyAmounts(selected.map((r) => r.impact))
+      : editor.coverage.remaining;
+  const reviewedInQueue =
+    filter === "queue" ? selected.filter((r) => r.bucket !== "unknown").length : 0;
   const candidates = selected.filter((r) => r.selectable);
   const chosen = candidates.filter(
     (row) => selection?.revision === editor.revision && selection.refs.includes(row.ref),
@@ -226,18 +257,25 @@ export function DiaryLife({
   );
   const navigate = useNavigate();
   // Keep private search text in this history entry only. Import and Back restore the same slice.
-  const narrowed = Boolean(category || base || needle || group || event || type);
   const initial = useRef(filters);
   useEffect(() => {
     if (initial.current === filters) return;
     initial.current = filters;
     if (location.state?.diaryPurchase && filters.filter === "known" && !narrowed) return;
     const { diaryPurchase: _purchase, ...state } = location.state ?? {};
-    void navigate(location, {
-      replace: true,
-      preventScrollReset: true,
-      state: { ...state, filters },
-    });
+    const next = new URLSearchParams(location.search);
+    if (filters.filter === "known") next.delete("bucket");
+    else next.set("bucket", filters.filter);
+    if (!filters.base) next.delete("category");
+    if (!filters.type) next.delete("type");
+    void navigate(
+      { ...location, search: next.toString() },
+      {
+        replace: true,
+        preventScrollReset: true,
+        state: { ...state, filters },
+      },
+    );
   }, [filters, navigate, location, narrowed]);
   const amountFilters = [
     "unknown",
@@ -321,18 +359,30 @@ export function DiaryLife({
           aria-label="Операции"
         >
           <ReviewProgress value={editor.coverage} />
+          {hasRefunds && (
+            <details className={styles.refunds}>
+              <summary>Как возвраты влияют на разбор</summary>
+              <p>
+                Расходы за вычетом возвратов — {formatMoney(life.known)}. Для разбора берём{" "}
+                {formatMoney(editor.coverage.total)}. Связанный возврат уменьшает сумму покупки того
+                же месяца. Возврат за другой месяц или без связи учитываем отдельно, без минуса. До
+                разметки считаем обе операции даже при полном возврате.
+              </p>
+            </details>
+          )}
           <Segmented className={styles.buckets} aria-label="Фильтр регулярности">
             {amountFilters.map((key) => (
-              <Button key={key} aria-pressed={filter === key} onClick={() => pick(key)}>
+              <Button
+                key={key}
+                ref={key === preset && !saved && !location.hash ? linkedFilter : undefined}
+                aria-pressed={filter === key}
+                onClick={() => pick(key)}
+              >
                 <span>
                   {buckets[key]}
                   {key === "ordinary" && partial && " · известная часть"}
                 </span>
-                <strong>
-                  {key === "known" && life.known === editor.coverage.total
-                    ? `${editor.rows.length} оп.`
-                    : formatMoney(life[key])}
-                </strong>
+                <strong>{bucketLabel(key)}</strong>
               </Button>
             ))}
           </Segmented>
@@ -395,7 +445,7 @@ export function DiaryLife({
                 aria-pressed={filter === "queue"}
                 onClick={() => pick(filter === "queue" ? "known" : "queue")}
               >
-                Крупные и неразобранные · {editor.queue.length}
+                Крупные и неразобранные · {queued.length}
               </Button>
             )}
             <Link
@@ -454,8 +504,9 @@ export function DiaryLife({
                 <option value="priority">По приоритету</option>
               </Select>
               <span className={sheet.muted}>
-                В очереди также покупки от {formatMoney(life.threshold)} и заметные отклонения от
-                обычной суммы.
+                {reviewedInQueue > 0 && `Уже разобрано · ${reviewedInQueue}. `}
+                Включены покупки от {formatMoney(life.threshold)} и заметные отклонения от обычной
+                суммы.
               </span>
             </div>
           )}
@@ -463,9 +514,15 @@ export function DiaryLife({
           <div className={styles.filters}>
             <span className={sheet.muted}>
               В выборке · {selected.length}
-              {selected.length > 0 &&
-                (narrowed || filter === "queue") &&
-                ` на ${formatMoney(sumMoneyAmounts(selected.map((r) => r.amount)))}`}
+              {selected.length > 0 && (narrowed || reviewing) && (
+                <>
+                  {` · расходы ${formatMoney(signed)}`}
+                  {reviewing &&
+                    remaining !== null &&
+                    signed !== remaining &&
+                    ` · к разбору ${formatMoney(remaining)}`}
+                </>
+              )}
             </span>
             {!!candidates.length && (
               <Button variant="primary" onClick={() => edit(candidates)}>
@@ -500,7 +557,6 @@ export function DiaryLife({
                     key={row.ref}
                     row={row}
                     edit={edit}
-                    queue={filter === "queue"}
                     chosen={chosen.includes(row)}
                     toggle={() => toggle(row.ref)}
                   />
@@ -521,14 +577,10 @@ export function DiaryLife({
       )}
       <div className={`${sheet.section} ${styles.review}`}>
         <details className={styles.disclosure}>
-          <summary>Как считается доля и что входит в обычные расходы</summary>
+          <summary>Что входит в обычные расходы</summary>
           <div className={styles.filters}>
             <span className={sheet.muted}>
-              В обычные входят регулярные расходы вне событий.{" "}
-              {editor.rows.length > 0 &&
-                (hasRefunds
-                  ? "Для доли берём покупки за вычетом связанных возвратов того же месяца. Остальные возвраты считаем по модулю. В расходах каждый возврат идёт в минус в месяце получения."
-                  : "Доля рассчитана по сумме учтённых покупок месяца.")}
+              В обычные входят регулярные платежи и подписки вне событий.
             </span>
           </div>
           {life.ordinary_comparable ? (
@@ -600,7 +652,7 @@ export function DiaryLife({
                           type="button"
                           variant="ghost"
                           onClick={() => {
-                            const entry = rowsByRef.get(r.ref);
+                            const entry = editor.rows.find((row) => row.ref === r.ref);
                             if (entry) edit(entry);
                           }}
                         >

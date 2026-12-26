@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useSearchParams } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { DiaryLine, FullAnalysis } from "../../api/diaryAnalysis";
-import { ReviewProgress } from "./DiaryCadenceDialog";
+import { ReviewLink, ReviewProgress } from "./ReviewProgress";
 import { DiaryLife } from "./DiaryLife";
 
 beforeEach(() => {
@@ -67,6 +67,7 @@ function setup(
   line: DiaryLine = row,
   safeName: string | null = null,
   editor?: Partial<FullAnalysis["editor"]>,
+  life?: Partial<FullAnalysis["life"]>,
 ) {
   const data = {
     month: "2026-01",
@@ -92,6 +93,7 @@ function setup(
       ],
       groups: [],
       event_totals: [],
+      ...life,
     },
     editor: {
       revision: "before",
@@ -214,6 +216,81 @@ function setupReview() {
   }
   return { user, open, cache, requests, preview, fresh };
 }
+
+it("uses review amounts for unclassified rows and signed spending for the other filters", async () => {
+  const purchase = { ...row, amount: "1000.00", impact: "1000.00", large: false };
+  const refund = {
+    ...purchase,
+    ref: "e2",
+    description: "Возврат",
+    amount: "-100.00",
+    impact: "100.00",
+    selectable: false,
+  };
+  const trip = {
+    ...row,
+    ref: "e3",
+    description: "Билет",
+    amount: "26000.00",
+    impact: "0.00",
+    bucket: "events" as const,
+    event: "Отпуск",
+    selectable: false,
+  };
+  const { user } = setup(
+    purchase,
+    null,
+    {
+      rows: [purchase, refund, trip],
+      queue: ["e3", "e1", "e2"],
+      impact_queue: ["e1", "e2", "e3"],
+      coverage: {
+        total: "27100.00",
+        covered: "26000.00",
+        remaining: "1100.00",
+        remaining_count: 2,
+        percent: "95.9",
+      },
+    },
+    {
+      known: "26900.00",
+      unknown: "900.00",
+      events: "26000.00",
+      unclassified_count: 2,
+      classified_count: 1,
+    },
+  );
+  expect(screen.getByText(/Разобрано 95,9%/)).toHaveTextContent("26 000 ₽ из 27 100 ₽");
+  const unknown = screen.getByRole("button", { name: /Не разобрано/ });
+  const all = screen.getByRole("button", { name: /Все расходы/ });
+  const queue = screen.getByRole("button", { name: /Крупные и неразобранные/ });
+  const lines = () => screen.getAllByRole("button", { name: /Разобрать операцию/ });
+  expect(all).toHaveTextContent("26 900 ₽");
+  expect(unknown).toHaveTextContent("1 100 ₽ · 2 операции");
+  await user.click(unknown);
+  expect(lines()).toHaveLength(2);
+  expect(screen.getByText(/В выборке/)).toHaveTextContent("расходы 900 ₽ · к разбору 1 100 ₽");
+  expect(screen.getByText(/Возврат за другой месяц/)).not.toBeVisible();
+  await user.click(screen.getByText("Как возвраты влияют на разбор"));
+  expect(screen.getByText(/Возврат за другой месяц/)).toBeVisible();
+  const search = screen.getByLabelText("Поиск операций");
+  await user.type(search, "возврат");
+  expect(unknown).toHaveTextContent("100 ₽ · 1 операция");
+  expect(queue).toHaveTextContent("· 1");
+  expect(all).toHaveTextContent("−100 ₽");
+  expect(lines()).toHaveLength(1);
+  expect(screen.getByText(/Осталось разобрать/)).toHaveTextContent("1 100 ₽ · 2 операции");
+  await user.clear(search);
+  expect(lines()).toHaveLength(2);
+  await user.click(queue);
+  expect(screen.getByText(/Уже разобрано/)).toHaveTextContent("Уже разобрано · 1");
+  expect(screen.getByText("Учтено как событие")).toBeVisible();
+  expect(screen.getAllByText("Не разобрана")).toHaveLength(2);
+  expect(lines()).toHaveLength(3);
+  await user.click(all);
+  expect(lines()).toHaveLength(3);
+  expect(screen.queryByText(/Уже разобрано/)).not.toBeInTheDocument();
+});
 
 it("sorts by impact and lets the owner cancel without saving any choice", async () => {
   const { user, requests } = setupReview();
@@ -371,6 +448,44 @@ it.each(["2026-01", "2025-12"])(
     expect(calls).toHaveLength(0);
   },
 );
+
+it("links the month to unclassified rows even if they net to zero, and distinguishes missing data", () => {
+  function month(value: FullAnalysis["editor"]["coverage"]) {
+    return (
+      <MemoryRouter>
+        <ReviewLink month="2026-01" value={value} incomplete />
+      </MemoryRouter>
+    );
+  }
+  const zero = {
+    total: "0.00",
+    covered: "0.00",
+    remaining: "0.00",
+    remaining_count: 0,
+    percent: null,
+  };
+  const view = render(month({ ...zero, total: null, covered: null, remaining: null }));
+  expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  view.rerender(month(zero));
+  const link = screen.getByRole("link");
+  expect(link).toHaveTextContent("по известным данным");
+  expect(link).toHaveAttribute("href", "/v2/spending/analysis?month=2026-01");
+  view.rerender(month({ ...zero, remaining_count: 2 }));
+  expect(link).toHaveTextContent("Не разобрано · 0 ₽ · 2 операции");
+  expect(link).not.toHaveTextContent("%");
+  expect(link).toHaveAttribute("href", "/v2/spending/analysis?month=2026-01&bucket=unknown");
+  view.rerender(
+    month({
+      total: "1000.00",
+      covered: "999.99",
+      remaining: "0.01",
+      remaining_count: 1,
+      percent: "100",
+    }),
+  );
+  expect(link).toHaveTextContent(">99,9%");
+  expect(link).toHaveTextContent("0,01 ₽ · 1 операция");
+});
 
 it("keeps tiny covered amounts, a tiny remainder and unresolved fully refunded rows visible", () => {
   const value = {
