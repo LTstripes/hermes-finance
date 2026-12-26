@@ -195,6 +195,27 @@ def test_lost_execution_never_promotes_a_partial_purchase_to_profit(database):
             assert data["isin_summary"][0]["current_value"]["value"] == "15000"
 
 
+def test_statement_only_inactive_card_resolves_without_a_snapshot_or_foreign_key(database):
+    from hermes_finance.services.instruments import get_instrument_by_isin, update_instrument
+
+    with database.session_factory() as session:
+        save_intake(
+            session,
+            document=_xml([(9, "1", "100")], closing=("1", "130")),
+            filename=FILENAME_APRIL,
+            request_id="only-intake",
+        )
+        original = get_instrument_by_isin(session, ISIN)
+        assert original is not None
+        update_instrument(session, original.id, is_active=False)
+        month = create_reporting_month(session, year=2030, month=4, snapshot_date=date(2030, 4, 30))
+        sections = _report(session, month, purchases=False)
+        (card,) = sections["current_portfolio"]["data"]["instruments"]
+        clean = sections["clean_returns"]["data"]
+        assert clean["accounts"][0]["instruments"][0]["instrument_ref"] == card["ref"]
+        assert clean["isin_summary"][0]["instrument_ref"] == card["ref"]
+
+
 def test_legacy_security_without_code_remains_separate_and_overlap_is_identified(database):
     from hermes_finance.services.instruments import create_instrument
 
@@ -204,10 +225,18 @@ def test_legacy_security_without_code_remains_separate_and_overlap_is_identified
         legacy = create_instrument(session, name="SYNTHETIC SECURITY", instrument_type="stock")
         _position(session, month, instrument_id=legacy.id, quantity="1", price="98.08")
         create_instrument(
+            session, name="SYNTHETIC SECURITY", instrument_type="stock", is_active=False
+        )
+        create_instrument(
             session, name="SYNTHETIC SECURITY", isin="RU000A000009", instrument_type="stock"
         )
         sections = _report(session, month, purchases=False)
         coverage = sections["current_portfolio"]["data"]["investment_coverage"]
+        visible = {i["ref"] for i in sections["current_portfolio"]["data"]["instruments"]}
+        assert len(visible) == 3
+        assert all(
+            {pair["left_ref"], pair["right_ref"]} <= visible for pair in coverage["review_pairs"]
+        )
         assert len(coverage["active_instruments"]) == 2
         assert len(coverage["historical_instruments"]) == 1
         assert len(coverage["review_pairs"]) == 3

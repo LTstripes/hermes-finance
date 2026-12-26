@@ -2,12 +2,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, union
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from hermes_finance.domain import InstrumentType, RubleAmount
-from hermes_finance.persistence import Base, Instrument, InstrumentMarketMapping, ReportingMonth
+from hermes_finance.persistence import (
+    Base,
+    BrokerIdentityMapping,
+    Instrument,
+    InstrumentMarketMapping,
+    PositionSnapshot,
+    ReportingMonth,
+)
+from hermes_finance.statement_import.mybroker import PROVIDER as MYBROKER
 
 
 class InstrumentNotFoundError(LookupError):
@@ -261,75 +269,116 @@ def _collect_instrument_references(
     )
 
 
+def unused_archived_ids(session: Session, instruments: list[Instrument]) -> set[int]:
+    """Omit empty archive entries only from presentation, never from identity maps."""
+    # Statement-only results can bind by exact ISIN without a saved foreign key.
+    archived = {row.id for row in instruments if not row.is_active and not row.isin}
+    if not archived:
+        return set()
+    references = union(
+        *(
+            select(column).where(column.in_(archived))
+            for table in Base.metadata.sorted_tables
+            for column in table.columns
+            if _is_instrument_foreign_key(column)
+        )
+    )
+    return archived.difference(session.scalars(references))
+
+
+def _market_key(mapping: InstrumentMarketMapping | None) -> tuple[str, str, str] | None:
+    if not mapping or mapping.excluded:
+        return None
+    provider = (mapping.provider or "").strip().upper()
+    code = (mapping.provider_instrument_id or "").strip()
+    venue = (mapping.provider_venue_id or "").strip()
+    if not provider or not code:
+        return None
+    return provider, code, venue
+
+
 def _active_duplicate_instruments(
     session: Session,
     instrument: Instrument,
 ) -> tuple[InstrumentCleanupDuplicate, ...]:
-    matches: dict[int, tuple[str, set[str]]] = {}
+    """Advisory only. An assignment to a single existing card remains a separate edit."""
+    isin = _normalize_isin(instrument.isin)
+    market = _market_key(session.get(InstrumentMarketMapping, instrument.id))
+    if not isin and not market:
+        return ()
 
-    normalized_isin = _normalize_isin(instrument.isin)
-    if normalized_isin is not None:
-        isin_rows = session.execute(
-            select(
-                Instrument.id.label("instrument_id"),
-                Instrument.name.label("instrument_name"),
-            ).where(
-                Instrument.id != instrument.id,
-                Instrument.is_active.is_(True),
-                func.upper(func.trim(Instrument.isin)) == normalized_isin,
-            )
-        ).all()
-        for row in isin_rows:
-            mapping = row._mapping
-            matches[int(mapping["instrument_id"])] = (
-                str(mapping["instrument_name"]),
-                {"isin"},
-            )
-
-    mapping = session.get(InstrumentMarketMapping, instrument.id)
-    if mapping is not None and mapping.provider and mapping.provider_instrument_id:
-        identity_conditions = [
-            func.upper(func.trim(InstrumentMarketMapping.provider))
-            == mapping.provider.strip().upper(),
-            func.upper(func.trim(InstrumentMarketMapping.provider_instrument_id))
-            == mapping.provider_instrument_id.strip().upper(),
-        ]
-        if mapping.provider_venue_id is None:
-            identity_conditions.append(InstrumentMarketMapping.provider_venue_id.is_(None))
-        else:
-            identity_conditions.append(
-                func.upper(func.trim(InstrumentMarketMapping.provider_venue_id))
-                == mapping.provider_venue_id.strip().upper()
-            )
-        mapping_rows = session.execute(
-            select(
-                Instrument.id.label("instrument_id"),
-                Instrument.name.label("instrument_name"),
-            )
-            .join(InstrumentMarketMapping, InstrumentMarketMapping.instrument_id == Instrument.id)
-            .where(
-                Instrument.id != instrument.id,
-                Instrument.is_active.is_(True),
-                *identity_conditions,
-            )
-        ).all()
-        for row in mapping_rows:
-            mapping_row = row._mapping
-            duplicate_id = int(mapping_row["instrument_id"])
-            previous = matches.get(duplicate_id)
-            if previous is None:
-                matches[duplicate_id] = (str(mapping_row["instrument_name"]), {"market_mapping"})
-            else:
-                matches[duplicate_id] = (previous[0], previous[1] | {"market_mapping"})
-
-    return tuple(
-        InstrumentCleanupDuplicate(
-            instrument_id=duplicate_id,
-            name=name,
-            basis="isin" if "isin" in bases else "market_mapping",
+    candidates = []
+    rows = session.execute(
+        select(Instrument, InstrumentMarketMapping)
+        .outerjoin(InstrumentMarketMapping, InstrumentMarketMapping.instrument_id == Instrument.id)
+        .where(
+            Instrument.id != instrument.id,
+            Instrument.is_active.is_(True),
+            Instrument.instrument_type == instrument.instrument_type,
+            Instrument.currency == instrument.currency,
         )
-        for duplicate_id, (name, bases) in sorted(matches.items())
     )
+    for other, mapping in rows:
+        other_isin = _normalize_isin(other.isin)
+        other_market = _market_key(mapping)
+        if isin and other_isin and isin != other_isin:
+            continue
+        if market and other_market and market[0] == other_market[0] and market != other_market:
+            continue
+        if any(
+            left and right and left.strip().upper() != right.strip().upper()
+            for left, right in (
+                (instrument.ticker, other.ticker),
+                (instrument.moex_secid, other.moex_secid),
+            )
+        ):
+            continue
+        if isin and isin == other_isin:
+            basis = "isin"
+        elif market and market == other_market:
+            basis = "market_mapping"
+        else:
+            continue
+        candidates.append((other, basis))
+
+    # A conflict or an ambiguous candidate set cannot justify linking histories.
+    if len(candidates) != 1:
+        return ()
+    target, basis = candidates[0]
+    ids = (instrument.id, target.id)
+    observed = {isin, _normalize_isin(target.isin)}
+    broker_ids = {}
+    for binding in session.scalars(
+        select(BrokerIdentityMapping).where(
+            BrokerIdentityMapping.hermes_instrument_id.in_(ids),
+            BrokerIdentityMapping.status == "effective",
+        )
+    ):
+        provider, code = binding.provider, binding.provider_identity
+        if broker_ids.setdefault(provider, code) != code:
+            return ()
+        observed.add(_normalize_isin(binding.observed_isin))
+        if provider == MYBROKER:
+            # MyBroker identifies securities by ISIN even when observed_isin is absent.
+            observed.add(_normalize_isin(code))
+    if len(observed - {None}) > 1:
+        return ()
+
+    # Archived and current snapshots may refer to the very same calendar month.
+    positions = session.execute(
+        select(PositionSnapshot, ReportingMonth.year, ReportingMonth.month)
+        .outerjoin(ReportingMonth, PositionSnapshot.reporting_month_id == ReportingMonth.id)
+        .where(PositionSnapshot.instrument_id.in_(ids), PositionSnapshot.quantity > 0)
+    )
+    held = {}
+    for position, year, month in positions:
+        if position.historical_instrument_type not in (None, instrument.instrument_type):
+            return ()
+        period = position.archived_from_period or f"{year:04d}-{month:02d}"
+        key = (position.account_id, period)
+        if held.setdefault(key, position.instrument_id) != position.instrument_id:
+            return ()
+    return (InstrumentCleanupDuplicate(instrument_id=target.id, name=target.name, basis=basis),)
 
 
 def _format_months(month_labels: tuple[str, ...]) -> str:

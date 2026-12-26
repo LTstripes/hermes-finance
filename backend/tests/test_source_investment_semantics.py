@@ -177,9 +177,11 @@ SEMANTIC_MODULES = (
 # changing proof inputs, calculation or validity.
 # The AI calendar projects existing statement returns and class prices. Direct
 # rate diagnostics affect warnings only. V40 proof operands and validity are unchanged.
+# #1529 filters empty archive refs only after the investment evidence has been
+# evaluated. Proof operands, confirmations and the result calculation are unchanged.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "3564cad132afef3450e66dfd009b1e6420fc67944d36888a47d5aa4d7295cb92",
+    "c4b801b1b2aec344c3ff64b4ece4969c3bc6cd9959ac2626a51fd03b80f59bc1",
 )
 
 

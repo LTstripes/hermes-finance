@@ -16096,6 +16096,16 @@ Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
   pending delivery indices. Build the concentration text from the masked
   leading label and its structured share, including partial coverage.
 
+- Allocate instrument refs over the entire catalogue before projecting
+  `current_portfolio.instruments`. Omit only inactive cards with neither an
+  ISIN nor a persisted instrument foreign key. An ISIN alone can link a
+  statement-only result. Keep referenced inactive cards, including
+  archived snapshots and provider mappings. Historical refs and review pairs
+  must resolve in the projected catalogue. Similar names prompt review only.
+  The cleanup advisory requires a unique compatible active card with matching
+  ISIN or non-excluded provider identity, no conflicting identifiers and no
+  concurrent holdings in the same account and reporting month. It never moves
+  links or changes the financial or proof inputs.
 - In both pairs and single downloads, `sections.returns_summary.data.statement_calendar`
   uses the same reporting month end, statement calendar reader and local closing
   prices as Portfolio. Require a closed report with a snapshot on or after
