@@ -1,5 +1,8 @@
-import { Link, useLocation, useSearchParams } from "react-router";
+import { useEffect, useRef } from "react";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { Button } from "../../components/ui";
+import { dataAppPath } from "../monthSelection";
+import { sectionEntry } from "../sectionEntry";
 import { ReportHeader } from "../ReportMonthSelect";
 import { UiV2Tabs } from "../UiV2Tabs";
 import {
@@ -49,9 +52,48 @@ export function useDiaryReturn(month: string) {
           new URLSearchParams(matches ? origin.search : ""),
         ) + (matches ? origin.hash : "")
       : spendingPath,
-    state: matches ? { filters: origin.filters } : undefined,
+    state: matches ? { filters: origin.filters, rulesTop: origin.rulesTop } : undefined,
     review,
   };
+}
+
+export function DiaryRulesLink({ month, category }: { month: string; category?: number }) {
+  const { diary } = useDiaryContext(month);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const top = useRef(location.state?.rulesTop);
+  const trigger = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    if (typeof top.current !== "number") return;
+    const frame = requestAnimationFrame(() => {
+      const link = trigger.current;
+      if (!link) return;
+      window.scrollTo({ top: top.current, behavior: "instant" });
+      link.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const to =
+    dataAppPath("rules", undefined, `month=${month}`) +
+    (category ? `#category-${category}` : "&rules=merchants");
+  return (
+    <Link
+      className={styles.sectionLink}
+      ref={trigger}
+      to={to}
+      onClick={(event) => {
+        if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
+          return;
+        event.preventDefault();
+        // Browser Back uses the diary entry. The return link uses the copy on the rules entry.
+        const rulesTop = window.scrollY;
+        void navigate(location, { replace: true, state: { ...location.state, rulesTop } });
+        void navigate(to, { state: { ...sectionEntry(to).state, diary: { ...diary, rulesTop } } });
+      }}
+    >
+      {category ? "Изменить категорию" : "Категории и правила →"}
+    </Link>
+  );
 }
 
 export function ExpenseHeader({

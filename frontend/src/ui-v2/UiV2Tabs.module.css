@@ -2,6 +2,9 @@
   position: relative;
   display: flex;
   flex-wrap: wrap;
+  /* On resize the indicator can still be on the previous row. Keep the focus ring visible. */
+  overflow: clip;
+  overflow-clip-margin: calc(var(--focus-width) + var(--focus-offset));
   gap: 8px 24px;
   border-bottom: 1px solid var(--line);
   font-size: var(--t-md);

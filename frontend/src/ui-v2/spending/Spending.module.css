@@ -467,11 +467,21 @@ details > summary.sectionLink {
   flex-wrap: wrap;
   gap: 6px;
 }
+.ruleSearch {
+  width: 310px;
+  max-width: 100%;
+}
+.rulesTable td {
+  overflow-wrap: anywhere;
+  padding-right: 12px;
+}
 .ruleTarget {
   scroll-margin-top: 12px;
 }
-.ruleTarget:target {
+.ruleTarget:target,
+.ruleTarget:focus {
   outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 @media (max-width: 600px) {
   .fileField {

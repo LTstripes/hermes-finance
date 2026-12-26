@@ -287,13 +287,15 @@ test("spending: CSV and Markdown, disappearance, manual decision, saved review a
   await page.getByRole("link", { name: "← К расходам" }).click();
   await page.getByRole("link", { name: "Разбор", exact: true }).click();
   await page.getByRole("link", { name: /Категории и правила/ }).click();
-  await expect(page.getByRole("heading", { name: "Правила по продавцу" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Правила по продавцам" })).toBeInViewport();
+  await page.getByRole("link", { name: "Категории", exact: true }).press("Enter");
   const categoryType = page.getByRole("combobox", { name: "Тип: Продукты" });
   await categoryType.selectOption("mandatory");
   await expect(categoryType).toHaveValue("mandatory");
+  await page.getByRole("link", { name: "Правила по продавцам" }).press("Enter");
   await page.getByRole("button", { name: "Удалить", exact: true }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Удалить", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Правила по продавцу" })).toHaveCount(0);
+  await expect(page.getByText("Правил по продавцам пока нет")).toBeVisible();
 });
 
 test("annual payment note persists, projects a monthly amount and can stop renewing", async ({
@@ -920,20 +922,52 @@ test("category review, grouped cadence and undo preserve a closed diary and reco
   const close = async () => (await api.get(`/api/spending/close/${id}`)).json();
   await page.goto(`/v2/spending?month=${month}`);
   await page.getByRole("button", { name: /^Тестовая еда/ }).click();
+  const editCategory = page.getByRole("link", { name: "Изменить категорию" });
+  await editCategory.press("Enter");
+  await expect(page).toHaveURL(/data\/rules\?month=2020-04#category-\d+$/);
+  await expect(page.getByRole("row", { name: /^Тестовая еда/ })).toBeFocused();
+  await page.goBack();
+  await expect(editCategory).toBeFocused();
+  await expect(editCategory).toBeInViewport();
   await page.getByRole("link", { name: /Разобрать покупки категории/ }).click();
   const search = page.getByLabel("Поиск операций");
   const checkboxes = page.getByRole("checkbox", { name: /Отметить покупку/ });
   await expect(checkboxes).toHaveCount(2);
   await search.fill("покупка");
-  await page.getByRole("link", { name: /Категории и правила/ }).click();
-  await expect(page).toHaveURL(/data\/rules\?month=2020-04/);
+  const settings = page.getByRole("link", { name: /Категории и правила/ });
+  await settings.focus();
+  await settings.evaluate((item) => item.scrollIntoView({ block: "start" }));
+  const top = await page.evaluate(() => window.scrollY);
+  expect(top).toBeGreaterThan(0);
+  await settings.press("Enter");
+  await expect(page).toHaveURL(/data\/rules\?month=2020-04&rules=merchants$/);
   await expect(
     page
       .getByRole("navigation", { name: "Основная навигация" })
       .getByRole("link", { name: "Настройки" }),
   ).toHaveAttribute("aria-current", "page");
+  await page.getByRole("link", { name: "Связи с месяцем" }).press("Enter");
+  await page.reload();
   await page.getByRole("link", { name: /К разбору/ }).click();
   await expect(search).toHaveValue("покупка");
+  await expect(settings).toBeFocused();
+  await expect(settings).toBeInViewport();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(top);
+  await settings.press("Enter");
+  await expect(page.getByRole("heading", { name: "Правила по продавцам" })).toBeVisible();
+  await page.goBack();
+  await expect(search).toHaveValue("покупка");
+  await expect(settings).toBeFocused();
+  await settings.press("Enter");
+  await page.getByRole("link", { name: "Категории", exact: true }).press("Enter");
+  await page.getByRole("button", { name: "Действия с категорией «Тестовая еда»" }).click();
+  await page.getByRole("menuitem", { name: "Переименовать" }).click();
+  await page.getByLabel("Название категории").fill("Черновое название");
+  await page.getByRole("link", { name: /К разбору/ }).click();
+  await page.getByRole("button", { name: "Перейти без сохранения" }).click();
+  await expect(search).toHaveValue("покупка");
+  await expect(settings).toBeFocused();
+  await expect(checkboxes).toHaveCount(2);
   await page.getByRole("link", { name: "Загрузить расходы" }).click();
   await page.getByRole("link", { name: /К разбору/ }).click();
   await expect(search).toHaveValue("покупка");

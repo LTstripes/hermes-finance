@@ -11,7 +11,7 @@ import type { BackupMetadata } from "../api/types";
 import { spendingApi } from "../api/spending";
 import { formatDate, formatMonthKey, pluralRu } from "../lib/format";
 import { queryKeys } from "../queryClient";
-import { dataAppPath } from "./monthSelection";
+import { settingsCards } from "./UiV2DataShell";
 import styles from "./UiV2DataOverview.module.css";
 import { UiV2Shell } from "./UiV2Shell";
 import sheet from "./ReportSheet.module.css";
@@ -102,8 +102,7 @@ export default function UiV2DataOverviewPage() {
         (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at),
       )[0]
     : undefined;
-  const path = (section: Parameters<typeof dataAppPath>[0]) =>
-    dataAppPath(section, undefined, location.search);
+  const cards = settingsCards(location.search);
 
   async function makeBackup() {
     if (creating.current) return;
@@ -128,9 +127,6 @@ export default function UiV2DataOverviewPage() {
     }
   }
 
-  const rulesPath = `/v2/data/rules${location.search}`;
-  const backupPath = `${path("files")}#files-backups-title`;
-  const aiPath = `${path("files")}#files-exports-title`;
   const ruleCount = rules.data?.filter((rule) => rule.scope === "merchant").length;
   return (
     <UiV2Shell active="data" header={<h1>Настройки</h1>}>
@@ -138,8 +134,7 @@ export default function UiV2DataOverviewPage() {
         <nav className={styles.cards} aria-label="Разделы настроек">
           <Card
             id="catalogs"
-            title="Счета и инструменты"
-            to={path("catalogs")}
+            {...cards.catalogs}
             status={
               isQueryReady(accounts) && isQueryReady(instruments)
                 ? `Счетов: ${accounts.data?.length} · инструментов: ${instruments.data?.length}`
@@ -148,12 +143,11 @@ export default function UiV2DataOverviewPage() {
                   : "Загружаем справочники…"
             }
           >
-            <Link to={path("catalogs")}>Справочники →</Link>
+            <Link to={cards.catalogs.to}>Справочники →</Link>
           </Card>
           <Card
             id="rules"
-            title="Категории и правила"
-            to={rulesPath}
+            {...cards.rules}
             status={
               isQueryReady(categories) &&
               categories.data &&
@@ -165,12 +159,11 @@ export default function UiV2DataOverviewPage() {
                   : "Проверяем правила…"
             }
           >
-            <Link to={rulesPath}>Управлять →</Link>
+            <Link to={cards.rules.to}>Управлять →</Link>
           </Card>
           <Card
             id="sources"
-            title="Источники данных"
-            to={path("sources")}
+            {...cards.sources}
             status={
               latest
                 ? latest.loaded
@@ -190,12 +183,11 @@ export default function UiV2DataOverviewPage() {
             >
               Загрузить выписки →
             </Link>
-            <Link to={path("sources")}>Актуальность →</Link>
+            <Link to={cards.sources.to}>Актуальность →</Link>
           </Card>
           <Card
             id="backup"
-            title="Резервная копия"
-            to={backupPath}
+            {...cards.backup}
             status={
               !isQueryReady(backups) ? (
                 backups.isError ? (
@@ -218,17 +210,16 @@ export default function UiV2DataOverviewPage() {
             <button disabled={saving} onClick={() => void makeBackup()} type="button">
               {saving ? "Создаём копию…" : "Создать копию"}
             </button>
-            <Link to={backupPath}>Все копии →</Link>
+            <Link to={cards.backup.to}>Все копии →</Link>
             {error ? <p role="alert">{error}</p> : null}
             {success ? <p role="status">Резервная копия создана.</p> : null}
           </Card>
-          <Card id="ai" title="Отчёт для AI" to={aiPath} status="Краткая и полная выгрузки">
-            <Link to={aiPath}>Подготовить отчёт →</Link>
+          <Card id="ai" {...cards.ai} status="Краткая и полная выгрузки">
+            <Link to={cards.ai.to}>Подготовить отчёт →</Link>
           </Card>
           <Card
             id="app"
-            title="Приложение"
-            to={path("app")}
+            {...cards.app}
             status={
               isQueryReady(health)
                 ? `Версия ${health.data?.version}`
@@ -237,8 +228,8 @@ export default function UiV2DataOverviewPage() {
                   : "Проверяем версию…"
             }
           >
-            <Link to={path("app")}>Параметры →</Link>
-            <Link to={`${path("app")}#diagnostics`}>Диагностика →</Link>
+            <Link to={cards.app.to}>Параметры →</Link>
+            <Link to={`${cards.app.to}#diagnostics`}>Диагностика →</Link>
           </Card>
         </nav>
         <section className={sheet.section}>

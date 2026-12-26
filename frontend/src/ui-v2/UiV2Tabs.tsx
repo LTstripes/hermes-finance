@@ -13,7 +13,7 @@ export function UiV2Tabs({
   inheritMonth = true,
 }: {
   label: string;
-  tabs: { label: string; to: string; active: boolean; startAtTop?: boolean }[];
+  tabs: { label: string; to: string; active: boolean; startAtTop?: boolean; state?: unknown }[];
   onNavigate?: (event: MouseEvent<HTMLAnchorElement>, to: string) => void;
   /** Callers with an exact query already built can retain invalid/repeated values. */
   inheritMonth?: boolean;
@@ -37,6 +37,7 @@ export function UiV2Tabs({
             aria-current={tab.active ? "page" : undefined}
             key={tab.to}
             to={to}
+            state={tab.state}
             {...(tab.startAtTop && sectionEntry(to))}
             onClick={(event) => {
               onNavigate?.(event, to);
