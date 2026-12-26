@@ -107,11 +107,7 @@ export function StatementReturns({ month }: { month: StatementMonth }) {
               в конце дня. XIRR учитывает даты и суммы вложений.
             </p>
             {month.flow_dates.length > 0 && (
-              <p>
-                Даты движения денег по выпискам — {month.flow_dates.map(dateLabel).join(", ")}. Для
-                точной TWRR проверь состав, полноту движений и стоимость всего портфеля до и после
-                каждого внешнего потока.
-              </p>
+              <p>Даты движения денег по выпискам — {month.flow_dates.map(dateLabel).join(", ")}.</p>
             )}
             {month.xirr_annualized_return !== null && (
               <p>

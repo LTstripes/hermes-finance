@@ -1523,7 +1523,14 @@ def _interval(
 
 
 def preview_source_reports(
-    session, entries, originals, income_report, *, history_from_zero=False, bond_price_recheck=False
+    session,
+    entries,
+    originals,
+    income_report,
+    *,
+    history_from_zero=False,
+    bond_price_recheck=False,
+    reviewed_gift_refs=(),
 ):
     """Use exact uploads and current saved-source views; never stage or update them."""
     documents = [e["document"] for e in entries]
@@ -1684,6 +1691,7 @@ def preview_source_reports(
         comparison,
         history_from_zero,
         recheck_errors=recheck_errors if bond_price_recheck else None,
+        reviewed_gift_refs=reviewed_gift_refs,
     )
     return {
         "contract": "xml-pdf-source-return-preview-v1",

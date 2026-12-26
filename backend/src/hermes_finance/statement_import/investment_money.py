@@ -5,7 +5,7 @@ Registration is corroborated against the entire PDF payout group by the caller.
 """
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 
 from hermes_finance.domain.money_security import MoneySecurity, parse_money_security
 
@@ -61,3 +61,16 @@ def parse_financial_payout_security(narrative: str) -> MoneySecurity | None:
     ):
         return parsed
     return None
+
+
+def coupon_record_date(operation: str, narrative: str) -> date | None:
+    """Only a complete Alfa coupon transfer can supply the advisory record date."""
+    if operation != "Перевод" or len(narrative) > 4096:
+        return None
+    security = parse_financial_payout_security(narrative)
+    if security is None or security.kind != "coupon":
+        return None
+    # Both accepted coupon grammars end in a validated д.ф.DD.MM.YY.
+    # MyBroker uses 2000–2099, including years above strptime's %y pivot.
+    day, month, year = map(int, narrative[-8:].split("."))
+    return date(2000 + year, month, day)

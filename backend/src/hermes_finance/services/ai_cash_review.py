@@ -85,6 +85,10 @@ def _period_index(month):
 
 
 def _candidates(receipts, recorded):
+    return cashback_candidates(receipts, recorded)[0]
+
+
+def cashback_candidates(receipts, recorded):
     """Compare both directions, retaining multiplicity even for identical rows."""
     by_amount = defaultdict(list)
     for key, group in receipts.items():
@@ -92,6 +96,7 @@ def _candidates(receipts, recorded):
             if row["kind"] == "reward_candidate":
                 by_amount[row["amount"]].append((key, row))
     checks = {}
+    pairs = {}
     for amount in recorded.keys() | by_amount.keys():
         banks, records = by_amount[amount], recorded.get(amount, ())
         forward, reverse = defaultdict(list), defaultdict(list)
@@ -141,11 +146,15 @@ def _candidates(receipts, recorded):
             row["check"] = "same_date_and_amount" if exact else "review" if matches else "unmatched"
         for j, (period, day) in enumerate(records):
             matches = reverse[j]
+            # A unique candidate is still only evidence for review, never an
+            # accepted income link. Identical records compete on both sides.
+            if len(matches) == 1 and len(forward[matches[0]]) == 1:
+                pairs[period, amount, day] = banks[matches[0]]
             checks[period, amount, day] = {
                 "status": status(matches[0], j) if matches else "record_only",
                 "statement_month_candidates": sorted({banks[i][0] for i in matches}),
             }
-    return checks
+    return checks, pairs
 
 
 def _income_rows(entries):

@@ -44,6 +44,13 @@ SEMANTIC_MODULES = (
     "services/returns_view.py",
     "services/portfolio_annual_return.py",
     "services/portfolio_dietz.py",
+    "services/statement_closes.py",
+    "services/statement_calendar.py",
+    "services/statement_period.py",
+    "services/closed_statement_result.py",
+    "services/statement_daily_twrr.py",
+    "domain/daily_twrr.py",
+    "domain/daily_return_period.py",
     "services/portfolio_annual_evidence.py",
     "services/benchmark.py",
     "services/benchmark_evidence.py",
@@ -155,9 +162,16 @@ SEMANTIC_MODULES = (
 # proof operands, settlement, prices or the redemption yield cash-flow iterator.
 # Shared broker checks and batched month reads retain the same classification,
 # as-of boundaries, source identities and financial operands in each snapshot.
+# V40 seals the exact reviewed promotional cash references separately from the
+# saved classifications. Existing receipts never infer a new gift approval.
+# Daily TWRR only reads current V40 reports. Optional closing quotes cannot
+# change persisted statement proofs or the exact performance register.
+# Period comparison composes estimates over the same external ledger only.
+# Calendar returns and closed amounts reproject current proofs. Their inputs,
+# dependencies, interpretation and saved version remain unchanged.
 SEMANTICS_PIN = (
-    "source_investment_semantics_v39",
-    "9b4c3549a8a9e9ed6ed43fc332a9ef372f7cb7c6b3d36c49b10bbe176e227d8e",
+    "source_investment_semantics_v40",
+    "2821342e96fb36818b5fee27291ee015bf297651609918e3aae7ac5352809915",
 )
 
 
@@ -231,9 +245,11 @@ CUSTODY_MODULES = (
     "statement_import/mybroker_draft_structure.py",
     "statement_import/mybroker_metadata.py",
 )
+# Coupon record dates are optional money metadata. They do not alter
+# the custody grammar, quantities or settlement evidence.
 CUSTODY_PIN = (
     "source_custody_structure_v4",
-    "dcaeeaf845640ca814d3eaf07e8b66621fd5865081b4366e5d5826951418f6a2",
+    "4d344b6fa61fecb764c565726ac396303775d85162ab30479bccb634b397c0ec",
 )
 
 

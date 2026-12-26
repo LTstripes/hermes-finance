@@ -47,7 +47,8 @@ _REVIEWED_FEE_REVISION = "source_investment_semantics_v36"
 _SETTLEMENT_REVISION = "source_investment_semantics_v37"
 _PDF_BOUNDARY_REVISION = "source_investment_semantics_v38"
 _PDF_PRICE_REVISION = "source_investment_semantics_v39"
-SEMANTICS_REVISION = _PDF_PRICE_REVISION
+_REVIEWED_GIFT_REVISION = "source_investment_semantics_v40"
+SEMANTICS_REVISION = _REVIEWED_GIFT_REVISION
 _V29_COMPAT_CODE = _ACCOUNT_ADJUSTMENTS_REVISION
 _V30_COMPAT_CODE = _PAYOUT_RECONCILIATION_REVISION
 _V28_COMPAT_CODE = "source_investment_semantics_v28"
@@ -76,6 +77,7 @@ def uses_statement_account_adjustments(*, preview: bool) -> bool:
         _SETTLEMENT_REVISION,
         _PDF_BOUNDARY_REVISION,
         _PDF_PRICE_REVISION,
+        _REVIEWED_GIFT_REVISION,
     }
 
 
@@ -205,6 +207,11 @@ def _evidence_digest(plan):
         | (
             {"account_adjustments": plan["account_adjustments"]}
             if "account_adjustments" in plan
+            else {}
+        )
+        | (
+            {"reviewed_gift_refs": plan["reviewed_gift_refs"]}
+            if "reviewed_gift_refs" in plan
             else {}
         )
     )
@@ -468,6 +475,7 @@ def _snapshot(
             _SETTLEMENT_REVISION,
             _PDF_BOUNDARY_REVISION,
             _PDF_PRICE_REVISION,
+            _REVIEWED_GIFT_REVISION,
         }
     ):
         # V9 retains additional uncounted native Money observations and marks
@@ -575,7 +583,11 @@ def _snapshot(
             if unchanged_money_security_scope
             else ()
         )
-        if SEMANTICS_REVISION == _PDF_PRICE_REVISION:
+        # V40 adds optional, explicitly selected Money references. No older
+        # receipt acquires a review by being read under a newer revision.
+        if SEMANTICS_REVISION == _REVIEWED_GIFT_REVISION:
+            compatible_codes += (_PDF_PRICE_REVISION,)
+        if SEMANTICS_REVISION in {_PDF_PRICE_REVISION, _REVIEWED_GIFT_REVISION}:
             compatible_codes += (_PDF_BOUNDARY_REVISION,)
         if unchanged_money_security_scope and legacy_id_scope:
             compatible_codes += codes + (older_codes if unchanged_scope else ())
@@ -594,16 +606,45 @@ def _bound_view(selected, sha):
     return matches[0]
 
 
-def _captured_money(session, document, view):
+def _captured_money(session, document, view, *, reviewed_gift_refs=()):
+    from hermes_finance.services.source_money_classifications import (
+        is_promo_deposit,
+        source_reference,
+    )
     from hermes_finance.services.source_report_preview import _money
-    from hermes_finance.services.source_return_evidence import apply_cash_gifts
+    from hermes_finance.services.source_return_evidence import (
+        apply_cash_gifts,
+        statement_account_adjustments,
+    )
 
     rows = view["money_classifications"]
     if len(rows) != len(document["money"]):
         raise ProofError("investment_proof_classification_conflict")
     money = _money(document, None, texts=[(r["operation"], r["narrative"], None) for r in rows])
     money = apply_cash_gifts(session, view, money)
-    for value, captured in zip(money, rows):
+    pending = set(reviewed_gift_refs)
+    if len(pending) != len(reviewed_gift_refs):
+        raise ProofError("investment_proof_classification_conflict")
+    adjustments = statement_account_adjustments(session, view) if pending else {}
+    for raw, value, captured in zip(document["money"], money, rows, strict=True):
+        # This decision belongs to the return calculation only. Keep the
+        # immutable XML, manual UNKNOWN, and every financial receipt intact.
+        if pending and (ref := captured["source_reference"]) in pending:
+            if not (
+                source_reference(view["id"], raw) == ref
+                and captured["classification"] == "unknown"
+                and captured["origin"] == "user_choice"
+                and captured["status"] == "confirmed"
+                and value["classification"] == "external_deposit"
+                and value["currency"] == "RUB"
+                and value["minor"] > 0
+                and value["ref"] not in adjustments
+                and is_promo_deposit(value)
+            ):
+                raise ProofError("investment_proof_classification_conflict")
+            pending.remove(ref)
+            value["classification"] = "external_gift"
+            value["reviewed_promo"] = True
         if (
             (
                 captured["origin"] == "user_choice"
@@ -618,6 +659,8 @@ def _captured_money(session, document, view):
             or value["currency"] != captured["currency"]
         ):
             raise ProofError("investment_proof_classification_conflict")
+    if pending:
+        raise ProofError("investment_proof_classification_conflict")
     return money
 
 
@@ -669,11 +712,15 @@ def prepare(
     from_zero,
     *,
     recheck_errors=None,
+    reviewed_gift_refs=(),
 ):
     """Offer an explicit source-proof Save only after immutable XML Save exists."""
     from hermes_finance.services.source_report_preview import _native, _unresolved_movements
 
     plans, reasons, replacements, already = [], list(recheck_errors or []), [], []
+    pending = set(reviewed_gift_refs)
+    if len(pending) != len(reviewed_gift_refs):
+        reasons.append("investment_proof_classification_conflict")
     if len({d["filename_account"] for d in documents}) != len(documents):
         reasons.append("investment_proof_one_original_per_account_required")
     if any(c.get("kind") or c.get("conflicting_native_trades") for c in comparison):
@@ -699,7 +746,28 @@ def prepare(
                 payloads[document["document_sha256"]],
                 filenames[document["document_sha256"]],
             )
-            captured = _captured_money(session, document, view)
+            reviewed = (
+                sorted(
+                    pending.intersection(
+                        r["source_reference"] for r in view["money_classifications"]
+                    )
+                )
+                if pending
+                else []
+            )
+            captured = _captured_money(session, document, view, reviewed_gift_refs=reviewed)
+            if reviewed:
+                from hermes_finance.services.source_report_preview import _money
+
+                uploaded = _money(document, payloads[document["document_sha256"]])
+                for saved, raw in zip(captured, uploaded, strict=True):
+                    if saved.get("reviewed_promo") and (
+                        raw["classification"] != "external_deposit"
+                        or raw["operation"] != saved["operation"]
+                        or raw["narrative"] != saved["narrative"]
+                    ):
+                        raise ProofError("investment_proof_classification_conflict")
+                pending.difference_update(reviewed)
             display_names = {}
             trades, names, _, cancellations = _native(
                 document, payloads[document["document_sha256"]], display_names=display_names
@@ -735,6 +803,8 @@ def prepare(
                 },
                 "dependency": dependency,
             }
+            if reviewed:
+                plan["reviewed_gift_refs"] = reviewed
             if uses_statement_account_adjustments(preview=False):
                 from hermes_finance.services.source_return_evidence import (
                     statement_account_adjustments,
@@ -778,6 +848,8 @@ def prepare(
             plans.append(plan)
         except (ProofError, OSError, ProvisionalStaleError) as error:
             reasons.append(str(error))
+    if pending:
+        reasons.append("investment_proof_classification_conflict")
     if recheck_errors is not None and any(not r["same_source_evidence"] for r in replacements):
         reasons.append("investment_proof_price_evidence_changed")
     if reasons:
@@ -841,7 +913,9 @@ def _derive(
         raise ProofError("investment_proof_binding_changed")
     document = view["document"]
     adjustments = _reviewed_account_adjustments(session, view, plan)
-    money = _captured_money(session, document, view)
+    money = _captured_money(
+        session, document, view, reviewed_gift_refs=plan.get("reviewed_gift_refs", ())
+    )
     report = _restore_report(plan["report"])
     links, issues = _payout_links([document], {plan["source_sha256"]: money}, report)
     if payout_reconciliation is not None:
@@ -876,6 +950,27 @@ def _report_rows(session, source_account=None):
             lambda: list(_uncached_report_rows(session, source_account)),
         )
     )
+
+
+def reviewed_cash_gift(session, view, reference):
+    """A single exact XML Money occurrence on a currently valid report only."""
+    for row, plan in _report_rows(session):
+        if (
+            plan.get("intake_id") != view["id"]
+            or plan.get("source_sha256") != view["document_sha256"]
+            or reference not in plan.get("reviewed_gift_refs", ())
+        ):
+            continue
+        current = read_reports(
+            session,
+            source_account=plan["source_account"],
+            opening_date=date.fromisoformat(plan["covered_from"]) - timedelta(days=1),
+            closing_date=date.fromisoformat(plan["covered_to"]),
+            include_instruments=False,
+            include_xirr=False,
+        )
+        return any(r["proof_id"] == row.id and r["status"] == "current" for r in current)
+    return False
 
 
 def _uncached_report_rows(session, source_account=None):
@@ -1374,7 +1469,12 @@ def confirm(
             if original.id != plan["intake_id"]:
                 raise ProofError("investment_proof_binding_changed")
             _reviewed_account_adjustments(session, view, plan)
-            _captured_money(session, view["document"], view)
+            _captured_money(
+                session,
+                view["document"],
+                view,
+                reviewed_gift_refs=plan.get("reviewed_gift_refs", ()),
+            )
             evidence = {
                 **plan,
                 "batch_id": request_id,

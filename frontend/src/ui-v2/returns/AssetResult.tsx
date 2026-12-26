@@ -339,7 +339,7 @@ export default function AssetResult() {
                     </span>
                   )}
               </div>
-              {data.performance && <PortfolioRates data={data.performance} />}
+              {data.performance && <PortfolioRates data={data.performance} scopes={data.scopes} />}
               {mode === "broker" && data.statement_month && (
                 <StatementReturns month={data.statement_month} />
               )}

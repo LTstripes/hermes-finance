@@ -4390,8 +4390,9 @@ incoming-account-cash candidates, and exact negative `НКД по сделке`.
 recognition is bounded to 4096 characters. Per the
 [Integrator source-shape finding](https://github.com/LTstripes/hermes-finance/pull/784#issuecomment-6110094535),
 the coupon suffix is exactly `д.ф.DD.MM.YY`. Calendar validity uses a fixed
-Gregorian 2000–2099 validation anchor, with no `%y` pivot and no narrative-date
-value returned or used as financial evidence. Four-digit, partial and invalid
+Gregorian 2000–2099 validation anchor, with no `%y` pivot. The candidate
+adapter returns no narrative date. See the narrower advisory coupon record
+date contract in #1524 below. Four-digit, partial and invalid
 calendar forms remain unsupported. This shape check never replaces the actual
 posted `settlement_date`. Placeholder issuer/bank/token
 values never become instrument, owner, trade or economic identities. Unknown
@@ -7282,6 +7283,22 @@ flow-dependent metrics with `currency_unsupported` and `unknown_flow`. No FX
 conversion or financial authority is implied. New uploads persist this assumed
 default; an explicit new Save refreshes existing assumed defaults while preserving
 manual PUT choices through the same classification lifecycle.
+
+The local return reconciliation service accepts an optional explicit selection
+of reviewed promotional Money references for XML/PDF preview. Each reference
+must match the saved confirmed Owner UNKNOWN, the original XML row, the
+preserved operation and narrative, and a positive RUB promotional deposit.
+The preview rejects changed, excluded, repeated, or unrelated occurrences.
+Confirmation seals the selection inside the corresponding investment report
+(semantics v40). Current exact evidence then supplies an external cash gift
+for returns, separately from personal funding. A stale or retired report grants
+no such treatment. Prior receipts carry no implicit selection. This does not
+change the saved classification, post income, edit a month or grant Close
+authority. No amount-only rule assigns a gift or resolves a missing flow.
+Statement cash separates rule-based promotional deposits as broker bonuses
+with assumed status until supported. Explicit funding, transfer or settlement
+evidence takes precedence over promotional wording.
+
 A changed Money extraction count refuses with
 `source_intake_parser_revision_changed` before capturing any classifications.
 
@@ -14111,6 +14128,23 @@ the source positions and the confirmed record date. A schedule may include
 `record_date` on each payment. Omission preserves legacy payments and does
 not change valuation or yield. A payment date alone cannot establish entitlement.
 
+For #1524, newly parsed MyBroker v2 documents may include `coupon_record_dates`,
+a mapping from stringified zero-based Money ordinals to ISO dates. Accept only
+a complete supported Alfa coupon security narrative on a `Перевод` with
+`д.ф.ДД.ММ.ГГ` (2000–2099). Discard the text. Preserve the posting date,
+Money fingerprints and the frozen absence of this field on legacy replay.
+Use a date only for the exact coupon target's occurrences after checking current
+source ownership and account binding. Conflicting XML, depository or schedule
+dates and dates after the credit cannot establish a match. Missing dates can
+still be supplied by the depository or the dated schedule. Unverified sections
+of the record month still prevent a delivery-based quantity.
+
+For a current net-only broker coupon, `credit_matched` means that a positive
+per-unit calculation for the confirmed quantity equals `net_received` in
+integer kopecks. Retain the plan basis (gross or announced), null `actual`
+and unknown withholding. A different net amount alone proves no shortfall.
+This status provides no settlement, tax, import, valuation or Close authority.
+
 The advisory comparison distinguishes coupons, dividends and principal.
 Show a known net credit separately if the forecast has no comparable tax
 basis. Never consume a credit twice or treat an ambiguous match as paid.
@@ -16041,6 +16075,55 @@ Saved [3.18.0](schemas/ai_financial_review.v3_18.schema.json),
   XIRR and its annual equivalent are fractions, displayed in JSON at six decimal
   places or fewer. Each unavailable rate stays null. Use status and reasons for
   partial estimates. This never confirms precise TWRR, historical membership or flows.
+- For dated `GET /api/returns/asset-result` requests, `performance.daily_twrr` is
+  an optional end-of-day estimate for a whole linked statement account or the
+  exact set of a joint broker batch. Current single reports and continuous
+  statement periods can supply this estimate. The dates belong to `performance.period`. Check
+  any recorded membership history for continuity and conflicts. A fixed account
+  selection does not grant historical membership. Preserve `performance.twrr`
+  and the exact flow-review and export fields independently.
+- Use the closing value of the preceding date as the opening base. For each
+  external date in (start, end] and the end date, multiply by
+  `(close - net_external) / previous_close`, counting each date once. Subtract
+  one from the final product. The result is a Decimal fraction for the period.
+  Gifts and owner funding remain separate. Price every selected account on each
+  required date, using actual deliveries, RUB cash and accrued interest. No
+  intermediate prices are needed without external dates before the end.
+- `GET /api/returns/statement-periods?end=YYYY-MM-DD` uses the final day
+  of the reporting month. A group contains either one linked account or all
+  selected brokerage and IIS accounts. Give each window the previous close
+  as its opening date. Report monthly, calendar quarterly (through end) and
+  year-to-date results. Recompute each aggregate from account values and
+  signed dated cash. Never average account rates. Keep XIRR for the period
+  separate from its annual equivalent. Price gaps at intermediate flows
+  leave P&L, Modified Dietz and period XIRR available with both endpoints.
+- A clipped statement requires current, unambiguous proof coverage with
+  matching cash and custody at every join. Roll by settlement, including
+  proven REPO legs and proven full redemption. The same close serves both
+  sides of a boundary. Use the actual settled amount after fees. A positive
+  analytical add-back consisting entirely of excluded broker fees stays
+  in the independent statement analysis. Other adjustments cannot supply
+  this estimate. A reviewed promotion is external funding exactly once.
+  A saved personal contribution remains personal. Preserve manual journal
+  choices. Recover closed instrument amounts only with complete independent
+  event and inventory reconciliation. A provisional subtotal cannot certify
+  the instrument rate or allocate an account-level expense.
+- Explicit `POST /api/returns/statement-periods/quotes` accepts only `end`.
+  Derive the missing ISIN and date pairs locally. The T-Invest reference,
+  candle and bond accrual requests omit quantities, balances, statement
+  data and account identifiers. Keep existing prices on any failed lookup.
+  Return added, existing and missing counts. No background network access
+  on GET, startup, import or Close. The default per-database cache replaces
+  the database suffix with `.settled-closes.json`.
+- Optional `HERMES_FINANCE_DAILY_CLOSE_PRICES_PATH` points to a private absolute
+  JSON file up to 2 MiB. Use version `settled_closes_rub_v1`, a short `source`
+  and a `quotes` list. Each unique `day` (YYYY-MM-DD) and `isin` pair supplies
+  `kind` (stock, fund or bond), `clean_rub` and `accrued_rub`. These are decimal
+  strings in RUB per unit. Accrued interest must be explicit for a bond and
+  null for other assets. Retain conversion precision until the full position is
+  rounded to kopecks. A missing close is never carried forward. File contents
+  participate in the GET cache key. No quote is written to observed valuations.
+  Missing estimates never gate statement intake, review, or month close.
 - Optional `historical_result` on an account position in full and overview files
   discloses a current, reconciled, zero-to-zero historical interval. The partial
   subtotal is integer kopecks inclusive of linked payments, NKD and attributed

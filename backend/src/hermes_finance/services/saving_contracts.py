@@ -103,6 +103,23 @@ def save_contract(session, account_id, change):
     return identifier
 
 
+def contract_state(terms: SavingTerms | None, as_of: date, snapshot_count: int) -> str:
+    """State of the latest applicable revision, independent of its rate."""
+    if snapshot_count > 1:
+        return "multiple"
+    if not terms:
+        return "unconfirmed"
+    if terms.change == "redeem":
+        return "redeemed"
+    if terms.end_date:
+        remaining = (terms.end_date - as_of).days
+        if remaining < 0:
+            return "check_rollover"
+        if remaining <= 45:
+            return "ending"
+    return "active"
+
+
 def savings_report(session, month, accounts=None, *, today: date | None = None):
     as_of = month.snapshot_date
     terms = {
@@ -126,23 +143,8 @@ def savings_report(session, month, accounts=None, *, today: date | None = None):
     for d in deposits:
         row = terms.get(d.account_id)
         t = SavingTerms.model_validate_json(row.terms_json) if row else None
-        binding = bool(t and t.change != "redeem" and occurrences[d.account_id] == 1)
-        remaining = (t.end_date - as_of).days if t and t.end_date else None
-        state = (
-            "multiple"
-            if occurrences[d.account_id] > 1
-            else "unconfirmed"
-            if not t
-            else "redeemed"
-            if t.change == "redeem"
-            else "check_rollover"
-            if remaining is not None and remaining < 0
-            else "ending"
-            if remaining is not None and remaining <= 45
-            else "active"
-        )
-        if state == "check_rollover":
-            binding = False
+        state = contract_state(t, as_of, occurrences[d.account_id])
+        binding = state in {"active", "ending"}
         transfer = None
         if t and t.change == "replace" and binding and t.effective_on == as_of:
             parts = (t.returned_kopecks, t.interest_kopecks, t.reused_kopecks, t.added_kopecks)

@@ -168,7 +168,14 @@ def _is_promo_gift(operation, narrative):
 
 
 def default_classification(
-    operation, narrative, kind, amount, *, source_account=None, selected_accounts=None
+    operation,
+    narrative,
+    kind,
+    amount,
+    *,
+    source_account=None,
+    selected_accounts=None,
+    distinguish_promo=False,
 ):
     # A settlement label alone cannot prove a verbal NKD purchase link.
     if kind in {"commission", "settlement"} and _is_verbal_nkd(f"{operation} {narrative}"):
@@ -222,7 +229,7 @@ def default_classification(
         return "coupon" if Decimal(amount) >= 0 else "unknown"
     # Explicit cash/trade/NKD semantics precede gifts; generic tax/fee words do not.
     if Decimal(amount) > 0 and _is_promo_gift(operation, narrative):
-        return "external_deposit"
+        return "external_gift" if distinguish_promo else "external_deposit"
     if "ндфл" in text:
         return "tax"
     if any(word in text for word in ("комисси", "тариф", "commission")):
@@ -263,6 +270,22 @@ def default_classification(
         ):
             return "dividend"
     return "unknown"
+
+
+def is_promo_deposit(row):
+    """Apply the full Money precedence to a parsed row with its original text."""
+    return (
+        default_classification(
+            row["operation"],
+            row["narrative"],
+            row["kind"],
+            row["amount"],
+            source_account=row["source_account"],
+            selected_accounts={row["source_account"]},
+            distinguish_promo=True,
+        )
+        == "external_gift"
+    )
 
 
 def _amount_kopecks(amount):

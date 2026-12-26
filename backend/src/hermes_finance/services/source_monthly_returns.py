@@ -437,6 +437,7 @@ def _money(session, view, choices, gaps, *, selected_accounts=None, payout_group
 
 def _read_money(session, view, choices, gaps, *, selected_accounts=None, payout_groups=None):
     from hermes_finance.services.broker_statement_money import effective_internal_funding
+    from hermes_finance.services.source_investment_proofs import reviewed_cash_gift
 
     cache = session.info.get(_SOURCE_SCOPE_READS)
     persisted_key = ("source_money_classifications", view["id"])
@@ -550,7 +551,15 @@ def _read_money(session, view, choices, gaps, *, selected_accounts=None, payout_
         if (
             classification in {"unknown", "external_deposit"}
             and amount > 0
-            and effective_bonus(session, financial_source, row)
+            and (
+                effective_bonus(session, financial_source, row)
+                or (
+                    classification == "unknown"
+                    and saved.origin == "user_choice"
+                    and saved.status == "confirmed"
+                    and reviewed_cash_gift(session, view, reference)
+                )
+            )
         ):
             # A current exact cash-gift proof supplies the missing meaning of
             # UNKNOWN, including a prior explicit UNKNOWN. It never rewrites the

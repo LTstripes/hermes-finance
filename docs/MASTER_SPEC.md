@@ -1525,6 +1525,13 @@ disputed rows first. A change in eligible quantity, a pending credit or
 insufficient evidence alone does not indicate an underpayment. Neither the
 folder check nor the comparison is a prerequisite for import or Close.
 
+For Alfa coupons the comparison can use the date of record printed in the
+accepted XML transfer. Show «Сумма зачисления совпала» when the posted amount
+equals the coupon calculated for the eligible quantity and the broker reports
+only the net credit. Label this amount «Зачислено» and keep tax verification
+separate. Explain conflicting dates or unverified sections in the statement
+for the month of record, which can precede the payment month.
+
 Manual persisted facts remain explicit Owner inputs. MyBroker supports the bounded accepted XML family, frozen filename/range/account authority and versioned S1 receipts. H0 is discovery; H1 supplies exact accepted source endpoints; H2 records independently reviewed dated crossings/coverage. None automatically reconstructs a complete ledger.
 
 Alfa PDF supports bounded historical realised payout events. It is not a generic portfolio/price/future-payout importer. Alfa Pro connectivity, current snapshot preview/apply, and reconciliation are retired by [#1036](https://github.com/LTstripes/hermes-finance/issues/1036). Previously accepted broker records remain readable through generic source handling; old snapshot/reconciliation URLs redirect to Data settings. T-Invest is the accepted market quote/future payout provider. MOEX identity/reference proof is bounded and explicit; official bond FACEUNIT proof is not a universal FX engine. C9 owns field-by-field authority, exact units, dates, revision and omission behavior.
@@ -2089,6 +2096,17 @@ Desktop acceptance for these rules: readable at 1366/1024, a clean 760 fallback,
 На дату следующего движения владелец может сохранить фактическую стоимость всего выбранного
 состава до и после группы с указанием источника. Независимая XIRR остаётся доступной при
 достаточности её данных. Можно выбрать самый длинный период с подтверждённой TWRR.
+
+При переходе из доходности портфеля в «Год по выпискам» показать период
+от начала года до конца выбранного отчётного месяца. Можно переключаться
+между связанными брокерскими счетами, ИИС и их общим итогом, сравнить
+завершённые месяцы и кварталы. Для неполного квартала показать фактические
+месяцы. В таблице отдельно видны собственные взносы за вычетом выводов,
+подтверждённые подарки и денежный результат после комиссий. Сопоставлять
+дневную TWRR с XIRR и модифицированным Дитцем за один и тот же период.
+Объяснить допущение о движениях в конце дня и показать доступные результаты
+даже при нехватке промежуточной цены. Владелец может запросить недостающие
+цены в Т‑Инвестициях. Это действие не меняет выписки и закрытие месяцев.
 
 ### Разбор расходов и сопоставимость месяцев
 

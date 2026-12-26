@@ -107,6 +107,7 @@ _FIND_INSTRUMENT = "FindInstrument"
 _BOND_BY = "BondBy"
 _GET_LAST_PRICES = "GetLastPrices"
 _GET_CANDLES = "GetCandles"
+_GET_ACCRUED = "GetAccruedInterests"
 _GET_BOND_COUPONS = "GetBondCoupons"
 _GET_BOND_EVENTS = "GetBondEvents"
 _GET_DIVIDENDS = "GetDividends"
@@ -742,6 +743,27 @@ class TInvestClient:
             return price, stamped
         return None
 
+    def statement_history(
+        self, uid: str, start: date, end: date, *, bond: bool
+    ) -> tuple[dict[str, object], dict[str, object] | None]:
+        """Bounded public-market data only. Consumers must match dates exactly."""
+        if not 0 <= (end - start).days <= 362 or end > self._clock():
+            raise ValueError("invalid statement quote window")
+        # Daily candle requests ignore the time of day and need a range
+        # longer than one day. Pad the edges without filling missing days.
+        window = {
+            "instrumentId": normalize_t_invest_uid(uid),
+            "from": _rfc3339(datetime.combine(start - timedelta(days=1), time.min, timezone.utc)),
+            "to": _rfc3339(datetime.combine(end + timedelta(days=1), time.min, timezone.utc)),
+        }
+        candles = self._post(
+            _MARKET_DATA,
+            _GET_CANDLES,
+            {**window, "interval": _CANDLE_DAY, "candleSourceType": _CANDLE_EXCHANGE},
+        )
+        accrued = self._post(_INSTRUMENTS, _GET_ACCRUED, window) if bond else None
+        return candles, accrued
+
     def _latest_complete_daily_candle(
         self, uid: str, target_date: date
     ) -> tuple[Decimal, date] | None:
@@ -908,6 +930,7 @@ class TInvestClient:
                 _BOND_BY,
                 _GET_LAST_PRICES,
                 _GET_CANDLES,
+                _GET_ACCRUED,
                 _GET_BOND_COUPONS,
                 _GET_BOND_EVENTS,
                 _GET_DIVIDENDS,
@@ -987,6 +1010,7 @@ class TInvestClient:
         collection = {
             _GET_LAST_PRICES: "lastPrices",
             _GET_CANDLES: "candles",
+            _GET_ACCRUED: "accruedInterests",
             _FIND_INSTRUMENT: "instruments",
             _GET_BOND_COUPONS: "events",
             _GET_BOND_EVENTS: "events",

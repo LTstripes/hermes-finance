@@ -1150,7 +1150,7 @@ class PayoutReviewItem(BaseModel):
     actual: MoneyValue | None
     net_received: MoneyValue | None
     basis: Literal["gross", "net", "announced"]
-    status: Literal["matched", "adjusted", "waiting", "unknown", "review"]
+    status: Literal["matched", "adjusted", "credit_matched", "waiting", "unknown", "review"]
     explanation: str
     action: str | None
 

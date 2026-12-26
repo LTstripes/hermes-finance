@@ -627,6 +627,8 @@ def _read_clean_account(
     instruments = []
     names = _catalogue_names(session, source.instruments)
     accepted = accepted_executions(session, source.native_source_account or source_account)
+    chain = None
+    checked_chain = False
     for row in source.instruments:
         analysis = purchase_analysis = guard_execution_coverage(
             row.analysis, row.isin, accepted.get(row.isin)
@@ -670,6 +672,24 @@ def _read_clean_account(
             include_position_rates=include_position_rates,
             rate_inputs=rate_inputs,
         )
+        recovered = None
+        if (
+            clean.pnl.value is None
+            and source.account_link.get("status") == "linked"
+            and source.native_source_account == source_account
+            and analysis is not None
+            and (historical or "sale_nkd_reconciliation_unproven" in analysis.reason_codes)
+            and not any(g.isin == row.isin or g.code != "unrecognized_money" for g in source.gaps)
+        ):
+            from hermes_finance.services.closed_statement_result import closed_amount, current_chain
+
+            if not checked_chain:
+                chain = current_chain(session, source_account, start, end)
+                checked_chain = True
+            recovered = closed_amount(clean, analysis, source_account, row.isin, chain, historical)
+            if recovered is not None:
+                clean = recovered
+                rate_inputs = {}
         metrics = asdict(clean)
         if not include_position_rates:
             metrics.pop("simple_return")
@@ -712,6 +732,14 @@ def _read_clean_account(
             from hermes_finance.services.position_results import position_results
 
             item.update(position_results(purchase_analysis, clean, row.isin, row.instrument_type))
+            if recovered is not None:
+                # No open lots remain. This does not certify individual lot allocation.
+                item.update(
+                    is_open=False,
+                    position_reason_codes=[],
+                    realized_result=item["pnl"].copy(),
+                    unrealized_result=item["closing_value"].copy(),
+                )
             item["_position_inputs"] = rate_inputs
         if include_purchases:
             from hermes_finance.services.clean_purchase_returns import (

@@ -1751,6 +1751,27 @@ test("monthly payout check opens on demand in a closed month @viewport-owned", a
             explanation: "Пять бумаг поступили до даты фиксации.",
             action: null,
           },
+          {
+            row_id: "coupon-2",
+            account_id: 11,
+            account_name: "Брокерский счёт",
+            instrument_id: 22,
+            instrument_name: "Учебный выпуск 001Р-02",
+            isin: "RU0000000002",
+            kind: "coupon",
+            expected_date: "2030-05-03",
+            record_date: "2030-04-30",
+            planned_quantity: "10",
+            eligible_quantity: "12",
+            planned: uxMoney("200.00"),
+            expected: uxMoney("240.00"),
+            actual: null,
+            net_received: uxMoney("240.00"),
+            basis: "gross",
+            status: "credit_matched",
+            explanation: "Начисление до налога и удержание отдельно не подтверждены.",
+            action: null,
+          },
         ],
       },
     });
@@ -1765,6 +1786,12 @@ test("monthly payout check opens on demand in a closed month @viewport-owned", a
   await matched.press("Space");
   await expect(page.getByText("Пять бумаг поступили до даты фиксации.")).toBeVisible();
   await expect(page.getByText(/Зачислено после налога 261/)).toBeVisible();
+  const credit = page.getByText("Сумма зачисления совпала · 1");
+  await credit.focus();
+  await credit.press("Enter");
+  await expect(page.getByText("План и расчёт до налога")).toBeVisible();
+  await expect(page.getByText("Зачислено", { exact: true }).locator("..")).toContainText("240");
+  await expect(page.getByText(/удержание отдельно не подтверждены/)).toBeVisible();
   for (const width of [1280, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await expectNoTableOverflow(page);

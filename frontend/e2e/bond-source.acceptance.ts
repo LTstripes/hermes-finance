@@ -32,8 +32,9 @@ test("API Decimal boundary rates retain exact precision in Month and compact Ret
   });
   let fraction = "0.001259";
   // Synthetic response at the API/display boundary; do not mutate financial fixtures.
+  // A reused loopback socket can reset on reload. Only retry a reset of these GETs.
   await page.route("**/api/source-returns/monthly?**", async (route) => {
-    const response = await route.fetch();
+    const response = await route.fetch({ maxRetries: 1 });
     const body = await response.json();
     for (const row of body.months) {
       if (row.closing_date === "2030-04-30") row.modified_dietz_return = fraction;
@@ -41,7 +42,7 @@ test("API Decimal boundary rates retain exact precision in Month and compact Ret
     await route.fulfill({ response, json: body });
   });
   await page.route("**/api/returns/overview?**", async (route) => {
-    const response = await route.fetch();
+    const response = await route.fetch({ maxRetries: 1 });
     const body = await response.json();
     body.selected.rate = { ...body.selected.rate, value: fraction, unit: "fraction" };
     await route.fulfill({ response, json: body });

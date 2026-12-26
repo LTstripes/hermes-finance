@@ -118,15 +118,18 @@ def _accepted_source(session, month, account_id):
     receipt = receipts[0]
     raw = session.get(MyBrokerImport, receipt.import_id)
     document = json.loads(raw.normalized_json)
-    if (
-        broker_months._overlap(session, document, account_id)
-        or broker_sections.disposition(
-            session, raw, account_id, month.id, set(document["syntax_blockers"])
-        )
-        or document["endpoint_conflicts"]
-    ):
+    if broker_months._overlap(session, document, account_id) or document["endpoint_conflicts"]:
         return None
-    return receipt.request_id, document
+    blockers = broker_sections.disposition(
+        session, raw, account_id, month.id, set(document["syntax_blockers"])
+    )
+    return receipt.request_id, document, blockers
+
+
+@dataclass(frozen=True)
+class Entitlement:
+    quantity: Decimal | None = None
+    unverified_sections: bool = False
 
 
 def quantity_at_record(session, account_id, instrument, record):
@@ -137,7 +140,7 @@ def quantity_at_record(session, account_id, instrument, record):
         )
     )
     if not month:
-        return None
+        return Entitlement()
     source = snapshot_read_result(
         session,
         "payout_review_source",
@@ -145,9 +148,15 @@ def quantity_at_record(session, account_id, instrument, record):
         lambda: _accepted_source(session, month, account_id),
     )
     if not source:
-        return None
-    request_id, document = source
+        return Entitlement()
+    request_id, document, blockers = source
+    if blockers:
+        return Entitlement(unverified_sections=True)
     receipt = session.get(BrokerMonthApply, request_id)
+    return Entitlement(_quantity(session, month, account_id, instrument, record, receipt, document))
+
+
+def _quantity(session, month, account_id, instrument, record, receipt, document):
     position = session.scalar(
         select(PositionSnapshot).where(
             PositionSnapshot.reporting_month_id == month.id,
