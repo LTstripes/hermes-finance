@@ -9,6 +9,7 @@ import sheet from "../ReportSheet.module.css";
 import { UiV2WidgetState } from "../UiV2StateBlocks";
 import { Money, shortDate, spendingPath } from "./common";
 import { useDiaryContext } from "./ExpenseTabs";
+import reserve from "./Reserve.module.css";
 import styles from "./Spending.module.css";
 
 function QuickReserve({ data }: { data: ReserveView }) {
@@ -20,13 +21,17 @@ function QuickReserve({ data }: { data: ReserveView }) {
   return (
     <>
       <div className={styles.between}>
-        В резерве <Money value={data.reserve} />
+        В резерве <strong>{formatMoney(data.reserve?.amount)}</strong>
       </div>
       <div className={styles.between}>
-        Обязательные в месяц <Money value={data.monthly} />
+        Обязательные в месяц <strong>{formatMoney(data.monthly?.amount)}</strong>
       </div>
       {monthly !== null && monthly > 0n && target !== null ? (
         <>
+          <p className={sheet.muted}>
+            Срок покрытия считаем по средним обязательным расходам. Цель на выбранный период
+            учитывает даты платежей.
+          </p>
           <label className={styles.trial}>
             Пробная цель · {months} мес.
             <input
@@ -53,8 +58,7 @@ function QuickReserve({ data }: { data: ReserveView }) {
             )}
           </div>
           <p className={sheet.muted}>
-            Ориентир по среднему бюджету. Пробная цель не меняет сохранённый план и календарь
-            платежей.
+            Пробная цель не меняет сохранённый план и календарь платежей.
           </p>
         </>
       ) : (
@@ -94,7 +98,10 @@ function QuickReserve({ data }: { data: ReserveView }) {
           <summary>Состав обязательных расходов</summary>
           {data.basis.map((item) => (
             <div className={styles.between} key={item.id}>
-              {item.name}
+              <span>
+                {item.name}
+                <small>{item.method === "history" ? "Среднее по истории" : "Своя оценка"}</small>
+              </span>
               <Money value={item.amount} />
             </div>
           ))}
@@ -119,21 +126,21 @@ export function ReserveCard({ month }: { month: string }) {
   const [open, setOpen] = useState(false);
   const state = useDiaryContext(month);
   const href = `${spendingPath}/reserve?month=${month}`;
+  // The first read can contain a calendar projection before the owner saves a goal.
+  const target = data?.revision ? data.target : null;
+  const configured = !!data?.plan.sources.length && !!target;
   const share =
-    data?.target &&
-    data.reserve &&
-    toKopecks(data.target.amount) > 0n &&
-    toKopecks(data.reserve.amount) >= 0n
-      ? moneySharePercent(data.reserve.amount, data.target.amount)
+    target && data?.reserve && toKopecks(target.amount) > 0n && toKopecks(data.reserve.amount) >= 0n
+      ? moneySharePercent(data.reserve.amount, target.amount)
       : null;
   return (
-    <section className={sheet.section}>
+    <section className={`${sheet.section} ${styles.reserveCard}`}>
       <div className={styles.between}>
         <h2>Подушка</h2>
         {data && (
           <button type="button" className={styles.actionLink} onClick={() => setOpen(true)}>
-            {data.coverage_months !== null
-              ? `${data.coverage_months.replace(".", ",")} мес.`
+            {data.coverage_months !== null && data.reserve
+              ? `По среднему · ${data.coverage_months.replace(".", ",")} мес.`
               : "Быстрый расчёт"}{" "}
             →
           </button>
@@ -145,21 +152,40 @@ export function ReserveCard({ month }: { month: string }) {
         <p>Проверяем план…</p>
       ) : (
         <>
-          {data.target && (
-            <div className={styles.reserveTarget}>
+          {data.reserve ? (
+            <div className={styles.between}>
+              <strong className={sheet.figureValue}>
+                <Money value={data.reserve} />
+              </strong>
+              {data.snapshot_date && (
+                <span className={sheet.figureLabel}>на {shortDate(data.snapshot_date, true)}</span>
+              )}
+            </div>
+          ) : (
+            data.plan.sources.length > 0 && (
+              <span className={sheet.muted}>Остаток не подтверждён</span>
+            )
+          )}
+          {target && (
+            <div className={reserve.goal}>
               <div className={styles.between}>
-                Цель до {shortDate(data.plan.end, true)} <Money value={data.target} />
+                Цель до {shortDate(data.plan.end, true)} <Money value={target} />
               </div>
               {share && (
-                <div className={styles.between}>
-                  <progress max="100" value={share} aria-label="Выполнение цели подушки" />
+                <div className={styles.actions}>
+                  <progress
+                    className={reserve.goalBar}
+                    max="100"
+                    value={share}
+                    aria-label="Выполнение цели подушки"
+                  />
                   {formatPercent(share, { share: true })}
                 </div>
               )}
             </div>
           )}
-          <Link to={data.plan.sources.length ? href : `${href}#reserve-settings`} state={state}>
-            {data.plan.sources.length ? "План и календарь платежей" : "Настроить подушку"} →
+          <Link to={configured ? href : `${href}#reserve-settings`} state={state}>
+            {configured ? "План и календарь платежей" : "Настроить подушку"} →
           </Link>
           <SidePanel open={open} title="Подушка" onClose={() => setOpen(false)}>
             {open && <QuickReserve data={data} />}

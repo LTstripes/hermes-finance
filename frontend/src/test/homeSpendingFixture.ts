@@ -25,6 +25,8 @@ export function homeSpendingFixture(november = false) {
       months: [{ ...sources, month: november ? "2031-10" : "2031-06", same_accounts: true }],
       delta_percent: "-4.00",
       average_total: rub(november ? "51562.50" : "54166.67"),
+      unsettled: false,
+      category_changes: [],
       same_accounts: null,
     },
   } satisfies Partial<SpendingMonth>;

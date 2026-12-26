@@ -470,6 +470,29 @@ def _daily(result: dict, *, today: date | None = None) -> list[dict]:
     return points if result["loaded"] else []
 
 
+def _category_changes(result: dict, sample: list[dict]) -> list[dict]:
+    """Use the whole net ledger, including categories absent in the selected month."""
+    names = {}
+    totals = defaultdict(int)
+    for past in sample:
+        for row in past["categories"]:
+            names.setdefault(row["id"], row["category"])
+            totals[row["id"]] += row["amount_kopecks"]
+    current = {}
+    for row in result["categories"]:
+        names[row["id"]] = row["category"]
+        current[row["id"]] = row["amount_kopecks"]
+    changes = []
+    for key, name in names.items():
+        # Subtract the same kopeck-rounded average shown in the category table.
+        average = (Decimal(totals[key]) / len(sample)).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+        difference = current.get(key, 0) - average
+        if difference:
+            changes.append((difference, name, key))
+    changes.sort(key=lambda item: (-abs(item[0]), item[1], item[2]))
+    return [dict(id=key, name=name, delta=money(amount)) for amount, name, key in changes[:2]]
+
+
 def _comparison(session: Session, result: dict, previous: dict) -> tuple[dict | None, list[dict]]:
     if not result["loaded"] or result["partial"]:
         return None, []
@@ -498,8 +521,24 @@ def _comparison(session: Session, result: dict, previous: dict) -> tuple[dict | 
 
     def summarize(sample):
         average = Decimal(sum(past["total_kopecks"] for past in sample)) / len(sample)
+        unsettled = any(past["unresolved"] or past["processing_count"] for past in sample)
+        comparable = (
+            result["coverage"]["full"]
+            and not result["unresolved"]
+            and not result["processing_count"]
+            and not unsettled
+            and all(
+                accounts[past["month"]] == current
+                and past["has_manual"] == result["has_manual"]
+                and ("expense_entries" in past["sources"])
+                == ("expense_entries" in result["sources"])
+                for past in sample
+            )
+        )
         return dict(
             average_total=money(average),
+            unsettled=unsettled,
+            category_changes=_category_changes(result, sample) if comparable else None,
             delta_percent=delta(result["total_kopecks"], average)
             if result["total_kopecks"] is not None
             else None,

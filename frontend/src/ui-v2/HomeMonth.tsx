@@ -11,7 +11,7 @@ import { formatMonth } from "../lib/format";
 import { toKopecks } from "../lib/money";
 import { uiV2GoalsPath } from "./goalRoute";
 import { monthPath } from "./spending/common";
-import { comparisonFor } from "./spendingComparison";
+import { comparisonFor, comparisonPercent } from "./spendingComparison";
 import styles from "./UiV2Home.module.css";
 import { isQueryReady, UiV2WidgetState } from "./UiV2StateBlocks";
 import { moneyText, moneyWholeText as whole, percentText } from "./valueFormat";
@@ -23,9 +23,9 @@ function comparison(data: SpendingMonth) {
   const sample = comparisonFor(data);
   if (!sample?.months.length)
     return data.comparison ? "Несопоставимые источники" : "Нет полных месяцев для сравнения";
-  const delta = sample.delta_percent;
-  if (delta === null) return "Нет базы для %";
+  const delta = comparisonPercent(sample);
   const period = `за ${sample.months.length} мес.`;
+  if (delta === null) return `Нет базы для % к среднему ${period}`;
   if (/^-?0(?:\.0+)?$/.test(delta)) return `На уровне среднего ${period}`;
   return `На ${percentText(delta.replace(/^-/, ""), 1)} ${delta.startsWith("-") ? "ниже" : "выше"} среднего ${period}`;
 }

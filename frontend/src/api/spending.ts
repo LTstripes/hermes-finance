@@ -24,6 +24,8 @@ type SpendingSources = {
 export type SpendingComparison = {
   average_total: MoneyValue;
   delta_percent: string | null;
+  unsettled: boolean;
+  category_changes: { id: number; name: string; delta: MoneyValue }[] | null;
   months: (SpendingSources & { month: string; same_accounts: boolean })[];
 };
 export type SpendingHistoryItem = SpendingSources & {

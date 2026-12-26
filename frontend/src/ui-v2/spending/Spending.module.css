@@ -122,7 +122,7 @@ div.category {
 }
 .stack,
 .trial,
-.reserveTarget {
+.reserveCard {
   display: grid;
   gap: 12px;
   align-content: start;
@@ -194,10 +194,8 @@ a.between:hover {
 .actionLink:hover {
   text-decoration: underline;
 }
-.reserveTarget progress {
+.reserveCard progress {
   flex: 1;
-  accent-color: var(--pos);
-  height: 12px;
 }
 .chartCard {
   padding: 14px 20px 10px;
@@ -207,6 +205,20 @@ a.between:hover {
   min-height: 24px;
   padding: 2px 5px;
   font-size: var(--t-sm);
+}
+.monthChange {
+  margin: 3px 0 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  font-size: var(--t-sm);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.monthChange strong {
+  color: var(--ink);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .queue {
   padding: 12px 15px;

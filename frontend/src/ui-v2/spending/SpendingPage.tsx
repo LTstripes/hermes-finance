@@ -15,8 +15,8 @@ import {
   UiV2WidgetState,
 } from "../UiV2StateBlocks";
 import { fromKopecks, toKopecks } from "../../lib/money";
-import { comparisonFor } from "../spendingComparison";
-import { MonthlyBreakdown } from "./MonthSummary";
+import { comparisonFor, comparisonPercent } from "../spendingComparison";
+import { MonthChange, MonthlyBreakdown } from "./MonthSummary";
 import { ReserveCard } from "./ReserveCard";
 import { CategoryTrendChart } from "./CategoryTrendChart";
 import {
@@ -83,7 +83,8 @@ function MonthCategories({
   const type = types.find((item) => params.get("type") === item);
   const selected = params.get("category");
   const percent = params.get("delta") === "percent";
-  const comparison = data.comparison != null && !data.partial;
+  // The category table uses the default sample, even when the chart can use a different account-matched period.
+  const comparison = !!comparisonFor(data, data.comparison);
   const rows = type ? data.categories_by_type[type] : data.categories;
   const categories = rows.filter((category) => !category.amount.amount.startsWith("-"));
   const delta = (item: (typeof categories)[number]) =>
@@ -157,6 +158,7 @@ function MonthCategories({
           {categories.map((category) => {
             const open = String(category.id) === selected;
             const difference = delta(category);
+            const percentage = comparisonPercent(category);
             return (
               <div key={category.id}>
                 <button
@@ -186,7 +188,7 @@ function MonthCategories({
                         difference === null || difference === 0n ? undefined : difference > 0n
                       }
                     >
-                      {difference !== null && (!percent || category.delta_percent !== null) && (
+                      {difference !== null && (!percent || percentage !== null) && (
                         <i aria-hidden="true">
                           <i
                             style={{
@@ -196,11 +198,7 @@ function MonthCategories({
                         </i>
                       )}
                       {percent
-                        ? category.delta_percent === null ||
-                          !category.average_3m ||
-                          toKopecks(category.average_3m.amount) === 0n
-                          ? "Нет базы"
-                          : formatPercent(category.delta_percent, { signed: true })
+                        ? formatPercent(percentage, { signed: true, empty: "Нет базы" })
                         : difference === null
                           ? "—"
                           : formatMoneyDelta(fromKopecks(difference))}
@@ -212,11 +210,6 @@ function MonthCategories({
             );
           })}
         </div>
-      )}
-      {comparison && comparisonFor(data) !== data.comparison && (
-        <p className={sheet.muted}>
-          Категории сравниваются с последними полными месяцами. Охват различается.
-        </p>
       )}
       {refunds.length > 0 && (
         <div className={styles.summaryLine}>
@@ -354,6 +347,7 @@ export default function SpendingPage() {
       section?.querySelector("a")?.focus({ preventScroll: true });
     }
   }, [operationsLocation]);
+  const sample = result && comparisonFor(result);
   const historyView = result && month && (
     <div className={styles.chartCard} id="spending-chart">
       <div className={styles.between}>
@@ -408,12 +402,15 @@ export default function SpendingPage() {
           source={source}
         />
       ) : history.data ? (
-        <HistoryChart
-          average={comparisonFor(result)?.average_total}
-          items={history.data.items}
-          selected={month}
-          selectMonth={selectMonth}
-        />
+        <>
+          <HistoryChart
+            average={sample?.average_total}
+            items={history.data.items}
+            selected={month}
+            selectMonth={selectMonth}
+          />
+          {sample && <MonthChange data={result} sample={sample} />}
+        </>
       ) : (
         <UiV2Loading label="Загружаем историю расходов" />
       )}

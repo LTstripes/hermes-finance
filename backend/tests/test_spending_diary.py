@@ -1345,6 +1345,7 @@ def test_comparison_skips_partial_and_takes_three_latest_full_months(session):
     assert all(m["same_accounts"] and not m["has_manual"] for m in comparison["months"])
     assert comparison["same_accounts"] is None
     assert comparison["caveat"] == "missing_manual"
+    assert comparison["category_changes"] is None
     food = next(category for category in result["categories"] if category["name"] == "Продукты")
     new = next(category for category in result["categories"] if category["name"] == "Новая")
     assert (
@@ -1388,12 +1389,92 @@ def test_comparison_uses_full_account_sets_without_replacing_the_default_sample(
     ordinary = result["comparison"]
     assert [item["same_accounts"] for item in ordinary["months"]] == [False, False, True]
     assert ordinary["average_total"]["amount"] == "15.33"
+    assert ordinary["category_changes"] is None
     assert result["categories"][0]["average_3m"] == ordinary["average_total"]
     alternate = ordinary["same_accounts"]
     assert [item["month"] for item in alternate["months"]] == ["2030-05", "2030-09"]
     assert alternate["average_total"]["amount"] == "14.00"
     assert alternate["delta_percent"] == "42.86"
+    assert alternate["category_changes"] == [
+        dict(
+            id=result["categories"][0]["id"],
+            name="Продукты",
+            delta=dict(amount="6.00", currency="RUB"),
+        )
+    ]
     assert "SYNTHETIC" not in str(ordinary)
+
+
+def test_category_changes_include_disappeared_and_refunded_expenses_over_the_full_sample(session):
+    for month, last, rows in [
+        ("2030-08", 31, [("Книги", "600.01")]),
+        ("2030-09", 30, []),
+        ("2030-10", 31, [("Такси", "300.01"), ("Кафе", "1000")]),
+    ]:
+        day = f"03.{month[5:]}.2030"
+        named_upload(
+            session,
+            csv_file(
+                bank_row(operationDate=day, amount="15000"),
+                *(
+                    bank_row(operationDate=day, amount=amount, category=name)
+                    for name, amount in rows
+                ),
+            ),
+            month=month,
+            filename=f"Statement 01.{month[5:]}.2030 - {last}.{month[5:]}.2030.CSV",
+        )
+        manual = [("", "10", "Продукты", "Хлеб", "нал")]
+        if month == MONTH:
+            manual.append(("", "-900", "Кафе", "Возврат", "нал"))
+        upload(session, md_file(*manual, month=month), source="manual_md", month=month)
+    result = diary.read_month(session, MONTH)
+    assert result["total"]["amount"] == "15410.01"
+    comparison = result["comparison"]
+    assert comparison["average_total"]["amount"] == "15310.01"
+    assert [(row["name"], row["delta"]["amount"]) for row in comparison["category_changes"]] == [
+        ("Книги", "-300.01"),
+        ("Такси", "300.01"),
+    ]
+
+
+def test_comparison_with_zero_average_keeps_net_refunds_and_skips_unchanged_categories(session):
+    for number, last, refund in [("09", 30, "-1000"), ("10", 31, "-1020")]:
+        month = f"2030-{number}"
+        named_upload(
+            session,
+            csv_file(bank_row(operationDate=f"03.{number}.2030", amount="1000")),
+            month=month,
+            filename=f"Statement 01.{number}.2030 - {last}.{number}.2030.CSV",
+        )
+        upload(
+            session,
+            md_file(("", refund, "Продукты", "Возврат", "нал"), month=month),
+            source="manual_md",
+            month=month,
+        )
+    comparison = diary.read_month(session, MONTH)["comparison"]
+    assert comparison["average_total"]["amount"] == "0.00"
+    assert comparison["delta_percent"] is None
+    assert [row["delta"]["amount"] for row in comparison["category_changes"]] == ["-20.00"]
+
+
+@pytest.mark.parametrize("pending", [True, False])
+def test_unsettled_history_does_not_explain_changes(session, pending):
+    row = (
+        bank_row(operationDate="03.09.2030", status="В обработке")
+        if pending
+        else bank_row(operationDate="03.09.2030", type="Пополнение")
+    )
+    named_upload(
+        session,
+        csv_file(row),
+        month="2030-09",
+        filename="Statement 01.09.2030 - 30.09.2030.CSV",
+    )
+    comparison = named_upload(session, csv_file(bank_row()))["comparison"]
+    assert comparison["unsettled"]
+    assert comparison["category_changes"] is None
 
 
 def test_shares_sources_processing_returns_top_daily_and_category_history(session):

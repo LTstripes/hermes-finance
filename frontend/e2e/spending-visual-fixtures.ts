@@ -117,6 +117,8 @@ const monthData: SpendingMonth = {
   positive_categories: [],
   comparison: {
     average_total: money("43000"),
+    unsettled: false,
+    category_changes: null,
     delta_percent: "19.8",
     months: [
       { ...historyItem("2026-06", true), same_accounts: true },
@@ -124,6 +126,8 @@ const monthData: SpendingMonth = {
     ],
     same_accounts: {
       average_total: money("51500"),
+      unsettled: false,
+      category_changes: null,
       delta_percent: "0.00",
       months: [{ ...historyItem("2026-06", true), same_accounts: true }],
     },

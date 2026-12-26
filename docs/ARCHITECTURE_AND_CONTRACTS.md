@@ -412,7 +412,21 @@ the upload, `included_sources` for contributors (`alfa_csv`, `sber_pdf`, `manual
 and `same_accounts` for an exact match to the current statement account set.
 `comparison.same_accounts` separately compares totals using up to three earlier
 full known months with that set. It is null when unavailable or identical to
-the default selection. Category averages retain the default months.
+the default selection. Category table averages retain the default months.
+
+Each sample (`comparison` and `comparison.same_accounts`) flags `unsettled`
+when a previous month has unresolved decisions or processing operations.
+`category_changes` is null unless the current and reference months have
+complete statements, settled operations, the same statement account set,
+matching manual-file presence and matching inclusion of report expenses.
+For comparable samples it lists up to two nonzero changes as `id`, `name`
+and signed RUB `delta`. Use net contributions by normalized category ID,
+including refunds in the cash month. Consider the union of categories across
+the selected month and that exact sample. Missing categories within complete
+months contribute zero. Subtract the kopeck-rounded (half-up) mean over all
+sample months from the selected amount. Order by descending absolute change,
+then name and ID. An empty list means no category changed. The independent
+total uses the same sample's net month totals, never the review volume.
 
 `GET /api/spending/months/{YYYY-MM}` is the one spending reader: included diary
 operations + actual `expense_entries`, minus confirmed linked expense entries.
