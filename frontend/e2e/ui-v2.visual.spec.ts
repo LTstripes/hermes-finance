@@ -2191,6 +2191,7 @@ test.describe("ui-v2 Capital snapshot @viewport-owned", () => {
         );
         if (theme === "dark") await expect(sectors.first()).toHaveCSS("transition-duration", "0s");
         else await expect(sectors.first()).not.toHaveCSS("transition-duration", "0s");
+        await page.mouse.move(1, 1);
         await stocks.focus();
         await page.keyboard.press("ArrowLeft");
         await expect(legend.getByRole("button", { name: /Депозиты/ })).toBeFocused();
@@ -2211,18 +2212,25 @@ test.describe("ui-v2 Capital snapshot @viewport-owned", () => {
     await expect(page.getByTestId("capital-holding-position-502")).toHaveCount(0);
     await page.goBack();
     await expect(stocks).toHaveAttribute("aria-pressed", "false");
+    const ring = await panel.locator("svg").boundingBox();
+    if (!ring) throw new Error("Missing chart");
+    // At 45° clockwise from the top, the first quarter belongs to cash.
+    await page.touchscreen.tap(ring.x + ring.width * 0.8, ring.y + ring.height * 0.2);
+    await expect(page.getByText("Фильтр: Деньги")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByText("Фильтр: Деньги")).toHaveCount(0);
     await legend.getByRole("button", { name: /Облигации/ }).tap();
     await expect(page.getByTestId("capital-holding-position-502")).toBeVisible();
     await page.reload();
     await expect(page.getByText("Фильтр: Облигации")).toBeVisible();
     const archive = page.getByRole("button", { name: /Закрытые и пустые позиции/ });
     await archive.press("Space");
-    await expect(page.getByText("Север", { exact: true })).toHaveCount(2);
+    await expect(page.getByRole("row", { name: /Север/ })).toHaveCount(2);
     await page.getByRole("button", { name: "По счетам" }).click();
     await expect(archive).toHaveAttribute("aria-expanded", "true");
     await page.reload();
     await expect(archive).toHaveAttribute("aria-expanded", "true");
-    await expect(page.getByText("Север", { exact: true })).toHaveCount(2);
+    await expect(page.getByRole("row", { name: /Север/ })).toHaveCount(2);
     await page.screenshot({ path: info.outputPath("composition-archive.png"), fullPage: true });
     evidence.state.riskError = true;
     await page.reload();
@@ -2231,6 +2239,17 @@ test.describe("ui-v2 Capital snapshot @viewport-owned", () => {
     evidence.state.riskError = false;
     await failed.getByRole("button", { name: "Повторить" }).click();
     await expect(sectors).toHaveCount(4);
+    evidence.state.risk.portfolio_source_coverage = {
+      status: "partial",
+      reason_codes: ["active_account_snapshot_missing"],
+      missing_account_ids: [3],
+    };
+    await page.reload();
+    await expect(panel).toContainText("Полная база долей неизвестна");
+    await expect(sectors).toHaveCount(0);
+    await expect(panel).not.toContainText("%");
+    await expect(stocks).toContainText("610 000 ₽");
+    await page.screenshot({ path: info.outputPath("composition-partial.png") });
     expect(evidence.unexpected).toEqual([]);
     expect(evidence.errors).toEqual([]);
     expect(evidence.reads.every((read) => read.startsWith("GET "))).toBeTruthy();

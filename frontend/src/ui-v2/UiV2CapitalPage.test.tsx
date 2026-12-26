@@ -650,6 +650,7 @@ it("switches the composition window and mode over closed reports with visible ga
     expect(node).toHaveTextContent("19,0%");
   }
   fireEvent.click(stock);
+  expect(snapshot).toHaveTextContent("31.07.2031");
   expect(screen.getByRole("heading", { name: "Счета и позиции" })).toHaveFocus();
   expect(screen.getByText("Фильтр: Акции")).toBeVisible();
   expect(screen.getByTestId("capital-holding-position-501")).toBeVisible();
@@ -659,7 +660,7 @@ it("switches the composition window and mode over closed reports with visible ga
   expect(screen.getByRole("button", { name: "Доли" })).toHaveAttribute("aria-pressed", "true");
 });
 
-it.each(["missing account", "unallocated", "absent base"])(
+it.each(["missing account", "unallocated", "absent base", "unknown coverage", "partial source"])(
   "does not fill a ring for %s",
   async (scenario) => {
     const { mount, state } = setup("/v2/capital?composition=snapshot");
@@ -669,6 +670,20 @@ it.each(["missing account", "unallocated", "absent base"])(
         status: "partial",
         reason_codes: ["active_account_snapshot_missing"],
         missing_account_ids: [3],
+      };
+    } else if (scenario === "unknown coverage") {
+      delete state.risk.portfolio_source_coverage;
+    } else if (scenario === "partial source") {
+      state.risk.portfolio_source_coverage = {
+        status: "complete",
+        reason_codes: [],
+        missing_account_ids: [],
+        source_account_financial_coverage: {
+          status: "partial",
+          reason_codes: [],
+          account_ids: [3],
+          intake_count: 1,
+        },
       };
     } else if (scenario === "unallocated") {
       metric.items[0].key = "unknown_asset_class";
@@ -681,13 +696,13 @@ it.each(["missing account", "unallocated", "absent base"])(
     expect(snapshot.querySelector("svg")).toBeNull();
     expect(snapshot).toHaveTextContent("610 000 ₽");
     expect(snapshot).not.toHaveTextContent(/100[,0]*%/);
+    expect(await screen.findByRole("row", { name: /Итого/ })).not.toHaveTextContent("100%");
     if (scenario === "unallocated") {
       expect(snapshot).toHaveTextContent("Неизвестный класс активов");
       expect(snapshot).toHaveTextContent("19,0%");
       expect(snapshot).toHaveTextContent("неполное");
     } else {
       expect(snapshot).not.toHaveTextContent("%");
-      expect(await screen.findByRole("row", { name: /Итого/ })).not.toHaveTextContent("100%");
     }
   },
 );
@@ -742,6 +757,9 @@ it("shows exact included savings, free balance and excluded amounts with the ser
     "Доступ к деньгам ограничен",
     "не подтверждена сумма обязательства",
     "несколько вкладов",
+    "Синтетический кошелёк",
+    "Денежный остаток вне сбережений",
+    "803 900 ₽",
   ]) {
     expect(panel).toHaveTextContent(value);
   }
@@ -754,8 +772,8 @@ it("keeps two accounts, confirmed closure, unknown valuation and true zero disti
   state.investments = investmentResultsFixture({ reportingMonthId: 7 });
   for (const w of state.investments.windows) {
     const [sold, unknown] = w.positions ?? [];
-    Object.assign(sold, { closed: true });
-    Object.assign(unknown, { closed: null });
+    sold.closed = true;
+    unknown.closed = null;
   }
   mount();
   const toggle = await screen.findByRole("button", { name: /Закрытые и пустые позиции/ });

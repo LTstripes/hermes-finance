@@ -42,21 +42,14 @@ function AllocationLegend({
   const [params, setParams] = useSearchParams();
   const metric = risk.allocation_by_asset_class;
   const { denominator } = metric;
-  const { positive, partial, covered } = allocationBasis(
+  const { positive, partial, classified } = allocationBasis(
     metric,
     risk.portfolio_source_coverage,
     coverage,
   );
   const items = metric.items.filter((item) => toKopecks(item.amount.amount) !== 0n);
   const { bind, active, id, dismiss } = useChartSelection(items.map((item) => item.key));
-  const ring =
-    covered &&
-    denominator &&
-    metric.covered_amount &&
-    toKopecks(metric.covered_amount.amount) === toKopecks(denominator.amount) &&
-    metric.unallocated_amount &&
-    toKopecks(metric.unallocated_amount.amount) === 0n &&
-    items.every((i) => i.key !== "unknown_asset_class" && i.share_pct != null);
+  const ring = classified && denominator != null;
   const label = (key: string) => ASSET_CLASS_LABELS[key] ?? "Прочее";
   const selected = params.get("holding_kind") === "risk_class" ? params.get("holding_value") : null;
   const current = items[active] ?? items.find((i) => i.key === selected);
@@ -111,6 +104,7 @@ function AllocationLegend({
               <>
                 <span>{label(current.key)}</span>
                 <strong>{formatPercent(current.share_pct, { digits: 1, share: true })}</strong>
+                <small>{formatDate(risk.as_of_date)}</small>
               </>
             ) : (
               <>
@@ -124,8 +118,8 @@ function AllocationLegend({
       <div className={styles.allocation}>
         <div className={styles.basis}>
           <span>
-            {partial ? "Известные ликвидные активы" : "Ликвидные активы"} до вычета долгов ·{" "}
-            {formatDate(risk.as_of_date)}
+            {partial ? "Известные ликвидные активы" : "Ликвидные активы"} до вычета долгов
+            {!ring && ` · ${formatDate(risk.as_of_date)}`}
           </span>
           <strong title={denominator ? moneyText(denominator) : undefined}>
             {whole(denominator, "—")}
@@ -134,11 +128,11 @@ function AllocationLegend({
         {!ring && (
           <p className={sheet.gapNote}>
             {partial
-              ? "Нет данных по части счетов. Полная база долей неизвестна."
+              ? "Полная база долей неизвестна. Показаны суммы по подтверждённым счетам."
               : !denominator
                 ? "Нет суммы для расчёта долей."
                 : !positive
-                  ? "При нулевой или отрицательной сумме доли не определены."
+                  ? "При нулевой базе доли не определены."
                   : "Распределение по классам неполное. Доли показаны от всех ликвидных активов."}
           </p>
         )}

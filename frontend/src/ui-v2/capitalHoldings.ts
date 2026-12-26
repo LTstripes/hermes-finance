@@ -9,6 +9,7 @@ import type {
 } from "../api/types";
 import type { RiskAllocationMetric } from "../api/riskAllocation";
 import { toKopecks } from "../lib/money";
+import { capitalUnavailable } from "../lib/portfolioCoverage";
 import { POSITION_TYPE_LABELS } from "./assetClasses";
 import { canonicalId, validIsin } from "./returns/navigation";
 
@@ -53,10 +54,15 @@ export function allocationBasis(
 ) {
   const { denominator, items } = metric;
   const total = denominator && toKopecks(denominator.amount);
-  const partial = coverage.some(
-    (c) =>
-      c && (c.status !== "complete" || c.source_account_financial_coverage?.status === "partial"),
-  );
+  const partial =
+    !coverage.some((c) => c?.status === "complete") ||
+    coverage.some(
+      (c) =>
+        c &&
+        (capitalUnavailable(c) ||
+          c.status !== "complete" ||
+          c.source_account_financial_coverage?.status === "partial"),
+    );
   const positive = total != null && total > 0n;
   const covered =
     positive &&
@@ -65,7 +71,19 @@ export function allocationBasis(
       (i) => i.amount.currency === denominator?.currency && toKopecks(i.amount.amount) >= 0n,
     ) &&
     items.reduce((sum, i) => sum + toKopecks(i.amount.amount), 0n) === total;
-  return { positive, partial, covered };
+  const classified =
+    covered &&
+    /^100(?:\.0+)?$/.test(metric.coverage_pct ?? "") &&
+    metric.covered_amount != null &&
+    toKopecks(metric.covered_amount.amount) === total &&
+    metric.unallocated_amount != null &&
+    toKopecks(metric.unallocated_amount.amount) === 0n &&
+    items.every(
+      (i) =>
+        toKopecks(i.amount.amount) === 0n ||
+        (i.key !== "unknown_asset_class" && i.share_pct != null),
+    );
+  return { positive, partial, covered, classified };
 }
 
 /** Sort existing amounts exactly; no monetary aggregate is derived. */

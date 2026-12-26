@@ -820,6 +820,7 @@ export default function UiV2CapitalPage() {
               risk={risk}
               riskLoading={riskQuery.isFetching}
               depositsLoading={accountsQuery.isFetching || depositsQuery.isFetching}
+              missingReserveDetails={!accountsReady || !depositsReady || !cashReady}
               positionsLoading={
                 accountsQuery.isFetching || instrumentsQuery.isFetching || positionsQuery.isFetching
               }

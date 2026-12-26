@@ -14,6 +14,7 @@ import { ASSET_CLASS_LABELS, unsupportedMetricReason } from "../../lib/riskSuppo
 import { Limits, RISK_CLASS_COLORS } from "../CapitalAllocationSheet";
 import {
   allocationBasis,
+  assetClassForInstrumentType,
   filterHoldingRows,
   holdingContextLabel,
   holdingReturnsNavigation,
@@ -60,22 +61,16 @@ function matchesFilter(position: InvestmentPosition, filter: HoldingFilter) {
     // "other" in investment results may include funds and currencies.
     return position.asset_class !== "other" && filter.value === riskKey(position.asset_class);
   }
-  const canonical = {
-    stock: "stocks",
-    bond: "bonds",
-    deposit: "deposits",
-    gold: "gold_other",
-    other: "gold_other",
-  };
-  return filter.value === canonical[position.asset_class];
-}
-
-function confirmedClosed(position?: InvestmentPosition) {
-  return position && "closed" in position && position.closed === true;
+  return (
+    filter.value ===
+    (position.asset_class === "deposit"
+      ? "deposits"
+      : assetClassForInstrumentType(position.asset_class))
+  );
 }
 
 function historical({ holding, result }: Row) {
-  return !holding || toKopecks(holding.amount.amount) === 0n || confirmedClosed(result);
+  return !holding || toKopecks(holding.amount.amount) === 0n || result?.closed === true;
 }
 
 function groupsFor(
@@ -119,7 +114,7 @@ function groupsFor(
   const byId = new Map<string, InvestmentPosition>();
   for (const w of windows)
     for (const p of w.positions ?? []) {
-      if (!byId.has(p.id) || confirmedClosed(p)) byId.set(p.id, p);
+      if (!byId.has(p.id) || p.closed === true) byId.set(p.id, p);
     }
   if (!unsupported)
     for (const position of byId.values()) {
@@ -276,6 +271,7 @@ export function HoldingsTable({
       ? allocationBasis(metric, risk?.portfolio_source_coverage, coverage)
       : null;
   const showShares = basis?.positive && !basis.partial;
+  const wholeBase = mode === "account" ? basis?.covered : basis?.classified;
   const amounts = (group?: Group, row?: Row) =>
     ([1, 12] as const).map((count) => (
       <ResultCell
@@ -423,11 +419,7 @@ export function HoldingsTable({
                 )}
                 {archived && (
                   <small>
-                    {confirmedClosed(item)
-                      ? "Закрыта"
-                      : r
-                        ? "Нулевая стоимость"
-                        : "Нет оценки в снимке"}
+                    {item?.closed ? "Закрыта" : r ? "Нулевая стоимость" : "Нет оценки в снимке"}
                   </small>
                 )}
               </th>
@@ -548,7 +540,7 @@ export function HoldingsTable({
                 <td title={denominator ? moneyText(denominator) : undefined}>
                   {whole(denominator, "—")}
                 </td>
-                <td>{basis?.covered ? "100%" : "—"}</td>
+                <td>{wholeBase ? "100%" : "—"}</td>
                 {amounts()}
               </tr>
             </tfoot>

@@ -72,6 +72,7 @@ export function CapitalMetrics({
   risk,
   riskLoading,
   depositsLoading,
+  missingReserveDetails,
   positionsLoading,
   rows,
   children,
@@ -84,6 +85,7 @@ export function CapitalMetrics({
   risk?: RiskAllocationResponse;
   riskLoading: boolean;
   depositsLoading: boolean;
+  missingReserveDetails: boolean;
   positionsLoading: boolean;
   rows: HoldingRow[];
   children: ReactNode;
@@ -104,6 +106,7 @@ export function CapitalMetrics({
         r.accountId === row.account_id,
     )?.name ?? "Сбережения без названия";
   const parts = reserve.items;
+  const cash = rows.filter((r) => r.kind === "cash");
   const top = risk?.top_positions;
   const reason = top ? unsupportedMetricReason(top.support.status, top.support.reason_codes) : null;
   const first = reason ? null : top?.items[0];
@@ -317,6 +320,7 @@ export function CapitalMetrics({
               <p>
                 Учитываются сбережения со свободным доступом за вычетом подтверждённых обязательств.
               </p>
+              {missingReserveDetails && <p>Список счетов и денежных остатков пока неполный.</p>}
               <dl className={styles.facts}>
                 {parts.map(({ row, obligation, amount }) => (
                   <div key={row.deposit_id}>
@@ -349,7 +353,7 @@ export function CapitalMetrics({
                   <dd>{kopecks(reserve.known?.toString(), false, true)}</dd>
                 </div>
               </dl>
-              {reserve.excluded.length > 0 && (
+              {(reserve.excluded.length > 0 || cash.length > 0) && (
                 <>
                   <h3>Не вошло в резерв</h3>
                   <dl className={styles.facts}>
@@ -362,12 +366,21 @@ export function CapitalMetrics({
                         <dd>{savedMoney(row.balance_kopecks)}</dd>
                       </div>
                     ))}
+                    {cash.map((row) => (
+                      <div key={row.key}>
+                        <dt>
+                          {row.name}
+                          <small>Денежный остаток вне сбережений</small>
+                        </dt>
+                        <dd>{moneyText(row.amount)}</dd>
+                      </div>
+                    ))}
                   </dl>
                 </>
               )}
               <p>
-                Денежные остатки вне сбережений и стоимость инвестиций в резерв не входят.
-                Недвижимость и ипотека показаны отдельно.
+                Стоимость инвестиций в резерв не входит. Недвижимость и ипотека учитываются
+                отдельно.
               </p>
               <Link to={`/v2/close?month=${month.id}&panel=assets`}>Проверить активы →</Link>
             </>
