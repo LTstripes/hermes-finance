@@ -47,6 +47,7 @@ SEMANTIC_MODULES = (
     "services/statement_closes.py",
     "services/statement_daily_twrr.py",
     "domain/daily_twrr.py",
+    "domain/daily_return_period.py",
     "services/portfolio_annual_evidence.py",
     "services/benchmark.py",
     "services/benchmark_evidence.py",
@@ -162,9 +163,10 @@ SEMANTIC_MODULES = (
 # saved classifications. Existing receipts never infer a new gift approval.
 # Daily TWRR only reads current V40 reports. Optional closing quotes cannot
 # change persisted statement proofs or the exact performance register.
+# Period comparison composes estimates over the same external ledger only.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "de5d2b9da5c6e16be2059cf1ff3d1a10a8349a3c524ac19bdfa29b9d6a429de5",
+    "9119a5376e580b46ef311a46d5a1ffd8f3458907586e4f2bf0f89388e512b0f6",
 )
 
 
