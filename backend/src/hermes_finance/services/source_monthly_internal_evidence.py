@@ -195,7 +195,11 @@ def verified_account_compensation(analysis):
     """Only a proven account credit can be set aside from security P&L."""
     credits = [e for e in analysis.events if "unallocated_compensation" in e.reason_codes]
     return bool(credits) and all(
-        e.attribution_basis == "current_account_compensation_proof" and e.isin is None
+        e.attribution_basis == "current_account_compensation_proof"
+        and e.isin is None
+        and not e.collision_isins
+        and len(e.cash_legs) == 1
+        and e.cash_legs[0].account_cash_kopecks > 0
         for e in credits
     )
 
