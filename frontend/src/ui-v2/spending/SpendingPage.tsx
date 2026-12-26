@@ -31,13 +31,7 @@ import {
   types,
   validMonth,
 } from "./common";
-import {
-  analysisPath,
-  diaryPath,
-  ExpenseHeader,
-  ExpenseTabs,
-  useDiaryContext,
-} from "./ExpenseTabs";
+import { analysisPath, diaryPath, ExpenseHeader, ExpenseTabs, DiaryRulesLink } from "./ExpenseTabs";
 import styles from "./Spending.module.css";
 import { DailyChart, HistoryChart } from "./SpendingCharts";
 import { Operations } from "./SpendingOperations";
@@ -53,7 +47,6 @@ function CategoryDetail({
   expenseType?: ExpenseType;
   selectMonth: (month: string) => void;
 }) {
-  const state = useDiaryContext(month);
   const history = useQuery({
     queryKey: ["spending", "category-history", category, month, expenseType],
     queryFn: ({ signal }) => spendingApi.history(month, 12, category, signal, expenseType),
@@ -68,15 +61,7 @@ function CategoryDetail({
         <UiV2Loading label="Загружаем историю категории" />
       )}
       <Operations month={month} category={category} expenseType={expenseType} inline />
-      {category > 0 && (
-        <Link
-          className={styles.sectionLink}
-          to={`/v2/data/rules?month=${month}#category-${category}`}
-          state={state}
-        >
-          Изменить категорию
-        </Link>
-      )}
+      {category > 0 && <DiaryRulesLink month={month} category={category} />}
     </div>
   );
 }

@@ -180,6 +180,7 @@ describe("UiV2DataCatalogsPage", () => {
     expect(await screen.findByTestId("catalog-accounts")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Счета и инструменты" })).toBeInTheDocument();
     expect(screen.getAllByRole("columnheader", { name: "Учёт" })).toHaveLength(2);
+    expect(screen.getByRole("row", { name: /Синтетический закрытый счёт/ })).toBeVisible();
     expect(screen.queryByRole("columnheader", { name: "В капитале" })).toBeNull();
     expect(screen.queryByRole("columnheader", { name: "В доходности" })).toBeNull();
     const activeRow = screen.getByRole("row", { name: /Синтетический брокерский счёт/ });

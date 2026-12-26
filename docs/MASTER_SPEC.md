@@ -136,10 +136,11 @@ Reporting month and snapshot date are separate identities. A month may contain a
 Повтор того же содержимого, в том числе после переименования, не меняет данные.
 Технические строки сохраняются и показываются свёрнутым количеством.
 После применения экран подтверждает результат отдельным чтением месяца.
-Открытые исключения доступны по действию «Разобрать». Из разбора можно перейти
-в «Настройки → Категории и правила», изменить тип и название категории,
-объединить категории, удалить правило продавца или отменить связь с записью
-месяца. Обратная ссылка восстанавливает выбранный месяц и фильтры разбора.
+Открытые исключения доступны по действию «Разобрать». Из разбора ссылка
+«Категории и правила» сразу открывает правила по продавцам. Действие
+«Изменить категорию» из расходов за месяц открывает строку этой категории.
+При возврате в расходы по ссылке или кнопкой «Назад» восстанавливаются
+месяц, фильтры, положение на странице и фокус на исходной ссылке.
 
 Для Сбера подходит исходный PDF с текстовым слоем за один или несколько месяцев.
 Предпросмотр проверяет весь документ, показывает остатки и обороты выбранного
@@ -287,9 +288,20 @@ and the application. Each card opens its existing action or detail screen.
 The overview also links to planning, taxes and benchmark comparison.
 Source diagnostics, backup confirmation and export choices stay available.
 Unavailable reads never become zero counts or an assertion that no backups exist.
-The existing detail pages keep **Обзор**, **Счета и инструменты**, **Источники данных**,
-**Экспорт и копии**, **Приложение**. Source intake remains at its existing address
-and is linked from **Приложение → Диагностика**. The source page keeps `/v2/data`.
+Each detail page links to **Обзор** and the same six card destinations, highlighting
+the current one on direct entry. **Резервная копия** and **Отчёт для AI** use
+the existing backup and export anchors on **Экспорт и копии**. Source intake
+remains linked from **Приложение → Диагностика** and highlights **Источники данных**.
+The source page keeps `/v2/data`.
+
+**Категории и правила** uses one page at `/v2/data/rules`. **Категории**
+supports search by name, type or bank alias, rename, type changes and merging.
+**Правила по продавцам** (`rules=merchants`) supports seller and category search
+and confirmed deletion. **Связи с месяцем** (`rules=links`) supports search by
+month or entry name and explicit unlinking. Each tab has its own local search
+and reset. An empty list and no matches are distinct. Navigation with an
+unfinished rename asks before discarding it. Selecting a tab submits no form.
+
 **Данные отчётного месяца →** links open `/v2/close?month=id`. The separate manual
 editor remains available while its explicit verified reread/remount action has
 no equivalent in the month panels.
