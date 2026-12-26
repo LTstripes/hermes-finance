@@ -234,6 +234,18 @@ def test_current_chain_requires_contiguous_reports_from_zero(monkeypatch):
 
     monkeypatch.setattr(closed.proofs, "read_reports", read)
     assert closed.current_chain(None, ACCOUNT, START, END)
+
+    plan = {"native_account": ACCOUNT, "account_adjustments": {"x": "broker_fee_excluded"}}
+    monkeypatch.setattr(closed.proofs, "_report_rows", lambda *_: [(SimpleNamespace(id=1), plan)])
+    row["interval"] = {
+        **interval,
+        "analytical_closing_adjustment_kopecks": "10",
+        "pnl": {"value": "410"},
+    }
+    assert closed.current_chain(None, ACCOUNT, START, END)
+    plan["account_adjustments"]["y"] = "broker_promo_gift_excluded"
+    assert closed.current_chain(None, ACCOUNT, START, END) is None
+    row["interval"] = interval
     for change in (
         {"status": "stale"},
         {"history_from_zero": False},

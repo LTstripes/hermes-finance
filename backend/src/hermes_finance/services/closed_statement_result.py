@@ -51,7 +51,23 @@ def current_chain(session, account, start, end):
             opening, closing, adjustment, _ = _account(interval, cursor, stop, set())
         except _Incomplete:
             return None
-        if adjustment or opening != previous:
+        if adjustment:
+            from hermes_finance.services.statement_daily_twrr import _net_basis
+
+            # Account fees do not change custody or a particular security's
+            # cash legs. Chain the actual settled balances only.
+            plans = [
+                p
+                for row, p in proofs._report_rows(session, account)
+                if row.id == report["proof_id"] and p.get("native_account") == account
+            ]
+            if len(plans) != 1:
+                return None
+            try:
+                _net_basis(plans[0], adjustment)
+            except _Incomplete:
+                return None
+        if opening != previous:
             return None
         parts.append((cursor, stop, captured[report["proof_id"]]))
         cursor, previous = stop, closing
