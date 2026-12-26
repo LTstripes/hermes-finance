@@ -20,6 +20,7 @@ SEMANTIC_MODULES = (
     "services/valuation_review.py",
     "services/investment_types.py",
     "services/ai_review_clean_returns.py",
+    "services/ai_review_calendar.py",
     "services/ai_capital_evidence.py",
     "services/ai_statement_cash.py",
     "services/ai_review_overview.py",
@@ -174,9 +175,11 @@ SEMANTIC_MODULES = (
 # Archive flags, snapshot conflicts and compensation attribution affect
 # read projections only. They consume existing V40 account evidence without
 # changing proof inputs, calculation or validity.
+# The AI calendar projects existing statement returns and class prices. Direct
+# rate diagnostics affect warnings only. V40 proof operands and validity are unchanged.
 SEMANTICS_PIN = (
     "source_investment_semantics_v40",
-    "10d4aba65ca4dddfeb679af0c386679b416840df9df3c9e116ecbf4a1b1f4fce",
+    "3564cad132afef3450e66dfd009b1e6420fc67944d36888a47d5aa4d7295cb92",
 )
 
 
